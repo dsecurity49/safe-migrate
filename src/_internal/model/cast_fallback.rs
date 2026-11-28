@@ -399,10 +399,35 @@ const ALL_CASTS: &[(&str, &str, &str, &str)] = &[
     ("xml", "text", "a", "b"),
 ];
 
-pub(crate) fn is_builtin_cast(source: &str, target: &str) -> bool {
+pub(crate) fn is_builtin_cast_for_version(
+    source: &str,
+    target: &str,
+    pg_version_num: Option<u32>,
+) -> bool {
+    if pg_version_num.is_some_and(|v| v < 180_000)
+        && matches!(
+            (source, target),
+            ("bigint", "bytea")
+                | ("bytea", "bigint")
+                | ("bytea", "integer")
+                | ("bytea", "smallint")
+                | ("integer", "bytea")
+                | ("smallint", "bytea")
+        )
+    {
+        return false;
+    }
     ALL_CASTS
         .binary_search_by_key(&(source, target), |(s, t, _, _)| (*s, *t))
         .is_ok()
+}
+
+pub(crate) fn is_builtin_binary_coercible(source: &str, target: &str) -> bool {
+    source == target
+        || ALL_CASTS
+            .binary_search_by_key(&(source, target), |(s, t, _, _)| (*s, *t))
+            .ok()
+            .is_some_and(|idx| ALL_CASTS[idx].2 == "i" && ALL_CASTS[idx].3 == "b")
 }
 
 pub(crate) fn catalogue() -> CastCatalogue {

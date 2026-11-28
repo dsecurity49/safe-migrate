@@ -13,12 +13,12 @@ pub(super) fn load_casts(
             SELECT
                 CASE
                     WHEN sn.nspname = 'pg_catalog' THEN pg_catalog.format_type(c.castsource, NULL)
-                    WHEN s.typcategory = 'A' AND s.typelem <> 0 THEN sn.nspname || '.' || se.typname || '[]'
+                    WHEN s.typelem <> 0 AND se.typarray = s.oid THEN sn.nspname || '.' || se.typname || '[]'
                     ELSE sn.nspname || '.' || s.typname
                 END AS source,
                 CASE
                     WHEN tn.nspname = 'pg_catalog' THEN pg_catalog.format_type(c.casttarget, NULL)
-                    WHEN t.typcategory = 'A' AND t.typelem <> 0 THEN tn.nspname || '.' || te.typname || '[]'
+                    WHEN t.typelem <> 0 AND te.typarray = t.oid THEN tn.nspname || '.' || te.typname || '[]'
                     ELSE tn.nspname || '.' || t.typname
                 END AS target,
                 c.castcontext::text AS context,
@@ -280,7 +280,7 @@ pub(super) fn load_types(
     // types are excluded because PostgreSQL refuses both for them ("cannot
     // alter/drop array type"), so they are never independently addressable.
     let type_predicate = "t.typtype IN ('e', 'd', 'c', 'r', 'm') \
-                          OR (t.typtype = 'b' AND t.typcategory <> 'A')";
+                          OR (t.typtype = 'b' AND NOT EXISTS (SELECT 1 FROM pg_type elem WHERE elem.typarray = t.oid))";
     let query = format!(
         "
         SELECT

@@ -316,8 +316,30 @@ impl AnalysisState {
                     functions_to_drop.insert(edge.dependent.clone());
                 }
             }
-            for id in &functions_to_drop {
-                self.drop_routine_with_edges(id);
+            loop {
+                let mut grew = false;
+                for edge in self.local.graph.edges() {
+                    if matches!(edge.kind, DependencyKind::RoutineUsesRoutine { .. })
+                        && functions_to_drop.contains(&edge.referenced)
+                        && !functions_to_drop.contains(&edge.dependent)
+                    {
+                        functions_to_drop.insert(edge.dependent.clone());
+                        grew = true;
+                    }
+                }
+                if !grew {
+                    break;
+                }
+            }
+            let functions_list: Vec<ObjectId> = functions_to_drop.iter().cloned().collect();
+            let mut surviving_reference = false;
+            for id in &functions_list {
+                if self.apply_routine_cascade_drop(id, &[], &[], &functions_to_drop) {
+                    surviving_reference = true;
+                }
+            }
+            if surviving_reference {
+                self.taint(EvidenceCode::UnresolvedReference, EvidenceScope::Chain);
             }
 
             let triggers_to_drop: Vec<ObjectId> = self

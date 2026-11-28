@@ -125,6 +125,7 @@ fn identical_dependency_edges_are_deduplicated() {
 fn no_op_edge_mutations_preserve_derived_indexes() {
     let mut graph = DependencyGraph::new();
     graph.add_edge(view_edge("view", "table"));
+    graph.build_indexes_for_tests();
     let _ = graph.cascade_edges(&id("table"));
 
     graph.retain_edges(|_| true);
@@ -770,21 +771,11 @@ fn traditional_inheritance_cascades_without_becoming_a_partition() {
 #[test]
 fn large_graph_cycle_checks_use_indexes_and_match_unindexed() {
     let mut graph = DependencyGraph::new();
-    for index in 0..DependencyGraph::CASCADE_INDEX_MIN_EDGES {
-        let child = id(&format!("part_child_{index}"));
-        let parent = id(&format!("part_parent_{index}"));
-        graph.add_edge(DependencyEdge::new(
-            child,
-            parent,
-            DependencyKind::PartitionOf,
-        ));
-    }
-    assert!(graph.cascade_index_is_worthwhile());
-    // part_parent_0 has child part_child_0; attaching part_parent_0 to part_child_0 creates a cycle
-    assert!(graph.check_partition_cycle(&id("part_child_0"), &id("part_parent_0")));
-    assert!(!graph.check_partition_cycle(&id("part_parent_0"), &id("unrelated")));
-
-    // Multi-parent inheritance cycle check with indexed vs unindexed comparison
+    graph.add_edge(DependencyEdge::new(
+        id("part_child_0"),
+        id("part_parent_0"),
+        DependencyKind::PartitionOf,
+    ));
     let multi_child = id("multi_child");
     let first_parent = id("first_parent");
     let second_parent = id("second_parent");
@@ -804,6 +795,39 @@ fn large_graph_cycle_checks_use_indexes_and_match_unindexed() {
         second_parent,
         DependencyKind::InheritanceOf,
     ));
-    assert!(graph.check_inheritance_cycle(&multi_child, &ancestor));
-    assert!(!graph.check_inheritance_cycle(&ancestor, &multi_child));
+    assert!(!graph.cascade_index_is_worthwhile());
+    let unindexed_part = (
+        graph.check_partition_cycle(&id("part_child_0"), &id("part_parent_0")),
+        graph.check_partition_cycle(&id("part_parent_0"), &id("unrelated")),
+    );
+    let unindexed_inh = (
+        graph.check_inheritance_cycle(&multi_child, &ancestor),
+        graph.check_inheritance_cycle(&ancestor, &multi_child),
+    );
+    for index in 1..DependencyGraph::CASCADE_INDEX_MIN_EDGES {
+        let child = id(&format!("part_child_{index}"));
+        let parent = id(&format!("part_parent_{index}"));
+        graph.add_edge(DependencyEdge::new(
+            child,
+            parent,
+            DependencyKind::PartitionOf,
+        ));
+    }
+    assert!(graph.cascade_index_is_worthwhile());
+    assert_eq!(unindexed_part, (true, false));
+    assert_eq!(
+        (
+            graph.check_partition_cycle(&id("part_child_0"), &id("part_parent_0")),
+            graph.check_partition_cycle(&id("part_parent_0"), &id("unrelated")),
+        ),
+        unindexed_part
+    );
+    assert_eq!(unindexed_inh, (true, false));
+    assert_eq!(
+        (
+            graph.check_inheritance_cycle(&multi_child, &ancestor),
+            graph.check_inheritance_cycle(&ancestor, &multi_child),
+        ),
+        unindexed_inh
+    );
 }

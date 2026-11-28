@@ -1717,6 +1717,7 @@ fn v12_1_validates_extension_casts_against_base_implicit_map_and_preserves_routi
             method: CastEntryMethod::WithoutFunction,
         }],
         routine_dependencies: Vec::new(),
+        ..Default::default()
     };
     let err = DbCacheVersioned::V12_1(Box::new(mismatched), bad_ext)
         .into_cache()

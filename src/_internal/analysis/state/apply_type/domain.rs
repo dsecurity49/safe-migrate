@@ -967,6 +967,20 @@ impl AnalysisState {
             );
         }
         let saved_co_dropped = self.co_dropped_objects.clone();
+        if self.baseline_is_available()
+            && !self.baseline_routine_dependencies_complete
+            && self.local.functions.values().any(|f| {
+                matches!(
+                    f,
+                    crate::_internal::model::function::FunctionOverlay::Present(_)
+                )
+            })
+        {
+            self.taint(
+                EvidenceCode::CatalogCoverageIncomplete,
+                EvidenceScope::Chain,
+            );
+        }
         self.co_dropped_objects.extend(present.iter().cloned());
         let dependent = present
             .iter()
@@ -1005,6 +1019,15 @@ impl AnalysisState {
             let implicit_set: HashSet<ObjectId> = implicit.iter().cloned().collect();
             for routine in self.routine_cascade_victims(&implicit_set) {
                 self.drop_routine_with_edges(&routine);
+            }
+            if implicit
+                .iter()
+                .any(|id| self.local.casts.has_casts_for_type(&id.to_string()))
+            {
+                self.snapshot_casts();
+                for id in &implicit {
+                    self.local.casts.remove_casts_for_type(&id.to_string());
+                }
             }
             for id in implicit {
                 self.snapshot_type(&id);

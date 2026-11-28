@@ -6,6 +6,37 @@ use crate::_internal::rules::{
 
 pub(crate) struct DriftDetectionRule;
 
+impl DriftDetectionRule {
+    fn resolve_pre_state_routine_id(
+        state: &crate::_internal::analysis::state::AnalysisState,
+        pre_state: &crate::_internal::analysis::state::PreState,
+        signature: &crate::_internal::analysis::facts::FunctionSigFact,
+    ) -> crate::_internal::ast::identifiers::ObjectId {
+        let signature_name = format!(
+            "{}({})",
+            signature.name.name.resolve(),
+            signature.params.join(",")
+        );
+        if let Some(schema) = &signature.name.schema {
+            return crate::_internal::ast::identifiers::ObjectId::new(
+                schema.resolve(),
+                signature_name,
+            );
+        }
+        for entry in state.routine_search_path() {
+            let Some(schema) = entry.searched_schema() else {
+                continue;
+            };
+            let candidate =
+                crate::_internal::ast::identifiers::ObjectId::new(schema, signature_name.clone());
+            if pre_state.functions.contains_key(&candidate) {
+                return candidate;
+            }
+        }
+        state.routine_signature_id(signature)
+    }
+}
+
 impl Rule for DriftDetectionRule {
     fn id(&self) -> &'static str {
         "schema-drift"
@@ -171,7 +202,7 @@ impl Rule for DriftDetectionRule {
             }
             Mutation::DropFunction(d) => {
                 for sig in &d.signatures {
-                    let id = state.routine_signature_id(sig);
+                    let id = Self::resolve_pre_state_routine_id(state, pre_state, sig);
                     if !d.if_exists && !pre_state.functions.contains_key(&id) {
                         violations.push(Violation { source_range: None,
                             rule_id: self.id(),
@@ -390,7 +421,7 @@ impl Rule for DriftDetectionRule {
             }
             Mutation::DropProcedure(d) => {
                 for signature in &d.signatures {
-                    let id = state.routine_signature_id(signature);
+                    let id = Self::resolve_pre_state_routine_id(state, pre_state, signature);
                     let procedure_exists = pre_state.functions.get(&id).is_some_and(|routine| {
                         routine.routine_kind
                             == crate::_internal::model::function::RoutineKind::Procedure
@@ -479,7 +510,7 @@ impl Rule for DriftDetectionRule {
             }
             Mutation::DropRoutine(d) => {
                 for sig in &d.signatures {
-                    let id = state.routine_signature_id(sig);
+                    let id = Self::resolve_pre_state_routine_id(state, pre_state, sig);
                     if !d.if_exists && !pre_state.functions.contains_key(&id) {
                         violations.push(Violation {
                             source_range: None,

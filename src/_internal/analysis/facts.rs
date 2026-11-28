@@ -1396,6 +1396,17 @@ pub(crate) struct AggregateBindingFact {
     /// The relation named by the binding, or `None` for a subquery or table
     /// function whose columns the visitor cannot see.
     pub relation: Option<QualifiedName>,
+    pub column_aliases: Vec<String>,
+}
+
+impl AggregateBindingFact {
+    pub(crate) fn map_column(&self, col_name: &str) -> String {
+        if let Some(pos) = self.column_aliases.iter().position(|c| c == col_name) {
+            format!("\0@{pos}")
+        } else {
+            col_name.to_string()
+        }
+    }
 }
 
 /// One query level between a nested call and the view's target list.

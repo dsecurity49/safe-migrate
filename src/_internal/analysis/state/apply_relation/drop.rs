@@ -148,6 +148,20 @@ impl AnalysisState {
                 // incomplete rather than exact.
                 self.taint(EvidenceCode::UnknownObjectState, EvidenceScope::Chain);
             }
+            if self.baseline_is_available()
+                && !self.baseline_routine_dependencies_complete
+                && self.local.functions.values().any(|f| {
+                    matches!(
+                        f,
+                        crate::_internal::model::function::FunctionOverlay::Present(_)
+                    )
+                })
+            {
+                self.taint(
+                    EvidenceCode::CatalogCoverageIncomplete,
+                    EvidenceScope::Chain,
+                );
+            }
             dropped_relations = closure.dropped_relations.clone();
             dropped_indexes = closure.dropped_indexes.clone();
             dropped_constraints = closure.dropped_constraints.clone();
@@ -177,8 +191,14 @@ impl AnalysisState {
                 .collect();
             if !routines_to_drop.is_empty() {
                 let dropped_set: HashSet<ObjectId> = routines_to_drop.iter().cloned().collect();
+                let mut surviving_reference = false;
                 for routine_id in routines_to_drop {
-                    let _ = self.apply_routine_cascade_drop(&routine_id, &[], &[], &dropped_set);
+                    if self.apply_routine_cascade_drop(&routine_id, &[], &[], &dropped_set) {
+                        surviving_reference = true;
+                    }
+                }
+                if surviving_reference {
+                    self.taint(EvidenceCode::UnresolvedReference, EvidenceScope::Chain);
                 }
             }
 

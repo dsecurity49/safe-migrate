@@ -26,7 +26,6 @@ impl DbCache {
             visiting.remove(role_id);
             None
         }
-
         let mut visiting = HashSet::new();
         let mut visited = HashSet::new();
         self.roles
@@ -1085,7 +1084,6 @@ impl DbCache {
                 }
             }
         }
-
         let mut membership_grantors = HashSet::new();
         for provenance in &self.role_membership_grantors {
             validate_id("role membership grantee", &provenance.member, false)?;
@@ -1143,7 +1141,6 @@ impl DbCache {
                 }
             }
         }
-
         let mut constraint_ids = HashSet::new();
         for constraint in &self.constraints {
             validate_id("constraint table identity", &constraint.table_id, true)?;
@@ -1219,7 +1216,6 @@ impl DbCache {
                 }
             }
         }
-
         let mut constraint_key_ids = HashSet::new();
         for key in &self.constraint_keys {
             validate_id("constraint key table identity", &key.table_id, true)?;
@@ -1286,7 +1282,6 @@ impl DbCache {
                 ));
             }
         }
-
         let mut index_ids = HashSet::new();
         for index in &self.indexes {
             validate_id("index identity", &index.index_id, true)?;
@@ -1426,7 +1421,6 @@ impl DbCache {
                 ));
             }
         }
-
         let mut trigger_ids = HashSet::new();
         for trigger in &self.triggers {
             validate_id("trigger identity", &trigger.trigger_id, true)?;
@@ -1486,7 +1480,6 @@ impl DbCache {
                 }
             }
         }
-
         let mut foreign_key_ids = HashSet::new();
         for foreign_key in &self.foreign_keys {
             validate_id("foreign-key source identity", &foreign_key.from_table, true)?;
@@ -1614,7 +1607,6 @@ impl DbCache {
                 ));
             }
         }
-
         let mut inheritance_pairs = HashSet::new();
         let mut pending_parents = HashSet::new();
         for inheritance in &self.inheritances {
@@ -1677,7 +1669,6 @@ impl DbCache {
                 ));
             }
         }
-
         let mut constraint_dependency_ids = HashSet::new();
         for dependency in &self.constraint_dependencies {
             validate_id(
@@ -1732,7 +1723,6 @@ impl DbCache {
                 }
             }
         }
-
         let mut generated_dependency_ids = HashSet::new();
         for dependency in &self.generated_column_dependencies {
             validate_id(
@@ -1784,7 +1774,6 @@ impl DbCache {
                 ));
             }
         }
-
         let mut default_sequence_dependency_ids = HashSet::new();
         for dependency in &self.default_sequence_dependencies {
             validate_id(
@@ -1836,7 +1825,6 @@ impl DbCache {
                 ));
             }
         }
-
         let mut view_dependency_ids = HashSet::new();
         for dependency in &self.dependencies {
             validate_id("view dependent identity", &dependency.dependent, true)?;
@@ -1890,6 +1878,10 @@ impl DbCache {
             if let Some(column) = &dependency.referenced_column
                 && let Some(relation) = self.relations.get(&dependency.referenced)
                 && !relation.has_column(column)
+                && !matches!(
+                    column.as_str(),
+                    "tableoid" | "ctid" | "xmin" | "xmax" | "cmin" | "cmax"
+                )
             {
                 return Err(format!(
                     "view dependency '{} -> {}' references missing column '{}.{}'",
@@ -1897,7 +1889,6 @@ impl DbCache {
                 ));
             }
         }
-
         let mut seen_routine_deps = HashSet::new();
         for dep in &self.routine_dependencies {
             validate_id(
@@ -1946,6 +1937,10 @@ impl DbCache {
                         }
                         if let Some(rel) = self.relations.get(relation)
                             && !rel.has_column(col)
+                            && !matches!(
+                                col.as_str(),
+                                "tableoid" | "ctid" | "xmin" | "xmax" | "cmin" | "cmax"
+                            )
                         {
                             return Err(format!(
                                 "routine dependency '{} -> {}' references missing column '{}.{}'",

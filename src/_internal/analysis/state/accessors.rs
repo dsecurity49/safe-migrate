@@ -14,7 +14,8 @@ impl AnalysisState {
         if let Some(schema) = &name.schema {
             return schema.resolve();
         }
-        for entry in &self.local.search_path {
+        let path = self.routine_search_path();
+        for entry in &path {
             let Some(schema) = entry.searched_schema() else {
                 continue;
             };
@@ -23,9 +24,7 @@ impl AnalysisState {
                 return schema.to_string();
             }
         }
-        self.local
-            .search_path
-            .first()
+        path.first()
             .and_then(SearchPathEntry::name)
             .unwrap_or_default()
             .to_string()

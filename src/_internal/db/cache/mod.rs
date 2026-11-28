@@ -135,6 +135,10 @@ pub(crate) struct DbCache {
     pub subscriptions: HashMap<String, SubscriptionState>,
     #[serde(skip)]
     pub routine_dependencies: Vec<RoutineDependencyCache>,
+    #[serde(skip)]
+    pub routine_dependencies_complete: bool,
+    #[serde(skip)]
+    pub statistics_routines: std::collections::BTreeMap<ObjectId, Vec<ObjectId>>,
 }
 
 // Durable cache layout version.
@@ -163,6 +167,12 @@ const _: () = assert!(
 pub(crate) struct CacheExtensionV12_1 {
     pub casts: Vec<crate::_internal::model::cast::CastEntry>,
     pub routine_dependencies: Vec<RoutineDependencyCache>,
+    #[serde(default)]
+    pub routine_metadata: std::collections::BTreeMap<ObjectId, RoutineMetadataCache>,
+    #[serde(default)]
+    pub statistics_owners: std::collections::BTreeMap<ObjectId, ObjectId>,
+    #[serde(default)]
+    pub statistics_routines: std::collections::BTreeMap<ObjectId, Vec<ObjectId>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -189,6 +199,36 @@ impl DbCacheVersioned {
     /// The variant this build writes. Naming it in one place keeps a format
     /// bump from silently leaving a writer or a fixture on a stale layout.
     pub(crate) fn current(cache: DbCache) -> Self {
+        let routine_metadata = cache
+            .functions
+            .iter()
+            .filter_map(|(id, func)| {
+                if func.owner.is_none()
+                    && func.dependent_extensions.is_empty()
+                    && func.support_function.is_none()
+                {
+                    return None;
+                }
+                Some((
+                    id.clone(),
+                    RoutineMetadataCache {
+                        owner: func.owner.clone(),
+                        dependent_extensions: func.dependent_extensions.clone(),
+                        support_function: func.support_function.clone(),
+                    },
+                ))
+            })
+            .collect();
+        let statistics_owners = cache
+            .relations
+            .values()
+            .flat_map(|rel| rel.extended_statistics.values())
+            .filter_map(|stat| {
+                stat.owner
+                    .as_ref()
+                    .map(|owner| (stat.id.clone(), owner.clone()))
+            })
+            .collect();
         let ext = CacheExtensionV12_1 {
             casts: cache
                 .casts
@@ -196,6 +236,9 @@ impl DbCacheVersioned {
                 .map(|c| c.entries())
                 .unwrap_or_default(),
             routine_dependencies: cache.routine_dependencies.clone(),
+            routine_metadata,
+            statistics_owners,
+            statistics_routines: cache.statistics_routines.clone(),
         };
         DbCacheVersioned::V12_1(Box::new(cache), ext)
     }
@@ -244,6 +287,7 @@ impl DbCacheVersioned {
                 if let Some(casts) = c.casts.as_mut() {
                     casts.clear_full_cast_coverage();
                 }
+                c.routine_dependencies_complete = false;
                 c.validate_semantics()?;
                 Ok(*c)
             }
@@ -257,6 +301,78 @@ impl DbCacheVersioned {
                     );
                 }
                 c.routine_dependencies = ext.routine_dependencies;
+                c.routine_dependencies_complete = true;
+                for (id, meta) in ext.routine_metadata {
+                    let Some(func) = c.functions.get_mut(&id) else {
+                        return Err(format!(
+                            "cache routine metadata references missing routine '{id}'"
+                        ));
+                    };
+                    if let Some(ref owner) = meta.owner
+                        && (!owner.schema.is_empty() || owner.name.trim().is_empty())
+                    {
+                        return Err(format!(
+                            "cache routine metadata for '{id}' has invalid owner identity"
+                        ));
+                    }
+                    if meta
+                        .dependent_extensions
+                        .iter()
+                        .any(|ext_name| ext_name.trim().is_empty())
+                    {
+                        return Err(format!(
+                            "cache routine metadata for '{id}' has an empty extension name"
+                        ));
+                    }
+                    if let Some(ref support) = meta.support_function
+                        && (support.schema.trim().is_empty()
+                            || support.name.trim().is_empty()
+                            || support.inferred_schema)
+                    {
+                        return Err(format!(
+                            "cache routine metadata for '{id}' has invalid support function identity"
+                        ));
+                    }
+                    func.owner = meta.owner;
+                    func.dependent_extensions = meta.dependent_extensions;
+                    func.support_function = meta.support_function;
+                }
+                for (stats_id, owner) in ext.statistics_owners {
+                    if !owner.schema.is_empty() || owner.name.trim().is_empty() {
+                        return Err(format!(
+                            "cache statistics owner for '{stats_id}' has invalid owner identity"
+                        ));
+                    }
+                    let Some(stat) = c
+                        .relations
+                        .values_mut()
+                        .find_map(|rel| rel.extended_statistics.get_mut(&stats_id))
+                    else {
+                        return Err(format!(
+                            "cache statistics owner references missing statistics object '{stats_id}'"
+                        ));
+                    };
+                    stat.owner = Some(owner);
+                }
+                for (stats_id, routines) in &ext.statistics_routines {
+                    if !c
+                        .relations
+                        .values()
+                        .any(|rel| rel.extended_statistics.contains_key(stats_id))
+                    {
+                        return Err(format!(
+                            "cache statistics routine dependency references missing statistics object '{stats_id}'"
+                        ));
+                    }
+                    if routines.iter().any(|r| {
+                        r.schema.trim().is_empty() || r.name.trim().is_empty() || r.inferred_schema
+                    }) {
+                        return Err(format!(
+                            "cache statistics routine dependency for '{stats_id}' has invalid routine identity"
+                        ));
+                    }
+                }
+                c.statistics_routines = ext.statistics_routines;
                 c.validate_semantics()?;
                 Ok(*c)
             }
@@ -309,6 +425,8 @@ impl DbCache {
             publications: HashMap::new(),
             subscriptions: HashMap::new(),
             routine_dependencies: Vec::new(),
+            routine_dependencies_complete: true,
+            statistics_routines: std::collections::BTreeMap::new(),
         }
     }
 

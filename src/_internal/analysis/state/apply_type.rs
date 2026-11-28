@@ -928,8 +928,8 @@ impl AnalysisState {
             }
         }
 
-        // Check if typed tables require CASCADE for attribute changes.
-        let typed_tables: Vec<ObjectId> = self
+        // Check if typed tables (and their inheritance children) require CASCADE for attribute changes.
+        let direct_typed_tables: Vec<ObjectId> = self
             .local
             .relations
             .iter()
@@ -940,6 +940,17 @@ impl AnalysisState {
                 _ => None,
             })
             .collect();
+        let mut typed_tables: Vec<ObjectId> = Vec::new();
+        for tbl_id in direct_typed_tables {
+            if !typed_tables.contains(&tbl_id) {
+                typed_tables.push(tbl_id.clone());
+            }
+            for desc in self.inherited_descendants(&tbl_id) {
+                if !typed_tables.contains(&desc) {
+                    typed_tables.push(desc);
+                }
+            }
+        }
 
         match &alter.action {
             AlterTypeActionMutation::DropAttribute { cascade, .. }
@@ -1014,21 +1025,8 @@ impl AnalysisState {
                 }
             }
             for tbl_id in &typed_tables {
-                let resolved_table = self.local.graph.resolve_rename(tbl_id);
-                if self.local.graph.edges().iter().any(|edge| {
-                    self.dependency_edge_is_current(edge)
-                        && self.local.graph.resolve_rename(&edge.referenced) == resolved_table
-                        && matches!(
-                            &edge.kind,
-                            DependencyKind::ViewDependency {
-                                referenced_column: Some(col),
-                                ..
-                            } if col == name
-                        )
-                }) {
-                    return MutationResult::conflict(
-                        "cannot alter type of a column used by a view or rule".to_string(),
-                    );
+                if let Some(conflict) = self.check_column_set_type_dependents(tbl_id, name) {
+                    return conflict;
                 }
             }
         }

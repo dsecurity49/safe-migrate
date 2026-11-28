@@ -384,6 +384,7 @@ pub(crate) struct AnalysisState {
     /// synchronizer. Programmatic caches lack this provenance and remain
     /// conservative for destructive scoped transitions.
     pub baseline_boundary_queries_complete: bool,
+    pub baseline_routine_dependencies_complete: bool,
     /// V7 catalog completeness used for authoritative absence decisions.
     /// Family-specific legacy fields remain only while their consumers migrate.
     pub baseline_coverage: CatalogCoverage,

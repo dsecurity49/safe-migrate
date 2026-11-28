@@ -256,3 +256,10 @@ pub(crate) struct RoutineDependencyCache {
     pub dependent: ObjectId,
     pub target: RoutineDependencyTarget,
 }
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct RoutineMetadataCache {
+    pub owner: Option<ObjectId>,
+    pub dependent_extensions: std::collections::BTreeSet<String>,
+    pub support_function: Option<ObjectId>,
+}

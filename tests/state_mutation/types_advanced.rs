@@ -1728,6 +1728,17 @@ fn schema_rename_remaps_typed_table_of_type_and_column_type_ids() {
         }),
         "typed_orders.of_type must be remapped to app_v2.my_comp so ADD ATTRIBUTE z CASCADE reaches typed_orders: {findings:?}"
     );
+    let typed_orders = match state.get_relation(&object_id("app_v2", "typed_orders")) {
+        Some(crate::_internal::model::relation::RelationOverlay::Present(rel)) => rel,
+        other => panic!("expected app_v2.typed_orders to be present, got: {other:?}"),
+    };
+    let z_col = typed_orders
+        .get_column("z")
+        .expect("app_v2.typed_orders must have column z after ADD ATTRIBUTE z CASCADE");
+    assert!(
+        !z_col.is_nullable,
+        "app_v2.typed_orders.z must be NOT NULL after ALTER COLUMN z SET NOT NULL"
+    );
     assert!(
         findings.iter().any(|v| {
             v.rule_id == "chain-conflict"

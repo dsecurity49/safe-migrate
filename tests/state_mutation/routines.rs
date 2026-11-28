@@ -1604,14 +1604,25 @@ fn create_aggregate_tracks_dependencies_and_validates_or_replace_and_hypothetica
     );
 
     let mut type_state = crate::_internal::analysis::state::AnalysisState::new(synced_cache());
-    let type_block = engine
+    engine
         .analyze(
             "CREATE TYPE public.agg_state_t AS (total int);
              CREATE FUNCTION public.agg_step(public.agg_state_t, int) RETURNS public.agg_state_t LANGUAGE sql AS 'SELECT $1';
-             CREATE AGGREGATE public.custom_agg(int) (sfunc = agg_step, stype = public.agg_state_t);
-             DROP TYPE public.agg_state_t;",
+             CREATE AGGREGATE public.custom_agg(int) (sfunc = agg_step, stype = public.agg_state_t);",
             &mut type_state,
         )
+        .unwrap();
+    assert!(
+        type_state
+            .local
+            .graph
+            .routines_for_type(&object_id("public", "agg_state_t"))
+            .iter()
+            .any(|edge| edge.dependent == object_id("public", "custom_agg(integer)")),
+        "custom_agg(integer) must record a RoutineUsesType edge on public.agg_state_t"
+    );
+    let type_block = engine
+        .analyze("DROP TYPE public.agg_state_t;", &mut type_state)
         .unwrap();
     assert!(
         type_block.iter().any(|v| v.rule_id == "chain-conflict"),
@@ -2131,9 +2142,14 @@ fn differential_audit_f1_to_f10_regression_suite() {
     );
 
     let mut s_cast = AnalysisState::new(hydrated_v12_0.clone());
+    assert_eq!(s_cast.local.confidence, Confidence::Exact);
     engine
         .analyze("CREATE TYPE public.src_t AS (x int); CREATE TYPE public.dst_t AS (x int); CREATE CAST (public.src_t AS public.dst_t) WITH INOUT;", &mut s_cast)
         .unwrap();
+    assert!(
+        s_cast.local.casts.has_cast("public.src_t", "public.dst_t"),
+        "F8: CREATE CAST must apply and record the new cast entry"
+    );
     assert_eq!(
         s_cast.local.confidence,
         Confidence::Tainted,
@@ -2141,9 +2157,20 @@ fn differential_audit_f1_to_f10_regression_suite() {
     );
 
     let mut s_drop = AnalysisState::new(hydrated_v12_0);
+    assert_eq!(s_drop.local.confidence, Confidence::Exact);
     engine
         .analyze("DROP FUNCTION public.cast_fn(integer);", &mut s_drop)
         .unwrap();
+    assert!(
+        matches!(
+            s_drop
+                .local
+                .functions
+                .get(&object_id("public", "cast_fn(integer)")),
+            Some(crate::_internal::model::function::FunctionOverlay::Dropped)
+        ),
+        "F8: DROP FUNCTION must apply and mark the function overlay Dropped"
+    );
     assert_eq!(
         s_drop.local.confidence,
         Confidence::Tainted,

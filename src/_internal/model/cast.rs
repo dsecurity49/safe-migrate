@@ -199,7 +199,7 @@ impl CastCatalogue {
         }
         // PostgreSQL's `find_coercion_pathway` permits assignment coercion via
         // I/O (`CoerceViaIO`) when the target is in `TYPCATEGORY_STRING`.
-        matches!(to, "text" | "character varying" | "character")
+        matches!(to, "text" | "character varying" | "character" | "name")
     }
 
     /// Whether any cast (`IMPLICIT`, `AS ASSIGNMENT`, or explicit) is recorded
@@ -223,7 +223,7 @@ impl CastCatalogue {
             return entry.context == CastContextFact::Implicit
                 && entry.method == CastEntryMethod::WithoutFunction;
         }
-        false
+        !self.full_coverage && super::cast_fallback::is_builtin_binary_coercible(from, to)
     }
 
     pub(crate) fn insert_cast(&mut self, entry: CastEntry) {
@@ -297,9 +297,19 @@ impl CastCatalogue {
             {
                 return true;
             }
-            internal_group.len() > 1
+            if internal_group.len() > 1
+                && src != dst
                 && internal_group.iter().any(|g| g == src)
                 && internal_group.iter().any(|g| g == dst)
+            {
+                let dst_bare = dst.rsplit_once('.').map_or(dst, |(_, b)| b);
+                return matches!(
+                    method,
+                    Some(CastEntryMethod::WithFunction(Some(fn_id)))
+                        if fn_id.name.starts_with(&format!("{dst_bare}("))
+                );
+            }
+            false
         };
         if self.full_coverage {
             return self.entries.values().any(|entry| {

@@ -1606,6 +1606,18 @@ fn alter_column_type_is_rejected_when_used_by_synced_in_chain_or_materialized_vi
         "unreferenced column alter type should succeed: {ok:?}"
     );
     assert_eq!(synced_ok.local.confidence, Confidence::Exact);
+    if let Some(RelationOverlay::Present(orders_rel)) =
+        synced_ok.get_relation(&ObjectId::new("public", "orders"))
+    {
+        assert_eq!(
+            orders_rel
+                .get_column("id")
+                .and_then(|c| c.data_type.as_deref()),
+            Some("bigint")
+        );
+    } else {
+        panic!("expected public.orders to be present");
+    }
 
     // 2. In-chain view and materialized view
     for create_sql in [
@@ -1641,4 +1653,14 @@ fn alter_column_type_is_rejected_when_used_by_synced_in_chain_or_materialized_vi
         !findings.iter().any(|v| v.rule_id == "chain-conflict"),
         "expected no conflict altering unused column b: {findings:?}"
     );
+    if let Some(RelationOverlay::Present(t_rel)) =
+        st_unused.get_relation(&ObjectId::new("public", "t"))
+    {
+        assert_eq!(
+            t_rel.get_column("b").and_then(|c| c.data_type.as_deref()),
+            Some("bigint")
+        );
+    } else {
+        panic!("expected public.t to be present");
+    }
 }

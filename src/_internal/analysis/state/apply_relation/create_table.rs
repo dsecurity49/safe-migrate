@@ -1542,7 +1542,9 @@ impl AnalysisState {
                     .data_type
                     .as_deref()
                     .and_then(|raw| self.resolve_type_reference(raw));
-                column.type_modifier = col.type_modifier;
+                if col.type_modifier.is_some() {
+                    column.type_modifier = col.type_modifier;
+                }
                 if matches!(
                     col.generation,
                     crate::_internal::analysis::facts::ColumnGeneration::GeneratedStored

@@ -331,6 +331,17 @@ impl AnalysisState {
         &self,
         dropped_types: &HashSet<ObjectId>,
     ) -> Vec<ObjectId> {
+        let graph_routine_victims: HashSet<ObjectId> = self
+            .local
+            .graph
+            .edges()
+            .iter()
+            .filter(|edge| {
+                matches!(edge.kind, DependencyKind::RoutineUsesType)
+                    && Self::type_reference_matches_victims(Some(&edge.referenced), dropped_types)
+            })
+            .map(|edge| edge.dependent.clone())
+            .collect();
         self.local
             .functions
             .iter()
@@ -347,14 +358,7 @@ impl AnalysisState {
                 }) || Self::type_reference_matches_victims(
                     function.return_type_id.as_ref(),
                     dropped_types,
-                ) || self.local.graph.edges().iter().any(|edge| {
-                    edge.dependent == *id
-                        && matches!(edge.kind, DependencyKind::RoutineUsesType)
-                        && Self::type_reference_matches_victims(
-                            Some(&edge.referenced),
-                            dropped_types,
-                        )
-                });
+                ) || graph_routine_victims.contains(id);
                 (owner_dropped || signature_references).then(|| id.clone())
             })
             .collect()

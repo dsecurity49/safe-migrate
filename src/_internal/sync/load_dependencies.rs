@@ -137,6 +137,7 @@ pub(super) fn load_view_dependencies(
         LEFT JOIN pg_attribute a
           ON a.attrelid = tc.oid
          AND a.attnum = d.refobjsubid
+         AND d.refobjsubid > 0
          AND NOT a.attisdropped
             WHERE vc.relkind IN ('v', 'm')
               AND d.classid = 'pg_rewrite'::regclass
@@ -392,6 +393,7 @@ pub(super) fn load_routine_dependencies(
         LEFT JOIN pg_attribute a
           ON a.attrelid = rc.oid
          AND a.attnum = d.refobjsubid
+         AND d.refobjsubid > 0
          AND NOT a.attisdropped
         WHERE d.classid = 'pg_proc'::regclass
           AND d.refclassid = 'pg_class'::regclass
@@ -458,7 +460,6 @@ pub(super) fn load_routine_dependencies(
         WHERE d.classid = 'pg_proc'::regclass
           AND d.refclassid = 'pg_type'::regclass
           AND d.deptype = 'n'
-          AND p.prosqlbody IS NOT NULL
           AND pn.nspname NOT LIKE 'pg\_%' ESCAPE '\'
           AND pn.nspname <> 'information_schema'
           AND tn.nspname NOT LIKE 'pg\_%' ESCAPE '\'
@@ -527,4 +528,72 @@ pub(super) fn load_routine_dependencies(
         }
     }
     Ok(dependencies)
+}
+
+pub(super) fn load_statistics_routine_dependencies(
+    client: &mut impl GenericClient,
+    schema_values: &Option<Vec<String>>,
+    builtin_types: &BuiltinTypeCatalogue,
+) -> Result<std::collections::BTreeMap<ObjectId, Vec<ObjectId>>> {
+    let query = r#"
+        SELECT sn.nspname AS stats_schema,
+               s.stxname AS stats_name,
+               pn.nspname AS func_schema,
+               p.proname AS func_name,
+               ARRAY(
+                   SELECT pg_catalog.format_type(t, NULL)
+                   FROM unnest(p.proargtypes::oid[]) WITH ORDINALITY AS u(t, n)
+                   ORDER BY n
+               )::text[] AS func_args
+        FROM pg_depend d
+        JOIN pg_statistic_ext s ON s.oid = d.objid
+        JOIN pg_namespace sn ON sn.oid = s.stxnamespace
+        JOIN pg_proc p ON p.oid = d.refobjid
+        JOIN pg_namespace pn ON pn.oid = p.pronamespace
+        WHERE d.classid = 'pg_statistic_ext'::regclass
+          AND d.refclassid = 'pg_proc'::regclass
+          AND d.deptype = 'n'
+          AND sn.nspname NOT LIKE 'pg\_%' ESCAPE '\'
+          AND sn.nspname <> 'information_schema'
+          AND pn.nspname NOT LIKE 'pg\_%' ESCAPE '\'
+          AND pn.nspname <> 'information_schema'
+          AND ($1::text[] IS NULL OR sn.nspname = ANY($1) OR pn.nspname = ANY($1))
+        ORDER BY sn.nspname, s.stxname, pn.nspname, p.proname
+    "#;
+    let rows = client
+        .query(query, &[schema_values])
+        .context("Failed to load extended statistics routine dependencies")?;
+    let mut map: std::collections::BTreeMap<ObjectId, Vec<ObjectId>> =
+        std::collections::BTreeMap::new();
+    for row in rows {
+        let stats_id = ObjectId::new(
+            row.try_get::<_, String>("stats_schema")
+                .context("statistics schema")?,
+            row.try_get::<_, String>("stats_name")
+                .context("statistics name")?,
+        );
+        let func_schema: String = row.try_get("func_schema").context("function schema")?;
+        let func_name: String = row.try_get("func_name").context("function name")?;
+        let func_args: Vec<String> = row
+            .try_get::<_, Option<Vec<String>>>("func_args")
+            .context("function args")?
+            .unwrap_or_default();
+        let sig = func_args
+            .iter()
+            .map(|arg| {
+                crate::_internal::analysis::resolver::Resolver::normalize_function_arg_type(
+                    arg,
+                    builtin_types,
+                )
+                .render()
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        let routine_id = ObjectId::new(func_schema, format!("{func_name}({sig})"));
+        let entry = map.entry(stats_id).or_default();
+        if !entry.contains(&routine_id) {
+            entry.push(routine_id);
+        }
+    }
+    Ok(map)
 }

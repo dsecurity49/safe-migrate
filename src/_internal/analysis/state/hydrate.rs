@@ -230,6 +230,8 @@ impl AnalysisState {
         let baseline_coverage = cache.coverage.clone();
         let baseline_boundary_queries_complete =
             baseline_available && cache.metadata.boundary_queries_complete;
+        let baseline_routine_dependencies_complete = cache.routine_dependencies_complete;
+        let baseline_statistics_routines = cache.statistics_routines.clone();
         let source_lock_timeout =
             baseline_available.then_some(cache.metadata.source_lock_timeout_ms);
         let source_statement_timeout =
@@ -689,6 +691,7 @@ impl AnalysisState {
             target_database: None,
             baseline_available,
             baseline_boundary_queries_complete,
+            baseline_routine_dependencies_complete,
             baseline_coverage,
             baseline_schemas,
             baseline_relations,
@@ -772,11 +775,14 @@ impl AnalysisState {
             );
         }
         state.hydrate_range_type_references(&catalog_search_path);
-        state.hydrate_statistics_expression_dependencies();
+        state.hydrate_statistics_expression_dependencies(&baseline_statistics_routines);
         state
     }
 
-    fn hydrate_statistics_expression_dependencies(&mut self) {
+    fn hydrate_statistics_expression_dependencies(
+        &mut self,
+        statistics_routines: &std::collections::BTreeMap<ObjectId, Vec<ObjectId>>,
+    ) {
         let mut stats_exprs = Vec::new();
         for (table_id, overlay) in &self.local.relations {
             let RelationOverlay::Present(rel) = overlay else {
@@ -800,23 +806,36 @@ impl AnalysisState {
             let raw_types = crate::_internal::ast::visitor::AstVisitor::extract_view_cast_types(
                 parsed.tree().syntax(),
             );
-            for routine in crate::_internal::analysis::resolver::Resolver::resolve_view_routines(
-                &raw_routines,
-                Some(&table_id),
-                self,
-            ) {
-                let (referenced, unresolved_name) = match routine.signature {
-                    Some(sig) => (sig, None),
-                    None => (routine.name.clone(), Some(routine.name)),
-                };
-                self.local.graph.add_edge(DependencyEdge::new(
-                    stats_id.clone(),
-                    referenced,
-                    DependencyKind::StatisticsUsesRoutine {
-                        table_id: table_id.clone(),
-                        unresolved_name,
-                    },
-                ));
+            if let Some(exact_routines) = statistics_routines.get(&stats_id) {
+                for sig in exact_routines {
+                    self.local.graph.add_edge(DependencyEdge::new(
+                        stats_id.clone(),
+                        sig.clone(),
+                        DependencyKind::StatisticsUsesRoutine {
+                            table_id: table_id.clone(),
+                            unresolved_name: None,
+                        },
+                    ));
+                }
+            } else {
+                for routine in crate::_internal::analysis::resolver::Resolver::resolve_view_routines(
+                    &raw_routines,
+                    Some(&table_id),
+                    self,
+                ) {
+                    let (referenced, unresolved_name) = match routine.signature {
+                        Some(sig) => (sig, None),
+                        None => (routine.name.clone(), Some(routine.name)),
+                    };
+                    self.local.graph.add_edge(DependencyEdge::new(
+                        stats_id.clone(),
+                        referenced,
+                        DependencyKind::StatisticsUsesRoutine {
+                            table_id: table_id.clone(),
+                            unresolved_name,
+                        },
+                    ));
+                }
             }
             for ty in
                 crate::_internal::analysis::resolver::Resolver::resolve_cast_types(&raw_types, self)

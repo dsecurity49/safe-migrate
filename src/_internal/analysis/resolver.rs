@@ -103,7 +103,7 @@ impl Resolver {
             name.name.resolve(),
             state,
             AnalysisState::extended_statistics_is_present,
-            AnalysisState::relation_search_path,
+            AnalysisState::routine_search_path,
         )
     }
 
@@ -179,7 +179,7 @@ impl Resolver {
         )
     }
 
-    fn resolve_routine_lookup_name(
+    pub(super) fn resolve_routine_lookup_name(
         name: &QualifiedName,
         params: &[String],
         state: &AnalysisState,

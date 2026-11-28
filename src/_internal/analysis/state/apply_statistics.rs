@@ -293,21 +293,26 @@ impl AnalysisState {
                 tracked_columns.push(col.clone());
             }
         }
-        for ty_id in &create.expression_types {
-            let mut visited = HashSet::new();
-            let ty_str = ty_id.to_string();
-            let raw_ty = if ty_id.schema == "pg_catalog"
-                || (ty_id.inferred_schema && !self.type_is_present(ty_id))
-            {
-                ty_id.name.as_str()
-            } else {
-                ty_str.as_str()
-            };
-            if self.type_lacks_default_btree_for_statistics(Some(raw_ty), Some(ty_id), &mut visited)
-            {
-                return MutationResult::conflict(format!(
-                    "expression cannot be used in multivariate statistics because its type {raw_ty} has no default btree operator class"
-                ));
+        if total_dimensions > 1 {
+            for ty_id in &create.expression_types {
+                let mut visited = HashSet::new();
+                let ty_str = ty_id.to_string();
+                let raw_ty = if ty_id.schema == "pg_catalog"
+                    || (ty_id.inferred_schema && !self.type_is_present(ty_id))
+                {
+                    ty_id.name.as_str()
+                } else {
+                    ty_str.as_str()
+                };
+                if self.type_lacks_default_btree_for_statistics(
+                    Some(raw_ty),
+                    Some(ty_id),
+                    &mut visited,
+                ) {
+                    return MutationResult::conflict(format!(
+                        "expression cannot be used in multivariate statistics because its type {raw_ty} has no default btree operator class"
+                    ));
+                }
             }
         }
         for routine_ref in &create.expression_routines {
@@ -623,22 +628,62 @@ impl AnalysisState {
         }
     }
 
-    fn parse_buffer_usage_limit_kb(raw: &str) -> Option<u64> {
+    pub(in crate::_internal::analysis::state) fn parse_analyze_boolean_opt(
+        val: Option<&str>,
+    ) -> bool {
+        Self::parse_analyze_boolean(val)
+    }
+
+    pub(in crate::_internal::analysis::state) fn parse_buffer_usage_limit_kb(
+        raw: &str,
+    ) -> Option<u64> {
         let s = raw.trim().trim_matches('\'').trim_matches('"').trim();
         if s == "0" {
             return Some(0);
         }
-        let idx = s
-            .find(|c: char| !(c.is_ascii_digit() || c == '.'))
-            .unwrap_or(s.len());
-        if idx == 0 {
-            return None;
-        }
-        let num: f64 = s[..idx].parse().ok()?;
+        let (num, unit) = if let Some(hex) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+            let digits_len = hex
+                .find(|c: char| !(c.is_ascii_hexdigit() || c == '_'))
+                .unwrap_or(hex.len());
+            if digits_len == 0 {
+                return None;
+            }
+            let cleaned = hex[..digits_len].replace('_', "");
+            let val = u64::from_str_radix(&cleaned, 16).ok()? as f64;
+            (val, hex[digits_len..].trim())
+        } else if let Some(oct) = s.strip_prefix("0o").or_else(|| s.strip_prefix("0O")) {
+            let digits_len = oct
+                .find(|c: char| !(matches!(c, '0'..='7') || c == '_'))
+                .unwrap_or(oct.len());
+            if digits_len == 0 {
+                return None;
+            }
+            let cleaned = oct[..digits_len].replace('_', "");
+            let val = u64::from_str_radix(&cleaned, 8).ok()? as f64;
+            (val, oct[digits_len..].trim())
+        } else if let Some(bin) = s.strip_prefix("0b").or_else(|| s.strip_prefix("0B")) {
+            let digits_len = bin
+                .find(|c: char| !(matches!(c, '0' | '1') || c == '_'))
+                .unwrap_or(bin.len());
+            if digits_len == 0 {
+                return None;
+            }
+            let cleaned = bin[..digits_len].replace('_', "");
+            let val = u64::from_str_radix(&cleaned, 2).ok()? as f64;
+            (val, bin[digits_len..].trim())
+        } else {
+            let idx = s
+                .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+                .unwrap_or(s.len());
+            if idx == 0 {
+                return None;
+            }
+            let val: f64 = s[..idx].parse().ok()?;
+            (val, s[idx..].trim())
+        };
         if !num.is_finite() || num < 0.0 {
             return None;
         }
-        let unit = s[idx..].trim();
         let factor_kb: f64 = match unit {
             "" | "kB" => 1.0,
             "B" => 1.0 / 1024.0,

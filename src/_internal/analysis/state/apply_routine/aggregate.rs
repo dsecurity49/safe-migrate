@@ -195,12 +195,20 @@ impl AnalysisState {
                     );
                 }
             } else {
-                for disallowed in ["msfunc", "minvfunc", "mfinalfunc", "msspace", "minitcond"] {
+                for disallowed in ["msfunc", "minvfunc", "mfinalfunc", "minitcond"] {
                     if has_option(&[disallowed]) {
                         return MutationResult::conflict(format!(
                             "aggregate {disallowed} must not be specified without mstype"
                         ));
                     }
+                }
+                if aggregate.definition.iter().any(|attr| {
+                    attr.name.eq_ignore_ascii_case("msspace")
+                        && attr.value.trim().trim_matches('\'').parse::<i64>() != Ok(0)
+                }) {
+                    return MutationResult::conflict(
+                        "aggregate msspace must not be specified without mstype".to_string(),
+                    );
                 }
             }
         }
@@ -255,7 +263,15 @@ impl AnalysisState {
             .map(|attr| attr.value.trim().to_string());
         let (derived_return_type, derived_return_type_id) = match finalfunc_raw.as_deref() {
             Some(ff_name) => {
-                if let Some(routine_id) = self.resolve_unique_routine_by_name(ff_name)
+                let stype_sig = stype_raw
+                    .as_deref()
+                    .map(|ty| self.canonical_cast_type(ty))
+                    .unwrap_or_default();
+                let routine_id = (!stype_sig.is_empty())
+                    .then(|| self.resolve_internal_routine_id(ff_name, &stype_sig))
+                    .flatten()
+                    .or_else(|| self.resolve_unique_routine_by_name(ff_name));
+                if let Some(routine_id) = routine_id
                     && let Some(FunctionOverlay::Present(ff_state)) =
                         self.local.functions.get(&routine_id)
                 {
@@ -264,12 +280,7 @@ impl AnalysisState {
                         ff_state.return_type_id.clone(),
                     )
                 } else {
-                    (
-                        stype_raw.clone().unwrap_or_default(),
-                        stype_raw
-                            .as_deref()
-                            .and_then(|ty| self.resolve_type_reference(ty)),
-                    )
+                    (String::new(), None)
                 }
             }
             None => (
@@ -445,15 +456,19 @@ impl AnalysisState {
                 return true;
             }
             if name.schema == "pg_catalog" {
-                return crate::_internal::model::builtin_routine::is_builtin_pg_catalog_routine(
+                return crate::_internal::model::builtin_routine::is_builtin_pg_catalog_routine_for_version(
                     bare,
+                    self.pg_version().num(),
                 ) || self.local.aggregates.signatures(bare).is_some()
                     || self.builtin_types().resolve(bare).is_some();
             }
             return false;
         }
         self.routine_named(bare)
-            || crate::_internal::model::builtin_routine::is_builtin_pg_catalog_routine(bare)
+            || crate::_internal::model::builtin_routine::is_builtin_pg_catalog_routine_for_version(
+                bare,
+                self.pg_version().num(),
+            )
             || self.local.aggregates.signatures(bare).is_some()
             || self.resolve_type_reference(bare).is_some()
             || self.builtin_types().resolve(bare).is_some()
@@ -513,43 +528,7 @@ impl AnalysisState {
             .into_iter()
             .map(|(type_id, _)| type_id)
             .collect();
-        let stats_to_drop: Vec<ObjectId> = self
-            .local
-            .graph
-            .statistics_for_function(id)
-            .into_iter()
-            .map(|e| e.dependent.clone())
-            .collect();
         self.drop_routine_with_edges(id);
-        if !stats_to_drop.is_empty() {
-            for stats_id in &stats_to_drop {
-                let owner_table = self.local.relations.iter().find_map(|(t_id, overlay)| {
-                    if let RelationOverlay::Present(rel) = overlay
-                        && rel.extended_statistics.contains_key(stats_id)
-                    {
-                        Some(t_id.clone())
-                    } else {
-                        None
-                    }
-                });
-                if let Some(t_id) = owner_table {
-                    self.snapshot_relation(&t_id);
-                    if let Some(RelationOverlay::Present(rel)) = self.local.relations.get_mut(&t_id)
-                    {
-                        rel.extended_statistics.remove(stats_id);
-                    }
-                }
-            }
-            self.snapshot_graph_full();
-            self.local.graph.retain_edges(|edge| {
-                !(stats_to_drop.contains(&edge.dependent)
-                    && matches!(
-                        edge.kind,
-                        DependencyKind::StatisticsUsesRoutine { .. }
-                            | DependencyKind::StatisticsUsesType { .. }
-                    ))
-            });
-        }
 
         // A name-only view reference is definitely cleared by this statement
         // only when every overload of its written name is being dropped.
@@ -806,45 +785,7 @@ impl AnalysisState {
                     surviving_reference = true;
                 }
             } else {
-                let stats_to_drop: Vec<ObjectId> = self
-                    .local
-                    .graph
-                    .statistics_for_function(id)
-                    .into_iter()
-                    .map(|e| e.dependent.clone())
-                    .collect();
                 self.drop_routine_with_edges(id);
-                if !stats_to_drop.is_empty() {
-                    for stats_id in &stats_to_drop {
-                        let owner_table =
-                            self.local.relations.iter().find_map(|(t_id, overlay)| {
-                                if let RelationOverlay::Present(rel) = overlay
-                                    && rel.extended_statistics.contains_key(stats_id)
-                                {
-                                    Some(t_id.clone())
-                                } else {
-                                    None
-                                }
-                            });
-                        if let Some(t_id) = owner_table {
-                            self.snapshot_relation(&t_id);
-                            if let Some(RelationOverlay::Present(rel)) =
-                                self.local.relations.get_mut(&t_id)
-                            {
-                                rel.extended_statistics.remove(stats_id);
-                            }
-                        }
-                    }
-                    self.snapshot_graph_full();
-                    self.local.graph.retain_edges(|edge| {
-                        !(stats_to_drop.contains(&edge.dependent)
-                            && matches!(
-                                edge.kind,
-                                DependencyKind::StatisticsUsesRoutine { .. }
-                                    | DependencyKind::StatisticsUsesType { .. }
-                            ))
-                    });
-                }
             }
         }
         if surviving_reference {
@@ -1007,7 +948,7 @@ impl AnalysisState {
                     if rel_dep.relation.schema == "pg_catalog" {
                         if !crate::_internal::model::builtin_routine::is_pg_catalog_relation_name_for_version(
                             &rel_dep.relation.name,
-                            self.pg_version_num,
+                            self.pg_version().num(),
                         ) {
                             return Err(MutationResult::conflict(format!(
                                 "relation \"{}\" does not exist",
@@ -1020,7 +961,7 @@ impl AnalysisState {
                     )
                         && !crate::_internal::model::builtin_routine::is_pg_catalog_relation_name_for_version(
                             &rel_dep.relation.name,
-                            self.pg_version_num,
+                            self.pg_version().num(),
                         )
                     {
                         return Err(MutationResult::conflict(format!(
@@ -1495,45 +1436,7 @@ impl AnalysisState {
                     surviving_reference = true;
                 }
             } else {
-                let stats_to_drop: Vec<ObjectId> = self
-                    .local
-                    .graph
-                    .statistics_for_function(id)
-                    .into_iter()
-                    .map(|e| e.dependent.clone())
-                    .collect();
                 self.drop_routine_with_edges(id);
-                if !stats_to_drop.is_empty() {
-                    for stats_id in &stats_to_drop {
-                        let owner_table =
-                            self.local.relations.iter().find_map(|(t_id, overlay)| {
-                                if let RelationOverlay::Present(rel) = overlay
-                                    && rel.extended_statistics.contains_key(stats_id)
-                                {
-                                    Some(t_id.clone())
-                                } else {
-                                    None
-                                }
-                            });
-                        if let Some(t_id) = owner_table {
-                            self.snapshot_relation(&t_id);
-                            if let Some(RelationOverlay::Present(rel)) =
-                                self.local.relations.get_mut(&t_id)
-                            {
-                                rel.extended_statistics.remove(stats_id);
-                            }
-                        }
-                    }
-                    self.snapshot_graph_full();
-                    self.local.graph.retain_edges(|edge| {
-                        !(stats_to_drop.contains(&edge.dependent)
-                            && matches!(
-                                edge.kind,
-                                DependencyKind::StatisticsUsesRoutine { .. }
-                                    | DependencyKind::StatisticsUsesType { .. }
-                            ))
-                    });
-                }
             }
         }
         if !cascade_types.is_empty() {

@@ -36,6 +36,213 @@ pub(crate) fn is_builtin_pg_catalog_routine(name: &str) -> bool {
     BUILTIN_PG_CATALOG_ROUTINES.binary_search(&name).is_ok()
 }
 
+pub(crate) fn is_builtin_pg_catalog_routine_for_version(
+    name: &str,
+    pg_version_num: Option<u32>,
+) -> bool {
+    if !is_builtin_pg_catalog_routine(name) {
+        return false;
+    }
+    let version = pg_version_num.unwrap_or(180_000);
+    let min_version = match name {
+        "any_value_transfn"
+        | "array_agg_array_combine"
+        | "array_agg_array_deserialize"
+        | "array_agg_array_serialize"
+        | "array_agg_combine"
+        | "array_agg_deserialize"
+        | "array_agg_serialize"
+        | "array_sample"
+        | "array_shuffle"
+        | "binary_upgrade_set_next_heap_relfilenode"
+        | "binary_upgrade_set_next_index_relfilenode"
+        | "binary_upgrade_set_next_pg_tablespace_oid"
+        | "binary_upgrade_set_next_toast_relfilenode"
+        | "date_add"
+        | "date_subtract"
+        | "erf"
+        | "erfc"
+        | "has_parameter_privilege"
+        | "int8inc_support"
+        | "json_agg_strict_transfn"
+        | "json_object_agg_strict_transfn"
+        | "json_object_agg_unique_strict_transfn"
+        | "json_object_agg_unique_transfn"
+        | "jsonb_agg_strict_transfn"
+        | "jsonb_object_agg_strict_transfn"
+        | "jsonb_object_agg_unique_strict_transfn"
+        | "jsonb_object_agg_unique_transfn"
+        | "multirange_agg_finalfn"
+        | "multirange_agg_transfn"
+        | "pg_backup_start"
+        | "pg_backup_stop"
+        | "pg_database_collation_actual_version"
+        | "pg_get_wal_resource_managers"
+        | "pg_ident_file_mappings"
+        | "pg_input_error_info"
+        | "pg_input_is_valid"
+        | "pg_log_standby_snapshot"
+        | "pg_ls_logicalmapdir"
+        | "pg_ls_logicalsnapdir"
+        | "pg_ls_replslotdir"
+        | "pg_settings_get_flags"
+        | "pg_split_walfile_name"
+        | "pg_stat_force_next_flush"
+        | "pg_stat_get_backend_subxact"
+        | "pg_stat_get_db_conflict_logicalslot"
+        | "pg_stat_get_io"
+        | "pg_stat_get_lastscan"
+        | "pg_stat_get_recovery_prefetch"
+        | "pg_stat_get_subscription_stats"
+        | "pg_stat_get_tuples_newpage_updated"
+        | "pg_stat_get_xact_tuples_newpage_updated"
+        | "pg_stat_have_stats"
+        | "pg_stat_reset_subscription_stats"
+        | "pg_stop_making_pinned_objects"
+        | "random_normal"
+        | "regexp_count"
+        | "regexp_instr"
+        | "regexp_like"
+        | "regexp_substr"
+        | "string_agg_combine"
+        | "string_agg_deserialize"
+        | "string_agg_serialize"
+        | "system_user"
+        | "text_starts_with_support"
+        | "window_cume_dist_support"
+        | "window_dense_rank_support"
+        | "window_ntile_support"
+        | "window_percent_rank_support"
+        | "window_rank_support"
+        | "window_row_number_support"
+        | "xid8_larger"
+        | "xid8_smaller" => 150_000,
+        "binary_upgrade_add_sub_rel_state"
+        | "binary_upgrade_logical_slot_has_caught_up"
+        | "binary_upgrade_replorigin_advance"
+        | "elem_contained_by_range_support"
+        | "icu_unicode_version"
+        | "interval_avg_accum"
+        | "interval_avg_accum_inv"
+        | "interval_avg_combine"
+        | "interval_avg_deserialize"
+        | "interval_avg_serialize"
+        | "interval_sum"
+        | "jsonb_populate_record_valid"
+        | "pg_available_wal_summaries"
+        | "pg_basetype"
+        | "pg_column_toast_chunk_id"
+        | "pg_get_wait_events"
+        | "pg_get_wal_summarizer_state"
+        | "pg_stat_get_checkpointer_buffers_written"
+        | "pg_stat_get_checkpointer_num_requested"
+        | "pg_stat_get_checkpointer_num_timed"
+        | "pg_stat_get_checkpointer_restartpoints_performed"
+        | "pg_stat_get_checkpointer_restartpoints_requested"
+        | "pg_stat_get_checkpointer_restartpoints_timed"
+        | "pg_stat_get_checkpointer_stat_reset_time"
+        | "pg_stat_get_checkpointer_sync_time"
+        | "pg_stat_get_checkpointer_write_time"
+        | "pg_sync_replication_slots"
+        | "pg_wal_summary_contents"
+        | "range_contains_elem_support"
+        | "to_bin"
+        | "to_oct"
+        | "to_regtypemod"
+        | "unicode_assigned"
+        | "unicode_version"
+        | "uuid_extract_timestamp"
+        | "uuid_extract_version"
+        | "xmltext" => 170_000,
+        "array_append_support"
+        | "array_prepend_support"
+        | "array_reverse"
+        | "array_sort"
+        | "array_subscript_handler_support"
+        | "btboolskipsupport"
+        | "btcharskipsupport"
+        | "btint2skipsupport"
+        | "btint4skipsupport"
+        | "btint8skipsupport"
+        | "btoidskipsupport"
+        | "bytea"
+        | "bytea_larger"
+        | "bytea_smaller"
+        | "casefold"
+        | "crc32"
+        | "crc32c"
+        | "date_skipsupport"
+        | "gamma"
+        | "generate_series_numeric_support"
+        | "generate_series_timestamp_support"
+        | "gist_translate_cmptype_common"
+        | "has_largeobject_privilege"
+        | "hashbool"
+        | "hashboolextended"
+        | "hashbytea"
+        | "hashbyteaextended"
+        | "hashcid"
+        | "hashcidextended"
+        | "hashdate"
+        | "hashdateextended"
+        | "hashxid"
+        | "hashxid8"
+        | "hashxid8extended"
+        | "hashxidextended"
+        | "lgamma"
+        | "pg_clear_attribute_stats"
+        | "pg_clear_relation_stats"
+        | "pg_get_acl"
+        | "pg_get_aios"
+        | "pg_get_loaded_modules"
+        | "pg_get_sequence_data"
+        | "pg_get_shmem_allocations_numa"
+        | "pg_ls_summariesdir"
+        | "pg_numa_available"
+        | "pg_restore_attribute_stats"
+        | "pg_restore_relation_stats"
+        | "pg_stat_get_backend_io"
+        | "pg_stat_get_backend_wal"
+        | "pg_stat_get_checkpointer_num_performed"
+        | "pg_stat_get_checkpointer_slru_written"
+        | "pg_stat_get_db_parallel_workers_launched"
+        | "pg_stat_get_db_parallel_workers_to_launch"
+        | "pg_stat_get_total_analyze_time"
+        | "pg_stat_get_total_autoanalyze_time"
+        | "pg_stat_get_total_autovacuum_time"
+        | "pg_stat_get_total_vacuum_time"
+        | "pg_stat_reset_backend_stats"
+        | "pg_timezone_abbrevs_abbrevs"
+        | "pg_timezone_abbrevs_zone"
+        | "range_sortsupport"
+        | "record_larger"
+        | "record_smaller"
+        | "timestamp_skipsupport"
+        | "timestamptz_hash"
+        | "timestamptz_hash_extended"
+        | "uuid_skipsupport"
+        | "uuidv4"
+        | "uuidv7" => 180_000,
+        _ => 140_000,
+    };
+    version >= min_version
+}
+
+pub(crate) fn builtin_pg_catalog_routine_has_arity(
+    name: &str,
+    arity: usize,
+    pg_version_num: Option<u32>,
+) -> bool {
+    if !is_builtin_pg_catalog_routine_for_version(name, pg_version_num) {
+        return false;
+    }
+    let Ok(idx) = BUILTIN_PG_CATALOG_ROUTINES.binary_search(&name) else {
+        return false;
+    };
+    let bit = 1u32 << arity.min(31);
+    (BUILTIN_PG_CATALOG_ROUTINE_ARITIES[idx] & bit) != 0
+}
+
 pub(crate) fn is_pg_catalog_relation_name(name: &str) -> bool {
     BUILTIN_PG_CATALOG_RELATIONS.binary_search(&name).is_ok()
 }
@@ -892,6 +1099,186 @@ const BUILTIN_PG_CATALOG_ROUTINES: &[&str] = &[
     "xml_send", "xmlagg", "xmlcomment", "xmlconcat2",
     "xmlexists", "xmltext", "xmlvalidate", "xpath",
     "xpath_exists",
+];
+
+#[rustfmt::skip]
+const BUILTIN_PG_CATALOG_ROUTINE_ARITIES: &[u32] = &[
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 4, 4,
+    2, 4, 4, 2, 2, 4, 2, 2, 2, 6, 2, 2, 2, 4294967295, 4, 2,
+    2, 2, 2, 2, 2, 2, 2, 2, 2, 8, 2, 2, 2, 8, 2, 2,
+    2, 2, 2, 8, 2, 2, 2, 8, 2, 4, 2, 32, 16, 4294967295, 4, 4,
+    4, 2, 4, 4, 4, 4, 2, 4, 4, 2, 4, 2, 4, 12, 4, 4,
+    8, 4, 4, 4, 4, 4, 2, 4, 2, 12, 4, 4, 2, 8, 4, 8,
+    2, 4, 2, 2, 4, 14, 2, 2, 6, 12, 2, 2, 2, 4, 4, 4,
+    32, 16, 4, 2, 2, 2, 2, 2, 4, 4, 2, 2, 4294967295, 2, 64, 64,
+    64, 16, 128, 2, 4, 8, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+    2, 2, 2, 2, 12, 4294967295, 2, 8, 2, 4294967295, 2, 8, 2, 4294967295, 4, 4,
+    4, 4, 4, 4, 4, 4, 4, 2, 4, 4, 4, 2, 2, 4, 2, 4,
+    4, 2, 4294967295, 2, 4294967295, 4, 4, 4, 4, 2, 4, 4, 4, 4, 2, 2,
+    2, 4, 6, 4, 4, 4, 4, 4, 2, 4, 4, 4, 4, 4, 4, 4,
+    4, 2, 4, 4, 4, 4, 4, 2, 4, 4, 4, 4, 4, 2, 4, 4,
+    2, 4, 10, 4, 4, 4, 4, 4, 4, 2, 4, 4, 4, 4, 4, 4,
+    4, 4, 8, 4, 4, 4, 4, 4, 2, 8, 4, 4, 2, 2, 2, 16,
+    16, 2, 2, 2, 2, 2, 2, 8, 4, 16, 8, 2, 8, 16, 8, 16,
+    16, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4,
+    4, 4, 2, 2, 2, 2, 2, 2, 8, 2, 8, 2, 4, 2, 2, 4,
+    4, 2, 4, 2, 4, 2, 2, 4, 4, 2, 4, 4, 2, 2, 4, 4,
+    4, 2, 2, 4, 4, 4, 2, 2, 4, 4, 4, 2, 2, 4, 2, 4,
+    4, 2, 2, 4, 4, 4, 6, 4, 2, 4, 4, 2, 4, 2, 2, 4,
+    4, 2, 2, 8, 4, 4, 4, 4, 4, 2, 4, 4, 4, 4, 4, 2,
+    2, 2, 2, 2, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 2, 4,
+    4, 4, 4, 4, 4, 4, 4, 4, 2, 4, 2, 2, 2, 4, 4, 2,
+    2, 2, 2, 2, 2, 2, 4, 4, 4, 2, 4, 4, 4, 2, 2, 2,
+    2, 4, 2, 2, 2, 2, 2, 2, 2, 2, 2, 6, 4, 4, 4, 2,
+    4, 4, 4, 4, 4, 4, 4, 4, 2, 4, 4, 4, 4, 4, 2, 4,
+    4, 4, 4, 4, 2, 4, 4, 2, 4, 1, 4, 4, 4, 4, 4, 4,
+    4, 4, 4, 2, 4, 32, 16, 8, 4, 4, 4294967295, 2, 2, 2, 2, 2,
+    4294967295, 4294967295, 4294967295, 2, 2, 2, 2, 2, 2, 1, 4, 1, 1, 1, 2, 6,
+    1, 4, 2, 32, 16, 8, 8, 8, 2, 12, 8, 4, 4, 4, 4, 4,
+    4, 4, 4, 4, 4, 4, 4, 2, 4, 4, 4, 4, 4, 4, 4, 4,
+    4, 4, 4, 4, 4, 2, 4, 4, 4, 2, 2, 2, 4, 2, 12, 12,
+    3, 12, 2, 4, 4, 4, 2, 4, 2, 1, 4, 2, 2, 2, 2, 16,
+    4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4,
+    4, 4, 4, 4, 4, 2, 2, 8, 8, 4, 2, 2, 16, 2, 16, 2,
+    2, 16, 2, 4, 4, 2, 4, 4, 4, 2, 4, 4, 4, 4, 2, 4,
+    4, 4, 2, 6, 4, 2, 4, 32, 16, 2, 2, 64, 64, 64, 64, 64,
+    64, 64, 64, 64, 64, 64, 64, 2, 2, 4294967295, 2, 4, 2, 2, 2, 2,
+    2, 2, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 2, 4, 4,
+    4, 4, 2, 4, 4, 4, 4, 4, 4, 2, 4, 2, 2, 4, 2, 2,
+    2, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 2, 4, 2, 2,
+    2, 8, 2, 2, 4, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+    4, 4, 4, 4, 2, 4, 4, 4, 4, 4, 4, 2, 4, 2, 2, 4,
+    2, 2, 2, 4, 4, 2, 2, 2, 6, 4, 2, 64, 64, 4, 1, 28,
+    2, 2, 2, 2, 12, 4, 4, 1, 1, 1, 2, 16, 4, 4, 256, 256,
+    8, 8, 128, 128, 160, 12, 128, 128, 320, 128, 256, 12, 128, 2, 128, 32,
+    32, 8, 4, 8, 4, 2, 32, 32, 2, 32, 32, 2, 2, 2, 32, 32,
+    2, 2, 2, 32, 8, 4, 8, 4, 2, 32, 2, 2, 8, 4, 8, 4,
+    2, 2, 12, 24, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12,
+    2, 4, 2, 4, 2, 4, 2, 4, 2, 4, 2, 4, 2, 4, 2, 4,
+    2, 4, 2, 4, 2, 4, 2, 4, 2, 4, 2, 4, 2, 4, 2, 2,
+    4, 2, 4, 2, 4, 2, 4, 2, 2, 4, 4, 2, 4, 2, 4, 2,
+    4, 2, 4, 2, 4, 2, 4, 2, 2, 4, 4, 2, 2, 2, 2, 32,
+    16, 32, 16, 32, 16, 32, 16, 1, 32, 2, 2, 1, 1, 2, 32, 2,
+    8, 4, 8, 4, 2, 4, 2, 2, 4, 2, 1, 1, 4, 4, 4, 4,
+    4, 4, 4, 4, 2, 4, 4, 2, 2, 4, 4, 4, 4, 4, 4, 4,
+    4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4,
+    4, 4, 4, 2, 4, 4, 4, 4, 4, 2, 2, 4, 4, 4, 4, 4,
+    4, 4, 2, 4, 2, 4, 2, 2, 4, 4, 4, 2, 2, 2, 2, 2,
+    2, 4, 2, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4,
+    4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 2, 4,
+    4, 4, 4, 4, 2, 2, 4, 4, 4, 4, 4, 4, 3, 4, 2, 4,
+    2, 4, 12, 2, 4, 2, 2, 4, 4, 4, 2, 2, 4, 2, 4, 4,
+    4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4,
+    4, 4, 4, 4, 2, 4, 4, 4, 4, 2, 4, 4, 2, 4, 2, 4,
+    4, 4, 4, 4, 2, 2, 4, 8, 2, 4, 4, 4, 4, 4, 4, 3,
+    4, 2, 4, 2, 4, 4, 12, 2, 4, 2, 2, 4, 4, 4, 2, 2,
+    4, 4, 4, 4, 4, 2, 2, 6, 4, 4, 2, 4, 4, 4, 4, 2,
+    4, 4, 4, 4, 4, 4, 2, 4, 8, 4, 4, 4, 4, 4, 4, 2,
+    4, 4, 4, 4, 4, 4, 8, 2, 4, 2, 2, 2, 2, 2, 4, 2,
+    2, 2, 6, 64, 64, 64, 64, 64, 64, 2, 4, 4, 6, 64, 4294967295, 2,
+    4294967295, 4, 4, 4, 4, 2, 2, 2, 3, 3, 2, 2, 4, 4, 2, 6,
+    4294967295, 2, 4294967295, 8, 8, 4294967295, 4294967295, 8, 8, 4, 4, 2, 2, 8, 8, 2,
+    2, 4, 2, 2, 12, 2, 4294967295, 2, 4294967295, 4, 4, 4, 4, 2, 2, 2,
+    3, 3, 4, 4, 4, 4, 4, 4, 2, 2, 4, 4, 4, 4, 4, 4,
+    4, 4, 2, 4, 2, 16, 4, 4, 4, 6, 4294967295, 2, 4294967295, 8, 8, 4294967295,
+    4294967295, 8, 8, 4, 4, 2, 2, 16, 4, 16, 16, 4, 16, 16, 16, 16,
+    16, 16, 16, 4, 4, 4, 2, 2, 2, 16, 32, 4, 2, 2, 2, 12,
+    2, 2, 2, 2, 2, 2, 2, 2, 64, 64, 64, 64, 64, 64, 14, 2,
+    2, 2, 1, 64, 64, 64, 64, 64, 4, 14, 4, 6, 2, 4, 4, 32,
+    16, 4, 4, 4, 2, 2, 4, 4, 2, 4, 4, 2, 2, 2, 2, 2,
+    2, 2, 4, 4, 10, 6, 8, 8, 4, 8, 2, 2, 4, 4, 2, 6,
+    2, 4, 2, 2, 2, 4, 12, 6, 2, 4, 4, 4, 4, 2, 2, 4,
+    4, 4, 2, 4, 4, 2, 4, 4, 2, 2, 2, 6, 2, 2, 4, 4,
+    4, 4, 4, 2, 4, 4, 4, 2, 4, 2, 2, 2, 2, 4, 4, 4,
+    4, 4, 2, 4, 4, 4, 2, 4, 2, 2, 2, 2, 8, 128, 8, 64,
+    192, 16, 2, 32, 16, 4294967295, 2, 64, 64, 64, 64, 64, 64, 64, 64, 64,
+    64, 64, 64, 64, 64, 64, 4294967295, 2, 4, 4294967295, 4, 2, 4, 2, 4, 4,
+    4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 2, 32,
+    4, 8, 4, 4, 4, 4, 4, 4, 2, 4, 4, 4, 4, 4, 4, 8,
+    2, 2, 4, 16, 2, 2, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4,
+    4, 2, 4, 4, 4, 4, 4, 4, 4, 4, 2, 2, 4, 4, 2, 32,
+    16, 2, 2, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 2, 4, 4,
+    2, 4, 4, 32, 16, 2, 32, 16, 4, 4, 1, 2, 4, 2, 2, 2,
+    6, 2, 4, 4, 4, 2, 4, 4, 4, 2, 4, 4, 4, 4, 4, 4,
+    2, 4, 4, 8, 2, 4, 4, 2, 4, 4, 4, 4, 4, 2, 4, 2,
+    4, 4, 2, 2, 2, 2, 2, 2, 4, 8, 2, 2, 4, 2, 2, 2,
+    2, 4, 2, 2, 2, 2, 2, 2, 2, 2, 3, 2, 12, 4, 6, 2,
+    2, 4, 4, 4, 2, 4, 4, 4, 4, 2, 2, 2, 4, 4, 4, 4,
+    2, 4, 4, 4, 2, 2, 2, 2, 4, 4, 4, 4, 4, 4, 4, 4,
+    16, 24, 4, 2, 4, 4, 2, 4, 4, 4, 2, 4, 2, 4, 4, 4,
+    4, 4, 4, 2, 2, 2, 2, 4, 2, 1, 4, 4294967295, 4, 4, 4, 4,
+    4294967295, 8, 8, 6, 6, 6, 1, 6, 6, 6, 1, 1, 1, 1, 4, 1,
+    2, 2, 2, 2, 2, 16, 4, 1, 2, 2, 2, 2, 8, 2, 2, 1,
+    1, 1, 1, 1, 1, 2, 28, 12, 32, 8, 2, 3, 1, 1, 1, 1,
+    1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 8, 2, 2,
+    2, 1, 1, 1, 1, 1, 4, 2, 4, 2, 8, 1, 1, 1, 6, 12,
+    4, 2, 2, 2, 2, 2, 10, 1, 1, 2, 8, 2, 2, 2, 2, 1,
+    6, 2, 4, 1, 1, 2, 2, 2, 6, 2, 6, 1, 1, 1, 1, 12,
+    1, 1, 8, 8, 2, 8, 4, 4, 4, 2, 4, 4, 1, 1, 2, 1,
+    4, 1, 1, 1, 1, 1, 1, 1, 2, 1, 16, 16, 16, 16, 16, 1,
+    10, 1, 1, 1, 2, 1, 3, 1, 2, 4, 4, 4, 4, 2, 4, 2,
+    4, 4, 4, 4, 4, 4, 2, 4, 2, 2, 4, 2, 2, 2, 2, 2,
+    1, 2, 2, 2, 2, 8, 2, 2, 2, 2, 1, 4, 1, 2, 2, 2,
+    2, 2, 2, 2, 1, 1, 1, 4, 30, 30, 8, 2, 2, 2, 4, 6,
+    1, 4, 2, 2, 2, 4, 1, 2, 1, 2, 1, 4, 4, 2, 2, 1,
+    1, 2, 2, 2, 2, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2,
+    2, 2, 2, 2, 2, 8, 1, 6, 1, 2, 2, 1, 2, 2, 2, 2,
+    2, 2, 2, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 1, 1,
+    1, 1, 1, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 2, 2, 2,
+    2, 2, 2, 2, 2, 2, 1, 2, 1, 1, 2, 2, 2, 2, 2, 2,
+    2, 2, 2, 2, 2, 2, 2, 2, 1, 1, 1, 2, 2, 2, 2, 2,
+    2, 2, 2, 2, 2, 2, 2, 2, 8, 1, 2, 2, 2, 2, 2, 2,
+    2, 2, 5, 1, 1, 1, 2, 2, 2, 2, 2, 4, 1, 1, 1, 1,
+    2, 1, 6, 6, 6, 6, 2, 2, 2, 2, 2, 2, 4, 4, 1, 1,
+    8, 2, 2, 2, 2, 2, 6, 1, 6, 1, 2, 2, 6, 4, 4, 4,
+    4, 4, 4, 4, 2, 4, 4, 4, 2, 2, 4, 2, 4, 4, 4, 4,
+    2, 4, 4, 4, 4, 2, 4, 2, 2, 4, 4, 4, 4, 4, 2, 4,
+    4, 2, 6, 2, 4, 32, 16, 4, 4, 4, 32, 16, 2, 8, 2, 8,
+    4, 4, 4, 16, 16, 16, 2, 2, 2, 2, 2, 2, 5, 4, 4, 4,
+    4, 4, 4294967295, 4, 4, 4, 4, 4, 4, 4, 4, 4, 2, 4, 4, 4,
+    32, 8, 4, 8, 4, 4, 8, 4, 4294967295, 4, 4, 4, 6, 4, 4, 2,
+    4, 4, 4, 4, 4, 4, 8, 2, 2, 2, 4, 16, 1, 4, 2, 4,
+    4, 4, 4, 4, 4, 4, 4, 4, 8, 4, 4, 4, 4, 2, 8, 2,
+    4, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+    2, 2, 32, 16, 32, 16, 28, 252, 12, 12, 12, 120, 12, 12, 124, 2,
+    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+    2, 2, 2, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 2, 2, 2, 2,
+    2, 2, 2, 2, 4, 8, 2, 4, 6, 1, 2, 6, 12, 6, 16, 32,
+    16, 32, 16, 32, 16, 32, 16, 2, 16, 16, 16, 1, 8, 8, 8, 4,
+    2, 12, 12, 2, 2, 2, 2, 2, 2, 64, 64, 4, 2, 4, 6, 2,
+    2, 2, 64, 64, 64, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4,
+    2, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4,
+    2, 8, 2, 4, 1, 4294967295, 4294967295, 4294967295, 4294967295, 4, 4, 2, 2, 8, 12, 12,
+    2, 4, 12, 12, 4294967295, 1, 2, 1, 2, 2, 16, 16, 16, 2, 2, 2,
+    2, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 2, 4, 4, 4, 4,
+    4, 4, 4, 2, 4, 4, 2, 4, 2, 2, 4, 4, 2, 4, 4, 4,
+    4, 2, 2, 4, 2, 4, 2, 2, 16, 4, 4, 4, 2, 4, 4, 4,
+    4, 2, 2, 2, 4, 6, 4, 4, 4, 4, 2, 4, 8, 4, 4, 4,
+    4, 4, 4, 2, 4, 8, 2, 4, 2, 4, 1, 6, 4, 4, 4, 4,
+    4, 4, 4, 4, 4, 4, 4, 4, 2, 4, 8, 4, 4, 4, 4, 4,
+    4, 4, 4, 4, 4, 4, 4, 2, 4, 8, 2, 2, 4, 2, 2, 2,
+    2, 6, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 2, 4,
+    8, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 2, 4, 8,
+    2, 4, 2, 2, 2, 2, 6, 4, 4, 4, 4, 2, 4, 8, 4, 4,
+    4, 4, 4, 2, 4, 8, 2, 4, 4, 2, 2, 6, 6, 2, 4, 4,
+    2, 2, 2, 4, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 6,
+    6, 6, 1, 8, 2, 2, 4, 2, 6, 6, 4, 4, 28, 4, 4, 4,
+    4, 4, 4, 28, 28, 12, 6, 2, 2, 2, 2, 32, 16, 3, 4, 4,
+    4, 4, 4, 4, 4, 4, 4, 4, 2, 4, 12, 2, 2, 2, 2, 12,
+    4, 3, 12, 4, 4, 4, 4, 4, 4, 4, 4, 4, 2, 1, 1, 2,
+    2, 2, 2, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 4, 64,
+    2, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 64, 64, 64, 64,
+    64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 4, 4, 2,
+    2, 4, 4, 2, 4, 2, 4, 4, 4, 2, 2, 2, 2, 2, 1, 3,
+    4294967295, 4294967295, 8, 8, 2, 8, 2, 2, 4, 4, 4, 4, 4, 4, 4, 2,
+    2, 10, 2, 8, 2, 8, 2, 2, 2, 4294967295, 1, 2, 2, 2, 2, 6,
+    2, 20, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 2, 2, 2,
+    2, 2, 2, 2, 4, 4, 4, 4, 4, 4, 2, 4, 4, 4, 2, 2,
+    2, 4, 4, 2, 4, 4, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+    2, 4294967295, 2, 4, 4, 2, 4, 12, 12,
 ];
 
 #[cfg(test)]

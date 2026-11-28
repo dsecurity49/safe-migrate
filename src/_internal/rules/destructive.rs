@@ -693,18 +693,14 @@ impl Rule for GeneralCascadeRule {
             Mutation::DropRoutine(d) if d.cascade => {
                 Some((ObjectKind::Function, "routine".to_string()))
             }
-            Mutation::DropCast(d) if d.cascade => Some((
-                ObjectKind::Type,
-                format!("({} AS {})", d.source_type, d.target_type),
-            )),
-            Mutation::DropStatistics(d) if d.cascade => Some((
-                ObjectKind::Table,
-                d.ids
-                    .iter()
-                    .map(|id| id.to_string())
-                    .collect::<Vec<_>>()
-                    .join(", "),
-            )),
+            Mutation::DropCast(d)
+                if d.cascade && *context.result() != MutationResult::NoOp =>
+            {
+                Some((
+                    ObjectKind::Type,
+                    format!("({} AS {})", d.source_type, d.target_type),
+                ))
+            }
             Mutation::DropPublication(d) if d.cascade => {
                 Some((ObjectKind::Publication, d.names.join(", ")))
             }

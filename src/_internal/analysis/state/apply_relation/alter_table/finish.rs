@@ -106,7 +106,7 @@ impl AnalysisState {
         None
     }
 
-    pub(super) fn check_column_set_type_dependents(
+    pub(in crate::_internal::analysis::state) fn check_column_set_type_dependents(
         &mut self,
         table_id: &ObjectId,
         column: &str,
@@ -1549,9 +1549,14 @@ impl AnalysisState {
             let _ = self.apply_drop_relation_family(&views, true, "view");
         }
         if !cascade_routine_roots.is_empty() {
+            let mut surviving_reference = false;
             for routine_id in &cascade_routine_roots {
-                let _ =
-                    self.apply_routine_cascade_drop(routine_id, &[], &[], &cascade_routine_roots);
+                if self.apply_routine_cascade_drop(routine_id, &[], &[], &cascade_routine_roots) {
+                    surviving_reference = true;
+                }
+            }
+            if surviving_reference {
+                self.taint(EvidenceCode::UnresolvedReference, EvidenceScope::Chain);
             }
         }
         if let AlterTableActionMutation::DropColumn { name, .. } = &alter.action {

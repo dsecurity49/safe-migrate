@@ -128,6 +128,7 @@ impl AnalysisState {
         }
         self.local.casts.is_binary_coercible(&from_base, &to_canon)
             || (!self.local.casts.has_full_cast_coverage()
+                && (from_base.contains('.') || to_canon.contains('.'))
                 && self.local.casts.coerces_implicitly(&from_base, &to_canon))
     }
 
@@ -309,7 +310,7 @@ impl AnalysisState {
         if let Err(result) = self.validate_cast_type(&cast.target_type, false) {
             return result;
         }
-        let mut num_args = 0usize;
+        let mut num_args: Option<usize> = Some(0);
         let entry_method = match &cast.method {
             CastMethodMutation::WithoutFunction => {
                 let src_layout = match self.validate_binary_compatible_cast_type(&cast.source_type)
@@ -350,8 +351,9 @@ impl AnalysisState {
                                 "cast function must not return a set".to_string(),
                             );
                         }
-                        num_args = fn_state.arg_types.len();
-                        if !(1..=3).contains(&num_args) {
+                        let arg_count = fn_state.arg_types.len();
+                        num_args = Some(arg_count);
+                        if !(1..=3).contains(&arg_count) {
                             return MutationResult::conflict(
                                 "cast function must take one to three arguments".to_string(),
                             );
@@ -365,14 +367,14 @@ impl AnalysisState {
                                     .to_string(),
                             );
                         }
-                        if num_args > 1
+                        if arg_count > 1
                             && self.canonical_cast_type(&fn_state.arg_types[1]) != "integer"
                         {
                             return MutationResult::conflict(
                                 "second argument of cast function must be type integer".to_string(),
                             );
                         }
-                        if num_args > 2
+                        if arg_count > 2
                             && self.canonical_cast_type(&fn_state.arg_types[2]) != "boolean"
                         {
                             return MutationResult::conflict(
@@ -406,13 +408,14 @@ impl AnalysisState {
                         ));
                     }
                     None => {
+                        num_args = None;
                         self.taint(EvidenceCode::UnknownObjectState, EvidenceScope::Chain);
                     }
                 }
                 crate::_internal::model::cast::CastEntryMethod::WithFunction(Some(func_id.clone()))
             }
         };
-        if cast.source_type == cast.target_type && num_args < 2 {
+        if cast.source_type == cast.target_type && num_args.is_some_and(|n| n < 2) {
             return MutationResult::conflict(
                 "source data type and target data type are the same".to_string(),
             );
@@ -459,9 +462,10 @@ impl AnalysisState {
             .casts
             .has_cast(&cast.source_type, &cast.target_type)
         {
-            if crate::_internal::model::cast_fallback::is_builtin_cast(
+            if crate::_internal::model::cast_fallback::is_builtin_cast_for_version(
                 &cast.source_type,
                 &cast.target_type,
+                self.pg_version().num(),
             ) {
                 return MutationResult::conflict(format!(
                     "cannot drop cast from {} to {} because it is required by the database system",
@@ -482,6 +486,17 @@ impl AnalysisState {
             return MutationResult::Applied;
         }
         if cast.if_exists {
+            if self.baseline_is_available()
+                && (!self
+                    .baseline_coverage
+                    .has(crate::_internal::db::cache::CatalogFamily::Types)
+                    || !self.local.casts.has_full_cast_coverage())
+            {
+                self.taint(
+                    EvidenceCode::CatalogCoverageIncomplete,
+                    EvidenceScope::Chain,
+                );
+            }
             return MutationResult::NoOp;
         }
         if self

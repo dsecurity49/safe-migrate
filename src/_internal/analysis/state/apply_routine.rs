@@ -69,11 +69,44 @@ impl AnalysisState {
             Some(FunctionOverlay::Present(_)) => ObjectLookup::WrongKind,
             Some(FunctionOverlay::Dropped) => ObjectLookup::Tombstone,
             None if id.schema == "pg_catalog" => {
-                let bare = id.name.split('(').next().unwrap_or(id.name.as_str());
+                let (bare, arity) = match id.name.split_once('(') {
+                    Some((b, rest)) => {
+                        let inner = rest.trim_end_matches(')').trim();
+                        let count = if inner.is_empty() {
+                            0
+                        } else {
+                            inner.split(',').count()
+                        };
+                        (b, Some(count))
+                    }
+                    None => (id.name.as_str(), None),
+                };
                 let is_agg = self.local.aggregates.signatures(bare).is_some();
                 let is_fn =
-                    crate::_internal::model::builtin_routine::is_builtin_pg_catalog_routine(bare);
-                if (is_agg && expected(RoutineKind::Aggregate))
+                    crate::_internal::model::builtin_routine::is_builtin_pg_catalog_routine_for_version(
+                        bare,
+                        self.pg_version().num(),
+                    );
+                let arity_matches = arity.is_none_or(|n| {
+                    (is_agg
+                        && self
+                            .local
+                            .aggregates
+                            .signatures(bare)
+                            .is_some_and(|sigs| {
+                                sigs.iter()
+                                    .any(|s| s.arguments.len() == n || s.is_variadic_hypothetical())
+                            }))
+                        || (is_fn
+                            && crate::_internal::model::builtin_routine::builtin_pg_catalog_routine_has_arity(
+                                bare,
+                                n,
+                                self.pg_version().num(),
+                            ))
+                });
+                if !arity_matches {
+                    ObjectLookup::AuthoritativelyAbsent
+                } else if (is_agg && expected(RoutineKind::Aggregate))
                     || (is_fn && (expected(RoutineKind::Function) || expected(RoutineKind::Window)))
                 {
                     ObjectLookup::Unknown
@@ -445,6 +478,33 @@ impl AnalysisState {
         returns_set: bool,
         options: &[FuncOptionFact],
     ) -> Result<Vec<ObjectId>, MutationResult> {
+        let mut seen_slots = HashSet::new();
+        for option in options {
+            let slot = match option {
+                FuncOptionFact::Volatility(_) => Some("volatility"),
+                FuncOptionFact::Strict(_) => Some("strict"),
+                FuncOptionFact::Leakproof(_) => Some("leakproof"),
+                FuncOptionFact::Security(_) => Some("security"),
+                FuncOptionFact::Parallel(_) => Some("parallel"),
+                FuncOptionFact::Cost(_) => Some("cost"),
+                FuncOptionFact::Rows(_) => Some("rows"),
+                FuncOptionFact::Support(_) => Some("support"),
+                FuncOptionFact::Language(_) => Some("language"),
+                FuncOptionFact::Window => Some("window"),
+                FuncOptionFact::As { .. } => Some("as"),
+                FuncOptionFact::Set { .. }
+                | FuncOptionFact::Reset(_)
+                | FuncOptionFact::Transform
+                | FuncOptionFact::Unknown => None,
+            };
+            if let Some(slot) = slot
+                && !seen_slots.insert(slot)
+            {
+                return Err(MutationResult::conflict(
+                    "conflicting or redundant options".to_string(),
+                ));
+            }
+        }
         let mut support_functions = Vec::new();
         for option in options {
             if is_procedure
@@ -507,7 +567,7 @@ impl AnalysisState {
                         .is_none_or(|s| s.resolve() == "pg_catalog")
                         && crate::_internal::model::builtin_routine::is_builtin_pg_catalog_support_for_version(
                             &bare_name,
-                            self.pg_version_num,
+                            self.pg_version().num(),
                         );
                     match self.routine_lookup(&support_id, |kind| kind == RoutineKind::Function) {
                         RoutineLookup::Present => {
@@ -548,7 +608,7 @@ impl AnalysisState {
                 } => {
                     let key = name.to_ascii_lowercase();
                     if key == "transaction_timeout"
-                        && self.pg_version_num.unwrap_or(180_000) < 170_000
+                        && self.pg_version().num().unwrap_or(180_000) < 170_000
                     {
                         return Err(MutationResult::conflict(format!(
                             "unrecognized configuration parameter \"{name}\""
@@ -570,20 +630,23 @@ impl AnalysisState {
                                 "invalid value for parameter \"{name}\""
                             )));
                         }
-                    } else if !matches!(
+                    } else if matches!(
                         key.as_str(),
-                        "search_path"
-                            | "role"
-                            | "work_mem"
-                            | "temp_buffers"
-                            | "maintenance_work_mem"
-                            | "client_min_messages"
-                            | "log_min_messages"
-                            | "timezone"
-                            | "datestyle"
-                            | "intervalstyle"
-                            | "application_name"
-                            | "check_function_bodies"
+                        "work_mem" | "temp_buffers" | "maintenance_work_mem"
+                    ) {
+                        if !*from_current_or_default
+                            && !value
+                                .as_deref()
+                                .and_then(Self::parse_buffer_usage_limit_kb)
+                                .is_some_and(|kb| kb > 0)
+                        {
+                            return Err(MutationResult::conflict(format!(
+                                "invalid value for parameter \"{name}\""
+                            )));
+                        }
+                    } else if matches!(
+                        key.as_str(),
+                        "check_function_bodies"
                             | "row_security"
                             | "jit"
                             | "enable_seqscan"
@@ -592,9 +655,28 @@ impl AnalysisState {
                             | "enable_hashjoin"
                             | "enable_mergejoin"
                             | "enable_nestloop"
-                            | "default_transaction_isolation"
                             | "default_transaction_read_only"
                             | "default_transaction_deferrable"
+                    ) {
+                        if !*from_current_or_default
+                            && (value.is_none()
+                                || !Self::parse_analyze_boolean_opt(value.as_deref()))
+                        {
+                            return Err(MutationResult::conflict(format!(
+                                "invalid value for parameter \"{name}\""
+                            )));
+                        }
+                    } else if !matches!(
+                        key.as_str(),
+                        "search_path"
+                            | "role"
+                            | "client_min_messages"
+                            | "log_min_messages"
+                            | "timezone"
+                            | "datestyle"
+                            | "intervalstyle"
+                            | "application_name"
+                            | "default_transaction_isolation"
                     ) {
                         self.taint(EvidenceCode::UnsupportedSemantics, EvidenceScope::Chain);
                     }

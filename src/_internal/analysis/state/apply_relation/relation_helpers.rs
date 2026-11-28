@@ -52,7 +52,10 @@ impl AnalysisState {
         None
     }
 
-    pub(super) fn inherited_descendants(&self, root: &ObjectId) -> Vec<ObjectId> {
+    pub(in crate::_internal::analysis::state) fn inherited_descendants(
+        &self,
+        root: &ObjectId,
+    ) -> Vec<ObjectId> {
         let mut pending = vec![root.clone()];
         let mut visited = HashSet::from([root.clone()]);
         let mut descendants = Vec::new();

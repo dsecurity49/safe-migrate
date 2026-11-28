@@ -279,7 +279,7 @@ impl SafeMigrateEngine {
                 .collect();
             let violations =
                 self.analyze_parsed_file(filename, &normalized_sql, sql, &parsed, state)?;
-            let line_index = LineIndex::new(&normalized_sql);
+            let line_index = LineIndex::new(sql);
             findings.extend(
                 violations
                     .into_iter()
@@ -381,19 +381,9 @@ impl SafeMigrateEngine {
         sql: &str,
         state: &mut AnalysisState,
     ) -> Result<Vec<Violation>, Vec<String>> {
-        let sql = Self::normalize_execute(sql);
-        self.analyze_normalized_file(filename, &sql, state)
-    }
-
-    #[cfg(test)]
-    fn analyze_normalized_file(
-        &self,
-        filename: &str,
-        sql: &str,
-        state: &mut AnalysisState,
-    ) -> Result<Vec<Violation>, Vec<String>> {
-        let parsed = SourceFile::parse(sql);
-        self.analyze_parsed_file(filename, sql, sql, &parsed, state)
+        let normalized = Self::normalize_execute(sql);
+        let parsed = SourceFile::parse(&normalized);
+        self.analyze_parsed_file(filename, &normalized, sql, &parsed, state)
     }
 
     /// Analyze one file statement by statement. Each statement is atomic: its
@@ -864,22 +854,28 @@ impl SafeMigrateEngine {
             }
         }
 
-        if rewrite_offsets.is_empty() && alter_stats_if_exists_spans.is_empty() {
+        let has_spoofed_marker = bytes.windows(6).any(|w| w == b"/*\x1fE*/");
+        if rewrite_offsets.is_empty()
+            && alter_stats_if_exists_spans.is_empty()
+            && !has_spoofed_marker
+        {
             return std::borrow::Cow::Borrowed(sql);
         }
 
         let mut mutated = bytes.to_vec();
+        if has_spoofed_marker {
+            for idx in 0..mutated.len().saturating_sub(5) {
+                if &mutated[idx..idx + 6] == b"/*\x1fE*/" {
+                    mutated[idx + 2] = b'_';
+                }
+            }
+        }
         for offset in rewrite_offsets {
             mutated[offset..offset + b"EXECUTE".len()].copy_from_slice(b"DO     ");
         }
-        for (start, end) in alter_stats_if_exists_spans {
-            mutated[start..start + 7].copy_from_slice(b"/*IF_EX");
-            for b in &mut mutated[start + 7..end - 2] {
-                if *b != b'\n' && *b != b'\r' {
-                    *b = b' ';
-                }
-            }
-            mutated[end - 2..end].copy_from_slice(b"*/");
+        for (if_pos, exists_pos) in alter_stats_if_exists_spans {
+            mutated[if_pos..if_pos + 2].copy_from_slice(b"  ");
+            mutated[exists_pos..exists_pos + 6].copy_from_slice(b"/*\x1fE*/");
         }
         std::borrow::Cow::Owned(
             String::from_utf8(mutated)
@@ -1022,8 +1018,7 @@ fn alter_statistics_if_exists_span(bytes: &[u8], start: usize) -> Option<(usize,
     if !starts_with_keyword(bytes, exists_pos, b"EXISTS") {
         return None;
     }
-    let exists_end = exists_pos + b"EXISTS".len();
-    (exists_end - if_pos >= 9).then_some((if_pos, exists_end))
+    Some((if_pos, exists_pos))
 }
 
 fn starts_with_keyword(bytes: &[u8], start: usize, word: &[u8]) -> bool {
@@ -1100,7 +1095,7 @@ fn skip_quoted_identifier(bytes: &[u8], start: usize) -> usize {
 fn skip_line_comment(bytes: &[u8], start: usize) -> usize {
     bytes[start..]
         .iter()
-        .position(|byte| *byte == b'\n')
+        .position(|byte| *byte == b'\n' || *byte == b'\r')
         .map_or(bytes.len(), |offset| start + offset)
 }
 

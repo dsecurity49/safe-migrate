@@ -125,7 +125,7 @@ impl AnalysisState {
                     alter.action,
                     AlterTableActionMutation::SetPersistence { .. }
                 )
-                && self.pg_version_num.unwrap_or(180_000) >= 180_000)
+                && self.pg_version().num().unwrap_or(180_000) >= 180_000)
         {
             return MutationResult::conflict(format!(
                 "ALTER action cannot be performed on relation '{}'",
@@ -463,7 +463,7 @@ impl AnalysisState {
                     ));
                 }
                 if relation.persistence == *persistence
-                    || (partitioned && self.pg_version_num.unwrap_or(180_000) < 180_000)
+                    || (partitioned && self.pg_version().num().unwrap_or(180_000) < 180_000)
                 {
                     return MutationResult::NoOp;
                 }

@@ -490,14 +490,14 @@ impl Resolver {
     }
 
     /// The types a view body casts to, as identities the drop path can match.
-    fn resolve_view_column_dependencies(
+    pub(super) fn resolve_view_column_dependencies(
         deps: &[crate::_internal::analysis::facts::RoutineRelationReferenceFact],
         state: &AnalysisState,
     ) -> Vec<crate::_internal::analysis::mutations::RoutineRelationDependency> {
         let mut resolved = Vec::new();
         for dep in deps {
             let rel_id = Self::resolve_relation_lookup_name(&dep.relation, state);
-            if dep.column.as_deref() == Some("*") {
+            if dep.column.as_deref() == Some("\0*") {
                 if let Some(cols) = state.relation_columns(&rel_id)
                     && !cols.is_empty()
                 {
@@ -520,14 +520,32 @@ impl Resolver {
                 if !resolved.contains(&item) {
                     resolved.push(item);
                 }
-            } else {
-                let item = crate::_internal::analysis::mutations::RoutineRelationDependency {
-                    relation: rel_id,
-                    column: dep.column.clone(),
-                };
-                if !resolved.contains(&item) {
-                    resolved.push(item);
+                continue;
+            }
+            let mapped_col = match dep.column.as_deref().and_then(|c| c.strip_prefix("\0@")) {
+                Some(pos_str) => {
+                    if let Ok(pos) = pos_str.parse::<usize>() {
+                        if let Some(cols) = state.relation_columns(&rel_id)
+                            && !cols.is_empty()
+                        {
+                            cols.get(pos)
+                                .map(|c| c.name.clone())
+                                .or_else(|| dep.column.clone())
+                        } else {
+                            None
+                        }
+                    } else {
+                        dep.column.clone()
+                    }
                 }
+                None => dep.column.clone(),
+            };
+            let item = crate::_internal::analysis::mutations::RoutineRelationDependency {
+                relation: rel_id,
+                column: mapped_col,
+            };
+            if !resolved.contains(&item) {
+                resolved.push(item);
             }
         }
         resolved

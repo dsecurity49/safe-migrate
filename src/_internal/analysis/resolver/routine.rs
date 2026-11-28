@@ -12,7 +12,7 @@ use crate::_internal::analysis::mutations::{
     CreateAggregateMutation, CreateCastMutation, CreateFunctionMutation, CreateProcedureMutation,
     CreateStatisticsMutation, DropAggregateMutation, DropCastMutation, DropFunctionMutation,
     DropProcedureMutation, DropRoutineMutation, DropStatisticsMutation, Mutation,
-    RoutineBodyDependencies, RoutineRelationDependency, RoutineReturnExprMutation,
+    RoutineBodyDependencies, RoutineReturnExprMutation,
 };
 use crate::_internal::analysis::state::AnalysisState;
 
@@ -157,16 +157,7 @@ impl Resolver {
         deps: &RoutineBodyDependenciesFact,
         state: &AnalysisState,
     ) -> RoutineBodyDependencies {
-        let mut relations: Vec<RoutineRelationDependency> = Vec::new();
-        for rel in &deps.relations {
-            let resolved = RoutineRelationDependency {
-                relation: Self::resolve_relation_lookup_name(&rel.relation, state),
-                column: rel.column.clone(),
-            };
-            if !relations.contains(&resolved) {
-                relations.push(resolved);
-            }
-        }
+        let relations = Self::resolve_view_column_dependencies(&deps.relations, state);
         let single_source = {
             let mut distinct_rels: Vec<&crate::_internal::ast::identifiers::ObjectId> = Vec::new();
             for r in &relations {
@@ -184,12 +175,25 @@ impl Resolver {
                 RoutineReturnExprMutation::ExplicitCast(ty.clone())
             }
             RoutineReturnExprFact::Column { relation, column } => {
+                let resolved_rel = relation
+                    .as_ref()
+                    .map(|r| Self::resolve_relation_lookup_name(r, state))
+                    .or_else(|| single_source.clone());
+                let resolved_col = match (
+                    resolved_rel.as_ref(),
+                    column
+                        .strip_prefix("\0@")
+                        .and_then(|s| s.parse::<usize>().ok()),
+                ) {
+                    (Some(rel_id), Some(pos)) => state
+                        .relation_columns(rel_id)
+                        .and_then(|cols| cols.get(pos))
+                        .map_or_else(|| column.clone(), |c| c.name.clone()),
+                    _ => column.clone(),
+                };
                 RoutineReturnExprMutation::Column {
-                    relation: relation
-                        .as_ref()
-                        .map(|r| Self::resolve_relation_lookup_name(r, state))
-                        .or_else(|| single_source.clone()),
-                    column: column.clone(),
+                    relation: resolved_rel,
+                    column: resolved_col,
                 }
             }
             RoutineReturnExprFact::ParameterType(ty) => {

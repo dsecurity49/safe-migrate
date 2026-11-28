@@ -234,6 +234,42 @@ impl AnalysisState {
             self.snapshot_casts();
             self.local.casts.remove_casts_using_function(id);
         }
+        let stats_to_drop: Vec<ObjectId> = self
+            .local
+            .graph
+            .statistics_for_function(id)
+            .into_iter()
+            .map(|e| e.dependent.clone())
+            .collect();
+        if !stats_to_drop.is_empty() {
+            for stats_id in &stats_to_drop {
+                let owner_table = self.local.relations.iter().find_map(|(t_id, overlay)| {
+                    if let RelationOverlay::Present(rel) = overlay
+                        && rel.extended_statistics.contains_key(stats_id)
+                    {
+                        Some(t_id.clone())
+                    } else {
+                        None
+                    }
+                });
+                if let Some(t_id) = owner_table {
+                    self.snapshot_relation(&t_id);
+                    if let Some(RelationOverlay::Present(rel)) = self.local.relations.get_mut(&t_id)
+                    {
+                        rel.extended_statistics.remove(stats_id);
+                    }
+                }
+            }
+            self.snapshot_graph_full();
+            self.local.graph.retain_edges(|edge| {
+                !(stats_to_drop.contains(&edge.dependent)
+                    && matches!(
+                        edge.kind,
+                        DependencyKind::StatisticsUsesRoutine { .. }
+                            | DependencyKind::StatisticsUsesType { .. }
+                    ))
+            });
+        }
         self.snapshot_function(id);
         self.local.functions.insert(
             id.clone(),

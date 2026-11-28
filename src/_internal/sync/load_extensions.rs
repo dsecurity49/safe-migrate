@@ -88,12 +88,12 @@ pub(super) fn load_extensions(
                 col.collname AS collation_name,
                 CASE
                     WHEN castsrc_ns.nspname = 'pg_catalog' THEN pg_catalog.format_type(castsrc.oid, NULL)
-                    WHEN castsrc.typcategory = 'A' AND castsrc.typelem <> 0 THEN castsrc_ns.nspname || '.' || castsrc_elem.typname || '[]'
+                    WHEN castsrc.typelem <> 0 AND castsrc_elem.typarray = castsrc.oid THEN castsrc_ns.nspname || '.' || castsrc_elem.typname || '[]'
                     ELSE castsrc_ns.nspname || '.' || castsrc.typname
                 END AS cast_source,
                 CASE
                     WHEN casttgt_ns.nspname = 'pg_catalog' THEN pg_catalog.format_type(casttgt.oid, NULL)
-                    WHEN casttgt.typcategory = 'A' AND casttgt.typelem <> 0 THEN casttgt_ns.nspname || '.' || casttgt_elem.typname || '[]'
+                    WHEN casttgt.typelem <> 0 AND casttgt_elem.typarray = casttgt.oid THEN casttgt_ns.nspname || '.' || casttgt_elem.typname || '[]'
                     ELSE casttgt_ns.nspname || '.' || casttgt.typname
                 END AS cast_target
             FROM pg_extension e
