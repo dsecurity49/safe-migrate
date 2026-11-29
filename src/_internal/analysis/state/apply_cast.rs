@@ -430,6 +430,9 @@ impl AnalysisState {
                         ));
                     }
                     None if func_id.schema == "pg_catalog" || func_id.inferred_schema => {
+                        use crate::_internal::model::builtin_routine::{
+                            BuiltinCastRoutineResolution, resolve_builtin_pg_catalog_cast_routine,
+                        };
                         let (bare, parsed_args) = match func_id.name.split_once('(') {
                             Some((b, rest)) => {
                                 let inner = rest.trim_end_matches(')').trim();
@@ -442,63 +445,120 @@ impl AnalysisState {
                             }
                             None => (func_id.name.as_str(), Vec::new()),
                         };
+                        if self.local.aggregates.signatures(bare).is_some() {
+                            return MutationResult::conflict(
+                                "cast function must be a normal function".to_string(),
+                            );
+                        }
                         let pg_ver = self.pg_version().num();
-                        let is_builtin_fn = crate::_internal::model::builtin_routine::is_builtin_pg_catalog_routine_for_version(
-                            bare,
-                            pg_ver,
-                        ) && crate::_internal::model::builtin_routine::builtin_pg_catalog_routine_has_arity(
-                            bare,
-                            parsed_args.len(),
-                            pg_ver,
-                        ) && !crate::_internal::model::builtin_routine::builtin_pg_catalog_routine_rejects_arg_types(
-                            bare,
-                            &parsed_args,
-                        );
-                        if is_builtin_fn {
-                            let arg_count = parsed_args.len();
-                            num_args = Some(arg_count);
-                            if !(1..=3).contains(&arg_count) {
+                        match resolve_builtin_pg_catalog_cast_routine(bare, &parsed_args, pg_ver) {
+                            BuiltinCastRoutineResolution::SetReturning => {
                                 return MutationResult::conflict(
-                                    "cast function must take one to three arguments".to_string(),
+                                    "cast function must not return a set".to_string(),
                                 );
                             }
-                            if !self
-                                .cast_type_is_binary_coercible(&cast.source_type, parsed_args[0])
-                            {
+                            BuiltinCastRoutineResolution::NotNormalFunction => {
                                 return MutationResult::conflict(
-                                    "argument of cast function must match or be binary-coercible from source data type"
-                                        .to_string(),
+                                    "cast function must be a normal function".to_string(),
                                 );
                             }
-                            if arg_count > 1
-                                && self.canonical_cast_type(parsed_args[1]) != "integer"
-                            {
-                                return MutationResult::conflict(
-                                    "second argument of cast function must be type integer"
-                                        .to_string(),
+                            BuiltinCastRoutineResolution::Scalar { return_type } => {
+                                let arg_count = parsed_args.len();
+                                num_args = Some(arg_count);
+                                if !(1..=3).contains(&arg_count) {
+                                    return MutationResult::conflict(
+                                        "cast function must take one to three arguments"
+                                            .to_string(),
+                                    );
+                                }
+                                if !self.cast_type_is_binary_coercible(
+                                    &cast.source_type,
+                                    parsed_args[0],
+                                ) {
+                                    return MutationResult::conflict(
+                                        "argument of cast function must match or be binary-coercible from source data type"
+                                            .to_string(),
+                                    );
+                                }
+                                if arg_count > 1
+                                    && self.canonical_cast_type(parsed_args[1]) != "integer"
+                                {
+                                    return MutationResult::conflict(
+                                        "second argument of cast function must be type integer"
+                                            .to_string(),
+                                    );
+                                }
+                                if arg_count > 2
+                                    && self.canonical_cast_type(parsed_args[2]) != "boolean"
+                                {
+                                    return MutationResult::conflict(
+                                        "third argument of cast function must be type boolean"
+                                            .to_string(),
+                                    );
+                                }
+                                if !self
+                                    .cast_type_is_binary_coercible(return_type, &cast.target_type)
+                                {
+                                    return MutationResult::conflict(
+                                        "return data type of cast function must match or be binary-coercible to target data type"
+                                            .to_string(),
+                                    );
+                                }
+                            }
+                            BuiltinCastRoutineResolution::UnknownSignature => {
+                                let arg_count = parsed_args.len();
+                                num_args = Some(arg_count);
+                                if !(1..=3).contains(&arg_count) {
+                                    return MutationResult::conflict(
+                                        "cast function must take one to three arguments"
+                                            .to_string(),
+                                    );
+                                }
+                                if !self.cast_type_is_binary_coercible(
+                                    &cast.source_type,
+                                    parsed_args[0],
+                                ) {
+                                    return MutationResult::conflict(
+                                        "argument of cast function must match or be binary-coercible from source data type"
+                                            .to_string(),
+                                    );
+                                }
+                                if arg_count > 1
+                                    && self.canonical_cast_type(parsed_args[1]) != "integer"
+                                {
+                                    return MutationResult::conflict(
+                                        "second argument of cast function must be type integer"
+                                            .to_string(),
+                                    );
+                                }
+                                if arg_count > 2
+                                    && self.canonical_cast_type(parsed_args[2]) != "boolean"
+                                {
+                                    return MutationResult::conflict(
+                                        "third argument of cast function must be type boolean"
+                                            .to_string(),
+                                    );
+                                }
+                                self.taint(
+                                    EvidenceCode::UnsupportedSemantics,
+                                    EvidenceScope::Chain,
                                 );
                             }
-                            if arg_count > 2
-                                && self.canonical_cast_type(parsed_args[2]) != "boolean"
-                            {
-                                return MutationResult::conflict(
-                                    "third argument of cast function must be type boolean"
-                                        .to_string(),
-                                );
+                            BuiltinCastRoutineResolution::NoMatchingSignature => {
+                                if func_id.schema == "pg_catalog"
+                                    || self.baseline_covers_family_object(
+                                        func_id,
+                                        crate::_internal::db::cache::CatalogFamily::Routines,
+                                    )
+                                {
+                                    return MutationResult::conflict(format!(
+                                        "function '{}' does not exist",
+                                        func_id
+                                    ));
+                                }
+                                num_args = None;
+                                self.taint(EvidenceCode::UnknownObjectState, EvidenceScope::Chain);
                             }
-                        } else if func_id.schema == "pg_catalog"
-                            || self.baseline_covers_family_object(
-                                func_id,
-                                crate::_internal::db::cache::CatalogFamily::Routines,
-                            )
-                        {
-                            return MutationResult::conflict(format!(
-                                "function '{}' does not exist",
-                                func_id
-                            ));
-                        } else {
-                            num_args = None;
-                            self.taint(EvidenceCode::UnknownObjectState, EvidenceScope::Chain);
                         }
                     }
                     None if self.baseline_covers_family_object(

@@ -337,6 +337,349 @@ pub(crate) fn builtin_pg_catalog_routine_rejects_arg_types(name: &str, args: &[&
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BuiltinCastRoutineResolution {
+    Scalar { return_type: &'static str },
+    SetReturning,
+    NotNormalFunction,
+    NoMatchingSignature,
+    UnknownSignature,
+}
+
+pub(crate) fn resolve_builtin_pg_catalog_cast_routine(
+    name: &str,
+    args: &[&str],
+    pg_version_num: Option<u32>,
+) -> BuiltinCastRoutineResolution {
+    if !is_builtin_pg_catalog_routine_for_version(name, pg_version_num)
+        || !builtin_pg_catalog_routine_has_arity(name, args.len(), pg_version_num)
+        || builtin_pg_catalog_routine_rejects_arg_types(name, args)
+    {
+        return BuiltinCastRoutineResolution::NoMatchingSignature;
+    }
+    if matches!(
+        name,
+        "generate_series"
+            | "generate_subscripts"
+            | "unnest"
+            | "regexp_matches"
+            | "regexp_split_to_table"
+            | "string_to_table"
+            | "json_each"
+            | "json_each_text"
+            | "jsonb_each"
+            | "jsonb_each_text"
+            | "json_array_elements"
+            | "json_array_elements_text"
+            | "jsonb_array_elements"
+            | "jsonb_array_elements_text"
+            | "json_object_keys"
+            | "jsonb_object_keys"
+            | "json_to_recordset"
+            | "jsonb_to_recordset"
+            | "json_populate_recordset"
+            | "jsonb_populate_recordset"
+            | "ts_debug"
+            | "ts_parse"
+            | "ts_token_type"
+            | "ts_stat"
+            | "txid_snapshot_xip"
+            | "pg_ls_dir"
+            | "pg_get_keywords"
+            | "pg_show_all_settings"
+            | "pg_timezone_abbrevs"
+            | "pg_timezone_names"
+            | "pg_cursor"
+            | "pg_prepared_xact"
+            | "aclexplode"
+    ) {
+        return BuiltinCastRoutineResolution::SetReturning;
+    }
+    if matches!(
+        name,
+        "row_number"
+            | "rank"
+            | "dense_rank"
+            | "percent_rank"
+            | "cume_dist"
+            | "ntile"
+            | "lag"
+            | "lead"
+            | "first_value"
+            | "last_value"
+            | "nth_value"
+    ) {
+        return BuiltinCastRoutineResolution::NotNormalFunction;
+    }
+    match (name, args) {
+        ("abs", [arg]) => match *arg {
+            "smallint" => BuiltinCastRoutineResolution::Scalar {
+                return_type: "smallint",
+            },
+            "integer" => BuiltinCastRoutineResolution::Scalar {
+                return_type: "integer",
+            },
+            "bigint" => BuiltinCastRoutineResolution::Scalar {
+                return_type: "bigint",
+            },
+            "numeric" => BuiltinCastRoutineResolution::Scalar {
+                return_type: "numeric",
+            },
+            "real" => BuiltinCastRoutineResolution::Scalar {
+                return_type: "real",
+            },
+            "double precision" => BuiltinCastRoutineResolution::Scalar {
+                return_type: "double precision",
+            },
+            _ => BuiltinCastRoutineResolution::NoMatchingSignature,
+        },
+        (
+            "cbrt" | "acos" | "acosd" | "acosh" | "asin" | "asind" | "asinh" | "atan" | "atand"
+            | "atanh" | "cos" | "cosd" | "cosh" | "cot" | "cotd" | "degrees" | "erf" | "erfc"
+            | "gamma" | "lgamma" | "radians" | "sin" | "sind" | "sinh" | "tan" | "tand" | "tanh",
+            [arg],
+        ) => {
+            if *arg == "double precision" {
+                BuiltinCastRoutineResolution::Scalar {
+                    return_type: "double precision",
+                }
+            } else {
+                BuiltinCastRoutineResolution::NoMatchingSignature
+            }
+        }
+        (
+            "ceil" | "ceiling" | "exp" | "floor" | "ln" | "log10" | "round" | "sign" | "sqrt",
+            [arg],
+        ) => match *arg {
+            "numeric" => BuiltinCastRoutineResolution::Scalar {
+                return_type: "numeric",
+            },
+            "double precision" => BuiltinCastRoutineResolution::Scalar {
+                return_type: "double precision",
+            },
+            _ => BuiltinCastRoutineResolution::NoMatchingSignature,
+        },
+        ("trunc", [arg]) => match *arg {
+            "numeric" => BuiltinCastRoutineResolution::Scalar {
+                return_type: "numeric",
+            },
+            "double precision" => BuiltinCastRoutineResolution::Scalar {
+                return_type: "double precision",
+            },
+            "macaddr" => BuiltinCastRoutineResolution::Scalar {
+                return_type: "macaddr",
+            },
+            "macaddr8" => BuiltinCastRoutineResolution::Scalar {
+                return_type: "macaddr8",
+            },
+            _ => BuiltinCastRoutineResolution::NoMatchingSignature,
+        },
+        ("factorial", [arg]) => {
+            if *arg == "bigint" {
+                BuiltinCastRoutineResolution::Scalar {
+                    return_type: "numeric",
+                }
+            } else {
+                BuiltinCastRoutineResolution::NoMatchingSignature
+            }
+        }
+        (
+            "lower" | "upper" | "initcap" | "btrim" | "ltrim" | "rtrim" | "reverse" | "md5"
+            | "quote_ident" | "quote_literal" | "quote_nullable" | "casefold",
+            [arg],
+        ) => {
+            if *arg == "text" {
+                BuiltinCastRoutineResolution::Scalar {
+                    return_type: "text",
+                }
+            } else {
+                BuiltinCastRoutineResolution::NoMatchingSignature
+            }
+        }
+        ("length" | "octet_length" | "bit_length", [arg]) => {
+            if matches!(*arg, "text" | "bytea" | "bit" | "bit varying" | "character") {
+                BuiltinCastRoutineResolution::Scalar {
+                    return_type: "integer",
+                }
+            } else {
+                BuiltinCastRoutineResolution::NoMatchingSignature
+            }
+        }
+        ("char_length" | "character_length" | "ascii", [arg]) => {
+            if matches!(*arg, "text" | "character") {
+                BuiltinCastRoutineResolution::Scalar {
+                    return_type: "integer",
+                }
+            } else {
+                BuiltinCastRoutineResolution::NoMatchingSignature
+            }
+        }
+        ("chr", [arg]) => {
+            if *arg == "integer" {
+                BuiltinCastRoutineResolution::Scalar {
+                    return_type: "text",
+                }
+            } else {
+                BuiltinCastRoutineResolution::NoMatchingSignature
+            }
+        }
+        ("int2", [arg]) => {
+            if matches!(
+                *arg,
+                "integer" | "bigint" | "real" | "double precision" | "numeric" | "regclass" | "oid"
+            ) {
+                BuiltinCastRoutineResolution::Scalar {
+                    return_type: "smallint",
+                }
+            } else {
+                BuiltinCastRoutineResolution::NoMatchingSignature
+            }
+        }
+        ("int4", [arg]) => {
+            if matches!(
+                *arg,
+                "smallint"
+                    | "bigint"
+                    | "real"
+                    | "double precision"
+                    | "numeric"
+                    | "boolean"
+                    | "char"
+                    | "\"char\""
+                    | "bit"
+                    | "regclass"
+                    | "oid"
+            ) {
+                BuiltinCastRoutineResolution::Scalar {
+                    return_type: "integer",
+                }
+            } else {
+                BuiltinCastRoutineResolution::NoMatchingSignature
+            }
+        }
+        ("int8", [arg]) => {
+            if matches!(
+                *arg,
+                "smallint" | "integer" | "real" | "double precision" | "numeric" | "oid" | "bit"
+            ) {
+                BuiltinCastRoutineResolution::Scalar {
+                    return_type: "bigint",
+                }
+            } else {
+                BuiltinCastRoutineResolution::NoMatchingSignature
+            }
+        }
+        ("float4", [arg]) => {
+            if matches!(
+                *arg,
+                "smallint" | "integer" | "bigint" | "double precision" | "numeric"
+            ) {
+                BuiltinCastRoutineResolution::Scalar {
+                    return_type: "real",
+                }
+            } else {
+                BuiltinCastRoutineResolution::NoMatchingSignature
+            }
+        }
+        ("float8", [arg]) => {
+            if matches!(*arg, "smallint" | "integer" | "bigint" | "real" | "numeric") {
+                BuiltinCastRoutineResolution::Scalar {
+                    return_type: "double precision",
+                }
+            } else {
+                BuiltinCastRoutineResolution::NoMatchingSignature
+            }
+        }
+        ("numeric", [arg]) => {
+            if matches!(
+                *arg,
+                "smallint" | "integer" | "bigint" | "real" | "double precision"
+            ) {
+                BuiltinCastRoutineResolution::Scalar {
+                    return_type: "numeric",
+                }
+            } else {
+                BuiltinCastRoutineResolution::NoMatchingSignature
+            }
+        }
+        ("numeric", ["numeric", "integer"]) => BuiltinCastRoutineResolution::Scalar {
+            return_type: "numeric",
+        },
+        ("text", [arg]) => {
+            if matches!(
+                *arg,
+                "boolean"
+                    | "char"
+                    | "\"char\""
+                    | "character"
+                    | "name"
+                    | "xml"
+                    | "inet"
+                    | "cidr"
+                    | "macaddr"
+                    | "macaddr8"
+                    | "regclass"
+            ) {
+                BuiltinCastRoutineResolution::Scalar {
+                    return_type: "text",
+                }
+            } else {
+                BuiltinCastRoutineResolution::NoMatchingSignature
+            }
+        }
+        ("bpchar", [arg]) => {
+            if matches!(*arg, "text" | "char" | "\"char\"" | "name") {
+                BuiltinCastRoutineResolution::Scalar {
+                    return_type: "character",
+                }
+            } else {
+                BuiltinCastRoutineResolution::NoMatchingSignature
+            }
+        }
+        ("bpchar", ["character" | "character varying", "integer", "boolean"]) => {
+            BuiltinCastRoutineResolution::Scalar {
+                return_type: "character",
+            }
+        }
+        ("varchar", [arg]) => {
+            if matches!(*arg, "text" | "char" | "\"char\"" | "name") {
+                BuiltinCastRoutineResolution::Scalar {
+                    return_type: "character varying",
+                }
+            } else {
+                BuiltinCastRoutineResolution::NoMatchingSignature
+            }
+        }
+        ("varchar", ["character varying", "integer", "boolean"]) => {
+            BuiltinCastRoutineResolution::Scalar {
+                return_type: "character varying",
+            }
+        }
+        ("bool", [arg]) => {
+            if *arg == "integer" {
+                BuiltinCastRoutineResolution::Scalar {
+                    return_type: "boolean",
+                }
+            } else {
+                BuiltinCastRoutineResolution::NoMatchingSignature
+            }
+        }
+        ("date", [arg]) => {
+            if matches!(
+                *arg,
+                "timestamp without time zone" | "timestamp with time zone"
+            ) {
+                BuiltinCastRoutineResolution::Scalar {
+                    return_type: "date",
+                }
+            } else {
+                BuiltinCastRoutineResolution::NoMatchingSignature
+            }
+        }
+        _ => BuiltinCastRoutineResolution::UnknownSignature,
+    }
+}
+
 pub(crate) fn is_pg_catalog_relation_name(name: &str) -> bool {
     BUILTIN_PG_CATALOG_RELATIONS.binary_search(&name).is_ok()
 }

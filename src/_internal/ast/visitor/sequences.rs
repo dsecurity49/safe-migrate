@@ -42,7 +42,7 @@ impl AstVisitor {
                     Some(AlterSequenceActionFact::RenameTo(new_name.name))
                 }
                 ast::AlterSequenceAction::SetSchema(set_schema) => {
-                    let token = set_schema.schema_ref()?.ident_token()?;
+                    let token = set_schema.schema_ref()?.syntax().first_token()?;
                     Some(AlterSequenceActionFact::SetSchema(
                         Self::resolve_identifier_token(token.text()),
                     ))

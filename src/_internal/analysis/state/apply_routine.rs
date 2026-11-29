@@ -684,158 +684,54 @@ impl AnalysisState {
                             | "timezone"
                     ) {
                         if !*from_current_or_default {
-                            let raw_val = value
+                            use crate::_internal::analysis::settings::{
+                                GucEnumCheck, validate_routine_enum_guc,
+                            };
+                            match validate_routine_enum_guc(&key, value.as_deref().unwrap_or("")) {
+                                GucEnumCheck::Valid => {}
+                                GucEnumCheck::ValidRequiresRuntimeTzDb => {
+                                    self.taint(
+                                        EvidenceCode::UnsupportedSemantics,
+                                        EvidenceScope::Chain,
+                                    );
+                                }
+                                GucEnumCheck::Invalid => {
+                                    return Err(MutationResult::conflict(format!(
+                                        "invalid value for parameter \"{name}\""
+                                    )));
+                                }
+                            }
+                        }
+                    } else if key == "role" {
+                        if !*from_current_or_default {
+                            let role_val = value
                                 .as_deref()
                                 .unwrap_or("")
                                 .trim()
                                 .trim_matches('\'')
                                 .trim_matches('"')
                                 .trim();
-                            let lower_val = raw_val.to_ascii_lowercase();
-                            let valid = match key.as_str() {
-                                "default_transaction_isolation" => matches!(
-                                    lower_val.as_str(),
-                                    "serializable"
-                                        | "repeatable read"
-                                        | "read committed"
-                                        | "read uncommitted"
-                                ),
-                                "client_min_messages" => matches!(
-                                    lower_val.as_str(),
-                                    "debug5"
-                                        | "debug4"
-                                        | "debug3"
-                                        | "debug2"
-                                        | "debug1"
-                                        | "debug"
-                                        | "log"
-                                        | "notice"
-                                        | "warning"
-                                        | "error"
-                                ),
-                                "log_min_messages" => {
-                                    !lower_val.is_empty()
-                                        && lower_val.split(',').all(|part| {
-                                            let lvl = part
-                                                .trim()
-                                                .split_once(':')
-                                                .map_or(part.trim(), |(_, l)| l.trim());
-                                            matches!(
-                                                lvl,
-                                                "debug5"
-                                                    | "debug4"
-                                                    | "debug3"
-                                                    | "debug2"
-                                                    | "debug1"
-                                                    | "debug"
-                                                    | "info"
-                                                    | "notice"
-                                                    | "warning"
-                                                    | "error"
-                                                    | "log"
-                                                    | "fatal"
-                                                    | "panic"
-                                            )
-                                        })
-                                }
-                                "intervalstyle" => matches!(
-                                    lower_val.as_str(),
-                                    "postgres" | "postgres_verbose" | "sql_standard" | "iso_8601"
-                                ),
-                                "datestyle" => {
-                                    !lower_val.is_empty()
-                                        && lower_val
-                                            .split(|c: char| c == ',' || c.is_ascii_whitespace())
-                                            .filter(|s| !s.is_empty())
-                                            .all(|tok| {
-                                                matches!(
-                                                    tok,
-                                                    "iso"
-                                                        | "sql"
-                                                        | "postgres"
-                                                        | "german"
-                                                        | "ymd"
-                                                        | "dmy"
-                                                        | "mdy"
-                                                        | "us"
-                                                        | "european"
-                                                        | "noneuropean"
-                                                        | "default"
-                                                )
-                                            })
-                                }
-                                "timezone" => {
-                                    if matches!(
-                                        lower_val.as_str(),
-                                        "utc"
-                                            | "gmt"
-                                            | "etc/utc"
-                                            | "etc/gmt"
-                                            | "localtime"
-                                            | "cet"
-                                            | "eet"
-                                            | "wet"
-                                            | "met"
-                                            | "est"
-                                            | "edt"
-                                            | "cst"
-                                            | "cdt"
-                                            | "mst"
-                                            | "mdt"
-                                            | "pst"
-                                            | "pdt"
-                                            | "est5edt"
-                                            | "cst6cdt"
-                                            | "mst7mdt"
-                                            | "pst8pdt"
-                                            | "hst"
-                                            | "jst"
-                                            | "ist"
-                                    ) {
-                                        true
-                                    } else if let Some((region, city)) = lower_val.split_once('/') {
-                                        if !matches!(
-                                            region,
-                                            "africa"
-                                                | "america"
-                                                | "antarctica"
-                                                | "arctic"
-                                                | "asia"
-                                                | "atlantic"
-                                                | "australia"
-                                                | "brazil"
-                                                | "canada"
-                                                | "chile"
-                                                | "etc"
-                                                | "europe"
-                                                | "indian"
-                                                | "mexico"
-                                                | "pacific"
-                                                | "us"
-                                        ) || city.is_empty()
-                                            || city.contains("a_zone")
-                                        {
-                                            false
-                                        } else {
-                                            self.taint(
-                                                EvidenceCode::UnsupportedSemantics,
-                                                EvidenceScope::Chain,
-                                            );
-                                            true
-                                        }
-                                    } else {
-                                        false
+                            if role_val.is_empty() {
+                                return Err(MutationResult::conflict(
+                                    "invalid value for parameter \"role\"".to_string(),
+                                ));
+                            }
+                            if role_val != "none" {
+                                if self.local.roles_known {
+                                    if self.present_role(role_val).is_none() {
+                                        return Err(MutationResult::conflict(format!(
+                                            "role \"{role_val}\" does not exist"
+                                        )));
                                     }
+                                } else {
+                                    self.taint(
+                                        EvidenceCode::CatalogCoverageIncomplete,
+                                        EvidenceScope::Chain,
+                                    );
                                 }
-                                _ => true,
-                            };
-                            if !valid {
-                                return Err(MutationResult::conflict(format!(
-                                    "invalid value for parameter \"{name}\""
-                                )));
                             }
                         }
-                    } else if !matches!(key.as_str(), "search_path" | "role" | "application_name") {
+                    } else if !matches!(key.as_str(), "search_path" | "application_name") {
                         self.taint(EvidenceCode::UnsupportedSemantics, EvidenceScope::Chain);
                     }
                 }
@@ -843,6 +739,36 @@ impl AnalysisState {
             }
         }
         Ok(support_functions)
+    }
+
+    fn effective_routine_check_function_bodies(&self, options: &[FuncOptionFact]) -> bool {
+        let mut enabled = self.local.check_function_bodies.effective;
+        for opt in options {
+            match opt {
+                FuncOptionFact::Set {
+                    name,
+                    value,
+                    from_current_or_default,
+                } if name.eq_ignore_ascii_case("check_function_bodies") => {
+                    if *from_current_or_default {
+                        enabled = self.local.check_function_bodies.effective;
+                    } else if let Some(v) = value
+                        .as_deref()
+                        .and_then(crate::_internal::analysis::settings::parse_guc_boolean)
+                    {
+                        enabled = v;
+                    }
+                }
+                FuncOptionFact::Reset(target)
+                    if target.eq_ignore_ascii_case("check_function_bodies")
+                        || target.eq_ignore_ascii_case("all") =>
+                {
+                    enabled = self.local.check_function_bodies.default;
+                }
+                _ => {}
+            }
+        }
+        enabled
     }
 
     /// Create or replace a function, enforcing replacement identity rules.
@@ -910,7 +836,7 @@ impl AnalysisState {
             .options
             .iter()
             .any(|opt| matches!(opt, FuncOptionFact::As { .. }))
-            || self.local.check_function_bodies.effective;
+            || self.effective_routine_check_function_bodies(&function.options);
         if check_body
             && let Err(result) = self.validate_routine_body(
                 false,
@@ -1546,7 +1472,7 @@ impl AnalysisState {
             .options
             .iter()
             .any(|opt| matches!(opt, FuncOptionFact::As { .. }))
-            || self.local.check_function_bodies.effective;
+            || self.effective_routine_check_function_bodies(&procedure.options);
         if check_body
             && let Err(result) = self.validate_routine_body(
                 true,

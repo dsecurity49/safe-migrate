@@ -647,7 +647,11 @@ impl AnalysisState {
         }
     }
 
-    fn parse_memory_value_with_default_unit_kb(raw: &str, default_factor_kb: f64) -> Option<u64> {
+    fn parse_memory_value_with_default_unit_kb(
+        raw: &str,
+        default_factor_kb: f64,
+        pg_version_num: Option<u32>,
+    ) -> Option<u64> {
         let trimmed = raw.trim();
         let is_quoted = (trimmed.starts_with('\'') && trimmed.ends_with('\''))
             || (trimmed.starts_with('"') && trimmed.ends_with('"'));
@@ -655,11 +659,15 @@ impl AnalysisState {
         if s == "0" {
             return Some(0);
         }
-        let allow_underscore = !is_quoted;
+        let allow_pg16_sql_literal = !is_quoted && pg_version_num.unwrap_or(180_000) >= 160_000;
+        let allow_underscore = allow_pg16_sql_literal;
         let valid_underscores = |slice: &str| -> bool {
             !slice.starts_with('_') && !slice.ends_with('_') && !slice.contains("__")
         };
         let (num, unit) = if let Some(hex) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+            if !is_quoted && !allow_pg16_sql_literal {
+                return None;
+            }
             let digits_len = hex
                 .find(|c: char| !(c.is_ascii_hexdigit() || (allow_underscore && c == '_')))
                 .unwrap_or(hex.len());
@@ -670,20 +678,26 @@ impl AnalysisState {
             let val = u64::from_str_radix(&cleaned, 16).ok()? as f64;
             (val, hex[digits_len..].trim())
         } else if let Some(oct) = s.strip_prefix("0o").or_else(|| s.strip_prefix("0O")) {
+            if !allow_pg16_sql_literal {
+                return None;
+            }
             let digits_len = oct
                 .find(|c: char| !(matches!(c, '0'..='7') || (allow_underscore && c == '_')))
                 .unwrap_or(oct.len());
-            if digits_len == 0 || (allow_underscore && !valid_underscores(&oct[..digits_len])) {
+            if digits_len == 0 || !valid_underscores(&oct[..digits_len]) {
                 return None;
             }
             let cleaned = oct[..digits_len].replace('_', "");
             let val = u64::from_str_radix(&cleaned, 8).ok()? as f64;
             (val, oct[digits_len..].trim())
         } else if let Some(bin) = s.strip_prefix("0b").or_else(|| s.strip_prefix("0B")) {
+            if !allow_pg16_sql_literal {
+                return None;
+            }
             let digits_len = bin
                 .find(|c: char| !(matches!(c, '0' | '1') || (allow_underscore && c == '_')))
                 .unwrap_or(bin.len());
-            if digits_len == 0 || (allow_underscore && !valid_underscores(&bin[..digits_len])) {
+            if digits_len == 0 || !valid_underscores(&bin[..digits_len]) {
                 return None;
             }
             let cleaned = bin[..digits_len].replace('_', "");
@@ -716,9 +730,10 @@ impl AnalysisState {
     }
 
     pub(in crate::_internal::analysis::state) fn parse_buffer_usage_limit_kb(
+        &self,
         raw: &str,
     ) -> Option<u64> {
-        let kb = Self::parse_memory_value_with_default_unit_kb(raw, 1.0)?;
+        let kb = Self::parse_memory_value_with_default_unit_kb(raw, 1.0, self.pg_version().num())?;
         if kb == 0 || (128..=16_777_216).contains(&kb) {
             Some(kb)
         } else {
@@ -731,20 +746,24 @@ impl AnalysisState {
         key: &str,
         raw: &str,
     ) -> bool {
+        let pg_ver = self.pg_version().num();
         match key {
-            "work_mem" => Self::parse_memory_value_with_default_unit_kb(raw, 1.0)
+            "work_mem" => Self::parse_memory_value_with_default_unit_kb(raw, 1.0, pg_ver)
                 .is_some_and(|kb| (64..=2_147_483_647).contains(&kb)),
             "maintenance_work_mem" => {
-                let min_kb = if self.pg_version().num().unwrap_or(180_000) >= 170_000 {
+                let min_kb = if pg_ver.unwrap_or(180_000) >= 170_000 {
                     64
                 } else {
                     1024
                 };
-                Self::parse_memory_value_with_default_unit_kb(raw, 1.0)
+                Self::parse_memory_value_with_default_unit_kb(raw, 1.0, pg_ver)
                     .is_some_and(|kb| (min_kb..=2_147_483_647).contains(&kb))
             }
-            "temp_buffers" => Self::parse_memory_value_with_default_unit_kb(raw, 8.0)
-                .is_some_and(|kb| kb % 8 == 0 && (100..=1_073_741_823).contains(&(kb / 8))),
+            "temp_buffers" => Self::parse_memory_value_with_default_unit_kb(raw, 8.0, pg_ver)
+                .is_some_and(|kb| {
+                    let blocks = (kb as f64 / 8.0).round() as u64;
+                    (100..=1_073_741_823).contains(&blocks)
+                }),
             _ => false,
         }
     }
@@ -775,7 +794,7 @@ impl AnalysisState {
                             "buffer_usage_limit requires a value".to_string(),
                         ));
                     };
-                    if Self::parse_buffer_usage_limit_kb(val).is_none() {
+                    if self.parse_buffer_usage_limit_kb(val).is_none() {
                         return Err(MutationResult::conflict(
                             "BUFFER_USAGE_LIMIT option must be 0 or between 128 kB and 16777216 kB"
                                 .to_string(),

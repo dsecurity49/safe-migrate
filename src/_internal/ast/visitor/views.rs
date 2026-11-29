@@ -986,7 +986,7 @@ impl AstVisitor {
                 }
             }
             ast::AlterViewAction::SetSchema(ss) => {
-                let token = ss.schema_ref()?.ident_token()?;
+                let token = ss.schema_ref()?.syntax().first_token()?;
                 crate::_internal::analysis::facts::AlterViewAction::SetSchema {
                     new_schema: Self::resolve_identifier_token(token.text()),
                 }
@@ -1107,7 +1107,7 @@ impl AstVisitor {
                 }
             }
             ast::AlterMaterializedViewAction::SetSchema(ss) => {
-                let token = ss.schema_ref()?.ident_token()?;
+                let token = ss.schema_ref()?.syntax().first_token()?;
                 crate::_internal::analysis::facts::AlterMaterializedViewActionFact::SetSchema {
                     new_schema: Self::resolve_identifier_token(token.text()),
                 }

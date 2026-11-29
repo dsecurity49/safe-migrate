@@ -296,24 +296,9 @@ impl Resolver {
         let method = match &fact.method {
             CastMethodFact::WithoutFunction => CastMethodMutation::WithoutFunction,
             CastMethodFact::WithInout => CastMethodMutation::WithInout,
-            CastMethodFact::WithFunction {
-                sig,
-                has_param_list,
-            } => {
-                let id = if !has_param_list && sig.params.is_empty() {
-                    let base = Self::resolve_routine_namespace_name(&sig.name, state);
-                    let candidates: Vec<_> =
-                        state.routine_overloads_under(&base).cloned().collect();
-                    if candidates.len() == 1 {
-                        candidates[0].clone()
-                    } else {
-                        Self::resolve_routine_lookup_name(&sig.name, &sig.params, state)
-                    }
-                } else {
-                    Self::resolve_routine_lookup_name(&sig.name, &sig.params, state)
-                };
-                CastMethodMutation::WithFunction(id)
-            }
+            CastMethodFact::WithFunction { sig, .. } => CastMethodMutation::WithFunction(
+                Self::resolve_routine_lookup_name(&sig.name, &sig.params, state),
+            ),
         };
         Mutation::CreateCast(CreateCastMutation {
             source_type: Self::resolve_cast_type_identity(&fact.source_type, state),

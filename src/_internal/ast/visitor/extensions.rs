@@ -217,4 +217,290 @@ impl AstVisitor {
             ),
         }
     }
+
+    fn extract_cast_sig_types(sig: &ast::CastSig) -> Option<(String, String)> {
+        let mut types = sig.syntax().children().filter_map(ast::Type::cast);
+        let source = types.next()?.syntax().text().to_string();
+        let target = types.next()?.syntax().text().to_string();
+        Some((source, target))
+    }
+
+    pub(super) fn extract_create_cast(node: &ast::CreateCast) -> Option<StatementFact> {
+        let (source_type, target_type) = Self::extract_cast_sig_types(&node.cast_sig()?)?;
+        let method = match node.cast_method()? {
+            ast::CastMethod::WithoutFunction(_) => {
+                crate::_internal::analysis::facts::CastMethodFact::WithoutFunction
+            }
+            ast::CastMethod::WithInout(_) => {
+                crate::_internal::analysis::facts::CastMethodFact::WithInout
+            }
+            ast::CastMethod::WithFunction(wf) => {
+                let sig = wf.function_sig()?;
+                let path = sig.function_name_ref()?.path_ref()?;
+                let name = Self::path_ref_to_qualified_name(&path)?;
+                let has_param_list = sig.param_list().is_some();
+                let params = Self::extract_signature_params(sig.param_list());
+                crate::_internal::analysis::facts::CastMethodFact::WithFunction {
+                    sig: crate::_internal::analysis::facts::FunctionSigFact { name, params },
+                    has_param_list,
+                }
+            }
+        };
+        let context = match node.cast_context() {
+            Some(ast::CastContext::AsImplicit(_)) => {
+                crate::_internal::analysis::facts::CastContextFact::Implicit
+            }
+            Some(ast::CastContext::AsAssignment(_)) => {
+                crate::_internal::analysis::facts::CastContextFact::Assignment
+            }
+            None => crate::_internal::analysis::facts::CastContextFact::Explicit,
+        };
+        Some(StatementFact::CreateCast(
+            crate::_internal::analysis::facts::CreateCastFact {
+                source_type,
+                target_type,
+                method,
+                context,
+            },
+        ))
+    }
+
+    pub(super) fn extract_drop_cast(node: &ast::DropCast) -> Option<StatementFact> {
+        let (source_type, target_type) = Self::extract_cast_sig_types(&node.cast_sig()?)?;
+        Some(StatementFact::DropCast(
+            crate::_internal::analysis::facts::DropCastFact {
+                source_type,
+                target_type,
+                if_exists: node.if_exists().is_some(),
+                cascade: Self::is_cascade(node.drop_behavior()),
+            },
+        ))
+    }
+
+    pub(super) fn extract_create_statistics(node: &ast::CreateStatistics) -> Option<StatementFact> {
+        let name = node
+            .statistics()
+            .and_then(|s| s.path())
+            .and_then(|p| Self::path_to_qualified_name(&p));
+        let if_not_exists = node.if_not_exists().is_some();
+        let kinds = node
+            .stat_types()
+            .map(|st| {
+                st.statistics_kinds()
+                    .filter_map(|k| {
+                        k.ident_token()
+                            .map(|t| Self::resolve_identifier_token(t.text()))
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let on_clause = node.statistics_on_clause()?;
+        let mut columns = Vec::new();
+        let mut name_elements = Vec::new();
+        let mut expression_columns = Vec::new();
+        let mut expr_texts = Vec::new();
+        let mut expression_result_types = Vec::new();
+        for expr in on_clause.exprs() {
+            let mut unwrapped = expr.clone();
+            while let ast::Expr::ParenExpr(pe) = &unwrapped {
+                if let Some(inner) = pe.expr() {
+                    unwrapped = inner;
+                } else {
+                    break;
+                }
+            }
+            match &unwrapped {
+                ast::Expr::NameRef(nr) => {
+                    let col = Self::resolve_name_ref(nr);
+                    columns.push(col.clone());
+                    name_elements.push(col);
+                }
+                _ => {
+                    name_elements.push("expr".to_string());
+                    if let ast::Expr::CastExpr(ce) = &unwrapped
+                        && let Some(ty) = ce.ty()
+                        && let Some(reference) = Self::qualified_name_from_type(&ty)
+                        && !expression_result_types.contains(&reference)
+                    {
+                        expression_result_types.push(reference);
+                    }
+                    if let Some(refs) =
+                        crate::_internal::analysis::expr_visitor::ExprVisitor::convert(
+                            unwrapped.clone(),
+                        )
+                        .referenced_columns()
+                    {
+                        for col in refs {
+                            if !expression_columns.contains(&col) {
+                                expression_columns.push(col);
+                            }
+                        }
+                    }
+                    expr_texts.push(unwrapped.syntax().text().to_string().trim().to_string());
+                }
+            }
+        }
+        let expression_count = expr_texts.len();
+        let expressions_sql = (!expr_texts.is_empty()).then(|| expr_texts.join(", "));
+        let table_path = node.from_table()?.table_name_ref()?.path_ref()?;
+        let table = Self::path_ref_to_qualified_name(&table_path)?;
+        let expression_routines = Self::extract_view_routines(on_clause.syntax());
+        let expression_types = Self::extract_view_cast_types(on_clause.syntax());
+        Some(StatementFact::CreateStatistics(
+            crate::_internal::analysis::facts::CreateStatisticsFact {
+                name,
+                if_not_exists,
+                kinds,
+                columns,
+                name_elements,
+                expression_columns,
+                expressions: expr_texts,
+                expression_count,
+                expressions_sql,
+                expression_routines,
+                expression_types,
+                expression_result_types,
+                table,
+            },
+        ))
+    }
+
+    pub(super) fn extract_alter_statistics(node: &ast::AlterStatistics) -> Option<StatementFact> {
+        let path = node.statistics_ref()?.path_ref()?;
+        let name = Self::path_ref_to_qualified_name(&path)?;
+        let action = match node.action()? {
+            ast::AlterStatisticsAction::StatisticsRenameTo(rt) => {
+                let seg = rt.statistics()?.path()?.segment()?;
+                crate::_internal::analysis::facts::AlterStatisticsActionFact::RenameTo(
+                    Self::resolve_name(seg),
+                )
+            }
+            ast::AlterStatisticsAction::OwnerTo(ot) => {
+                crate::_internal::analysis::facts::AlterStatisticsActionFact::OwnerTo(
+                    Self::extract_role(&ot.role_ref()?),
+                )
+            }
+            ast::AlterStatisticsAction::SetSchema(ss) => {
+                crate::_internal::analysis::facts::AlterStatisticsActionFact::SetSchema(
+                    Self::resolve_ast_identifier(&ss.schema_ref()?),
+                )
+            }
+            ast::AlterStatisticsAction::SetStatistics(ss) => {
+                let target = if ss.default_token().is_some() {
+                    crate::_internal::analysis::facts::StatisticsTarget::Default
+                } else {
+                    let compact: String = ss
+                        .expr()?
+                        .syntax()
+                        .descendants_with_tokens()
+                        .filter_map(|el| el.into_token())
+                        .filter(|tok| !tok.kind().is_trivia())
+                        .map(|tok| tok.text().to_string())
+                        .collect();
+                    let val = compact.parse::<i32>().ok()?;
+                    crate::_internal::analysis::facts::StatisticsTarget::Value(val)
+                };
+                crate::_internal::analysis::facts::AlterStatisticsActionFact::SetStatistics(target)
+            }
+        };
+        let if_exists = node
+            .syntax()
+            .descendants_with_tokens()
+            .filter_map(|e| e.into_token())
+            .any(|t| t.kind() == squawk_syntax::SyntaxKind::COMMENT && t.text() == "/*\x1fE*/");
+        Some(StatementFact::AlterStatistics(
+            crate::_internal::analysis::facts::AlterStatisticsFact {
+                name,
+                if_exists,
+                action,
+            },
+        ))
+    }
+
+    pub(super) fn extract_drop_statistics(node: &ast::DropStatistics) -> Option<StatementFact> {
+        let names: Vec<QualifiedName> = node
+            .statistics_refs()
+            .filter_map(|r| r.path_ref())
+            .filter_map(|p| Self::path_ref_to_qualified_name(&p))
+            .collect();
+        if names.is_empty() {
+            return None;
+        }
+        Some(StatementFact::DropStatistics(
+            crate::_internal::analysis::facts::DropStatisticsFact {
+                names,
+                if_exists: node.if_exists().is_some(),
+                cascade: Self::is_cascade(node.drop_behavior()),
+            },
+        ))
+    }
+
+    pub(super) fn extract_analyze(node: &ast::Analyze) -> Option<StatementFact> {
+        let mut options = Vec::new();
+        if node.verbose_token().is_some() {
+            options.push(crate::_internal::analysis::facts::AttributeFact {
+                name: "verbose".to_string(),
+                value: None,
+                namespace: None,
+            });
+        }
+        if let Some(opt_list) = node.option_item_list() {
+            for item in opt_list.option_items() {
+                let Some(key) = item
+                    .option_item_key()
+                    .and_then(|k| k.syntax().first_token())
+                    .map(|t| Self::resolve_identifier_token(t.text()))
+                else {
+                    continue;
+                };
+                let value = item.option_item_value().map(|v| {
+                    if let Some(expr) = v.expr() {
+                        if let ast::Expr::Literal(lit) = &expr
+                            && let Some(s) = Self::resolve_string_literal(lit)
+                        {
+                            return format!("'{s}'");
+                        }
+                        expr.syntax().text().to_string().trim().to_string()
+                    } else if let Some(vn) = v.option_item_value_name() {
+                        vn.syntax().text().to_string().trim().to_string()
+                    } else {
+                        v.syntax().text().to_string().trim().to_string()
+                    }
+                });
+                options.push(crate::_internal::analysis::facts::AttributeFact {
+                    name: key,
+                    value,
+                    namespace: None,
+                });
+            }
+        }
+        let mut targets = Vec::new();
+        if let Some(list) = node.table_and_columns_list() {
+            for tc in list.table_and_columnss() {
+                let trn = tc.table_relation_name()?;
+                let only = trn.only_token().is_some();
+                let path = trn.table_name_ref()?.path_ref()?;
+                let relation = Self::path_ref_to_qualified_name(&path)?;
+                let columns = tc
+                    .column_ref_list()
+                    .map(|cl| {
+                        cl.column_name_refs()
+                            .filter_map(|c| {
+                                c.ident_token()
+                                    .map(|t| Self::resolve_identifier_token(t.text()))
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default();
+                targets.push(crate::_internal::analysis::facts::AnalyzeTargetFact {
+                    relation,
+                    columns,
+                    only,
+                });
+            }
+        }
+        Some(StatementFact::Analyze(
+            crate::_internal::analysis::facts::AnalyzeFact { options, targets },
+        ))
+    }
 }

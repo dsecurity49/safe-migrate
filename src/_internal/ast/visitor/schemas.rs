@@ -5,7 +5,7 @@ impl AstVisitor {
         let (name, authorization) = match node.create_schema_target()? {
             ast::CreateSchemaTarget::NamedSchema(ns) => (
                 ns.schema()
-                    .and_then(|schema| schema.ident_token())
+                    .and_then(|schema| schema.syntax().first_token())
                     .map(|token| Self::identifier_from_token(token.text()))?,
                 ns.role_ref().map(|role| Self::extract_role(&role)),
             ),
@@ -29,11 +29,11 @@ impl AstVisitor {
     }
 
     pub(super) fn extract_alter_schema(node: &ast::AlterSchema) -> Option<StatementFact> {
-        let nr = node.schema_ref()?.ident_token()?;
+        let nr = node.schema_ref()?.syntax().first_token()?;
         let name = QualifiedName::new(None, Self::identifier_from_token(nr.text()));
         let action = node.action().and_then(|a| match a {
             ast::AlterSchemaAction::SchemaRenameTo(rt) => {
-                rt.schema().and_then(|s| s.ident_token()).map(|n| {
+                rt.schema().and_then(|s| s.syntax().first_token()).map(|n| {
                     crate::_internal::analysis::facts::AlterSchemaActionFact::RenameTo {
                         new_name: Self::identifier_from_token(n.text()),
                     }
@@ -53,7 +53,7 @@ impl AstVisitor {
         // Squawk's DropSchema accessor exposes name_refs() for exactly this reason.
         let names: Vec<QualifiedName> = node
             .schema_refs()
-            .filter_map(|r| r.ident_token())
+            .filter_map(|r| r.syntax().first_token())
             .map(|nr| QualifiedName::new(None, Self::identifier_from_token(nr.text())))
             .collect();
 

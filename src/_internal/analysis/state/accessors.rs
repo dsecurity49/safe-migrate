@@ -34,11 +34,17 @@ impl AnalysisState {
         &self,
         signature: &crate::_internal::analysis::facts::FunctionSigFact,
     ) -> ObjectId {
-        let signature_name = format!(
-            "{}({})",
-            signature.name.name.resolve(),
-            signature.params.join(",")
-        );
+        let signature_name = if signature.params.len() == 1
+            && matches!(signature.params[0].as_str(), "\0ambiguous" | "\0omitted")
+        {
+            signature.name.name.resolve()
+        } else {
+            format!(
+                "{}({})",
+                signature.name.name.resolve(),
+                signature.params.join(",")
+            )
+        };
         let schema = self.resolve_function_schema(&signature.name, &signature_name);
         ObjectId::new(schema, signature_name)
     }

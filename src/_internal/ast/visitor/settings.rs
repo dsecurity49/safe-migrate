@@ -31,7 +31,8 @@ impl AstVisitor {
                                 .config_values()
                                 .filter_map(|value| match value {
                                     ast::ConfigValue::ConfigValueName(name) => name
-                                        .ident_token()
+                                        .syntax()
+                                        .first_token()
                                         .map(|token| Self::resolve_identifier_token(token.text())),
                                     ast::ConfigValue::Literal(literal) => {
                                         Self::resolve_string_literal(&literal)

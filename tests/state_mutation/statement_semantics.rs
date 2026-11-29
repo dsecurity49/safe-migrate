@@ -1702,7 +1702,7 @@ fn coderabbit_pr33_v2_postgres_ground_truth_regressions() {
             .any(|e| e.contains("conflicting or redundant options"))
     );
 
-    let mut s_bad_wm = AnalysisState::new(base_cache);
+    let mut s_bad_wm = AnalysisState::new(base_cache.clone());
     let v_bad_work_mem = engine
         .analyze(
             "CREATE FUNCTION public.f_wm() RETURNS int LANGUAGE sql SET work_mem = 'bogus' AS $$ SELECT 1 $$;",
@@ -1997,4 +1997,287 @@ fn alter_column_type_dependent_expressions_and_version_gated_analyze_statistics_
             "Unnamed CREATE STATISTICS must succeed on PG {pg_ver}: {v:?}"
         );
     }
+}
+
+#[test]
+fn deep_dive_audit_2580715_new_h1_to_h5_m1_to_m4_l1_to_l3_regressions() {
+    use safe_migrate::_internal::analysis::state::Confidence;
+    use safe_migrate::_internal::engine::engine::SafeMigrateEngine;
+    use safe_migrate::api::Config;
+
+    let engine = setup_engine();
+    let mut base_cache = synced_cache();
+    base_cache.pg_version_num = Some(180_000);
+    base_cache.metadata.source_role = Some("postgres".to_string());
+    let postgres_id = object_id("", "postgres");
+    base_cache.roles.insert(
+        postgres_id.clone(),
+        RoleState {
+            id: postgres_id,
+            can_login: true,
+            is_superuser: true,
+            inherits: true,
+            member_of: Vec::new(),
+            can_administer_membership: Vec::new(),
+            can_inherit_from: Vec::new(),
+            can_set_role_to: Vec::new(),
+        },
+    );
+    let state_18 = || AnalysisState::new(base_cache.clone());
+
+    // NEW-H1: SQL keyword values in routine SET and SET search_path (off, serializable, data, role)
+    let mut s_h1 = state_18();
+    let v_h1 = engine
+        .analyze(
+            "CREATE FUNCTION public.f_kw_gucs() RETURNS int LANGUAGE sql
+                 SET jit = off
+                 SET row_security = off
+                 SET check_function_bodies = off
+                 SET default_transaction_isolation = serializable
+                 AS 'SELECT 1';
+             ALTER FUNCTION public.f_kw_gucs() SET jit = off;
+             CREATE SCHEMA data;
+             CREATE TABLE data.t (a int);
+             SET search_path = data;
+             ALTER TABLE t ADD COLUMN b int;
+             CREATE SCHEMA role;
+             CREATE TABLE role.r (a int);
+             SET search_path = role;
+             ALTER TABLE r ADD COLUMN b int;",
+            &mut s_h1,
+        )
+        .unwrap();
+    assert_eq!(s_h1.local.confidence, Confidence::Exact);
+    assert!(
+        !v_h1.iter().any(|v| v.rule_id == "chain-conflict"),
+        "NEW-H1: keyword GUC values and keyword schema names in search_path must succeed: {v_h1:?}"
+    );
+
+    // NEW-H2: temp_buffers rounds to nearest 8kB block (796kB..804kB valid, 795kB invalid)
+    let mut s_h2_ok = state_18();
+    let v_h2_ok = engine
+        .analyze(
+            "CREATE FUNCTION public.f_tb1() RETURNS int LANGUAGE sql SET temp_buffers = '796kB' AS 'SELECT 1';
+             CREATE FUNCTION public.f_tb2() RETURNS int LANGUAGE sql SET temp_buffers = '801kB' AS 'SELECT 1';
+             CREATE FUNCTION public.f_tb3() RETURNS int LANGUAGE sql SET temp_buffers = '804kB' AS 'SELECT 1';",
+            &mut s_h2_ok,
+        )
+        .unwrap();
+    assert_eq!(s_h2_ok.local.confidence, Confidence::Exact);
+    assert!(
+        !v_h2_ok.iter().any(|v| v.rule_id == "chain-conflict"),
+        "NEW-H2: temp_buffers values rounding to >= 100 8kB blocks must succeed: {v_h2_ok:?}"
+    );
+    let mut s_h2_bad = state_18();
+    let v_h2_bad = engine
+        .analyze(
+            "CREATE FUNCTION public.f_tb_bad() RETURNS int LANGUAGE sql SET temp_buffers = '795kB' AS 'SELECT 1';",
+            &mut s_h2_bad,
+        )
+        .unwrap();
+    assert_eq!(s_h2_bad.local.confidence, Confidence::Exact);
+    assert!(
+        v_h2_bad.iter().any(|v| {
+            v.rule_id == "chain-conflict"
+                && v.reason
+                    .contains("invalid value for parameter \"temp_buffers\"")
+        }),
+        "NEW-H2: temp_buffers = '795kB' (99 blocks) must conflict: {v_h2_bad:?}"
+    );
+
+    // NEW-H3: client_min_messages = 'info', log_min_messages, datestyle, timezone, and role
+    let mut s_h3_ok = state_18();
+    let v_h3_ok = engine
+        .analyze(
+            "CREATE FUNCTION public.f_h3_ok() RETURNS int LANGUAGE sql
+                 SET client_min_messages = 'info'
+                 SET datestyle = 'ISO, MDY'
+                 SET timezone = 'UTC+5'
+                 SET timezone = '+05:30'
+                 SET timezone = 'Japan'
+                 SET timezone = 'Zulu'
+                 AS 'SELECT 1';",
+            &mut s_h3_ok,
+        )
+        .unwrap();
+    assert_eq!(s_h3_ok.local.confidence, Confidence::Exact);
+    assert!(
+        !v_h3_ok.iter().any(|v| v.rule_id == "chain-conflict"),
+        "NEW-H3: valid client_min_messages, datestyle, and timezone values must succeed: {v_h3_ok:?}"
+    );
+    for (bad_sql, expected_sub) in [
+        (
+            "CREATE FUNCTION public.f_bad1() RETURNS int LANGUAGE sql SET log_min_messages = 'backend:warning' AS 'SELECT 1';",
+            "invalid value for parameter \"log_min_messages\"",
+        ),
+        (
+            "CREATE FUNCTION public.f_bad2() RETURNS int LANGUAGE sql SET log_min_messages = 'warning,error' AS 'SELECT 1';",
+            "invalid value for parameter \"log_min_messages\"",
+        ),
+        (
+            "CREATE FUNCTION public.f_bad3() RETURNS int LANGUAGE sql SET datestyle = 'ISO, German' AS 'SELECT 1';",
+            "invalid value for parameter \"datestyle\"",
+        ),
+        (
+            "CREATE FUNCTION public.f_bad4() RETURNS int LANGUAGE sql SET datestyle = 'ISO, MDY, DMY' AS 'SELECT 1';",
+            "invalid value for parameter \"datestyle\"",
+        ),
+        (
+            "CREATE FUNCTION public.f_bad5() RETURNS int LANGUAGE sql SET timezone = 'edt' AS 'SELECT 1';",
+            "invalid value for parameter \"timezone\"",
+        ),
+        (
+            "CREATE FUNCTION public.f_bad6() RETURNS int LANGUAGE sql SET timezone = 'ist' AS 'SELECT 1';",
+            "invalid value for parameter \"timezone\"",
+        ),
+        (
+            "CREATE FUNCTION public.f_bad7() RETURNS int LANGUAGE sql SET role = 'no_such_role_xyz' AS 'SELECT 1';",
+            "role \"no_such_role_xyz\" does not exist",
+        ),
+    ] {
+        let mut s = state_18();
+        let v = engine.analyze(bad_sql, &mut s).unwrap();
+        assert_eq!(s.local.confidence, Confidence::Exact);
+        assert!(
+            v.iter()
+                .any(|v| v.rule_id == "chain-conflict" && v.reason.contains(expected_sub)),
+            "NEW-H3: expected conflict '{expected_sub}' on `{bad_sql}`, got: {v:?}"
+        );
+    }
+
+    // NEW-H4: CREATE CAST ... WITH FUNCTION pg_catalog.<fn> return-type, arg-type, and SRF validation
+    for (bad_cast_sql, expected_sub) in [
+        (
+            "CREATE TYPE public.d1 AS (b int); CREATE CAST (integer AS public.d1) WITH FUNCTION pg_catalog.abs(integer);",
+            "return data type of cast function must match or be binary-coercible to target data type",
+        ),
+        (
+            "CREATE TYPE public.d1 AS (b int); CREATE CAST (integer AS public.d1) WITH FUNCTION pg_catalog.lower(integer);",
+            "function 'pg_catalog.lower(integer)' does not exist",
+        ),
+        (
+            "CREATE TYPE public.d1 AS (b int); CREATE CAST (text AS public.d1) WITH FUNCTION pg_catalog.lower(text);",
+            "return data type of cast function must match or be binary-coercible to target data type",
+        ),
+        (
+            "CREATE TYPE public.d1 AS (b int); CREATE CAST (integer AS public.d1) WITH FUNCTION pg_catalog.generate_series(integer, integer);",
+            "cast function must not return a set",
+        ),
+    ] {
+        let mut s = state_18();
+        let v = engine.analyze(bad_cast_sql, &mut s).unwrap();
+        assert_eq!(s.local.confidence, Confidence::Exact);
+        assert!(
+            v.iter()
+                .any(|v| v.rule_id == "chain-conflict" && v.reason.contains(expected_sub)),
+            "NEW-H4: expected conflict '{expected_sub}' on `{bad_cast_sql}`, got: {v:?}"
+        );
+    }
+
+    // NEW-H5 (1-5) & NEW-M3: BEGIN ATOMIC DML column dependencies
+    for dml_conflict_sql in [
+        "CREATE TABLE public.t (id int, a int); CREATE TABLE public.u (id int, x int); CREATE FUNCTION public.f() RETURNS void LANGUAGE sql BEGIN ATOMIC UPDATE public.t SET a = x FROM public.u WHERE t.id = u.id; END; ALTER TABLE public.u DROP COLUMN x;",
+        "CREATE TABLE public.t (id int); CREATE TABLE public.u (id int, flag boolean); CREATE FUNCTION public.f() RETURNS void LANGUAGE sql BEGIN ATOMIC DELETE FROM public.t USING public.u WHERE t.id = u.id AND flag; END; ALTER TABLE public.u DROP COLUMN flag;",
+        "CREATE TABLE public.t (a int, b int); CREATE FUNCTION public.f() RETURNS int LANGUAGE sql BEGIN ATOMIC INSERT INTO public.t (a) VALUES (1) RETURNING b; END; ALTER TABLE public.t DROP COLUMN b;",
+        "CREATE TABLE public.t (a int UNIQUE, c int, d int, e int); CREATE FUNCTION public.f() RETURNS void LANGUAGE sql BEGIN ATOMIC INSERT INTO public.t (a) VALUES (1) ON CONFLICT (a) DO UPDATE SET c = EXCLUDED.a + t.d WHERE t.e > 0; END; ALTER TABLE public.t DROP COLUMN d;",
+        "CREATE TABLE public.t (id int, a int); CREATE TABLE public.u (id int, x int); CREATE FUNCTION public.f() RETURNS void LANGUAGE sql BEGIN ATOMIC MERGE INTO public.t USING public.u ON t.id = u.id WHEN MATCHED THEN UPDATE SET a = u.x; END; ALTER TABLE public.u DROP COLUMN x;",
+    ] {
+        let mut s = state_18();
+        let v = engine.analyze(dml_conflict_sql, &mut s).unwrap();
+        assert_eq!(s.local.confidence, Confidence::Exact);
+        assert!(
+            v.iter().any(
+                |v| v.rule_id == "chain-conflict" && v.reason.contains("has dependent objects")
+            ),
+            "NEW-H5: expected dependent column conflict on `{dml_conflict_sql}`, got: {v:?}"
+        );
+    }
+    let mut s_m3 = state_18();
+    let v_m3 = engine
+        .analyze(
+            "CREATE TABLE public.t (a int, b int);
+             CREATE FUNCTION public.f() RETURNS void LANGUAGE sql BEGIN ATOMIC INSERT INTO public.t VALUES (1); END;
+             ALTER TABLE public.t DROP COLUMN b;",
+            &mut s_m3,
+        )
+        .unwrap();
+    assert_eq!(s_m3.local.confidence, Confidence::Exact);
+    assert!(
+        !v_m3.iter().any(|v| v.rule_id == "chain-conflict"),
+        "NEW-M3: INSERT INTO t VALUES (1) must not record dependency on unassigned column b: {v_m3:?}"
+    );
+
+    // NEW-M1: Routine-level SET check_function_bodies = 'off'
+    let mut s_m1 = state_18();
+    let v_m1 = engine
+        .analyze(
+            "CREATE FUNCTION public.f_cfb_off() RETURNS int LANGUAGE sql
+                 SET check_function_bodies = 'off'
+                 AS 'SELECT * FROM public.missing_tbl';",
+            &mut s_m1,
+        )
+        .unwrap();
+    assert_eq!(s_m1.local.confidence, Confidence::Exact);
+    assert!(
+        !v_m1.iter().any(|v| v.rule_id == "chain-conflict"),
+        "NEW-M1: routine-level SET check_function_bodies = 'off' must suppress body validation: {v_m1:?}"
+    );
+
+    // NEW-M2: Memory GUC quoted underscores, 0o/0b radices, and PG 14-15 unquoted numeric underscores
+    for bad_mem_sql in [
+        "CREATE FUNCTION public.f1() RETURNS int LANGUAGE sql SET work_mem = '1_024kB' AS 'SELECT 1';",
+        "CREATE FUNCTION public.f2() RETURNS int LANGUAGE sql SET work_mem = '0o1000' AS 'SELECT 1';",
+        "CREATE FUNCTION public.f3() RETURNS int LANGUAGE sql SET work_mem = '0b1000000' AS 'SELECT 1';",
+    ] {
+        let mut s = state_18();
+        let v = engine.analyze(bad_mem_sql, &mut s).unwrap();
+        assert_eq!(s.local.confidence, Confidence::Exact);
+        assert!(
+            v.iter().any(|v| {
+                v.rule_id == "chain-conflict"
+                    && v.reason
+                        .contains("invalid value for parameter \"work_mem\"")
+            }),
+            "NEW-M2: expected conflict on `{bad_mem_sql}`, got: {v:?}"
+        );
+    }
+    let mut cache_pg15 = base_cache.clone();
+    cache_pg15.pg_version_num = Some(150_000);
+    let eng_pg15 = SafeMigrateEngine::new(Config {
+        assume_pg_version: Some(150_000),
+        ..Config::default()
+    });
+    let mut s_m2_15 = AnalysisState::with_baseline(cache_pg15, true);
+    let v_m2_15 = eng_pg15
+        .analyze(
+            "CREATE FUNCTION public.f_us15() RETURNS int LANGUAGE sql SET work_mem = 1_024 AS 'SELECT 1';",
+            &mut s_m2_15,
+        )
+        .unwrap();
+    assert_eq!(s_m2_15.local.confidence, Confidence::Exact);
+    assert!(
+        v_m2_15.iter().any(|v| {
+            v.rule_id == "chain-conflict"
+                && v.reason
+                    .contains("invalid value for parameter \"work_mem\"")
+        }),
+        "NEW-M2: unquoted 1_024 must conflict on PG 15: {v_m2_15:?}"
+    );
+
+    // NEW-M4: No "\0ambiguous" leak in missing-idempotency
+    let mut s_m4 = state_18();
+    let v_m4 = engine
+        .analyze(
+            "CREATE FUNCTION public.ov() RETURNS int LANGUAGE sql AS 'SELECT 1';
+             CREATE FUNCTION public.ov(int) RETURNS int LANGUAGE sql AS 'SELECT $1';
+             DROP ROUTINE public.ov;",
+            &mut s_m4,
+        )
+        .unwrap();
+    let idem = v_m4
+        .iter()
+        .find(|v| v.rule_id == "missing-idempotency")
+        .expect("missing-idempotency violation");
+    assert_eq!(idem.object_name, "public.ov");
+    assert_eq!(idem.reason, "DROP ROUTINE public.ov without IF EXISTS");
 }

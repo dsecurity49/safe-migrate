@@ -13,8 +13,9 @@ notes are available on the
   `OWNER TO` checks.
 - Modeled SQL-standard (`BEGIN ATOMIC ... END`, `RETURN expr`) and `LANGUAGE sql`
   routine body validation and dependencies across tables, columns, routines, and
-  types (including synced `pg_depend` edges), and expanded `CREATE`/`DROP
-  AGGREGATE` dependency and `OR REPLACE` identity checks.
+  types (including synced `pg_depend` edges and session/transaction/savepoint or
+  routine-level `SET [LOCAL] check_function_bodies` / `RESET check_function_bodies`),
+  and expanded `CREATE`/`DROP AGGREGATE` dependency and `OR REPLACE` identity checks.
 - Added user-defined casts (`CREATE CAST`, `DROP CAST`), extended statistics
   (`CREATE`/`ALTER`/`DROP STATISTICS`, expression function dependencies, and
   auto-drop on `DROP COLUMN`), and `ANALYZE`. Cache V12.1 records full `pg_cast`

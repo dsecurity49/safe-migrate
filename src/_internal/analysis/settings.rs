@@ -41,6 +41,235 @@ pub(crate) fn parse_guc_boolean(raw: &str) -> Option<bool> {
     }
 }
 
+pub(crate) enum GucEnumCheck {
+    Valid,
+    Invalid,
+    ValidRequiresRuntimeTzDb,
+}
+
+pub(crate) fn validate_routine_enum_guc(key: &str, raw: &str) -> GucEnumCheck {
+    let raw_val = raw.trim().trim_matches('\'').trim_matches('"').trim();
+    let lower_val = raw_val.to_ascii_lowercase();
+    let ok = match key {
+        "default_transaction_isolation" => matches!(
+            lower_val.as_str(),
+            "serializable" | "repeatable read" | "read committed" | "read uncommitted"
+        ),
+        "client_min_messages" => matches!(
+            lower_val.as_str(),
+            "debug5"
+                | "debug4"
+                | "debug3"
+                | "debug2"
+                | "debug1"
+                | "debug"
+                | "info"
+                | "log"
+                | "notice"
+                | "warning"
+                | "error"
+        ),
+        "log_min_messages" => matches!(
+            lower_val.as_str(),
+            "debug5"
+                | "debug4"
+                | "debug3"
+                | "debug2"
+                | "debug1"
+                | "debug"
+                | "info"
+                | "notice"
+                | "warning"
+                | "error"
+                | "log"
+                | "fatal"
+                | "panic"
+        ),
+        "intervalstyle" => matches!(
+            lower_val.as_str(),
+            "postgres" | "postgres_verbose" | "sql_standard" | "iso_8601"
+        ),
+        "datestyle" => {
+            let mut style: Option<&str> = None;
+            let mut order: Option<&str> = None;
+            let mut any_tok = false;
+            let mut ok = true;
+            for tok in lower_val
+                .split(|c: char| c == ',' || c.is_ascii_whitespace())
+                .filter(|s| !s.is_empty())
+            {
+                any_tok = true;
+                match tok {
+                    "iso" | "sql" | "postgres" | "german" => {
+                        if style.is_some_and(|prev| prev != tok) {
+                            ok = false;
+                            break;
+                        }
+                        style = Some(tok);
+                    }
+                    "ymd" => {
+                        if order.is_some_and(|prev| prev != "ymd") {
+                            ok = false;
+                            break;
+                        }
+                        order = Some("ymd");
+                    }
+                    "dmy" | "european" => {
+                        if order.is_some_and(|prev| prev != "dmy") {
+                            ok = false;
+                            break;
+                        }
+                        order = Some("dmy");
+                    }
+                    "mdy" | "us" | "noneuropean" => {
+                        if order.is_some_and(|prev| prev != "mdy") {
+                            ok = false;
+                            break;
+                        }
+                        order = Some("mdy");
+                    }
+                    "default" => {}
+                    _ => {
+                        ok = false;
+                        break;
+                    }
+                }
+            }
+            any_tok && ok
+        }
+        "timezone" => {
+            let is_posix_or_iso_offset = |s: &str| -> bool {
+                let rest = s
+                    .strip_prefix("utc")
+                    .or_else(|| s.strip_prefix("gmt"))
+                    .or_else(|| s.strip_prefix("etc/gmt"))
+                    .or_else(|| s.strip_prefix("etc/utc"))
+                    .unwrap_or(s);
+                let Some(signed) = rest.strip_prefix('+').or_else(|| rest.strip_prefix('-')) else {
+                    return false;
+                };
+                if signed.is_empty() {
+                    return false;
+                }
+                let mut parts = signed.split(':');
+                let Some(hh) = parts.next() else {
+                    return false;
+                };
+                let Ok(h) = hh.parse::<u32>() else {
+                    return false;
+                };
+                if h > 167 {
+                    return false;
+                }
+                for part in parts {
+                    if part.len() != 2 || !part.parse::<u32>().is_ok_and(|m| m < 60) {
+                        return false;
+                    }
+                }
+                true
+            };
+            if matches!(
+                lower_val.as_str(),
+                "cet"
+                    | "cst6cdt"
+                    | "cuba"
+                    | "eet"
+                    | "est"
+                    | "est5edt"
+                    | "egypt"
+                    | "eire"
+                    | "etc/gmt"
+                    | "etc/gmt+0"
+                    | "etc/gmt-0"
+                    | "etc/gmt0"
+                    | "etc/greenwich"
+                    | "etc/uct"
+                    | "etc/universal"
+                    | "etc/utc"
+                    | "etc/zulu"
+                    | "factory"
+                    | "gb"
+                    | "gb-eire"
+                    | "gmt"
+                    | "gmt+0"
+                    | "gmt-0"
+                    | "gmt0"
+                    | "greenwich"
+                    | "hst"
+                    | "hongkong"
+                    | "iceland"
+                    | "iran"
+                    | "israel"
+                    | "jamaica"
+                    | "japan"
+                    | "kwajalein"
+                    | "libya"
+                    | "localtime"
+                    | "met"
+                    | "mst"
+                    | "mst7mdt"
+                    | "nz"
+                    | "nz-chat"
+                    | "navajo"
+                    | "posixrules"
+                    | "prc"
+                    | "pst8pdt"
+                    | "poland"
+                    | "portugal"
+                    | "roc"
+                    | "rok"
+                    | "singapore"
+                    | "turkey"
+                    | "uct"
+                    | "universal"
+                    | "utc"
+                    | "w-su"
+                    | "wet"
+                    | "zulu"
+            ) || is_posix_or_iso_offset(&lower_val)
+                || lower_val
+                    .parse::<f64>()
+                    .is_ok_and(|h| (-167.0..=167.0).contains(&h))
+            {
+                true
+            } else if let Some((region, city)) = lower_val.split_once('/') {
+                if !matches!(
+                    region,
+                    "africa"
+                        | "america"
+                        | "antarctica"
+                        | "arctic"
+                        | "asia"
+                        | "atlantic"
+                        | "australia"
+                        | "brazil"
+                        | "canada"
+                        | "chile"
+                        | "etc"
+                        | "europe"
+                        | "indian"
+                        | "mexico"
+                        | "pacific"
+                        | "us"
+                ) || city.is_empty()
+                {
+                    false
+                } else {
+                    return GucEnumCheck::ValidRequiresRuntimeTzDb;
+                }
+            } else {
+                false
+            }
+        }
+        _ => true,
+    };
+    if ok {
+        GucEnumCheck::Valid
+    } else {
+        GucEnumCheck::Invalid
+    }
+}
+
 /// Parse PostgreSQL's documented timeout syntax and normalize it to the
 /// integer millisecond representation used by its timeout GUCs.
 pub(crate) fn parse_timeout_ms(raw: &str) -> Result<u64, String> {
