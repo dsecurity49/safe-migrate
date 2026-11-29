@@ -522,6 +522,80 @@ impl Resolver {
                 }
                 continue;
             }
+            if let Some(candidate_raw) = dep.column.as_deref().and_then(|c| c.strip_prefix("\0?*"))
+            {
+                if state.relation_columns_complete(&rel_id)
+                    && let Some(cols) = state.relation_columns(&rel_id)
+                {
+                    let matched = if let Some(pos_str) = candidate_raw.strip_prefix("\0@") {
+                        pos_str
+                            .parse::<usize>()
+                            .ok()
+                            .and_then(|pos| cols.get(pos))
+                            .map(|c| c.name.clone())
+                    } else {
+                        cols.iter()
+                            .find(|c| c.name == candidate_raw)
+                            .map(|c| c.name.clone())
+                    };
+                    if let Some(col_name) = matched {
+                        let item =
+                            crate::_internal::analysis::mutations::RoutineRelationDependency {
+                                relation: rel_id,
+                                column: Some(col_name),
+                            };
+                        if !resolved.contains(&item) {
+                            resolved.push(item);
+                        }
+                    }
+                } else {
+                    let item = crate::_internal::analysis::mutations::RoutineRelationDependency {
+                        relation: rel_id,
+                        column: None,
+                    };
+                    if !resolved.contains(&item) {
+                        resolved.push(item);
+                    }
+                }
+                continue;
+            }
+            if let Some(candidate_raw) = dep.column.as_deref().and_then(|c| c.strip_prefix("\0?~"))
+            {
+                if state.relation_columns_complete(&rel_id)
+                    && let Some(cols) = state.relation_columns(&rel_id)
+                {
+                    let matched = if let Some(pos_str) = candidate_raw.strip_prefix("\0@") {
+                        pos_str
+                            .parse::<usize>()
+                            .ok()
+                            .and_then(|pos| cols.get(pos))
+                            .map(|c| c.name.clone())
+                    } else {
+                        cols.iter()
+                            .find(|c| c.name == candidate_raw)
+                            .map(|c| c.name.clone())
+                    };
+                    if let Some(col_name) = matched {
+                        let item =
+                            crate::_internal::analysis::mutations::RoutineRelationDependency {
+                                relation: rel_id,
+                                column: Some(col_name),
+                            };
+                        if !resolved.contains(&item) {
+                            resolved.push(item);
+                        }
+                    }
+                } else if !candidate_raw.starts_with("\0@") {
+                    let item = crate::_internal::analysis::mutations::RoutineRelationDependency {
+                        relation: rel_id,
+                        column: Some(candidate_raw.to_string()),
+                    };
+                    if !resolved.contains(&item) {
+                        resolved.push(item);
+                    }
+                }
+                continue;
+            }
             let mapped_col = match dep.column.as_deref().and_then(|c| c.strip_prefix("\0@")) {
                 Some(pos_str) => {
                     if let Ok(pos) = pos_str.parse::<usize>() {

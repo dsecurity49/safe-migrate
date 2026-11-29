@@ -116,7 +116,7 @@ impl AnalysisState {
         ty
     }
 
-    fn cast_type_is_binary_coercible(&self, from: &str, to: &str) -> bool {
+    fn cast_type_is_binary_coercible(&mut self, from: &str, to: &str) -> bool {
         let from_canon = self.canonical_cast_type(from);
         let to_canon = self.canonical_cast_type(to);
         if from_canon == to_canon {
@@ -126,10 +126,21 @@ impl AnalysisState {
         if from_base == to_canon {
             return true;
         }
-        self.local.casts.is_binary_coercible(&from_base, &to_canon)
-            || (!self.local.casts.has_full_cast_coverage()
-                && (from_base.contains('.') || to_canon.contains('.'))
-                && self.local.casts.coerces_implicitly(&from_base, &to_canon))
+        if self.local.casts.is_binary_coercible(&from_base, &to_canon) {
+            return true;
+        }
+        if !self.local.casts.has_full_cast_coverage()
+            && !self.local.casts.has_entry(&from_base, &to_canon)
+            && (from_base.contains('.') || to_canon.contains('.'))
+            && self.local.casts.coerces_implicitly(&from_base, &to_canon)
+        {
+            self.taint(
+                EvidenceCode::CatalogCoverageIncomplete,
+                EvidenceScope::Chain,
+            );
+            return true;
+        }
+        false
     }
 
     fn builtin_base_physical_layout(&self, type_name: &str) -> Option<(i16, bool, char)> {
@@ -160,7 +171,7 @@ impl AnalysisState {
             "time with time zone" | "timetz" => Some((12, false, 'd')),
             "uuid" => Some((16, false, 'c')),
             "aclitem" => {
-                if self.pg_version_num.unwrap_or(180_000) < 160_000 {
+                if self.pg_version().num().unwrap_or(180_000) < 160_000 {
                     Some((12, false, 'i'))
                 } else {
                     Some((16, false, 'd'))
@@ -243,9 +254,13 @@ impl AnalysisState {
                     }
                     crate::_internal::model::types::TypeKind::Range { .. }
                     | crate::_internal::model::types::TypeKind::Multirange { .. } => {
-                        Err(MutationResult::conflict(
-                            "range data types are not binary-compatible".to_string(),
-                        ))
+                        if self.pg_version().num().unwrap_or(180_000) >= 170_000 {
+                            Err(MutationResult::conflict(
+                                "range data types are not binary-compatible".to_string(),
+                            ))
+                        } else {
+                            Ok(Some((-1, false, 'i')))
+                        }
                     }
                     crate::_internal::model::types::TypeKind::Domain { .. } => {
                         Err(MutationResult::conflict(
@@ -296,9 +311,17 @@ impl AnalysisState {
         if let Some(builtin) = parsed.builtin()
             && builtin.category == crate::_internal::model::builtin_type::TypeCategory::Range
         {
-            return Err(MutationResult::conflict(
-                "range data types are not binary-compatible".to_string(),
-            ));
+            if self.pg_version().num().unwrap_or(180_000) >= 170_000 {
+                return Err(MutationResult::conflict(
+                    "range data types are not binary-compatible".to_string(),
+                ));
+            }
+            let align = match builtin.canonical.as_str() {
+                "tsrange" | "tstzrange" | "int8range" | "tsmultirange" | "tstzmultirange"
+                | "int8multirange" => 'd',
+                _ => 'i',
+            };
+            return Ok(Some((-1, false, align)));
         }
         Ok(self.builtin_base_physical_layout(type_name))
     }
@@ -336,7 +359,13 @@ impl AnalysisState {
                 crate::_internal::model::cast::CastEntryMethod::WithInout
             }
             CastMethodMutation::WithFunction(func_id) => {
-                match self.local.functions.get(func_id) {
+                if let Some(bare) = func_id.name.strip_suffix("(\0ambiguous)") {
+                    return MutationResult::conflict(format!(
+                        "function name \"{}.{}\" is not unique",
+                        func_id.schema, bare
+                    ));
+                }
+                match self.local.functions.get(func_id).cloned() {
                     Some(crate::_internal::model::function::FunctionOverlay::Present(fn_state)) => {
                         if !matches!(
                             fn_state.routine_kind,
@@ -396,6 +425,78 @@ impl AnalysisState {
                             "function '{}' does not exist",
                             func_id
                         ));
+                    }
+                    None if func_id.schema == "pg_catalog" || func_id.inferred_schema => {
+                        let (bare, parsed_args) = match func_id.name.split_once('(') {
+                            Some((b, rest)) => {
+                                let inner = rest.trim_end_matches(')').trim();
+                                let args: Vec<&str> = if inner.is_empty() {
+                                    Vec::new()
+                                } else {
+                                    inner.split(',').map(str::trim).collect()
+                                };
+                                (b, args)
+                            }
+                            None => (func_id.name.as_str(), Vec::new()),
+                        };
+                        let pg_ver = self.pg_version().num();
+                        let is_builtin_fn = crate::_internal::model::builtin_routine::is_builtin_pg_catalog_routine_for_version(
+                            bare,
+                            pg_ver,
+                        ) && crate::_internal::model::builtin_routine::builtin_pg_catalog_routine_has_arity(
+                            bare,
+                            parsed_args.len(),
+                            pg_ver,
+                        ) && !crate::_internal::model::builtin_routine::builtin_pg_catalog_routine_rejects_arg_types(
+                            bare,
+                            &parsed_args,
+                        );
+                        if is_builtin_fn {
+                            let arg_count = parsed_args.len();
+                            num_args = Some(arg_count);
+                            if !(1..=3).contains(&arg_count) {
+                                return MutationResult::conflict(
+                                    "cast function must take one to three arguments".to_string(),
+                                );
+                            }
+                            if !self
+                                .cast_type_is_binary_coercible(&cast.source_type, parsed_args[0])
+                            {
+                                return MutationResult::conflict(
+                                    "argument of cast function must match or be binary-coercible from source data type"
+                                        .to_string(),
+                                );
+                            }
+                            if arg_count > 1
+                                && self.canonical_cast_type(parsed_args[1]) != "integer"
+                            {
+                                return MutationResult::conflict(
+                                    "second argument of cast function must be type integer"
+                                        .to_string(),
+                                );
+                            }
+                            if arg_count > 2
+                                && self.canonical_cast_type(parsed_args[2]) != "boolean"
+                            {
+                                return MutationResult::conflict(
+                                    "third argument of cast function must be type boolean"
+                                        .to_string(),
+                                );
+                            }
+                        } else if func_id.schema == "pg_catalog"
+                            || self.baseline_covers_family_object(
+                                func_id,
+                                crate::_internal::db::cache::CatalogFamily::Routines,
+                            )
+                        {
+                            return MutationResult::conflict(format!(
+                                "function '{}' does not exist",
+                                func_id
+                            ));
+                        } else {
+                            num_args = None;
+                            self.taint(EvidenceCode::UnknownObjectState, EvidenceScope::Chain);
+                        }
                     }
                     None if self.baseline_covers_family_object(
                         func_id,

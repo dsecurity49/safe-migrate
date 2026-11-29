@@ -435,6 +435,9 @@ impl AnalysisState {
         self.local.search_path_template = self.local.session_search_path_template.clone();
         self.local.lock_timeout.reset_effective_to_session();
         self.local.statement_timeout.reset_effective_to_session();
+        self.local
+            .check_function_bodies
+            .reset_effective_to_session();
         self.refresh_role_sensitive_search_path();
     }
 }

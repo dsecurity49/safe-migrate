@@ -1038,6 +1038,63 @@ impl AnalysisState {
             }
             _ => None,
         };
+        if let AlterTypeActionMutation::AddAttribute {
+            name, data_type, ..
+        } = &alter.action
+        {
+            for tbl_id in &typed_tables {
+                if let Some(RelationOverlay::Present(rel)) = self.local.relations.get(tbl_id)
+                    && let Some(existing_col) = rel.columns.iter().find(|c| c.name == *name)
+                {
+                    let compatible = match (
+                        existing_col.type_id.as_ref(),
+                        resolved_attr_type_id.as_ref(),
+                        existing_col.data_type.as_deref(),
+                    ) {
+                        (Some(left), Some(right), _) => left == right,
+                        (_, _, Some(left)) => {
+                            self.canonical_cast_type(left) == self.canonical_cast_type(data_type)
+                        }
+                        _ => false,
+                    };
+                    if !compatible {
+                        return MutationResult::conflict(format!(
+                            "child table \"{}\" has different type for column \"{}\"",
+                            tbl_id.name, name
+                        ));
+                    }
+                }
+            }
+        }
+        if let AlterTypeActionMutation::RenameAttribute {
+            old_name, new_name, ..
+        } = &alter.action
+        {
+            for root_tbl_id in &typed_tables {
+                let is_direct_typed =
+                    self.local
+                        .relations
+                        .get(root_tbl_id)
+                        .is_some_and(|overlay| {
+                            matches!(
+                                overlay,
+                                RelationOverlay::Present(rel)
+                                    if rel.of_type.as_ref() == Some(&alter.id)
+                            )
+                        });
+                if is_direct_typed {
+                    let descendants = self.inherited_descendants(root_tbl_id);
+                    if let Some(conflict) = self.validate_rename_column_descendants(
+                        root_tbl_id,
+                        old_name,
+                        new_name,
+                        &descendants,
+                    ) {
+                        return conflict;
+                    }
+                }
+            }
+        }
         let resolved_attr_collation = match &alter.action {
             AlterTypeActionMutation::AddAttribute {
                 data_type,
@@ -1239,34 +1296,64 @@ impl AnalysisState {
                 AlterTypeActionMutation::AddAttribute {
                     name, data_type, ..
                 } => {
+                    let typed_set: HashSet<ObjectId> = typed_tables
+                        .iter()
+                        .map(|id| self.local.graph.resolve_rename(id).clone())
+                        .collect();
+                    let parent_counts: std::collections::HashMap<ObjectId, u32> = typed_tables
+                        .iter()
+                        .map(|tbl_id| {
+                            let resolved = self.local.graph.resolve_rename(tbl_id);
+                            let count = self
+                                .local
+                                .graph
+                                .inheritance_parents_of(resolved)
+                                .into_iter()
+                                .filter(|p| typed_set.contains(*p))
+                                .count() as u32;
+                            (tbl_id.clone(), count)
+                        })
+                        .collect();
                     for tbl_id in &typed_tables {
+                        let parent_count = parent_counts.get(tbl_id).copied().unwrap_or(0);
                         self.snapshot_relation(tbl_id);
                         if let Some(RelationOverlay::Present(rel)) =
                             self.local.relations.get_mut(tbl_id)
-                            && !rel.columns.iter().any(|c| c.name == *name)
                         {
-                            rel.columns.push(crate::_internal::model::column::Column {
-                                name: name.clone(),
-                                data_type: Some(data_type.clone()),
-                                type_id: resolved_attr_type_id.clone(),
-                                is_nullable: true,
-                                default: None,
-                                avg_width: None,
-                                default_expr_text: None,
-                                type_modifier: None,
-                                storage: None,
-                                compression: None,
-                                statistics_target: None,
-                                options: Default::default(),
-                                generated: None,
-                            });
-                            rel.column_inheritance.insert(
-                                name.clone(),
-                                crate::_internal::model::relation::ColumnInheritance {
-                                    parent_count: 0,
-                                    is_local: false,
-                                },
-                            );
+                            if !rel.columns.iter().any(|c| c.name == *name) {
+                                rel.columns.push(crate::_internal::model::column::Column {
+                                    name: name.clone(),
+                                    data_type: Some(data_type.clone()),
+                                    type_id: resolved_attr_type_id.clone(),
+                                    is_nullable: true,
+                                    default: None,
+                                    avg_width: None,
+                                    default_expr_text: None,
+                                    type_modifier: None,
+                                    storage: None,
+                                    compression: None,
+                                    statistics_target: None,
+                                    options: Default::default(),
+                                    generated: None,
+                                });
+                                rel.column_inheritance.insert(
+                                    name.clone(),
+                                    crate::_internal::model::relation::ColumnInheritance {
+                                        parent_count,
+                                        is_local: false,
+                                    },
+                                );
+                            } else if let Some(prov) = rel.column_inheritance.get_mut(name) {
+                                prov.parent_count = prov.parent_count.saturating_add(parent_count);
+                            } else {
+                                rel.column_inheritance.insert(
+                                    name.clone(),
+                                    crate::_internal::model::relation::ColumnInheritance {
+                                        parent_count,
+                                        is_local: true,
+                                    },
+                                );
+                            }
                         }
                     }
                 }

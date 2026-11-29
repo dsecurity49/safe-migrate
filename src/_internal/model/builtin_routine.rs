@@ -44,7 +44,68 @@ pub(crate) fn is_builtin_pg_catalog_routine_for_version(
         return false;
     }
     let version = pg_version_num.unwrap_or(180_000);
+    let max_version_exclusive = match name {
+        "close_lb"
+        | "close_sl"
+        | "dist_bl"
+        | "dist_lb"
+        | "path_center"
+        | "pg_backup_start_time"
+        | "pg_is_in_backup"
+        | "pg_start_backup"
+        | "pg_stop_backup" => Some(150_000),
+        "interval_accum"
+        | "interval_accum_inv"
+        | "interval_combine"
+        | "pg_read_file_old"
+        | "pg_rotate_logfile_old"
+        | "pg_stat_get_bgwriter_buf_written_checkpoints"
+        | "pg_stat_get_bgwriter_requested_checkpoints"
+        | "pg_stat_get_bgwriter_timed_checkpoints"
+        | "pg_stat_get_buf_fsync_backend"
+        | "pg_stat_get_buf_written_backend"
+        | "pg_stat_get_checkpoint_sync_time"
+        | "pg_stat_get_checkpoint_write_time" => Some(170_000),
+        "pg_timezone_abbrevs" => Some(180_000),
+        _ => None,
+    };
+    if max_version_exclusive.is_some_and(|max| version >= max) {
+        return false;
+    }
     let min_version = match name {
+        "binary_upgrade_set_next_heap_relfilenode"
+        | "binary_upgrade_set_next_index_relfilenode"
+        | "binary_upgrade_set_next_pg_tablespace_oid"
+        | "binary_upgrade_set_next_toast_relfilenode"
+        | "has_parameter_privilege"
+        | "pg_backup_start"
+        | "pg_backup_stop"
+        | "pg_database_collation_actual_version"
+        | "pg_get_wal_resource_managers"
+        | "pg_ident_file_mappings"
+        | "pg_log_standby_snapshot"
+        | "pg_ls_logicalmapdir"
+        | "pg_ls_logicalsnapdir"
+        | "pg_ls_replslotdir"
+        | "pg_settings_get_flags"
+        | "pg_stat_get_db_conflict_logicalslot"
+        | "pg_stat_get_recovery_prefetch"
+        | "pg_stat_get_subscription_stats"
+        | "pg_stat_have_stats"
+        | "pg_stat_reset_subscription_stats"
+        | "regexp_count"
+        | "regexp_instr"
+        | "regexp_like"
+        | "regexp_substr"
+        | "text_starts_with_support"
+        | "window_cume_dist_support"
+        | "window_dense_rank_support"
+        | "window_ntile_support"
+        | "window_percent_rank_support"
+        | "window_rank_support"
+        | "window_row_number_support"
+        | "xid8_larger"
+        | "xid8_smaller" => 150_000,
         "any_value_transfn"
         | "array_agg_array_combine"
         | "array_agg_array_deserialize"
@@ -54,15 +115,10 @@ pub(crate) fn is_builtin_pg_catalog_routine_for_version(
         | "array_agg_serialize"
         | "array_sample"
         | "array_shuffle"
-        | "binary_upgrade_set_next_heap_relfilenode"
-        | "binary_upgrade_set_next_index_relfilenode"
-        | "binary_upgrade_set_next_pg_tablespace_oid"
-        | "binary_upgrade_set_next_toast_relfilenode"
         | "date_add"
         | "date_subtract"
         | "erf"
         | "erfc"
-        | "has_parameter_privilege"
         | "int8inc_support"
         | "json_agg_strict_transfn"
         | "json_object_agg_strict_transfn"
@@ -74,49 +130,21 @@ pub(crate) fn is_builtin_pg_catalog_routine_for_version(
         | "jsonb_object_agg_unique_transfn"
         | "multirange_agg_finalfn"
         | "multirange_agg_transfn"
-        | "pg_backup_start"
-        | "pg_backup_stop"
-        | "pg_database_collation_actual_version"
-        | "pg_get_wal_resource_managers"
-        | "pg_ident_file_mappings"
         | "pg_input_error_info"
         | "pg_input_is_valid"
-        | "pg_log_standby_snapshot"
-        | "pg_ls_logicalmapdir"
-        | "pg_ls_logicalsnapdir"
-        | "pg_ls_replslotdir"
-        | "pg_settings_get_flags"
         | "pg_split_walfile_name"
         | "pg_stat_force_next_flush"
         | "pg_stat_get_backend_subxact"
-        | "pg_stat_get_db_conflict_logicalslot"
         | "pg_stat_get_io"
         | "pg_stat_get_lastscan"
-        | "pg_stat_get_recovery_prefetch"
-        | "pg_stat_get_subscription_stats"
         | "pg_stat_get_tuples_newpage_updated"
         | "pg_stat_get_xact_tuples_newpage_updated"
-        | "pg_stat_have_stats"
-        | "pg_stat_reset_subscription_stats"
         | "pg_stop_making_pinned_objects"
         | "random_normal"
-        | "regexp_count"
-        | "regexp_instr"
-        | "regexp_like"
-        | "regexp_substr"
         | "string_agg_combine"
         | "string_agg_deserialize"
         | "string_agg_serialize"
-        | "system_user"
-        | "text_starts_with_support"
-        | "window_cume_dist_support"
-        | "window_dense_rank_support"
-        | "window_ntile_support"
-        | "window_percent_rank_support"
-        | "window_rank_support"
-        | "window_row_number_support"
-        | "xid8_larger"
-        | "xid8_smaller" => 150_000,
+        | "system_user" => 160_000,
         "binary_upgrade_add_sub_rel_state"
         | "binary_upgrade_logical_slot_has_caught_up"
         | "binary_upgrade_replorigin_advance"
@@ -236,11 +264,77 @@ pub(crate) fn builtin_pg_catalog_routine_has_arity(
     if !is_builtin_pg_catalog_routine_for_version(name, pg_version_num) {
         return false;
     }
+    let version = pg_version_num.unwrap_or(180_000);
+    match (name, arity) {
+        ("random", 2)
+        | ("timezone", 1)
+        | ("pg_create_logical_replication_slot", 5)
+        | ("pg_logical_emit_message", 4)
+            if version < 170_000 =>
+        {
+            return false;
+        }
+        ("json_strip_nulls", 2) | ("jsonb_strip_nulls", 2) if version < 180_000 => {
+            return false;
+        }
+        ("json_strip_nulls", 1) | ("jsonb_strip_nulls", 1) if version >= 180_000 => {
+            return false;
+        }
+        ("pg_create_logical_replication_slot", 4) | ("pg_logical_emit_message", 3)
+            if version >= 170_000 =>
+        {
+            return false;
+        }
+        ("generate_series", 4)
+        | ("pg_read_binary_file", 2)
+        | ("pg_read_file", 2)
+        | ("regexp_replace", 5 | 6)
+            if version < 160_000 =>
+        {
+            return false;
+        }
+        ("pg_stop_backup", 0 | 2) if version >= 150_000 => {
+            return false;
+        }
+        _ => {}
+    }
     let Ok(idx) = BUILTIN_PG_CATALOG_ROUTINES.binary_search(&name) else {
         return false;
     };
     let bit = 1u32 << arity.min(31);
     (BUILTIN_PG_CATALOG_ROUTINE_ARITIES[idx] & bit) != 0
+}
+
+pub(crate) fn builtin_pg_catalog_routine_rejects_arg_types(name: &str, args: &[&str]) -> bool {
+    let is_numeric_arg = |ty: &str| {
+        matches!(
+            ty,
+            "smallint" | "integer" | "bigint" | "numeric" | "real" | "double precision" | "money"
+        )
+    };
+    match (name, args) {
+        ("abs", [arg])
+        | ("cbrt", [arg])
+        | ("ceil", [arg])
+        | ("ceiling", [arg])
+        | ("exp", [arg])
+        | ("factorial", [arg])
+        | ("floor", [arg])
+        | ("ln", [arg])
+        | ("log10", [arg])
+        | ("round", [arg])
+        | ("sign", [arg])
+        | ("sqrt", [arg]) => !is_numeric_arg(arg),
+        ("trunc", [arg]) => !is_numeric_arg(arg) && !matches!(*arg, "macaddr" | "macaddr8"),
+        ("div", [a, b])
+        | ("gcd", [a, b])
+        | ("lcm", [a, b])
+        | ("log", [a, b])
+        | ("mod", [a, b])
+        | ("power", [a, b])
+        | ("random", [a, b]) => !is_numeric_arg(a) || !is_numeric_arg(b),
+        _ => false,
+    }
 }
 
 pub(crate) fn is_pg_catalog_relation_name(name: &str) -> bool {

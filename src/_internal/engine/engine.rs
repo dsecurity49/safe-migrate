@@ -801,12 +801,13 @@ impl SafeMigrateEngine {
     /// The scan is lexical rather than line-based so string literals, quoted
     /// identifiers, dollar-quoted bodies, and comments cannot be mistaken for
     /// statement starts.
-    fn normalize_execute<'a>(sql: &'a str) -> std::borrow::Cow<'a, str> {
+    pub(crate) fn normalize_execute<'a>(sql: &'a str) -> std::borrow::Cow<'a, str> {
         let bytes = sql.as_bytes();
         let mut index = 0;
         let mut at_statement_start = true;
         let mut rewrite_offsets = Vec::new();
         let mut alter_stats_if_exists_spans = Vec::new();
+        let mut spoofed_marker_offsets = Vec::new();
 
         while index < bytes.len() {
             match bytes[index] {
@@ -822,6 +823,9 @@ impl SafeMigrateEngine {
                     index = skip_line_comment(bytes, index);
                 }
                 b'/' if bytes.get(index + 1) == Some(&b'*') => {
+                    if bytes.get(index..index + 6) == Some(b"/*\x1fE*/") {
+                        spoofed_marker_offsets.push(index);
+                    }
                     index = skip_block_comment(bytes, index);
                 }
                 b'$' if !preceded_by_identifier(bytes, index) => {
@@ -854,21 +858,16 @@ impl SafeMigrateEngine {
             }
         }
 
-        let has_spoofed_marker = bytes.windows(6).any(|w| w == b"/*\x1fE*/");
         if rewrite_offsets.is_empty()
             && alter_stats_if_exists_spans.is_empty()
-            && !has_spoofed_marker
+            && spoofed_marker_offsets.is_empty()
         {
             return std::borrow::Cow::Borrowed(sql);
         }
 
         let mut mutated = bytes.to_vec();
-        if has_spoofed_marker {
-            for idx in 0..mutated.len().saturating_sub(5) {
-                if &mutated[idx..idx + 6] == b"/*\x1fE*/" {
-                    mutated[idx + 2] = b'_';
-                }
-            }
+        for idx in spoofed_marker_offsets {
+            mutated[idx + 2] = b'_';
         }
         for offset in rewrite_offsets {
             mutated[offset..offset + b"EXECUTE".len()].copy_from_slice(b"DO     ");

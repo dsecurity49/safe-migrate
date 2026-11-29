@@ -202,6 +202,9 @@ impl Rule for DriftDetectionRule {
             }
             Mutation::DropFunction(d) => {
                 for sig in &d.signatures {
+                    if sig.params.first().map(String::as_str) == Some("\0ambiguous") {
+                        continue;
+                    }
                     let id = Self::resolve_pre_state_routine_id(state, pre_state, sig);
                     if !d.if_exists && !pre_state.functions.contains_key(&id) {
                         violations.push(Violation { source_range: None,
@@ -402,7 +405,10 @@ impl Rule for DriftDetectionRule {
                     }
                 }
             }
-            Mutation::AlterFunction(f) if !pre_state.functions.contains_key(&f.id) => {
+            Mutation::AlterFunction(f)
+                if !f.id.name.ends_with("(\0ambiguous)")
+                    && !pre_state.functions.contains_key(&f.id) =>
+            {
                 violations.push(Violation { source_range: None,
                     rule_id: self.id(),
 
@@ -421,6 +427,9 @@ impl Rule for DriftDetectionRule {
             }
             Mutation::DropProcedure(d) => {
                 for signature in &d.signatures {
+                    if signature.params.first().map(String::as_str) == Some("\0ambiguous") {
+                        continue;
+                    }
                     let id = Self::resolve_pre_state_routine_id(state, pre_state, signature);
                     let procedure_exists = pre_state.functions.get(&id).is_some_and(|routine| {
                         routine.routine_kind
@@ -446,7 +455,10 @@ impl Rule for DriftDetectionRule {
                     }
                 }
             }
-            Mutation::AlterRoutine(r) if !pre_state.functions.contains_key(&r.id) => {
+            Mutation::AlterRoutine(r)
+                if !r.id.name.ends_with("(\0ambiguous)")
+                    && !pre_state.functions.contains_key(&r.id) =>
+            {
                 violations.push(Violation {
                     source_range: None,
                     rule_id: self.id(),
@@ -510,6 +522,9 @@ impl Rule for DriftDetectionRule {
             }
             Mutation::DropRoutine(d) => {
                 for sig in &d.signatures {
+                    if sig.params.first().map(String::as_str) == Some("\0ambiguous") {
+                        continue;
+                    }
                     let id = Self::resolve_pre_state_routine_id(state, pre_state, sig);
                     if !d.if_exists && !pre_state.functions.contains_key(&id) {
                         violations.push(Violation {
@@ -529,7 +544,9 @@ impl Rule for DriftDetectionRule {
                     }
                 }
             }
-            Mutation::AlterProcedure(procedure) => {
+            Mutation::AlterProcedure(procedure)
+                if !procedure.id.name.ends_with("(\0ambiguous)") =>
+            {
                 let procedure_exists =
                     pre_state
                         .functions

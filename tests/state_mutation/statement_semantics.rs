@@ -1327,27 +1327,38 @@ fn coderabbit_pr33_v2_postgres_ground_truth_regressions() {
         .relations
         .get(&object_id("pg_temp", "t_tmp"))
         .unwrap();
-    if let RelationOverlay::Present(rel) = tmp_rel {
-        assert!(
-            rel.extended_statistics
-                .contains_key(&object_id("pg_temp", "s_tmp")),
-            "unqualified DROP STATISTICS must not resolve in pg_temp"
-        );
-    }
+    let RelationOverlay::Present(rel) = tmp_rel else {
+        panic!("expected t_tmp to be Present");
+    };
+    assert!(
+        rel.extended_statistics
+            .contains_key(&object_id("pg_temp", "s_tmp")),
+        "unqualified DROP STATISTICS must not resolve in pg_temp"
+    );
 
     // #05, #06, #07, #17, #34, #35, #36: View column extraction & CTE/subquery/alias scoping
     let mut s_subq = AnalysisState::new(base_cache.clone());
-    let v_subq = engine
+    let v_subq_setup = engine
         .analyze(
             "CREATE TABLE public.t1 (a int, b int, \"current_user\" int, \"*\" int);
              CREATE TABLE public.t2 (x int, y int);
              CREATE VIEW public.v_subq AS
                  SELECT a + 1 AS a, \"current_user\", \"*\"
                  FROM public.t1
-                 WHERE EXISTS (SELECT x FROM public.t2 WHERE t1.b = t2.y);
-             ALTER TABLE public.t1 DROP COLUMN a;",
+                 WHERE EXISTS (SELECT x FROM public.t2 WHERE t1.b = t2.y);",
             &mut s_subq,
         )
+        .unwrap();
+    assert!(
+        !v_subq_setup.iter().any(|v| v.rule_id == "chain-conflict"),
+        "CREATE VIEW setup must succeed without chain-conflict"
+    );
+    assert!(matches!(
+        s_subq.local.relations.get(&object_id("public", "v_subq")),
+        Some(RelationOverlay::Present(_))
+    ));
+    let v_subq = engine
+        .analyze("ALTER TABLE public.t1 DROP COLUMN a;", &mut s_subq)
         .unwrap();
     assert!(
         v_subq.iter().any(|v| v.rule_id == "chain-conflict"),
@@ -1356,18 +1367,236 @@ fn coderabbit_pr33_v2_postgres_ground_truth_regressions() {
 
     // #17 & #18: Column aliases in FROM t AS q(b, a) map to positional base columns
     let mut s_swap = AnalysisState::new(base_cache.clone());
-    let v_swap = engine
+    let v_swap_setup = engine
         .analyze(
             "CREATE TABLE public.t_swap (a int, b text);
              CREATE FUNCTION public.f_swap() RETURNS text LANGUAGE sql
-             BEGIN ATOMIC SELECT a FROM public.t_swap AS q(b, a); END;
-             ALTER TABLE public.t_swap DROP COLUMN a;",
+             BEGIN ATOMIC SELECT a FROM public.t_swap AS q(b, a); END;",
             &mut s_swap,
         )
         .unwrap();
     assert!(
+        !v_swap_setup.iter().any(|v| v.rule_id == "chain-conflict"),
+        "CREATE FUNCTION setup must succeed"
+    );
+    assert!(matches!(
+        s_swap.local.functions.get(&object_id("public", "f_swap()")),
+        Some(FunctionOverlay::Present(_))
+    ));
+    let mut s_swap_b = s_swap.clone();
+    let v_swap_b = engine
+        .analyze("ALTER TABLE public.t_swap DROP COLUMN b;", &mut s_swap_b)
+        .unwrap();
+    assert!(
+        v_swap_b.iter().any(|v| v.rule_id == "chain-conflict"),
+        "q.a in FROM t_swap AS q(b, a) refers to column 2 (b), so dropping b must conflict"
+    );
+    let v_swap = engine
+        .analyze("ALTER TABLE public.t_swap DROP COLUMN a;", &mut s_swap)
+        .unwrap();
+    assert!(
         !v_swap.iter().any(|v| v.rule_id == "chain-conflict"),
         "q.a in FROM t_swap AS q(b, a) refers to column 2 (b), so dropping column 1 (a) must succeed"
+    );
+
+    // Follow-up CodeRabbit batch: derived subquery FieldExpr, SET check_function_bodies,
+    // routine memory GUCs, multi-table view unqualified column, GROUP BY input column vs alias,
+    // 3-way UNION CTE scope, CREATE STATISTICS intermediate cast vs result type,
+    // CREATE CAST WITH FUNCTION () zero-arg signature, and typed-table column preflight.
+    let mut s_cr = AnalysisState::new(base_cache.clone());
+    let v_cr_derived = engine
+        .analyze(
+            "CREATE TABLE public.t_der (a int, b text);
+             CREATE FUNCTION public.f_der() RETURNS int LANGUAGE sql
+             AS $$ SELECT s.x FROM (SELECT a AS x FROM public.t_der) AS s; $$;",
+            &mut s_cr,
+        )
+        .unwrap();
+    assert!(
+        !v_cr_derived.iter().any(|v| v.rule_id == "chain-conflict"),
+        "SELECT s.x from derived subquery must not resolve x against base table t_der"
+    );
+    let v_cr_cfb = engine
+        .analyze(
+            "SET check_function_bodies = off;
+             CREATE FUNCTION public.f_deferred() RETURNS int LANGUAGE sql
+             AS $$ SELECT a FROM public.not_created_yet; $$;
+             RESET check_function_bodies;",
+            &mut s_cr,
+        )
+        .unwrap();
+    assert!(
+        !v_cr_cfb.iter().any(|v| v.rule_id == "chain-conflict"),
+        "SET check_function_bodies = off must skip string-literal SQL body validation"
+    );
+    let v_cr_join = engine
+        .analyze(
+            "CREATE TABLE public.t_j1 (a int, b int);
+             CREATE TABLE public.t_j2 (c int);
+             CREATE VIEW public.v_join_unq AS SELECT t_j1.a, b FROM public.t_j1 CROSS JOIN public.t_j2;
+             ALTER TABLE public.t_j1 DROP COLUMN b;",
+            &mut s_cr,
+        )
+        .unwrap();
+    assert!(
+        v_cr_join.iter().any(|v| v.rule_id == "chain-conflict"),
+        "unqualified column b in multi-table join view must record dependency on t_j1.b"
+    );
+    let v_cr_grp = engine
+        .analyze(
+            "CREATE VIEW public.v_grp AS SELECT sum(a) AS b FROM public.t_j1 GROUP BY b;
+             ALTER TABLE public.t_j1 DROP COLUMN b;",
+            &mut s_cr,
+        )
+        .unwrap();
+    assert!(
+        v_cr_grp.iter().any(|v| v.rule_id == "chain-conflict"),
+        "GROUP BY b must resolve input column t_j1.b before SELECT alias AS b"
+    );
+    let v_cr_stat = engine
+        .analyze(
+            "CREATE TYPE public.no_btree_t AS (x int, y int);
+             CREATE FUNCTION public.fn_takes_comp(public.no_btree_t) RETURNS int
+             LANGUAGE sql IMMUTABLE AS $$ SELECT 1; $$;
+             CREATE STATISTICS public.s_inter ON (public.fn_takes_comp((1, 2)::public.no_btree_t)) FROM public.t_j1;",
+            &mut s_cr,
+        )
+        .unwrap();
+    assert!(
+        !v_cr_stat.iter().any(|v| v.rule_id == "chain-conflict"),
+        "intermediate cast inside function call in CREATE STATISTICS must not be rejected as expression result type"
+    );
+
+    // Deep-Dive H1: Unqualified pg_catalog built-ins in CREATE STATISTICS expressions
+    let v_h1 = engine
+        .analyze(
+            "CREATE TABLE public.st_txt (id int, val text);
+             CREATE STATISTICS public.stat_low ON (lower(val)), id FROM public.st_txt;
+             CREATE STATISTICS public.stat_abs ON (abs(id)), val FROM public.st_txt;
+             CREATE STATISTICS public.stat_rnd ON (id + random()), val FROM public.st_txt;",
+            &mut s_cr,
+        )
+        .unwrap();
+    assert!(
+        !v_h1.iter().any(|v| v.rule_id == "chain-conflict"),
+        "H1: unqualified pg_catalog built-in functions in CREATE STATISTICS must succeed"
+    );
+
+    // Deep-Dive H2: CREATE CAST ... WITH FUNCTION pg_catalog.<fn>(...)
+    let v_h2 = engine
+        .analyze(
+            "CREATE DOMAIN public.my_dom AS text;
+             CREATE CAST (public.my_dom AS int4) WITH FUNCTION pg_catalog.length(text);",
+            &mut s_cr,
+        )
+        .unwrap();
+    assert!(
+        !v_h2.iter().any(|v| v.rule_id == "chain-conflict"),
+        "H2: CREATE CAST WITH FUNCTION pg_catalog.length(text) must succeed"
+    );
+
+    // Deep-Dive H4: Omitted argument lists in ALTER/DROP FUNCTION/ROUTINE/PROCEDURE
+    let v_h4_ok = engine
+        .analyze(
+            "CREATE FUNCTION public.f_one(int) RETURNS int LANGUAGE sql AS $$ SELECT $1 $$;
+             CREATE AGGREGATE public.my_sum(int) (SFUNC = int4pl, STYPE = int4);
+             ALTER FUNCTION public.f_one IMMUTABLE;
+             DROP ROUTINE public.my_sum;",
+            &mut s_cr,
+        )
+        .unwrap();
+    assert!(
+        !v_h4_ok.iter().any(|v| v.rule_id == "chain-conflict"),
+        "H4: omitted argument list on unique 1-arg routine/aggregate must succeed"
+    );
+    let mut s_h4_ov = AnalysisState::new(base_cache.clone());
+    let v_h4_ov = engine
+        .analyze(
+            "CREATE FUNCTION public.ov() RETURNS int LANGUAGE sql AS $$ SELECT 1 $$;
+             CREATE FUNCTION public.ov(int) RETURNS int LANGUAGE sql AS $$ SELECT $1 $$;
+             ALTER ROUTINE public.ov IMMUTABLE;",
+            &mut s_h4_ov,
+        )
+        .unwrap();
+    assert!(
+        v_h4_ov.iter().any(|v| v.rule_id == "chain-conflict"),
+        "H4: omitted argument list on overloaded routine must conflict even when 0-arg overload exists"
+    );
+
+    // Deep-Dive H5: BEGIN ATOMIC DML (UPDATE / DELETE / INSERT) column dependencies
+    let mut s_h5_a = AnalysisState::new(base_cache.clone());
+    let v_h5_a = engine
+        .analyze(
+            "CREATE TABLE public.items (id int, price int);
+             CREATE PROCEDURE public.upd_p() LANGUAGE sql BEGIN ATOMIC UPDATE public.items SET price = price + 1; END;
+             ALTER TABLE public.items ALTER COLUMN price TYPE bigint;",
+            &mut s_h5_a,
+        )
+        .unwrap();
+    assert!(
+        v_h5_a.iter().any(|v| v.rule_id == "chain-conflict"),
+        "H5: BEGIN ATOMIC UPDATE column dependency must block ALTER COLUMN TYPE"
+    );
+    let mut s_h5_b = AnalysisState::new(base_cache.clone());
+    let v_h5_b = engine
+        .analyze(
+            "CREATE TABLE public.items (id int, price int);
+             CREATE PROCEDURE public.del_p() LANGUAGE sql BEGIN ATOMIC DELETE FROM public.items WHERE price < 0; END;
+             ALTER TABLE public.items DROP COLUMN price;",
+            &mut s_h5_b,
+        )
+        .unwrap();
+    assert!(
+        v_h5_b.iter().any(|v| v.rule_id == "chain-conflict"),
+        "H5: BEGIN ATOMIC DELETE column dependency must block DROP COLUMN"
+    );
+    let mut s_h5_c = AnalysisState::new(base_cache.clone());
+    let v_h5_c = engine
+        .analyze(
+            "CREATE TABLE public.items (id int, price int);
+             CREATE PROCEDURE public.ins_p() LANGUAGE sql BEGIN ATOMIC INSERT INTO public.items (price) VALUES (1); END;
+             ALTER TABLE public.items DROP COLUMN price;",
+            &mut s_h5_c,
+        )
+        .unwrap();
+    assert!(
+        v_h5_c.iter().any(|v| v.rule_id == "chain-conflict"),
+        "H5: BEGIN ATOMIC INSERT column dependency must block DROP COLUMN"
+    );
+
+    // Deep-Dive H6, M3, M4: Routine GUCs and ANALYZE boolean options
+    let mut s_h6 = AnalysisState::new(base_cache.clone());
+    let v_h6_ok = engine
+        .analyze(
+            "CREATE FUNCTION public.f_guc() RETURNS int LANGUAGE sql
+             SET work_mem = '64kB'
+             SET maintenance_work_mem = '512kB'
+             SET jit = 'yes'
+             SET row_security = 't'
+             AS $$ SELECT 1 $$;",
+            &mut s_h6,
+        )
+        .unwrap();
+    assert!(
+        !v_h6_ok.iter().any(|v| v.rule_id == "chain-conflict"),
+        "H6: valid work_mem=64kB, PG18 maintenance_work_mem=512kB, and boolean yes/t GUCs must succeed"
+    );
+    let v_m4_bad = engine
+        .analyze(
+            "ALTER FUNCTION public.f_guc() SET default_transaction_isolation = 'bogus';",
+            &mut s_h6,
+        )
+        .unwrap();
+    assert!(
+        v_m4_bad.iter().any(|v| v.rule_id == "chain-conflict"),
+        "M4: invalid default_transaction_isolation must conflict"
+    );
+    let v_m3_bad = engine
+        .analyze("ANALYZE (SKIP_LOCKED '1') public.st_txt;", &mut s_cr)
+        .unwrap();
+    assert!(
+        v_m3_bad.iter().any(|v| v.rule_id == "chain-conflict"),
+        "M3: quoted '1' in ANALYZE boolean option must conflict"
     );
 
     // #09: SELECT t.* in BEGIN ATOMIC routine records dependencies on every column of t

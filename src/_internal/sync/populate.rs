@@ -209,6 +209,12 @@ pub(super) fn populate_cache_from_client(
     cache.routine_dependencies_complete = true;
     cache.statistics_routines =
         load_statistics_routine_dependencies(client, &schema_values, &builtin_types)?;
+    cache.statistics_routines.retain(|stats_id, _| {
+        cache
+            .relations
+            .values()
+            .any(|rel| rel.extended_statistics.contains_key(stats_id))
+    });
     coverage.record(CatalogFamily::Dependencies);
     let scoped_external =
         load_scoped_external_dependencies(client, &schema_values, &builtin_types)?;

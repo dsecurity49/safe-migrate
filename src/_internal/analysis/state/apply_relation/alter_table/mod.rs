@@ -334,6 +334,7 @@ impl AnalysisState {
                 // PostgreSQL records generated columns in pg_attrdef, so the
                 // default check fires before its generated-column check.
                 let has_default = column_state.default.is_some()
+                    || column_state.default_expr_text.is_some()
                     || relation.generated_columns.contains_key(column)
                     || column_state.generated == Some(true);
                 let data_type = column_state.data_type.clone();

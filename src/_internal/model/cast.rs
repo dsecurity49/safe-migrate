@@ -172,8 +172,13 @@ impl CastCatalogue {
     }
 
     /// The generated static table, used only on the `--no-cache` path.
+    #[cfg(test)]
     pub(crate) fn fallback() -> Self {
         super::cast_fallback::catalogue()
+    }
+
+    pub(crate) fn fallback_for_version(pg_version_num: Option<u32>) -> Self {
+        super::cast_fallback::catalogue_for_version(pg_version_num)
     }
 
     /// Whether a value of type `from` coerces to `to` without an explicit cast.
@@ -197,16 +202,23 @@ impl CastCatalogue {
                 CastContextFact::Implicit | CastContextFact::Assignment
             );
         }
+        if let (Some(from_elem), Some(to_elem)) = (from.strip_suffix("[]"), to.strip_suffix("[]")) {
+            return self.coerces_for_assignment(from_elem, to_elem);
+        }
         // PostgreSQL's `find_coercion_pathway` permits assignment coercion via
         // I/O (`CoerceViaIO`) when the target is in `TYPCATEGORY_STRING`.
         matches!(to, "text" | "character varying" | "character" | "name")
     }
 
+    pub(crate) fn has_entry(&self, from: &str, to: &str) -> bool {
+        self.entries
+            .contains_key(&(from.to_string(), to.to_string()))
+    }
+
     /// Whether any cast (`IMPLICIT`, `AS ASSIGNMENT`, or explicit) is recorded
     /// from `from` to `to`.
     pub(crate) fn has_cast(&self, from: &str, to: &str) -> bool {
-        self.entries
-            .contains_key(&(from.to_string(), to.to_string()))
+        self.has_entry(from, to)
             || self
                 .implicit
                 .get(from)
@@ -302,11 +314,14 @@ impl CastCatalogue {
                 && internal_group.iter().any(|g| g == src)
                 && internal_group.iter().any(|g| g == dst)
             {
+                let src_bare = src.rsplit_once('.').map_or(src, |(_, b)| b);
                 let dst_bare = dst.rsplit_once('.').map_or(dst, |(_, b)| b);
                 return matches!(
                     method,
                     Some(CastEntryMethod::WithFunction(Some(fn_id)))
                         if fn_id.name.starts_with(&format!("{dst_bare}("))
+                            || fn_id.name.ends_with(&format!("({src_bare})"))
+                            || fn_id.name.ends_with(&format!("({src})"))
                 );
             }
             false

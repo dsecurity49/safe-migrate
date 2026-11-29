@@ -234,27 +234,47 @@ impl AnalysisState {
             self.snapshot_casts();
             self.local.casts.remove_casts_using_function(id);
         }
-        let stats_to_drop: Vec<ObjectId> = self
+        let mut stats_to_drop: Vec<(ObjectId, ObjectId)> = Vec::new();
+        let mut stats_drop_ids: HashSet<ObjectId> = HashSet::new();
+        let mut taint_surviving_overload = false;
+        let stat_edges: Vec<(ObjectId, ObjectId, Option<ObjectId>)> = self
             .local
             .graph
             .statistics_for_function(id)
             .into_iter()
-            .map(|e| e.dependent.clone())
+            .filter_map(|e| match &e.kind {
+                DependencyKind::StatisticsUsesRoutine {
+                    table_id,
+                    unresolved_name,
+                } => Some((
+                    e.dependent.clone(),
+                    table_id.clone(),
+                    unresolved_name.clone(),
+                )),
+                _ => None,
+            })
             .collect();
+        for (stats_id, table_id, unresolved_name) in stat_edges {
+            if let Some(ref name_id) = unresolved_name
+                && self.routine_overloads_under(name_id).any(|ov| ov != id)
+            {
+                taint_surviving_overload = true;
+                continue;
+            }
+            if stats_drop_ids.insert(stats_id.clone()) {
+                stats_to_drop.push((stats_id, table_id));
+            }
+        }
+        if taint_surviving_overload {
+            self.taint(EvidenceCode::UnresolvedReference, EvidenceScope::Chain);
+        }
         if !stats_to_drop.is_empty() {
-            for stats_id in &stats_to_drop {
-                let owner_table = self.local.relations.iter().find_map(|(t_id, overlay)| {
-                    if let RelationOverlay::Present(rel) = overlay
-                        && rel.extended_statistics.contains_key(stats_id)
-                    {
-                        Some(t_id.clone())
-                    } else {
-                        None
-                    }
-                });
-                if let Some(t_id) = owner_table {
-                    self.snapshot_relation(&t_id);
-                    if let Some(RelationOverlay::Present(rel)) = self.local.relations.get_mut(&t_id)
+            for (stats_id, table_id) in &stats_to_drop {
+                let resolved_table = self.local.graph.resolve_rename(table_id).clone();
+                if self.local.relations.contains_key(&resolved_table) {
+                    self.snapshot_relation(&resolved_table);
+                    if let Some(RelationOverlay::Present(rel)) =
+                        self.local.relations.get_mut(&resolved_table)
                     {
                         rel.extended_statistics.remove(stats_id);
                     }
@@ -262,7 +282,7 @@ impl AnalysisState {
             }
             self.snapshot_graph_full();
             self.local.graph.retain_edges(|edge| {
-                !(stats_to_drop.contains(&edge.dependent)
+                !(stats_drop_ids.contains(&edge.dependent)
                     && matches!(
                         edge.kind,
                         DependencyKind::StatisticsUsesRoutine { .. }
@@ -429,9 +449,11 @@ impl AnalysisState {
         }
         let lock_timeout = self.local.lock_timeout.clone();
         let statement_timeout = self.local.statement_timeout.clone();
+        let check_function_bodies = self.local.check_function_bodies.clone();
         self.local.push_undo(StateChange::TimeoutSettingsSnapshot {
             lock_timeout,
             statement_timeout,
+            check_function_bodies,
         });
     }
 

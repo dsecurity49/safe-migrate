@@ -143,10 +143,15 @@ impl AnalysisState {
                 id.clone()
             }
             None => {
-                let mut name_elems = create.columns.clone();
-                for _ in 0..create.expression_count {
-                    name_elems.push("expr".to_string());
-                }
+                let name_elems = if create.name_elements.is_empty() {
+                    let mut fallback = create.columns.clone();
+                    for _ in 0..create.expression_count {
+                        fallback.push("expr".to_string());
+                    }
+                    fallback
+                } else {
+                    create.name_elements.clone()
+                };
                 self.next_generated_statistics_name_avoiding(
                     &create.table.schema,
                     &create.table.name,
@@ -294,7 +299,7 @@ impl AnalysisState {
             }
         }
         if total_dimensions > 1 {
-            for ty_id in &create.expression_types {
+            for ty_id in &create.expression_result_types {
                 let mut visited = HashSet::new();
                 let ty_str = ty_id.to_string();
                 let raw_ty = if ty_id.schema == "pg_catalog"
@@ -318,7 +323,9 @@ impl AnalysisState {
         for routine_ref in &create.expression_routines {
             let known = if let Some(ref sig) = routine_ref.signature {
                 self.routine_is_present(sig)
-                    || (sig.schema == "pg_catalog"
+                    || ((sig.schema == "pg_catalog"
+                        || sig.inferred_schema
+                        || routine_ref.name.inferred_schema)
                         && self.routine_call_reference_exists(&routine_ref.name))
             } else {
                 self.routine_call_reference_exists(&routine_ref.name)
@@ -408,7 +415,7 @@ impl AnalysisState {
         if matches!(
             alter.action,
             AlterStatisticsActionFact::SetStatistics(StatisticsTarget::Default)
-        ) && self.pg_version_num.unwrap_or(180_000) < 170_000
+        ) && self.pg_version().num().unwrap_or(180_000) < 170_000
         {
             return MutationResult::conflict(
                 "ALTER STATISTICS ... SET STATISTICS DEFAULT requires PostgreSQL 17 or later"
@@ -473,7 +480,7 @@ impl AnalysisState {
             AlterStatisticsActionFact::SetStatistics(target) => {
                 let next_target = match target {
                     StatisticsTarget::Default => {
-                        if self.pg_version_num.unwrap_or(180_000) < 170_000 {
+                        if self.pg_version().num().unwrap_or(180_000) < 170_000 {
                             return MutationResult::conflict(
                                 "ALTER STATISTICS ... SET STATISTICS DEFAULT requires PostgreSQL 17 or later"
                                     .to_string(),
@@ -617,35 +624,41 @@ impl AnalysisState {
     fn parse_analyze_boolean(val: Option<&str>) -> bool {
         match val {
             None => true,
-            Some(raw) => matches!(
-                raw.trim()
-                    .trim_matches('\'')
-                    .trim_matches('"')
-                    .to_ascii_lowercase()
-                    .as_str(),
-                "true" | "false" | "1" | "0" | "on" | "off"
-            ),
+            Some(raw) => {
+                let trimmed = raw.trim();
+                if matches!(trimmed, "1" | "0") {
+                    return true;
+                }
+                let unquoted = trimmed
+                    .strip_prefix('\'')
+                    .and_then(|s| s.strip_suffix('\''))
+                    .or_else(|| trimmed.strip_prefix('"').and_then(|s| s.strip_suffix('"')))
+                    .unwrap_or(trimmed);
+                matches!(
+                    unquoted.to_ascii_lowercase().as_str(),
+                    "true" | "false" | "on" | "off"
+                )
+            }
         }
     }
 
-    pub(in crate::_internal::analysis::state) fn parse_analyze_boolean_opt(
-        val: Option<&str>,
-    ) -> bool {
-        Self::parse_analyze_boolean(val)
-    }
-
-    pub(in crate::_internal::analysis::state) fn parse_buffer_usage_limit_kb(
-        raw: &str,
-    ) -> Option<u64> {
-        let s = raw.trim().trim_matches('\'').trim_matches('"').trim();
+    fn parse_memory_value_with_default_unit_kb(raw: &str, default_factor_kb: f64) -> Option<u64> {
+        let trimmed = raw.trim();
+        let is_quoted = (trimmed.starts_with('\'') && trimmed.ends_with('\''))
+            || (trimmed.starts_with('"') && trimmed.ends_with('"'));
+        let s = trimmed.trim_matches('\'').trim_matches('"').trim();
         if s == "0" {
             return Some(0);
         }
+        let allow_underscore = !is_quoted;
+        let valid_underscores = |slice: &str| -> bool {
+            !slice.starts_with('_') && !slice.ends_with('_') && !slice.contains("__")
+        };
         let (num, unit) = if let Some(hex) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
             let digits_len = hex
-                .find(|c: char| !(c.is_ascii_hexdigit() || c == '_'))
+                .find(|c: char| !(c.is_ascii_hexdigit() || (allow_underscore && c == '_')))
                 .unwrap_or(hex.len());
-            if digits_len == 0 {
+            if digits_len == 0 || (allow_underscore && !valid_underscores(&hex[..digits_len])) {
                 return None;
             }
             let cleaned = hex[..digits_len].replace('_', "");
@@ -653,9 +666,9 @@ impl AnalysisState {
             (val, hex[digits_len..].trim())
         } else if let Some(oct) = s.strip_prefix("0o").or_else(|| s.strip_prefix("0O")) {
             let digits_len = oct
-                .find(|c: char| !(matches!(c, '0'..='7') || c == '_'))
+                .find(|c: char| !(matches!(c, '0'..='7') || (allow_underscore && c == '_')))
                 .unwrap_or(oct.len());
-            if digits_len == 0 {
+            if digits_len == 0 || (allow_underscore && !valid_underscores(&oct[..digits_len])) {
                 return None;
             }
             let cleaned = oct[..digits_len].replace('_', "");
@@ -663,9 +676,9 @@ impl AnalysisState {
             (val, oct[digits_len..].trim())
         } else if let Some(bin) = s.strip_prefix("0b").or_else(|| s.strip_prefix("0B")) {
             let digits_len = bin
-                .find(|c: char| !(matches!(c, '0' | '1') || c == '_'))
+                .find(|c: char| !(matches!(c, '0' | '1') || (allow_underscore && c == '_')))
                 .unwrap_or(bin.len());
-            if digits_len == 0 {
+            if digits_len == 0 || (allow_underscore && !valid_underscores(&bin[..digits_len])) {
                 return None;
             }
             let cleaned = bin[..digits_len].replace('_', "");
@@ -673,30 +686,61 @@ impl AnalysisState {
             (val, bin[digits_len..].trim())
         } else {
             let idx = s
-                .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+                .find(|c: char| !(c.is_ascii_digit() || c == '.' || (allow_underscore && c == '_')))
                 .unwrap_or(s.len());
-            if idx == 0 {
+            if idx == 0 || (allow_underscore && !valid_underscores(&s[..idx])) {
                 return None;
             }
-            let val: f64 = s[..idx].parse().ok()?;
+            let cleaned = s[..idx].replace('_', "");
+            let val: f64 = cleaned.parse().ok()?;
             (val, s[idx..].trim())
         };
         if !num.is_finite() || num < 0.0 {
             return None;
         }
         let factor_kb: f64 = match unit {
-            "" | "kB" => 1.0,
+            "" => default_factor_kb,
+            "kB" => 1.0,
             "B" => 1.0 / 1024.0,
             "MB" => 1024.0,
             "GB" => 1024.0 * 1024.0,
             "TB" => 1024.0 * 1024.0 * 1024.0,
             _ => return None,
         };
-        let kb = (num * factor_kb).round() as u64;
+        Some((num * factor_kb).round() as u64)
+    }
+
+    pub(in crate::_internal::analysis::state) fn parse_buffer_usage_limit_kb(
+        raw: &str,
+    ) -> Option<u64> {
+        let kb = Self::parse_memory_value_with_default_unit_kb(raw, 1.0)?;
         if kb == 0 || (128..=16_777_216).contains(&kb) {
             Some(kb)
         } else {
             None
+        }
+    }
+
+    pub(in crate::_internal::analysis::state) fn validate_routine_memory_guc(
+        &self,
+        key: &str,
+        raw: &str,
+    ) -> bool {
+        match key {
+            "work_mem" => Self::parse_memory_value_with_default_unit_kb(raw, 1.0)
+                .is_some_and(|kb| (64..=2_147_483_647).contains(&kb)),
+            "maintenance_work_mem" => {
+                let min_kb = if self.pg_version().num().unwrap_or(180_000) >= 170_000 {
+                    64
+                } else {
+                    1024
+                };
+                Self::parse_memory_value_with_default_unit_kb(raw, 1.0)
+                    .is_some_and(|kb| (min_kb..=2_147_483_647).contains(&kb))
+            }
+            "temp_buffers" => Self::parse_memory_value_with_default_unit_kb(raw, 8.0)
+                .is_some_and(|kb| kb % 8 == 0 && (100..=1_073_741_823).contains(&(kb / 8))),
+            _ => false,
         }
     }
 
@@ -715,7 +759,7 @@ impl AnalysisState {
                     }
                 }
                 "buffer_usage_limit" => {
-                    if self.pg_version_num.unwrap_or(180_000) < 160_000 {
+                    if self.pg_version().num().unwrap_or(180_000) < 160_000 {
                         return Err(MutationResult::conflict(format!(
                             "unrecognized ANALYZE option \"{}\"",
                             opt.name
@@ -789,7 +833,7 @@ impl AnalysisState {
             if target.table_id.schema == "pg_catalog" {
                 if crate::_internal::model::builtin_routine::is_pg_catalog_relation_name_for_version(
                     &target.table_id.name,
-                    self.pg_version_num,
+                    self.pg_version().num(),
                 ) {
                     if !target.columns.is_empty() {
                         self.taint(
@@ -848,7 +892,7 @@ impl AnalysisState {
                 None if target.is_unqualified
                     && crate::_internal::model::builtin_routine::is_pg_catalog_relation_name_for_version(
                         &target.table_id.name,
-                        self.pg_version_num,
+                        self.pg_version().num(),
                     ) =>
                 {
                     if !target.columns.is_empty() {

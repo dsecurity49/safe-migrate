@@ -117,6 +117,9 @@ impl AnalysisState {
         if self.pg_version_num.is_none() && !self.baseline_available {
             self.local.aggregates =
                 AggregateCatalogue::fallback_for_version(self.asserted_pg_version_num);
+            self.local.casts = crate::_internal::model::cast::CastCatalogue::fallback_for_version(
+                self.asserted_pg_version_num,
+            );
         }
         self
     }

@@ -55,6 +55,7 @@ impl AstVisitor {
                 let timeout_setting = match setting_name.as_str() {
                     "lock_timeout" => TimeoutSetting::Lock,
                     "statement_timeout" => TimeoutSetting::Statement,
+                    "check_function_bodies" => TimeoutSetting::CheckFunctionBodies,
                     _ => return None,
                 };
                 let value = match sc.config_assignment() {
@@ -68,9 +69,10 @@ impl AstVisitor {
                         let values: Vec<String> = assignment
                             .config_values()
                             .filter_map(|value| match value {
-                                ast::ConfigValue::ConfigValueName(name) => {
-                                    name.ident_token().map(|token| token.text().to_string())
-                                }
+                                ast::ConfigValue::ConfigValueName(name) => name
+                                    .syntax()
+                                    .first_token()
+                                    .map(|token| token.text().to_string()),
                                 ast::ConfigValue::Literal(literal) => {
                                     Self::resolve_string_literal(&literal)
                                         .or_else(|| Some(literal.syntax().text().to_string()))
@@ -82,6 +84,16 @@ impl AstVisitor {
                             .collect();
                         if values.len() != 1 {
                             TimeoutSettingValue::Invalid(sc.syntax().text().to_string())
+                        } else if timeout_setting == TimeoutSetting::CheckFunctionBodies {
+                            match crate::_internal::analysis::settings::parse_guc_boolean(
+                                &values[0],
+                            ) {
+                                Some(b) => TimeoutSettingValue::Milliseconds(u64::from(b)),
+                                None => TimeoutSettingValue::Invalid(
+                                    "parameter \"check_function_bodies\" requires a Boolean value"
+                                        .to_string(),
+                                ),
+                            }
                         } else {
                             match crate::_internal::analysis::settings::parse_timeout_ms(&values[0])
                             {
@@ -119,6 +131,7 @@ impl AstVisitor {
                     "search_path" => ResetSettingTarget::SearchPath,
                     "lock_timeout" => ResetSettingTarget::LockTimeout,
                     "statement_timeout" => ResetSettingTarget::StatementTimeout,
+                    "check_function_bodies" => ResetSettingTarget::CheckFunctionBodies,
                     "application_name" => return Some(StatementFact::SchemaNeutralNoop),
                     // An unknown GUC may affect DDL behavior (for example
                     // replication or constraint enforcement). Keep it on the

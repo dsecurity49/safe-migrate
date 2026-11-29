@@ -741,7 +741,24 @@ impl AstVisitor {
             .ancestors()
             .skip(1)
             .take_while(|a| a != select_syntax)
-            .any(|a| ast::SelectClause::can_cast(a.kind()) || ast::WhereClause::can_cast(a.kind()))
+            .any(|a| {
+                ast::SelectClause::can_cast(a.kind())
+                    || ast::WhereClause::can_cast(a.kind())
+                    || ast::HavingClause::can_cast(a.kind())
+                    || ast::FromClause::can_cast(a.kind())
+            })
+    }
+
+    pub(super) fn name_ref_in_group_by(
+        name_ref: &ast::NameRef,
+        select_syntax: &squawk_syntax::SyntaxNode,
+    ) -> bool {
+        name_ref
+            .syntax()
+            .ancestors()
+            .skip(1)
+            .take_while(|a| a != select_syntax)
+            .any(|a| ast::GroupByClause::can_cast(a.kind()))
     }
 
     pub(super) fn visible_cte_names_at(
@@ -753,10 +770,17 @@ impl AstVisitor {
             let mut with_clauses: Vec<ast::WithClause> =
                 anc.children().filter_map(ast::WithClause::cast).collect();
             if ast::CompoundSelect::can_cast(anc.kind()) {
-                for first_sel in anc.children().filter_map(ast::Select::cast).take(1) {
-                    if let Some(wc) = first_sel.with_clause() {
-                        with_clauses.push(wc);
-                    }
+                let mut leftmost = anc.first_child();
+                while let Some(node) = leftmost
+                    .clone()
+                    .filter(|n| ast::CompoundSelect::can_cast(n.kind()))
+                {
+                    leftmost = node.first_child();
+                }
+                if let Some(first_sel) = leftmost.and_then(ast::Select::cast)
+                    && let Some(wc) = first_sel.with_clause()
+                {
+                    with_clauses.push(wc);
                 }
             }
             for wc in with_clauses {
@@ -1369,8 +1393,11 @@ impl AstVisitor {
                     let col_name = Self::resolve_name_ref(&name_ref);
                     let in_select_or_where =
                         Self::name_ref_in_select_or_where(&name_ref, select.syntax());
+                    let in_group_by = Self::name_ref_in_group_by(&name_ref, select.syntax());
                     if cte_names.contains(&col_name)
-                        || (!in_select_or_where && target_aliases.contains(&col_name))
+                        || (!in_select_or_where
+                            && !in_group_by
+                            && target_aliases.contains(&col_name))
                         || binding_aliases.contains(&col_name)
                         || (!Self::name_ref_is_quoted(&name_ref)
                             && Self::is_sql_special_value_ident(&col_name))
@@ -1378,13 +1405,63 @@ impl AstVisitor {
                         continue;
                     }
                     let mapped_col = single_binding_fact.map_column(&col_name);
+                    let col_ref =
+                        if !in_select_or_where && in_group_by && target_aliases.contains(&col_name)
+                        {
+                            format!("\0?~{mapped_col}")
+                        } else {
+                            mapped_col
+                        };
                     let rel_fact =
                         crate::_internal::analysis::facts::RoutineRelationReferenceFact {
                             relation: rel_qname.clone(),
-                            column: Some(mapped_col),
+                            column: Some(col_ref),
                         };
                     if !relations.contains(&rel_fact) {
                         relations.push(rel_fact);
+                    }
+                }
+            } else {
+                for name_ref in select.syntax().descendants().filter_map(ast::NameRef::cast) {
+                    if has_intermediate_select(name_ref.syntax(), select.syntax())
+                        || field_children.contains(name_ref.syntax())
+                        || callees.contains(name_ref.syntax())
+                        || Self::name_ref_in_non_column_position(&name_ref, select.syntax())
+                    {
+                        continue;
+                    }
+                    let col_name = Self::resolve_name_ref(&name_ref);
+                    let in_select_or_where =
+                        Self::name_ref_in_select_or_where(&name_ref, select.syntax());
+                    let in_group_by = Self::name_ref_in_group_by(&name_ref, select.syntax());
+                    if cte_names.contains(&col_name)
+                        || (!in_select_or_where
+                            && !in_group_by
+                            && target_aliases.contains(&col_name))
+                        || binding_aliases.contains(&col_name)
+                        || (!Self::name_ref_is_quoted(&name_ref)
+                            && Self::is_sql_special_value_ident(&col_name))
+                    {
+                        continue;
+                    }
+                    for binding in &scope.bindings {
+                        let Some(ref rel_qname) = binding.relation else {
+                            continue;
+                        };
+                        if rel_qname.schema.is_none()
+                            && cte_names.contains(&rel_qname.name.resolve())
+                        {
+                            continue;
+                        }
+                        let mapped_col = binding.map_column(&col_name);
+                        let rel_fact =
+                            crate::_internal::analysis::facts::RoutineRelationReferenceFact {
+                                relation: rel_qname.clone(),
+                                column: Some(format!("\0?*{mapped_col}")),
+                            };
+                        if !relations.contains(&rel_fact) {
+                            relations.push(rel_fact);
+                        }
                     }
                 }
             }

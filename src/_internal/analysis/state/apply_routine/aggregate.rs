@@ -261,16 +261,39 @@ impl AnalysisState {
             .iter()
             .find(|attr| attr.name.eq_ignore_ascii_case("finalfunc"))
             .map(|attr| attr.value.trim().to_string());
+        let finalfunc_extra = aggregate.definition.iter().any(|attr| {
+            attr.name.eq_ignore_ascii_case("finalfunc_extra")
+                && !matches!(
+                    attr.value.trim().to_ascii_lowercase().as_str(),
+                    "false" | "f" | "0" | "no" | "off"
+                )
+        });
         let (derived_return_type, derived_return_type_id) = match finalfunc_raw.as_deref() {
             Some(ff_name) => {
                 let stype_sig = stype_raw
                     .as_deref()
                     .map(|ty| self.canonical_cast_type(ty))
                     .unwrap_or_default();
-                let routine_id = (!stype_sig.is_empty())
-                    .then(|| self.resolve_internal_routine_id(ff_name, &stype_sig))
-                    .flatten()
-                    .or_else(|| self.resolve_unique_routine_by_name(ff_name));
+                let mut ff_args = Vec::new();
+                if !stype_sig.is_empty() {
+                    ff_args.push(stype_sig);
+                    let extra_params = if finalfunc_extra {
+                        &aggregate.params[..]
+                    } else if aggregate.kind
+                        != crate::_internal::model::aggregate::AggregateKind::Normal
+                    {
+                        &aggregate.params[..aggregate.direct_count.min(aggregate.params.len())]
+                    } else {
+                        &[]
+                    };
+                    for p in extra_params {
+                        ff_args.push(self.canonical_cast_type(&p.ty));
+                    }
+                }
+                let ff_sig = ff_args.join(",");
+                let routine_id = (!ff_sig.is_empty())
+                    .then(|| self.resolve_internal_routine_id(ff_name, &ff_sig))
+                    .flatten();
                 if let Some(routine_id) = routine_id
                     && let Some(FunctionOverlay::Present(ff_state)) =
                         self.local.functions.get(&routine_id)
@@ -702,6 +725,12 @@ impl AnalysisState {
         }
         if targets.is_empty() {
             return MutationResult::NoOp;
+        }
+        if self.baseline_is_available() && !self.baseline_routine_dependencies_complete {
+            self.taint(
+                EvidenceCode::CatalogCoverageIncomplete,
+                EvidenceScope::Chain,
+            );
         }
         if targets.iter().any(|id| {
             self.baseline_scoped_family_object(
@@ -1177,6 +1206,12 @@ impl AnalysisState {
         &mut self,
         routine: &AlterRoutineMutation,
     ) -> MutationResult {
+        if let Some(bare) = routine.id.name.strip_suffix("(\0ambiguous)") {
+            return MutationResult::conflict(format!(
+                "routine name \"{}.{}\" is not unique",
+                routine.id.schema, bare
+            ));
+        }
         match self.routine_lookup(&routine.id, |_| true) {
             RoutineLookup::Present => {}
             RoutineLookup::WrongKind => {
@@ -1260,6 +1295,12 @@ impl AnalysisState {
             );
             let schema = self.resolve_function_schema(&signature.name, &signature_name);
             let id = ObjectId::new(schema, signature_name);
+            if let Some(bare) = id.name.strip_suffix("(\0ambiguous)") {
+                return MutationResult::conflict(format!(
+                    "routine name \"{}.{}\" is not unique",
+                    id.schema, bare
+                ));
+            }
             if let Some(result) = self.extension_member_drop_conflict(
                 crate::_internal::model::extension::ExtensionMemberKind::Routine,
                 &id,
@@ -1409,7 +1450,10 @@ impl AnalysisState {
         if targets.is_empty() {
             return MutationResult::NoOp;
         }
-        if self.baseline_is_available() && !self.local.casts.has_full_cast_coverage() {
+        if self.baseline_is_available()
+            && (!self.local.casts.has_full_cast_coverage()
+                || !self.baseline_routine_dependencies_complete)
+        {
             self.taint(
                 EvidenceCode::CatalogCoverageIncomplete,
                 EvidenceScope::Chain,

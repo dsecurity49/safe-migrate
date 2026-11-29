@@ -69,17 +69,18 @@ impl AnalysisState {
             Some(FunctionOverlay::Present(_)) => ObjectLookup::WrongKind,
             Some(FunctionOverlay::Dropped) => ObjectLookup::Tombstone,
             None if id.schema == "pg_catalog" => {
-                let (bare, arity) = match id.name.split_once('(') {
+                let (bare, arity, args) = match id.name.split_once('(') {
                     Some((b, rest)) => {
                         let inner = rest.trim_end_matches(')').trim();
-                        let count = if inner.is_empty() {
-                            0
+                        let parsed_args: Vec<&str> = if inner.is_empty() {
+                            Vec::new()
                         } else {
-                            inner.split(',').count()
+                            inner.split(',').map(str::trim).collect()
                         };
-                        (b, Some(count))
+                        let count = parsed_args.len();
+                        (b, Some(count), Some(parsed_args))
                     }
-                    None => (id.name.as_str(), None),
+                    None => (id.name.as_str(), None, None),
                 };
                 let is_agg = self.local.aggregates.signatures(bare).is_some();
                 let is_fn =
@@ -102,7 +103,13 @@ impl AnalysisState {
                                 bare,
                                 n,
                                 self.pg_version().num(),
-                            ))
+                            )
+                            && !args.as_ref().is_some_and(|a| {
+                                crate::_internal::model::builtin_routine::builtin_pg_catalog_routine_rejects_arg_types(
+                                    bare,
+                                    a,
+                                )
+                            }))
                 });
                 if !arity_matches {
                     ObjectLookup::AuthoritativelyAbsent
@@ -637,8 +644,7 @@ impl AnalysisState {
                         if !*from_current_or_default
                             && !value
                                 .as_deref()
-                                .and_then(Self::parse_buffer_usage_limit_kb)
-                                .is_some_and(|kb| kb > 0)
+                                .is_some_and(|v| self.validate_routine_memory_guc(&key, v))
                         {
                             return Err(MutationResult::conflict(format!(
                                 "invalid value for parameter \"{name}\""
@@ -659,25 +665,177 @@ impl AnalysisState {
                             | "default_transaction_deferrable"
                     ) {
                         if !*from_current_or_default
-                            && (value.is_none()
-                                || !Self::parse_analyze_boolean_opt(value.as_deref()))
+                            && !value
+                                .as_deref()
+                                .and_then(crate::_internal::analysis::settings::parse_guc_boolean)
+                                .is_some()
                         {
                             return Err(MutationResult::conflict(format!(
                                 "invalid value for parameter \"{name}\""
                             )));
                         }
-                    } else if !matches!(
+                    } else if matches!(
                         key.as_str(),
-                        "search_path"
-                            | "role"
+                        "default_transaction_isolation"
                             | "client_min_messages"
                             | "log_min_messages"
-                            | "timezone"
-                            | "datestyle"
                             | "intervalstyle"
-                            | "application_name"
-                            | "default_transaction_isolation"
+                            | "datestyle"
+                            | "timezone"
                     ) {
+                        if !*from_current_or_default {
+                            let raw_val = value
+                                .as_deref()
+                                .unwrap_or("")
+                                .trim()
+                                .trim_matches('\'')
+                                .trim_matches('"')
+                                .trim();
+                            let lower_val = raw_val.to_ascii_lowercase();
+                            let valid = match key.as_str() {
+                                "default_transaction_isolation" => matches!(
+                                    lower_val.as_str(),
+                                    "serializable"
+                                        | "repeatable read"
+                                        | "read committed"
+                                        | "read uncommitted"
+                                ),
+                                "client_min_messages" => matches!(
+                                    lower_val.as_str(),
+                                    "debug5"
+                                        | "debug4"
+                                        | "debug3"
+                                        | "debug2"
+                                        | "debug1"
+                                        | "debug"
+                                        | "log"
+                                        | "notice"
+                                        | "warning"
+                                        | "error"
+                                ),
+                                "log_min_messages" => {
+                                    !lower_val.is_empty()
+                                        && lower_val.split(',').all(|part| {
+                                            let lvl = part
+                                                .trim()
+                                                .split_once(':')
+                                                .map_or(part.trim(), |(_, l)| l.trim());
+                                            matches!(
+                                                lvl,
+                                                "debug5"
+                                                    | "debug4"
+                                                    | "debug3"
+                                                    | "debug2"
+                                                    | "debug1"
+                                                    | "debug"
+                                                    | "info"
+                                                    | "notice"
+                                                    | "warning"
+                                                    | "error"
+                                                    | "log"
+                                                    | "fatal"
+                                                    | "panic"
+                                            )
+                                        })
+                                }
+                                "intervalstyle" => matches!(
+                                    lower_val.as_str(),
+                                    "postgres" | "postgres_verbose" | "sql_standard" | "iso_8601"
+                                ),
+                                "datestyle" => {
+                                    !lower_val.is_empty()
+                                        && lower_val
+                                            .split(|c: char| c == ',' || c.is_ascii_whitespace())
+                                            .filter(|s| !s.is_empty())
+                                            .all(|tok| {
+                                                matches!(
+                                                    tok,
+                                                    "iso"
+                                                        | "sql"
+                                                        | "postgres"
+                                                        | "german"
+                                                        | "ymd"
+                                                        | "dmy"
+                                                        | "mdy"
+                                                        | "us"
+                                                        | "european"
+                                                        | "noneuropean"
+                                                        | "default"
+                                                )
+                                            })
+                                }
+                                "timezone" => {
+                                    if matches!(
+                                        lower_val.as_str(),
+                                        "utc"
+                                            | "gmt"
+                                            | "etc/utc"
+                                            | "etc/gmt"
+                                            | "localtime"
+                                            | "cet"
+                                            | "eet"
+                                            | "wet"
+                                            | "met"
+                                            | "est"
+                                            | "edt"
+                                            | "cst"
+                                            | "cdt"
+                                            | "mst"
+                                            | "mdt"
+                                            | "pst"
+                                            | "pdt"
+                                            | "est5edt"
+                                            | "cst6cdt"
+                                            | "mst7mdt"
+                                            | "pst8pdt"
+                                            | "hst"
+                                            | "jst"
+                                            | "ist"
+                                    ) {
+                                        true
+                                    } else if let Some((region, city)) = lower_val.split_once('/') {
+                                        if !matches!(
+                                            region,
+                                            "africa"
+                                                | "america"
+                                                | "antarctica"
+                                                | "arctic"
+                                                | "asia"
+                                                | "atlantic"
+                                                | "australia"
+                                                | "brazil"
+                                                | "canada"
+                                                | "chile"
+                                                | "etc"
+                                                | "europe"
+                                                | "indian"
+                                                | "mexico"
+                                                | "pacific"
+                                                | "us"
+                                        ) || city.is_empty()
+                                            || city.contains("a_zone")
+                                        {
+                                            false
+                                        } else {
+                                            self.taint(
+                                                EvidenceCode::UnsupportedSemantics,
+                                                EvidenceScope::Chain,
+                                            );
+                                            true
+                                        }
+                                    } else {
+                                        false
+                                    }
+                                }
+                                _ => true,
+                            };
+                            if !valid {
+                                return Err(MutationResult::conflict(format!(
+                                    "invalid value for parameter \"{name}\""
+                                )));
+                            }
+                        }
+                    } else if !matches!(key.as_str(), "search_path" | "role" | "application_name") {
                         self.taint(EvidenceCode::UnsupportedSemantics, EvidenceScope::Chain);
                     }
                 }
@@ -748,12 +906,19 @@ impl AnalysisState {
                 Ok(support) => support,
                 Err(result) => return result,
             };
-        if let Err(result) = self.validate_routine_body(
-            false,
-            &function.params,
-            function.return_type.as_ref(),
-            &function.validation_dependencies,
-        ) {
+        let check_body = !function
+            .options
+            .iter()
+            .any(|opt| matches!(opt, FuncOptionFact::As { .. }))
+            || self.local.check_function_bodies.effective;
+        if check_body
+            && let Err(result) = self.validate_routine_body(
+                false,
+                &function.params,
+                function.return_type.as_ref(),
+                &function.validation_dependencies,
+            )
+        {
             return result;
         }
         self.snapshot_function(&function.id);
@@ -866,6 +1031,12 @@ impl AnalysisState {
         &mut self,
         function: &AlterFunctionMutation,
     ) -> MutationResult {
+        if let Some(bare) = function.id.name.strip_suffix("(\0ambiguous)") {
+            return MutationResult::conflict(format!(
+                "function name \"{}.{}\" is not unique",
+                function.id.schema, bare
+            ));
+        }
         match self.routine_lookup(&function.id, |kind| {
             matches!(
                 kind,
@@ -1014,14 +1185,26 @@ impl AnalysisState {
         &self,
         name: &ObjectId,
     ) -> impl Iterator<Item = &ObjectId> {
+        self.routine_overloads_under_matching(name, |_| true)
+    }
+
+    pub(crate) fn routine_overloads_under_matching(
+        &self,
+        name: &ObjectId,
+        expected: fn(RoutineKind) -> bool,
+    ) -> impl Iterator<Item = &ObjectId> {
         self.local
             .functions
             .iter()
-            .filter_map(move |(id, overlay)| {
-                (matches!(overlay, FunctionOverlay::Present(_))
-                    && id.schema == name.schema
-                    && DependencyGraph::split_routine_signature(id).1 == name.name)
-                    .then_some(id)
+            .filter_map(move |(id, overlay)| match overlay {
+                FunctionOverlay::Present(state)
+                    if expected(state.routine_kind)
+                        && id.schema == name.schema
+                        && DependencyGraph::split_routine_signature(id).1 == name.name =>
+                {
+                    Some(id)
+                }
+                _ => None,
             })
     }
 
@@ -1090,6 +1273,12 @@ impl AnalysisState {
             );
             let schema = self.resolve_function_schema(&signature.name, &signature_name);
             let id = ObjectId::new(schema, signature_name);
+            if let Some(bare) = id.name.strip_suffix("(\0ambiguous)") {
+                return MutationResult::conflict(format!(
+                    "function name \"{}.{}\" is not unique",
+                    id.schema, bare
+                ));
+            }
             if let Some(result) = self.extension_member_drop_conflict(
                 crate::_internal::model::extension::ExtensionMemberKind::Routine,
                 &id,
@@ -1266,7 +1455,10 @@ impl AnalysisState {
             return MutationResult::NoOp;
         }
 
-        if self.baseline_is_available() && !self.local.casts.has_full_cast_coverage() {
+        if self.baseline_is_available()
+            && (!self.local.casts.has_full_cast_coverage()
+                || !self.baseline_routine_dependencies_complete)
+        {
             self.taint(
                 EvidenceCode::CatalogCoverageIncomplete,
                 EvidenceScope::Chain,
@@ -1350,12 +1542,19 @@ impl AnalysisState {
         if let Err(result) = self.validate_routine_options(true, false, &procedure.options) {
             return result;
         }
-        if let Err(result) = self.validate_routine_body(
-            true,
-            &procedure.params,
-            None,
-            &procedure.validation_dependencies,
-        ) {
+        let check_body = !procedure
+            .options
+            .iter()
+            .any(|opt| matches!(opt, FuncOptionFact::As { .. }))
+            || self.local.check_function_bodies.effective;
+        if check_body
+            && let Err(result) = self.validate_routine_body(
+                true,
+                &procedure.params,
+                None,
+                &procedure.validation_dependencies,
+            )
+        {
             return result;
         }
         self.snapshot_function(&procedure.id);
@@ -1468,6 +1667,12 @@ impl AnalysisState {
         &mut self,
         procedure: &AlterProcedureMutation,
     ) -> MutationResult {
+        if let Some(bare) = procedure.id.name.strip_suffix("(\0ambiguous)") {
+            return MutationResult::conflict(format!(
+                "procedure name \"{}.{}\" is not unique",
+                procedure.id.schema, bare
+            ));
+        }
         match self.routine_lookup(&procedure.id, |kind| kind == RoutineKind::Procedure) {
             RoutineLookup::Present => {}
             RoutineLookup::WrongKind => {
@@ -1558,6 +1763,12 @@ impl AnalysisState {
             );
             let schema = self.resolve_function_schema(&signature.name, &signature_name);
             let id = ObjectId::new(schema, signature_name);
+            if let Some(bare) = id.name.strip_suffix("(\0ambiguous)") {
+                return MutationResult::conflict(format!(
+                    "procedure name \"{}.{}\" is not unique",
+                    id.schema, bare
+                ));
+            }
             if let Some(result) = self.extension_member_drop_conflict(
                 crate::_internal::model::extension::ExtensionMemberKind::Routine,
                 &id,
@@ -1586,6 +1797,12 @@ impl AnalysisState {
                 }
                 RoutineLookup::AuthoritativelyAbsent => {}
             }
+        }
+        if self.baseline_is_available() && !self.baseline_routine_dependencies_complete {
+            self.taint(
+                EvidenceCode::CatalogCoverageIncomplete,
+                EvidenceScope::Chain,
+            );
         }
         if targets.iter().any(|id| {
             self.baseline_scoped_family_object(

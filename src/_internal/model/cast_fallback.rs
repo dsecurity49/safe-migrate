@@ -430,25 +430,37 @@ pub(crate) fn is_builtin_binary_coercible(source: &str, target: &str) -> bool {
             .is_some_and(|idx| ALL_CASTS[idx].2 == "i" && ALL_CASTS[idx].3 == "b")
 }
 
+#[cfg(test)]
 pub(crate) fn catalogue() -> CastCatalogue {
-    CastCatalogue::from_entries(ALL_CASTS.iter().map(|(source, target, ctx, method)| {
-        let context = match *ctx {
-            "i" => CastContextFact::Implicit,
-            "a" => CastContextFact::Assignment,
-            _ => CastContextFact::Explicit,
-        };
-        let method = match *method {
-            "b" => CastEntryMethod::WithoutFunction,
-            "i" => CastEntryMethod::WithInout,
-            _ => CastEntryMethod::WithFunction(None),
-        };
-        CastEntry {
-            source: (*source).to_string(),
-            target: (*target).to_string(),
-            context,
-            method,
-        }
-    }))
+    catalogue_for_version(None)
+}
+
+pub(crate) fn catalogue_for_version(pg_version_num: Option<u32>) -> CastCatalogue {
+    CastCatalogue::from_entries(
+        ALL_CASTS
+            .iter()
+            .filter(|(source, target, _, _)| {
+                is_builtin_cast_for_version(source, target, pg_version_num)
+            })
+            .map(|(source, target, ctx, method)| {
+                let context = match *ctx {
+                    "i" => CastContextFact::Implicit,
+                    "a" => CastContextFact::Assignment,
+                    _ => CastContextFact::Explicit,
+                };
+                let method = match *method {
+                    "b" => CastEntryMethod::WithoutFunction,
+                    "i" => CastEntryMethod::WithInout,
+                    _ => CastEntryMethod::WithFunction(None),
+                };
+                CastEntry {
+                    source: (*source).to_string(),
+                    target: (*target).to_string(),
+                    context,
+                    method,
+                }
+            }),
+    )
 }
 
 #[cfg(test)]

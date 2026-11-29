@@ -230,6 +230,7 @@ pub(crate) struct LocalState {
     pub source_existing_schemas: Option<HashSet<String>>,
     pub lock_timeout: ScopedSetting<Option<u64>>,
     pub statement_timeout: ScopedSetting<Option<u64>>,
+    pub check_function_bodies: ScopedSetting<bool>,
     /// Role currently active for this session context (updated by SET ROLE /
     /// SET SESSION AUTHORIZATION). Begins equal to `session_role`.
     pub current_role: String,

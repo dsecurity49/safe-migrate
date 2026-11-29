@@ -734,7 +734,10 @@ impl AnalysisState {
                     .unwrap_or_else(BuiltinTypeCatalogue::fallback),
                 opclasses: cache.opclasses.clone().unwrap_or_default(),
                 collations: cache.collations.clone().unwrap_or_default(),
-                casts: cache.casts.clone().unwrap_or_else(CastCatalogue::fallback),
+                casts: cache
+                    .casts
+                    .clone()
+                    .unwrap_or_else(|| CastCatalogue::fallback_for_version(cache.pg_version_num)),
                 aggregates: cache.aggregates.clone().unwrap_or_else(|| {
                     AggregateCatalogue::fallback_for_version(cache.pg_version_num)
                 }),
@@ -745,6 +748,7 @@ impl AnalysisState {
                 source_existing_schemas,
                 lock_timeout: ScopedSetting::new(source_lock_timeout),
                 statement_timeout: ScopedSetting::new(source_statement_timeout),
+                check_function_bodies: ScopedSetting::new(true),
                 current_role,
                 current_role_known,
                 persistent_current_role,

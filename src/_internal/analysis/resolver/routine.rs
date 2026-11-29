@@ -43,7 +43,17 @@ impl Resolver {
         state: &AnalysisState,
     ) -> Mutation {
         Mutation::AlterFunction(AlterFunctionMutation {
-            id: Self::resolve_routine_lookup_name(&fact.name, &fact.params, state),
+            id: Self::resolve_routine_lookup_name_filtered(
+                &fact.name,
+                &fact.params,
+                state,
+                |kind| {
+                    !matches!(
+                        kind,
+                        crate::_internal::model::function::RoutineKind::Procedure
+                    )
+                },
+            ),
             action: fact.action.clone(),
         })
     }
@@ -53,7 +63,12 @@ impl Resolver {
         state: &AnalysisState,
     ) -> Mutation {
         Mutation::DropFunction(DropFunctionMutation {
-            signatures: Self::normalize_signatures(&fact.signatures, state),
+            signatures: Self::normalize_signatures_filtered(&fact.signatures, state, |kind| {
+                !matches!(
+                    kind,
+                    crate::_internal::model::function::RoutineKind::Procedure
+                )
+            }),
             if_exists: fact.if_exists,
             cascade: fact.cascade,
         })
@@ -84,7 +99,17 @@ impl Resolver {
         state: &AnalysisState,
     ) -> Mutation {
         Mutation::AlterProcedure(AlterProcedureMutation {
-            id: Self::resolve_routine_lookup_name(&fact.name, &fact.params, state),
+            id: Self::resolve_routine_lookup_name_filtered(
+                &fact.name,
+                &fact.params,
+                state,
+                |kind| {
+                    matches!(
+                        kind,
+                        crate::_internal::model::function::RoutineKind::Procedure
+                    )
+                },
+            ),
             action: fact.action.clone(),
         })
     }
@@ -94,7 +119,12 @@ impl Resolver {
         state: &AnalysisState,
     ) -> Mutation {
         Mutation::DropProcedure(DropProcedureMutation {
-            signatures: Self::normalize_signatures(&fact.signatures, state),
+            signatures: Self::normalize_signatures_filtered(&fact.signatures, state, |kind| {
+                matches!(
+                    kind,
+                    crate::_internal::model::function::RoutineKind::Procedure
+                )
+            }),
             if_exists: fact.if_exists,
             cascade: fact.cascade,
         })
@@ -218,15 +248,46 @@ impl Resolver {
         signatures: &[FunctionSigFact],
         state: &AnalysisState,
     ) -> Vec<FunctionSigFact> {
+        Self::normalize_signatures_filtered(signatures, state, |_| true)
+    }
+
+    fn normalize_signatures_filtered(
+        signatures: &[FunctionSigFact],
+        state: &AnalysisState,
+        expected: fn(crate::_internal::model::function::RoutineKind) -> bool,
+    ) -> Vec<FunctionSigFact> {
         signatures
             .iter()
             .cloned()
             .map(|mut signature| {
-                signature.params = signature
-                    .params
-                    .into_iter()
-                    .map(|param| Self::routine_arg_identity(&param, state))
-                    .collect();
+                if signature.params.len() == 1 && signature.params[0] == "\0omitted" {
+                    let resolved = Self::resolve_routine_lookup_name_filtered(
+                        &signature.name,
+                        &signature.params,
+                        state,
+                        expected,
+                    );
+                    if resolved.name.ends_with("(\0ambiguous)") {
+                        signature.params = vec!["\0ambiguous".to_string()];
+                    } else {
+                        let inner = resolved
+                            .name
+                            .split_once('(')
+                            .map(|(_, rest)| rest.trim_end_matches(')'))
+                            .unwrap_or("");
+                        signature.params = if inner.is_empty() {
+                            Vec::new()
+                        } else {
+                            inner.split(',').map(|s| s.trim().to_string()).collect()
+                        };
+                    }
+                } else {
+                    signature.params = signature
+                        .params
+                        .into_iter()
+                        .map(|param| Self::routine_arg_identity(&param, state))
+                        .collect();
+                }
                 signature
             })
             .collect()
@@ -235,8 +296,11 @@ impl Resolver {
         let method = match &fact.method {
             CastMethodFact::WithoutFunction => CastMethodMutation::WithoutFunction,
             CastMethodFact::WithInout => CastMethodMutation::WithInout,
-            CastMethodFact::WithFunction(sig) => {
-                let id = if sig.params.is_empty() {
+            CastMethodFact::WithFunction {
+                sig,
+                has_param_list,
+            } => {
+                let id = if !has_param_list && sig.params.is_empty() {
                     let base = Self::resolve_routine_namespace_name(&sig.name, state);
                     let candidates: Vec<_> =
                         state.routine_overloads_under(&base).cloned().collect();
@@ -280,6 +344,7 @@ impl Resolver {
             if_not_exists: fact.if_not_exists,
             kinds: fact.kinds.clone(),
             columns: fact.columns.clone(),
+            name_elements: fact.name_elements.clone(),
             expression_columns: fact.expression_columns.clone(),
             expressions: fact.expressions.clone(),
             expression_count: fact.expression_count,
@@ -290,6 +355,7 @@ impl Resolver {
                 state,
             ),
             expression_types: Self::resolve_cast_types(&fact.expression_types, state),
+            expression_result_types: Self::resolve_cast_types(&fact.expression_result_types, state),
             table: Self::resolve_relation_lookup_name(&fact.table, state),
         })
     }

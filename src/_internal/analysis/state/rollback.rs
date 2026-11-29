@@ -265,9 +265,11 @@ impl AnalysisState {
                 StateChange::TimeoutSettingsSnapshot {
                     lock_timeout,
                     statement_timeout,
+                    check_function_bodies,
                 } => {
                     self.local.lock_timeout = lock_timeout;
                     self.local.statement_timeout = statement_timeout;
+                    self.local.check_function_bodies = check_function_bodies;
                 }
                 StateChange::GenerationCounterSnapshot { previous } => {
                     self.local.generation_counter = previous;

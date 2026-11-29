@@ -63,6 +63,7 @@ pub(crate) enum SearchPathTarget {
 pub(crate) enum TimeoutSetting {
     Lock,
     Statement,
+    CheckFunctionBodies,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -79,6 +80,7 @@ pub(crate) enum ResetSettingTarget {
     SearchPath,
     LockTimeout,
     StatementTimeout,
+    CheckFunctionBodies,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1788,7 +1790,10 @@ pub(crate) enum CastContextFact {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum CastMethodFact {
-    WithFunction(FunctionSigFact),
+    WithFunction {
+        sig: FunctionSigFact,
+        has_param_list: bool,
+    },
     WithoutFunction,
     WithInout,
 }
@@ -1815,12 +1820,14 @@ pub(crate) struct CreateStatisticsFact {
     pub if_not_exists: bool,
     pub kinds: Vec<String>,
     pub columns: Vec<String>,
+    pub name_elements: Vec<String>,
     pub expression_columns: Vec<String>,
     pub expressions: Vec<String>,
     pub expression_count: usize,
     pub expressions_sql: Option<String>,
     pub expression_routines: Vec<RoutineReferenceFact>,
     pub expression_types: Vec<CastTypeReferenceFact>,
+    pub expression_result_types: Vec<CastTypeReferenceFact>,
     pub table: QualifiedName,
 }
 

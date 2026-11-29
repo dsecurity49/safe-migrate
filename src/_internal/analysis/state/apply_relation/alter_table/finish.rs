@@ -50,7 +50,7 @@ impl AnalysisState {
         }
     }
 
-    pub(super) fn validate_rename_column_descendants(
+    pub(in crate::_internal::analysis::state) fn validate_rename_column_descendants(
         &mut self,
         alter_id: &ObjectId,
         from: &str,

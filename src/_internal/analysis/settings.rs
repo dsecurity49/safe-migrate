@@ -23,6 +23,24 @@ impl<T: Clone> ScopedSetting<T> {
     }
 }
 
+pub(crate) fn parse_guc_boolean(raw: &str) -> Option<bool> {
+    let val = raw
+        .trim()
+        .trim_matches('\'')
+        .trim_matches('"')
+        .trim()
+        .to_ascii_lowercase();
+    match val.as_str() {
+        "1" | "on" => Some(true),
+        "0" | "of" | "off" => Some(false),
+        _ if !val.is_empty() && ("true".starts_with(&val) || "yes".starts_with(&val)) => Some(true),
+        _ if !val.is_empty() && ("false".starts_with(&val) || "no".starts_with(&val)) => {
+            Some(false)
+        }
+        _ => None,
+    }
+}
+
 /// Parse PostgreSQL's documented timeout syntax and normalize it to the
 /// integer millisecond representation used by its timeout GUCs.
 pub(crate) fn parse_timeout_ms(raw: &str) -> Result<u64, String> {

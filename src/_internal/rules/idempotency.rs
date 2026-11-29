@@ -79,15 +79,20 @@ impl Rule for IdempotencyRule {
                 );
             }
             Mutation::CreateStatistics(c) if !c.if_not_exists => {
-                let name =
-                    c.id.as_ref()
-                        .map(ToString::to_string)
-                        .unwrap_or_else(|| c.table.to_string());
-                add_violation(
-                    ObjectKind::Table,
-                    name.clone(),
-                    format!("CREATE STATISTICS {} without IF NOT EXISTS", name),
-                );
+                let (name, reason) = match &c.id {
+                    Some(id) => (
+                        id.to_string(),
+                        format!("CREATE STATISTICS {} without IF NOT EXISTS", id),
+                    ),
+                    None => (
+                        c.table.to_string(),
+                        format!(
+                            "CREATE STATISTICS on {} without explicit statistics name and IF NOT EXISTS",
+                            c.table
+                        ),
+                    ),
+                };
+                add_violation(ObjectKind::Table, name, reason);
             }
 
             // Drop Guards

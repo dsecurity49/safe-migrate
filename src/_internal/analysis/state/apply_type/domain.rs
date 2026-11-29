@@ -1132,10 +1132,23 @@ impl AnalysisState {
                 })
         }) || {
             let group_names: Vec<String> = ids.iter().map(ToString::to_string).collect();
+            let mut co_dropped = self.co_dropped_objects.clone();
+            if ids.len() > 1 {
+                for (fn_id, overlay) in &self.local.functions {
+                    if let FunctionOverlay::Present(func) = overlay
+                        && func
+                            .internal_type_owner
+                            .as_ref()
+                            .is_some_and(|owner| ids.contains(owner))
+                    {
+                        co_dropped.insert(fn_id.clone());
+                    }
+                }
+            }
             ids.iter().any(|blocking| {
                 self.local.casts.has_external_casts_for_type(
                     &blocking.to_string(),
-                    &self.co_dropped_objects,
+                    &co_dropped,
                     &group_names,
                 )
             })

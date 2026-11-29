@@ -95,6 +95,7 @@ pub(crate) enum StateChange {
     TimeoutSettingsSnapshot {
         lock_timeout: crate::_internal::analysis::settings::ScopedSetting<Option<u64>>,
         statement_timeout: crate::_internal::analysis::settings::ScopedSetting<Option<u64>>,
+        check_function_bodies: crate::_internal::analysis::settings::ScopedSetting<bool>,
     },
     GenerationCounterSnapshot {
         previous: u64,

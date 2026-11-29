@@ -1213,12 +1213,14 @@ pub(crate) struct CreateStatisticsMutation {
     pub if_not_exists: bool,
     pub kinds: Vec<String>,
     pub columns: Vec<String>,
+    pub name_elements: Vec<String>,
     pub expression_columns: Vec<String>,
     pub expressions: Vec<String>,
     pub expression_count: usize,
     pub expressions_sql: Option<String>,
     pub expression_routines: Vec<ViewRoutine>,
     pub expression_types: Vec<ObjectId>,
+    pub expression_result_types: Vec<ObjectId>,
     pub table: ObjectId,
 }
 

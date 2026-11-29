@@ -2144,7 +2144,21 @@ fn differential_audit_f1_to_f10_regression_suite() {
     let mut s_cast = AnalysisState::new(hydrated_v12_0.clone());
     assert_eq!(s_cast.local.confidence, Confidence::Exact);
     engine
-        .analyze("CREATE TYPE public.src_t AS (x int); CREATE TYPE public.dst_t AS (x int); CREATE CAST (public.src_t AS public.dst_t) WITH INOUT;", &mut s_cast)
+        .analyze(
+            "CREATE TYPE public.src_t AS (x int); CREATE TYPE public.dst_t AS (x int);",
+            &mut s_cast,
+        )
+        .unwrap();
+    assert_eq!(
+        s_cast.local.confidence,
+        Confidence::Exact,
+        "CREATE TYPE setup must remain Exact before CREATE CAST"
+    );
+    engine
+        .analyze(
+            "CREATE CAST (public.src_t AS public.dst_t) WITH INOUT;",
+            &mut s_cast,
+        )
         .unwrap();
     assert!(
         s_cast.local.casts.has_cast("public.src_t", "public.dst_t"),
@@ -2154,6 +2168,12 @@ fn differential_audit_f1_to_f10_regression_suite() {
         s_cast.local.confidence,
         Confidence::Tainted,
         "F8: CREATE CAST against a V12.0 cache must taint"
+    );
+    assert!(
+        s_cast.local.evidence.records().iter().any(|e| {
+            e.code == crate::_internal::analysis::evidence::EvidenceCode::CatalogCoverageIncomplete
+        }),
+        "F8: CREATE CAST against a V12.0 cache must record CatalogCoverageIncomplete evidence"
     );
 
     let mut s_drop = AnalysisState::new(hydrated_v12_0);

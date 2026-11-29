@@ -184,6 +184,63 @@ impl Resolver {
         params: &[String],
         state: &AnalysisState,
     ) -> ObjectId {
+        Self::resolve_routine_lookup_name_filtered(name, params, state, |_| true)
+    }
+
+    pub(super) fn resolve_routine_lookup_name_filtered(
+        name: &QualifiedName,
+        params: &[String],
+        state: &AnalysisState,
+        expected: fn(crate::_internal::model::function::RoutineKind) -> bool,
+    ) -> ObjectId {
+        if params.len() == 1 && params[0] == "\0omitted" {
+            let bare_name = name.name.resolve();
+            let base = if let Some(schema) = &name.schema {
+                ObjectId::new(schema.resolve(), bare_name)
+            } else {
+                let mut found = None;
+                for entry in state.routine_search_path() {
+                    let Some(schema) = entry.searched_schema() else {
+                        continue;
+                    };
+                    let candidate = ObjectId::new(schema, bare_name.clone());
+                    if state
+                        .routine_overloads_under_matching(&candidate, expected)
+                        .next()
+                        .is_some()
+                    {
+                        found = Some(candidate);
+                        break;
+                    }
+                }
+                found.unwrap_or_else(|| Self::resolve_routine_namespace_name(name, state))
+            };
+            let mut candidates: Vec<_> = state
+                .routine_overloads_under_matching(&base, expected)
+                .cloned()
+                .collect();
+            candidates.sort();
+            return match candidates.len() {
+                1 => candidates.into_iter().next().unwrap(),
+                n if n > 1 => ObjectId::new(base.schema, format!("{}(\0ambiguous)", base.name)),
+                _ => {
+                    let mut all_kinds: Vec<_> =
+                        state.routine_overloads_under(&base).cloned().collect();
+                    all_kinds.sort();
+                    if all_kinds.len() == 1 {
+                        all_kinds.into_iter().next().unwrap()
+                    } else {
+                        Self::resolve_in_namespace(
+                            name,
+                            format!("{}()", name.name.resolve()),
+                            state,
+                            AnalysisState::routine_is_present,
+                            AnalysisState::routine_search_path,
+                        )
+                    }
+                }
+            };
+        }
         let signature = params
             .iter()
             .map(|param| Self::routine_arg_identity(param, state))
