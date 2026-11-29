@@ -394,7 +394,9 @@ impl AnalysisState {
                 .insert(r_ctor3_id, FunctionOverlay::Present(r_ctor3));
 
             // Multirange constructors in range's schema: mr(), mr(range), mr(range[])
-            let mr_id = companion_id.as_ref().unwrap();
+            let Some(mr_id) = companion_id.as_ref() else {
+                unreachable!("range type always resolves or synthesizes a multirange companion ID");
+            };
             let mr_name = &mr_id.name;
 
             let mr_ctor0_id = ObjectId::new(range_schema, format!("{mr_name}()"));
@@ -967,7 +969,10 @@ impl AnalysisState {
             _ => {}
         }
 
-        if let AlterTypeActionMutation::AlterAttributeType { name, .. } = &alter.action {
+        if let AlterTypeActionMutation::AlterAttributeType {
+            name, data_type, ..
+        } = &alter.action
+        {
             let (dependent_types, _) = self.type_cascade_closure(std::slice::from_ref(&alter.id));
             let mut transitive_types = dependent_types;
             loop {
@@ -1025,7 +1030,9 @@ impl AnalysisState {
                 }
             }
             for tbl_id in &typed_tables {
-                if let Some(conflict) = self.check_column_set_type_dependents(tbl_id, name) {
+                if let Some(conflict) =
+                    self.check_column_set_type_dependents(tbl_id, name, data_type)
+                {
                     return conflict;
                 }
             }

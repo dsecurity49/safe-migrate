@@ -53,13 +53,17 @@ impl AnalysisState {
             TimeoutSettingValue::Default => match change.setting {
                 TimeoutSetting::Lock => self.local.lock_timeout.default,
                 TimeoutSetting::Statement => self.local.statement_timeout.default,
-                TimeoutSetting::CheckFunctionBodies => unreachable!(),
+                TimeoutSetting::CheckFunctionBodies => {
+                    unreachable!("CheckFunctionBodies is handled before timeout value resolution")
+                }
             },
             TimeoutSettingValue::Milliseconds(milliseconds) => Some(*milliseconds),
             TimeoutSettingValue::Current => match change.setting {
                 TimeoutSetting::Lock => self.local.lock_timeout.effective,
                 TimeoutSetting::Statement => self.local.statement_timeout.effective,
-                TimeoutSetting::CheckFunctionBodies => unreachable!(),
+                TimeoutSetting::CheckFunctionBodies => {
+                    unreachable!("CheckFunctionBodies is handled before timeout value resolution")
+                }
             },
             TimeoutSettingValue::Invalid(reason) => {
                 return MutationResult::conflict(reason.clone());
@@ -69,7 +73,9 @@ impl AnalysisState {
         let setting = match change.setting {
             TimeoutSetting::Lock => &mut self.local.lock_timeout,
             TimeoutSetting::Statement => &mut self.local.statement_timeout,
-            TimeoutSetting::CheckFunctionBodies => unreachable!(),
+            TimeoutSetting::CheckFunctionBodies => {
+                unreachable!("CheckFunctionBodies is handled before timeout value resolution")
+            }
         };
         setting.effective = next;
         if !change.local {

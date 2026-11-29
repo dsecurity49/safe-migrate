@@ -48,13 +48,13 @@ impl AnalysisState {
         {
             return result;
         }
-        if let AlterTableActionMutation::SetType { column, .. } = &alter.action {
+        if let AlterTableActionMutation::SetType { column, ty, .. } = &alter.action {
             let mut targets = vec![alter.id.clone()];
             if !alter.only {
                 targets.extend(self.inherited_descendants(&alter.id));
             }
             for target in &targets {
-                if let Some(result) = self.check_column_set_type_dependents(target, column) {
+                if let Some(result) = self.check_column_set_type_dependents(target, column, ty) {
                     return result;
                 }
             }

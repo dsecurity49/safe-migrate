@@ -1717,3 +1717,284 @@ fn coderabbit_pr33_v2_postgres_ground_truth_regressions() {
         "invalid work_mem in function SET must conflict"
     );
 }
+
+#[test]
+fn alter_column_type_dependent_expressions_and_version_gated_analyze_statistics_regressions() {
+    use safe_migrate::_internal::analysis::state::Confidence;
+    use safe_migrate::_internal::engine::engine::SafeMigrateEngine;
+    use safe_migrate::_internal::model::function::{FunctionState, RoutineKind};
+    use safe_migrate::_internal::model::relation::{
+        ColumnAction, ExtendedStatisticsState, Persistence, RelationKind, RelationState,
+    };
+    use safe_migrate::api::Config;
+
+    let engine = setup_engine();
+    let mut base_cache = synced_cache();
+    base_cache.pg_version_num = Some(180_000);
+
+    // 1a. ALTER COLUMN TYPE on a column used by a generated column
+    let mut s_gen = AnalysisState::new(base_cache.clone());
+    let v_gen = engine
+        .analyze(
+            "CREATE TABLE public.t_gen (a int, b int GENERATED ALWAYS AS (a + 1) STORED);
+             ALTER TABLE public.t_gen ALTER COLUMN a TYPE bigint;",
+            &mut s_gen,
+        )
+        .unwrap();
+    assert_eq!(s_gen.local.confidence, Confidence::Exact);
+    assert!(
+        v_gen.iter().any(|v| {
+            v.rule_id == "chain-conflict"
+                && v.reason
+                    .contains("cannot alter type of a column used by a generated column")
+        }),
+        "ALTER COLUMN TYPE on column used by generated column must conflict: {v_gen:?}"
+    );
+
+    // 1b. ALTER COLUMN TYPE with function in statistics expression (in-migration)
+    let mut s_stat = AnalysisState::new(base_cache.clone());
+    let v_stat = engine
+        .analyze(
+            "CREATE FUNCTION public.fz(int) RETURNS int LANGUAGE sql IMMUTABLE AS 'SELECT $1';
+             CREATE TABLE public.t_stat (a int, b int);
+             CREATE STATISTICS public.s_stat ON (public.fz(a)), b FROM public.t_stat;
+             ALTER TABLE public.t_stat ALTER COLUMN a TYPE bigint;",
+            &mut s_stat,
+        )
+        .unwrap();
+    assert_eq!(s_stat.local.confidence, Confidence::Exact);
+    assert!(
+        v_stat.iter().any(|v| {
+            v.rule_id == "chain-conflict"
+                && v.reason
+                    .contains("function public.fz(bigint) does not exist")
+        }),
+        "ALTER COLUMN TYPE breaking statistics expression function must conflict: {v_stat:?}"
+    );
+
+    // 1b (baseline). ALTER COLUMN TYPE with baseline synced statistics expression
+    let mut baseline_stat_cache = base_cache.clone();
+    baseline_stat_cache.functions.insert(
+        object_id("public", "fz(integer)"),
+        FunctionState::with_inputs(
+            object_id("public", "fz(integer)"),
+            RoutineKind::Function,
+            vec!["integer".to_string()],
+        ),
+    );
+    let mut t_bstat = RelationState::new(
+        object_id("public", "t_bstat"),
+        object_id("", "postgres"),
+        0,
+        Some(0),
+        RelationKind::Table,
+        Persistence::Permanent,
+        0,
+    );
+    t_bstat.apply_column_action(&ColumnAction::Add {
+        name: "a".into(),
+        data_type: Some("integer".into()),
+        not_null: false,
+        default: None,
+    });
+    t_bstat.apply_column_action(&ColumnAction::Add {
+        name: "b".into(),
+        data_type: Some("integer".into()),
+        not_null: false,
+        default: None,
+    });
+    t_bstat.extended_statistics.insert(
+        object_id("public", "s_bstat"),
+        ExtendedStatisticsState {
+            id: object_id("public", "s_bstat"),
+            columns: vec!["b".to_string()],
+            kinds: vec![],
+            expressions: Some("fz(a)".to_string()),
+            owner: Some(object_id("", "postgres")),
+            target: None,
+        },
+    );
+    baseline_stat_cache
+        .relations
+        .insert(object_id("public", "t_bstat"), t_bstat);
+    let mut s_bstat = AnalysisState::new(baseline_stat_cache);
+    let v_bstat = engine
+        .analyze(
+            "ALTER TABLE public.t_bstat ALTER COLUMN a TYPE bigint;",
+            &mut s_bstat,
+        )
+        .unwrap();
+    assert_eq!(s_bstat.local.confidence, Confidence::Exact);
+    assert!(
+        v_bstat.iter().any(|v| {
+            v.rule_id == "chain-conflict" && v.reason.contains("function fz(bigint) does not exist")
+        }),
+        "ALTER COLUMN TYPE breaking baseline statistics expression function must conflict: {v_bstat:?}"
+    );
+
+    // 1c. ALTER COLUMN TYPE with function in index expression
+    let mut s_idx = AnalysisState::new(base_cache.clone());
+    let v_idx = engine
+        .analyze(
+            "CREATE FUNCTION public.fz(int) RETURNS int LANGUAGE sql IMMUTABLE AS 'SELECT $1';
+             CREATE TABLE public.t_idx (a int);
+             CREATE INDEX idx_fz ON public.t_idx (public.fz(a));
+             ALTER TABLE public.t_idx ALTER COLUMN a TYPE bigint;",
+            &mut s_idx,
+        )
+        .unwrap();
+    assert_eq!(s_idx.local.confidence, Confidence::Exact);
+    assert!(
+        v_idx.iter().any(|v| {
+            v.rule_id == "chain-conflict"
+                && v.reason
+                    .contains("function public.fz(bigint) does not exist")
+        }),
+        "ALTER COLUMN TYPE breaking index expression function must conflict: {v_idx:?}"
+    );
+
+    // 1d. ALTER COLUMN TYPE with function in partial-index predicate
+    let mut s_pred = AnalysisState::new(base_cache.clone());
+    let v_pred = engine
+        .analyze(
+            "CREATE FUNCTION public.fz(int) RETURNS int LANGUAGE sql IMMUTABLE AS 'SELECT $1';
+             CREATE TABLE public.t_pred (a int);
+             CREATE INDEX idx_pred ON public.t_pred (a) WHERE public.fz(a) > 0;
+             ALTER TABLE public.t_pred ALTER COLUMN a TYPE bigint;",
+            &mut s_pred,
+        )
+        .unwrap();
+    assert_eq!(s_pred.local.confidence, Confidence::Exact);
+    assert!(
+        v_pred.iter().any(|v| {
+            v.rule_id == "chain-conflict"
+                && v.reason
+                    .contains("function public.fz(bigint) does not exist")
+        }),
+        "ALTER COLUMN TYPE breaking partial-index predicate function must conflict: {v_pred:?}"
+    );
+
+    // 1e. ALTER COLUMN TYPE with function in CHECK constraint (conflict on bigint, allowed on smallint via implicit coercion)
+    let mut s_chk = AnalysisState::new(base_cache.clone());
+    let v_chk = engine
+        .analyze(
+            "CREATE FUNCTION public.fz(int) RETURNS int LANGUAGE sql IMMUTABLE AS 'SELECT $1';
+             CREATE TABLE public.t_chk (a int CHECK (public.fz(a) > 0));
+             ALTER TABLE public.t_chk ALTER COLUMN a TYPE bigint;",
+            &mut s_chk,
+        )
+        .unwrap();
+    assert_eq!(s_chk.local.confidence, Confidence::Exact);
+    assert!(
+        v_chk.iter().any(|v| {
+            v.rule_id == "chain-conflict"
+                && v.reason
+                    .contains("function public.fz(bigint) does not exist")
+        }),
+        "ALTER COLUMN TYPE breaking CHECK constraint function must conflict: {v_chk:?}"
+    );
+
+    let mut s_chk_ok = AnalysisState::new(base_cache.clone());
+    let v_chk_ok = engine
+        .analyze(
+            "CREATE FUNCTION public.fz(int) RETURNS int LANGUAGE sql IMMUTABLE AS 'SELECT $1';
+             CREATE TABLE public.t_chk_ok (a int CHECK (public.fz(a) > 0));
+             ALTER TABLE public.t_chk_ok ALTER COLUMN a TYPE smallint;",
+            &mut s_chk_ok,
+        )
+        .unwrap();
+    assert_eq!(s_chk_ok.local.confidence, Confidence::Exact);
+    assert!(
+        !v_chk_ok.iter().any(|v| v.rule_id == "chain-conflict"),
+        "ALTER COLUMN TYPE to implicitly coercible smallint must succeed: {v_chk_ok:?}"
+    );
+
+    // 2. ANALYZE ONLY t rejected on PG 14/15/16/17, accepted on PG 18
+    for pg_ver in [140_000, 150_000, 160_000, 170_000] {
+        let mut c = base_cache.clone();
+        c.pg_version_num = Some(pg_ver);
+        let eng = SafeMigrateEngine::new(Config {
+            assume_pg_version: Some(pg_ver),
+            ..Config::default()
+        });
+        let mut s = AnalysisState::new(c);
+        let v = eng
+            .analyze(
+                "CREATE TABLE public.t_an (a int);
+                 ANALYZE ONLY public.t_an;",
+                &mut s,
+            )
+            .unwrap();
+        assert_eq!(s.local.confidence, Confidence::Exact);
+        assert!(
+            v.iter().any(|v| {
+                v.rule_id == "chain-conflict"
+                    && v.reason
+                        .contains("ANALYZE ONLY requires PostgreSQL 18 or later")
+            }),
+            "ANALYZE ONLY must conflict on PG {pg_ver}: {v:?}"
+        );
+    }
+    let mut s_an18 = AnalysisState::new(base_cache.clone());
+    let v_an18 = engine
+        .analyze(
+            "CREATE TABLE public.t_an (a int);
+             ANALYZE ONLY public.t_an;",
+            &mut s_an18,
+        )
+        .unwrap();
+    assert_eq!(s_an18.local.confidence, Confidence::Exact);
+    assert!(
+        !v_an18.iter().any(|v| v.rule_id == "chain-conflict"),
+        "ANALYZE ONLY must succeed on PG 18: {v_an18:?}"
+    );
+
+    // 3. Unnamed CREATE STATISTICS ON a, b FROM t rejected on PG 14/15, accepted on PG 16/17/18
+    for pg_ver in [140_000, 150_000] {
+        let mut c = base_cache.clone();
+        c.pg_version_num = Some(pg_ver);
+        let eng = SafeMigrateEngine::new(Config {
+            assume_pg_version: Some(pg_ver),
+            ..Config::default()
+        });
+        let mut s = AnalysisState::new(c);
+        let v = eng
+            .analyze(
+                "CREATE TABLE public.t_us (a int, b int);
+                 CREATE STATISTICS ON a, b FROM public.t_us;",
+                &mut s,
+            )
+            .unwrap();
+        assert_eq!(s.local.confidence, Confidence::Exact);
+        assert!(
+            v.iter().any(|v| {
+                v.rule_id == "chain-conflict"
+                    && v.reason.contains(
+                        "CREATE STATISTICS without a name requires PostgreSQL 16 or later",
+                    )
+            }),
+            "Unnamed CREATE STATISTICS must conflict on PG {pg_ver}: {v:?}"
+        );
+    }
+    for pg_ver in [160_000, 170_000, 180_000] {
+        let mut c = base_cache.clone();
+        c.pg_version_num = Some(pg_ver);
+        let eng = SafeMigrateEngine::new(Config {
+            assume_pg_version: Some(pg_ver),
+            ..Config::default()
+        });
+        let mut s = AnalysisState::new(c);
+        let v = eng
+            .analyze(
+                "CREATE TABLE public.t_us (a int, b int);
+                 CREATE STATISTICS ON a, b FROM public.t_us;",
+                &mut s,
+            )
+            .unwrap();
+        assert_eq!(s.local.confidence, Confidence::Exact);
+        assert!(
+            !v.iter().any(|v| v.rule_id == "chain-conflict"),
+            "Unnamed CREATE STATISTICS must succeed on PG {pg_ver}: {v:?}"
+        );
+    }
+}

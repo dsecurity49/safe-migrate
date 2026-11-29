@@ -110,9 +110,13 @@ impl AnalysisState {
         &mut self,
         table_id: &ObjectId,
         column: &str,
+        new_ty: &str,
     ) -> Option<MutationResult> {
+        use crate::_internal::analysis::expr_visitor::ExprVisitor;
+        use crate::_internal::model::index::IndexKeyKind;
         let resolved_table = self.local.graph.resolve_rename(table_id).clone();
         let mut has_unknown_view_dep = false;
+        let mut dependent_exprs = Vec::new();
         for edge in self.local.graph.edges() {
             if !self.dependency_edge_is_current(edge) {
                 continue;
@@ -181,7 +185,72 @@ impl AnalysisState {
                         edge.dependent
                     )));
                 }
+                DependencyKind::ColumnGeneratedFrom {
+                    column: gen_col,
+                    depends_on_column,
+                } if depends_on_column == column && gen_col != column => {
+                    let col_exists = matches!(
+                        self.local.relations.get(&resolved_table),
+                        Some(RelationOverlay::Present(rel)) if rel.has_column(gen_col)
+                    );
+                    if col_exists {
+                        return Some(MutationResult::conflict(format!(
+                            "cannot alter type of a column used by a generated column: column \"{column}\" is used by generated column \"{gen_col}\""
+                        )));
+                    }
+                }
+                DependencyKind::IndexOnRelation { definition, .. } => {
+                    for key in &definition.keys {
+                        if let IndexKeyKind::Expression(Some(ir))
+                        | IndexKeyKind::CatalogExpression(ir) = &key.kind
+                        {
+                            dependent_exprs.push(ir.clone());
+                        }
+                    }
+                    if let IndexPredicate::Parsed(ir) | IndexPredicate::Catalog(ir) =
+                        &definition.predicate
+                    {
+                        dependent_exprs.push(ir.clone());
+                    }
+                }
                 _ => {}
+            }
+        }
+        if let Some(RelationOverlay::Present(rel)) = self.local.relations.get(&resolved_table) {
+            for (gen_col, gen_state) in &rel.generated_columns {
+                if gen_col != column
+                    && let Some(ref expr_sql) = gen_state.expression
+                    && let Some(ir) = ExprVisitor::parse_expression_preserving_partials(expr_sql)
+                    && Self::expr_ir_references_column(&ir, &resolved_table.name, column)
+                {
+                    return Some(MutationResult::conflict(format!(
+                        "cannot alter type of a column used by a generated column: column \"{column}\" is used by generated column \"{gen_col}\""
+                    )));
+                }
+            }
+            for stat in rel.extended_statistics.values() {
+                if let Some(ref exprs_sql) = stat.expressions
+                    && let Some(irs) =
+                        ExprVisitor::parse_expression_list_preserving_partials(exprs_sql)
+                {
+                    dependent_exprs.extend(irs);
+                }
+            }
+        }
+        for constraint in self.local.constraints.values() {
+            if self.local.graph.resolve_rename(&constraint.table_id) == &resolved_table
+                && constraint.kind == ConstraintKind::Check
+                && let Some(ref def_sql) = constraint.definition
+                && let Some(ir) = ExprVisitor::parse_expression_preserving_partials(def_sql)
+            {
+                dependent_exprs.push(ir);
+            }
+        }
+        for ir in &dependent_exprs {
+            if let Some(conflict) =
+                self.validate_dependent_expr_ir_on_set_type(&resolved_table, column, new_ty, ir)
+            {
+                return Some(conflict);
             }
         }
         if has_unknown_view_dep {
@@ -191,6 +260,291 @@ impl AnalysisState {
             );
         }
         None
+    }
+
+    fn expr_ir_references_column(
+        ir: &crate::_internal::analysis::expr_ir::ExprIr,
+        table_name: &str,
+        column: &str,
+    ) -> bool {
+        use crate::_internal::analysis::expr_ir::ExprIr;
+        match ir {
+            ExprIr::ColumnRef(c) => c == column,
+            ExprIr::FunctionCall { name, args } if name == "<field>" => {
+                matches!(
+                    args.as_slice(),
+                    [ExprIr::ColumnRef(tbl), ExprIr::Literal(col)]
+                        if tbl == table_name && col == column
+                )
+            }
+            ExprIr::FunctionCall { args, .. } => args
+                .iter()
+                .any(|arg| Self::expr_ir_references_column(arg, table_name, column)),
+            ExprIr::BinaryOp { left, right, .. } => {
+                Self::expr_ir_references_column(left, table_name, column)
+                    || Self::expr_ir_references_column(right, table_name, column)
+            }
+            ExprIr::Cast { expr, .. } | ExprIr::UnaryOp { expr, .. } => {
+                Self::expr_ir_references_column(expr, table_name, column)
+            }
+            ExprIr::Literal(_) | ExprIr::Sentinel(_) | ExprIr::Omitted => false,
+        }
+    }
+
+    fn infer_expr_ir_type_after_set_type(
+        &self,
+        table_id: &ObjectId,
+        altered_column: &str,
+        new_ty: &str,
+        ir: &crate::_internal::analysis::expr_ir::ExprIr,
+    ) -> Option<String> {
+        use crate::_internal::analysis::expr_ir::ExprIr;
+        match ir {
+            ExprIr::ColumnRef(c) => {
+                if c == altered_column {
+                    Some(self.canonical_cast_type(new_ty))
+                } else {
+                    self.local
+                        .relations
+                        .get(table_id)
+                        .and_then(|overlay| match overlay {
+                            RelationOverlay::Present(rel) => rel.get_column(c),
+                            RelationOverlay::Dropped => None,
+                        })
+                        .and_then(|col| col.data_type.as_deref())
+                        .map(|ty| self.canonical_cast_type(ty))
+                }
+            }
+            ExprIr::FunctionCall { name, args } if name == "<field>" => match args.as_slice() {
+                [ExprIr::ColumnRef(tbl), ExprIr::Literal(col)] if tbl == &table_id.name => {
+                    if col == altered_column {
+                        Some(self.canonical_cast_type(new_ty))
+                    } else {
+                        self.local
+                            .relations
+                            .get(table_id)
+                            .and_then(|overlay| match overlay {
+                                RelationOverlay::Present(rel) => rel.get_column(col),
+                                RelationOverlay::Dropped => None,
+                            })
+                            .and_then(|c| c.data_type.as_deref())
+                            .map(|ty| self.canonical_cast_type(ty))
+                    }
+                }
+                _ => None,
+            },
+            ExprIr::Cast { target_type, .. } if target_type != "<type>" => {
+                Some(self.canonical_cast_type(target_type))
+            }
+            ExprIr::UnaryOp { op, expr } if matches!(op.as_str(), "+" | "-") => {
+                self.infer_expr_ir_type_after_set_type(table_id, altered_column, new_ty, expr)
+            }
+            ExprIr::Literal(lit) => {
+                let trimmed = lit.trim();
+                if trimmed.starts_with('\'') || trimmed.eq_ignore_ascii_case("null") {
+                    Some("unknown".to_string())
+                } else if trimmed.eq_ignore_ascii_case("true")
+                    || trimmed.eq_ignore_ascii_case("false")
+                {
+                    Some("boolean".to_string())
+                } else if trimmed.parse::<i32>().is_ok() {
+                    Some("integer".to_string())
+                } else if trimmed.parse::<i64>().is_ok() {
+                    Some("bigint".to_string())
+                } else if trimmed.parse::<f64>().is_ok() {
+                    Some("numeric".to_string())
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
+    }
+
+    fn arg_type_coerces_to_param(&self, call_arg_ty: &str, param_ty: &str) -> bool {
+        if call_arg_ty == "unknown" {
+            return true;
+        }
+        let call_canon = self.canonical_cast_type(call_arg_ty);
+        let param_canon = self.canonical_cast_type(param_ty);
+        if call_canon == param_canon {
+            return true;
+        }
+        if matches!(
+            param_canon.as_str(),
+            "any"
+                | "\"any\""
+                | "anyelement"
+                | "anynonarray"
+                | "anyarray"
+                | "anyenum"
+                | "anyrange"
+                | "anymultirange"
+                | "anycompatible"
+                | "anycompatiblenonarray"
+                | "anycompatiblearray"
+                | "anycompatiblerange"
+                | "anycompatiblemultirange"
+        ) {
+            return true;
+        }
+        let call_base = self.unwrap_domain_to_base(call_canon.clone());
+        let param_base = self.unwrap_domain_to_base(param_canon.clone());
+        call_base == param_canon
+            || call_base == param_base
+            || self
+                .local
+                .casts
+                .coerces_implicitly(&call_canon, &param_canon)
+            || self
+                .local
+                .casts
+                .coerces_implicitly(&call_base, &param_canon)
+            || self.local.casts.coerces_implicitly(&call_base, &param_base)
+    }
+
+    fn routine_overload_accepts_arg_types(
+        &self,
+        fn_state: &crate::_internal::model::function::FunctionState,
+        call_arg_types: &[String],
+    ) -> bool {
+        let n_inputs = fn_state.arg_types.len();
+        let min_args = n_inputs.saturating_sub(fn_state.default_count as usize);
+        let has_variadic = fn_state
+            .parameters
+            .iter()
+            .any(|p| p.mode == crate::_internal::model::function::ParameterMode::Variadic);
+        if !has_variadic {
+            if call_arg_types.len() < min_args || call_arg_types.len() > n_inputs {
+                return false;
+            }
+        } else if call_arg_types.len() < min_args.saturating_sub(1) {
+            return false;
+        }
+        for (idx, call_arg_ty) in call_arg_types.iter().enumerate() {
+            if idx < n_inputs {
+                let declared_param = &fn_state.arg_types[idx];
+                if has_variadic && idx == n_inputs - 1 {
+                    let elem_ty = declared_param
+                        .strip_suffix("[]")
+                        .unwrap_or(declared_param.as_str());
+                    if !self.arg_type_coerces_to_param(call_arg_ty, declared_param)
+                        && !self.arg_type_coerces_to_param(call_arg_ty, elem_ty)
+                    {
+                        return false;
+                    }
+                } else if !self.arg_type_coerces_to_param(call_arg_ty, declared_param) {
+                    return false;
+                }
+            } else {
+                let Some(last_param) = fn_state.arg_types.last() else {
+                    return false;
+                };
+                let elem_ty = last_param.strip_suffix("[]").unwrap_or(last_param.as_str());
+                if !self.arg_type_coerces_to_param(call_arg_ty, elem_ty) {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    fn validate_dependent_expr_ir_on_set_type(
+        &self,
+        table_id: &ObjectId,
+        column: &str,
+        new_ty: &str,
+        ir: &crate::_internal::analysis::expr_ir::ExprIr,
+    ) -> Option<MutationResult> {
+        use crate::_internal::analysis::expr_ir::ExprIr;
+        use crate::_internal::model::function::FunctionOverlay;
+        match ir {
+            ExprIr::FunctionCall { name, args } => {
+                for arg in args {
+                    if let Some(conflict) =
+                        self.validate_dependent_expr_ir_on_set_type(table_id, column, new_ty, arg)
+                    {
+                        return Some(conflict);
+                    }
+                }
+                if name.starts_with('<')
+                    || !args
+                        .iter()
+                        .any(|arg| Self::expr_ir_references_column(arg, &table_id.name, column))
+                {
+                    return None;
+                }
+                let call_arg_types: Option<Vec<String>> = args
+                    .iter()
+                    .map(|arg| {
+                        self.infer_expr_ir_type_after_set_type(table_id, column, new_ty, arg)
+                    })
+                    .collect();
+                let call_arg_types = call_arg_types?;
+                let trimmed = name.trim();
+                let (schema_opt, bare_name) = if let Some((s, f)) = trimmed.split_once('.') {
+                    (
+                        Some(s.trim().trim_matches('"').to_string()),
+                        f.trim().trim_matches('"').to_string(),
+                    )
+                } else {
+                    (None, trimmed.trim_matches('"').to_string())
+                };
+                let candidates: Vec<_> = self
+                    .local
+                    .functions
+                    .values()
+                    .filter_map(|overlay| match overlay {
+                        FunctionOverlay::Present(fn_state) => Some(fn_state),
+                        FunctionOverlay::Dropped => None,
+                    })
+                    .filter(|fn_state| {
+                        let fn_bare = fn_state.id.name.split('(').next().unwrap_or("");
+                        if fn_bare != bare_name {
+                            return false;
+                        }
+                        if let Some(ref explicit_schema) = schema_opt {
+                            &fn_state.id.schema == explicit_schema
+                        } else {
+                            self.local
+                                .search_path_template
+                                .contains(&fn_state.id.schema)
+                                || fn_state.id.schema == table_id.schema
+                                || fn_state.id.schema == "public"
+                        }
+                    })
+                    .collect();
+                let is_builtin = schema_opt.as_deref().is_none_or(|s| s == "pg_catalog")
+                    && crate::_internal::model::builtin_routine::is_builtin_pg_catalog_routine_for_version(
+                        &bare_name,
+                        self.pg_version().num(),
+                    );
+                if !candidates.is_empty()
+                    && !is_builtin
+                    && !candidates.iter().any(|fn_state| {
+                        self.routine_overload_accepts_arg_types(fn_state, &call_arg_types)
+                    })
+                {
+                    return Some(MutationResult::conflict(format!(
+                        "function {}({}) does not exist",
+                        trimmed,
+                        call_arg_types.join(", ")
+                    )));
+                }
+                None
+            }
+            ExprIr::BinaryOp { left, right, .. } => self
+                .validate_dependent_expr_ir_on_set_type(table_id, column, new_ty, left)
+                .or_else(|| {
+                    self.validate_dependent_expr_ir_on_set_type(table_id, column, new_ty, right)
+                }),
+            ExprIr::Cast { expr, .. } | ExprIr::UnaryOp { expr, .. } => {
+                self.validate_dependent_expr_ir_on_set_type(table_id, column, new_ty, expr)
+            }
+            ExprIr::Literal(_) | ExprIr::ColumnRef(_) | ExprIr::Sentinel(_) | ExprIr::Omitted => {
+                None
+            }
+        }
     }
 
     /// Finish an ALTER TABLE after its action: update graph edges, owned

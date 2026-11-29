@@ -1899,7 +1899,9 @@ impl AstVisitor {
         let mut targets = Vec::new();
         if let Some(list) = node.table_and_columns_list() {
             for tc in list.table_and_columnss() {
-                let path = tc.table_relation_name()?.table_name_ref()?.path_ref()?;
+                let trn = tc.table_relation_name()?;
+                let only = trn.only_token().is_some();
+                let path = trn.table_name_ref()?.path_ref()?;
                 let relation = Self::path_ref_to_qualified_name(&path)?;
                 let columns = tc
                     .column_ref_list()
@@ -1915,6 +1917,7 @@ impl AstVisitor {
                 targets.push(crate::_internal::analysis::facts::AnalyzeTargetFact {
                     relation,
                     columns,
+                    only,
                 });
             }
         }

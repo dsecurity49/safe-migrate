@@ -135,6 +135,11 @@ impl AnalysisState {
         ) {
             return result;
         }
+        if create.id.is_none() && self.pg_version().num().unwrap_or(180_000) < 160_000 {
+            return MutationResult::conflict(
+                "CREATE STATISTICS without a name requires PostgreSQL 16 or later".to_string(),
+            );
+        }
         let stats_id = match &create.id {
             Some(id) => {
                 if let Err(result) = self.ensure_creation_target(id) {
@@ -789,6 +794,13 @@ impl AnalysisState {
     }
 
     pub(super) fn apply_analyze(&mut self, analyze: &AnalyzeMutation) -> MutationResult {
+        if analyze.targets.iter().any(|t| t.only)
+            && self.pg_version().num().unwrap_or(180_000) < 180_000
+        {
+            return MutationResult::conflict(
+                "ANALYZE ONLY requires PostgreSQL 18 or later".to_string(),
+            );
+        }
         if let Err(result) = self.validate_analyze_options(&analyze.options) {
             return result;
         }

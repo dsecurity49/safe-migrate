@@ -1243,6 +1243,7 @@ pub(crate) struct AnalyzeTargetMutation {
     pub table_id: ObjectId,
     pub is_unqualified: bool,
     pub columns: Vec<String>,
+    pub only: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]

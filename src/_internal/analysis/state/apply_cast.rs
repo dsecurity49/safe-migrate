@@ -84,7 +84,10 @@ impl AnalysisState {
         identity.render()
     }
 
-    fn unwrap_domain_to_base(&self, mut ty: String) -> String {
+    pub(in crate::_internal::analysis::state) fn unwrap_domain_to_base(
+        &self,
+        mut ty: String,
+    ) -> String {
         let mut visited = HashSet::new();
         while visited.insert(ty.clone()) {
             let Some(id) = self.resolve_type_reference(&ty) else {

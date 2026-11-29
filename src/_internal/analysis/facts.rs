@@ -1857,6 +1857,7 @@ pub(crate) struct DropStatisticsFact {
 pub(crate) struct AnalyzeTargetFact {
     pub relation: QualifiedName,
     pub columns: Vec<String>,
+    pub only: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]

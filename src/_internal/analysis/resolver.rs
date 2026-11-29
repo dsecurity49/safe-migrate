@@ -220,15 +220,15 @@ impl Resolver {
                 .cloned()
                 .collect();
             candidates.sort();
-            return match candidates.len() {
-                1 => candidates.into_iter().next().unwrap(),
-                n if n > 1 => ObjectId::new(base.schema, format!("{}(\0ambiguous)", base.name)),
-                _ => {
+            return match candidates.as_slice() {
+                [only] => only.clone(),
+                [_, _, ..] => ObjectId::new(base.schema, format!("{}(\0ambiguous)", base.name)),
+                [] => {
                     let mut all_kinds: Vec<_> =
                         state.routine_overloads_under(&base).cloned().collect();
                     all_kinds.sort();
-                    if all_kinds.len() == 1 {
-                        all_kinds.into_iter().next().unwrap()
+                    if let [only] = all_kinds.as_slice() {
+                        only.clone()
                     } else {
                         Self::resolve_in_namespace(
                             name,

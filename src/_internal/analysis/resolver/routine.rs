@@ -396,6 +396,7 @@ impl Resolver {
                     table_id: Self::resolve_relation_lookup_name(&t.relation, state),
                     is_unqualified: t.relation.schema.is_none(),
                     columns: t.columns.clone(),
+                    only: t.only,
                 })
                 .collect(),
         })

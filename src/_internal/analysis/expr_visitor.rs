@@ -130,12 +130,28 @@ impl ExprVisitor {
         expressions.pop()
     }
 
+    pub(crate) fn parse_expression_preserving_partials(source: &str) -> Option<ExprIr> {
+        let mut expressions = Self::parse_expression_list_inner(source, false)?;
+        if expressions.len() != 1 {
+            return None;
+        }
+        expressions.pop()
+    }
+
+    pub(crate) fn parse_expression_list_preserving_partials(source: &str) -> Option<Vec<ExprIr>> {
+        Self::parse_expression_list_inner(source, false)
+    }
+
     /// Parse a comma-separated `pg_get_expr` expression list.
     ///
     /// `SELECT` accepts the same target-list syntax the catalog deparses, and
     /// parsing the whole list avoids splitting on commas inside calls or
     /// literals.
     pub(crate) fn parse_expression_list(source: &str) -> Option<Vec<ExprIr>> {
+        Self::parse_expression_list_inner(source, true)
+    }
+
+    fn parse_expression_list_inner(source: &str, reject_opaque: bool) -> Option<Vec<ExprIr>> {
         use squawk_syntax::ast::{SourceFile, Stmt};
         let parsed = SourceFile::parse(&format!("SELECT {source}"));
         if !parsed.errors().is_empty() {
@@ -168,7 +184,7 @@ impl ExprVisitor {
                 return None;
             }
             let ir = Self::convert(target.expr()?);
-            if ir.contains_opaque() {
+            if reject_opaque && ir.contains_opaque() {
                 return None;
             }
             expressions.push(ir);
