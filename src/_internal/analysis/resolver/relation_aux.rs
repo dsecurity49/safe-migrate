@@ -79,6 +79,7 @@ impl Resolver {
         select_source_name: Option<&str>,
         routines: &[crate::_internal::analysis::facts::RoutineReferenceFact],
         cast_types: &[crate::_internal::analysis::facts::CastTypeReferenceFact],
+        column_dependencies: &[crate::_internal::analysis::facts::RoutineRelationReferenceFact],
         state: &AnalysisState,
     ) -> Mutation {
         let source = select_source.map(|source| Self::resolve_relation_lookup_name(source, state));
@@ -127,6 +128,7 @@ impl Resolver {
             invalid_aggregate,
             routines: Self::resolve_view_routines(routines, source.as_ref(), state),
             cast_types: Self::resolve_cast_types(cast_types, state),
+            column_dependencies: Self::resolve_view_column_dependencies(column_dependencies, state),
         })
     }
 
@@ -428,7 +430,7 @@ impl Resolver {
     /// resolves to the exact routine identity. Any other call falls back to the
     /// lone routine of that name when the modeled universe holds one; only a
     /// call that is still ambiguous keeps just the qualified name.
-    fn resolve_view_routines(
+    pub(crate) fn resolve_view_routines(
         routines: &[crate::_internal::analysis::facts::RoutineReferenceFact],
         source: Option<&ObjectId>,
         state: &AnalysisState,
@@ -477,10 +479,18 @@ impl Resolver {
                         .or_else(|| {
                             // The argument types did not resolve, but a lone routine
                             // of this name is still the one PostgreSQL picked.
-                            state.unique_routine_named(&ObjectId::new(
-                                name.schema.clone(),
-                                name.name.clone(),
-                            ))
+                            let same_schema: Vec<_> =
+                                state.routine_overloads_under(&name).cloned().collect();
+                            if same_schema.len() == 1 {
+                                Some(same_schema[0].clone())
+                            } else if name.inferred_schema {
+                                state.unique_routine_named(&ObjectId::new(
+                                    name.schema.clone(),
+                                    name.name.clone(),
+                                ))
+                            } else {
+                                None
+                            }
                         }),
                 }
             })
@@ -488,7 +498,201 @@ impl Resolver {
     }
 
     /// The types a view body casts to, as identities the drop path can match.
-    fn resolve_cast_types(
+    pub(super) fn resolve_view_column_dependencies(
+        deps: &[crate::_internal::analysis::facts::RoutineRelationReferenceFact],
+        state: &AnalysisState,
+    ) -> Vec<crate::_internal::analysis::mutations::RoutineRelationDependency> {
+        let mut resolved = Vec::new();
+        for dep in deps {
+            let rel_id = Self::resolve_relation_lookup_name(&dep.relation, state);
+            if dep.column.as_deref() == Some("\0*") {
+                if let Some(cols) = state.relation_columns(&rel_id)
+                    && !cols.is_empty()
+                {
+                    for col in cols {
+                        let item =
+                            crate::_internal::analysis::mutations::RoutineRelationDependency {
+                                relation: rel_id.clone(),
+                                column: Some(col.name.clone()),
+                            };
+                        if !resolved.contains(&item) {
+                            resolved.push(item);
+                        }
+                    }
+                    continue;
+                }
+                let item = crate::_internal::analysis::mutations::RoutineRelationDependency {
+                    relation: rel_id,
+                    column: None,
+                };
+                if !resolved.contains(&item) {
+                    resolved.push(item);
+                }
+                continue;
+            }
+            if let Some(guarded) = dep.column.as_deref().and_then(|c| c.strip_prefix("\0?^")) {
+                let (shadows_raw, candidate_raw) = guarded.split_once('|').unwrap_or(("", guarded));
+                let mut shadowed = false;
+                let mut shadow_incomplete = false;
+                for sh in shadows_raw.split(';').filter(|s| !s.is_empty()) {
+                    let sh_qname = match sh.split_once('.') {
+                        Some((sc, nm)) => QualifiedName::new(
+                            Some(crate::_internal::ast::identifiers::Ident::new(sc, true)),
+                            crate::_internal::ast::identifiers::Ident::new(nm, true),
+                        ),
+                        None => QualifiedName::new(
+                            None,
+                            crate::_internal::ast::identifiers::Ident::new(sh, true),
+                        ),
+                    };
+                    let sh_id = Self::resolve_relation_lookup_name(&sh_qname, state);
+                    if state.relation_columns_complete(&sh_id)
+                        && let Some(sh_cols) = state.relation_columns(&sh_id)
+                    {
+                        if sh_cols.iter().any(|c| c.name == candidate_raw) {
+                            shadowed = true;
+                            break;
+                        }
+                    } else {
+                        shadow_incomplete = true;
+                    }
+                }
+                if shadowed {
+                    continue;
+                }
+                if !shadow_incomplete
+                    && state.relation_columns_complete(&rel_id)
+                    && let Some(cols) = state.relation_columns(&rel_id)
+                {
+                    if let Some(col_name) = cols
+                        .iter()
+                        .find(|c| c.name == candidate_raw)
+                        .map(|c| c.name.clone())
+                    {
+                        let item =
+                            crate::_internal::analysis::mutations::RoutineRelationDependency {
+                                relation: rel_id,
+                                column: Some(col_name),
+                            };
+                        if !resolved.contains(&item) {
+                            resolved.push(item);
+                        }
+                    }
+                } else {
+                    let item = crate::_internal::analysis::mutations::RoutineRelationDependency {
+                        relation: rel_id,
+                        column: None,
+                    };
+                    if !resolved.contains(&item) {
+                        resolved.push(item);
+                    }
+                }
+                continue;
+            }
+            if let Some(candidate_raw) = dep.column.as_deref().and_then(|c| c.strip_prefix("\0?*"))
+            {
+                if state.relation_columns_complete(&rel_id)
+                    && let Some(cols) = state.relation_columns(&rel_id)
+                {
+                    let matched = if let Some(pos_str) = candidate_raw.strip_prefix("\0@") {
+                        pos_str
+                            .parse::<usize>()
+                            .ok()
+                            .and_then(|pos| cols.get(pos))
+                            .map(|c| c.name.clone())
+                    } else {
+                        cols.iter()
+                            .find(|c| c.name == candidate_raw)
+                            .map(|c| c.name.clone())
+                    };
+                    if let Some(col_name) = matched {
+                        let item =
+                            crate::_internal::analysis::mutations::RoutineRelationDependency {
+                                relation: rel_id,
+                                column: Some(col_name),
+                            };
+                        if !resolved.contains(&item) {
+                            resolved.push(item);
+                        }
+                    }
+                } else {
+                    let item = crate::_internal::analysis::mutations::RoutineRelationDependency {
+                        relation: rel_id,
+                        column: None,
+                    };
+                    if !resolved.contains(&item) {
+                        resolved.push(item);
+                    }
+                }
+                continue;
+            }
+            if let Some(candidate_raw) = dep.column.as_deref().and_then(|c| c.strip_prefix("\0?~"))
+            {
+                if state.relation_columns_complete(&rel_id)
+                    && let Some(cols) = state.relation_columns(&rel_id)
+                {
+                    let matched = if let Some(pos_str) = candidate_raw.strip_prefix("\0@") {
+                        pos_str
+                            .parse::<usize>()
+                            .ok()
+                            .and_then(|pos| cols.get(pos))
+                            .map(|c| c.name.clone())
+                    } else {
+                        cols.iter()
+                            .find(|c| c.name == candidate_raw)
+                            .map(|c| c.name.clone())
+                    };
+                    if let Some(col_name) = matched {
+                        let item =
+                            crate::_internal::analysis::mutations::RoutineRelationDependency {
+                                relation: rel_id,
+                                column: Some(col_name),
+                            };
+                        if !resolved.contains(&item) {
+                            resolved.push(item);
+                        }
+                    }
+                } else if !candidate_raw.starts_with("\0@") {
+                    let item = crate::_internal::analysis::mutations::RoutineRelationDependency {
+                        relation: rel_id,
+                        column: Some(candidate_raw.to_string()),
+                    };
+                    if !resolved.contains(&item) {
+                        resolved.push(item);
+                    }
+                }
+                continue;
+            }
+            let mapped_col = match dep.column.as_deref().and_then(|c| c.strip_prefix("\0@")) {
+                Some(pos_str) => {
+                    if let Ok(pos) = pos_str.parse::<usize>() {
+                        if let Some(cols) = state.relation_columns(&rel_id)
+                            && !cols.is_empty()
+                        {
+                            cols.get(pos)
+                                .map(|c| c.name.clone())
+                                .or_else(|| dep.column.clone())
+                        } else {
+                            None
+                        }
+                    } else {
+                        dep.column.clone()
+                    }
+                }
+                None => dep.column.clone(),
+            };
+            let item = crate::_internal::analysis::mutations::RoutineRelationDependency {
+                relation: rel_id,
+                column: mapped_col,
+            };
+            if !resolved.contains(&item) {
+                resolved.push(item);
+            }
+        }
+        resolved
+    }
+
+    pub(crate) fn resolve_cast_types(
         cast_types: &[crate::_internal::analysis::facts::CastTypeReferenceFact],
         state: &AnalysisState,
     ) -> Vec<ObjectId> {
@@ -571,6 +775,7 @@ impl Resolver {
         select_source: Option<&QualifiedName>,
         view_routines: &[crate::_internal::analysis::facts::RoutineReferenceFact],
         cast_types: &[crate::_internal::analysis::facts::CastTypeReferenceFact],
+        column_dependencies: &[crate::_internal::analysis::facts::RoutineRelationReferenceFact],
         state: &AnalysisState,
     ) -> Mutation {
         let source = select_source.map(|source| Self::resolve_relation_lookup_name(source, state));
@@ -588,6 +793,7 @@ impl Resolver {
             projection_complete,
             routines: Self::resolve_view_routines(view_routines, source.as_ref(), state),
             cast_types: Self::resolve_cast_types(cast_types, state),
+            column_dependencies: Self::resolve_view_column_dependencies(column_dependencies, state),
             access_method: access_method.clone(),
             tablespace: tablespace.clone(),
             options: options.to_vec(),

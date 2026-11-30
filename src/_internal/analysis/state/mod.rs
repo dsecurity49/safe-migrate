@@ -30,6 +30,7 @@ use crate::_internal::model::types::{TypeKind, TypeOverlay, TypeState};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::hash::Hash;
 
+mod apply_cast;
 mod apply_extension;
 mod apply_misc;
 mod apply_policy_trigger;
@@ -40,6 +41,7 @@ mod apply_routine;
 mod apply_schema;
 mod apply_sequence;
 mod apply_settings;
+mod apply_statistics;
 mod apply_transaction;
 mod apply_type;
 mod apply_view_index;
@@ -228,6 +230,7 @@ pub(crate) struct LocalState {
     pub source_existing_schemas: Option<HashSet<String>>,
     pub lock_timeout: ScopedSetting<Option<u64>>,
     pub statement_timeout: ScopedSetting<Option<u64>>,
+    pub check_function_bodies: ScopedSetting<bool>,
     /// Role currently active for this session context (updated by SET ROLE /
     /// SET SESSION AUTHORIZATION). Begins equal to `session_role`.
     pub current_role: String,
@@ -382,6 +385,7 @@ pub(crate) struct AnalysisState {
     /// synchronizer. Programmatic caches lack this provenance and remain
     /// conservative for destructive scoped transitions.
     pub baseline_boundary_queries_complete: bool,
+    pub baseline_routine_dependencies_complete: bool,
     /// V7 catalog completeness used for authoritative absence decisions.
     /// Family-specific legacy fields remain only while their consumers migrate.
     pub baseline_coverage: CatalogCoverage,

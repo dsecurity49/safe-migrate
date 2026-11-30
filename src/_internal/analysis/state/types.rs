@@ -10,7 +10,17 @@ impl AnalysisState {
         search_path: &[SearchPathEntry],
         row_type_exists: impl Fn(&ObjectId) -> bool,
     ) -> Option<ObjectId> {
-        let (schema, name, is_array) = Self::parse_type_reference(raw)?;
+        let parsed = Self::parse_type_reference(raw).or_else(|| {
+            let mut tok = raw.trim();
+            let mut arr = false;
+            while let Some(w) = tok.strip_suffix("[]") {
+                arr = true;
+                tok = w.trim_end();
+            }
+            let (s, n) = tok.split_once('.')?;
+            (!s.is_empty() && !n.is_empty()).then(|| (Some(s.to_string()), n.to_string(), arr))
+        });
+        let (schema, name, is_array) = parsed?;
         // PostgreSQL names an array type after its element and renders it with
         // one `[]`, which is the spelling `format_type` gives the catalog.
         let array_name = is_array.then(|| format!("{name}[]"));

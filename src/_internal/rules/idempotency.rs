@@ -78,6 +78,22 @@ impl Rule for IdempotencyRule {
                     format!("CREATE EXTENSION {} without IF NOT EXISTS", c.name),
                 );
             }
+            Mutation::CreateStatistics(c) if !c.if_not_exists => {
+                let (name, reason) = match &c.id {
+                    Some(id) => (
+                        id.to_string(),
+                        format!("CREATE STATISTICS {} without IF NOT EXISTS", id),
+                    ),
+                    None => (
+                        c.table.to_string(),
+                        format!(
+                            "CREATE STATISTICS on {} without explicit statistics name and IF NOT EXISTS",
+                            c.table
+                        ),
+                    ),
+                };
+                add_violation(ObjectKind::Table, name, reason);
+            }
 
             // Drop Guards
             Mutation::DropTable(d) if !d.if_exists => {
@@ -165,6 +181,55 @@ impl Rule for IdempotencyRule {
                         ObjectKind::Extension,
                         name.clone(),
                         format!("DROP EXTENSION {} without IF EXISTS", name),
+                    );
+                }
+            }
+            Mutation::DropCast(d) if !d.if_exists => {
+                let pair = format!("({} AS {})", d.source_type, d.target_type);
+                add_violation(
+                    ObjectKind::Type,
+                    pair.clone(),
+                    format!("DROP CAST {} without IF EXISTS", pair),
+                );
+            }
+            Mutation::DropStatistics(d) if !d.if_exists => {
+                for id in &d.ids {
+                    add_violation(
+                        ObjectKind::Table,
+                        id.to_string(),
+                        format!("DROP STATISTICS {} without IF EXISTS", id),
+                    );
+                }
+            }
+            Mutation::DropRoutine(d) if !d.if_exists => {
+                for sig in &d.signatures {
+                    let id = if sig.name.schema.is_none()
+                        && !(sig.params.len() == 1
+                            && matches!(sig.params[0].as_str(), "\0ambiguous" | "\0omitted"))
+                    {
+                        let sig_name =
+                            format!("{}({})", sig.name.name.resolve(), sig.params.join(","));
+                        context
+                            .state()
+                            .routine_search_path()
+                            .into_iter()
+                            .filter_map(|e| e.searched_schema().map(str::to_string))
+                            .map(|s| {
+                                crate::_internal::ast::identifiers::ObjectId::new(
+                                    s,
+                                    sig_name.clone(),
+                                )
+                            })
+                            .find(|cand| context.pre_state().functions.contains_key(cand))
+                            .unwrap_or_else(|| context.state().routine_signature_id(sig))
+                    } else {
+                        context.state().routine_signature_id(sig)
+                    };
+                    let name = id.to_string();
+                    add_violation(
+                        ObjectKind::Function,
+                        name.clone(),
+                        format!("DROP ROUTINE {} without IF EXISTS", name),
                     );
                 }
             }

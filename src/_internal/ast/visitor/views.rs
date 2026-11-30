@@ -84,6 +84,7 @@ impl AstVisitor {
             select_source_name: outcome.select_source_name,
             routines: Self::extract_view_routines(node.syntax()),
             cast_types: Self::extract_view_cast_types(node.syntax()),
+            column_dependencies: Self::extract_view_column_dependencies(node.syntax()),
         })
     }
 
@@ -636,7 +637,7 @@ impl AstVisitor {
 
     /// Collects relation aliases from one `FROM` item, recursing through joins
     /// and marking subqueries or unknown items unresolved.
-    fn collect_scope_item(item: &ast::FromListItem, scope: &mut AggregateScopeFact) {
+    pub(super) fn collect_scope_item(item: &ast::FromListItem, scope: &mut AggregateScopeFact) {
         match item {
             ast::FromListItem::JoinExpr(join) => {
                 if let Some(item) = join.from_list_item() {
@@ -648,7 +649,9 @@ impl AstVisitor {
             }
             ast::FromListItem::FromItem(item) => match item {
                 ast::FromItem::RelationFromItem(relation) => {
-                    let alias = Self::from_alias_name(relation.alias().as_ref());
+                    let alias_node = relation.alias();
+                    let alias = Self::from_alias_name(alias_node.as_ref());
+                    let column_aliases = Self::from_alias_column_names(alias_node.as_ref());
                     let relation_name = relation
                         .relation_name_ref()
                         .and_then(|name| name.path_ref())
@@ -658,12 +661,14 @@ impl AstVisitor {
                             scope.bindings.push(AggregateBindingFact {
                                 alias,
                                 relation: Some(relation),
+                                column_aliases,
                             });
                         }
                         (Some(alias), None) => {
                             scope.bindings.push(AggregateBindingFact {
                                 alias,
                                 relation: None,
+                                column_aliases,
                             });
                             scope.unknown = true;
                         }
@@ -671,25 +676,30 @@ impl AstVisitor {
                             scope.bindings.push(AggregateBindingFact {
                                 alias: relation.name.resolve(),
                                 relation: Some(relation),
+                                column_aliases,
                             });
                         }
                         (None, None) => scope.unknown = true,
                     }
                 }
                 ast::FromItem::ParenFromItem(paren) => {
-                    if let Some(alias) = Self::from_alias_name(paren.alias().as_ref()) {
+                    let alias_node = paren.alias();
+                    if let Some(alias) = Self::from_alias_name(alias_node.as_ref()) {
                         scope.bindings.push(AggregateBindingFact {
                             alias,
                             relation: None,
+                            column_aliases: Self::from_alias_column_names(alias_node.as_ref()),
                         });
                     }
                     scope.unknown = true;
                 }
                 item => {
-                    if let Some(alias) = Self::from_alias_name(item.alias().as_ref()) {
+                    let alias_node = item.alias();
+                    if let Some(alias) = Self::from_alias_name(alias_node.as_ref()) {
                         scope.bindings.push(AggregateBindingFact {
                             alias,
                             relation: None,
+                            column_aliases: Self::from_alias_column_names(alias_node.as_ref()),
                         });
                     }
                     scope.unknown = true;
@@ -703,6 +713,336 @@ impl AstVisitor {
             .and_then(|alias| alias.name())
             .and_then(|name| name.ident_token())
             .map(|token| Self::resolve_identifier_token(token.text()))
+    }
+
+    fn from_alias_column_names(alias: Option<&ast::FromAlias>) -> Vec<String> {
+        match alias.and_then(|a| a.columns()) {
+            Some(ast::FromAliasColumns::ColumnList(list)) => list
+                .column_names()
+                .filter_map(|name| Some(Self::resolve_identifier_token(name.ident_token()?.text())))
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    pub(super) fn name_ref_is_quoted(name_ref: &ast::NameRef) -> bool {
+        name_ref
+            .syntax()
+            .first_token()
+            .is_some_and(|t| t.text().starts_with('"'))
+    }
+
+    pub(super) fn name_ref_in_select_or_where(
+        name_ref: &ast::NameRef,
+        select_syntax: &squawk_syntax::SyntaxNode,
+    ) -> bool {
+        name_ref
+            .syntax()
+            .ancestors()
+            .skip(1)
+            .take_while(|a| a != select_syntax)
+            .any(|a| {
+                ast::SelectClause::can_cast(a.kind())
+                    || ast::WhereClause::can_cast(a.kind())
+                    || ast::HavingClause::can_cast(a.kind())
+                    || ast::FromClause::can_cast(a.kind())
+            })
+    }
+
+    pub(super) fn name_ref_in_group_by(
+        name_ref: &ast::NameRef,
+        select_syntax: &squawk_syntax::SyntaxNode,
+    ) -> bool {
+        name_ref
+            .syntax()
+            .ancestors()
+            .skip(1)
+            .take_while(|a| a != select_syntax)
+            .any(|a| ast::GroupByClause::can_cast(a.kind()))
+    }
+
+    pub(super) fn name_ref_is_standalone_sort_key(
+        name_ref: &ast::NameRef,
+        select_syntax: &squawk_syntax::SyntaxNode,
+    ) -> bool {
+        name_ref
+            .syntax()
+            .parent()
+            .is_some_and(|p| ast::SortBy::can_cast(p.kind()))
+            && name_ref
+                .syntax()
+                .ancestors()
+                .skip(1)
+                .take_while(|a| a != select_syntax)
+                .any(|a| ast::OrderByClause::can_cast(a.kind()))
+    }
+
+    pub(super) fn is_inside_non_lateral_from_of_select(
+        node: &squawk_syntax::SyntaxNode,
+        anc_select: &ast::Select,
+    ) -> bool {
+        let Some(from_clause) = anc_select.from_clause() else {
+            return false;
+        };
+        let from_syn = from_clause.syntax();
+        if !node.ancestors().any(|a| &a == from_syn) {
+            return false;
+        }
+        for anc in node.ancestors().take_while(|a| a != from_syn) {
+            if let Some(pfi) = ast::ParenFromItem::cast(anc.clone()) {
+                return pfi.lateral_token().is_none();
+            }
+            if ast::OnClause::can_cast(anc.kind()) {
+                return false;
+            }
+        }
+        false
+    }
+
+    pub(super) fn collect_dml_target_and_source_bindings(
+        dml_node: &squawk_syntax::SyntaxNode,
+    ) -> Vec<AggregateBindingFact> {
+        let mut bindings = Vec::new();
+        if let Some(update) = ast::Update::cast(dml_node.clone()) {
+            if let Some(rel_qname) = update
+                .relation_name()
+                .and_then(|rn| rn.relation_name_ref())
+                .and_then(|rnr| rnr.path_ref())
+                .and_then(|pr| Self::path_ref_to_qualified_name(&pr))
+            {
+                let alias = update
+                    .alias()
+                    .and_then(|a| a.name())
+                    .and_then(|n| n.syntax().first_token())
+                    .map(|t| Self::resolve_identifier_token(t.text()))
+                    .unwrap_or_else(|| rel_qname.name.resolve());
+                bindings.push(AggregateBindingFact {
+                    alias,
+                    relation: Some(rel_qname),
+                    column_aliases: Vec::new(),
+                });
+            }
+            if let Some(from) = update.from_clause() {
+                let mut sc = AggregateScopeFact {
+                    bindings: Vec::new(),
+                    unknown: false,
+                };
+                for item in from.items() {
+                    Self::collect_scope_item(&item, &mut sc);
+                }
+                bindings.extend(sc.bindings);
+            }
+        } else if let Some(delete) = ast::Delete::cast(dml_node.clone()) {
+            if let Some(rel_qname) = delete
+                .relation_name()
+                .and_then(|rn| rn.relation_name_ref())
+                .and_then(|rnr| rnr.path_ref())
+                .and_then(|pr| Self::path_ref_to_qualified_name(&pr))
+            {
+                let alias = delete
+                    .alias()
+                    .and_then(|a| a.name())
+                    .and_then(|n| n.syntax().first_token())
+                    .map(|t| Self::resolve_identifier_token(t.text()))
+                    .unwrap_or_else(|| rel_qname.name.resolve());
+                bindings.push(AggregateBindingFact {
+                    alias,
+                    relation: Some(rel_qname),
+                    column_aliases: Vec::new(),
+                });
+            }
+            if let Some(using) = delete.using_clause() {
+                let mut sc = AggregateScopeFact {
+                    bindings: Vec::new(),
+                    unknown: false,
+                };
+                for item in using.items() {
+                    Self::collect_scope_item(&item, &mut sc);
+                }
+                bindings.extend(sc.bindings);
+            }
+        } else if let Some(insert) = ast::Insert::cast(dml_node.clone()) {
+            if let Some(rel_qname) = insert
+                .relation_name_ref()
+                .and_then(|rnr| rnr.path_ref())
+                .and_then(|pr| Self::path_ref_to_qualified_name(&pr))
+            {
+                let alias = insert
+                    .alias()
+                    .and_then(|a| a.name())
+                    .and_then(|n| n.syntax().first_token())
+                    .map(|t| Self::resolve_identifier_token(t.text()))
+                    .unwrap_or_else(|| rel_qname.name.resolve());
+                bindings.push(AggregateBindingFact {
+                    alias,
+                    relation: Some(rel_qname),
+                    column_aliases: Vec::new(),
+                });
+            }
+        } else if let Some(merge) = ast::Merge::cast(dml_node.clone()) {
+            if let Some(rel_qname) = merge
+                .table_relation_name()
+                .and_then(|trn| trn.table_name_ref())
+                .and_then(|tnr| tnr.path_ref())
+                .and_then(|pr| Self::path_ref_to_qualified_name(&pr))
+            {
+                let alias = merge
+                    .alias()
+                    .and_then(|a| a.name())
+                    .and_then(|n| n.syntax().first_token())
+                    .map(|t| Self::resolve_identifier_token(t.text()))
+                    .unwrap_or_else(|| rel_qname.name.resolve());
+                bindings.push(AggregateBindingFact {
+                    alias,
+                    relation: Some(rel_qname),
+                    column_aliases: Vec::new(),
+                });
+            }
+            if let Some(item) = merge.using_on_clause().and_then(|u| u.from_list_item()) {
+                let mut sc = AggregateScopeFact {
+                    bindings: Vec::new(),
+                    unknown: false,
+                };
+                Self::collect_scope_item(&item, &mut sc);
+                bindings.extend(sc.bindings);
+            }
+        }
+        bindings
+    }
+
+    pub(super) fn collect_enclosing_select_bindings(
+        select_syntax: &squawk_syntax::SyntaxNode,
+        root_syntax: &squawk_syntax::SyntaxNode,
+    ) -> Vec<(AggregateBindingFact, std::collections::HashSet<String>)> {
+        let mut bindings = Vec::new();
+        for anc in select_syntax
+            .ancestors()
+            .skip(1)
+            .take_while(|a| a != root_syntax)
+        {
+            if let Some(anc_sel) = ast::Select::cast(anc.clone()) {
+                if Self::is_inside_non_lateral_from_of_select(select_syntax, &anc_sel) {
+                    continue;
+                }
+                let anc_ctes = Self::visible_cte_names_at(anc_sel.syntax());
+                let mut anc_scope = AggregateScopeFact {
+                    bindings: Vec::new(),
+                    unknown: false,
+                };
+                if let Some(from) = anc_sel.from_clause() {
+                    for item in from.items() {
+                        Self::collect_scope_item(&item, &mut anc_scope);
+                    }
+                }
+                for b in anc_scope.bindings {
+                    bindings.push((b, anc_ctes.clone()));
+                }
+            } else if ast::Update::can_cast(anc.kind())
+                || ast::Delete::can_cast(anc.kind())
+                || ast::Insert::can_cast(anc.kind())
+                || ast::Merge::can_cast(anc.kind())
+            {
+                if let Some(ins) = ast::Insert::cast(anc.clone())
+                    && let Some(src) = ins.insert_source()
+                    && select_syntax.ancestors().any(|a| &a == src.syntax())
+                {
+                    continue;
+                }
+                for b in Self::collect_dml_target_and_source_bindings(&anc) {
+                    bindings.push((b, std::collections::HashSet::new()));
+                }
+            }
+        }
+        bindings
+    }
+
+    pub(super) fn visible_cte_names_at(
+        node: &squawk_syntax::SyntaxNode,
+    ) -> std::collections::HashSet<String> {
+        let ancestors: Vec<squawk_syntax::SyntaxNode> = node.ancestors().collect();
+        let mut visible = std::collections::HashSet::new();
+        for anc in &ancestors {
+            let mut with_clauses: Vec<ast::WithClause> =
+                anc.children().filter_map(ast::WithClause::cast).collect();
+            if ast::CompoundSelect::can_cast(anc.kind()) {
+                let mut leftmost = anc.first_child();
+                while let Some(node) = leftmost
+                    .clone()
+                    .filter(|n| ast::CompoundSelect::can_cast(n.kind()))
+                {
+                    leftmost = node.first_child();
+                }
+                if let Some(first_sel) = leftmost.and_then(ast::Select::cast)
+                    && let Some(wc) = first_sel.with_clause()
+                {
+                    with_clauses.push(wc);
+                }
+            }
+            for wc in with_clauses {
+                let is_recursive = wc.recursive_token().is_some();
+                if is_recursive {
+                    for wt in wc.with_tables() {
+                        if let Some(token) = wt.name().and_then(|n| n.syntax().first_token()) {
+                            visible.insert(Self::resolve_identifier_token(token.text()));
+                        }
+                    }
+                    continue;
+                }
+                let enclosing_wt = ancestors
+                    .iter()
+                    .find(|a| a.parent().as_ref() == Some(wc.syntax()))
+                    .and_then(|a| ast::WithTable::cast(a.clone()));
+                for wt in wc.with_tables() {
+                    if let Some(ref current_wt) = enclosing_wt
+                        && wt.syntax() == current_wt.syntax()
+                    {
+                        break;
+                    }
+                    if let Some(token) = wt.name().and_then(|n| n.syntax().first_token()) {
+                        visible.insert(Self::resolve_identifier_token(token.text()));
+                    }
+                }
+            }
+        }
+        visible
+    }
+
+    pub(super) fn resolve_field_binding_in_scopes(
+        field_syntax: &squawk_syntax::SyntaxNode,
+        root_syntax: &squawk_syntax::SyntaxNode,
+        qualifier: &str,
+    ) -> Option<(AggregateBindingFact, std::collections::HashSet<String>)> {
+        for anc in field_syntax.ancestors().take_while(|a| a != root_syntax) {
+            if let Some(anc_sel) = ast::Select::cast(anc.clone()) {
+                if field_syntax != anc_sel.syntax()
+                    && Self::is_inside_non_lateral_from_of_select(field_syntax, &anc_sel)
+                {
+                    continue;
+                }
+                let mut scope = AggregateScopeFact {
+                    bindings: Vec::new(),
+                    unknown: false,
+                };
+                if let Some(from) = anc_sel.from_clause() {
+                    for item in from.items() {
+                        Self::collect_scope_item(&item, &mut scope);
+                    }
+                }
+                if let Some(binding) = scope.bindings.into_iter().find(|b| b.alias == qualifier) {
+                    return Some((binding, Self::visible_cte_names_at(anc_sel.syntax())));
+                }
+            } else if (ast::Update::can_cast(anc.kind())
+                || ast::Delete::can_cast(anc.kind())
+                || ast::Insert::can_cast(anc.kind())
+                || ast::Merge::can_cast(anc.kind()))
+                && let Some(binding) = Self::collect_dml_target_and_source_bindings(&anc)
+                    .into_iter()
+                    .find(|b| b.alias == qualifier)
+            {
+                return Some((binding, std::collections::HashSet::new()));
+            }
+        }
+        None
     }
 
     pub(super) fn is_aggregate_name(name: &str) -> bool {
@@ -735,7 +1075,7 @@ impl AstVisitor {
     /// PostgreSQL records the dependency from anywhere in the definition —
     /// `WHERE`, `HAVING`, `JOIN ... ON` and the grouping clauses all hold one.
     /// The types a view body casts to, which a drop of that type must clear.
-    pub(super) fn extract_view_cast_types(
+    pub(crate) fn extract_view_cast_types(
         syntax: &squawk_syntax::SyntaxNode,
     ) -> Vec<crate::_internal::analysis::facts::CastTypeReferenceFact> {
         let mut references: Vec<crate::_internal::analysis::facts::CastTypeReferenceFact> =
@@ -753,7 +1093,7 @@ impl AstVisitor {
     }
 
     /// The routine and cast references a view query makes.
-    pub(super) fn extract_view_routines(
+    pub(crate) fn extract_view_routines(
         syntax: &squawk_syntax::SyntaxNode,
     ) -> Vec<crate::_internal::analysis::facts::RoutineReferenceFact> {
         let mut references: Vec<crate::_internal::analysis::facts::RoutineReferenceFact> =
@@ -857,7 +1197,7 @@ impl AstVisitor {
                 }
             }
             ast::AlterViewAction::SetSchema(ss) => {
-                let token = ss.schema_ref()?.ident_token()?;
+                let token = ss.schema_ref()?.syntax().first_token()?;
                 crate::_internal::analysis::facts::AlterViewAction::SetSchema {
                     new_schema: Self::resolve_identifier_token(token.text()),
                 }
@@ -946,6 +1286,7 @@ impl AstVisitor {
             select_source,
             routines: Self::extract_view_routines(node.syntax()),
             cast_types: Self::extract_view_cast_types(node.syntax()),
+            column_dependencies: Self::extract_view_column_dependencies(node.syntax()),
         })
     }
 
@@ -977,7 +1318,7 @@ impl AstVisitor {
                 }
             }
             ast::AlterMaterializedViewAction::SetSchema(ss) => {
-                let token = ss.schema_ref()?.ident_token()?;
+                let token = ss.schema_ref()?.syntax().first_token()?;
                 crate::_internal::analysis::facts::AlterMaterializedViewActionFact::SetSchema {
                     new_schema: Self::resolve_identifier_token(token.text()),
                 }
@@ -1115,6 +1456,298 @@ impl AstVisitor {
         })
     }
 
+    /// Collect relation and column dependencies referenced inside a view or
+    /// materialized-view query.
+    pub(super) fn extract_view_column_dependencies(
+        syntax: &squawk_syntax::SyntaxNode,
+    ) -> Vec<crate::_internal::analysis::facts::RoutineRelationReferenceFact> {
+        let has_intermediate_select =
+            |node: &squawk_syntax::SyntaxNode, limit: &squawk_syntax::SyntaxNode| -> bool {
+                node.ancestors()
+                    .skip(1)
+                    .take_while(|a| a != limit)
+                    .any(|a| ast::Select::can_cast(a.kind()))
+            };
+        let mut relations: Vec<crate::_internal::analysis::facts::RoutineRelationReferenceFact> =
+            Vec::new();
+        for select in syntax.descendants().filter_map(ast::Select::cast) {
+            let cte_names = Self::visible_cte_names_at(select.syntax());
+            let mut scope = AggregateScopeFact {
+                bindings: Vec::new(),
+                unknown: false,
+            };
+            if let Some(from) = select.from_clause() {
+                for item in from.items() {
+                    Self::collect_scope_item(&item, &mut scope);
+                }
+            }
+            let single_binding = if !scope.unknown && scope.bindings.len() == 1 {
+                scope.bindings[0].relation.clone()
+            } else {
+                None
+            };
+            let mut target_aliases = std::collections::HashSet::new();
+            let mut has_unqualified_star = false;
+            if let Some(sc) = select.select_clause()
+                && let Some(tl) = sc.target_list()
+            {
+                for t in tl.targets() {
+                    if t.star_token().is_some() {
+                        has_unqualified_star = true;
+                    }
+                    if let Some(as_name) = t.as_name()
+                        && let Some(tok) = as_name.name().and_then(|n| n.syntax().first_token())
+                    {
+                        target_aliases.insert(Self::resolve_identifier_token(tok.text()));
+                    }
+                }
+            }
+            if has_unqualified_star {
+                for binding in &scope.bindings {
+                    if let Some(ref rel_qname) = binding.relation {
+                        if rel_qname.schema.is_none()
+                            && cte_names.contains(&rel_qname.name.resolve())
+                        {
+                            continue;
+                        }
+                        let star_fact =
+                            crate::_internal::analysis::facts::RoutineRelationReferenceFact {
+                                relation: rel_qname.clone(),
+                                column: Some("\0*".to_string()),
+                            };
+                        if !relations.contains(&star_fact) {
+                            relations.push(star_fact);
+                        }
+                    }
+                }
+            }
+            let binding_aliases: std::collections::HashSet<String> =
+                scope.bindings.iter().map(|b| b.alias.clone()).collect();
+            let mut field_children = std::collections::HashSet::new();
+            let mut callees = std::collections::HashSet::new();
+            for node in select.syntax().descendants() {
+                if let Some(call) = ast::CallExpr::cast(node.clone())
+                    && let Some(callee) = call.expr()
+                {
+                    callees.insert(callee.syntax().clone());
+                }
+                if let Some(field) = ast::FieldExpr::cast(node) {
+                    if let Some(b) = field.base() {
+                        field_children.insert(b.syntax().clone());
+                    }
+                    if let Some(f) = field.field() {
+                        field_children.insert(f.syntax().clone());
+                    }
+                }
+            }
+            for field in select
+                .syntax()
+                .descendants()
+                .filter_map(ast::FieldExpr::cast)
+            {
+                if has_intermediate_select(field.syntax(), select.syntax())
+                    || callees.contains(field.syntax())
+                {
+                    continue;
+                }
+                let Some(ast::Expr::NameRef(base_name)) = field.base() else {
+                    continue;
+                };
+                let Some(qualifier) = base_name
+                    .syntax()
+                    .first_token()
+                    .map(|t| Self::resolve_identifier_token(t.text()))
+                else {
+                    continue;
+                };
+                if let Some((binding, binding_ctes)) =
+                    Self::resolve_field_binding_in_scopes(field.syntax(), syntax, &qualifier)
+                    && let Some(ref rel_qname) = binding.relation
+                {
+                    if rel_qname.schema.is_none()
+                        && binding_ctes.contains(&rel_qname.name.resolve())
+                    {
+                        continue;
+                    }
+                    let col_opt = if field.star_token().is_some() {
+                        Some("\0*".to_string())
+                    } else {
+                        field
+                            .field()
+                            .and_then(|f| f.syntax().first_token())
+                            .map(|t| binding.map_column(&Self::resolve_identifier_token(t.text())))
+                    };
+                    if let Some(col_name) = col_opt {
+                        let rel_fact =
+                            crate::_internal::analysis::facts::RoutineRelationReferenceFact {
+                                relation: rel_qname.clone(),
+                                column: Some(col_name),
+                            };
+                        if !relations.contains(&rel_fact) {
+                            relations.push(rel_fact);
+                        }
+                    }
+                }
+            }
+            let enclosing_bindings =
+                Self::collect_enclosing_select_bindings(select.syntax(), syntax);
+            if let Some(rel_qname) = single_binding
+                && !(rel_qname.schema.is_none() && cte_names.contains(&rel_qname.name.resolve()))
+            {
+                let single_binding_fact = &scope.bindings[0];
+                for name_ref in select.syntax().descendants().filter_map(ast::NameRef::cast) {
+                    if has_intermediate_select(name_ref.syntax(), select.syntax())
+                        || field_children.contains(name_ref.syntax())
+                        || callees.contains(name_ref.syntax())
+                        || Self::name_ref_in_non_column_position(&name_ref, select.syntax())
+                    {
+                        continue;
+                    }
+                    let col_name = Self::resolve_name_ref(&name_ref);
+                    let in_select_or_where =
+                        Self::name_ref_in_select_or_where(&name_ref, select.syntax());
+                    let in_group_by = Self::name_ref_in_group_by(&name_ref, select.syntax());
+                    let is_standalone_sort_key =
+                        Self::name_ref_is_standalone_sort_key(&name_ref, select.syntax());
+                    if (!in_select_or_where
+                        && !in_group_by
+                        && is_standalone_sort_key
+                        && target_aliases.contains(&col_name))
+                        || (!Self::name_ref_is_quoted(&name_ref)
+                            && Self::is_sql_special_value_ident(&col_name))
+                    {
+                        continue;
+                    }
+                    let mapped_col = single_binding_fact.map_column(&col_name);
+                    let is_shadowable = cte_names.contains(&col_name)
+                        || binding_aliases.contains(&col_name)
+                        || (!in_select_or_where
+                            && in_group_by
+                            && target_aliases.contains(&col_name))
+                        || !enclosing_bindings.is_empty();
+                    let col_ref = if is_shadowable {
+                        format!("\0?~{mapped_col}")
+                    } else {
+                        mapped_col
+                    };
+                    let rel_fact =
+                        crate::_internal::analysis::facts::RoutineRelationReferenceFact {
+                            relation: rel_qname.clone(),
+                            column: Some(col_ref),
+                        };
+                    if !relations.contains(&rel_fact) {
+                        relations.push(rel_fact);
+                    }
+                    let local_shadow_key = match &rel_qname.schema {
+                        Some(s) => format!("{}.{}", s.resolve(), rel_qname.name.resolve()),
+                        None => rel_qname.name.resolve(),
+                    };
+                    for (enc_binding, enc_ctes) in &enclosing_bindings {
+                        let Some(ref enc_qname) = enc_binding.relation else {
+                            continue;
+                        };
+                        if enc_qname.schema.is_none()
+                            && enc_ctes.contains(&enc_qname.name.resolve())
+                        {
+                            continue;
+                        }
+                        let enc_mapped = enc_binding.map_column(&col_name);
+                        let enc_fact =
+                            crate::_internal::analysis::facts::RoutineRelationReferenceFact {
+                                relation: enc_qname.clone(),
+                                column: Some(format!("\0?^{local_shadow_key}|{enc_mapped}")),
+                            };
+                        if !relations.contains(&enc_fact) {
+                            relations.push(enc_fact);
+                        }
+                    }
+                }
+            } else {
+                for name_ref in select.syntax().descendants().filter_map(ast::NameRef::cast) {
+                    if has_intermediate_select(name_ref.syntax(), select.syntax())
+                        || field_children.contains(name_ref.syntax())
+                        || callees.contains(name_ref.syntax())
+                        || Self::name_ref_in_non_column_position(&name_ref, select.syntax())
+                    {
+                        continue;
+                    }
+                    let col_name = Self::resolve_name_ref(&name_ref);
+                    let in_select_or_where =
+                        Self::name_ref_in_select_or_where(&name_ref, select.syntax());
+                    let in_group_by = Self::name_ref_in_group_by(&name_ref, select.syntax());
+                    let is_standalone_sort_key =
+                        Self::name_ref_is_standalone_sort_key(&name_ref, select.syntax());
+                    if (!in_select_or_where
+                        && !in_group_by
+                        && is_standalone_sort_key
+                        && target_aliases.contains(&col_name))
+                        || (!Self::name_ref_is_quoted(&name_ref)
+                            && Self::is_sql_special_value_ident(&col_name))
+                    {
+                        continue;
+                    }
+                    for binding in &scope.bindings {
+                        let Some(ref rel_qname) = binding.relation else {
+                            continue;
+                        };
+                        if rel_qname.schema.is_none()
+                            && cte_names.contains(&rel_qname.name.resolve())
+                        {
+                            continue;
+                        }
+                        let mapped_col = binding.map_column(&col_name);
+                        let rel_fact =
+                            crate::_internal::analysis::facts::RoutineRelationReferenceFact {
+                                relation: rel_qname.clone(),
+                                column: Some(format!("\0?*{mapped_col}")),
+                            };
+                        if !relations.contains(&rel_fact) {
+                            relations.push(rel_fact);
+                        }
+                    }
+                    let local_shadows: Vec<String> = scope
+                        .bindings
+                        .iter()
+                        .filter_map(|b| b.relation.as_ref())
+                        .filter(|rq| {
+                            !(rq.schema.is_none() && cte_names.contains(&rq.name.resolve()))
+                        })
+                        .map(|rq| match &rq.schema {
+                            Some(s) => format!("{}.{}", s.resolve(), rq.name.resolve()),
+                            None => rq.name.resolve(),
+                        })
+                        .collect();
+                    let shadow_prefix = local_shadows.join(";");
+                    for (enc_binding, enc_ctes) in &enclosing_bindings {
+                        let Some(ref enc_qname) = enc_binding.relation else {
+                            continue;
+                        };
+                        if enc_qname.schema.is_none()
+                            && enc_ctes.contains(&enc_qname.name.resolve())
+                        {
+                            continue;
+                        }
+                        let enc_mapped = enc_binding.map_column(&col_name);
+                        let col_spec = if shadow_prefix.is_empty() {
+                            format!("\0?*{enc_mapped}")
+                        } else {
+                            format!("\0?^{shadow_prefix}|{enc_mapped}")
+                        };
+                        let enc_fact =
+                            crate::_internal::analysis::facts::RoutineRelationReferenceFact {
+                                relation: enc_qname.clone(),
+                                column: Some(col_spec),
+                            };
+                        if !relations.contains(&enc_fact) {
+                            relations.push(enc_fact);
+                        }
+                    }
+                }
+            }
+        }
+        relations
+    }
+
     /// Collect relation names referenced by a view body, skipping CTE
     /// declarations, keywords, and path segments used only inside expressions.
     pub(super) fn extract_view_dependencies(
@@ -1151,13 +1784,6 @@ impl AstVisitor {
             "FALSE",
         ];
 
-        let mut local_declarations = Vec::new();
-        for cte_name in syntax.descendants().filter_map(CteName::cast) {
-            if let Some(tok) = cte_name.ident_token() {
-                local_declarations.push(Self::resolve_identifier_token(tok.text()));
-            }
-        }
-
         for n in syntax.descendants().filter_map(PathSegmentRef::cast) {
             let text = n.text().to_string();
             let upper = text.to_uppercase();
@@ -1168,7 +1794,7 @@ impl AstVisitor {
                 continue;
             }
 
-            if local_declarations.contains(&clean_text) {
+            if n.syntax().ancestors().any(|a| CteName::can_cast(a.kind())) {
                 continue;
             }
 
@@ -1178,13 +1804,19 @@ impl AstVisitor {
                 .skip(1)
                 .find_map(RelationNameRef::cast)
             else {
-                // Path segments outside a relation name are expressions,
-                // casts, function calls, aliases, or CTE internals. They are
-                // not relation dependencies (for example, `regclass` in a
-                // `nextval(...::regclass)` cast), so do not turn them into
-                // phantom graph edges.
                 continue;
             };
+
+            let qname_candidate = relation
+                .path_ref()
+                .and_then(|pr| Self::path_ref_to_qualified_name(&pr));
+            if qname_candidate
+                .as_ref()
+                .is_none_or(|qn| qn.schema.is_none())
+                && Self::visible_cte_names_at(relation.syntax()).contains(&clean_text)
+            {
+                continue;
+            }
 
             let qname = if let Some(pr) = relation.path_ref() {
                 if let Some(qn) = Self::path_ref_to_qualified_name(&pr) {

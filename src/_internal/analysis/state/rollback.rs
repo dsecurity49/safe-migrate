@@ -51,6 +51,7 @@ impl AnalysisState {
                     self.local.functions = snapshot.functions;
                     self.local.sequences = snapshot.sequences;
                     self.local.collations = snapshot.collations;
+                    self.local.casts = snapshot.casts;
                     self.local.extensions = snapshot.extensions;
                     self.local.publications = snapshot.publications;
                     self.local.triggers = snapshot.triggers;
@@ -264,9 +265,11 @@ impl AnalysisState {
                 StateChange::TimeoutSettingsSnapshot {
                     lock_timeout,
                     statement_timeout,
+                    check_function_bodies,
                 } => {
                     self.local.lock_timeout = lock_timeout;
                     self.local.statement_timeout = statement_timeout;
+                    self.local.check_function_bodies = check_function_bodies;
                 }
                 StateChange::GenerationCounterSnapshot { previous } => {
                     self.local.generation_counter = previous;
@@ -298,6 +301,9 @@ impl AnalysisState {
                 }
                 StateChange::CoDroppedObjectsSnapshot { previous } => {
                     self.co_dropped_objects = previous;
+                }
+                StateChange::CastsSnapshot { previous } => {
+                    self.local.casts = previous;
                 }
             }
         }

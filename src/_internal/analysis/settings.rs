@@ -23,6 +23,398 @@ impl<T: Clone> ScopedSetting<T> {
     }
 }
 
+pub(crate) fn parse_guc_boolean(raw: &str) -> Option<bool> {
+    let unquoted = raw
+        .strip_prefix('\'')
+        .and_then(|s| s.strip_suffix('\''))
+        .or_else(|| raw.strip_prefix('"').and_then(|s| s.strip_suffix('"')))
+        .unwrap_or(raw);
+    let val = unquoted.to_ascii_lowercase();
+    match val.as_str() {
+        "1" | "on" => Some(true),
+        "0" | "of" | "off" => Some(false),
+        _ if !val.is_empty() && ("true".starts_with(&val) || "yes".starts_with(&val)) => Some(true),
+        _ if !val.is_empty() && ("false".starts_with(&val) || "no".starts_with(&val)) => {
+            Some(false)
+        }
+        _ => None,
+    }
+}
+
+pub(crate) enum GucEnumCheck {
+    Valid,
+    Invalid,
+    ValidRequiresRuntimeTzDb,
+}
+
+pub(crate) fn validate_routine_enum_guc(key: &str, raw: &str) -> GucEnumCheck {
+    let raw_val = raw.trim().trim_matches('\'').trim_matches('"').trim();
+    let lower_val = raw_val.to_ascii_lowercase();
+    let ok = match key {
+        "default_transaction_isolation" => matches!(
+            lower_val.as_str(),
+            "serializable" | "repeatable read" | "read committed" | "read uncommitted"
+        ),
+        "client_min_messages" => matches!(
+            lower_val.as_str(),
+            "debug5"
+                | "debug4"
+                | "debug3"
+                | "debug2"
+                | "debug1"
+                | "debug"
+                | "info"
+                | "log"
+                | "notice"
+                | "warning"
+                | "error"
+        ),
+        "log_min_messages" => matches!(
+            lower_val.as_str(),
+            "debug5"
+                | "debug4"
+                | "debug3"
+                | "debug2"
+                | "debug1"
+                | "debug"
+                | "info"
+                | "notice"
+                | "warning"
+                | "error"
+                | "log"
+                | "fatal"
+                | "panic"
+        ),
+        "intervalstyle" => matches!(
+            lower_val.as_str(),
+            "postgres" | "postgres_verbose" | "sql_standard" | "iso_8601"
+        ),
+        "datestyle" => {
+            if lower_val.trim().is_empty() {
+                return GucEnumCheck::Valid;
+            }
+            let mut style: Option<&str> = None;
+            let mut order: Option<&str> = None;
+            let mut any_tok = false;
+            let mut ok = true;
+            for raw_item in lower_val.split(',') {
+                let item = raw_item.trim();
+                let tok = item.trim_matches('"').trim();
+                if tok.is_empty() {
+                    ok = false;
+                    break;
+                }
+                any_tok = true;
+                match tok {
+                    "iso" | "sql" | "postgres" | "german" => {
+                        if style.is_some_and(|prev| prev != tok) {
+                            ok = false;
+                            break;
+                        }
+                        style = Some(tok);
+                    }
+                    "ymd" => {
+                        if order.is_some_and(|prev| prev != "ymd") {
+                            ok = false;
+                            break;
+                        }
+                        order = Some("ymd");
+                    }
+                    "dmy" => {
+                        if order.is_some_and(|prev| prev != "dmy") {
+                            ok = false;
+                            break;
+                        }
+                        order = Some("dmy");
+                    }
+                    "mdy" | "us" => {
+                        if order.is_some_and(|prev| prev != "mdy") {
+                            ok = false;
+                            break;
+                        }
+                        order = Some("mdy");
+                    }
+                    _ if tok.starts_with("euro") && "european".starts_with(tok) => {
+                        if order.is_some_and(|prev| prev != "dmy") {
+                            ok = false;
+                            break;
+                        }
+                        order = Some("dmy");
+                    }
+                    _ if tok.starts_with("noneuro") && "noneuropean".starts_with(tok) => {
+                        if order.is_some_and(|prev| prev != "mdy") {
+                            ok = false;
+                            break;
+                        }
+                        order = Some("mdy");
+                    }
+                    "default" => {}
+                    _ => {
+                        ok = false;
+                        break;
+                    }
+                }
+            }
+            any_tok && ok
+        }
+        "timezone" => {
+            let is_posix_or_iso_offset = |s: &str| -> bool {
+                let rest = s
+                    .strip_prefix("utc")
+                    .or_else(|| s.strip_prefix("gmt"))
+                    .or_else(|| s.strip_prefix("etc/gmt"))
+                    .or_else(|| s.strip_prefix("etc/utc"))
+                    .unwrap_or(s);
+                let Some(signed) = rest.strip_prefix('+').or_else(|| rest.strip_prefix('-')) else {
+                    return false;
+                };
+                if signed.is_empty() {
+                    return false;
+                }
+                let mut parts = signed.split(':');
+                let Some(hh) = parts.next() else {
+                    return false;
+                };
+                let Ok(h) = hh.parse::<u32>() else {
+                    return false;
+                };
+                if h > 167 {
+                    return false;
+                }
+                for part in parts {
+                    if part.len() != 2 || !part.parse::<u32>().is_ok_and(|m| m < 60) {
+                        return false;
+                    }
+                }
+                true
+            };
+            if matches!(
+                lower_val.as_str(),
+                "cet"
+                    | "cst6cdt"
+                    | "cuba"
+                    | "eet"
+                    | "est"
+                    | "est5edt"
+                    | "egypt"
+                    | "eire"
+                    | "etc/gmt"
+                    | "etc/gmt+0"
+                    | "etc/gmt-0"
+                    | "etc/gmt0"
+                    | "etc/greenwich"
+                    | "etc/uct"
+                    | "etc/universal"
+                    | "etc/utc"
+                    | "etc/zulu"
+                    | "factory"
+                    | "gb"
+                    | "gb-eire"
+                    | "gmt"
+                    | "gmt+0"
+                    | "gmt-0"
+                    | "gmt0"
+                    | "greenwich"
+                    | "hst"
+                    | "hongkong"
+                    | "iceland"
+                    | "iran"
+                    | "israel"
+                    | "jamaica"
+                    | "japan"
+                    | "kwajalein"
+                    | "libya"
+                    | "localtime"
+                    | "met"
+                    | "mst"
+                    | "mst7mdt"
+                    | "nz"
+                    | "nz-chat"
+                    | "navajo"
+                    | "posixrules"
+                    | "prc"
+                    | "pst8pdt"
+                    | "poland"
+                    | "portugal"
+                    | "roc"
+                    | "rok"
+                    | "singapore"
+                    | "turkey"
+                    | "uct"
+                    | "universal"
+                    | "utc"
+                    | "w-su"
+                    | "wet"
+                    | "zulu"
+            ) || is_posix_or_iso_offset(&lower_val)
+                || lower_val
+                    .parse::<f64>()
+                    .is_ok_and(|h| (-167.0..=167.0).contains(&h))
+            {
+                true
+            } else if !lower_val.contains(',')
+                && !lower_val.starts_with('<')
+                && let Some((region, city)) = lower_val.split_once('/')
+            {
+                if !matches!(
+                    region,
+                    "africa"
+                        | "america"
+                        | "antarctica"
+                        | "arctic"
+                        | "asia"
+                        | "atlantic"
+                        | "australia"
+                        | "brazil"
+                        | "canada"
+                        | "chile"
+                        | "etc"
+                        | "europe"
+                        | "indian"
+                        | "mexico"
+                        | "pacific"
+                        | "us"
+                ) || city.is_empty()
+                {
+                    false
+                } else {
+                    return GucEnumCheck::ValidRequiresRuntimeTzDb;
+                }
+            } else {
+                fn parse_posix_tz_name(s: &str) -> Option<&str> {
+                    if let Some(after) = s.strip_prefix('<') {
+                        let end = after.find('>')?;
+                        let inner = &after[..end];
+                        if inner.is_empty()
+                            || !inner
+                                .chars()
+                                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-'))
+                        {
+                            return None;
+                        }
+                        Some(&after[end + 1..])
+                    } else {
+                        let len = s
+                            .find(|c: char| !c.is_ascii_alphabetic())
+                            .unwrap_or(s.len());
+                        if len < 3 {
+                            return None;
+                        }
+                        Some(&s[len..])
+                    }
+                }
+                fn parse_posix_tz_offset(s: &str) -> Option<&str> {
+                    let rest = s
+                        .strip_prefix('+')
+                        .or_else(|| s.strip_prefix('-'))
+                        .unwrap_or(s);
+                    let h_len = rest
+                        .find(|c: char| !c.is_ascii_digit())
+                        .unwrap_or(rest.len());
+                    if h_len == 0 {
+                        return None;
+                    }
+                    let h = rest[..h_len].parse::<u32>().ok()?;
+                    if h > 167 {
+                        return None;
+                    }
+                    let mut cur = &rest[h_len..];
+                    if let Some(after_colon) = cur.strip_prefix(':') {
+                        let m_len = after_colon
+                            .find(|c: char| !c.is_ascii_digit())
+                            .unwrap_or(after_colon.len());
+                        if m_len == 0 {
+                            return None;
+                        }
+                        let m = after_colon[..m_len].parse::<u32>().ok()?;
+                        if m >= 60 {
+                            return None;
+                        }
+                        cur = &after_colon[m_len..];
+                        if let Some(after_sec) = cur.strip_prefix(':') {
+                            let s_len = after_sec
+                                .find(|c: char| !c.is_ascii_digit())
+                                .unwrap_or(after_sec.len());
+                            if s_len == 0 {
+                                return None;
+                            }
+                            let sec = after_sec[..s_len].parse::<u32>().ok()?;
+                            if sec > 60 {
+                                return None;
+                            }
+                            cur = &after_sec[s_len..];
+                        }
+                    }
+                    Some(cur)
+                }
+                fn parse_posix_dst_rule_part(part: &str) -> bool {
+                    let (date_part, time_part) = match part.split_once('/') {
+                        Some((d, t)) => (d, Some(t)),
+                        None => (part, None),
+                    };
+                    let date_ok = if let Some(m_rest) = date_part.strip_prefix('m') {
+                        let mut segs = m_rest.split('.');
+                        let m_ok = segs
+                            .next()
+                            .and_then(|s| s.parse::<u32>().ok())
+                            .is_some_and(|m| (1..=12).contains(&m));
+                        let w_ok = segs
+                            .next()
+                            .and_then(|s| s.parse::<u32>().ok())
+                            .is_some_and(|w| (1..=5).contains(&w));
+                        let d_ok = segs
+                            .next()
+                            .and_then(|s| s.parse::<u32>().ok())
+                            .is_some_and(|d| d <= 6);
+                        m_ok && w_ok && d_ok && segs.next().is_none()
+                    } else if let Some(j_rest) = date_part.strip_prefix('j') {
+                        j_rest.parse::<u32>().is_ok_and(|d| (1..=365).contains(&d))
+                    } else {
+                        date_part.parse::<u32>().is_ok_and(|d| d <= 365)
+                    };
+                    if !date_ok {
+                        return false;
+                    }
+                    if let Some(t) = time_part {
+                        parse_posix_tz_offset(t).is_some_and(str::is_empty)
+                    } else {
+                        true
+                    }
+                }
+                (|| -> Option<bool> {
+                    let after_std = parse_posix_tz_name(&lower_val)?;
+                    let after_off = parse_posix_tz_offset(after_std)?;
+                    if after_off.is_empty() {
+                        return Some(true);
+                    }
+                    let after_dst = parse_posix_tz_name(after_off)?;
+                    if after_dst.is_empty() {
+                        return Some(true);
+                    }
+                    let after_dst_off = if after_dst.starts_with(',') {
+                        after_dst
+                    } else {
+                        parse_posix_tz_offset(after_dst)?
+                    };
+                    if after_dst_off.is_empty() {
+                        return Some(true);
+                    }
+                    let rule_str = after_dst_off.strip_prefix(',')?;
+                    let (r1, r2) = rule_str.split_once(',')?;
+                    Some(parse_posix_dst_rule_part(r1) && parse_posix_dst_rule_part(r2))
+                })()
+                .unwrap_or(false)
+            }
+        }
+        _ => true,
+    };
+    if ok {
+        GucEnumCheck::Valid
+    } else {
+        GucEnumCheck::Invalid
+    }
+}
+
 /// Parse PostgreSQL's documented timeout syntax and normalize it to the
 /// integer millisecond representation used by its timeout GUCs.
 pub(crate) fn parse_timeout_ms(raw: &str) -> Result<u64, String> {

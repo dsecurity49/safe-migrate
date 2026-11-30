@@ -14,7 +14,8 @@ impl AnalysisState {
         if let Some(schema) = &name.schema {
             return schema.resolve();
         }
-        for entry in &self.local.search_path {
+        let path = self.routine_search_path();
+        for entry in &path {
             let Some(schema) = entry.searched_schema() else {
                 continue;
             };
@@ -23,9 +24,7 @@ impl AnalysisState {
                 return schema.to_string();
             }
         }
-        self.local
-            .search_path
-            .first()
+        path.first()
             .and_then(SearchPathEntry::name)
             .unwrap_or_default()
             .to_string()
@@ -35,11 +34,17 @@ impl AnalysisState {
         &self,
         signature: &crate::_internal::analysis::facts::FunctionSigFact,
     ) -> ObjectId {
-        let signature_name = format!(
-            "{}({})",
-            signature.name.name.resolve(),
-            signature.params.join(",")
-        );
+        let signature_name = if signature.params.len() == 1
+            && matches!(signature.params[0].as_str(), "\0ambiguous" | "\0omitted")
+        {
+            signature.name.name.resolve()
+        } else {
+            format!(
+                "{}({})",
+                signature.name.name.resolve(),
+                signature.params.join(",")
+            )
+        };
         let schema = self.resolve_function_schema(&signature.name, &signature_name);
         ObjectId::new(schema, signature_name)
     }
@@ -115,6 +120,13 @@ impl AnalysisState {
     /// Record a configured version, used only when the cache carries none.
     pub(crate) fn with_asserted_pg_version(mut self, version: Option<u32>) -> Self {
         self.asserted_pg_version_num = version;
+        if self.pg_version_num.is_none() && !self.baseline_available {
+            self.local.aggregates =
+                AggregateCatalogue::fallback_for_version(self.asserted_pg_version_num);
+            self.local.casts = crate::_internal::model::cast::CastCatalogue::fallback_for_version(
+                self.asserted_pg_version_num,
+            );
+        }
         self
     }
 
@@ -566,5 +578,14 @@ impl AnalysisState {
 
     pub(crate) fn mark_transaction_aborted(&mut self) {
         self.local.transaction_aborted = true;
+    }
+}
+
+impl AnalysisState {
+    pub(crate) fn extended_statistics_is_present(&self, id: &ObjectId) -> bool {
+        self.local.relations.values().any(|overlay| match overlay {
+            RelationOverlay::Present(rel) => rel.extended_statistics.contains_key(id),
+            RelationOverlay::Dropped => false,
+        })
     }
 }

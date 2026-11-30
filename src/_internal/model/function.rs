@@ -105,9 +105,70 @@ pub(crate) struct FunctionState {
     pub internal_type_owner: Option<ObjectId>,
     /// `pg_aggregate` facts. `None` for every non-aggregate routine.
     pub aggregate: Option<crate::_internal::model::aggregate::AggregateMetadata>,
+    #[serde(skip)]
+    pub owner: Option<ObjectId>,
+    #[serde(skip)]
+    pub dependent_extensions: std::collections::BTreeSet<String>,
+    #[serde(skip)]
+    pub support_function: Option<ObjectId>,
 }
 
 impl FunctionState {
+    pub(crate) fn bare_name(&self) -> &str {
+        let rendered_args: Vec<String> = (0..self.arg_types.len())
+            .map(|i| {
+                self.arg_type_ids
+                    .get(i)
+                    .and_then(|id| id.as_ref())
+                    .map(ToString::to_string)
+                    .unwrap_or_else(|| self.arg_types[i].clone())
+            })
+            .collect();
+        let suffix = format!("({})", rendered_args.join(","));
+        if let Some(bare) = self.id.name.strip_suffix(&suffix) {
+            return bare;
+        }
+        let raw_suffix = format!("({})", self.arg_types.join(","));
+        if let Some(bare) = self.id.name.strip_suffix(&raw_suffix) {
+            return bare;
+        }
+        crate::_internal::analysis::graph::DependencyGraph::split_routine_signature(&self.id).1
+    }
+
+    pub(crate) fn signature_arg_identities(&self) -> Vec<String> {
+        let bare = self.bare_name();
+        if let Some(inner) = self
+            .id
+            .name
+            .strip_prefix(bare)
+            .and_then(|s| s.strip_prefix('('))
+            .and_then(|s| s.strip_suffix(')'))
+        {
+            if inner.is_empty() {
+                Vec::new()
+            } else {
+                inner.split(',').map(|s| s.trim().to_string()).collect()
+            }
+        } else {
+            self.arg_types.clone()
+        }
+    }
+
+    pub(crate) fn effective_return_type(&self) -> &str {
+        if !self.return_type.is_empty() {
+            return &self.return_type;
+        }
+        let mut outputs = self.parameters.iter().filter(|p| p.mode.is_output());
+        let Some(first) = outputs.next() else {
+            return "void";
+        };
+        if outputs.next().is_some() {
+            "record"
+        } else {
+            &first.ty
+        }
+    }
+
     /// A routine that declares `arg_types` as unnamed inputs and carries the
     /// catalog defaults for everything else. Deriving `parameters` here keeps
     /// the two from disagreeing about which parameters are inputs.
@@ -143,6 +204,9 @@ impl FunctionState {
             security: SecurityMode::Invoker,
             internal_type_owner: None,
             aggregate,
+            owner: None,
+            dependent_extensions: std::collections::BTreeSet::new(),
+            support_function: None,
         }
     }
 }

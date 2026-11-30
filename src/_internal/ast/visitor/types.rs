@@ -190,7 +190,7 @@ impl AstVisitor {
                 crate::_internal::analysis::facts::AlterDomainActionFact::SetNotNull
             }
             squawk_syntax::ast::AlterDomainAction::SetSchema(set) => {
-                let schema = set.schema_ref()?.ident_token()?;
+                let schema = set.schema_ref()?.syntax().first_token()?;
                 crate::_internal::analysis::facts::AlterDomainActionFact::SetSchema {
                     new_schema: Self::resolve_identifier_token(schema.text()),
                 }
@@ -396,7 +396,7 @@ impl AstVisitor {
                 });
             }
             ast::AlterTypeAction::SetSchema(set_schema) => {
-                let new_schema = set_schema.schema_ref()?.ident_token()?;
+                let new_schema = set_schema.schema_ref()?.syntax().first_token()?;
                 actions.push(AlterTypeActionFact::SetSchema {
                     new_schema: Self::resolve_identifier_token(new_schema.text()),
                 });

@@ -6,6 +6,37 @@ use crate::_internal::rules::{
 
 pub(crate) struct DriftDetectionRule;
 
+impl DriftDetectionRule {
+    fn resolve_pre_state_routine_id(
+        state: &crate::_internal::analysis::state::AnalysisState,
+        pre_state: &crate::_internal::analysis::state::PreState,
+        signature: &crate::_internal::analysis::facts::FunctionSigFact,
+    ) -> crate::_internal::ast::identifiers::ObjectId {
+        let signature_name = format!(
+            "{}({})",
+            signature.name.name.resolve(),
+            signature.params.join(",")
+        );
+        if let Some(schema) = &signature.name.schema {
+            return crate::_internal::ast::identifiers::ObjectId::new(
+                schema.resolve(),
+                signature_name,
+            );
+        }
+        for entry in state.routine_search_path() {
+            let Some(schema) = entry.searched_schema() else {
+                continue;
+            };
+            let candidate =
+                crate::_internal::ast::identifiers::ObjectId::new(schema, signature_name.clone());
+            if pre_state.functions.contains_key(&candidate) {
+                return candidate;
+            }
+        }
+        state.routine_signature_id(signature)
+    }
+}
+
 impl Rule for DriftDetectionRule {
     fn id(&self) -> &'static str {
         "schema-drift"
@@ -171,7 +202,10 @@ impl Rule for DriftDetectionRule {
             }
             Mutation::DropFunction(d) => {
                 for sig in &d.signatures {
-                    let id = state.routine_signature_id(sig);
+                    if sig.params.first().map(String::as_str) == Some("\0ambiguous") {
+                        continue;
+                    }
+                    let id = Self::resolve_pre_state_routine_id(state, pre_state, sig);
                     if !d.if_exists && !pre_state.functions.contains_key(&id) {
                         violations.push(Violation { source_range: None,
                             rule_id: self.id(),
@@ -371,7 +405,10 @@ impl Rule for DriftDetectionRule {
                     }
                 }
             }
-            Mutation::AlterFunction(f) if !pre_state.functions.contains_key(&f.id) => {
+            Mutation::AlterFunction(f)
+                if !f.id.name.ends_with("(\0ambiguous)")
+                    && !pre_state.functions.contains_key(&f.id) =>
+            {
                 violations.push(Violation { source_range: None,
                     rule_id: self.id(),
 
@@ -390,7 +427,10 @@ impl Rule for DriftDetectionRule {
             }
             Mutation::DropProcedure(d) => {
                 for signature in &d.signatures {
-                    let id = state.routine_signature_id(signature);
+                    if signature.params.first().map(String::as_str) == Some("\0ambiguous") {
+                        continue;
+                    }
+                    let id = Self::resolve_pre_state_routine_id(state, pre_state, signature);
                     let procedure_exists = pre_state.functions.get(&id).is_some_and(|routine| {
                         routine.routine_kind
                             == crate::_internal::model::function::RoutineKind::Procedure
@@ -415,7 +455,98 @@ impl Rule for DriftDetectionRule {
                     }
                 }
             }
-            Mutation::AlterProcedure(procedure) => {
+            Mutation::AlterRoutine(r)
+                if !r.id.name.ends_with("(\0ambiguous)")
+                    && !pre_state.functions.contains_key(&r.id) =>
+            {
+                violations.push(Violation {
+                    source_range: None,
+                    rule_id: self.id(),
+                    object_kind: ObjectKind::Function,
+                    object_name: r.id.to_string(),
+                    tier: self.default_tier(),
+                    reason: format!(
+                        "Migration ALTERs routine \"{}\" which does not exist in the production baseline",
+                        r.id
+                    ),
+                    recipe: self.recipe(),
+                    dedup_key: None,
+                    sql: None,
+                });
+            }
+            Mutation::AlterStatistics(a)
+                if !a.if_exists
+                    && !pre_state
+                        .relations
+                        .values()
+                        .any(|rel| rel.extended_statistics.contains_key(&a.id)) =>
+            {
+                violations.push(Violation {
+                    source_range: None,
+                    rule_id: self.id(),
+                    object_kind: ObjectKind::Table,
+                    object_name: a.id.to_string(),
+                    tier: self.default_tier(),
+                    reason: format!(
+                        "Migration ALTERs statistics object \"{}\" which does not exist in the production baseline",
+                        a.id
+                    ),
+                    recipe: self.recipe(),
+                    dedup_key: None,
+                    sql: None,
+                });
+            }
+            Mutation::DropStatistics(d) if !d.if_exists => {
+                for id in &d.ids {
+                    if !pre_state
+                        .relations
+                        .values()
+                        .any(|rel| rel.extended_statistics.contains_key(id))
+                    {
+                        violations.push(Violation {
+                            source_range: None,
+                            rule_id: self.id(),
+                            object_kind: ObjectKind::Table,
+                            object_name: id.to_string(),
+                            tier: self.default_tier(),
+                            reason: format!(
+                                "Migration DROPs statistics object \"{}\" which does not exist in the production baseline",
+                                id
+                            ),
+                            recipe: self.recipe(),
+                            dedup_key: None,
+                            sql: None,
+                        });
+                    }
+                }
+            }
+            Mutation::DropRoutine(d) => {
+                for sig in &d.signatures {
+                    if sig.params.first().map(String::as_str) == Some("\0ambiguous") {
+                        continue;
+                    }
+                    let id = Self::resolve_pre_state_routine_id(state, pre_state, sig);
+                    if !d.if_exists && !pre_state.functions.contains_key(&id) {
+                        violations.push(Violation {
+                            source_range: None,
+                            rule_id: self.id(),
+                            object_kind: ObjectKind::Function,
+                            object_name: id.to_string(),
+                            tier: self.default_tier(),
+                            reason: format!(
+                                "Migration DROPs routine \"{}\" which does not exist in the production baseline",
+                                id
+                            ),
+                            recipe: self.recipe(),
+                            dedup_key: None,
+                            sql: None,
+                        });
+                    }
+                }
+            }
+            Mutation::AlterProcedure(procedure)
+                if !procedure.id.name.ends_with("(\0ambiguous)") =>
+            {
                 let procedure_exists =
                     pre_state
                         .functions

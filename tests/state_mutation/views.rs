@@ -1573,3 +1573,589 @@ fn alter_view_owner_updates_relation_metadata() {
     };
     assert_eq!(relation.owner, object_id("", "new_owner"));
 }
+
+#[test]
+fn alter_column_type_is_rejected_when_used_by_synced_in_chain_or_materialized_view() {
+    let (cache, _table_id, _view_id) = view_column_dependency_cache();
+    let engine = setup_engine();
+
+    // 1. Synced view column dependency: altering referenced column fails; altering unreferenced succeeds.
+    let mut synced_state = AnalysisState::new(cache.clone());
+    let blocked = engine
+        .analyze(
+            "ALTER TABLE orders ALTER COLUMN customer_id TYPE bigint;",
+            &mut synced_state,
+        )
+        .unwrap();
+    assert!(
+        blocked.iter().any(|v| v.rule_id == "chain-conflict"
+            && v.reason
+                .contains("cannot alter type of a column used by a view or rule")),
+        "expected chain-conflict on synced view column: {blocked:?}"
+    );
+
+    let mut synced_ok = AnalysisState::new(cache);
+    let ok = engine
+        .analyze(
+            "ALTER TABLE orders ALTER COLUMN id TYPE bigint;",
+            &mut synced_ok,
+        )
+        .unwrap();
+    assert!(
+        !ok.iter().any(|v| v.rule_id == "chain-conflict"),
+        "unreferenced column alter type should succeed: {ok:?}"
+    );
+    assert_eq!(synced_ok.local.confidence, Confidence::Exact);
+    if let Some(RelationOverlay::Present(orders_rel)) =
+        synced_ok.get_relation(&ObjectId::new("public", "orders"))
+    {
+        assert_eq!(
+            orders_rel
+                .get_column("id")
+                .and_then(|c| c.data_type.as_deref()),
+            Some("bigint")
+        );
+    } else {
+        panic!("expected public.orders to be present");
+    }
+
+    // 2. In-chain view and materialized view
+    for create_sql in [
+        "CREATE TABLE t (a int, b int); CREATE VIEW v AS SELECT a FROM t;",
+        "CREATE TABLE t (a int, b int); CREATE VIEW v AS SELECT * FROM t;",
+        "CREATE TABLE t (a int, b int); CREATE MATERIALIZED VIEW mv AS SELECT a FROM t;",
+        "CREATE TABLE t (a int, b int); CREATE MATERIALIZED VIEW mv AS SELECT * FROM t;",
+    ] {
+        let mut st = setup_state();
+        engine.analyze(create_sql, &mut st).unwrap();
+        let findings = engine
+            .analyze("ALTER TABLE t ALTER COLUMN a TYPE bigint;", &mut st)
+            .unwrap();
+        assert!(
+            findings.iter().any(|v| v.rule_id == "chain-conflict"
+                && v.reason
+                    .contains("cannot alter type of a column used by a view or rule")),
+            "expected chain-conflict for `{create_sql}`, got: {findings:?}"
+        );
+    }
+
+    // In-chain view referencing only `a` allows altering `b`
+    let mut st_unused = setup_state();
+    let findings = engine
+        .analyze(
+            "CREATE TABLE t (a int, b int);
+             CREATE VIEW v AS SELECT a FROM t;
+             ALTER TABLE t ALTER COLUMN b TYPE bigint;",
+            &mut st_unused,
+        )
+        .unwrap();
+    assert!(
+        !findings.iter().any(|v| v.rule_id == "chain-conflict"),
+        "expected no conflict altering unused column b: {findings:?}"
+    );
+    if let Some(RelationOverlay::Present(t_rel)) =
+        st_unused.get_relation(&ObjectId::new("public", "t"))
+    {
+        assert_eq!(
+            t_rel.get_column("b").and_then(|c| c.data_type.as_deref()),
+            Some("bigint")
+        );
+    } else {
+        panic!("expected public.t to be present");
+    }
+}
+
+#[test]
+fn evidence_audit_f01_to_f23_and_coderabbit_regressions() {
+    let engine = setup_engine();
+
+    // F-01 & F-02: CREATE STATISTICS on partitioned table and ANALYZE vs ANALYZE ONLY recursion
+    {
+        let mut state = setup_state();
+        let v = engine
+            .analyze(
+                "CREATE TABLE public.p (a integer, b integer) PARTITION BY RANGE (a);
+                 CREATE TABLE public.p1 PARTITION OF public.p FOR VALUES FROM (1) TO (10);
+                 CREATE STATISTICS public.s ON a, b FROM public.p;
+                 ANALYZE ONLY public.p;",
+                &mut state,
+            )
+            .unwrap();
+        assert!(!v.iter().any(|x| x.rule_id == "chain-conflict"), "{v:?}");
+        let p_rel = match state.get_relation(&ObjectId::new("public", "p")) {
+            Some(RelationOverlay::Present(r)) => r,
+            other => panic!("expected p: {other:?}"),
+        };
+        let p1_rel = match state.get_relation(&ObjectId::new("public", "p1")) {
+            Some(RelationOverlay::Present(r)) => r,
+            other => panic!("expected p1: {other:?}"),
+        };
+        assert_eq!(p_rel.last_analyze.as_deref(), Some("in-migration"));
+        assert_eq!(p1_rel.last_analyze, None);
+
+        let v2 = engine.analyze("ANALYZE public.p;", &mut state).unwrap();
+        assert!(!v2.iter().any(|x| x.rule_id == "chain-conflict"), "{v2:?}");
+        let p1_after = match state.get_relation(&ObjectId::new("public", "p1")) {
+            Some(RelationOverlay::Present(r)) => r,
+            other => panic!("expected p1: {other:?}"),
+        };
+        assert_eq!(p1_after.last_analyze.as_deref(), Some("in-migration"));
+    }
+
+    // F-03, F-04, F-05, F-06: DateStyle, POSIX TimeZone, strict boolean GUC, octal/rounded memory GUCs
+    {
+        for bad_sql in [
+            "CREATE FUNCTION public.f() RETURNS int LANGUAGE sql AS 'SELECT 1'; ALTER FUNCTION public.f() SET DateStyle TO 'ISO MDY';",
+            "SET check_function_bodies TO ' off ';",
+            "CREATE FUNCTION public.f() RETURNS int LANGUAGE sql SET work_mem = '0077kB' AS 'SELECT 1';",
+            "CREATE FUNCTION public.f() RETURNS int LANGUAGE sql SET work_mem = '080kB' AS 'SELECT 1';",
+            "CREATE FUNCTION public.f() RETURNS int LANGUAGE sql SET temp_buffers = '795.5kB' AS 'SELECT 1';",
+        ] {
+            let mut st = setup_state();
+            let v = engine.analyze(bad_sql, &mut st).unwrap();
+            assert!(
+                v.iter().any(|x| x.rule_id == "chain-conflict"),
+                "expected conflict for `{bad_sql}`, got {v:?}"
+            );
+        }
+
+        for good_sql in [
+            "CREATE FUNCTION public.f() RETURNS int LANGUAGE sql AS 'SELECT 1';
+             ALTER FUNCTION public.f() SET DateStyle TO 'ISO, EURO';
+             ALTER FUNCTION public.f() SET DateStyle TO 'ISO, NONEURO';
+             ALTER FUNCTION public.f() SET TimeZone TO 'EST5EDT';
+             ALTER FUNCTION public.f() SET TimeZone TO 'EST5EDT,M3.2.0/2,M11.1.0';
+             ALTER FUNCTION public.f() SET TimeZone TO '<+05>-5';",
+            "CREATE FUNCTION public.f() RETURNS int LANGUAGE sql SET work_mem = '0100kB' AS 'SELECT 1';",
+        ] {
+            let mut st = setup_state();
+            let v = engine.analyze(good_sql, &mut st).unwrap();
+            assert!(
+                !v.iter().any(|x| x.rule_id == "chain-conflict"),
+                "expected no conflict for `{good_sql}`, got {v:?}"
+            );
+        }
+    }
+
+    // F-07 & F-08: Builtin cast functions and CREATE CAST dependency on underlying binary-coercible cast
+    {
+        let mut st = setup_state();
+        let v = engine
+            .analyze(
+                "CREATE CAST (bytea AS text) WITH FUNCTION pg_catalog.md5(bytea);
+                 CREATE CAST (path AS double precision) WITH FUNCTION pg_catalog.length(path);
+                 CREATE CAST (lseg AS double precision) WITH FUNCTION pg_catalog.length(lseg);
+                 CREATE CAST (tsvector AS integer) WITH FUNCTION pg_catalog.length(tsvector);",
+                &mut st,
+            )
+            .unwrap();
+        assert!(!v.iter().any(|x| x.rule_id == "chain-conflict"), "{v:?}");
+
+        let mut st_dep = setup_state();
+        let v_setup = engine
+            .analyze(
+                "CREATE TYPE public.b1;
+                 CREATE FUNCTION public.b1_in(cstring) RETURNS public.b1 LANGUAGE internal IMMUTABLE STRICT AS 'int4in';
+                 CREATE FUNCTION public.b1_out(public.b1) RETURNS cstring LANGUAGE internal IMMUTABLE STRICT AS 'int4out';
+                 CREATE TYPE public.b1 (INPUT = public.b1_in, OUTPUT = public.b1_out, INTERNALLENGTH = 4, PASSEDBYVALUE);
+                 CREATE TYPE public.b2;
+                 CREATE FUNCTION public.b2_in(cstring) RETURNS public.b2 LANGUAGE internal IMMUTABLE STRICT AS 'int4in';
+                 CREATE FUNCTION public.b2_out(public.b2) RETURNS cstring LANGUAGE internal IMMUTABLE STRICT AS 'int4out';
+                 CREATE TYPE public.b2 (INPUT = public.b2_in, OUTPUT = public.b2_out, INTERNALLENGTH = 4, PASSEDBYVALUE);
+                 CREATE TYPE public.b3;
+                 CREATE FUNCTION public.b3_in(cstring) RETURNS public.b3 LANGUAGE internal IMMUTABLE STRICT AS 'int4in';
+                 CREATE FUNCTION public.b3_out(public.b3) RETURNS cstring LANGUAGE internal IMMUTABLE STRICT AS 'int4out';
+                 CREATE TYPE public.b3 (INPUT = public.b3_in, OUTPUT = public.b3_out, INTERNALLENGTH = 4, PASSEDBYVALUE);
+                 CREATE CAST (public.b1 AS public.b2) WITHOUT FUNCTION AS IMPLICIT;
+                 CREATE FUNCTION public.f_b2_b3(public.b2) RETURNS public.b3 LANGUAGE sql IMMUTABLE AS 'SELECT NULL::public.b3';
+                 CREATE CAST (public.b1 AS public.b3) WITH FUNCTION public.f_b2_b3(public.b2);",
+                &mut st_dep,
+            )
+            .unwrap();
+        assert!(
+            !v_setup.iter().any(|x| x.rule_id == "chain-conflict"),
+            "cast dependency fixture setup must succeed without chain conflict: {v_setup:?}"
+        );
+        let v_dep = engine
+            .analyze("DROP CAST (public.b1 AS public.b2);", &mut st_dep)
+            .unwrap();
+        assert!(
+            v_dep.iter().any(|x| x.rule_id == "chain-conflict"
+                && x.reason.contains("depends on it; use CASCADE")),
+            "expected cast dependency conflict: {v_dep:?}"
+        );
+
+        let v_casc = engine
+            .analyze(
+                "DROP CAST (public.b1 AS public.b2) CASCADE;
+                 DROP CAST (public.b1 AS public.b3);",
+                &mut st_dep,
+            )
+            .unwrap();
+        assert!(
+            v_casc.iter().any(|x| x.rule_id == "chain-conflict"
+                && x.reason
+                    .contains("cast from type public.b1 to type public.b3 does not exist")),
+            "expected dependent cast to have been cascade-dropped: {v_casc:?}"
+        );
+    }
+
+    // F-09 & F-14: ALTER COLUMN TYPE dependent expression search_path and CASE type inference
+    {
+        let mut st = setup_state();
+        let v = engine
+            .analyze(
+                "CREATE FUNCTION public.abs(integer) RETURNS integer LANGUAGE sql IMMUTABLE AS 'SELECT $1';
+                 CREATE TABLE public.t (a integer);
+                 CREATE INDEX idx_t_abs ON public.t ((abs(a)));
+                 ALTER TABLE public.t ALTER COLUMN a TYPE bigint;",
+                &mut st,
+            )
+            .unwrap();
+        assert!(
+            !v.iter().any(|x| x.rule_id == "chain-conflict"),
+            "pg_catalog.abs(bigint) should resolve before public.abs(integer): {v:?}"
+        );
+
+        let mut st_case = setup_state();
+        let v_case = engine
+            .analyze(
+                "CREATE FUNCTION public.f_only_int(integer) RETURNS integer LANGUAGE sql IMMUTABLE AS 'SELECT $1';
+                 CREATE TABLE public.t (a integer);
+                 CREATE INDEX idx_t_case ON public.t ((public.f_only_int(CASE WHEN true THEN a ELSE a END)));
+                 ALTER TABLE public.t ALTER COLUMN a TYPE text;",
+                &mut st_case,
+            )
+            .unwrap();
+        assert!(
+            v_case.iter().any(|x| x.rule_id == "chain-conflict"
+                && x.reason
+                    .contains("function public.f_only_int(text) does not exist")),
+            "expected CASE argument type inference to reject ALTER COLUMN TYPE: {v_case:?}"
+        );
+    }
+
+    // F-11 & F-12: Session check_function_bodies=off and ALTER FUNCTION ROWS on builtin SRF
+    {
+        let mut st = setup_state();
+        let v = engine
+            .analyze(
+                "SET check_function_bodies = off;
+                 CREATE FUNCTION public.f() RETURNS int LANGUAGE sql SET check_function_bodies = on AS $$ SELECT missing FROM nowhere $$;
+                 ALTER FUNCTION pg_catalog.generate_series(integer, integer) ROWS 10;",
+                &mut st,
+            )
+            .unwrap();
+        assert!(!v.iter().any(|x| x.rule_id == "chain-conflict"), "{v:?}");
+    }
+
+    // F-13, F-22, F-23: Partial ExprIr statistics columns, ANALYZE keyword column, ALTER STATISTICS underscores/hex
+    {
+        let mut st = setup_state();
+        let v = engine
+            .analyze(
+                "CREATE TABLE public.t (a integer, b integer, abort integer);
+                 CREATE STATISTICS public.s ON ((CASE WHEN a > 0 THEN ARRAY[1] ELSE ARRAY[2] END)), b FROM public.t;
+                 ANALYZE public.t (abort);
+                 ALTER STATISTICS public.s SET STATISTICS 1_000;
+                 ALTER STATISTICS public.s SET STATISTICS 0x10;
+                 ALTER TABLE public.t DROP COLUMN a;
+                 ALTER STATISTICS public.s RENAME TO s2;",
+                &mut st,
+            )
+            .unwrap();
+        assert!(
+            v.iter().any(|x| x.rule_id == "chain-conflict"
+                && x.reason
+                    .contains("statistics object \"public.s\" does not exist")),
+            "dropping column a referenced in partial ExprIr should auto-drop statistics s: {v:?}"
+        );
+
+        let mut st_bad_an = setup_state();
+        let v_bad_an = engine
+            .analyze(
+                "CREATE TABLE public.t (a integer);
+                 ANALYZE public.t (abort);",
+                &mut st_bad_an,
+            )
+            .unwrap();
+        assert!(
+            v_bad_an.iter().any(|x| x.rule_id == "chain-conflict"
+                && x.reason
+                    .contains("column \"abort\" of relation \"public.t\" does not exist")),
+            "expected missing keyword column abort to conflict: {v_bad_an:?}"
+        );
+    }
+
+    // F-15, F-17, F-18, F-19, F-20, F-21, CR-18, 258-13, 258-16: Routine/view dependency scoping
+    {
+        for (sql, should_conflict) in [
+            (
+                "CREATE TABLE public.t (a integer, b integer);
+                 CREATE FUNCTION public.f(b integer) RETURNS void LANGUAGE sql BEGIN ATOMIC UPDATE public.t SET a = b; END;
+                 ALTER TABLE public.t DROP COLUMN b;",
+                true,
+            ),
+            (
+                "CREATE TABLE public.t (id integer, v integer);
+                 CREATE TABLE public.s (id integer, v integer);
+                 CREATE FUNCTION public.f() RETURNS void LANGUAGE sql BEGIN ATOMIC
+                   MERGE INTO public.t USING public.s ON t.id = s.id
+                   WHEN NOT MATCHED THEN INSERT (id) VALUES (v);
+                 END;
+                 ALTER TABLE public.t DROP COLUMN v;",
+                false,
+            ),
+            (
+                "CREATE TABLE public.t (id integer, v integer);
+                 CREATE TABLE public.s (id integer, v integer);
+                 CREATE FUNCTION public.f() RETURNS void LANGUAGE sql BEGIN ATOMIC
+                   MERGE INTO public.t USING public.s ON t.id = s.id
+                   WHEN NOT MATCHED BY SOURCE THEN UPDATE SET id = v;
+                 END;
+                 ALTER TABLE public.t DROP COLUMN v;",
+                true,
+            ),
+            (
+                "CREATE VIEW public.v AS WITH RECURSIVE a AS (SELECT 1 FROM b), b AS (SELECT 1) SELECT * FROM a;",
+                false,
+            ),
+            (
+                "CREATE TABLE public.t (a integer, b integer);
+                 CREATE VIEW public.v AS SELECT a AS b FROM public.t ORDER BY b;
+                 ALTER TABLE public.t DROP COLUMN b;",
+                false,
+            ),
+            (
+                "CREATE TABLE public.t (a integer, b integer);
+                 CREATE VIEW public.v AS SELECT a AS b FROM public.t ORDER BY b + 1;
+                 ALTER TABLE public.t DROP COLUMN b;",
+                true,
+            ),
+            (
+                "CREATE TABLE public.t (a integer, b integer);
+                 CREATE VIEW public.v AS SELECT a FROM public.t AS b WHERE b > 0;
+                 ALTER TABLE public.t DROP COLUMN b;",
+                true,
+            ),
+            (
+                "CREATE TABLE public.t (a integer, b integer);
+                 CREATE VIEW public.v AS SELECT a FROM public.t WHERE EXISTS (SELECT 1 WHERE b > 0);
+                 ALTER TABLE public.t DROP COLUMN b;",
+                true,
+            ),
+            (
+                "CREATE TABLE public.t (a integer, b integer);
+                 CREATE FUNCTION public.f() RETURNS void LANGUAGE sql BEGIN ATOMIC
+                   INSERT INTO public.t SELECT 1;
+                 END;
+                 ALTER TABLE public.t DROP COLUMN b;",
+                false,
+            ),
+            (
+                "CREATE TABLE public.t (a integer, b integer);
+                 CREATE FUNCTION public.f() RETURNS void LANGUAGE sql BEGIN ATOMIC
+                   WITH t AS (SELECT 1 AS a, 2 AS b) UPDATE t SET a = b;
+                 END;
+                 ALTER TABLE public.t DROP COLUMN b;",
+                true,
+            ),
+        ] {
+            let mut st = setup_state();
+            let v = engine.analyze(sql, &mut st).unwrap();
+            let has_cc = v.iter().any(|x| x.rule_id == "chain-conflict");
+            assert_eq!(
+                has_cc, should_conflict,
+                "unexpected result for `{sql}`: {v:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn coderabbit_pr33_round3_postgres_ground_truth_regressions() {
+    let engine = setup_engine();
+
+    // Thread 1 & 2: Quoted type names containing '(' or '.' in routine signatures and cast endpoints
+    {
+        let mut st = setup_state();
+        let v = engine
+            .analyze(
+                "CREATE TYPE public.\"x(y\" AS ENUM ('a');
+                 CREATE FUNCTION public.f(public.\"x(y\") RETURNS int LANGUAGE sql AS 'SELECT 1';
+                 DROP ROUTINE public.f;
+                 CREATE TYPE public.\"a.b\" AS ENUM ('a');
+                 CREATE CAST (public.\"a.b\" AS text) WITH INOUT;",
+                &mut st,
+            )
+            .unwrap();
+        assert!(!v.iter().any(|x| x.rule_id == "chain-conflict"), "{v:?}");
+    }
+
+    // Thread 3 & 4: Omitted signature wrong-kind IF EXISTS vs non-IF EXISTS, and unmarked OUT procedure args
+    {
+        let mut st = setup_state();
+        let v = engine
+            .analyze(
+                "CREATE FUNCTION public.p(integer) RETURNS integer LANGUAGE sql AS 'SELECT 1';
+                 DROP PROCEDURE IF EXISTS public.p;
+                 CREATE PROCEDURE public.pr(IN x integer, OUT y text) LANGUAGE sql AS 'SELECT $1::text';
+                 ALTER PROCEDURE public.pr(integer, text) RENAME TO pr_renamed;",
+                &mut st,
+            )
+            .unwrap();
+        assert!(!v.iter().any(|x| x.rule_id == "chain-conflict"), "{v:?}");
+
+        let v_err = engine.analyze("DROP PROCEDURE public.p;", &mut st).unwrap();
+        assert!(
+            v_err.iter().any(|x| x.rule_id == "chain-conflict"
+                && x.reason
+                    .contains("could not find a procedure named \"public.p\"")),
+            "{v_err:?}"
+        );
+    }
+
+    // Thread 5, 6, 13, 16, 17: Empty DateStyle, POSIX TZ 60s, work_mem next-smaller-unit rounding, radix underscore, negative COST underscore
+    {
+        let mut st = setup_state();
+        let v = engine
+            .analyze(
+                "CREATE FUNCTION public.f() RETURNS int LANGUAGE sql SET work_mem = '63.4999kB' AS 'SELECT 1';
+                 ALTER FUNCTION public.f() SET DateStyle TO '';
+                 ALTER FUNCTION public.f() SET TimeZone TO 'ABC1:02:60';
+                 CREATE TABLE public.t (a integer, b integer);
+                 CREATE STATISTICS public.s ON a, b FROM public.t;
+                 ALTER STATISTICS public.s SET STATISTICS 0x_10;",
+                &mut st,
+            )
+            .unwrap();
+        assert!(!v.iter().any(|x| x.rule_id == "chain-conflict"), "{v:?}");
+
+        let mut st_cost = setup_state();
+        let v_cost = engine
+            .analyze(
+                "CREATE FUNCTION public.f() RETURNS int LANGUAGE sql COST -1_000 AS 'SELECT 1';",
+                &mut st_cost,
+            )
+            .unwrap();
+        assert!(
+            v_cost.iter().any(
+                |x| x.rule_id == "chain-conflict" && x.reason.contains("COST must be positive")
+            ),
+            "{v_cost:?}"
+        );
+    }
+
+    // Thread 7, 22, 23, 24, 25: UnknownSignature input cast dependency, pg_snapshot_xip SRF, reverse(bytea) PG 17 gate, cast dep rename & hydration
+    {
+        let mut st = setup_state();
+        let v = engine
+            .analyze(
+                "CREATE TYPE public.raw_bytes;
+                 CREATE FUNCTION public.raw_bytes_in(cstring) RETURNS public.raw_bytes LANGUAGE internal IMMUTABLE STRICT AS 'byteain';
+                 CREATE FUNCTION public.raw_bytes_out(public.raw_bytes) RETURNS cstring LANGUAGE internal IMMUTABLE STRICT AS 'byteaout';
+                 CREATE TYPE public.raw_bytes (INPUT = public.raw_bytes_in, OUTPUT = public.raw_bytes_out, INTERNALLENGTH = VARIABLE, STORAGE = EXTENDED);
+                 CREATE CAST (public.raw_bytes AS bytea) WITHOUT FUNCTION AS IMPLICIT;
+                 CREATE CAST (public.raw_bytes AS integer) WITH FUNCTION pg_catalog.get_byte(bytea, integer);
+                 ALTER TYPE public.raw_bytes RENAME TO raw_bytes_v2;",
+                &mut st,
+            )
+            .unwrap();
+        assert!(!v.iter().any(|x| x.rule_id == "chain-conflict"), "{v:?}");
+        let v_drop = engine
+            .analyze("DROP CAST (public.raw_bytes_v2 AS bytea);", &mut st)
+            .unwrap();
+        assert!(
+            v_drop.iter().any(|x| x.rule_id == "chain-conflict"
+                && x.reason.contains("depends on it; use CASCADE")),
+            "{v_drop:?}"
+        );
+
+        let mut st_srf = setup_state();
+        let v_srf = engine
+            .analyze(
+                "CREATE CAST (pg_snapshot AS xid8) WITH FUNCTION pg_catalog.pg_snapshot_xip(pg_snapshot);",
+                &mut st_srf,
+            )
+            .unwrap();
+        assert!(
+            v_srf.iter().any(|x| x.rule_id == "chain-conflict"
+                && x.reason.contains("cast function must not return a set")),
+            "{v_srf:?}"
+        );
+
+        let mut cache_pg17 = synced_cache();
+        cache_pg17.pg_version_num = Some(170_004);
+        let mut st_pg17 = AnalysisState::new(cache_pg17);
+        let v_pg17 = engine
+            .analyze(
+                "CREATE DOMAIN public.d_bytea AS bytea;
+                 CREATE CAST (public.d_bytea AS bytea) WITH FUNCTION pg_catalog.reverse(bytea);",
+                &mut st_pg17,
+            )
+            .unwrap();
+        assert!(
+            v_pg17.iter().any(|x| x.rule_id == "chain-conflict"
+                && x.reason
+                    .contains("function 'pg_catalog.reverse(bytea)' does not exist")),
+            "{v_pg17:?}"
+        );
+    }
+
+    // Thread 8, 9, 10, 11, 12, 14, 15, 18, 19, 20, 21: Statistics qualified exprs, anyenum, routine search_path, FINALFUNC, diamond drop attr, DML/MERGE/LATERAL
+    {
+        let mut st = setup_state();
+        let v = engine
+            .analyze(
+                "CREATE SCHEMA app;
+                 CREATE TABLE app.t (a integer);
+                 CREATE FUNCTION public.f_sp() RETURNS integer LANGUAGE sql SET search_path TO app AS 'SELECT a FROM t';
+                 CREATE FUNCTION public.length(integer) RETURNS integer LANGUAGE sql IMMUTABLE AS 'SELECT $1';
+                 CREATE FUNCTION public.sfunc_t(text, text) RETURNS text LANGUAGE sql IMMUTABLE AS 'SELECT $1';
+                 CREATE AGGREGATE public.agg_t(text) (SFUNC = public.sfunc_t, STYPE = text, FINALFUNC = length);
+                 DROP FUNCTION public.length(integer);
+                 CREATE FUNCTION public.abs(bigint) RETURNS bigint LANGUAGE sql IMMUTABLE AS 'SELECT $1';
+                 CREATE TABLE public.t_stat (t_stat integer, b integer, c integer);
+                 CREATE STATISTICS public.s_stat ON (pg_catalog.abs(t_stat.b)), c FROM public.t_stat;
+                 DROP ROUTINE public.abs(bigint);
+                 ALTER TABLE public.t_stat DROP COLUMN t_stat;
+                 ALTER STATISTICS public.s_stat RENAME TO s_stat_kept;",
+                &mut st,
+            )
+            .unwrap();
+        assert!(!v.iter().any(|x| x.rule_id == "chain-conflict"), "{v:?}");
+
+        let mut st_enum = setup_state();
+        let v_enum = engine
+            .analyze(
+                "CREATE TYPE public.e AS ENUM ('a');
+                 CREATE FUNCTION public.fe(anyenum) RETURNS text LANGUAGE sql IMMUTABLE AS 'SELECT $1::text';
+                 CREATE TABLE public.t (a public.e);
+                 CREATE INDEX idx_t ON public.t ((public.fe(a)));
+                 ALTER TABLE public.t ALTER COLUMN a TYPE text;",
+                &mut st_enum,
+            )
+            .unwrap();
+        assert!(
+            v_enum.iter().any(|x| x.rule_id == "chain-conflict"
+                && x.reason.contains("function public.fe(text) does not exist")),
+            "{v_enum:?}"
+        );
+
+        let mut st_dml = setup_state();
+        let v_dml = engine
+            .analyze(
+                "CREATE TABLE public.t (a integer, b integer);
+                 CREATE TABLE public.u (b integer);
+                 CREATE VIEW public.v AS SELECT t.a FROM public.t CROSS JOIN (SELECT b FROM public.u) s;
+                 ALTER TABLE public.t ALTER COLUMN b TYPE bigint;
+                 CREATE PROCEDURE public.p() LANGUAGE sql BEGIN ATOMIC UPDATE public.t SET a = (SELECT b); END;",
+                &mut st_dml,
+            )
+            .unwrap();
+        assert!(
+            !v_dml.iter().any(|x| x.rule_id == "chain-conflict"),
+            "{v_dml:?}"
+        );
+    }
+}

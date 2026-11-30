@@ -279,7 +279,7 @@ impl SafeMigrateEngine {
                 .collect();
             let violations =
                 self.analyze_parsed_file(filename, &normalized_sql, sql, &parsed, state)?;
-            let line_index = LineIndex::new(&normalized_sql);
+            let line_index = LineIndex::new(sql);
             findings.extend(
                 violations
                     .into_iter()
@@ -381,19 +381,9 @@ impl SafeMigrateEngine {
         sql: &str,
         state: &mut AnalysisState,
     ) -> Result<Vec<Violation>, Vec<String>> {
-        let sql = Self::normalize_execute(sql);
-        self.analyze_normalized_file(filename, &sql, state)
-    }
-
-    #[cfg(test)]
-    fn analyze_normalized_file(
-        &self,
-        filename: &str,
-        sql: &str,
-        state: &mut AnalysisState,
-    ) -> Result<Vec<Violation>, Vec<String>> {
-        let parsed = SourceFile::parse(sql);
-        self.analyze_parsed_file(filename, sql, sql, &parsed, state)
+        let normalized = Self::normalize_execute(sql);
+        let parsed = SourceFile::parse(&normalized);
+        self.analyze_parsed_file(filename, &normalized, sql, &parsed, state)
     }
 
     /// Analyze one file statement by statement. Each statement is atomic: its
@@ -811,11 +801,13 @@ impl SafeMigrateEngine {
     /// The scan is lexical rather than line-based so string literals, quoted
     /// identifiers, dollar-quoted bodies, and comments cannot be mistaken for
     /// statement starts.
-    fn normalize_execute<'a>(sql: &'a str) -> std::borrow::Cow<'a, str> {
+    pub(crate) fn normalize_execute<'a>(sql: &'a str) -> std::borrow::Cow<'a, str> {
         let bytes = sql.as_bytes();
         let mut index = 0;
         let mut at_statement_start = true;
         let mut rewrite_offsets = Vec::new();
+        let mut alter_stats_if_exists_spans = Vec::new();
+        let mut spoofed_marker_offsets = Vec::new();
 
         while index < bytes.len() {
             match bytes[index] {
@@ -831,6 +823,9 @@ impl SafeMigrateEngine {
                     index = skip_line_comment(bytes, index);
                 }
                 b'/' if bytes.get(index + 1) == Some(&b'*') => {
+                    if bytes.get(index..index + 6) == Some(b"/*\x1fE*/") {
+                        spoofed_marker_offsets.push(index);
+                    }
                     index = skip_block_comment(bytes, index);
                 }
                 b'$' if !preceded_by_identifier(bytes, index) => {
@@ -848,11 +843,14 @@ impl SafeMigrateEngine {
                 }
                 byte if byte.is_ascii_whitespace() => index += 1,
                 _ => {
-                    if at_statement_start
-                        && starts_with_keyword(bytes, index, b"EXECUTE")
-                        && next_token_is_string(bytes, index + b"EXECUTE".len())
-                    {
-                        rewrite_offsets.push(index);
+                    if at_statement_start {
+                        if starts_with_keyword(bytes, index, b"EXECUTE")
+                            && next_token_is_string(bytes, index + b"EXECUTE".len())
+                        {
+                            rewrite_offsets.push(index);
+                        } else if let Some(span) = alter_statistics_if_exists_span(bytes, index) {
+                            alter_stats_if_exists_spans.push(span);
+                        }
                     }
                     index += 1;
                     at_statement_start = false;
@@ -860,13 +858,23 @@ impl SafeMigrateEngine {
             }
         }
 
-        if rewrite_offsets.is_empty() {
+        if rewrite_offsets.is_empty()
+            && alter_stats_if_exists_spans.is_empty()
+            && spoofed_marker_offsets.is_empty()
+        {
             return std::borrow::Cow::Borrowed(sql);
         }
 
         let mut mutated = bytes.to_vec();
+        for idx in spoofed_marker_offsets {
+            mutated[idx + 2] = b'_';
+        }
         for offset in rewrite_offsets {
             mutated[offset..offset + b"EXECUTE".len()].copy_from_slice(b"DO     ");
+        }
+        for (if_pos, exists_pos) in alter_stats_if_exists_spans {
+            mutated[if_pos..if_pos + 2].copy_from_slice(b"  ");
+            mutated[exists_pos..exists_pos + 6].copy_from_slice(b"/*\x1fE*/");
         }
         std::borrow::Cow::Owned(
             String::from_utf8(mutated)
@@ -975,6 +983,43 @@ impl SafeMigrateEngine {
     }
 }
 
+fn skip_ws_and_comments(bytes: &[u8], mut index: usize) -> usize {
+    loop {
+        while index < bytes.len() && bytes[index].is_ascii_whitespace() {
+            index += 1;
+        }
+        if bytes.get(index) == Some(&b'-') && bytes.get(index + 1) == Some(&b'-') {
+            index = skip_line_comment(bytes, index);
+            continue;
+        }
+        if bytes.get(index) == Some(&b'/') && bytes.get(index + 1) == Some(&b'*') {
+            index = skip_block_comment(bytes, index);
+            continue;
+        }
+        break;
+    }
+    index
+}
+
+fn alter_statistics_if_exists_span(bytes: &[u8], start: usize) -> Option<(usize, usize)> {
+    if !starts_with_keyword(bytes, start, b"ALTER") {
+        return None;
+    }
+    let stats_pos = skip_ws_and_comments(bytes, start + b"ALTER".len());
+    if !starts_with_keyword(bytes, stats_pos, b"STATISTICS") {
+        return None;
+    }
+    let if_pos = skip_ws_and_comments(bytes, stats_pos + b"STATISTICS".len());
+    if !starts_with_keyword(bytes, if_pos, b"IF") {
+        return None;
+    }
+    let exists_pos = skip_ws_and_comments(bytes, if_pos + b"IF".len());
+    if !starts_with_keyword(bytes, exists_pos, b"EXISTS") {
+        return None;
+    }
+    Some((if_pos, exists_pos))
+}
+
 fn starts_with_keyword(bytes: &[u8], start: usize, word: &[u8]) -> bool {
     let end = start + word.len();
     end <= bytes.len()
@@ -1049,7 +1094,7 @@ fn skip_quoted_identifier(bytes: &[u8], start: usize) -> usize {
 fn skip_line_comment(bytes: &[u8], start: usize) -> usize {
     bytes[start..]
         .iter()
-        .position(|byte| *byte == b'\n')
+        .position(|byte| *byte == b'\n' || *byte == b'\r')
         .map_or(bytes.len(), |offset| start + offset)
 }
 

@@ -18,6 +18,7 @@ pub(crate) struct NamespaceSnapshot {
     pub functions: HashMap<ObjectId, crate::_internal::model::function::FunctionOverlay>,
     pub sequences: HashMap<ObjectId, SequenceOverlay>,
     pub collations: crate::_internal::model::collation::CollationCatalogue,
+    pub casts: crate::_internal::model::cast::CastCatalogue,
     pub extensions: HashMap<String, crate::_internal::model::extension::ExtensionOverlay>,
     pub publications: HashMap<String, crate::_internal::model::replication::PublicationOverlay>,
     pub triggers: HashMap<ObjectId, crate::_internal::model::trigger::TriggerOverlay>,
@@ -94,6 +95,7 @@ pub(crate) enum StateChange {
     TimeoutSettingsSnapshot {
         lock_timeout: crate::_internal::analysis::settings::ScopedSetting<Option<u64>>,
         statement_timeout: crate::_internal::analysis::settings::ScopedSetting<Option<u64>>,
+        check_function_bodies: crate::_internal::analysis::settings::ScopedSetting<bool>,
     },
     GenerationCounterSnapshot {
         previous: u64,
@@ -172,6 +174,9 @@ pub(crate) enum StateChange {
     },
     CoDroppedObjectsSnapshot {
         previous: HashSet<ObjectId>,
+    },
+    CastsSnapshot {
+        previous: crate::_internal::model::cast::CastCatalogue,
     },
 }
 

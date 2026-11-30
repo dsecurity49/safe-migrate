@@ -94,6 +94,26 @@ impl Resolver {
         id
     }
 
+    pub(super) fn resolve_statistics_lookup_name(
+        name: &QualifiedName,
+        state: &AnalysisState,
+    ) -> ObjectId {
+        Self::resolve_in_namespace(
+            name,
+            name.name.resolve(),
+            state,
+            AnalysisState::extended_statistics_is_present,
+            AnalysisState::routine_search_path,
+        )
+    }
+
+    pub(super) fn resolve_cast_type_identity(raw: &str, state: &AnalysisState) -> String {
+        if let Some(id) = state.resolve_type_reference(raw) {
+            return id.to_string();
+        }
+        Self::normalize_function_arg_type(raw, state.builtin_types()).render()
+    }
+
     fn resolve_relation_lookup_name(name: &QualifiedName, state: &AnalysisState) -> ObjectId {
         Self::resolve_in_namespace(
             name,
@@ -159,24 +179,163 @@ impl Resolver {
         )
     }
 
-    fn resolve_routine_lookup_name(
+    pub(super) fn resolve_routine_lookup_name(
         name: &QualifiedName,
         params: &[String],
         state: &AnalysisState,
     ) -> ObjectId {
-        let signature = params
+        Self::resolve_routine_lookup_name_filtered(name, params, state, |_| true)
+    }
+
+    pub(super) fn resolve_routine_lookup_name_filtered(
+        name: &QualifiedName,
+        params: &[String],
+        state: &AnalysisState,
+        expected: fn(crate::_internal::model::function::RoutineKind) -> bool,
+    ) -> ObjectId {
+        if params.len() == 1 && params[0] == "\0omitted" {
+            let bare_name = name.name.resolve();
+            let (base_schema, candidates, all_kinds) = if let Some(schema) = &name.schema {
+                let base = ObjectId::new(schema.resolve(), bare_name.clone());
+                let mut cands: Vec<_> = state
+                    .routine_overloads_under_matching(&base, expected)
+                    .cloned()
+                    .collect();
+                cands.sort();
+                let mut all: Vec<_> = state.routine_overloads_under(&base).cloned().collect();
+                all.sort();
+                (base.schema, cands, all)
+            } else {
+                let mut seen_arg_lists = std::collections::HashSet::new();
+                let mut visible_matching = Vec::new();
+                let mut visible_all = Vec::new();
+                let mut first_schema = None;
+                for entry in state.routine_search_path() {
+                    let Some(schema) = entry.searched_schema() else {
+                        continue;
+                    };
+                    let base = ObjectId::new(schema, bare_name.clone());
+                    let mut schema_all: Vec<_> =
+                        state.routine_overloads_under(&base).cloned().collect();
+                    schema_all.sort();
+                    let schema_matching: std::collections::HashSet<_> = state
+                        .routine_overloads_under_matching(&base, expected)
+                        .cloned()
+                        .collect();
+                    for id in schema_all {
+                        let arg_suffix = state
+                            .local
+                            .functions
+                            .get(&id)
+                            .and_then(|ov| match ov {
+                                crate::_internal::model::function::FunctionOverlay::Present(st) => {
+                                    Some(format!("({})", st.signature_arg_identities().join(",")))
+                                }
+                                _ => None,
+                            })
+                            .unwrap_or_else(|| "()".to_string());
+                        if seen_arg_lists.insert(arg_suffix) {
+                            if first_schema.is_none() {
+                                first_schema = Some(schema.to_string());
+                            }
+                            if schema_matching.contains(&id) {
+                                visible_matching.push(id.clone());
+                            }
+                            visible_all.push(id);
+                        }
+                    }
+                }
+                let fallback_schema = first_schema
+                    .unwrap_or_else(|| Self::resolve_routine_namespace_name(name, state).schema);
+                (fallback_schema, visible_matching, visible_all)
+            };
+            return match candidates.as_slice() {
+                [only] => only.clone(),
+                [first, _, ..] => {
+                    ObjectId::new(first.schema.clone(), format!("{bare_name}(\0ambiguous)"))
+                }
+                [] => {
+                    if !all_kinds.is_empty() {
+                        ObjectId::new(base_schema, format!("{bare_name}(\0not_found)"))
+                    } else {
+                        Self::resolve_in_namespace(
+                            name,
+                            format!("{bare_name}()"),
+                            state,
+                            AnalysisState::routine_is_present,
+                            AnalysisState::routine_search_path,
+                        )
+                    }
+                }
+            };
+        }
+        let all_unmarked =
+            !params.is_empty() && params.iter().all(|p| p.starts_with("\0unmarked:"));
+        let normalized_params: Vec<String> = params
             .iter()
-            .map(|param| Self::routine_arg_identity(param, state))
-            .collect::<Vec<_>>()
-            .join(",");
-        let object_name = format!("{}({signature})", name.name.resolve());
-        Self::resolve_in_namespace(
+            .map(|param| {
+                let raw = param.strip_prefix("\0unmarked:").unwrap_or(param);
+                Self::routine_arg_identity(raw, state)
+            })
+            .collect();
+        let signature = normalized_params.join(",");
+        let bare_name = name.name.resolve();
+        let object_name = format!("{bare_name}({signature})");
+        let input_resolved = Self::resolve_in_namespace(
             name,
             object_name,
             state,
             AnalysisState::routine_is_present,
             AnalysisState::routine_search_path,
-        )
+        );
+        if all_unmarked {
+            let schemas: Vec<String> = if let Some(ref s) = name.schema {
+                vec![s.resolve()]
+            } else {
+                state
+                    .routine_search_path()
+                    .into_iter()
+                    .filter_map(|e| e.searched_schema().map(str::to_string))
+                    .collect()
+            };
+            let mut all_arg_match = None;
+            for schema in schemas {
+                let base = ObjectId::new(schema, bare_name.clone());
+                for id in state.routine_overloads_under_matching(&base, expected) {
+                    if let Some(crate::_internal::model::function::FunctionOverlay::Present(st)) =
+                        state.local.functions.get(id)
+                        && st.routine_kind
+                            == crate::_internal::model::function::RoutineKind::Procedure
+                        && st.parameters.iter().any(|p| p.mode.is_output())
+                    {
+                        let all_tys: Vec<String> = st
+                            .parameters
+                            .iter()
+                            .map(|p| Self::routine_arg_identity(&p.ty, state))
+                            .collect();
+                        if all_tys == normalized_params {
+                            all_arg_match = Some(id.clone());
+                            break;
+                        }
+                    }
+                }
+                if all_arg_match.is_some() {
+                    break;
+                }
+            }
+            if let Some(proc_id) = all_arg_match {
+                let input_exists = matches!(
+                    state.local.functions.get(&input_resolved),
+                    Some(crate::_internal::model::function::FunctionOverlay::Present(st))
+                        if expected(st.routine_kind)
+                );
+                if input_exists && input_resolved != proc_id {
+                    return ObjectId::new(proc_id.schema, format!("{bare_name}(\0ambiguous)"));
+                }
+                return proc_id;
+            }
+        }
+        input_resolved
     }
 
     fn resolve_constraint_index_name(name: &QualifiedName, table: &ObjectId) -> ObjectId {
@@ -349,6 +508,7 @@ impl Resolver {
                 select_source_name,
                 routines,
                 cast_types,
+                column_dependencies,
             } => {
                 mutations.push(Self::resolve_create_view(
                     name,
@@ -365,6 +525,7 @@ impl Resolver {
                     select_source_name.as_deref(),
                     routines,
                     cast_types,
+                    column_dependencies,
                     state,
                 ));
             }
@@ -389,6 +550,7 @@ impl Resolver {
                 select_source,
                 routines,
                 cast_types,
+                column_dependencies,
             } => {
                 mutations.push(Self::resolve_create_materialized_view(
                     name,
@@ -404,6 +566,7 @@ impl Resolver {
                     select_source.as_ref(),
                     routines,
                     cast_types,
+                    column_dependencies,
                     state,
                 ));
             }
@@ -730,6 +893,30 @@ impl Resolver {
             }
             StatementFact::DropAggregate(a) => {
                 mutations.push(Self::resolve_drop_aggregate(a, state));
+            }
+            StatementFact::AlterRoutine(r) => {
+                mutations.push(Self::resolve_alter_routine(r, state));
+            }
+            StatementFact::DropRoutine(r) => {
+                mutations.push(Self::resolve_drop_routine(r, state));
+            }
+            StatementFact::CreateCast(c) => {
+                mutations.push(Self::resolve_create_cast(c, state));
+            }
+            StatementFact::DropCast(c) => {
+                mutations.push(Self::resolve_drop_cast(c, state));
+            }
+            StatementFact::CreateStatistics(s) => {
+                mutations.push(Self::resolve_create_statistics(s, state));
+            }
+            StatementFact::AlterStatistics(s) => {
+                mutations.push(Self::resolve_alter_statistics(s, state));
+            }
+            StatementFact::DropStatistics(s) => {
+                mutations.push(Self::resolve_drop_statistics(s, state));
+            }
+            StatementFact::Analyze(a) => {
+                mutations.push(Self::resolve_analyze(a, state));
             }
             StatementFact::CreatePublication(p) => {
                 mutations.push(Self::resolve_create_publication(p, state));

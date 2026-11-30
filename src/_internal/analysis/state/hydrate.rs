@@ -230,6 +230,8 @@ impl AnalysisState {
         let baseline_coverage = cache.coverage.clone();
         let baseline_boundary_queries_complete =
             baseline_available && cache.metadata.boundary_queries_complete;
+        let baseline_routine_dependencies_complete = cache.routine_dependencies_complete;
+        let baseline_statistics_routines = cache.statistics_routines.clone();
         let source_lock_timeout =
             baseline_available.then_some(cache.metadata.source_lock_timeout_ms);
         let source_statement_timeout =
@@ -463,6 +465,40 @@ impl AnalysisState {
             }
         }
 
+        for dependency in cache.routine_dependencies {
+            let dependent = dependency.dependent;
+            match dependency.target {
+                crate::_internal::db::cache::RoutineDependencyTarget::Relation {
+                    relation,
+                    column,
+                } => {
+                    graph.add_edge(DependencyEdge::new(
+                        dependent,
+                        relation,
+                        DependencyKind::RoutineUsesRelation {
+                            referenced_column: column,
+                        },
+                    ));
+                }
+                crate::_internal::db::cache::RoutineDependencyTarget::Routine { routine } => {
+                    graph.add_edge(DependencyEdge::new(
+                        dependent,
+                        routine,
+                        DependencyKind::RoutineUsesRoutine {
+                            unresolved_name: None,
+                        },
+                    ));
+                }
+                crate::_internal::db::cache::RoutineDependencyTarget::Type { ty } => {
+                    graph.add_edge(DependencyEdge::new(
+                        dependent,
+                        ty,
+                        DependencyKind::RoutineUsesType,
+                    ));
+                }
+            }
+        }
+
         for inheritance in cache.inheritances {
             // A committed first phase of DETACH CONCURRENTLY remains visible
             // as an inheritance row with inhdetachpending until FINALIZE.
@@ -655,6 +691,7 @@ impl AnalysisState {
             target_database: None,
             baseline_available,
             baseline_boundary_queries_complete,
+            baseline_routine_dependencies_complete,
             baseline_coverage,
             baseline_schemas,
             baseline_relations,
@@ -697,11 +734,13 @@ impl AnalysisState {
                     .unwrap_or_else(BuiltinTypeCatalogue::fallback),
                 opclasses: cache.opclasses.clone().unwrap_or_default(),
                 collations: cache.collations.clone().unwrap_or_default(),
-                casts: cache.casts.clone().unwrap_or_else(CastCatalogue::fallback),
-                aggregates: cache
-                    .aggregates
+                casts: cache
+                    .casts
                     .clone()
-                    .unwrap_or_else(AggregateCatalogue::fallback),
+                    .unwrap_or_else(|| CastCatalogue::fallback_for_version(cache.pg_version_num)),
+                aggregates: cache.aggregates.clone().unwrap_or_else(|| {
+                    AggregateCatalogue::fallback_for_version(cache.pg_version_num)
+                }),
                 temp_namespace_created: false,
                 search_path_template: default_search_path_template.clone(),
                 session_search_path_template: default_search_path_template.clone(),
@@ -709,6 +748,7 @@ impl AnalysisState {
                 source_existing_schemas,
                 lock_timeout: ScopedSetting::new(source_lock_timeout),
                 statement_timeout: ScopedSetting::new(source_statement_timeout),
+                check_function_bodies: ScopedSetting::new(true),
                 current_role,
                 current_role_known,
                 persistent_current_role,
@@ -739,7 +779,147 @@ impl AnalysisState {
             );
         }
         state.hydrate_range_type_references(&catalog_search_path);
+        state.hydrate_statistics_expression_dependencies(&baseline_statistics_routines);
+        state.hydrate_cast_dependencies();
         state
+    }
+
+    fn hydrate_cast_dependencies(&mut self) {
+        if !self.local.casts.has_full_cast_coverage() {
+            return;
+        }
+        let entries = self.local.casts.entries();
+        for entry in entries {
+            let mut required_casts = Vec::new();
+            match &entry.method {
+                crate::_internal::model::cast::CastEntryMethod::WithoutFunction => {}
+                crate::_internal::model::cast::CastEntryMethod::WithInout => {
+                    let src_base = self.unwrap_domain_to_base(entry.source.clone());
+                    let dst_base = self.unwrap_domain_to_base(entry.target.clone());
+                    if matches!(src_base.as_str(), "text" | "character varying")
+                        && let Some(in_dep) =
+                            self.resolve_binary_coercible_cast_dependency(&entry.source, "text")
+                    {
+                        required_casts.push(in_dep);
+                    }
+                    if matches!(dst_base.as_str(), "text" | "character varying")
+                        && let Some(out_dep) =
+                            self.resolve_binary_coercible_cast_dependency("text", &entry.target)
+                        && !required_casts.contains(&out_dep)
+                    {
+                        required_casts.push(out_dep);
+                    }
+                }
+                crate::_internal::model::cast::CastEntryMethod::WithFunction(Some(func_id)) => {
+                    if let Some(crate::_internal::model::function::FunctionOverlay::Present(
+                        fn_state,
+                    )) = self.local.functions.get(func_id)
+                        && let Some(first_arg) = fn_state.arg_types.first()
+                    {
+                        if let Some(in_dep) =
+                            self.resolve_binary_coercible_cast_dependency(&entry.source, first_arg)
+                        {
+                            required_casts.push(in_dep);
+                        }
+                        if let Some(out_dep) = self.resolve_binary_coercible_cast_dependency(
+                            &fn_state.return_type,
+                            &entry.target,
+                        ) && !required_casts.contains(&out_dep)
+                        {
+                            required_casts.push(out_dep);
+                        }
+                    } else if let Some((_, raw_args)) = func_id.name.split_once('(')
+                        && let Some(inner) = raw_args.strip_suffix(')')
+                        && let Some(first_arg) = inner.split(',').next().map(str::trim)
+                        && !first_arg.is_empty()
+                        && let Some(in_dep) =
+                            self.resolve_binary_coercible_cast_dependency(&entry.source, first_arg)
+                    {
+                        required_casts.push(in_dep);
+                    }
+                }
+                crate::_internal::model::cast::CastEntryMethod::WithFunction(None) => {}
+            }
+            if !required_casts.is_empty() {
+                self.local.casts.set_cast_dependencies(
+                    &entry.source,
+                    &entry.target,
+                    required_casts,
+                );
+            }
+        }
+    }
+
+    fn hydrate_statistics_expression_dependencies(
+        &mut self,
+        statistics_routines: &std::collections::BTreeMap<ObjectId, Vec<ObjectId>>,
+    ) {
+        let mut stats_exprs = Vec::new();
+        for (table_id, overlay) in &self.local.relations {
+            let RelationOverlay::Present(rel) = overlay else {
+                continue;
+            };
+            for (stats_id, stats) in &rel.extended_statistics {
+                if let Some(ref exprs_sql) = stats.expressions
+                    && !exprs_sql.trim().is_empty()
+                {
+                    stats_exprs.push((table_id.clone(), stats_id.clone(), exprs_sql.clone()));
+                }
+            }
+        }
+        for (table_id, stats_id, exprs_sql) in stats_exprs {
+            let synthetic = format!("SELECT {exprs_sql};");
+            let parsed = squawk_syntax::SourceFile::parse(&synthetic);
+            use squawk_syntax::ast::AstNode;
+            let raw_routines = crate::_internal::ast::visitor::AstVisitor::extract_view_routines(
+                parsed.tree().syntax(),
+            );
+            let raw_types = crate::_internal::ast::visitor::AstVisitor::extract_view_cast_types(
+                parsed.tree().syntax(),
+            );
+            if let Some(exact_routines) = statistics_routines.get(&stats_id) {
+                for sig in exact_routines {
+                    self.local.graph.add_edge(DependencyEdge::new(
+                        stats_id.clone(),
+                        sig.clone(),
+                        DependencyKind::StatisticsUsesRoutine {
+                            table_id: table_id.clone(),
+                            unresolved_name: None,
+                        },
+                    ));
+                }
+            } else {
+                for routine in crate::_internal::analysis::resolver::Resolver::resolve_view_routines(
+                    &raw_routines,
+                    Some(&table_id),
+                    self,
+                ) {
+                    let (referenced, unresolved_name) = match routine.signature {
+                        Some(sig) => (sig, None),
+                        None => (routine.name.clone(), Some(routine.name)),
+                    };
+                    self.local.graph.add_edge(DependencyEdge::new(
+                        stats_id.clone(),
+                        referenced,
+                        DependencyKind::StatisticsUsesRoutine {
+                            table_id: table_id.clone(),
+                            unresolved_name,
+                        },
+                    ));
+                }
+            }
+            for ty in
+                crate::_internal::analysis::resolver::Resolver::resolve_cast_types(&raw_types, self)
+            {
+                self.local.graph.add_edge(DependencyEdge::new(
+                    stats_id.clone(),
+                    ty,
+                    DependencyKind::StatisticsUsesType {
+                        table_id: table_id.clone(),
+                    },
+                ));
+            }
+        }
     }
 
     /// Fill missing range IDs by resolving the names stored in the cache.

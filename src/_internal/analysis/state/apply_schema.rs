@@ -301,17 +301,45 @@ impl AnalysisState {
                 self.local.sequences.insert(id, SequenceOverlay::Dropped);
             }
 
-            let functions_to_drop: std::collections::HashSet<ObjectId> = self
+            let mut functions_to_drop: std::collections::HashSet<ObjectId> = self
                 .local
                 .functions
                 .keys()
                 .filter(|id| dropped_schema_names.contains(&id.schema))
                 .cloned()
                 .collect();
-            for id in &functions_to_drop {
-                self.local
-                    .functions
-                    .insert(id.clone(), FunctionOverlay::Dropped);
+            for edge in self.local.graph.edges() {
+                if matches!(edge.kind, DependencyKind::RoutineUsesRelation { .. })
+                    && all_dropped_relations
+                        .contains(self.local.graph.resolve_rename(&edge.referenced))
+                {
+                    functions_to_drop.insert(edge.dependent.clone());
+                }
+            }
+            loop {
+                let mut grew = false;
+                for edge in self.local.graph.edges() {
+                    if matches!(edge.kind, DependencyKind::RoutineUsesRoutine { .. })
+                        && functions_to_drop.contains(&edge.referenced)
+                        && !functions_to_drop.contains(&edge.dependent)
+                    {
+                        functions_to_drop.insert(edge.dependent.clone());
+                        grew = true;
+                    }
+                }
+                if !grew {
+                    break;
+                }
+            }
+            let functions_list: Vec<ObjectId> = functions_to_drop.iter().cloned().collect();
+            let mut surviving_reference = false;
+            for id in &functions_list {
+                if self.apply_routine_cascade_drop(id, &[], &[], &functions_to_drop) {
+                    surviving_reference = true;
+                }
+            }
+            if surviving_reference {
+                self.taint(EvidenceCode::UnresolvedReference, EvidenceScope::Chain);
             }
 
             let triggers_to_drop: Vec<ObjectId> = self

@@ -41,7 +41,25 @@ pub(super) fn load_routines(
             l.lanname AS language,
             p.prosecdef AS security_definer,
             owner_ns.nspname AS internal_owner_schema,
-            owner_t.typname AS internal_owner_name
+            owner_t.typname AS internal_owner_name,
+            pg_catalog.pg_get_userbyid(p.proowner) AS owner_name,
+            ARRAY(
+                SELECT e.extname
+                FROM pg_depend d
+                JOIN pg_extension e ON e.oid = d.refobjid
+                WHERE d.classid = 'pg_proc'::regclass
+                  AND d.objid = p.oid
+                  AND d.refclassid = 'pg_extension'::regclass
+                  AND d.deptype = 'x'
+                ORDER BY e.extname
+            )::text[] AS dependent_extensions,
+            spn.nspname AS support_schema,
+            sp.proname AS support_name,
+            CASE WHEN sp.oid IS NOT NULL THEN ARRAY(
+                SELECT pg_catalog.format_type(t, NULL)
+                FROM unnest(sp.proargtypes::oid[]) WITH ORDINALITY AS u(t, n)
+                ORDER BY n
+            )::text[] END AS support_arg_types
         FROM pg_proc p
         JOIN pg_namespace n ON n.oid = p.pronamespace
         JOIN pg_language l ON l.oid = p.prolang
@@ -57,6 +75,8 @@ pub(super) fn load_routines(
         ) owner ON TRUE
         LEFT JOIN pg_type owner_t ON owner_t.oid = owner.owner_oid
         LEFT JOIN pg_namespace owner_ns ON owner_ns.oid = owner_t.typnamespace
+        LEFT JOIN pg_proc sp ON sp.oid = NULLIF(p.prosupport::oid, 0)
+        LEFT JOIN pg_namespace spn ON spn.oid = sp.pronamespace
         WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
           AND p.prokind IN ('f', 'p', 'a', 'w')
           {schema_filter};
@@ -207,6 +227,41 @@ pub(super) fn load_routines(
                         _ => None,
                     },
                     aggregate,
+                    owner: Some(relation_owner_id(
+                        row.try_get::<_, String>("owner_name")
+                            .context("routine owner")?,
+                    )),
+                    dependent_extensions: row
+                        .try_get::<_, Vec<String>>("dependent_extensions")
+                        .context("routine dependent extensions")?
+                        .into_iter()
+                        .collect(),
+                    support_function: match (
+                        row.try_get::<_, Option<String>>("support_schema")
+                            .context("routine support schema")?,
+                        row.try_get::<_, Option<String>>("support_name")
+                            .context("routine support name")?,
+                    ) {
+                        (Some(s_schema), Some(s_name)) if s_schema != "pg_catalog" => {
+                            let s_args = row
+                                .try_get::<_, Option<Vec<String>>>("support_arg_types")
+                                .context("routine support argument types")?
+                                .unwrap_or_default();
+                            let s_sig = s_args
+                                .iter()
+                                .map(|arg| {
+                                    crate::_internal::analysis::resolver::Resolver::normalize_function_arg_type(
+                                        arg,
+                                        builtin_types,
+                                    )
+                                    .render()
+                                })
+                                .collect::<Vec<_>>()
+                                .join(",");
+                            Some(ObjectId::new(s_schema, format!("{s_name}({s_sig})")))
+                        }
+                        _ => None,
+                    },
                 },
             ))
         })
