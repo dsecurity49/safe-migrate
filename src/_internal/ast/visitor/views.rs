@@ -777,6 +777,139 @@ impl AstVisitor {
                 .any(|a| ast::OrderByClause::can_cast(a.kind()))
     }
 
+    pub(super) fn is_inside_non_lateral_from_of_select(
+        node: &squawk_syntax::SyntaxNode,
+        anc_select: &ast::Select,
+    ) -> bool {
+        let Some(from_clause) = anc_select.from_clause() else {
+            return false;
+        };
+        let from_syn = from_clause.syntax();
+        if !node.ancestors().any(|a| &a == from_syn) {
+            return false;
+        }
+        for anc in node.ancestors().take_while(|a| a != from_syn) {
+            if let Some(pfi) = ast::ParenFromItem::cast(anc.clone()) {
+                return pfi.lateral_token().is_none();
+            }
+            if ast::OnClause::can_cast(anc.kind()) {
+                return false;
+            }
+        }
+        false
+    }
+
+    pub(super) fn collect_dml_target_and_source_bindings(
+        dml_node: &squawk_syntax::SyntaxNode,
+    ) -> Vec<AggregateBindingFact> {
+        let mut bindings = Vec::new();
+        if let Some(update) = ast::Update::cast(dml_node.clone()) {
+            if let Some(rel_qname) = update
+                .relation_name()
+                .and_then(|rn| rn.relation_name_ref())
+                .and_then(|rnr| rnr.path_ref())
+                .and_then(|pr| Self::path_ref_to_qualified_name(&pr))
+            {
+                let alias = update
+                    .alias()
+                    .and_then(|a| a.name())
+                    .and_then(|n| n.syntax().first_token())
+                    .map(|t| Self::resolve_identifier_token(t.text()))
+                    .unwrap_or_else(|| rel_qname.name.resolve());
+                bindings.push(AggregateBindingFact {
+                    alias,
+                    relation: Some(rel_qname),
+                    column_aliases: Vec::new(),
+                });
+            }
+            if let Some(from) = update.from_clause() {
+                let mut sc = AggregateScopeFact {
+                    bindings: Vec::new(),
+                    unknown: false,
+                };
+                for item in from.items() {
+                    Self::collect_scope_item(&item, &mut sc);
+                }
+                bindings.extend(sc.bindings);
+            }
+        } else if let Some(delete) = ast::Delete::cast(dml_node.clone()) {
+            if let Some(rel_qname) = delete
+                .relation_name()
+                .and_then(|rn| rn.relation_name_ref())
+                .and_then(|rnr| rnr.path_ref())
+                .and_then(|pr| Self::path_ref_to_qualified_name(&pr))
+            {
+                let alias = delete
+                    .alias()
+                    .and_then(|a| a.name())
+                    .and_then(|n| n.syntax().first_token())
+                    .map(|t| Self::resolve_identifier_token(t.text()))
+                    .unwrap_or_else(|| rel_qname.name.resolve());
+                bindings.push(AggregateBindingFact {
+                    alias,
+                    relation: Some(rel_qname),
+                    column_aliases: Vec::new(),
+                });
+            }
+            if let Some(using) = delete.using_clause() {
+                let mut sc = AggregateScopeFact {
+                    bindings: Vec::new(),
+                    unknown: false,
+                };
+                for item in using.items() {
+                    Self::collect_scope_item(&item, &mut sc);
+                }
+                bindings.extend(sc.bindings);
+            }
+        } else if let Some(insert) = ast::Insert::cast(dml_node.clone()) {
+            if let Some(rel_qname) = insert
+                .relation_name_ref()
+                .and_then(|rnr| rnr.path_ref())
+                .and_then(|pr| Self::path_ref_to_qualified_name(&pr))
+            {
+                let alias = insert
+                    .alias()
+                    .and_then(|a| a.name())
+                    .and_then(|n| n.syntax().first_token())
+                    .map(|t| Self::resolve_identifier_token(t.text()))
+                    .unwrap_or_else(|| rel_qname.name.resolve());
+                bindings.push(AggregateBindingFact {
+                    alias,
+                    relation: Some(rel_qname),
+                    column_aliases: Vec::new(),
+                });
+            }
+        } else if let Some(merge) = ast::Merge::cast(dml_node.clone()) {
+            if let Some(rel_qname) = merge
+                .table_relation_name()
+                .and_then(|trn| trn.table_name_ref())
+                .and_then(|tnr| tnr.path_ref())
+                .and_then(|pr| Self::path_ref_to_qualified_name(&pr))
+            {
+                let alias = merge
+                    .alias()
+                    .and_then(|a| a.name())
+                    .and_then(|n| n.syntax().first_token())
+                    .map(|t| Self::resolve_identifier_token(t.text()))
+                    .unwrap_or_else(|| rel_qname.name.resolve());
+                bindings.push(AggregateBindingFact {
+                    alias,
+                    relation: Some(rel_qname),
+                    column_aliases: Vec::new(),
+                });
+            }
+            if let Some(item) = merge.using_on_clause().and_then(|u| u.from_list_item()) {
+                let mut sc = AggregateScopeFact {
+                    bindings: Vec::new(),
+                    unknown: false,
+                };
+                Self::collect_scope_item(&item, &mut sc);
+                bindings.extend(sc.bindings);
+            }
+        }
+        bindings
+    }
+
     pub(super) fn collect_enclosing_select_bindings(
         select_syntax: &squawk_syntax::SyntaxNode,
         root_syntax: &squawk_syntax::SyntaxNode,
@@ -786,20 +919,38 @@ impl AstVisitor {
             .ancestors()
             .skip(1)
             .take_while(|a| a != root_syntax)
-            .filter_map(ast::Select::cast)
         {
-            let anc_ctes = Self::visible_cte_names_at(anc.syntax());
-            let mut anc_scope = AggregateScopeFact {
-                bindings: Vec::new(),
-                unknown: false,
-            };
-            if let Some(from) = anc.from_clause() {
-                for item in from.items() {
-                    Self::collect_scope_item(&item, &mut anc_scope);
+            if let Some(anc_sel) = ast::Select::cast(anc.clone()) {
+                if Self::is_inside_non_lateral_from_of_select(select_syntax, &anc_sel) {
+                    continue;
                 }
-            }
-            for b in anc_scope.bindings {
-                bindings.push((b, anc_ctes.clone()));
+                let anc_ctes = Self::visible_cte_names_at(anc_sel.syntax());
+                let mut anc_scope = AggregateScopeFact {
+                    bindings: Vec::new(),
+                    unknown: false,
+                };
+                if let Some(from) = anc_sel.from_clause() {
+                    for item in from.items() {
+                        Self::collect_scope_item(&item, &mut anc_scope);
+                    }
+                }
+                for b in anc_scope.bindings {
+                    bindings.push((b, anc_ctes.clone()));
+                }
+            } else if ast::Update::can_cast(anc.kind())
+                || ast::Delete::can_cast(anc.kind())
+                || ast::Insert::can_cast(anc.kind())
+                || ast::Merge::can_cast(anc.kind())
+            {
+                if let Some(ins) = ast::Insert::cast(anc.clone())
+                    && let Some(src) = ins.insert_source()
+                    && select_syntax.ancestors().any(|a| &a == src.syntax())
+                {
+                    continue;
+                }
+                for b in Self::collect_dml_target_and_source_bindings(&anc) {
+                    bindings.push((b, std::collections::HashSet::new()));
+                }
             }
         }
         bindings
@@ -861,22 +1012,34 @@ impl AstVisitor {
         root_syntax: &squawk_syntax::SyntaxNode,
         qualifier: &str,
     ) -> Option<(AggregateBindingFact, std::collections::HashSet<String>)> {
-        for anc in field_syntax
-            .ancestors()
-            .take_while(|a| a != root_syntax)
-            .filter_map(ast::Select::cast)
-        {
-            let mut scope = AggregateScopeFact {
-                bindings: Vec::new(),
-                unknown: false,
-            };
-            if let Some(from) = anc.from_clause() {
-                for item in from.items() {
-                    Self::collect_scope_item(&item, &mut scope);
+        for anc in field_syntax.ancestors().take_while(|a| a != root_syntax) {
+            if let Some(anc_sel) = ast::Select::cast(anc.clone()) {
+                if field_syntax != anc_sel.syntax()
+                    && Self::is_inside_non_lateral_from_of_select(field_syntax, &anc_sel)
+                {
+                    continue;
                 }
-            }
-            if let Some(binding) = scope.bindings.into_iter().find(|b| b.alias == qualifier) {
-                return Some((binding, Self::visible_cte_names_at(anc.syntax())));
+                let mut scope = AggregateScopeFact {
+                    bindings: Vec::new(),
+                    unknown: false,
+                };
+                if let Some(from) = anc_sel.from_clause() {
+                    for item in from.items() {
+                        Self::collect_scope_item(&item, &mut scope);
+                    }
+                }
+                if let Some(binding) = scope.bindings.into_iter().find(|b| b.alias == qualifier) {
+                    return Some((binding, Self::visible_cte_names_at(anc_sel.syntax())));
+                }
+            } else if (ast::Update::can_cast(anc.kind())
+                || ast::Delete::can_cast(anc.kind())
+                || ast::Insert::can_cast(anc.kind())
+                || ast::Merge::can_cast(anc.kind()))
+                && let Some(binding) = Self::collect_dml_target_and_source_bindings(&anc)
+                    .into_iter()
+                    .find(|b| b.alias == qualifier)
+            {
+                return Some((binding, std::collections::HashSet::new()));
             }
         }
         None
@@ -1475,6 +1638,10 @@ impl AstVisitor {
                     if !relations.contains(&rel_fact) {
                         relations.push(rel_fact);
                     }
+                    let local_shadow_key = match &rel_qname.schema {
+                        Some(s) => format!("{}.{}", s.resolve(), rel_qname.name.resolve()),
+                        None => rel_qname.name.resolve(),
+                    };
                     for (enc_binding, enc_ctes) in &enclosing_bindings {
                         let Some(ref enc_qname) = enc_binding.relation else {
                             continue;
@@ -1488,7 +1655,7 @@ impl AstVisitor {
                         let enc_fact =
                             crate::_internal::analysis::facts::RoutineRelationReferenceFact {
                                 relation: enc_qname.clone(),
-                                column: Some(format!("\0?*{enc_mapped}")),
+                                column: Some(format!("\0?^{local_shadow_key}|{enc_mapped}")),
                             };
                         if !relations.contains(&enc_fact) {
                             relations.push(enc_fact);
@@ -1538,6 +1705,19 @@ impl AstVisitor {
                             relations.push(rel_fact);
                         }
                     }
+                    let local_shadows: Vec<String> = scope
+                        .bindings
+                        .iter()
+                        .filter_map(|b| b.relation.as_ref())
+                        .filter(|rq| {
+                            !(rq.schema.is_none() && cte_names.contains(&rq.name.resolve()))
+                        })
+                        .map(|rq| match &rq.schema {
+                            Some(s) => format!("{}.{}", s.resolve(), rq.name.resolve()),
+                            None => rq.name.resolve(),
+                        })
+                        .collect();
+                    let shadow_prefix = local_shadows.join(";");
                     for (enc_binding, enc_ctes) in &enclosing_bindings {
                         let Some(ref enc_qname) = enc_binding.relation else {
                             continue;
@@ -1548,10 +1728,15 @@ impl AstVisitor {
                             continue;
                         }
                         let enc_mapped = enc_binding.map_column(&col_name);
+                        let col_spec = if shadow_prefix.is_empty() {
+                            format!("\0?*{enc_mapped}")
+                        } else {
+                            format!("\0?^{shadow_prefix}|{enc_mapped}")
+                        };
                         let enc_fact =
                             crate::_internal::analysis::facts::RoutineRelationReferenceFact {
                                 relation: enc_qname.clone(),
-                                column: Some(format!("\0?*{enc_mapped}")),
+                                column: Some(col_spec),
                             };
                         if !relations.contains(&enc_fact) {
                             relations.push(enc_fact);

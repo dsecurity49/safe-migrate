@@ -223,12 +223,17 @@ impl Resolver {
                         .cloned()
                         .collect();
                     for id in schema_all {
-                        let (_, bare_part) =
-                            crate::_internal::analysis::graph::DependencyGraph::split_routine_signature(
-                                &id,
-                            );
-                        let arg_suffix =
-                            id.name.strip_prefix(bare_part).unwrap_or("()").to_string();
+                        let arg_suffix = state
+                            .local
+                            .functions
+                            .get(&id)
+                            .and_then(|ov| match ov {
+                                crate::_internal::model::function::FunctionOverlay::Present(st) => {
+                                    Some(format!("({})", st.signature_arg_identities().join(",")))
+                                }
+                                _ => None,
+                            })
+                            .unwrap_or_else(|| "()".to_string());
                         if seen_arg_lists.insert(arg_suffix) {
                             if first_schema.is_none() {
                                 first_schema = Some(schema.to_string());
@@ -250,10 +255,8 @@ impl Resolver {
                     ObjectId::new(first.schema.clone(), format!("{bare_name}(\0ambiguous)"))
                 }
                 [] => {
-                    if let [only] = all_kinds.as_slice() {
-                        only.clone()
-                    } else if all_kinds.len() > 1 {
-                        ObjectId::new(base_schema, format!("{bare_name}(\0ambiguous)"))
+                    if !all_kinds.is_empty() {
+                        ObjectId::new(base_schema, format!("{bare_name}(\0not_found)"))
                     } else {
                         Self::resolve_in_namespace(
                             name,
@@ -266,19 +269,73 @@ impl Resolver {
                 }
             };
         }
-        let signature = params
+        let all_unmarked =
+            !params.is_empty() && params.iter().all(|p| p.starts_with("\0unmarked:"));
+        let normalized_params: Vec<String> = params
             .iter()
-            .map(|param| Self::routine_arg_identity(param, state))
-            .collect::<Vec<_>>()
-            .join(",");
-        let object_name = format!("{}({signature})", name.name.resolve());
-        Self::resolve_in_namespace(
+            .map(|param| {
+                let raw = param.strip_prefix("\0unmarked:").unwrap_or(param);
+                Self::routine_arg_identity(raw, state)
+            })
+            .collect();
+        let signature = normalized_params.join(",");
+        let bare_name = name.name.resolve();
+        let object_name = format!("{bare_name}({signature})");
+        let input_resolved = Self::resolve_in_namespace(
             name,
             object_name,
             state,
             AnalysisState::routine_is_present,
             AnalysisState::routine_search_path,
-        )
+        );
+        if all_unmarked {
+            let schemas: Vec<String> = if let Some(ref s) = name.schema {
+                vec![s.resolve()]
+            } else {
+                state
+                    .routine_search_path()
+                    .into_iter()
+                    .filter_map(|e| e.searched_schema().map(str::to_string))
+                    .collect()
+            };
+            let mut all_arg_match = None;
+            for schema in schemas {
+                let base = ObjectId::new(schema, bare_name.clone());
+                for id in state.routine_overloads_under_matching(&base, expected) {
+                    if let Some(crate::_internal::model::function::FunctionOverlay::Present(st)) =
+                        state.local.functions.get(id)
+                        && st.routine_kind
+                            == crate::_internal::model::function::RoutineKind::Procedure
+                        && st.parameters.iter().any(|p| p.mode.is_output())
+                    {
+                        let all_tys: Vec<String> = st
+                            .parameters
+                            .iter()
+                            .map(|p| Self::routine_arg_identity(&p.ty, state))
+                            .collect();
+                        if all_tys == normalized_params {
+                            all_arg_match = Some(id.clone());
+                            break;
+                        }
+                    }
+                }
+                if all_arg_match.is_some() {
+                    break;
+                }
+            }
+            if let Some(proc_id) = all_arg_match {
+                let input_exists = matches!(
+                    state.local.functions.get(&input_resolved),
+                    Some(crate::_internal::model::function::FunctionOverlay::Present(st))
+                        if expected(st.routine_kind)
+                );
+                if input_exists && input_resolved != proc_id {
+                    return ObjectId::new(proc_id.schema, format!("{bare_name}(\0ambiguous)"));
+                }
+                return proc_id;
+            }
+        }
+        input_resolved
     }
 
     fn resolve_constraint_index_name(name: &QualifiedName, table: &ObjectId) -> ObjectId {

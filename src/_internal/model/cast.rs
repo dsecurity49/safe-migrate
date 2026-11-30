@@ -468,6 +468,23 @@ impl CastCatalogue {
                 updated.push(cloned);
             }
         }
+        let mut remapped_deps = BTreeMap::new();
+        for ((dep_src, dep_dst), reqs) in std::mem::take(&mut self.cast_dependencies) {
+            let new_key = (
+                remap(&dep_src).unwrap_or(dep_src),
+                remap(&dep_dst).unwrap_or(dep_dst),
+            );
+            let new_reqs = reqs
+                .into_iter()
+                .map(|(r_src, r_dst)| {
+                    (
+                        remap(&r_src).unwrap_or(r_src),
+                        remap(&r_dst).unwrap_or(r_dst),
+                    )
+                })
+                .collect();
+            remapped_deps.insert(new_key, new_reqs);
+        }
         let mut changed = !updated.is_empty();
         for (s, t) in to_remove {
             self.remove_cast(&s, &t);
@@ -475,6 +492,7 @@ impl CastCatalogue {
         for entry in updated {
             self.insert_cast(entry);
         }
+        self.cast_dependencies = remapped_deps;
         if !self.full_coverage {
             let mut new_implicit = BTreeMap::new();
             for (src, targets) in std::mem::take(&mut self.implicit) {
@@ -532,6 +550,23 @@ impl CastCatalogue {
                 updated.push(cloned);
             }
         }
+        let mut remapped_deps = BTreeMap::new();
+        for ((dep_src, dep_dst), reqs) in std::mem::take(&mut self.cast_dependencies) {
+            let new_key = (
+                remap_type(&dep_src).unwrap_or(dep_src),
+                remap_type(&dep_dst).unwrap_or(dep_dst),
+            );
+            let new_reqs = reqs
+                .into_iter()
+                .map(|(r_src, r_dst)| {
+                    (
+                        remap_type(&r_src).unwrap_or(r_src),
+                        remap_type(&r_dst).unwrap_or(r_dst),
+                    )
+                })
+                .collect();
+            remapped_deps.insert(new_key, new_reqs);
+        }
         let mut changed = !updated.is_empty();
         for (s, t) in to_remove {
             self.remove_cast(&s, &t);
@@ -539,6 +574,7 @@ impl CastCatalogue {
         for entry in updated {
             self.insert_cast(entry);
         }
+        self.cast_dependencies = remapped_deps;
         if !self.full_coverage {
             let mut new_implicit = BTreeMap::new();
             for (src, targets) in std::mem::take(&mut self.implicit) {

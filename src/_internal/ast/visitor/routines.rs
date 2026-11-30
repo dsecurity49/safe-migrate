@@ -161,7 +161,7 @@ impl AstVisitor {
                             .find_map(ast::PrefixExpr::cast)
                             .map(|pe| pe.syntax().text().to_string())
                     })
-                    .and_then(|raw| raw.replace([' ', '\t', '\n'], "").parse::<f64>().ok());
+                    .and_then(|raw| Self::parse_sql_numeric_f64(&raw));
                 crate::_internal::analysis::facts::FuncOptionFact::Cost(value)
             }
             ast::FuncOption::RowsFuncOption(f) => {
@@ -174,7 +174,7 @@ impl AstVisitor {
                             .find_map(ast::PrefixExpr::cast)
                             .map(|pe| pe.syntax().text().to_string())
                     })
-                    .and_then(|raw| raw.replace([' ', '\t', '\n'], "").parse::<f64>().ok());
+                    .and_then(|raw| Self::parse_sql_numeric_f64(&raw));
                 crate::_internal::analysis::facts::FuncOptionFact::Rows(value)
             }
             ast::FuncOption::SetFuncOption(f) => {
@@ -775,6 +775,10 @@ impl AstVisitor {
                         if !relations.contains(&rel_fact) {
                             relations.push(rel_fact);
                         }
+                        let local_shadow_key = match &rel_qname.schema {
+                            Some(s) => format!("{}.{}", s.resolve(), rel_qname.name.resolve()),
+                            None => rel_qname.name.resolve(),
+                        };
                         for (enc_binding, enc_ctes) in &enclosing_bindings {
                             let Some(ref enc_qname) = enc_binding.relation else {
                                 continue;
@@ -788,7 +792,7 @@ impl AstVisitor {
                             let enc_fact =
                                 crate::_internal::analysis::facts::RoutineRelationReferenceFact {
                                     relation: enc_qname.clone(),
-                                    column: Some(format!("\0?*{enc_mapped}")),
+                                    column: Some(format!("\0?^{local_shadow_key}|{enc_mapped}")),
                                 };
                             if !relations.contains(&enc_fact) {
                                 relations.push(enc_fact);
@@ -798,6 +802,7 @@ impl AstVisitor {
                 }
             } else if !scope.unknown
                 && scope.bindings.is_empty()
+                && enclosing_bindings.is_empty()
                 && !any_enclosing_select_has_from(&select)
             {
                 for name_ref in select.syntax().descendants().filter_map(ast::NameRef::cast) {
@@ -871,6 +876,19 @@ impl AstVisitor {
                             relations.push(rel_fact);
                         }
                     }
+                    let local_shadows: Vec<String> = scope
+                        .bindings
+                        .iter()
+                        .filter_map(|b| b.relation.as_ref())
+                        .filter(|rq| {
+                            !(rq.schema.is_none() && cte_names.contains(&rq.name.resolve()))
+                        })
+                        .map(|rq| match &rq.schema {
+                            Some(s) => format!("{}.{}", s.resolve(), rq.name.resolve()),
+                            None => rq.name.resolve(),
+                        })
+                        .collect();
+                    let shadow_prefix = local_shadows.join(";");
                     for (enc_binding, enc_ctes) in &enclosing_bindings {
                         let Some(ref enc_qname) = enc_binding.relation else {
                             continue;
@@ -881,10 +899,19 @@ impl AstVisitor {
                             continue;
                         }
                         let enc_mapped = enc_binding.map_column(&col_name);
+                        let col_spec = if shadow_prefix.is_empty() {
+                            if enclosing_bindings.len() == 1 && !param_names.contains(&col_name) {
+                                enc_mapped
+                            } else {
+                                format!("\0?~{enc_mapped}")
+                            }
+                        } else {
+                            format!("\0?^{shadow_prefix}|{enc_mapped}")
+                        };
                         let enc_fact =
                             crate::_internal::analysis::facts::RoutineRelationReferenceFact {
                                 relation: enc_qname.clone(),
-                                column: Some(format!("\0?*{enc_mapped}")),
+                                column: Some(col_spec),
                             };
                         if !relations.contains(&enc_fact) {
                             relations.push(enc_fact);
@@ -974,7 +1001,7 @@ impl AstVisitor {
                         }
                     }
                 }
-                if !scope.unknown && !scope.bindings.is_empty() {
+                if !scope.bindings.is_empty() {
                     for name_ref in dml_syntax.descendants().filter_map(ast::NameRef::cast) {
                         if has_intermediate_dml_or_select(name_ref.syntax(), dml_syntax)
                             || field_children.contains(name_ref.syntax())
@@ -993,7 +1020,7 @@ impl AstVisitor {
                         let is_shadowable = param_names.contains(&col_name)
                             || cte_names.contains(&col_name)
                             || binding_aliases.contains(&col_name);
-                        if scope.bindings.len() == 1 {
+                        if !scope.unknown && scope.bindings.len() == 1 {
                             let Some(ref b_qname) = scope.bindings[0].relation else {
                                 continue;
                             };
@@ -1162,18 +1189,34 @@ impl AstVisitor {
                 match insert.insert_source() {
                     Some(ast::InsertSource::DefaultValues(_)) => {}
                     Some(ast::InsertSource::SelectVariant(ast::SelectVariant::Values(values))) => {
-                        let max_cols = values
-                            .row_list()
-                            .map(|rl| rl.rows().map(|r| r.exprs().count()).max().unwrap_or(0))
-                            .unwrap_or(0);
-                        for pos in 0..max_cols {
-                            let pos_fact =
+                        let has_field_star = values
+                            .syntax()
+                            .descendants()
+                            .filter_map(ast::FieldExpr::cast)
+                            .any(|fe| fe.star_token().is_some());
+                        if has_field_star {
+                            let star_fact =
                                 crate::_internal::analysis::facts::RoutineRelationReferenceFact {
                                     relation: rel_qname.clone(),
-                                    column: Some(format!("\0?*\0@{pos}")),
+                                    column: Some("\0*".to_string()),
                                 };
-                            if !relations.contains(&pos_fact) {
-                                relations.push(pos_fact);
+                            if !relations.contains(&star_fact) {
+                                relations.push(star_fact);
+                            }
+                        } else {
+                            let max_cols = values
+                                .row_list()
+                                .map(|rl| rl.rows().map(|r| r.exprs().count()).max().unwrap_or(0))
+                                .unwrap_or(0);
+                            for pos in 0..max_cols {
+                                let pos_fact =
+                                    crate::_internal::analysis::facts::RoutineRelationReferenceFact {
+                                        relation: rel_qname.clone(),
+                                        column: Some(format!("\0?*\0@{pos}")),
+                                    };
+                                if !relations.contains(&pos_fact) {
+                                    relations.push(pos_fact);
+                                }
                             }
                         }
                     }
@@ -1545,7 +1588,7 @@ impl AstVisitor {
                             name: Self::path_ref_to_qualified_name(&path).unwrap_or_else(|| {
                                 QualifiedName::new(None, Ident::new("unknown".to_string(), false))
                             }),
-                            params: Self::extract_signature_params(sig.param_list()),
+                            params: Self::extract_procedure_signature_params(sig.param_list()),
                         })
                     })
                     .collect::<Vec<_>>()
@@ -1601,8 +1644,9 @@ impl AstVisitor {
     pub(super) fn extract_alter_procedure(node: &ast::AlterProcedure) -> Option<StatementFact> {
         let path = node.procedure_sig()?.procedure_name_ref()?.path_ref()?;
         let name = Self::path_ref_to_qualified_name(&path)?;
-        let params =
-            Self::extract_signature_params(node.procedure_sig().and_then(|sig| sig.param_list()));
+        let params = Self::extract_procedure_signature_params(
+            node.procedure_sig().and_then(|sig| sig.param_list()),
+        );
 
         let action = node.action().and_then(|a| match a {
             ast::AlterProcedureAction::ProcedureRenameTo(rt) => {
@@ -1668,7 +1712,7 @@ impl AstVisitor {
                             name: Self::path_ref_to_qualified_name(&path).unwrap_or_else(|| {
                                 QualifiedName::new(None, Ident::new("unknown".to_string(), false))
                             }),
-                            params: Self::extract_signature_params(sig.param_list()),
+                            params: Self::extract_procedure_signature_params(sig.param_list()),
                         })
                     })
                     .collect::<Vec<_>>()
@@ -1682,6 +1726,29 @@ impl AstVisitor {
                 cascade: Self::is_cascade(node.drop_behavior()),
             },
         ))
+    }
+
+    pub(super) fn extract_procedure_signature_params(
+        params: Option<ast::ParamList>,
+    ) -> Vec<String> {
+        let Some(params) = params else {
+            return vec!["\0omitted".to_string()];
+        };
+        let direct = params.params().collect::<Vec<_>>();
+        let any_explicit_mode = direct.iter().any(|p| p.mode().is_some());
+        if any_explicit_mode {
+            return Self::extract_signature_params(Some(params));
+        }
+        direct
+            .into_iter()
+            .map(|param| {
+                let raw = param
+                    .func_type()
+                    .map(|ty| ty.syntax().text().to_string())
+                    .unwrap_or_else(|| "unknown".to_string());
+                format!("\0unmarked:{raw}")
+            })
+            .collect()
     }
 
     pub(super) fn extract_signature_params(params: Option<ast::ParamList>) -> Vec<String> {
@@ -1720,7 +1787,7 @@ impl AstVisitor {
             .unwrap_or_default()
     }
 
-    fn folds_ordered_variadic(
+    pub(super) fn folds_ordered_variadic(
         direct: &[squawk_syntax::ast::Param],
         ordered: &[squawk_syntax::ast::Param],
     ) -> bool {
@@ -1739,240 +1806,5 @@ impl AstVisitor {
             == ordered[0]
                 .func_type()
                 .map(|ty| ty.syntax().text().to_string())
-    }
-
-    /// Extract an aggregate's signature, kind, and direct-argument count.
-    pub(super) fn extract_create_aggregate(node: &ast::CreateAggregate) -> Option<StatementFact> {
-        let name = Self::path_to_qualified_name(&node.aggregate_name()?.path()?)?;
-        let attributes = Self::extract_attribute_list(node.attribute_list());
-        let hypothetical = attributes.iter().any(|attribute| {
-            attribute.name.eq_ignore_ascii_case("hypothetical")
-                && !matches!(
-                    attribute
-                        .value
-                        .as_deref()
-                        .unwrap_or("")
-                        .trim()
-                        .to_ascii_lowercase()
-                        .as_str(),
-                    "false" | "f" | "0"
-                )
-        });
-        let (params, kind, direct_count) = if let Some(params) = node.param_list() {
-            let direct_params = params.params().collect::<Vec<_>>();
-            let ordered_params = params
-                .aggregate_order_by()
-                .into_iter()
-                .flat_map(|order_by| order_by.params())
-                .collect::<Vec<_>>();
-            let fold_ordered = Self::folds_ordered_variadic(&direct_params, &ordered_params);
-            let direct = direct_params
-                .iter()
-                .map(Self::extract_param)
-                .collect::<Vec<_>>();
-            let ordered = ordered_params
-                .iter()
-                .map(Self::extract_param)
-                .collect::<Vec<_>>();
-            let kind = if ordered.is_empty() {
-                crate::_internal::model::aggregate::AggregateKind::Normal
-            } else if hypothetical {
-                crate::_internal::model::aggregate::AggregateKind::Hypothetical
-            } else {
-                crate::_internal::model::aggregate::AggregateKind::OrderedSet
-            };
-            let direct_count = direct.len();
-            let params = if fold_ordered {
-                direct
-            } else {
-                direct.into_iter().chain(ordered).collect()
-            };
-            (params, kind, direct_count)
-        } else {
-            let params = attributes
-                .iter()
-                .find(|attribute| attribute.name.eq_ignore_ascii_case("basetype"))
-                .filter(|attribute| {
-                    !matches!(
-                        attribute
-                            .value
-                            .as_deref()
-                            .unwrap_or("")
-                            .to_ascii_lowercase()
-                            .as_str(),
-                        "any" | "*"
-                    )
-                })
-                .map(|attribute| {
-                    vec![crate::_internal::analysis::facts::ParamFact {
-                        mode: crate::_internal::analysis::facts::ParamModeFact::In,
-                        name: None,
-                        ty: attribute.value.clone().unwrap_or_default(),
-                        default: None,
-                    }]
-                })
-                .unwrap_or_default();
-            let direct_count = params.len();
-            (
-                params,
-                crate::_internal::model::aggregate::AggregateKind::Normal,
-                direct_count,
-            )
-        };
-        Some(StatementFact::CreateAggregate(
-            crate::_internal::analysis::facts::CreateAggregateFact {
-                name,
-                or_replace: node.or_replace().is_some(),
-                params,
-                kind,
-                direct_count,
-                // The parser keeps the transition functions, state type, and
-                // initial condition as attribute options. Recording them keeps
-                // the definition honest about what it knows, so the state's
-                // limits follow from the fact rather than from a blanket
-                // statement that the whole definition was discarded.
-                definition: attributes
-                    .into_iter()
-                    .map(
-                        |attribute| crate::_internal::analysis::facts::AggregateOptionFact {
-                            name: attribute.name,
-                            value: attribute.value.unwrap_or_default(),
-                        },
-                    )
-                    .collect(),
-            },
-        ))
-    }
-
-    pub(super) fn extract_alter_aggregate(node: &ast::AlterAggregate) -> Option<StatementFact> {
-        let aggregate = node.aggregate()?;
-        let name = Self::path_ref_to_qualified_name(&aggregate.path_ref()?)?;
-        let params = Self::extract_signature_params(aggregate.param_list());
-        let action = match node.action()? {
-            ast::AlterAggregateAction::AggregateRenameTo(rename) => {
-                let to = Self::path_to_qualified_name(&rename.aggregate_name()?.path()?)?
-                    .name
-                    .resolve();
-                crate::_internal::analysis::facts::AlterFunctionAction::Rename {
-                    from: name.name.resolve(),
-                    to,
-                }
-            }
-            ast::AlterAggregateAction::OwnerTo(owner) => {
-                crate::_internal::analysis::facts::AlterFunctionAction::OwnerChange(
-                    Self::extract_role(&owner.role_ref()?),
-                )
-            }
-            ast::AlterAggregateAction::SetSchema(set_schema) => {
-                crate::_internal::analysis::facts::AlterFunctionAction::SchemaChange {
-                    new_schema: Self::resolve_ast_identifier(&set_schema.schema_ref()?),
-                }
-            }
-        };
-        Some(StatementFact::AlterAggregate(
-            crate::_internal::analysis::facts::AlterAggregateFact {
-                name,
-                params,
-                action,
-            },
-        ))
-    }
-
-    pub(super) fn extract_drop_aggregate(node: &ast::DropAggregate) -> Option<StatementFact> {
-        let signatures = node
-            .aggregates()
-            .filter_map(|aggregate| {
-                Some(crate::_internal::analysis::facts::FunctionSigFact {
-                    name: Self::path_ref_to_qualified_name(&aggregate.path_ref()?)?,
-                    params: Self::extract_signature_params(aggregate.param_list()),
-                })
-            })
-            .collect();
-        Some(StatementFact::DropAggregate(
-            crate::_internal::analysis::facts::DropAggregateFact {
-                signatures,
-                if_exists: node.if_exists().is_some(),
-                cascade: Self::is_cascade(node.drop_behavior()),
-            },
-        ))
-    }
-
-    pub(super) fn extract_alter_routine(node: &ast::AlterRoutine) -> Option<StatementFact> {
-        let sig = node.routine_sig()?;
-        let path = sig.routine_name_ref()?.path_ref()?;
-        let name = Self::path_ref_to_qualified_name(&path)?;
-        let params = Self::extract_signature_params(sig.param_list());
-
-        let action = node.action().and_then(|a| match a {
-            ast::AlterRoutineAction::RoutineRenameTo(rt) => {
-                let new_name = Self::resolve_name(rt.routine_name()?.path()?.segment()?);
-                Some(
-                    crate::_internal::analysis::facts::AlterFunctionAction::Rename {
-                        from: name.name.resolve(),
-                        to: new_name,
-                    },
-                )
-            }
-            ast::AlterRoutineAction::OwnerTo(ot) => Some(
-                crate::_internal::analysis::facts::AlterFunctionAction::OwnerChange(
-                    Self::extract_role(&ot.role_ref()?),
-                ),
-            ),
-            ast::AlterRoutineAction::SetSchema(ss) => Some(
-                crate::_internal::analysis::facts::AlterFunctionAction::SchemaChange {
-                    new_schema: Self::resolve_ast_identifier(&ss.schema_ref()?),
-                },
-            ),
-            ast::AlterRoutineAction::DependsOnExtension(de) => Some(
-                crate::_internal::analysis::facts::AlterFunctionAction::DependsOnExtension {
-                    extension: Self::resolve_ast_identifier(&de.extension_ref()?),
-                },
-            ),
-            ast::AlterRoutineAction::NoDependsOnExtension(nde) => Some(
-                crate::_internal::analysis::facts::AlterFunctionAction::NoDependsOnExtension {
-                    extension: Self::resolve_ast_identifier(&nde.extension_ref()?),
-                },
-            ),
-            ast::AlterRoutineAction::FuncOptionList(ol) => Some(
-                crate::_internal::analysis::facts::AlterFunctionAction::OptionsChange(
-                    ol.options()
-                        .map(|o| Self::extract_func_option(&o))
-                        .collect(),
-                ),
-            ),
-        });
-
-        Some(StatementFact::AlterRoutine(
-            crate::_internal::analysis::facts::AlterRoutineFact {
-                name,
-                params,
-                action: action?,
-            },
-        ))
-    }
-
-    pub(super) fn extract_drop_routine(node: &ast::DropRoutine) -> Option<StatementFact> {
-        let signatures = node
-            .routine_sig_list()
-            .map(|sl| {
-                sl.routine_sigs()
-                    .filter_map(|sig| {
-                        let path = sig.routine_name_ref()?.path_ref()?;
-                        Some(crate::_internal::analysis::facts::FunctionSigFact {
-                            name: Self::path_ref_to_qualified_name(&path)?,
-                            params: Self::extract_signature_params(sig.param_list()),
-                        })
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-
-        Some(StatementFact::DropRoutine(
-            crate::_internal::analysis::facts::DropRoutineFact {
-                signatures,
-                if_exists: node.if_exists().is_some(),
-                cascade: Self::is_cascade(node.drop_behavior()),
-            },
-        ))
     }
 }

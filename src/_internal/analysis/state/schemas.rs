@@ -44,7 +44,7 @@ impl AnalysisState {
     /// synchronizer's namespace record. Nothing is tainted here: an unresolved
     /// entry only makes an answer uncertain when a lookup actually resolves
     /// past it (`path_shadows`), which is where the taint belongs.
-    pub(super) fn refresh_role_sensitive_search_path(&mut self) {
+    pub(crate) fn refresh_role_sensitive_search_path(&mut self) {
         let template = self.local.search_path_template.clone();
         let mut effective: Vec<SearchPathEntry> = Vec::new();
         for entry in template {

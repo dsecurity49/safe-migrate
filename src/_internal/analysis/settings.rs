@@ -90,6 +90,9 @@ pub(crate) fn validate_routine_enum_guc(key: &str, raw: &str) -> GucEnumCheck {
             "postgres" | "postgres_verbose" | "sql_standard" | "iso_8601"
         ),
         "datestyle" => {
+            if lower_val.trim().is_empty() {
+                return GucEnumCheck::Valid;
+            }
             let mut style: Option<&str> = None;
             let mut order: Option<&str> = None;
             let mut any_tok = false;
@@ -336,7 +339,7 @@ pub(crate) fn validate_routine_enum_guc(key: &str, raw: &str) -> GucEnumCheck {
                                 return None;
                             }
                             let sec = after_sec[..s_len].parse::<u32>().ok()?;
-                            if sec >= 60 {
+                            if sec > 60 {
                                 return None;
                             }
                             cur = &after_sec[s_len..];

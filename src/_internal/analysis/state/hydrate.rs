@@ -780,7 +780,74 @@ impl AnalysisState {
         }
         state.hydrate_range_type_references(&catalog_search_path);
         state.hydrate_statistics_expression_dependencies(&baseline_statistics_routines);
+        state.hydrate_cast_dependencies();
         state
+    }
+
+    fn hydrate_cast_dependencies(&mut self) {
+        if !self.local.casts.has_full_cast_coverage() {
+            return;
+        }
+        let entries = self.local.casts.entries();
+        for entry in entries {
+            let mut required_casts = Vec::new();
+            match &entry.method {
+                crate::_internal::model::cast::CastEntryMethod::WithoutFunction => {}
+                crate::_internal::model::cast::CastEntryMethod::WithInout => {
+                    let src_base = self.unwrap_domain_to_base(entry.source.clone());
+                    let dst_base = self.unwrap_domain_to_base(entry.target.clone());
+                    if matches!(src_base.as_str(), "text" | "character varying")
+                        && let Some(in_dep) =
+                            self.resolve_binary_coercible_cast_dependency(&entry.source, "text")
+                    {
+                        required_casts.push(in_dep);
+                    }
+                    if matches!(dst_base.as_str(), "text" | "character varying")
+                        && let Some(out_dep) =
+                            self.resolve_binary_coercible_cast_dependency("text", &entry.target)
+                        && !required_casts.contains(&out_dep)
+                    {
+                        required_casts.push(out_dep);
+                    }
+                }
+                crate::_internal::model::cast::CastEntryMethod::WithFunction(Some(func_id)) => {
+                    if let Some(crate::_internal::model::function::FunctionOverlay::Present(
+                        fn_state,
+                    )) = self.local.functions.get(func_id)
+                        && let Some(first_arg) = fn_state.arg_types.first()
+                    {
+                        if let Some(in_dep) =
+                            self.resolve_binary_coercible_cast_dependency(&entry.source, first_arg)
+                        {
+                            required_casts.push(in_dep);
+                        }
+                        if let Some(out_dep) = self.resolve_binary_coercible_cast_dependency(
+                            &fn_state.return_type,
+                            &entry.target,
+                        ) && !required_casts.contains(&out_dep)
+                        {
+                            required_casts.push(out_dep);
+                        }
+                    } else if let Some((_, raw_args)) = func_id.name.split_once('(')
+                        && let Some(inner) = raw_args.strip_suffix(')')
+                        && let Some(first_arg) = inner.split(',').next().map(str::trim)
+                        && !first_arg.is_empty()
+                        && let Some(in_dep) =
+                            self.resolve_binary_coercible_cast_dependency(&entry.source, first_arg)
+                    {
+                        required_casts.push(in_dep);
+                    }
+                }
+                crate::_internal::model::cast::CastEntryMethod::WithFunction(None) => {}
+            }
+            if !required_casts.is_empty() {
+                self.local.casts.set_cast_dependencies(
+                    &entry.source,
+                    &entry.target,
+                    required_casts,
+                );
+            }
+        }
     }
 
     fn hydrate_statistics_expression_dependencies(

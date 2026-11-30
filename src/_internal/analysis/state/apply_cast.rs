@@ -119,7 +119,7 @@ impl AnalysisState {
         ty
     }
 
-    fn resolve_binary_coercible_cast_dependency(
+    pub(in crate::_internal::analysis::state) fn resolve_binary_coercible_cast_dependency(
         &self,
         from: &str,
         to: &str,
@@ -587,6 +587,12 @@ impl AnalysisState {
                                         "third argument of cast function must be type boolean"
                                             .to_string(),
                                     );
+                                }
+                                if let Some(in_dep) = self.resolve_binary_coercible_cast_dependency(
+                                    &cast.source_type,
+                                    parsed_args[0],
+                                ) {
+                                    required_casts.push(in_dep);
                                 }
                                 self.taint(
                                     EvidenceCode::UnsupportedSemantics,

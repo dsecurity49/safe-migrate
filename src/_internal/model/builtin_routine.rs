@@ -374,6 +374,7 @@ pub(crate) fn is_builtin_pg_catalog_srf_routine(name: &str) -> bool {
             | "ts_token_type"
             | "ts_stat"
             | "txid_snapshot_xip"
+            | "pg_snapshot_xip"
             | "pg_ls_dir"
             | "pg_get_keywords"
             | "pg_show_all_settings"
@@ -513,9 +514,11 @@ pub(crate) fn resolve_builtin_pg_catalog_cast_routine(
             "text" => BuiltinCastRoutineResolution::Scalar {
                 return_type: "text",
             },
-            "bytea" => BuiltinCastRoutineResolution::Scalar {
-                return_type: "bytea",
-            },
+            "bytea" if pg_version_num.is_none_or(|v| v >= 180_000) => {
+                BuiltinCastRoutineResolution::Scalar {
+                    return_type: "bytea",
+                }
+            }
             _ => BuiltinCastRoutineResolution::NoMatchingSignature,
         },
         ("length", [arg]) => match *arg {

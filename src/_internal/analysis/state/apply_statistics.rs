@@ -371,10 +371,21 @@ impl AnalysisState {
                     Some(signature) if self.routine_is_present(signature) => {
                         (signature.clone(), None)
                     }
-                    _ => match self.unique_routine_named(&routine.name) {
-                        Some(unique) => (unique, None),
-                        None => (routine.name.clone(), Some(routine.name.clone())),
-                    },
+                    _ => {
+                        let same_schema_overloads: Vec<ObjectId> = self
+                            .routine_overloads_under(&routine.name)
+                            .cloned()
+                            .collect();
+                        if same_schema_overloads.len() == 1 {
+                            (same_schema_overloads[0].clone(), None)
+                        } else if routine.name.inferred_schema
+                            && let Some(unique) = self.unique_routine_named(&routine.name)
+                        {
+                            (unique, None)
+                        } else {
+                            (routine.name.clone(), Some(routine.name.clone()))
+                        }
+                    }
                 };
                 self.local
                     .graph
@@ -733,16 +744,16 @@ impl AnalysisState {
         if !num.is_finite() || num < 0.0 {
             return None;
         }
-        let factor_kb: f64 = match unit {
-            "" => default_factor_kb,
-            "kB" => 1.0,
-            "B" => 1.0 / 1024.0,
-            "MB" => 1024.0,
-            "GB" => 1024.0 * 1024.0,
-            "TB" => 1024.0 * 1024.0 * 1024.0,
+        let kb = match unit {
+            "" => num * default_factor_kb,
+            "B" => num.round_ties_even() / 1024.0,
+            "kB" => (num * 1024.0).round_ties_even() / 1024.0,
+            "MB" => (num * 1024.0).round_ties_even(),
+            "GB" => (num * 1024.0).round_ties_even() * 1024.0,
+            "TB" => (num * 1024.0).round_ties_even() * 1024.0 * 1024.0,
             _ => return None,
         };
-        Some(num * factor_kb)
+        Some(kb)
     }
 
     pub(in crate::_internal::analysis::state) fn parse_buffer_usage_limit_kb(
@@ -925,7 +936,10 @@ impl AnalysisState {
                         if !analyzable_targets.contains(&target.table_id) {
                             analyzable_targets.push(target.table_id.clone());
                         }
-                        if !target.only {
+                        let expand_descendants = !target.only
+                            && (rel.partition_by.is_some()
+                                || self.pg_version().num().is_none_or(|v| v >= 180_000));
+                        if expand_descendants {
                             for desc in self.inherited_descendants(&target.table_id) {
                                 if !analyzable_targets.contains(&desc) {
                                     analyzable_targets.push(desc);

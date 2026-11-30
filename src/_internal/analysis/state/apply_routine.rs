@@ -1084,12 +1084,18 @@ impl AnalysisState {
                 }
             }
             AlterFunctionAction::Rename { to, .. } => {
-                let signature = function
-                    .id
-                    .name
-                    .find('(')
-                    .map(|index| &function.id.name[index..])
-                    .unwrap_or("");
+                let signature = self
+                    .existing_routine(&function.id)
+                    .map(|st| format!("({})", st.signature_arg_identities().join(",")))
+                    .unwrap_or_else(|| {
+                        let (_, bare) = DependencyGraph::split_routine_signature(&function.id);
+                        function
+                            .id
+                            .name
+                            .strip_prefix(bare)
+                            .unwrap_or("")
+                            .to_string()
+                    });
                 let new_id = ObjectId::new(function.id.schema.clone(), format!("{to}{signature}"));
                 if let Err(result) = self.validate_function_move(&function.id, &new_id) {
                     return result;
@@ -1136,7 +1142,7 @@ impl AnalysisState {
                 FunctionOverlay::Present(state)
                     if expected(state.routine_kind)
                         && id.schema == name.schema
-                        && DependencyGraph::split_routine_signature(id).1 == name.name =>
+                        && state.bare_name() == name.name =>
                 {
                     Some(id)
                 }
@@ -1212,6 +1218,15 @@ impl AnalysisState {
             if let Some(bare) = id.name.strip_suffix("(\0ambiguous)") {
                 return MutationResult::conflict(format!(
                     "function name \"{}.{}\" is not unique",
+                    id.schema, bare
+                ));
+            }
+            if let Some(bare) = id.name.strip_suffix("(\0not_found)") {
+                if function.if_exists {
+                    continue;
+                }
+                return MutationResult::conflict(format!(
+                    "could not find a function named \"{}.{}\"",
                     id.schema, bare
                 ));
             }
@@ -1609,6 +1624,12 @@ impl AnalysisState {
                 procedure.id.schema, bare
             ));
         }
+        if let Some(bare) = procedure.id.name.strip_suffix("(\0not_found)") {
+            return MutationResult::conflict(format!(
+                "could not find a procedure named \"{}.{}\"",
+                procedure.id.schema, bare
+            ));
+        }
         match self.routine_lookup(&procedure.id, |kind| kind == RoutineKind::Procedure) {
             RoutineLookup::Present => {}
             RoutineLookup::WrongKind => {
@@ -1627,12 +1648,18 @@ impl AnalysisState {
 
         match &procedure.action {
             AlterFunctionAction::Rename { to, .. } => {
-                let signature = procedure
-                    .id
-                    .name
-                    .find('(')
-                    .map(|index| &procedure.id.name[index..])
-                    .unwrap_or("");
+                let signature = self
+                    .existing_routine(&procedure.id)
+                    .map(|st| format!("({})", st.signature_arg_identities().join(",")))
+                    .unwrap_or_else(|| {
+                        let (_, bare) = DependencyGraph::split_routine_signature(&procedure.id);
+                        procedure
+                            .id
+                            .name
+                            .strip_prefix(bare)
+                            .unwrap_or("")
+                            .to_string()
+                    });
                 let new_id = ObjectId::new(procedure.id.schema.clone(), format!("{to}{signature}"));
                 if let Err(result) = self.validate_function_move(&procedure.id, &new_id) {
                     return result;
@@ -1702,6 +1729,15 @@ impl AnalysisState {
             if let Some(bare) = id.name.strip_suffix("(\0ambiguous)") {
                 return MutationResult::conflict(format!(
                     "procedure name \"{}.{}\" is not unique",
+                    id.schema, bare
+                ));
+            }
+            if let Some(bare) = id.name.strip_suffix("(\0not_found)") {
+                if procedure.if_exists {
+                    continue;
+                }
+                return MutationResult::conflict(format!(
+                    "could not find a procedure named \"{}.{}\"",
                     id.schema, bare
                 ));
             }

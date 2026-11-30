@@ -17,10 +17,68 @@ use crate::_internal::analysis::mutations::{
 use crate::_internal::analysis::state::AnalysisState;
 
 impl Resolver {
+    fn state_with_routine_options_search_path(
+        options: &[crate::_internal::analysis::facts::FuncOptionFact],
+        state: &AnalysisState,
+    ) -> Option<AnalysisState> {
+        let is_string_body = options.iter().any(|opt| {
+            matches!(
+                opt,
+                crate::_internal::analysis::facts::FuncOptionFact::As { .. }
+            )
+        });
+        if !is_string_body {
+            return None;
+        }
+        let mut modified = None;
+        for opt in options {
+            match opt {
+                crate::_internal::analysis::facts::FuncOptionFact::Set {
+                    name,
+                    value,
+                    from_current_or_default,
+                } if name.eq_ignore_ascii_case("search_path") => {
+                    let st = modified.get_or_insert_with(|| state.clone());
+                    if *from_current_or_default {
+                        if value.is_none() {
+                            st.local.search_path_template =
+                                st.local.default_search_path_template.clone();
+                        }
+                    } else if let Some(raw) = value {
+                        let schemas: Vec<String> = raw
+                            .split(',')
+                            .map(|part| {
+                                let t = part.trim();
+                                t.strip_prefix('"')
+                                    .and_then(|s| s.strip_suffix('"'))
+                                    .map(|s| s.replace("\"\"", "\""))
+                                    .unwrap_or_else(|| t.trim_matches('\'').to_ascii_lowercase())
+                            })
+                            .filter(|s| !s.is_empty())
+                            .collect();
+                        st.local.search_path_template = schemas;
+                    }
+                    st.refresh_role_sensitive_search_path();
+                }
+                crate::_internal::analysis::facts::FuncOptionFact::Reset(target)
+                    if target.eq_ignore_ascii_case("search_path")
+                        || target.eq_ignore_ascii_case("all") =>
+                {
+                    let st = modified.get_or_insert_with(|| state.clone());
+                    st.local.search_path_template = st.local.default_search_path_template.clone();
+                    st.refresh_role_sensitive_search_path();
+                }
+                _ => {}
+            }
+        }
+        modified
+    }
+
     pub(super) fn resolve_create_function(
         fact: &CreateFunctionFact,
         state: &AnalysisState,
     ) -> Mutation {
+        let val_state = Self::state_with_routine_options_search_path(&fact.options, state);
         Mutation::CreateFunction(CreateFunctionMutation {
             id: Self::resolve_function_id(&fact.name, &fact.params, state),
             or_replace: fact.or_replace,
@@ -33,7 +91,7 @@ impl Resolver {
             ),
             validation_dependencies: Self::resolve_routine_body_dependencies(
                 &fact.validation_dependencies,
-                state,
+                val_state.as_ref().unwrap_or(state),
             ),
         })
     }
@@ -78,6 +136,7 @@ impl Resolver {
         fact: &CreateProcedureFact,
         state: &AnalysisState,
     ) -> Mutation {
+        let val_state = Self::state_with_routine_options_search_path(&fact.options, state);
         Mutation::CreateProcedure(CreateProcedureMutation {
             id: Self::resolve_function_id(&fact.name, &fact.params, state),
             or_replace: fact.or_replace,
@@ -89,7 +148,7 @@ impl Resolver {
             ),
             validation_dependencies: Self::resolve_routine_body_dependencies(
                 &fact.validation_dependencies,
-                state,
+                val_state.as_ref().unwrap_or(state),
             ),
         })
     }
@@ -260,7 +319,13 @@ impl Resolver {
             .iter()
             .cloned()
             .map(|mut signature| {
-                if signature.params.len() == 1 && signature.params[0] == "\0omitted" {
+                let is_omitted = signature.params.len() == 1 && signature.params[0] == "\0omitted";
+                let all_unmarked = !signature.params.is_empty()
+                    && signature
+                        .params
+                        .iter()
+                        .all(|p| p.starts_with("\0unmarked:"));
+                if is_omitted || all_unmarked {
                     let resolved = Self::resolve_routine_lookup_name_filtered(
                         &signature.name,
                         &signature.params,
@@ -269,28 +334,33 @@ impl Resolver {
                     );
                     if resolved.name.ends_with("(\0ambiguous)") {
                         signature.params = vec!["\0ambiguous".to_string()];
+                    } else if resolved.name.ends_with("(\0not_found)") {
+                        signature.params = vec!["\0not_found".to_string()];
+                    } else if let Some(
+                        crate::_internal::model::function::FunctionOverlay::Present(st),
+                    ) = state.local.functions.get(&resolved)
+                    {
+                        signature.params = st.signature_arg_identities();
+                    } else if is_omitted {
+                        signature.params = Vec::new();
                     } else {
-                        let (_, bare_part) =
-                            crate::_internal::analysis::graph::DependencyGraph::split_routine_signature(
-                                &resolved,
-                            );
-                        let inner = resolved
-                            .name
-                            .strip_prefix(bare_part)
-                            .and_then(|s| s.strip_prefix('('))
-                            .and_then(|s| s.strip_suffix(')'))
-                            .unwrap_or("");
-                        signature.params = if inner.is_empty() {
-                            Vec::new()
-                        } else {
-                            inner.split(',').map(|s| s.trim().to_string()).collect()
-                        };
+                        signature.params = signature
+                            .params
+                            .into_iter()
+                            .map(|param| {
+                                let raw = param.strip_prefix("\0unmarked:").unwrap_or(&param);
+                                Self::routine_arg_identity(raw, state)
+                            })
+                            .collect();
                     }
                 } else {
                     signature.params = signature
                         .params
                         .into_iter()
-                        .map(|param| Self::routine_arg_identity(&param, state))
+                        .map(|param| {
+                            let raw = param.strip_prefix("\0unmarked:").unwrap_or(&param);
+                            Self::routine_arg_identity(raw, state)
+                        })
                         .collect();
                 }
                 signature

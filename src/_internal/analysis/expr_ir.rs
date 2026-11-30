@@ -29,29 +29,45 @@ pub(crate) enum ExprIr {
 impl ExprIr {
     /// Returns referenced unqualified columns when the expression conversion is
     /// complete. Callers must retain conservative evidence for `None`.
-    pub(crate) fn known_referenced_columns(&self) -> BTreeSet<String> {
-        fn collect_known(expression: &ExprIr, columns: &mut BTreeSet<String>) {
+    pub(crate) fn known_referenced_columns_for_table(
+        &self,
+        table_name: Option<&str>,
+    ) -> BTreeSet<String> {
+        fn collect_known(
+            expression: &ExprIr,
+            table_name: Option<&str>,
+            columns: &mut BTreeSet<String>,
+        ) {
             match expression {
                 ExprIr::Literal(_) | ExprIr::Sentinel(_) | ExprIr::Omitted => {}
                 ExprIr::ColumnRef(column) => {
                     columns.insert(column.clone());
                 }
+                ExprIr::FunctionCall { name, args } if name == "<field>" => {
+                    if let [ExprIr::ColumnRef(tbl), ExprIr::Literal(col)] = args.as_slice()
+                        && table_name.is_none_or(|t| t == tbl)
+                    {
+                        columns.insert(col.clone());
+                    } else if let Some(first) = args.first() {
+                        collect_known(first, table_name, columns);
+                    }
+                }
                 ExprIr::FunctionCall { args, .. } => {
                     for argument in args {
-                        collect_known(argument, columns);
+                        collect_known(argument, table_name, columns);
                     }
                 }
                 ExprIr::BinaryOp { left, right, .. } => {
-                    collect_known(left, columns);
-                    collect_known(right, columns);
+                    collect_known(left, table_name, columns);
+                    collect_known(right, table_name, columns);
                 }
                 ExprIr::Cast { expr, .. } | ExprIr::UnaryOp { expr, .. } => {
-                    collect_known(expr, columns);
+                    collect_known(expr, table_name, columns);
                 }
             }
         }
         let mut columns = BTreeSet::new();
-        collect_known(self, &mut columns);
+        collect_known(self, table_name, &mut columns);
         columns
     }
 

@@ -567,11 +567,7 @@ impl AnalysisState {
                 Self::remapped_type_display(&function.return_type, &rename.new_id, schema_changed)
             });
             let effective_args = new_arg_types.as_deref().unwrap_or(&function.arg_types);
-            let base_name = function_id
-                .name
-                .split_once('(')
-                .map(|(name, _)| name)
-                .unwrap_or(&function_id.name);
+            let base_name = function.bare_name();
             let mut new_function_id = ObjectId::new(
                 &function_id.schema,
                 format!("{}({})", base_name, effective_args.join(",")),
@@ -1365,51 +1361,56 @@ impl AnalysisState {
                     }
                 }
                 AlterTypeActionMutation::DropAttribute { name, cascade, .. } => {
-                    let typed_set: HashSet<ObjectId> = typed_tables
-                        .iter()
-                        .map(|id| self.local.graph.resolve_rename(id).clone())
-                        .collect();
-                    let dropped_contributions: std::collections::HashMap<ObjectId, u32> =
-                        typed_tables
-                            .iter()
-                            .map(|tbl_id| {
-                                let resolved = self.local.graph.resolve_rename(tbl_id);
-                                let is_direct_typed =
-                                    self.local.relations.get(tbl_id).is_some_and(|ov| {
-                                        matches!(
-                                            ov,
-                                            RelationOverlay::Present(rel)
-                                                if rel.of_type.as_ref().is_some_and(|of_ty| {
-                                                    self.local.graph.resolve_rename(of_ty)
-                                                        == &alter.id
-                                                })
-                                        )
-                                    });
-                                let count = if is_direct_typed {
-                                    1
+                    let mut dropped_set: HashSet<ObjectId> = HashSet::new();
+                    let mut dropped_contributions: std::collections::HashMap<ObjectId, u32> =
+                        std::collections::HashMap::new();
+                    for _ in 0..=typed_tables.len() {
+                        let mut changed = false;
+                        for tbl_id in &typed_tables {
+                            let resolved = self.local.graph.resolve_rename(tbl_id).clone();
+                            let is_direct_typed =
+                                self.local.relations.get(tbl_id).is_some_and(|ov| {
+                                    matches!(
+                                        ov,
+                                        RelationOverlay::Present(rel)
+                                            if rel.of_type.as_ref().is_some_and(|of_ty| {
+                                                self.local.graph.resolve_rename(of_ty)
+                                                    == &alter.id
+                                            })
+                                    )
+                                });
+                            let count = if is_direct_typed {
+                                1
+                            } else {
+                                self.local
+                                    .graph
+                                    .inheritance_parents_of(&resolved)
+                                    .into_iter()
+                                    .filter(|p| dropped_set.contains(*p))
+                                    .count() as u32
+                            };
+                            dropped_contributions.insert(tbl_id.clone(), count);
+                            let survives = self.local.relations.get(tbl_id).is_some_and(|ov| {
+                                if let RelationOverlay::Present(rel) = ov
+                                    && let Some(prov) = rel.column_inheritance.get(name)
+                                {
+                                    prov.is_local || prov.parent_count > count
                                 } else {
-                                    self.local
-                                        .graph
-                                        .inheritance_parents_of(resolved)
-                                        .into_iter()
-                                        .filter(|p| typed_set.contains(*p))
-                                        .count() as u32
-                                };
-                                (tbl_id.clone(), count)
-                            })
-                            .collect();
+                                    false
+                                }
+                            });
+                            if !survives && dropped_set.insert(resolved) {
+                                changed = true;
+                            }
+                        }
+                        if !changed {
+                            break;
+                        }
+                    }
                     for tbl_id in &typed_tables {
                         let contrib = dropped_contributions.get(tbl_id).copied().unwrap_or(1);
-                        let survives = self.local.relations.get(tbl_id).is_some_and(|ov| {
-                            if let RelationOverlay::Present(rel) = ov
-                                && let Some(prov) = rel.column_inheritance.get(name)
-                            {
-                                prov.is_local || prov.parent_count > contrib
-                            } else {
-                                false
-                            }
-                        });
-                        if survives {
+                        let resolved = self.local.graph.resolve_rename(tbl_id);
+                        if !dropped_set.contains(resolved) {
                             self.snapshot_relation(tbl_id);
                             if let Some(RelationOverlay::Present(rel)) =
                                 self.local.relations.get_mut(tbl_id)

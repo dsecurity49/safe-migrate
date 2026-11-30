@@ -479,10 +479,18 @@ impl Resolver {
                         .or_else(|| {
                             // The argument types did not resolve, but a lone routine
                             // of this name is still the one PostgreSQL picked.
-                            state.unique_routine_named(&ObjectId::new(
-                                name.schema.clone(),
-                                name.name.clone(),
-                            ))
+                            let same_schema: Vec<_> =
+                                state.routine_overloads_under(&name).cloned().collect();
+                            if same_schema.len() == 1 {
+                                Some(same_schema[0].clone())
+                            } else if name.inferred_schema {
+                                state.unique_routine_named(&ObjectId::new(
+                                    name.schema.clone(),
+                                    name.name.clone(),
+                                ))
+                            } else {
+                                None
+                            }
                         }),
                 }
             })
@@ -519,6 +527,65 @@ impl Resolver {
                 };
                 if !resolved.contains(&item) {
                     resolved.push(item);
+                }
+                continue;
+            }
+            if let Some(guarded) = dep.column.as_deref().and_then(|c| c.strip_prefix("\0?^")) {
+                let (shadows_raw, candidate_raw) = guarded.split_once('|').unwrap_or(("", guarded));
+                let mut shadowed = false;
+                let mut shadow_incomplete = false;
+                for sh in shadows_raw.split(';').filter(|s| !s.is_empty()) {
+                    let sh_qname = match sh.split_once('.') {
+                        Some((sc, nm)) => QualifiedName::new(
+                            Some(crate::_internal::ast::identifiers::Ident::new(sc, true)),
+                            crate::_internal::ast::identifiers::Ident::new(nm, true),
+                        ),
+                        None => QualifiedName::new(
+                            None,
+                            crate::_internal::ast::identifiers::Ident::new(sh, true),
+                        ),
+                    };
+                    let sh_id = Self::resolve_relation_lookup_name(&sh_qname, state);
+                    if state.relation_columns_complete(&sh_id)
+                        && let Some(sh_cols) = state.relation_columns(&sh_id)
+                    {
+                        if sh_cols.iter().any(|c| c.name == candidate_raw) {
+                            shadowed = true;
+                            break;
+                        }
+                    } else {
+                        shadow_incomplete = true;
+                    }
+                }
+                if shadowed {
+                    continue;
+                }
+                if !shadow_incomplete
+                    && state.relation_columns_complete(&rel_id)
+                    && let Some(cols) = state.relation_columns(&rel_id)
+                {
+                    if let Some(col_name) = cols
+                        .iter()
+                        .find(|c| c.name == candidate_raw)
+                        .map(|c| c.name.clone())
+                    {
+                        let item =
+                            crate::_internal::analysis::mutations::RoutineRelationDependency {
+                                relation: rel_id,
+                                column: Some(col_name),
+                            };
+                        if !resolved.contains(&item) {
+                            resolved.push(item);
+                        }
+                    }
+                } else {
+                    let item = crate::_internal::analysis::mutations::RoutineRelationDependency {
+                        relation: rel_id,
+                        column: None,
+                    };
+                    if !resolved.contains(&item) {
+                        resolved.push(item);
+                    }
                 }
                 continue;
             }

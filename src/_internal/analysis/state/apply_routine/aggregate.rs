@@ -3,7 +3,7 @@ use crate::_internal::analysis::evidence::{EvidenceCode, EvidenceScope};
 use crate::_internal::analysis::facts::{
     AlterFunctionAction, FuncOptionFact, ParamModeFact, RetTypeFact,
 };
-use crate::_internal::analysis::graph::{DependencyEdge, DependencyGraph, DependencyKind};
+use crate::_internal::analysis::graph::{DependencyEdge, DependencyKind};
 use crate::_internal::analysis::mutations::{
     AlterAggregateMutation, AlterFunctionMutation, AlterProcedureMutation, AlterRoutineMutation,
     CreateAggregateMutation, DropAggregateMutation, DropRoutineMutation,
@@ -468,9 +468,7 @@ impl AnalysisState {
         let bare = &name.name;
         if !name.inferred_schema {
             let in_schema = self.local.functions.iter().any(|(id, overlay)| {
-                matches!(overlay, FunctionOverlay::Present(_))
-                    && id.schema == name.schema
-                    && DependencyGraph::split_routine_signature(id).1 == bare
+                matches!(overlay, FunctionOverlay::Present(state) if id.schema == name.schema && state.bare_name() == bare)
             }) || matches!(
                 self.local.types.get(&ObjectId::new(&name.schema, bare)),
                 Some(TypeOverlay::Present(_))
@@ -852,10 +850,10 @@ impl AnalysisState {
             .functions
             .iter()
             .filter_map(|(id, overlay)| {
-                if !matches!(overlay, FunctionOverlay::Present(_)) {
+                let FunctionOverlay::Present(state) = overlay else {
                     return None;
-                }
-                let (id_schema, id_bare) = DependencyGraph::split_routine_signature(id);
+                };
+                let (id_schema, id_bare) = (id.schema.as_str(), state.bare_name());
                 if id_bare != bare_name {
                     return None;
                 }
@@ -1196,11 +1194,25 @@ impl AnalysisState {
                     | "minvfunc"
                     | "mfinalfunc"
             ) && let Some(routine_id) = if key == "finalfunc" {
-                resolved_finalfunc_id
-                    .cloned()
-                    .or_else(|| self.resolve_unique_routine_by_name(attr.value.trim()))
+                resolved_finalfunc_id.cloned().or_else(|| {
+                    let raw = attr.value.trim();
+                    let bare = raw.rsplit_once('.').map_or(raw, |(_, b)| b);
+                    (!crate::_internal::model::builtin_routine::is_builtin_pg_catalog_routine_for_version(
+                        &Self::normalize_sql_identifier(bare),
+                        self.pg_version().num(),
+                    ))
+                    .then(|| self.resolve_unique_routine_by_name(raw))
+                    .flatten()
+                })
             } else {
-                self.resolve_unique_routine_by_name(attr.value.trim())
+                let raw = attr.value.trim();
+                let bare = raw.rsplit_once('.').map_or(raw, |(_, b)| b);
+                (!crate::_internal::model::builtin_routine::is_builtin_pg_catalog_routine_for_version(
+                    &Self::normalize_sql_identifier(bare),
+                    self.pg_version().num(),
+                ))
+                .then(|| self.resolve_unique_routine_by_name(raw))
+                .flatten()
             } {
                 self.local.graph.add_edge(DependencyEdge::new(
                     aggregate.id.clone(),
@@ -1220,6 +1232,12 @@ impl AnalysisState {
         if let Some(bare) = routine.id.name.strip_suffix("(\0ambiguous)") {
             return MutationResult::conflict(format!(
                 "routine name \"{}.{}\" is not unique",
+                routine.id.schema, bare
+            ));
+        }
+        if let Some(bare) = routine.id.name.strip_suffix("(\0not_found)") {
+            return MutationResult::conflict(format!(
+                "could not find a routine named \"{}.{}\"",
                 routine.id.schema, bare
             ));
         }
@@ -1309,6 +1327,15 @@ impl AnalysisState {
             if let Some(bare) = id.name.strip_suffix("(\0ambiguous)") {
                 return MutationResult::conflict(format!(
                     "routine name \"{}.{}\" is not unique",
+                    id.schema, bare
+                ));
+            }
+            if let Some(bare) = id.name.strip_suffix("(\0not_found)") {
+                if routine.if_exists {
+                    continue;
+                }
+                return MutationResult::conflict(format!(
+                    "could not find a routine named \"{}.{}\"",
                     id.schema, bare
                 ));
             }

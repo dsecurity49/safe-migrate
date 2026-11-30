@@ -1752,17 +1752,32 @@ fn evidence_audit_f01_to_f23_and_coderabbit_regressions() {
         assert!(!v.iter().any(|x| x.rule_id == "chain-conflict"), "{v:?}");
 
         let mut st_dep = setup_state();
-        let v_dep = engine
+        let v_setup = engine
             .analyze(
                 "CREATE TYPE public.b1;
+                 CREATE FUNCTION public.b1_in(cstring) RETURNS public.b1 LANGUAGE internal IMMUTABLE STRICT AS 'int4in';
+                 CREATE FUNCTION public.b1_out(public.b1) RETURNS cstring LANGUAGE internal IMMUTABLE STRICT AS 'int4out';
+                 CREATE TYPE public.b1 (INPUT = public.b1_in, OUTPUT = public.b1_out, INTERNALLENGTH = 4, PASSEDBYVALUE);
                  CREATE TYPE public.b2;
+                 CREATE FUNCTION public.b2_in(cstring) RETURNS public.b2 LANGUAGE internal IMMUTABLE STRICT AS 'int4in';
+                 CREATE FUNCTION public.b2_out(public.b2) RETURNS cstring LANGUAGE internal IMMUTABLE STRICT AS 'int4out';
+                 CREATE TYPE public.b2 (INPUT = public.b2_in, OUTPUT = public.b2_out, INTERNALLENGTH = 4, PASSEDBYVALUE);
                  CREATE TYPE public.b3;
+                 CREATE FUNCTION public.b3_in(cstring) RETURNS public.b3 LANGUAGE internal IMMUTABLE STRICT AS 'int4in';
+                 CREATE FUNCTION public.b3_out(public.b3) RETURNS cstring LANGUAGE internal IMMUTABLE STRICT AS 'int4out';
+                 CREATE TYPE public.b3 (INPUT = public.b3_in, OUTPUT = public.b3_out, INTERNALLENGTH = 4, PASSEDBYVALUE);
                  CREATE CAST (public.b1 AS public.b2) WITHOUT FUNCTION AS IMPLICIT;
                  CREATE FUNCTION public.f_b2_b3(public.b2) RETURNS public.b3 LANGUAGE sql IMMUTABLE AS 'SELECT NULL::public.b3';
-                 CREATE CAST (public.b1 AS public.b3) WITH FUNCTION public.f_b2_b3(public.b2);
-                 DROP CAST (public.b1 AS public.b2);",
+                 CREATE CAST (public.b1 AS public.b3) WITH FUNCTION public.f_b2_b3(public.b2);",
                 &mut st_dep,
             )
+            .unwrap();
+        assert!(
+            !v_setup.iter().any(|x| x.rule_id == "chain-conflict"),
+            "cast dependency fixture setup must succeed without chain conflict: {v_setup:?}"
+        );
+        let v_dep = engine
+            .analyze("DROP CAST (public.b1 AS public.b2);", &mut st_dep)
             .unwrap();
         assert!(
             v_dep.iter().any(|x| x.rule_id == "chain-conflict"
@@ -1954,5 +1969,193 @@ fn evidence_audit_f01_to_f23_and_coderabbit_regressions() {
                 "unexpected result for `{sql}`: {v:?}"
             );
         }
+    }
+}
+
+#[test]
+fn coderabbit_pr33_round3_postgres_ground_truth_regressions() {
+    let engine = setup_engine();
+
+    // Thread 1 & 2: Quoted type names containing '(' or '.' in routine signatures and cast endpoints
+    {
+        let mut st = setup_state();
+        let v = engine
+            .analyze(
+                "CREATE TYPE public.\"x(y\" AS ENUM ('a');
+                 CREATE FUNCTION public.f(public.\"x(y\") RETURNS int LANGUAGE sql AS 'SELECT 1';
+                 DROP ROUTINE public.f;
+                 CREATE TYPE public.\"a.b\" AS ENUM ('a');
+                 CREATE CAST (public.\"a.b\" AS text) WITH INOUT;",
+                &mut st,
+            )
+            .unwrap();
+        assert!(!v.iter().any(|x| x.rule_id == "chain-conflict"), "{v:?}");
+    }
+
+    // Thread 3 & 4: Omitted signature wrong-kind IF EXISTS vs non-IF EXISTS, and unmarked OUT procedure args
+    {
+        let mut st = setup_state();
+        let v = engine
+            .analyze(
+                "CREATE FUNCTION public.p(integer) RETURNS integer LANGUAGE sql AS 'SELECT 1';
+                 DROP PROCEDURE IF EXISTS public.p;
+                 CREATE PROCEDURE public.pr(IN x integer, OUT y text) LANGUAGE sql AS 'SELECT $1::text';
+                 ALTER PROCEDURE public.pr(integer, text) RENAME TO pr_renamed;",
+                &mut st,
+            )
+            .unwrap();
+        assert!(!v.iter().any(|x| x.rule_id == "chain-conflict"), "{v:?}");
+
+        let v_err = engine.analyze("DROP PROCEDURE public.p;", &mut st).unwrap();
+        assert!(
+            v_err.iter().any(|x| x.rule_id == "chain-conflict"
+                && x.reason
+                    .contains("could not find a procedure named \"public.p\"")),
+            "{v_err:?}"
+        );
+    }
+
+    // Thread 5, 6, 13, 16, 17: Empty DateStyle, POSIX TZ 60s, work_mem next-smaller-unit rounding, radix underscore, negative COST underscore
+    {
+        let mut st = setup_state();
+        let v = engine
+            .analyze(
+                "CREATE FUNCTION public.f() RETURNS int LANGUAGE sql SET work_mem = '63.4999kB' AS 'SELECT 1';
+                 ALTER FUNCTION public.f() SET DateStyle TO '';
+                 ALTER FUNCTION public.f() SET TimeZone TO 'ABC1:02:60';
+                 CREATE TABLE public.t (a integer, b integer);
+                 CREATE STATISTICS public.s ON a, b FROM public.t;
+                 ALTER STATISTICS public.s SET STATISTICS 0x_10;",
+                &mut st,
+            )
+            .unwrap();
+        assert!(!v.iter().any(|x| x.rule_id == "chain-conflict"), "{v:?}");
+
+        let mut st_cost = setup_state();
+        let v_cost = engine
+            .analyze(
+                "CREATE FUNCTION public.f() RETURNS int LANGUAGE sql COST -1_000 AS 'SELECT 1';",
+                &mut st_cost,
+            )
+            .unwrap();
+        assert!(
+            v_cost.iter().any(
+                |x| x.rule_id == "chain-conflict" && x.reason.contains("COST must be positive")
+            ),
+            "{v_cost:?}"
+        );
+    }
+
+    // Thread 7, 22, 23, 24, 25: UnknownSignature input cast dependency, pg_snapshot_xip SRF, reverse(bytea) PG 17 gate, cast dep rename & hydration
+    {
+        let mut st = setup_state();
+        let v = engine
+            .analyze(
+                "CREATE TYPE public.raw_bytes;
+                 CREATE FUNCTION public.raw_bytes_in(cstring) RETURNS public.raw_bytes LANGUAGE internal IMMUTABLE STRICT AS 'byteain';
+                 CREATE FUNCTION public.raw_bytes_out(public.raw_bytes) RETURNS cstring LANGUAGE internal IMMUTABLE STRICT AS 'byteaout';
+                 CREATE TYPE public.raw_bytes (INPUT = public.raw_bytes_in, OUTPUT = public.raw_bytes_out, INTERNALLENGTH = VARIABLE, STORAGE = EXTENDED);
+                 CREATE CAST (public.raw_bytes AS bytea) WITHOUT FUNCTION AS IMPLICIT;
+                 CREATE CAST (public.raw_bytes AS integer) WITH FUNCTION pg_catalog.get_byte(bytea, integer);
+                 ALTER TYPE public.raw_bytes RENAME TO raw_bytes_v2;",
+                &mut st,
+            )
+            .unwrap();
+        assert!(!v.iter().any(|x| x.rule_id == "chain-conflict"), "{v:?}");
+        let v_drop = engine
+            .analyze("DROP CAST (public.raw_bytes_v2 AS bytea);", &mut st)
+            .unwrap();
+        assert!(
+            v_drop.iter().any(|x| x.rule_id == "chain-conflict"
+                && x.reason.contains("depends on it; use CASCADE")),
+            "{v_drop:?}"
+        );
+
+        let mut st_srf = setup_state();
+        let v_srf = engine
+            .analyze(
+                "CREATE CAST (pg_snapshot AS xid8) WITH FUNCTION pg_catalog.pg_snapshot_xip(pg_snapshot);",
+                &mut st_srf,
+            )
+            .unwrap();
+        assert!(
+            v_srf.iter().any(|x| x.rule_id == "chain-conflict"
+                && x.reason.contains("cast function must not return a set")),
+            "{v_srf:?}"
+        );
+
+        let mut cache_pg17 = synced_cache();
+        cache_pg17.pg_version_num = Some(170_004);
+        let mut st_pg17 = AnalysisState::new(cache_pg17);
+        let v_pg17 = engine
+            .analyze(
+                "CREATE DOMAIN public.d_bytea AS bytea;
+                 CREATE CAST (public.d_bytea AS bytea) WITH FUNCTION pg_catalog.reverse(bytea);",
+                &mut st_pg17,
+            )
+            .unwrap();
+        assert!(
+            v_pg17.iter().any(|x| x.rule_id == "chain-conflict"
+                && x.reason
+                    .contains("function 'pg_catalog.reverse(bytea)' does not exist")),
+            "{v_pg17:?}"
+        );
+    }
+
+    // Thread 8, 9, 10, 11, 12, 14, 15, 18, 19, 20, 21: Statistics qualified exprs, anyenum, routine search_path, FINALFUNC, diamond drop attr, DML/MERGE/LATERAL
+    {
+        let mut st = setup_state();
+        let v = engine
+            .analyze(
+                "CREATE SCHEMA app;
+                 CREATE TABLE app.t (a integer);
+                 CREATE FUNCTION public.f_sp() RETURNS integer LANGUAGE sql SET search_path TO app AS 'SELECT a FROM t';
+                 CREATE FUNCTION public.length(integer) RETURNS integer LANGUAGE sql IMMUTABLE AS 'SELECT $1';
+                 CREATE FUNCTION public.sfunc_t(text, text) RETURNS text LANGUAGE sql IMMUTABLE AS 'SELECT $1';
+                 CREATE AGGREGATE public.agg_t(text) (SFUNC = public.sfunc_t, STYPE = text, FINALFUNC = length);
+                 DROP FUNCTION public.length(integer);
+                 CREATE FUNCTION public.abs(bigint) RETURNS bigint LANGUAGE sql IMMUTABLE AS 'SELECT $1';
+                 CREATE TABLE public.t_stat (t_stat integer, b integer, c integer);
+                 CREATE STATISTICS public.s_stat ON (pg_catalog.abs(t_stat.b)), c FROM public.t_stat;
+                 DROP ROUTINE public.abs(bigint);
+                 ALTER TABLE public.t_stat DROP COLUMN t_stat;
+                 ALTER STATISTICS public.s_stat RENAME TO s_stat_kept;",
+                &mut st,
+            )
+            .unwrap();
+        assert!(!v.iter().any(|x| x.rule_id == "chain-conflict"), "{v:?}");
+
+        let mut st_enum = setup_state();
+        let v_enum = engine
+            .analyze(
+                "CREATE TYPE public.e AS ENUM ('a');
+                 CREATE FUNCTION public.fe(anyenum) RETURNS text LANGUAGE sql IMMUTABLE AS 'SELECT $1::text';
+                 CREATE TABLE public.t (a public.e);
+                 CREATE INDEX idx_t ON public.t ((public.fe(a)));
+                 ALTER TABLE public.t ALTER COLUMN a TYPE text;",
+                &mut st_enum,
+            )
+            .unwrap();
+        assert!(
+            v_enum.iter().any(|x| x.rule_id == "chain-conflict"
+                && x.reason.contains("function public.fe(text) does not exist")),
+            "{v_enum:?}"
+        );
+
+        let mut st_dml = setup_state();
+        let v_dml = engine
+            .analyze(
+                "CREATE TABLE public.t (a integer, b integer);
+                 CREATE TABLE public.u (b integer);
+                 CREATE VIEW public.v AS SELECT t.a FROM public.t CROSS JOIN (SELECT b FROM public.u) s;
+                 ALTER TABLE public.t ALTER COLUMN b TYPE bigint;
+                 CREATE PROCEDURE public.p() LANGUAGE sql BEGIN ATOMIC UPDATE public.t SET a = (SELECT b); END;",
+                &mut st_dml,
+            )
+            .unwrap();
+        assert!(
+            !v_dml.iter().any(|x| x.rule_id == "chain-conflict"),
+            "{v_dml:?}"
+        );
     }
 }
