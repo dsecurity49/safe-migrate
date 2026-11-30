@@ -1799,10 +1799,32 @@ impl DependencyGraph {
 
     /// The schema and bare name of a routine whose identity is `name(arguments)`.
     pub(crate) fn split_routine_signature(routine: &ObjectId) -> (&str, &str) {
-        match routine.name.split_once('(') {
-            Some((name, _)) => (routine.schema.as_str(), name),
-            None => (routine.schema.as_str(), routine.name.as_str()),
-        }
+        let name = if routine.name.ends_with(')') {
+            let bytes = routine.name.as_bytes();
+            let mut depth = 0i32;
+            let mut split_idx = None;
+            for (idx, &b) in bytes.iter().enumerate().rev() {
+                if b == b')' {
+                    depth += 1;
+                } else if b == b'(' {
+                    depth -= 1;
+                    if depth == 0 {
+                        split_idx = Some(idx);
+                        break;
+                    }
+                }
+            }
+            match split_idx {
+                Some(idx) => &routine.name[..idx],
+                None => routine.name.as_str(),
+            }
+        } else {
+            match routine.name.split_once('(') {
+                Some((name, _)) => name,
+                None => routine.name.as_str(),
+            }
+        };
+        (routine.schema.as_str(), name)
     }
 
     /// Views whose body casts to a type.

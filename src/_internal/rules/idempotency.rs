@@ -203,7 +203,29 @@ impl Rule for IdempotencyRule {
             }
             Mutation::DropRoutine(d) if !d.if_exists => {
                 for sig in &d.signatures {
-                    let name = context.state().routine_signature_id(sig).to_string();
+                    let id = if sig.name.schema.is_none()
+                        && !(sig.params.len() == 1
+                            && matches!(sig.params[0].as_str(), "\0ambiguous" | "\0omitted"))
+                    {
+                        let sig_name =
+                            format!("{}({})", sig.name.name.resolve(), sig.params.join(","));
+                        context
+                            .state()
+                            .routine_search_path()
+                            .into_iter()
+                            .filter_map(|e| e.searched_schema().map(str::to_string))
+                            .map(|s| {
+                                crate::_internal::ast::identifiers::ObjectId::new(
+                                    s,
+                                    sig_name.clone(),
+                                )
+                            })
+                            .find(|cand| context.pre_state().functions.contains_key(cand))
+                            .unwrap_or_else(|| context.state().routine_signature_id(sig))
+                    } else {
+                        context.state().routine_signature_id(sig)
+                    };
+                    let name = id.to_string();
                     add_violation(
                         ObjectKind::Function,
                         name.clone(),

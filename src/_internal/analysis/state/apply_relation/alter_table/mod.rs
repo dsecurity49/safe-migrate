@@ -119,13 +119,16 @@ impl AnalysisState {
         let Some((kind, partitioned)) = target else {
             return self.unresolved(EvidenceCode::UnknownObjectState);
         };
+        let partitioned_persistence = partitioned
+            && matches!(
+                alter.action,
+                AlterTableActionMutation::SetPersistence { .. }
+            );
+        if partitioned_persistence && self.pg_version().num().is_none() {
+            return self.unresolved(EvidenceCode::CatalogCoverageIncomplete);
+        }
         if !alter_table_action_permits(&alter.action, &kind, partitioned)
-            || (partitioned
-                && matches!(
-                    alter.action,
-                    AlterTableActionMutation::SetPersistence { .. }
-                )
-                && self.pg_version().num().unwrap_or(180_000) >= 180_000)
+            || (partitioned_persistence && self.pg_version().num().is_some_and(|v| v >= 180_000))
         {
             return MutationResult::conflict(format!(
                 "ALTER action cannot be performed on relation '{}'",
@@ -1728,16 +1731,17 @@ impl AnalysisState {
                     DependencyKind::RoutineUsesRelation {
                         referenced_column: Some(column),
                     } if referenced == &resolved_table && column == name => {
-                        if matches!(
-                            self.local.functions.get(dependent),
+                        match self.local.functions.get(dependent) {
                             Some(crate::_internal::model::function::FunctionOverlay::Present(
-                                _
-                            ))
-                        ) {
-                            known_dependency = true;
-                            if *cascade {
-                                cascade_routine_roots.insert(dependent.clone());
+                                _,
+                            )) => {
+                                known_dependency = true;
+                                if *cascade {
+                                    cascade_routine_roots.insert(dependent.clone());
+                                }
                             }
+                            Some(crate::_internal::model::function::FunctionOverlay::Dropped) => {}
+                            None => unknown_dependency = true,
                         }
                     }
                     DependencyKind::ConstraintDependency {
@@ -1848,15 +1852,19 @@ impl AnalysisState {
                         DependencyKind::RoutineUsesRelation {
                             referenced_column: Some(column),
                         } if referenced == &resolved_table
-                            && cascade_generated_columns.contains(column)
-                            && matches!(
-                                self.local.functions.get(dependent),
-                                Some(crate::_internal::model::function::FunctionOverlay::Present(
-                                    _
-                                ))
-                            ) =>
+                            && cascade_generated_columns.contains(column) =>
                         {
-                            cascade_routine_roots.insert(dependent.clone());
+                            match self.local.functions.get(dependent) {
+                                Some(
+                                    crate::_internal::model::function::FunctionOverlay::Present(_),
+                                ) => {
+                                    cascade_routine_roots.insert(dependent.clone());
+                                }
+                                Some(
+                                    crate::_internal::model::function::FunctionOverlay::Dropped,
+                                ) => {}
+                                None => unknown_dependency = true,
+                            }
                         }
                         DependencyKind::ForeignKey {
                             constraint_name,

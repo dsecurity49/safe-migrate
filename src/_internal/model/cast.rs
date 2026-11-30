@@ -33,6 +33,8 @@ pub(crate) struct CastCatalogue {
     #[serde(skip)]
     entries: BTreeMap<(String, String), CastEntry>,
     #[serde(skip)]
+    cast_dependencies: BTreeMap<(String, String), Vec<(String, String)>>,
+    #[serde(skip)]
     full_coverage: bool,
 }
 
@@ -260,14 +262,39 @@ impl CastCatalogue {
                 self.implicit.remove(from);
             }
         }
-        if self
-            .entries
-            .remove(&(from.to_string(), to.to_string()))
-            .is_some()
-        {
+        let key = (from.to_string(), to.to_string());
+        if self.entries.remove(&key).is_some() {
             removed = true;
         }
+        self.cast_dependencies.remove(&key);
         removed
+    }
+
+    pub(crate) fn set_cast_dependencies(
+        &mut self,
+        source: &str,
+        target: &str,
+        deps: Vec<(String, String)>,
+    ) {
+        let key = (source.to_string(), target.to_string());
+        if deps.is_empty() {
+            self.cast_dependencies.remove(&key);
+        } else {
+            self.cast_dependencies.insert(key, deps);
+        }
+    }
+
+    pub(crate) fn dependent_casts(&self, source: &str, target: &str) -> Vec<(String, String)> {
+        let target_pair = (source.to_string(), target.to_string());
+        self.cast_dependencies
+            .iter()
+            .filter(|(dep_pair, reqs)| {
+                *dep_pair != &target_pair
+                    && self.entries.contains_key(*dep_pair)
+                    && reqs.contains(&target_pair)
+            })
+            .map(|(dep_pair, _)| dep_pair.clone())
+            .collect()
     }
 
     pub(crate) fn casts_using_function(&self, func_id: &ObjectId) -> Vec<(String, String)> {

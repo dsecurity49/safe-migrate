@@ -328,10 +328,7 @@ impl AnalysisState {
         for routine_ref in &create.expression_routines {
             let known = if let Some(ref sig) = routine_ref.signature {
                 self.routine_is_present(sig)
-                    || ((sig.schema == "pg_catalog"
-                        || sig.inferred_schema
-                        || routine_ref.name.inferred_schema)
-                        && self.routine_call_reference_exists(&routine_ref.name))
+                    || self.routine_call_reference_exists(&routine_ref.name)
             } else {
                 self.routine_call_reference_exists(&routine_ref.name)
             };
@@ -371,8 +368,13 @@ impl AnalysisState {
             self.snapshot_graph_full();
             for routine in &create.expression_routines {
                 let (referenced, unresolved_name) = match &routine.signature {
-                    Some(signature) => (signature.clone(), None),
-                    None => (routine.name.clone(), Some(routine.name.clone())),
+                    Some(signature) if self.routine_is_present(signature) => {
+                        (signature.clone(), None)
+                    }
+                    _ => match self.unique_routine_named(&routine.name) {
+                        Some(unique) => (unique, None),
+                        None => (routine.name.clone(), Some(routine.name.clone())),
+                    },
                 };
                 self.local
                     .graph
@@ -651,13 +653,13 @@ impl AnalysisState {
         raw: &str,
         default_factor_kb: f64,
         pg_version_num: Option<u32>,
-    ) -> Option<u64> {
+    ) -> Option<f64> {
         let trimmed = raw.trim();
         let is_quoted = (trimmed.starts_with('\'') && trimmed.ends_with('\''))
             || (trimmed.starts_with('"') && trimmed.ends_with('"'));
         let s = trimmed.trim_matches('\'').trim_matches('"').trim();
         if s == "0" {
-            return Some(0);
+            return Some(0.0);
         }
         let allow_pg16_sql_literal = !is_quoted && pg_version_num.unwrap_or(180_000) >= 160_000;
         let allow_underscore = allow_pg16_sql_literal;
@@ -711,8 +713,22 @@ impl AnalysisState {
                 return None;
             }
             let cleaned = s[..idx].replace('_', "");
-            let val: f64 = cleaned.parse().ok()?;
-            (val, s[idx..].trim())
+            if is_quoted && cleaned.starts_with('0') && cleaned.len() > 1 {
+                let int_end = cleaned.find('.').unwrap_or(cleaned.len());
+                if cleaned[..int_end].bytes().any(|b| matches!(b, b'8' | b'9')) {
+                    return None;
+                }
+                if !cleaned.contains('.') {
+                    let val = u64::from_str_radix(&cleaned, 8).ok()? as f64;
+                    (val, s[idx..].trim())
+                } else {
+                    let val: f64 = cleaned.parse().ok()?;
+                    (val, s[idx..].trim())
+                }
+            } else {
+                let val: f64 = cleaned.parse().ok()?;
+                (val, s[idx..].trim())
+            }
         };
         if !num.is_finite() || num < 0.0 {
             return None;
@@ -726,14 +742,15 @@ impl AnalysisState {
             "TB" => 1024.0 * 1024.0 * 1024.0,
             _ => return None,
         };
-        Some((num * factor_kb).round() as u64)
+        Some(num * factor_kb)
     }
 
     pub(in crate::_internal::analysis::state) fn parse_buffer_usage_limit_kb(
         &self,
         raw: &str,
     ) -> Option<u64> {
-        let kb = Self::parse_memory_value_with_default_unit_kb(raw, 1.0, self.pg_version().num())?;
+        let kb = Self::parse_memory_value_with_default_unit_kb(raw, 1.0, self.pg_version().num())?
+            .round_ties_even() as u64;
         if kb == 0 || (128..=16_777_216).contains(&kb) {
             Some(kb)
         } else {
@@ -749,19 +766,24 @@ impl AnalysisState {
         let pg_ver = self.pg_version().num();
         match key {
             "work_mem" => Self::parse_memory_value_with_default_unit_kb(raw, 1.0, pg_ver)
-                .is_some_and(|kb| (64..=2_147_483_647).contains(&kb)),
+                .is_some_and(|kb| {
+                    let rounded = kb.round_ties_even() as u64;
+                    (64..=2_147_483_647).contains(&rounded)
+                }),
             "maintenance_work_mem" => {
                 let min_kb = if pg_ver.unwrap_or(180_000) >= 170_000 {
                     64
                 } else {
                     1024
                 };
-                Self::parse_memory_value_with_default_unit_kb(raw, 1.0, pg_ver)
-                    .is_some_and(|kb| (min_kb..=2_147_483_647).contains(&kb))
+                Self::parse_memory_value_with_default_unit_kb(raw, 1.0, pg_ver).is_some_and(|kb| {
+                    let rounded = kb.round_ties_even() as u64;
+                    (min_kb..=2_147_483_647).contains(&rounded)
+                })
             }
             "temp_buffers" => Self::parse_memory_value_with_default_unit_kb(raw, 8.0, pg_ver)
                 .is_some_and(|kb| {
-                    let blocks = (kb as f64 / 8.0).round() as u64;
+                    let blocks = (kb / 8.0).round_ties_even() as u64;
                     (100..=1_073_741_823).contains(&blocks)
                 }),
             _ => false,
@@ -900,7 +922,16 @@ impl AnalysisState {
                                 }
                             }
                         }
-                        analyzable_targets.push(target.table_id.clone());
+                        if !analyzable_targets.contains(&target.table_id) {
+                            analyzable_targets.push(target.table_id.clone());
+                        }
+                        if !target.only {
+                            for desc in self.inherited_descendants(&target.table_id) {
+                                if !analyzable_targets.contains(&desc) {
+                                    analyzable_targets.push(desc);
+                                }
+                            }
+                        }
                     }
                 }
                 Some(crate::_internal::model::relation::RelationOverlay::Dropped) => {

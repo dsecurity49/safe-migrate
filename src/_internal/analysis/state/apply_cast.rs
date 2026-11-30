@@ -119,6 +119,26 @@ impl AnalysisState {
         ty
     }
 
+    fn resolve_binary_coercible_cast_dependency(
+        &self,
+        from: &str,
+        to: &str,
+    ) -> Option<(String, String)> {
+        let from_canon = self.canonical_cast_type(from);
+        let to_canon = self.canonical_cast_type(to);
+        if from_canon == to_canon {
+            return None;
+        }
+        let from_base = self.unwrap_domain_to_base(from_canon);
+        if from_base == to_canon {
+            return None;
+        }
+        self.local
+            .casts
+            .is_binary_coercible(&from_base, &to_canon)
+            .then_some((from_base, to_canon))
+    }
+
     fn cast_type_is_binary_coercible(&mut self, from: &str, to: &str) -> bool {
         let from_canon = self.canonical_cast_type(from);
         let to_canon = self.canonical_cast_type(to);
@@ -337,6 +357,7 @@ impl AnalysisState {
             return result;
         }
         let mut num_args: Option<usize> = Some(0);
+        let mut required_casts: Vec<(String, String)> = Vec::new();
         let entry_method = match &cast.method {
             CastMethodMutation::WithoutFunction => {
                 let src_layout = match self.validate_binary_compatible_cast_type(&cast.source_type)
@@ -422,6 +443,19 @@ impl AnalysisState {
                                     .to_string(),
                             );
                         }
+                        if let Some(in_dep) = self.resolve_binary_coercible_cast_dependency(
+                            &cast.source_type,
+                            &fn_state.arg_types[0],
+                        ) {
+                            required_casts.push(in_dep);
+                        }
+                        if let Some(out_dep) = self.resolve_binary_coercible_cast_dependency(
+                            fn_state.effective_return_type(),
+                            &cast.target_type,
+                        ) && !required_casts.contains(&out_dep)
+                        {
+                            required_casts.push(out_dep);
+                        }
                     }
                     Some(crate::_internal::model::function::FunctionOverlay::Dropped) => {
                         return MutationResult::conflict(format!(
@@ -503,6 +537,21 @@ impl AnalysisState {
                                         "return data type of cast function must match or be binary-coercible to target data type"
                                             .to_string(),
                                     );
+                                }
+                                if let Some(in_dep) = self.resolve_binary_coercible_cast_dependency(
+                                    &cast.source_type,
+                                    parsed_args[0],
+                                ) {
+                                    required_casts.push(in_dep);
+                                }
+                                if let Some(out_dep) = self
+                                    .resolve_binary_coercible_cast_dependency(
+                                        return_type,
+                                        &cast.target_type,
+                                    )
+                                    && !required_casts.contains(&out_dep)
+                                {
+                                    required_casts.push(out_dep);
                                 }
                             }
                             BuiltinCastRoutineResolution::UnknownSignature => {
@@ -609,6 +658,11 @@ impl AnalysisState {
                 context: cast.context,
                 method: entry_method,
             });
+        self.local.casts.set_cast_dependencies(
+            &cast.source_type,
+            &cast.target_type,
+            required_casts,
+        );
         MutationResult::Applied
     }
 
@@ -643,10 +697,26 @@ impl AnalysisState {
             ) {
                 return result;
             }
-            self.snapshot_casts();
-            self.local
+            let dependents = self
+                .local
                 .casts
-                .remove_cast(&cast.source_type, &cast.target_type);
+                .dependent_casts(&cast.source_type, &cast.target_type);
+            if !dependents.is_empty() && !cast.cascade {
+                return MutationResult::conflict(format!(
+                    "cannot drop cast from {} to {} because cast from {} to {} depends on it; use CASCADE",
+                    cast.source_type, cast.target_type, dependents[0].0, dependents[0].1
+                ));
+            }
+            self.snapshot_casts();
+            let mut queue = vec![(cast.source_type.clone(), cast.target_type.clone())];
+            while let Some((src, dst)) = queue.pop() {
+                for dep in self.local.casts.dependent_casts(&src, &dst) {
+                    if !queue.contains(&dep) {
+                        queue.push(dep);
+                    }
+                }
+                self.local.casts.remove_cast(&src, &dst);
+            }
             return MutationResult::Applied;
         }
         if cast.if_exists {

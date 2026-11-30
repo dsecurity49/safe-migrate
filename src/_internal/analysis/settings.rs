@@ -24,12 +24,12 @@ impl<T: Clone> ScopedSetting<T> {
 }
 
 pub(crate) fn parse_guc_boolean(raw: &str) -> Option<bool> {
-    let val = raw
-        .trim()
-        .trim_matches('\'')
-        .trim_matches('"')
-        .trim()
-        .to_ascii_lowercase();
+    let unquoted = raw
+        .strip_prefix('\'')
+        .and_then(|s| s.strip_suffix('\''))
+        .or_else(|| raw.strip_prefix('"').and_then(|s| s.strip_suffix('"')))
+        .unwrap_or(raw);
+    let val = unquoted.to_ascii_lowercase();
     match val.as_str() {
         "1" | "on" => Some(true),
         "0" | "of" | "off" => Some(false),
@@ -94,10 +94,13 @@ pub(crate) fn validate_routine_enum_guc(key: &str, raw: &str) -> GucEnumCheck {
             let mut order: Option<&str> = None;
             let mut any_tok = false;
             let mut ok = true;
-            for tok in lower_val
-                .split(|c: char| c == ',' || c.is_ascii_whitespace())
-                .filter(|s| !s.is_empty())
-            {
+            for raw_item in lower_val.split(',') {
+                let item = raw_item.trim();
+                let tok = item.trim_matches('"').trim();
+                if tok.is_empty() {
+                    ok = false;
+                    break;
+                }
                 any_tok = true;
                 match tok {
                     "iso" | "sql" | "postgres" | "german" => {
@@ -114,14 +117,28 @@ pub(crate) fn validate_routine_enum_guc(key: &str, raw: &str) -> GucEnumCheck {
                         }
                         order = Some("ymd");
                     }
-                    "dmy" | "european" => {
+                    "dmy" => {
                         if order.is_some_and(|prev| prev != "dmy") {
                             ok = false;
                             break;
                         }
                         order = Some("dmy");
                     }
-                    "mdy" | "us" | "noneuropean" => {
+                    "mdy" | "us" => {
+                        if order.is_some_and(|prev| prev != "mdy") {
+                            ok = false;
+                            break;
+                        }
+                        order = Some("mdy");
+                    }
+                    _ if tok.starts_with("euro") && "european".starts_with(tok) => {
+                        if order.is_some_and(|prev| prev != "dmy") {
+                            ok = false;
+                            break;
+                        }
+                        order = Some("dmy");
+                    }
+                    _ if tok.starts_with("noneuro") && "noneuropean".starts_with(tok) => {
                         if order.is_some_and(|prev| prev != "mdy") {
                             ok = false;
                             break;
@@ -232,7 +249,10 @@ pub(crate) fn validate_routine_enum_guc(key: &str, raw: &str) -> GucEnumCheck {
                     .is_ok_and(|h| (-167.0..=167.0).contains(&h))
             {
                 true
-            } else if let Some((region, city)) = lower_val.split_once('/') {
+            } else if !lower_val.contains(',')
+                && !lower_val.starts_with('<')
+                && let Some((region, city)) = lower_val.split_once('/')
+            {
                 if !matches!(
                     region,
                     "africa"
@@ -258,7 +278,129 @@ pub(crate) fn validate_routine_enum_guc(key: &str, raw: &str) -> GucEnumCheck {
                     return GucEnumCheck::ValidRequiresRuntimeTzDb;
                 }
             } else {
-                false
+                fn parse_posix_tz_name(s: &str) -> Option<&str> {
+                    if let Some(after) = s.strip_prefix('<') {
+                        let end = after.find('>')?;
+                        let inner = &after[..end];
+                        if inner.is_empty()
+                            || !inner
+                                .chars()
+                                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-'))
+                        {
+                            return None;
+                        }
+                        Some(&after[end + 1..])
+                    } else {
+                        let len = s
+                            .find(|c: char| !c.is_ascii_alphabetic())
+                            .unwrap_or(s.len());
+                        if len < 3 {
+                            return None;
+                        }
+                        Some(&s[len..])
+                    }
+                }
+                fn parse_posix_tz_offset(s: &str) -> Option<&str> {
+                    let rest = s
+                        .strip_prefix('+')
+                        .or_else(|| s.strip_prefix('-'))
+                        .unwrap_or(s);
+                    let h_len = rest
+                        .find(|c: char| !c.is_ascii_digit())
+                        .unwrap_or(rest.len());
+                    if h_len == 0 {
+                        return None;
+                    }
+                    let h = rest[..h_len].parse::<u32>().ok()?;
+                    if h > 167 {
+                        return None;
+                    }
+                    let mut cur = &rest[h_len..];
+                    if let Some(after_colon) = cur.strip_prefix(':') {
+                        let m_len = after_colon
+                            .find(|c: char| !c.is_ascii_digit())
+                            .unwrap_or(after_colon.len());
+                        if m_len == 0 {
+                            return None;
+                        }
+                        let m = after_colon[..m_len].parse::<u32>().ok()?;
+                        if m >= 60 {
+                            return None;
+                        }
+                        cur = &after_colon[m_len..];
+                        if let Some(after_sec) = cur.strip_prefix(':') {
+                            let s_len = after_sec
+                                .find(|c: char| !c.is_ascii_digit())
+                                .unwrap_or(after_sec.len());
+                            if s_len == 0 {
+                                return None;
+                            }
+                            let sec = after_sec[..s_len].parse::<u32>().ok()?;
+                            if sec >= 60 {
+                                return None;
+                            }
+                            cur = &after_sec[s_len..];
+                        }
+                    }
+                    Some(cur)
+                }
+                fn parse_posix_dst_rule_part(part: &str) -> bool {
+                    let (date_part, time_part) = match part.split_once('/') {
+                        Some((d, t)) => (d, Some(t)),
+                        None => (part, None),
+                    };
+                    let date_ok = if let Some(m_rest) = date_part.strip_prefix('m') {
+                        let mut segs = m_rest.split('.');
+                        let m_ok = segs
+                            .next()
+                            .and_then(|s| s.parse::<u32>().ok())
+                            .is_some_and(|m| (1..=12).contains(&m));
+                        let w_ok = segs
+                            .next()
+                            .and_then(|s| s.parse::<u32>().ok())
+                            .is_some_and(|w| (1..=5).contains(&w));
+                        let d_ok = segs
+                            .next()
+                            .and_then(|s| s.parse::<u32>().ok())
+                            .is_some_and(|d| d <= 6);
+                        m_ok && w_ok && d_ok && segs.next().is_none()
+                    } else if let Some(j_rest) = date_part.strip_prefix('j') {
+                        j_rest.parse::<u32>().is_ok_and(|d| (1..=365).contains(&d))
+                    } else {
+                        date_part.parse::<u32>().is_ok_and(|d| d <= 365)
+                    };
+                    if !date_ok {
+                        return false;
+                    }
+                    if let Some(t) = time_part {
+                        parse_posix_tz_offset(t).is_some_and(str::is_empty)
+                    } else {
+                        true
+                    }
+                }
+                (|| -> Option<bool> {
+                    let after_std = parse_posix_tz_name(&lower_val)?;
+                    let after_off = parse_posix_tz_offset(after_std)?;
+                    if after_off.is_empty() {
+                        return Some(true);
+                    }
+                    let after_dst = parse_posix_tz_name(after_off)?;
+                    if after_dst.is_empty() {
+                        return Some(true);
+                    }
+                    let after_dst_off = if after_dst.starts_with(',') {
+                        after_dst
+                    } else {
+                        parse_posix_tz_offset(after_dst)?
+                    };
+                    if after_dst_off.is_empty() {
+                        return Some(true);
+                    }
+                    let rule_str = after_dst_off.strip_prefix(',')?;
+                    let (r1, r2) = rule_str.split_once(',')?;
+                    Some(parse_posix_dst_rule_part(r1) && parse_posix_dst_rule_part(r2))
+                })()
+                .unwrap_or(false)
             }
         }
         _ => true,

@@ -761,6 +761,50 @@ impl AstVisitor {
             .any(|a| ast::GroupByClause::can_cast(a.kind()))
     }
 
+    pub(super) fn name_ref_is_standalone_sort_key(
+        name_ref: &ast::NameRef,
+        select_syntax: &squawk_syntax::SyntaxNode,
+    ) -> bool {
+        name_ref
+            .syntax()
+            .parent()
+            .is_some_and(|p| ast::SortBy::can_cast(p.kind()))
+            && name_ref
+                .syntax()
+                .ancestors()
+                .skip(1)
+                .take_while(|a| a != select_syntax)
+                .any(|a| ast::OrderByClause::can_cast(a.kind()))
+    }
+
+    pub(super) fn collect_enclosing_select_bindings(
+        select_syntax: &squawk_syntax::SyntaxNode,
+        root_syntax: &squawk_syntax::SyntaxNode,
+    ) -> Vec<(AggregateBindingFact, std::collections::HashSet<String>)> {
+        let mut bindings = Vec::new();
+        for anc in select_syntax
+            .ancestors()
+            .skip(1)
+            .take_while(|a| a != root_syntax)
+            .filter_map(ast::Select::cast)
+        {
+            let anc_ctes = Self::visible_cte_names_at(anc.syntax());
+            let mut anc_scope = AggregateScopeFact {
+                bindings: Vec::new(),
+                unknown: false,
+            };
+            if let Some(from) = anc.from_clause() {
+                for item in from.items() {
+                    Self::collect_scope_item(&item, &mut anc_scope);
+                }
+            }
+            for b in anc_scope.bindings {
+                bindings.push((b, anc_ctes.clone()));
+            }
+        }
+        bindings
+    }
+
     pub(super) fn visible_cte_names_at(
         node: &squawk_syntax::SyntaxNode,
     ) -> std::collections::HashSet<String> {
@@ -785,6 +829,14 @@ impl AstVisitor {
             }
             for wc in with_clauses {
                 let is_recursive = wc.recursive_token().is_some();
+                if is_recursive {
+                    for wt in wc.with_tables() {
+                        if let Some(token) = wt.name().and_then(|n| n.syntax().first_token()) {
+                            visible.insert(Self::resolve_identifier_token(token.text()));
+                        }
+                    }
+                    continue;
+                }
                 let enclosing_wt = ancestors
                     .iter()
                     .find(|a| a.parent().as_ref() == Some(wc.syntax()))
@@ -793,13 +845,9 @@ impl AstVisitor {
                     if let Some(ref current_wt) = enclosing_wt
                         && wt.syntax() == current_wt.syntax()
                     {
-                        if is_recursive && let Some(token) = wt.name().and_then(|n| n.ident_token())
-                        {
-                            visible.insert(Self::resolve_identifier_token(token.text()));
-                        }
                         break;
                     }
-                    if let Some(token) = wt.name().and_then(|n| n.ident_token()) {
+                    if let Some(token) = wt.name().and_then(|n| n.syntax().first_token()) {
                         visible.insert(Self::resolve_identifier_token(token.text()));
                     }
                 }
@@ -1285,7 +1333,7 @@ impl AstVisitor {
                         has_unqualified_star = true;
                     }
                     if let Some(as_name) = t.as_name()
-                        && let Some(tok) = as_name.syntax().first_token()
+                        && let Some(tok) = as_name.name().and_then(|n| n.syntax().first_token())
                     {
                         target_aliases.insert(Self::resolve_identifier_token(tok.text()));
                     }
@@ -1378,6 +1426,8 @@ impl AstVisitor {
                     }
                 }
             }
+            let enclosing_bindings =
+                Self::collect_enclosing_select_bindings(select.syntax(), syntax);
             if let Some(rel_qname) = single_binding
                 && !(rel_qname.schema.is_none() && cte_names.contains(&rel_qname.name.resolve()))
             {
@@ -1394,24 +1444,29 @@ impl AstVisitor {
                     let in_select_or_where =
                         Self::name_ref_in_select_or_where(&name_ref, select.syntax());
                     let in_group_by = Self::name_ref_in_group_by(&name_ref, select.syntax());
-                    if cte_names.contains(&col_name)
-                        || (!in_select_or_where
-                            && !in_group_by
-                            && target_aliases.contains(&col_name))
-                        || binding_aliases.contains(&col_name)
+                    let is_standalone_sort_key =
+                        Self::name_ref_is_standalone_sort_key(&name_ref, select.syntax());
+                    if (!in_select_or_where
+                        && !in_group_by
+                        && is_standalone_sort_key
+                        && target_aliases.contains(&col_name))
                         || (!Self::name_ref_is_quoted(&name_ref)
                             && Self::is_sql_special_value_ident(&col_name))
                     {
                         continue;
                     }
                     let mapped_col = single_binding_fact.map_column(&col_name);
-                    let col_ref =
-                        if !in_select_or_where && in_group_by && target_aliases.contains(&col_name)
-                        {
-                            format!("\0?~{mapped_col}")
-                        } else {
-                            mapped_col
-                        };
+                    let is_shadowable = cte_names.contains(&col_name)
+                        || binding_aliases.contains(&col_name)
+                        || (!in_select_or_where
+                            && in_group_by
+                            && target_aliases.contains(&col_name))
+                        || !enclosing_bindings.is_empty();
+                    let col_ref = if is_shadowable {
+                        format!("\0?~{mapped_col}")
+                    } else {
+                        mapped_col
+                    };
                     let rel_fact =
                         crate::_internal::analysis::facts::RoutineRelationReferenceFact {
                             relation: rel_qname.clone(),
@@ -1419,6 +1474,25 @@ impl AstVisitor {
                         };
                     if !relations.contains(&rel_fact) {
                         relations.push(rel_fact);
+                    }
+                    for (enc_binding, enc_ctes) in &enclosing_bindings {
+                        let Some(ref enc_qname) = enc_binding.relation else {
+                            continue;
+                        };
+                        if enc_qname.schema.is_none()
+                            && enc_ctes.contains(&enc_qname.name.resolve())
+                        {
+                            continue;
+                        }
+                        let enc_mapped = enc_binding.map_column(&col_name);
+                        let enc_fact =
+                            crate::_internal::analysis::facts::RoutineRelationReferenceFact {
+                                relation: enc_qname.clone(),
+                                column: Some(format!("\0?*{enc_mapped}")),
+                            };
+                        if !relations.contains(&enc_fact) {
+                            relations.push(enc_fact);
+                        }
                     }
                 }
             } else {
@@ -1434,11 +1508,12 @@ impl AstVisitor {
                     let in_select_or_where =
                         Self::name_ref_in_select_or_where(&name_ref, select.syntax());
                     let in_group_by = Self::name_ref_in_group_by(&name_ref, select.syntax());
-                    if cte_names.contains(&col_name)
-                        || (!in_select_or_where
-                            && !in_group_by
-                            && target_aliases.contains(&col_name))
-                        || binding_aliases.contains(&col_name)
+                    let is_standalone_sort_key =
+                        Self::name_ref_is_standalone_sort_key(&name_ref, select.syntax());
+                    if (!in_select_or_where
+                        && !in_group_by
+                        && is_standalone_sort_key
+                        && target_aliases.contains(&col_name))
                         || (!Self::name_ref_is_quoted(&name_ref)
                             && Self::is_sql_special_value_ident(&col_name))
                     {
@@ -1461,6 +1536,25 @@ impl AstVisitor {
                             };
                         if !relations.contains(&rel_fact) {
                             relations.push(rel_fact);
+                        }
+                    }
+                    for (enc_binding, enc_ctes) in &enclosing_bindings {
+                        let Some(ref enc_qname) = enc_binding.relation else {
+                            continue;
+                        };
+                        if enc_qname.schema.is_none()
+                            && enc_ctes.contains(&enc_qname.name.resolve())
+                        {
+                            continue;
+                        }
+                        let enc_mapped = enc_binding.map_column(&col_name);
+                        let enc_fact =
+                            crate::_internal::analysis::facts::RoutineRelationReferenceFact {
+                                relation: enc_qname.clone(),
+                                column: Some(format!("\0?*{enc_mapped}")),
+                            };
+                        if !relations.contains(&enc_fact) {
+                            relations.push(enc_fact);
                         }
                     }
                 }

@@ -24,7 +24,7 @@ impl AnalysisState {
                 continue;
             };
             let Some(exprs) =
-                crate::_internal::analysis::expr_visitor::ExprVisitor::parse_expression_list(
+                crate::_internal::analysis::expr_visitor::ExprVisitor::parse_expression_list_preserving_partials(
                     raw_exprs,
                 )
             else {
@@ -34,12 +34,12 @@ impl AnalysisState {
             let mut matched = false;
             let mut opaque = false;
             for expr in &exprs {
-                match expr.referenced_columns() {
-                    Some(cols) if cols.iter().any(|col| columns.iter().any(|c| c == col)) => {
-                        matched = true;
-                    }
-                    Some(_) => {}
-                    None => opaque = true,
+                let known = expr.known_referenced_columns();
+                if known.iter().any(|col| columns.iter().any(|c| c == col)) {
+                    matched = true;
+                }
+                if expr.referenced_columns().is_none() {
+                    opaque = true;
                 }
             }
             if matched {
@@ -172,18 +172,17 @@ impl AnalysisState {
                 }
                 DependencyKind::RoutineUsesRelation {
                     referenced_column: Some(col),
-                } if col == column
-                    && matches!(
-                        self.local.functions.get(&edge.dependent),
-                        Some(crate::_internal::model::function::FunctionOverlay::Present(
-                            _
-                        ))
-                    ) =>
-                {
-                    return Some(MutationResult::conflict(format!(
-                        "cannot alter type of a column used by a function or procedure ({})",
-                        edge.dependent
-                    )));
+                } if col == column => {
+                    let dependent = self.local.graph.resolve_rename(&edge.dependent);
+                    if !matches!(
+                        self.local.functions.get(dependent),
+                        Some(crate::_internal::model::function::FunctionOverlay::Dropped)
+                    ) {
+                        return Some(MutationResult::conflict(format!(
+                            "cannot alter type of a column used by a function or procedure ({})",
+                            edge.dependent
+                        )));
+                    }
                 }
                 DependencyKind::ColumnGeneratedFrom {
                     column: gen_col,
@@ -299,40 +298,47 @@ impl AnalysisState {
         ir: &crate::_internal::analysis::expr_ir::ExprIr,
     ) -> Option<String> {
         use crate::_internal::analysis::expr_ir::ExprIr;
-        match ir {
-            ExprIr::ColumnRef(c) => {
-                if c == altered_column {
-                    Some(self.canonical_cast_type(new_ty))
-                } else {
-                    self.local
-                        .relations
-                        .get(table_id)
-                        .and_then(|overlay| match overlay {
-                            RelationOverlay::Present(rel) => rel.get_column(c),
-                            RelationOverlay::Dropped => None,
-                        })
-                        .and_then(|col| col.data_type.as_deref())
-                        .map(|ty| self.canonical_cast_type(ty))
-                }
+        let col_type = |col_name: &str| -> Option<String> {
+            if col_name == altered_column {
+                return Some(self.canonical_cast_type(new_ty));
             }
+            match self.local.relations.get(table_id)? {
+                RelationOverlay::Present(rel) => {
+                    Some(self.canonical_cast_type(rel.get_column(col_name)?.data_type.as_deref()?))
+                }
+                RelationOverlay::Dropped => None,
+            }
+        };
+        match ir {
+            ExprIr::ColumnRef(c) => col_type(c),
             ExprIr::FunctionCall { name, args } if name == "<field>" => match args.as_slice() {
                 [ExprIr::ColumnRef(tbl), ExprIr::Literal(col)] if tbl == &table_id.name => {
-                    if col == altered_column {
-                        Some(self.canonical_cast_type(new_ty))
-                    } else {
-                        self.local
-                            .relations
-                            .get(table_id)
-                            .and_then(|overlay| match overlay {
-                                RelationOverlay::Present(rel) => rel.get_column(col),
-                                RelationOverlay::Dropped => None,
-                            })
-                            .and_then(|c| c.data_type.as_deref())
-                            .map(|ty| self.canonical_cast_type(ty))
-                    }
+                    col_type(col)
                 }
                 _ => None,
             },
+            ExprIr::FunctionCall { name, args } if name == "<case>" && args.len() >= 4 => {
+                let mut result_types = Vec::new();
+                for branch in args
+                    .iter()
+                    .skip(2)
+                    .step_by(2)
+                    .take((args.len() - 1) / 2)
+                    .chain(args.last().filter(|e| !matches!(e, ExprIr::Omitted)))
+                {
+                    let ty = self.infer_expr_ir_type_after_set_type(
+                        table_id,
+                        altered_column,
+                        new_ty,
+                        branch,
+                    )?;
+                    if ty != "unknown" {
+                        result_types.push(ty);
+                    }
+                }
+                let first = result_types.first()?.clone();
+                result_types.iter().all(|t| t == &first).then_some(first)
+            }
             ExprIr::Cast { target_type, .. } if target_type != "<type>" => {
                 Some(self.canonical_cast_type(target_type))
             }
@@ -370,22 +376,7 @@ impl AnalysisState {
         if call_canon == param_canon {
             return true;
         }
-        if matches!(
-            param_canon.as_str(),
-            "any"
-                | "\"any\""
-                | "anyelement"
-                | "anynonarray"
-                | "anyarray"
-                | "anyenum"
-                | "anyrange"
-                | "anymultirange"
-                | "anycompatible"
-                | "anycompatiblenonarray"
-                | "anycompatiblearray"
-                | "anycompatiblerange"
-                | "anycompatiblemultirange"
-        ) {
+        if param_canon == "\"any\"" || param_canon.starts_with("any") {
             return true;
         }
         let call_base = self.unwrap_domain_to_base(call_canon.clone());
@@ -450,7 +441,7 @@ impl AnalysisState {
     }
 
     fn validate_dependent_expr_ir_on_set_type(
-        &self,
+        &mut self,
         table_id: &ObjectId,
         column: &str,
         new_ty: &str,
@@ -480,7 +471,10 @@ impl AnalysisState {
                         self.infer_expr_ir_type_after_set_type(table_id, column, new_ty, arg)
                     })
                     .collect();
-                let call_arg_types = call_arg_types?;
+                let Some(call_arg_types) = call_arg_types else {
+                    self.taint(EvidenceCode::UnsupportedSemantics, EvidenceScope::Chain);
+                    return None;
+                };
                 let trimmed = name.trim();
                 let (schema_opt, bare_name) = if let Some((s, f)) = trimmed.split_once('.') {
                     (
@@ -490,30 +484,41 @@ impl AnalysisState {
                 } else {
                     (None, trimmed.trim_matches('"').to_string())
                 };
+                let routine_path = self.routine_search_path();
+                let has_unresolved_path_entry = schema_opt.is_none()
+                    && routine_path
+                        .iter()
+                        .any(|entry| entry.searched_schema().is_none());
                 let candidates: Vec<_> = self
                     .local
                     .functions
                     .values()
                     .filter_map(|overlay| match overlay {
-                        FunctionOverlay::Present(fn_state) => Some(fn_state),
+                        FunctionOverlay::Present(fn_state) => Some(fn_state.clone()),
                         FunctionOverlay::Dropped => None,
                     })
                     .filter(|fn_state| {
-                        let fn_bare = fn_state.id.name.split('(').next().unwrap_or("");
+                        let (_, fn_bare) =
+                            crate::_internal::analysis::graph::DependencyGraph::split_routine_signature(
+                                &fn_state.id,
+                            );
                         if fn_bare != bare_name {
                             return false;
                         }
                         if let Some(ref explicit_schema) = schema_opt {
                             &fn_state.id.schema == explicit_schema
                         } else {
-                            self.local
-                                .search_path_template
-                                .contains(&fn_state.id.schema)
-                                || fn_state.id.schema == table_id.schema
-                                || fn_state.id.schema == "public"
+                            routine_path
+                                .iter()
+                                .filter_map(|entry| entry.searched_schema())
+                                .any(|s| s == fn_state.id.schema)
                         }
                     })
                     .collect();
+                if has_unresolved_path_entry {
+                    self.taint(EvidenceCode::UnknownObjectState, EvidenceScope::Chain);
+                    return None;
+                }
                 let is_builtin = schema_opt.as_deref().is_none_or(|s| s == "pg_catalog")
                     && crate::_internal::model::builtin_routine::is_builtin_pg_catalog_routine_for_version(
                         &bare_name,

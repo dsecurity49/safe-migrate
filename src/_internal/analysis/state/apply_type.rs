@@ -1365,7 +1365,60 @@ impl AnalysisState {
                     }
                 }
                 AlterTypeActionMutation::DropAttribute { name, cascade, .. } => {
+                    let typed_set: HashSet<ObjectId> = typed_tables
+                        .iter()
+                        .map(|id| self.local.graph.resolve_rename(id).clone())
+                        .collect();
+                    let dropped_contributions: std::collections::HashMap<ObjectId, u32> =
+                        typed_tables
+                            .iter()
+                            .map(|tbl_id| {
+                                let resolved = self.local.graph.resolve_rename(tbl_id);
+                                let is_direct_typed =
+                                    self.local.relations.get(tbl_id).is_some_and(|ov| {
+                                        matches!(
+                                            ov,
+                                            RelationOverlay::Present(rel)
+                                                if rel.of_type.as_ref().is_some_and(|of_ty| {
+                                                    self.local.graph.resolve_rename(of_ty)
+                                                        == &alter.id
+                                                })
+                                        )
+                                    });
+                                let count = if is_direct_typed {
+                                    1
+                                } else {
+                                    self.local
+                                        .graph
+                                        .inheritance_parents_of(resolved)
+                                        .into_iter()
+                                        .filter(|p| typed_set.contains(*p))
+                                        .count() as u32
+                                };
+                                (tbl_id.clone(), count)
+                            })
+                            .collect();
                     for tbl_id in &typed_tables {
+                        let contrib = dropped_contributions.get(tbl_id).copied().unwrap_or(1);
+                        let survives = self.local.relations.get(tbl_id).is_some_and(|ov| {
+                            if let RelationOverlay::Present(rel) = ov
+                                && let Some(prov) = rel.column_inheritance.get(name)
+                            {
+                                prov.is_local || prov.parent_count > contrib
+                            } else {
+                                false
+                            }
+                        });
+                        if survives {
+                            self.snapshot_relation(tbl_id);
+                            if let Some(RelationOverlay::Present(rel)) =
+                                self.local.relations.get_mut(tbl_id)
+                                && let Some(prov) = rel.column_inheritance.get_mut(name)
+                            {
+                                prov.parent_count = prov.parent_count.saturating_sub(contrib);
+                            }
+                            continue;
+                        }
                         let alter_tbl = crate::_internal::analysis::mutations::AlterTable {
                             id: tbl_id.clone(),
                             only: false,

@@ -195,44 +195,69 @@ impl Resolver {
     ) -> ObjectId {
         if params.len() == 1 && params[0] == "\0omitted" {
             let bare_name = name.name.resolve();
-            let base = if let Some(schema) = &name.schema {
-                ObjectId::new(schema.resolve(), bare_name)
+            let (base_schema, candidates, all_kinds) = if let Some(schema) = &name.schema {
+                let base = ObjectId::new(schema.resolve(), bare_name.clone());
+                let mut cands: Vec<_> = state
+                    .routine_overloads_under_matching(&base, expected)
+                    .cloned()
+                    .collect();
+                cands.sort();
+                let mut all: Vec<_> = state.routine_overloads_under(&base).cloned().collect();
+                all.sort();
+                (base.schema, cands, all)
             } else {
-                let mut found = None;
+                let mut seen_arg_lists = std::collections::HashSet::new();
+                let mut visible_matching = Vec::new();
+                let mut visible_all = Vec::new();
+                let mut first_schema = None;
                 for entry in state.routine_search_path() {
                     let Some(schema) = entry.searched_schema() else {
                         continue;
                     };
-                    let candidate = ObjectId::new(schema, bare_name.clone());
-                    if state
-                        .routine_overloads_under_matching(&candidate, expected)
-                        .next()
-                        .is_some()
-                    {
-                        found = Some(candidate);
-                        break;
+                    let base = ObjectId::new(schema, bare_name.clone());
+                    let mut schema_all: Vec<_> =
+                        state.routine_overloads_under(&base).cloned().collect();
+                    schema_all.sort();
+                    let schema_matching: std::collections::HashSet<_> = state
+                        .routine_overloads_under_matching(&base, expected)
+                        .cloned()
+                        .collect();
+                    for id in schema_all {
+                        let (_, bare_part) =
+                            crate::_internal::analysis::graph::DependencyGraph::split_routine_signature(
+                                &id,
+                            );
+                        let arg_suffix =
+                            id.name.strip_prefix(bare_part).unwrap_or("()").to_string();
+                        if seen_arg_lists.insert(arg_suffix) {
+                            if first_schema.is_none() {
+                                first_schema = Some(schema.to_string());
+                            }
+                            if schema_matching.contains(&id) {
+                                visible_matching.push(id.clone());
+                            }
+                            visible_all.push(id);
+                        }
                     }
                 }
-                found.unwrap_or_else(|| Self::resolve_routine_namespace_name(name, state))
+                let fallback_schema = first_schema
+                    .unwrap_or_else(|| Self::resolve_routine_namespace_name(name, state).schema);
+                (fallback_schema, visible_matching, visible_all)
             };
-            let mut candidates: Vec<_> = state
-                .routine_overloads_under_matching(&base, expected)
-                .cloned()
-                .collect();
-            candidates.sort();
             return match candidates.as_slice() {
                 [only] => only.clone(),
-                [_, _, ..] => ObjectId::new(base.schema, format!("{}(\0ambiguous)", base.name)),
+                [first, _, ..] => {
+                    ObjectId::new(first.schema.clone(), format!("{bare_name}(\0ambiguous)"))
+                }
                 [] => {
-                    let mut all_kinds: Vec<_> =
-                        state.routine_overloads_under(&base).cloned().collect();
-                    all_kinds.sort();
                     if let [only] = all_kinds.as_slice() {
                         only.clone()
+                    } else if all_kinds.len() > 1 {
+                        ObjectId::new(base_schema, format!("{bare_name}(\0ambiguous)"))
                     } else {
                         Self::resolve_in_namespace(
                             name,
-                            format!("{}()", name.name.resolve()),
+                            format!("{bare_name}()"),
                             state,
                             AnalysisState::routine_is_present,
                             AnalysisState::routine_search_path,

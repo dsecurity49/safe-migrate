@@ -324,16 +324,13 @@ impl AstVisitor {
                     {
                         expression_result_types.push(reference);
                     }
-                    if let Some(refs) =
-                        crate::_internal::analysis::expr_visitor::ExprVisitor::convert(
-                            unwrapped.clone(),
-                        )
-                        .referenced_columns()
+                    for col in crate::_internal::analysis::expr_visitor::ExprVisitor::convert(
+                        unwrapped.clone(),
+                    )
+                    .known_referenced_columns()
                     {
-                        for col in refs {
-                            if !expression_columns.contains(&col) {
-                                expression_columns.push(col);
-                            }
+                        if !expression_columns.contains(&col) {
+                            expression_columns.push(col);
                         }
                     }
                     expr_texts.push(unwrapped.syntax().text().to_string().trim().to_string());
@@ -363,6 +360,42 @@ impl AstVisitor {
                 table,
             },
         ))
+    }
+
+    fn parse_postgres_i32_literal(raw: &str) -> Option<i32> {
+        let s = raw.trim();
+        let (sign, rest) = if let Some(r) = s.strip_prefix('-') {
+            (-1i64, r.trim())
+        } else if let Some(r) = s.strip_prefix('+') {
+            (1i64, r.trim())
+        } else {
+            (1i64, s)
+        };
+        let valid_underscores = |slice: &str| -> bool {
+            !slice.starts_with('_') && !slice.ends_with('_') && !slice.contains("__")
+        };
+        let mag = if let Some(hex) = rest.strip_prefix("0x").or_else(|| rest.strip_prefix("0X")) {
+            if hex.is_empty() || !valid_underscores(hex) {
+                return None;
+            }
+            i64::from_str_radix(&hex.replace('_', ""), 16).ok()?
+        } else if let Some(oct) = rest.strip_prefix("0o").or_else(|| rest.strip_prefix("0O")) {
+            if oct.is_empty() || !valid_underscores(oct) {
+                return None;
+            }
+            i64::from_str_radix(&oct.replace('_', ""), 8).ok()?
+        } else if let Some(bin) = rest.strip_prefix("0b").or_else(|| rest.strip_prefix("0B")) {
+            if bin.is_empty() || !valid_underscores(bin) {
+                return None;
+            }
+            i64::from_str_radix(&bin.replace('_', ""), 2).ok()?
+        } else {
+            if rest.is_empty() || !valid_underscores(rest) {
+                return None;
+            }
+            rest.replace('_', "").parse::<i64>().ok()?
+        };
+        i32::try_from(sign.checked_mul(mag)?).ok()
     }
 
     pub(super) fn extract_alter_statistics(node: &ast::AlterStatistics) -> Option<StatementFact> {
@@ -397,7 +430,7 @@ impl AstVisitor {
                         .filter(|tok| !tok.kind().is_trivia())
                         .map(|tok| tok.text().to_string())
                         .collect();
-                    let val = compact.parse::<i32>().ok()?;
+                    let val = Self::parse_postgres_i32_literal(&compact)?;
                     crate::_internal::analysis::facts::StatisticsTarget::Value(val)
                 };
                 crate::_internal::analysis::facts::AlterStatisticsActionFact::SetStatistics(target)
@@ -486,7 +519,8 @@ impl AstVisitor {
                     .map(|cl| {
                         cl.column_name_refs()
                             .filter_map(|c| {
-                                c.ident_token()
+                                c.syntax()
+                                    .first_token()
                                     .map(|t| Self::resolve_identifier_token(t.text()))
                             })
                             .collect::<Vec<_>>()

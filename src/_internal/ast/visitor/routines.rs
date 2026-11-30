@@ -615,7 +615,7 @@ impl AstVisitor {
                         has_unqualified_star = true;
                     }
                     if let Some(as_name) = t.as_name()
-                        && let Some(tok) = as_name.syntax().first_token()
+                        && let Some(tok) = as_name.name().and_then(|n| n.syntax().first_token())
                     {
                         target_aliases.insert(Self::resolve_identifier_token(tok.text()));
                     }
@@ -726,6 +726,8 @@ impl AstVisitor {
                     }
                 }
             }
+            let enclosing_bindings =
+                Self::collect_enclosing_select_bindings(select.syntax(), syntax);
             if let Some(rel_qname) = single_binding {
                 if !(rel_qname.schema.is_none() && cte_names.contains(&rel_qname.name.resolve())) {
                     let single_binding_fact = &scope.bindings[0];
@@ -741,22 +743,26 @@ impl AstVisitor {
                         let in_select_or_where =
                             Self::name_ref_in_select_or_where(&name_ref, select.syntax());
                         let in_group_by = Self::name_ref_in_group_by(&name_ref, select.syntax());
+                        let is_standalone_sort_key =
+                            Self::name_ref_is_standalone_sort_key(&name_ref, select.syntax());
                         if col_name.starts_with('$')
-                            || cte_names.contains(&col_name)
                             || (!in_select_or_where
                                 && !in_group_by
+                                && is_standalone_sort_key
                                 && target_aliases.contains(&col_name))
-                            || binding_aliases.contains(&col_name)
                             || (!Self::name_ref_is_quoted(&name_ref)
                                 && Self::is_sql_special_value_ident(&col_name))
                         {
                             continue;
                         }
                         let mapped_col = single_binding_fact.map_column(&col_name);
-                        let col_ref = if !in_select_or_where
-                            && in_group_by
-                            && target_aliases.contains(&col_name)
-                        {
+                        let is_shadowable = cte_names.contains(&col_name)
+                            || binding_aliases.contains(&col_name)
+                            || (!in_select_or_where
+                                && in_group_by
+                                && target_aliases.contains(&col_name))
+                            || !enclosing_bindings.is_empty();
+                        let col_ref = if is_shadowable {
                             format!("\0?~{mapped_col}")
                         } else {
                             mapped_col
@@ -768,6 +774,25 @@ impl AstVisitor {
                             };
                         if !relations.contains(&rel_fact) {
                             relations.push(rel_fact);
+                        }
+                        for (enc_binding, enc_ctes) in &enclosing_bindings {
+                            let Some(ref enc_qname) = enc_binding.relation else {
+                                continue;
+                            };
+                            if enc_qname.schema.is_none()
+                                && enc_ctes.contains(&enc_qname.name.resolve())
+                            {
+                                continue;
+                            }
+                            let enc_mapped = enc_binding.map_column(&col_name);
+                            let enc_fact =
+                                crate::_internal::analysis::facts::RoutineRelationReferenceFact {
+                                    relation: enc_qname.clone(),
+                                    column: Some(format!("\0?*{enc_mapped}")),
+                                };
+                            if !relations.contains(&enc_fact) {
+                                relations.push(enc_fact);
+                            }
                         }
                     }
                 }
@@ -786,9 +811,13 @@ impl AstVisitor {
                     let col_name = Self::resolve_name_ref(&name_ref);
                     let in_select_or_where =
                         Self::name_ref_in_select_or_where(&name_ref, select.syntax());
+                    let is_standalone_sort_key =
+                        Self::name_ref_is_standalone_sort_key(&name_ref, select.syntax());
                     if param_names.contains(&col_name)
                         || cte_names.contains(&col_name)
-                        || (!in_select_or_where && target_aliases.contains(&col_name))
+                        || (!in_select_or_where
+                            && is_standalone_sort_key
+                            && target_aliases.contains(&col_name))
                         || (!Self::name_ref_is_quoted(&name_ref)
                             && Self::is_sql_special_value_ident(&col_name))
                     {
@@ -796,6 +825,70 @@ impl AstVisitor {
                     }
                     if !unqualified_columns.contains(&col_name) {
                         unqualified_columns.push(col_name);
+                    }
+                }
+            } else {
+                for name_ref in select.syntax().descendants().filter_map(ast::NameRef::cast) {
+                    if has_intermediate_select(name_ref.syntax(), select.syntax())
+                        || field_children.contains(name_ref.syntax())
+                        || callees.contains(name_ref.syntax())
+                        || Self::name_ref_in_non_column_position(&name_ref, select.syntax())
+                    {
+                        continue;
+                    }
+                    let col_name = Self::resolve_name_ref(&name_ref);
+                    let in_select_or_where =
+                        Self::name_ref_in_select_or_where(&name_ref, select.syntax());
+                    let in_group_by = Self::name_ref_in_group_by(&name_ref, select.syntax());
+                    let is_standalone_sort_key =
+                        Self::name_ref_is_standalone_sort_key(&name_ref, select.syntax());
+                    if col_name.starts_with('$')
+                        || (!in_select_or_where
+                            && !in_group_by
+                            && is_standalone_sort_key
+                            && target_aliases.contains(&col_name))
+                        || (!Self::name_ref_is_quoted(&name_ref)
+                            && Self::is_sql_special_value_ident(&col_name))
+                    {
+                        continue;
+                    }
+                    for binding in &scope.bindings {
+                        let Some(ref rel_qname) = binding.relation else {
+                            continue;
+                        };
+                        if rel_qname.schema.is_none()
+                            && cte_names.contains(&rel_qname.name.resolve())
+                        {
+                            continue;
+                        }
+                        let mapped_col = binding.map_column(&col_name);
+                        let rel_fact =
+                            crate::_internal::analysis::facts::RoutineRelationReferenceFact {
+                                relation: rel_qname.clone(),
+                                column: Some(format!("\0?*{mapped_col}")),
+                            };
+                        if !relations.contains(&rel_fact) {
+                            relations.push(rel_fact);
+                        }
+                    }
+                    for (enc_binding, enc_ctes) in &enclosing_bindings {
+                        let Some(ref enc_qname) = enc_binding.relation else {
+                            continue;
+                        };
+                        if enc_qname.schema.is_none()
+                            && enc_ctes.contains(&enc_qname.name.resolve())
+                        {
+                            continue;
+                        }
+                        let enc_mapped = enc_binding.map_column(&col_name);
+                        let enc_fact =
+                            crate::_internal::analysis::facts::RoutineRelationReferenceFact {
+                                relation: enc_qname.clone(),
+                                column: Some(format!("\0?*{enc_mapped}")),
+                            };
+                        if !relations.contains(&enc_fact) {
+                            relations.push(enc_fact);
+                        }
                     }
                 }
             }
@@ -856,9 +949,15 @@ impl AstVisitor {
                     else {
                         continue;
                     };
-                    if let Some(binding) = scope.bindings.iter().find(|b| b.alias == qualifier)
+                    if let Some((idx, binding)) = scope
+                        .bindings
+                        .iter()
+                        .enumerate()
+                        .find(|(_, b)| b.alias == qualifier)
                         && let Some(ref b_qname) = binding.relation
-                        && !(b_qname.schema.is_none()
+                        && !(idx > 0
+                            && b_qname != rel_qname
+                            && b_qname.schema.is_none()
                             && cte_names.contains(&b_qname.name.resolve()))
                         && let Some(col_name) = field
                             .field()
@@ -886,30 +985,46 @@ impl AstVisitor {
                         }
                         let col_name = Self::resolve_name_ref(&name_ref);
                         if col_name.starts_with('$')
-                            || param_names.contains(&col_name)
-                            || cte_names.contains(&col_name)
-                            || binding_aliases.contains(&col_name)
                             || (!Self::name_ref_is_quoted(&name_ref)
                                 && Self::is_sql_special_value_ident(&col_name))
                         {
                             continue;
                         }
+                        let is_shadowable = param_names.contains(&col_name)
+                            || cte_names.contains(&col_name)
+                            || binding_aliases.contains(&col_name);
                         if scope.bindings.len() == 1 {
+                            let Some(ref b_qname) = scope.bindings[0].relation else {
+                                continue;
+                            };
+                            if b_qname != rel_qname
+                                && b_qname.schema.is_none()
+                                && cte_names.contains(&b_qname.name.resolve())
+                            {
+                                continue;
+                            }
                             let mapped = scope.bindings[0].map_column(&col_name);
+                            let col_ref = if is_shadowable {
+                                format!("\0?~{mapped}")
+                            } else {
+                                mapped
+                            };
                             let rel_fact =
                                 crate::_internal::analysis::facts::RoutineRelationReferenceFact {
-                                    relation: rel_qname.clone(),
-                                    column: Some(mapped),
+                                    relation: b_qname.clone(),
+                                    column: Some(col_ref),
                                 };
                             if !relations.contains(&rel_fact) {
                                 relations.push(rel_fact);
                             }
                         } else {
-                            for binding in &scope.bindings {
+                            for (idx, binding) in scope.bindings.iter().enumerate() {
                                 let Some(ref b_qname) = binding.relation else {
                                     continue;
                                 };
-                                if b_qname.schema.is_none()
+                                if idx > 0
+                                    && b_qname != rel_qname
+                                    && b_qname.schema.is_none()
                                     && cte_names.contains(&b_qname.name.resolve())
                                 {
                                     continue;
@@ -938,9 +1053,6 @@ impl AstVisitor {
                 continue;
             };
             let cte_names = Self::visible_cte_names_at(update.syntax());
-            if rel_qname.schema.is_none() && cte_names.contains(&rel_qname.name.resolve()) {
-                continue;
-            }
             let target_alias = update
                 .alias()
                 .and_then(|a| a.name())
@@ -996,9 +1108,6 @@ impl AstVisitor {
                 continue;
             };
             let cte_names = Self::visible_cte_names_at(delete.syntax());
-            if rel_qname.schema.is_none() && cte_names.contains(&rel_qname.name.resolve()) {
-                continue;
-            }
             let target_alias = delete
                 .alias()
                 .and_then(|a| a.name())
@@ -1035,9 +1144,6 @@ impl AstVisitor {
                 continue;
             };
             let cte_names = Self::visible_cte_names_at(insert.syntax());
-            if rel_qname.schema.is_none() && cte_names.contains(&rel_qname.name.resolve()) {
-                continue;
-            }
             if let Some(ctl) = insert.column_target_list() {
                 for col_target in ctl.column_targets() {
                     if let Some(tok) = col_target.name().and_then(|n| n.syntax().first_token()) {
@@ -1068,6 +1174,42 @@ impl AstVisitor {
                                 };
                             if !relations.contains(&pos_fact) {
                                 relations.push(pos_fact);
+                            }
+                        }
+                    }
+                    Some(ast::InsertSource::SelectVariant(ast::SelectVariant::Select(sel))) => {
+                        let exact_width =
+                            sel.select_clause().and_then(|sc| sc.target_list()).and_then(
+                                |tl| {
+                                    let targets: Vec<_> = tl.targets().collect();
+                                    let has_star = targets.iter().any(|t| {
+                                        t.star_token().is_some()
+                                            || t.expr().is_some_and(|e| {
+                                                matches!(e, ast::Expr::FieldExpr(ref fe) if fe.star_token().is_some())
+                                            })
+                                    });
+                                    if !has_star && !targets.is_empty() {
+                                        Some(targets.len())
+                                    } else {
+                                        None
+                                    }
+                                },
+                            );
+                        for col in exact_width
+                            .map(|w| {
+                                (0..w)
+                                    .map(|pos| format!("\0?*\0@{pos}"))
+                                    .collect::<Vec<_>>()
+                            })
+                            .unwrap_or_else(|| vec!["\0*".to_string()])
+                        {
+                            let fact =
+                                crate::_internal::analysis::facts::RoutineRelationReferenceFact {
+                                    relation: rel_qname.clone(),
+                                    column: Some(col),
+                                };
+                            if !relations.contains(&fact) {
+                                relations.push(fact);
                             }
                         }
                     }
@@ -1135,26 +1277,34 @@ impl AstVisitor {
                 continue;
             };
             let cte_names = Self::visible_cte_names_at(merge.syntax());
-            if rel_qname.schema.is_none() && cte_names.contains(&rel_qname.name.resolve()) {
-                continue;
-            }
             let target_alias = merge
                 .alias()
                 .and_then(|a| a.name())
                 .and_then(|n| n.syntax().first_token())
                 .map(|t| Self::resolve_identifier_token(t.text()))
                 .unwrap_or_else(|| rel_qname.name.resolve());
-            let mut scope = AggregateScopeFact {
-                bindings: vec![crate::_internal::analysis::facts::AggregateBindingFact {
-                    alias: target_alias,
-                    relation: Some(rel_qname.clone()),
-                    column_aliases: Vec::new(),
-                }],
+            let target_binding = crate::_internal::analysis::facts::AggregateBindingFact {
+                alias: target_alias,
+                relation: Some(rel_qname.clone()),
+                column_aliases: Vec::new(),
+            };
+            let target_only_scope = AggregateScopeFact {
+                bindings: vec![target_binding.clone()],
+                unknown: false,
+            };
+            let mut source_only_scope = AggregateScopeFact {
+                bindings: Vec::new(),
                 unknown: false,
             };
             if let Some(item) = merge.using_on_clause().and_then(|u| u.from_list_item()) {
-                Self::collect_scope_item(&item, &mut scope);
+                Self::collect_scope_item(&item, &mut source_only_scope);
             }
+            let mut both_bindings = vec![target_binding];
+            both_bindings.extend(source_only_scope.bindings.clone());
+            let both_scope = AggregateScopeFact {
+                bindings: both_bindings,
+                unknown: source_only_scope.unknown,
+            };
             for col_target in merge
                 .syntax()
                 .descendants()
@@ -1173,13 +1323,61 @@ impl AstVisitor {
                     }
                 }
             }
-            collect_dml_expr_columns(
-                merge.syntax(),
-                &rel_qname,
-                &scope,
-                &cte_names,
-                &mut relations,
-            );
+            for merge_insert in merge
+                .syntax()
+                .descendants()
+                .filter_map(ast::MergeInsert::cast)
+            {
+                if has_intermediate_dml_or_select(merge_insert.syntax(), merge.syntax()) {
+                    continue;
+                }
+                if merge_insert.column_target_list().is_none()
+                    && let Some(values) = merge_insert.values()
+                {
+                    let max_cols = values
+                        .row_list()
+                        .map(|rl| rl.rows().map(|r| r.exprs().count()).max().unwrap_or(0))
+                        .unwrap_or(0);
+                    for pos in 0..max_cols {
+                        let pos_fact =
+                            crate::_internal::analysis::facts::RoutineRelationReferenceFact {
+                                relation: rel_qname.clone(),
+                                column: Some(format!("\0?*\0@{pos}")),
+                            };
+                        if !relations.contains(&pos_fact) {
+                            relations.push(pos_fact);
+                        }
+                    }
+                }
+            }
+            for (clause_syn, clause_scope) in merge
+                .using_on_clause()
+                .and_then(|u| u.on_clause())
+                .map(|c| (c.syntax().clone(), &both_scope))
+                .into_iter()
+                .chain(
+                    merge
+                        .returning_clause()
+                        .map(|c| (c.syntax().clone(), &both_scope)),
+                )
+                .chain(merge.merge_when_clauses().map(|w| match w {
+                    ast::MergeWhenClause::MergeWhenMatched(m) => (m.syntax().clone(), &both_scope),
+                    ast::MergeWhenClause::MergeWhenNotMatchedSource(ms) => {
+                        (ms.syntax().clone(), &target_only_scope)
+                    }
+                    ast::MergeWhenClause::MergeWhenNotMatchedTarget(mt) => {
+                        (mt.syntax().clone(), &source_only_scope)
+                    }
+                }))
+            {
+                collect_dml_expr_columns(
+                    &clause_syn,
+                    &rel_qname,
+                    clause_scope,
+                    &cte_names,
+                    &mut relations,
+                );
+            }
         }
         if let Some(last_stmt) = syntax
             .children()

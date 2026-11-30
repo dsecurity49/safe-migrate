@@ -268,51 +268,54 @@ impl AnalysisState {
                     "false" | "f" | "0" | "no" | "off"
                 )
         });
-        let (derived_return_type, derived_return_type_id) = match finalfunc_raw.as_deref() {
-            Some(ff_name) => {
-                let stype_sig = stype_raw
-                    .as_deref()
-                    .map(|ty| self.canonical_cast_type(ty))
-                    .unwrap_or_default();
-                let mut ff_args = Vec::new();
-                if !stype_sig.is_empty() {
-                    ff_args.push(stype_sig);
-                    let extra_params = if finalfunc_extra {
-                        &aggregate.params[..]
-                    } else if aggregate.kind
-                        != crate::_internal::model::aggregate::AggregateKind::Normal
+        let (derived_return_type, derived_return_type_id, resolved_finalfunc_id) =
+            match finalfunc_raw.as_deref() {
+                Some(ff_name) => {
+                    let stype_sig = stype_raw
+                        .as_deref()
+                        .map(|ty| self.canonical_cast_type(ty))
+                        .unwrap_or_default();
+                    let mut ff_args = Vec::new();
+                    if !stype_sig.is_empty() {
+                        ff_args.push(stype_sig);
+                        let extra_params = if finalfunc_extra {
+                            &aggregate.params[..]
+                        } else if aggregate.kind
+                            != crate::_internal::model::aggregate::AggregateKind::Normal
+                        {
+                            &aggregate.params[..aggregate.direct_count.min(aggregate.params.len())]
+                        } else {
+                            &[]
+                        };
+                        for p in extra_params {
+                            ff_args.push(self.canonical_cast_type(&p.ty));
+                        }
+                    }
+                    let ff_sig = ff_args.join(",");
+                    let routine_id = (!ff_sig.is_empty())
+                        .then(|| self.resolve_internal_routine_id(ff_name, &ff_sig))
+                        .flatten();
+                    if let Some(ref rid) = routine_id
+                        && let Some(FunctionOverlay::Present(ff_state)) =
+                            self.local.functions.get(rid)
                     {
-                        &aggregate.params[..aggregate.direct_count.min(aggregate.params.len())]
+                        (
+                            ff_state.return_type.clone(),
+                            ff_state.return_type_id.clone(),
+                            Some(rid.clone()),
+                        )
                     } else {
-                        &[]
-                    };
-                    for p in extra_params {
-                        ff_args.push(self.canonical_cast_type(&p.ty));
+                        (String::new(), None, routine_id)
                     }
                 }
-                let ff_sig = ff_args.join(",");
-                let routine_id = (!ff_sig.is_empty())
-                    .then(|| self.resolve_internal_routine_id(ff_name, &ff_sig))
-                    .flatten();
-                if let Some(routine_id) = routine_id
-                    && let Some(FunctionOverlay::Present(ff_state)) =
-                        self.local.functions.get(&routine_id)
-                {
-                    (
-                        ff_state.return_type.clone(),
-                        ff_state.return_type_id.clone(),
-                    )
-                } else {
-                    (String::new(), None)
-                }
-            }
-            None => (
-                stype_raw.clone().unwrap_or_default(),
-                stype_raw
-                    .as_deref()
-                    .and_then(|ty| self.resolve_type_reference(ty)),
-            ),
-        };
+                None => (
+                    stype_raw.clone().unwrap_or_default(),
+                    stype_raw
+                        .as_deref()
+                        .and_then(|ty| self.resolve_type_reference(ty)),
+                    None,
+                ),
+            };
         if aggregate.or_replace
             && let Some(existing) = self.existing_routine(&aggregate.id)
         {
@@ -397,7 +400,7 @@ impl AnalysisState {
                 support_function: None,
             }),
         );
-        self.record_aggregate_dependencies(aggregate);
+        self.record_aggregate_dependencies(aggregate, resolved_finalfunc_id.as_ref());
         MutationResult::Applied
     }
 
@@ -1155,7 +1158,11 @@ impl AnalysisState {
         }
     }
 
-    fn record_aggregate_dependencies(&mut self, aggregate: &CreateAggregateMutation) {
+    fn record_aggregate_dependencies(
+        &mut self,
+        aggregate: &CreateAggregateMutation,
+        resolved_finalfunc_id: Option<&ObjectId>,
+    ) {
         self.snapshot_graph_full();
         self.local.graph.retain_edges(|edge| {
             !(edge.dependent == aggregate.id
@@ -1188,9 +1195,13 @@ impl AnalysisState {
                     | "mfunc"
                     | "minvfunc"
                     | "mfinalfunc"
-            ) && let Some(routine_id) =
+            ) && let Some(routine_id) = if key == "finalfunc" {
+                resolved_finalfunc_id
+                    .cloned()
+                    .or_else(|| self.resolve_unique_routine_by_name(attr.value.trim()))
+            } else {
                 self.resolve_unique_routine_by_name(attr.value.trim())
-            {
+            } {
                 self.local.graph.add_edge(DependencyEdge::new(
                     aggregate.id.clone(),
                     routine_id,

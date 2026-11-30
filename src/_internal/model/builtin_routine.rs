@@ -285,12 +285,12 @@ pub(crate) fn builtin_pg_catalog_routine_has_arity(
         {
             return false;
         }
-        ("generate_series", 4)
-        | ("pg_read_binary_file", 2)
-        | ("pg_read_file", 2)
-        | ("regexp_replace", 5 | 6)
+        ("generate_series", 4) | ("pg_read_binary_file", 2) | ("pg_read_file", 2)
             if version < 160_000 =>
         {
+            return false;
+        }
+        ("regexp_replace", 5 | 6) if version < 150_000 => {
             return false;
         }
         ("pg_stop_backup", 0 | 2) if version >= 150_000 => {
@@ -346,18 +346,8 @@ pub(crate) enum BuiltinCastRoutineResolution {
     UnknownSignature,
 }
 
-pub(crate) fn resolve_builtin_pg_catalog_cast_routine(
-    name: &str,
-    args: &[&str],
-    pg_version_num: Option<u32>,
-) -> BuiltinCastRoutineResolution {
-    if !is_builtin_pg_catalog_routine_for_version(name, pg_version_num)
-        || !builtin_pg_catalog_routine_has_arity(name, args.len(), pg_version_num)
-        || builtin_pg_catalog_routine_rejects_arg_types(name, args)
-    {
-        return BuiltinCastRoutineResolution::NoMatchingSignature;
-    }
-    if matches!(
+pub(crate) fn is_builtin_pg_catalog_srf_routine(name: &str) -> bool {
+    matches!(
         name,
         "generate_series"
             | "generate_subscripts"
@@ -392,7 +382,21 @@ pub(crate) fn resolve_builtin_pg_catalog_cast_routine(
             | "pg_cursor"
             | "pg_prepared_xact"
             | "aclexplode"
-    ) {
+    )
+}
+
+pub(crate) fn resolve_builtin_pg_catalog_cast_routine(
+    name: &str,
+    args: &[&str],
+    pg_version_num: Option<u32>,
+) -> BuiltinCastRoutineResolution {
+    if !is_builtin_pg_catalog_routine_for_version(name, pg_version_num)
+        || !builtin_pg_catalog_routine_has_arity(name, args.len(), pg_version_num)
+        || builtin_pg_catalog_routine_rejects_arg_types(name, args)
+    {
+        return BuiltinCastRoutineResolution::NoMatchingSignature;
+    }
+    if is_builtin_pg_catalog_srf_routine(name) {
         return BuiltinCastRoutineResolution::SetReturning;
     }
     if matches!(
@@ -484,8 +488,8 @@ pub(crate) fn resolve_builtin_pg_catalog_cast_routine(
             }
         }
         (
-            "lower" | "upper" | "initcap" | "btrim" | "ltrim" | "rtrim" | "reverse" | "md5"
-            | "quote_ident" | "quote_literal" | "quote_nullable" | "casefold",
+            "lower" | "upper" | "initcap" | "btrim" | "ltrim" | "rtrim" | "quote_ident"
+            | "quote_literal" | "quote_nullable" | "casefold",
             [arg],
         ) => {
             if *arg == "text" {
@@ -496,7 +500,36 @@ pub(crate) fn resolve_builtin_pg_catalog_cast_routine(
                 BuiltinCastRoutineResolution::NoMatchingSignature
             }
         }
-        ("length" | "octet_length" | "bit_length", [arg]) => {
+        ("md5", [arg]) => {
+            if matches!(*arg, "text" | "bytea") {
+                BuiltinCastRoutineResolution::Scalar {
+                    return_type: "text",
+                }
+            } else {
+                BuiltinCastRoutineResolution::NoMatchingSignature
+            }
+        }
+        ("reverse", [arg]) => match *arg {
+            "text" => BuiltinCastRoutineResolution::Scalar {
+                return_type: "text",
+            },
+            "bytea" => BuiltinCastRoutineResolution::Scalar {
+                return_type: "bytea",
+            },
+            _ => BuiltinCastRoutineResolution::NoMatchingSignature,
+        },
+        ("length", [arg]) => match *arg {
+            "text" | "bytea" | "bit" | "bit varying" | "character" | "tsvector" => {
+                BuiltinCastRoutineResolution::Scalar {
+                    return_type: "integer",
+                }
+            }
+            "path" | "lseg" => BuiltinCastRoutineResolution::Scalar {
+                return_type: "double precision",
+            },
+            _ => BuiltinCastRoutineResolution::NoMatchingSignature,
+        },
+        ("octet_length" | "bit_length", [arg]) => {
             if matches!(*arg, "text" | "bytea" | "bit" | "bit varying" | "character") {
                 BuiltinCastRoutineResolution::Scalar {
                     return_type: "integer",

@@ -1664,3 +1664,295 @@ fn alter_column_type_is_rejected_when_used_by_synced_in_chain_or_materialized_vi
         panic!("expected public.t to be present");
     }
 }
+
+#[test]
+fn evidence_audit_f01_to_f23_and_coderabbit_regressions() {
+    let engine = setup_engine();
+
+    // F-01 & F-02: CREATE STATISTICS on partitioned table and ANALYZE vs ANALYZE ONLY recursion
+    {
+        let mut state = setup_state();
+        let v = engine
+            .analyze(
+                "CREATE TABLE public.p (a integer, b integer) PARTITION BY RANGE (a);
+                 CREATE TABLE public.p1 PARTITION OF public.p FOR VALUES FROM (1) TO (10);
+                 CREATE STATISTICS public.s ON a, b FROM public.p;
+                 ANALYZE ONLY public.p;",
+                &mut state,
+            )
+            .unwrap();
+        assert!(!v.iter().any(|x| x.rule_id == "chain-conflict"), "{v:?}");
+        let p_rel = match state.get_relation(&ObjectId::new("public", "p")) {
+            Some(RelationOverlay::Present(r)) => r,
+            other => panic!("expected p: {other:?}"),
+        };
+        let p1_rel = match state.get_relation(&ObjectId::new("public", "p1")) {
+            Some(RelationOverlay::Present(r)) => r,
+            other => panic!("expected p1: {other:?}"),
+        };
+        assert_eq!(p_rel.last_analyze.as_deref(), Some("in-migration"));
+        assert_eq!(p1_rel.last_analyze, None);
+
+        let v2 = engine.analyze("ANALYZE public.p;", &mut state).unwrap();
+        assert!(!v2.iter().any(|x| x.rule_id == "chain-conflict"), "{v2:?}");
+        let p1_after = match state.get_relation(&ObjectId::new("public", "p1")) {
+            Some(RelationOverlay::Present(r)) => r,
+            other => panic!("expected p1: {other:?}"),
+        };
+        assert_eq!(p1_after.last_analyze.as_deref(), Some("in-migration"));
+    }
+
+    // F-03, F-04, F-05, F-06: DateStyle, POSIX TimeZone, strict boolean GUC, octal/rounded memory GUCs
+    {
+        for bad_sql in [
+            "CREATE FUNCTION public.f() RETURNS int LANGUAGE sql AS 'SELECT 1'; ALTER FUNCTION public.f() SET DateStyle TO 'ISO MDY';",
+            "SET check_function_bodies TO ' off ';",
+            "CREATE FUNCTION public.f() RETURNS int LANGUAGE sql SET work_mem = '0077kB' AS 'SELECT 1';",
+            "CREATE FUNCTION public.f() RETURNS int LANGUAGE sql SET work_mem = '080kB' AS 'SELECT 1';",
+            "CREATE FUNCTION public.f() RETURNS int LANGUAGE sql SET temp_buffers = '795.5kB' AS 'SELECT 1';",
+        ] {
+            let mut st = setup_state();
+            let v = engine.analyze(bad_sql, &mut st).unwrap();
+            assert!(
+                v.iter().any(|x| x.rule_id == "chain-conflict"),
+                "expected conflict for `{bad_sql}`, got {v:?}"
+            );
+        }
+
+        for good_sql in [
+            "CREATE FUNCTION public.f() RETURNS int LANGUAGE sql AS 'SELECT 1';
+             ALTER FUNCTION public.f() SET DateStyle TO 'ISO, EURO';
+             ALTER FUNCTION public.f() SET DateStyle TO 'ISO, NONEURO';
+             ALTER FUNCTION public.f() SET TimeZone TO 'EST5EDT';
+             ALTER FUNCTION public.f() SET TimeZone TO 'EST5EDT,M3.2.0/2,M11.1.0';
+             ALTER FUNCTION public.f() SET TimeZone TO '<+05>-5';",
+            "CREATE FUNCTION public.f() RETURNS int LANGUAGE sql SET work_mem = '0100kB' AS 'SELECT 1';",
+        ] {
+            let mut st = setup_state();
+            let v = engine.analyze(good_sql, &mut st).unwrap();
+            assert!(
+                !v.iter().any(|x| x.rule_id == "chain-conflict"),
+                "expected no conflict for `{good_sql}`, got {v:?}"
+            );
+        }
+    }
+
+    // F-07 & F-08: Builtin cast functions and CREATE CAST dependency on underlying binary-coercible cast
+    {
+        let mut st = setup_state();
+        let v = engine
+            .analyze(
+                "CREATE CAST (bytea AS text) WITH FUNCTION pg_catalog.md5(bytea);
+                 CREATE CAST (path AS double precision) WITH FUNCTION pg_catalog.length(path);
+                 CREATE CAST (lseg AS double precision) WITH FUNCTION pg_catalog.length(lseg);
+                 CREATE CAST (tsvector AS integer) WITH FUNCTION pg_catalog.length(tsvector);",
+                &mut st,
+            )
+            .unwrap();
+        assert!(!v.iter().any(|x| x.rule_id == "chain-conflict"), "{v:?}");
+
+        let mut st_dep = setup_state();
+        let v_dep = engine
+            .analyze(
+                "CREATE TYPE public.b1;
+                 CREATE TYPE public.b2;
+                 CREATE TYPE public.b3;
+                 CREATE CAST (public.b1 AS public.b2) WITHOUT FUNCTION AS IMPLICIT;
+                 CREATE FUNCTION public.f_b2_b3(public.b2) RETURNS public.b3 LANGUAGE sql IMMUTABLE AS 'SELECT NULL::public.b3';
+                 CREATE CAST (public.b1 AS public.b3) WITH FUNCTION public.f_b2_b3(public.b2);
+                 DROP CAST (public.b1 AS public.b2);",
+                &mut st_dep,
+            )
+            .unwrap();
+        assert!(
+            v_dep.iter().any(|x| x.rule_id == "chain-conflict"
+                && x.reason.contains("depends on it; use CASCADE")),
+            "expected cast dependency conflict: {v_dep:?}"
+        );
+
+        let v_casc = engine
+            .analyze(
+                "DROP CAST (public.b1 AS public.b2) CASCADE;
+                 DROP CAST (public.b1 AS public.b3);",
+                &mut st_dep,
+            )
+            .unwrap();
+        assert!(
+            v_casc.iter().any(|x| x.rule_id == "chain-conflict"
+                && x.reason
+                    .contains("cast from type public.b1 to type public.b3 does not exist")),
+            "expected dependent cast to have been cascade-dropped: {v_casc:?}"
+        );
+    }
+
+    // F-09 & F-14: ALTER COLUMN TYPE dependent expression search_path and CASE type inference
+    {
+        let mut st = setup_state();
+        let v = engine
+            .analyze(
+                "CREATE FUNCTION public.abs(integer) RETURNS integer LANGUAGE sql IMMUTABLE AS 'SELECT $1';
+                 CREATE TABLE public.t (a integer);
+                 CREATE INDEX idx_t_abs ON public.t ((abs(a)));
+                 ALTER TABLE public.t ALTER COLUMN a TYPE bigint;",
+                &mut st,
+            )
+            .unwrap();
+        assert!(
+            !v.iter().any(|x| x.rule_id == "chain-conflict"),
+            "pg_catalog.abs(bigint) should resolve before public.abs(integer): {v:?}"
+        );
+
+        let mut st_case = setup_state();
+        let v_case = engine
+            .analyze(
+                "CREATE FUNCTION public.f_only_int(integer) RETURNS integer LANGUAGE sql IMMUTABLE AS 'SELECT $1';
+                 CREATE TABLE public.t (a integer);
+                 CREATE INDEX idx_t_case ON public.t ((public.f_only_int(CASE WHEN true THEN a ELSE a END)));
+                 ALTER TABLE public.t ALTER COLUMN a TYPE text;",
+                &mut st_case,
+            )
+            .unwrap();
+        assert!(
+            v_case.iter().any(|x| x.rule_id == "chain-conflict"
+                && x.reason
+                    .contains("function public.f_only_int(text) does not exist")),
+            "expected CASE argument type inference to reject ALTER COLUMN TYPE: {v_case:?}"
+        );
+    }
+
+    // F-11 & F-12: Session check_function_bodies=off and ALTER FUNCTION ROWS on builtin SRF
+    {
+        let mut st = setup_state();
+        let v = engine
+            .analyze(
+                "SET check_function_bodies = off;
+                 CREATE FUNCTION public.f() RETURNS int LANGUAGE sql SET check_function_bodies = on AS $$ SELECT missing FROM nowhere $$;
+                 ALTER FUNCTION pg_catalog.generate_series(integer, integer) ROWS 10;",
+                &mut st,
+            )
+            .unwrap();
+        assert!(!v.iter().any(|x| x.rule_id == "chain-conflict"), "{v:?}");
+    }
+
+    // F-13, F-22, F-23: Partial ExprIr statistics columns, ANALYZE keyword column, ALTER STATISTICS underscores/hex
+    {
+        let mut st = setup_state();
+        let v = engine
+            .analyze(
+                "CREATE TABLE public.t (a integer, b integer, abort integer);
+                 CREATE STATISTICS public.s ON ((CASE WHEN a > 0 THEN ARRAY[1] ELSE ARRAY[2] END)), b FROM public.t;
+                 ANALYZE public.t (abort);
+                 ALTER STATISTICS public.s SET STATISTICS 1_000;
+                 ALTER STATISTICS public.s SET STATISTICS 0x10;
+                 ALTER TABLE public.t DROP COLUMN a;
+                 ALTER STATISTICS public.s RENAME TO s2;",
+                &mut st,
+            )
+            .unwrap();
+        assert!(
+            v.iter().any(|x| x.rule_id == "chain-conflict"
+                && x.reason
+                    .contains("statistics object \"public.s\" does not exist")),
+            "dropping column a referenced in partial ExprIr should auto-drop statistics s: {v:?}"
+        );
+
+        let mut st_bad_an = setup_state();
+        let v_bad_an = engine
+            .analyze(
+                "CREATE TABLE public.t (a integer);
+                 ANALYZE public.t (abort);",
+                &mut st_bad_an,
+            )
+            .unwrap();
+        assert!(
+            v_bad_an.iter().any(|x| x.rule_id == "chain-conflict"
+                && x.reason
+                    .contains("column \"abort\" of relation \"public.t\" does not exist")),
+            "expected missing keyword column abort to conflict: {v_bad_an:?}"
+        );
+    }
+
+    // F-15, F-17, F-18, F-19, F-20, F-21, CR-18, 258-13, 258-16: Routine/view dependency scoping
+    {
+        for (sql, should_conflict) in [
+            (
+                "CREATE TABLE public.t (a integer, b integer);
+                 CREATE FUNCTION public.f(b integer) RETURNS void LANGUAGE sql BEGIN ATOMIC UPDATE public.t SET a = b; END;
+                 ALTER TABLE public.t DROP COLUMN b;",
+                true,
+            ),
+            (
+                "CREATE TABLE public.t (id integer, v integer);
+                 CREATE TABLE public.s (id integer, v integer);
+                 CREATE FUNCTION public.f() RETURNS void LANGUAGE sql BEGIN ATOMIC
+                   MERGE INTO public.t USING public.s ON t.id = s.id
+                   WHEN NOT MATCHED THEN INSERT (id) VALUES (v);
+                 END;
+                 ALTER TABLE public.t DROP COLUMN v;",
+                false,
+            ),
+            (
+                "CREATE TABLE public.t (id integer, v integer);
+                 CREATE TABLE public.s (id integer, v integer);
+                 CREATE FUNCTION public.f() RETURNS void LANGUAGE sql BEGIN ATOMIC
+                   MERGE INTO public.t USING public.s ON t.id = s.id
+                   WHEN NOT MATCHED BY SOURCE THEN UPDATE SET id = v;
+                 END;
+                 ALTER TABLE public.t DROP COLUMN v;",
+                true,
+            ),
+            (
+                "CREATE VIEW public.v AS WITH RECURSIVE a AS (SELECT 1 FROM b), b AS (SELECT 1) SELECT * FROM a;",
+                false,
+            ),
+            (
+                "CREATE TABLE public.t (a integer, b integer);
+                 CREATE VIEW public.v AS SELECT a AS b FROM public.t ORDER BY b;
+                 ALTER TABLE public.t DROP COLUMN b;",
+                false,
+            ),
+            (
+                "CREATE TABLE public.t (a integer, b integer);
+                 CREATE VIEW public.v AS SELECT a AS b FROM public.t ORDER BY b + 1;
+                 ALTER TABLE public.t DROP COLUMN b;",
+                true,
+            ),
+            (
+                "CREATE TABLE public.t (a integer, b integer);
+                 CREATE VIEW public.v AS SELECT a FROM public.t AS b WHERE b > 0;
+                 ALTER TABLE public.t DROP COLUMN b;",
+                true,
+            ),
+            (
+                "CREATE TABLE public.t (a integer, b integer);
+                 CREATE VIEW public.v AS SELECT a FROM public.t WHERE EXISTS (SELECT 1 WHERE b > 0);
+                 ALTER TABLE public.t DROP COLUMN b;",
+                true,
+            ),
+            (
+                "CREATE TABLE public.t (a integer, b integer);
+                 CREATE FUNCTION public.f() RETURNS void LANGUAGE sql BEGIN ATOMIC
+                   INSERT INTO public.t SELECT 1;
+                 END;
+                 ALTER TABLE public.t DROP COLUMN b;",
+                false,
+            ),
+            (
+                "CREATE TABLE public.t (a integer, b integer);
+                 CREATE FUNCTION public.f() RETURNS void LANGUAGE sql BEGIN ATOMIC
+                   WITH t AS (SELECT 1 AS a, 2 AS b) UPDATE t SET a = b;
+                 END;
+                 ALTER TABLE public.t DROP COLUMN b;",
+                true,
+            ),
+        ] {
+            let mut st = setup_state();
+            let v = engine.analyze(sql, &mut st).unwrap();
+            let has_cc = v.iter().any(|x| x.rule_id == "chain-conflict");
+            assert_eq!(
+                has_cc, should_conflict,
+                "unexpected result for `{sql}`: {v:?}"
+            );
+        }
+    }
+}

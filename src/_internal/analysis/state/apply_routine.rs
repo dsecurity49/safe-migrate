@@ -742,7 +742,10 @@ impl AnalysisState {
     }
 
     fn effective_routine_check_function_bodies(&self, options: &[FuncOptionFact]) -> bool {
-        let mut enabled = self.local.check_function_bodies.effective;
+        if !self.local.check_function_bodies.effective {
+            return false;
+        }
+        let mut enabled = true;
         for opt in options {
             match opt {
                 FuncOptionFact::Set {
@@ -998,9 +1001,16 @@ impl AnalysisState {
                         function.id
                     ));
                 }
-                let returns_set = self
-                    .existing_routine(&function.id)
-                    .is_some_and(|existing| existing.returns_set);
+                let returns_set = match self.existing_routine(&function.id) {
+                    Some(existing) => existing.returns_set,
+                    None if function.id.schema == "pg_catalog" => {
+                        let (_, bare) = DependencyGraph::split_routine_signature(&function.id);
+                        crate::_internal::model::builtin_routine::is_builtin_pg_catalog_srf_routine(
+                            bare,
+                        )
+                    }
+                    None => true,
+                };
                 let support_functions =
                     match self.validate_routine_options(false, returns_set, options) {
                         Ok(support) => support,

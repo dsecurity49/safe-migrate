@@ -270,10 +270,15 @@ impl Resolver {
                     if resolved.name.ends_with("(\0ambiguous)") {
                         signature.params = vec!["\0ambiguous".to_string()];
                     } else {
+                        let (_, bare_part) =
+                            crate::_internal::analysis::graph::DependencyGraph::split_routine_signature(
+                                &resolved,
+                            );
                         let inner = resolved
                             .name
-                            .split_once('(')
-                            .map(|(_, rest)| rest.trim_end_matches(')'))
+                            .strip_prefix(bare_part)
+                            .and_then(|s| s.strip_prefix('('))
+                            .and_then(|s| s.strip_suffix(')'))
                             .unwrap_or("");
                         signature.params = if inner.is_empty() {
                             Vec::new()

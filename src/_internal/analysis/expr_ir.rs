@@ -29,6 +29,32 @@ pub(crate) enum ExprIr {
 impl ExprIr {
     /// Returns referenced unqualified columns when the expression conversion is
     /// complete. Callers must retain conservative evidence for `None`.
+    pub(crate) fn known_referenced_columns(&self) -> BTreeSet<String> {
+        fn collect_known(expression: &ExprIr, columns: &mut BTreeSet<String>) {
+            match expression {
+                ExprIr::Literal(_) | ExprIr::Sentinel(_) | ExprIr::Omitted => {}
+                ExprIr::ColumnRef(column) => {
+                    columns.insert(column.clone());
+                }
+                ExprIr::FunctionCall { args, .. } => {
+                    for argument in args {
+                        collect_known(argument, columns);
+                    }
+                }
+                ExprIr::BinaryOp { left, right, .. } => {
+                    collect_known(left, columns);
+                    collect_known(right, columns);
+                }
+                ExprIr::Cast { expr, .. } | ExprIr::UnaryOp { expr, .. } => {
+                    collect_known(expr, columns);
+                }
+            }
+        }
+        let mut columns = BTreeSet::new();
+        collect_known(self, &mut columns);
+        columns
+    }
+
     pub(crate) fn referenced_columns(&self) -> Option<BTreeSet<String>> {
         fn collect(expression: &ExprIr, columns: &mut BTreeSet<String>) -> Option<()> {
             match expression {
