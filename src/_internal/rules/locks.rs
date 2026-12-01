@@ -180,7 +180,11 @@ fn mutation_targets_only_temporary_relations(mutation: &Mutation, pre_state: &Pr
         | Mutation::SetReloptions { id, .. }
         | Mutation::ResetReloptions { id, .. } => vec![id],
         Mutation::CreatePolicy(policy) => vec![&policy.table],
+        Mutation::AlterPolicy(policy) => vec![&policy.table],
         Mutation::DropPolicy(policy) => vec![&policy.table],
+        Mutation::CreateRule(rule) => vec![&rule.table],
+        Mutation::AlterRule(rule) => vec![&rule.table],
+        Mutation::DropRule(rule) => vec![&rule.table],
         Mutation::CreateTrigger(trigger) => vec![&trigger.table],
         Mutation::DropTrigger(trigger) => vec![&trigger.table],
         Mutation::RenameTrigger(trigger) => vec![&trigger.table],
@@ -301,6 +305,13 @@ fn lock_prediction_expected(mutation: &Mutation) -> bool {
         | Mutation::CreateRole(_)
         | Mutation::AlterRole(_)
         | Mutation::DropRole(_)
+        | Mutation::AlterDefaultPrivileges(_)
+        | Mutation::ReassignOwned(_)
+        | Mutation::DropOwned(_)
+        | Mutation::AlterPolicy(_)
+        | Mutation::CreateRule(_)
+        | Mutation::AlterRule(_)
+        | Mutation::DropRule(_)
         | Mutation::CreateDatabase(_)
         | Mutation::AlterDatabase(_)
         | Mutation::DropDatabase(_)

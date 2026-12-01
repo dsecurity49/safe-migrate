@@ -313,14 +313,22 @@ pub(crate) enum StatementFact {
         table: QualifiedName,
         permissive: bool,
         command: PolicyCommand,
+        roles: Vec<RoleFact>,
+        using_columns: Option<Vec<String>>,
+        check_columns: Option<Vec<String>>,
         /// False when roles or policy expressions are present but not modeled.
         semantics_complete: bool,
     },
+    AlterPolicy(AlterPolicyFact),
     DropPolicy {
         name: String,
         table: QualifiedName,
         if_exists: bool,
+        cascade: bool,
     },
+    CreateRule(CreateRuleFact),
+    AlterRule(AlterRuleFact),
+    DropRule(DropRuleFact),
     CreateTrigger {
         name: String,
         table: QualifiedName,
@@ -510,6 +518,9 @@ pub(crate) enum StatementFact {
         local: bool,
         is_session_auth: bool,
     },
+    AlterDefaultPrivileges(AlterDefaultPrivilegesFact),
+    ReassignOwned(ReassignOwnedFact),
+    DropOwned(DropOwnedFact),
     Dml(DmlFact),
 }
 
@@ -775,12 +786,15 @@ pub(crate) enum ExtensionMemberFact {
 mod dml;
 #[path = "facts/routines_and_security.rs"]
 mod routines_and_security;
+#[path = "facts/security_and_rules.rs"]
+mod security_and_rules;
 pub(crate) use dml::{
     DmlAssignmentFact, DmlConflictActionFact, DmlConflictTargetFact, DmlFact, DmlInsertSourceFact,
     DmlKind, DmlMergeActionFact, DmlOnConflictFact, DmlOverridingKind, DmlTargetColumnFact,
     DmlValueExprFact,
 };
 pub(crate) use routines_and_security::*;
+pub(crate) use security_and_rules::*;
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct AttributeFact {

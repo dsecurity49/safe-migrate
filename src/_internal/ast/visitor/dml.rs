@@ -273,7 +273,7 @@ impl AstVisitor {
         }
     }
 
-    fn collect_scoped_dml_expr_columns(
+    pub(super) fn collect_scoped_dml_expr_columns(
         dml_syntax: &SyntaxNode,
         rel_qname: &QualifiedName,
         scope: &AggregateScopeFact,

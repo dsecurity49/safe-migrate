@@ -327,8 +327,20 @@ impl AstVisitor {
         if let Some(node) = CreatePolicy::cast(syntax.clone()) {
             return Self::extract_create_policy(&node);
         }
+        if let Some(node) = ast::AlterPolicy::cast(syntax.clone()) {
+            return Self::extract_alter_policy(&node);
+        }
         if let Some(node) = DropPolicy::cast(syntax.clone()) {
             return Self::extract_drop_policy(&node);
+        }
+        if let Some(node) = ast::CreateRule::cast(syntax.clone()) {
+            return Self::extract_create_rule(&node);
+        }
+        if let Some(node) = ast::AlterRule::cast(syntax.clone()) {
+            return Self::extract_alter_rule(&node);
+        }
+        if let Some(node) = ast::DropRule::cast(syntax.clone()) {
+            return Self::extract_drop_rule(&node);
         }
         if let Some(node) = CreateTrigger::cast(syntax.clone()) {
             return Self::extract_create_trigger(&node);
@@ -411,11 +423,35 @@ impl AstVisitor {
         if let Some(node) = ast::CreateRole::cast(syntax.clone()) {
             return Self::extract_create_role(&node);
         }
+        if let Some(node) = ast::CreateGroup::cast(syntax.clone()) {
+            return Self::extract_create_group(&node);
+        }
         if let Some(node) = ast::AlterRole::cast(syntax.clone()) {
             return Self::extract_alter_role(&node);
         }
+        if let Some(node) = ast::AlterUser::cast(syntax.clone()) {
+            return Self::extract_alter_user(&node);
+        }
+        if let Some(node) = ast::AlterGroup::cast(syntax.clone()) {
+            return Self::extract_alter_group(&node);
+        }
         if let Some(node) = ast::DropRole::cast(syntax.clone()) {
             return Self::extract_drop_role(&node);
+        }
+        if let Some(node) = ast::DropUser::cast(syntax.clone()) {
+            return Self::extract_drop_user(&node);
+        }
+        if let Some(node) = ast::DropGroup::cast(syntax.clone()) {
+            return Self::extract_drop_group(&node);
+        }
+        if let Some(node) = ast::AlterDefaultPrivileges::cast(syntax.clone()) {
+            return Self::extract_alter_default_privileges(&node);
+        }
+        if let Some(node) = ast::Reassign::cast(syntax.clone()) {
+            return Self::extract_reassign(&node);
+        }
+        if let Some(node) = ast::DropOwned::cast(syntax.clone()) {
+            return Self::extract_drop_owned(&node);
         }
         if let Some(node) = CreateDatabase::cast(syntax.clone()) {
             return Self::extract_create_database(&node);

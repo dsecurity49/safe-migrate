@@ -1,11 +1,14 @@
 use super::{AnalysisState, MutationResult, ObjectLookup, RelationOverlay};
 use crate::_internal::analysis::evidence::{EvidenceCode, EvidenceScope};
+use crate::_internal::analysis::facts::{AlterPolicyActionFact, PolicyCommand, RuleEventFact};
 use crate::_internal::analysis::graph::{DependencyEdge, DependencyKind};
 use crate::_internal::analysis::mutations::{
-    CreatePolicyMutation, CreateTriggerMutation, DropPolicyMutation, DropTriggerMutation,
+    AlterPolicyMutation, AlterRuleMutation, CreatePolicyMutation, CreateRuleMutation,
+    CreateTriggerMutation, DropPolicyMutation, DropRuleMutation, DropTriggerMutation,
     RenameTriggerMutation,
 };
 use crate::_internal::ast::identifiers::ObjectId;
+use crate::_internal::model::relation::{RelationKind, RuleEnableMode};
 use crate::_internal::model::trigger::{TriggerEnableMode, TriggerOverlay, TriggerState};
 
 type TriggerLookup = ObjectLookup;
@@ -26,18 +29,74 @@ impl AnalysisState {
         }
     }
 
+    fn validate_policy_target_columns(
+        &self,
+        table: &ObjectId,
+        using_columns: Option<&[String]>,
+        check_columns: Option<&[String]>,
+    ) -> Result<(), MutationResult> {
+        let Some(RelationOverlay::Present(rel)) = self.local.relations.get(table) else {
+            return Ok(());
+        };
+        let columns_known = !rel.columns.is_empty() || rel.estimated_rows.is_some();
+        if !columns_known {
+            return Ok(());
+        }
+        for col in using_columns
+            .into_iter()
+            .flatten()
+            .chain(check_columns.into_iter().flatten())
+        {
+            if !rel.has_column(col) {
+                return Err(MutationResult::conflict(format!(
+                    "column \"{}\" of relation \"{}\" does not exist",
+                    col, table
+                )));
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn apply_create_policy(
         &mut self,
         create_policy: &CreatePolicyMutation,
     ) -> MutationResult {
         if let Err(result) = self.ensure_relation_target(
             &create_policy.table,
-            |kind| *kind == crate::_internal::model::relation::RelationKind::Table,
+            |kind| *kind == RelationKind::Table,
             format!("policy relation '{}' does not exist", create_policy.table),
             format!("policy relation '{}' is not a table", create_policy.table),
         ) {
             return result;
         }
+        match create_policy.command {
+            PolicyCommand::Select | PolicyCommand::Delete
+                if create_policy.check_columns.is_some() =>
+            {
+                return MutationResult::conflict(
+                    "WITH CHECK cannot be applied to SELECT or DELETE".to_string(),
+                );
+            }
+            PolicyCommand::Insert if create_policy.using_columns.is_some() => {
+                return MutationResult::conflict(
+                    "only WITH CHECK expression allowed for INSERT".to_string(),
+                );
+            }
+            _ => {}
+        }
+        if !create_policy.roles.is_empty()
+            && let Err(result) = self.validate_role_facts(&create_policy.roles)
+        {
+            return result;
+        }
+        if let Err(result) = self.validate_policy_target_columns(
+            &create_policy.table,
+            create_policy.using_columns.as_deref(),
+            create_policy.check_columns.as_deref(),
+        ) {
+            return result;
+        }
+
         self.snapshot_relation(&create_policy.table);
         if let Some(RelationOverlay::Present(rel)) =
             self.local.relations.get_mut(&create_policy.table)
@@ -63,10 +122,86 @@ impl AnalysisState {
         MutationResult::Applied
     }
 
+    pub(super) fn apply_alter_policy(
+        &mut self,
+        alter_policy: &AlterPolicyMutation,
+    ) -> MutationResult {
+        if let Err(result) = self.ensure_relation_target(
+            &alter_policy.table,
+            |kind| *kind == RelationKind::Table,
+            format!("policy relation '{}' does not exist", alter_policy.table),
+            format!("policy relation '{}' is not a table", alter_policy.table),
+        ) {
+            return result;
+        }
+        match &alter_policy.action {
+            AlterPolicyActionFact::RenameTo(new_name) => {
+                self.snapshot_relation(&alter_policy.table);
+                let Some(RelationOverlay::Present(rel)) =
+                    self.local.relations.get_mut(&alter_policy.table)
+                else {
+                    return MutationResult::conflict(format!(
+                        "relation '{}' does not exist",
+                        alter_policy.table
+                    ));
+                };
+                if !rel.policies.contains(&alter_policy.name) {
+                    return MutationResult::conflict(format!(
+                        "policy '{}' does not exist on relation '{}'",
+                        alter_policy.name, alter_policy.table
+                    ));
+                }
+                if alter_policy.name != *new_name && rel.policies.contains(new_name) {
+                    return MutationResult::conflict(format!(
+                        "policy '{}' already exists on relation '{}'",
+                        new_name, alter_policy.table
+                    ));
+                }
+                rel.policies.remove(&alter_policy.name);
+                rel.policies.insert(new_name.clone());
+                MutationResult::Applied
+            }
+            AlterPolicyActionFact::AlterOptions {
+                roles,
+                using_columns,
+                check_columns,
+            } => {
+                let exists = self
+                    .local
+                    .relations
+                    .get(&alter_policy.table)
+                    .is_some_and(|overlay| {
+                        matches!(overlay, RelationOverlay::Present(rel) if rel.policies.contains(&alter_policy.name))
+                    });
+                if !exists {
+                    return MutationResult::conflict(format!(
+                        "policy '{}' does not exist on relation '{}'",
+                        alter_policy.name, alter_policy.table
+                    ));
+                }
+                if let Some(roles) = roles
+                    && !roles.is_empty()
+                    && let Err(result) = self.validate_role_facts(roles)
+                {
+                    return result;
+                }
+                if let Err(result) = self.validate_policy_target_columns(
+                    &alter_policy.table,
+                    using_columns.as_deref(),
+                    check_columns.as_deref(),
+                ) {
+                    return result;
+                }
+                self.taint(EvidenceCode::UnsupportedSemantics, EvidenceScope::Chain);
+                MutationResult::Applied
+            }
+        }
+    }
+
     pub(super) fn apply_drop_policy(&mut self, drop_policy: &DropPolicyMutation) -> MutationResult {
         if let Err(result) = self.ensure_relation_target(
             &drop_policy.table,
-            |kind| *kind == crate::_internal::model::relation::RelationKind::Table,
+            |kind| *kind == RelationKind::Table,
             format!("policy relation '{}' does not exist", drop_policy.table),
             format!("policy relation '{}' is not a table", drop_policy.table),
         ) {
@@ -96,6 +231,96 @@ impl AnalysisState {
         MutationResult::Applied
     }
 
+    pub(super) fn apply_create_rule(&mut self, rule: &CreateRuleMutation) -> MutationResult {
+        if let Err(result) = self.ensure_relation_target(
+            &rule.table,
+            |kind| matches!(kind, RelationKind::Table | RelationKind::View),
+            format!("rule target relation '{}' does not exist", rule.table),
+            format!("rule target '{}' is not a table or view", rule.table),
+        ) {
+            return result;
+        }
+        if rule.event == RuleEventFact::Select && (!rule.is_instead || rule.has_where) {
+            return MutationResult::conflict(
+                "ON SELECT rule must be unconditional DO INSTEAD".to_string(),
+            );
+        }
+        self.snapshot_relation(&rule.table);
+        let Some(RelationOverlay::Present(rel)) = self.local.relations.get_mut(&rule.table) else {
+            return MutationResult::conflict(format!("relation '{}' does not exist", rule.table));
+        };
+        if !rule.or_replace && rel.rules.contains_key(&rule.name) {
+            return MutationResult::conflict(format!(
+                "rule \"{}\" for relation \"{}\" already exists",
+                rule.name, rule.table
+            ));
+        }
+        let existing_mode = rel
+            .rules
+            .get(&rule.name)
+            .copied()
+            .unwrap_or(RuleEnableMode::Origin);
+        rel.rules.insert(rule.name.clone(), existing_mode);
+        MutationResult::Applied
+    }
+
+    pub(super) fn apply_alter_rule(&mut self, rule: &AlterRuleMutation) -> MutationResult {
+        if let Err(result) = self.ensure_relation_target(
+            &rule.table,
+            |kind| matches!(kind, RelationKind::Table | RelationKind::View),
+            format!("rule target relation '{}' does not exist", rule.table),
+            format!("rule target '{}' is not a table or view", rule.table),
+        ) {
+            return result;
+        }
+        self.snapshot_relation(&rule.table);
+        let Some(RelationOverlay::Present(rel)) = self.local.relations.get_mut(&rule.table) else {
+            return MutationResult::conflict(format!("relation '{}' does not exist", rule.table));
+        };
+        let Some(&mode) = rel.rules.get(&rule.name) else {
+            return MutationResult::conflict(format!(
+                "rule \"{}\" for relation \"{}\" does not exist",
+                rule.name, rule.table
+            ));
+        };
+        if rule.name != rule.new_name && rel.rules.contains_key(&rule.new_name) {
+            return MutationResult::conflict(format!(
+                "rule \"{}\" for relation \"{}\" already exists",
+                rule.new_name, rule.table
+            ));
+        }
+        rel.rules.remove(&rule.name);
+        rel.rules.insert(rule.new_name.clone(), mode);
+        MutationResult::Applied
+    }
+
+    pub(super) fn apply_drop_rule(&mut self, rule: &DropRuleMutation) -> MutationResult {
+        if let Err(result) = self.ensure_relation_target(
+            &rule.table,
+            |kind| matches!(kind, RelationKind::Table | RelationKind::View),
+            format!("rule target relation '{}' does not exist", rule.table),
+            format!("rule target '{}' is not a table or view", rule.table),
+        ) {
+            return result;
+        }
+        self.snapshot_relation(&rule.table);
+        let Some(RelationOverlay::Present(rel)) = self.local.relations.get_mut(&rule.table) else {
+            return MutationResult::conflict(format!("relation '{}' does not exist", rule.table));
+        };
+        if !rel.rules.contains_key(&rule.name) {
+            return if rule.if_exists {
+                MutationResult::NoOp
+            } else {
+                MutationResult::conflict(format!(
+                    "rule \"{}\" for relation \"{}\" does not exist",
+                    rule.name, rule.table
+                ))
+            };
+        }
+        rel.rules.remove(&rule.name);
+        MutationResult::Applied
+    }
+
     /// Create a trigger after checking the target and function return type.
     pub(super) fn apply_create_trigger(
         &mut self,
@@ -110,13 +335,7 @@ impl AnalysisState {
         }
         if let Err(result) = self.ensure_relation_target(
             &create_trigger.table,
-            |kind| {
-                matches!(
-                    kind,
-                    crate::_internal::model::relation::RelationKind::Table
-                        | crate::_internal::model::relation::RelationKind::View
-                )
-            },
+            |kind| matches!(kind, RelationKind::Table | RelationKind::View),
             format!(
                 "trigger target relation '{}' does not exist",
                 create_trigger.table
@@ -142,11 +361,6 @@ impl AnalysisState {
         ) {
             return result;
         }
-        // PostgreSQL only accepts trigger-returning functions for a regular
-        // CREATE TRIGGER.  The routine-kind check above is not sufficient:
-        // ordinary scalar functions share the same catalog namespace.  A
-        // missing return type can occur in an incomplete/scoped cache, so do
-        // not guess in that case.
         let Some(crate::_internal::model::function::FunctionOverlay::Present(function)) =
             self.local.functions.get(&create_trigger.function_id)
         else {
@@ -209,13 +423,7 @@ impl AnalysisState {
     ) -> MutationResult {
         if let Err(result) = self.ensure_relation_target(
             &drop_trigger.table,
-            |kind| {
-                matches!(
-                    kind,
-                    crate::_internal::model::relation::RelationKind::Table
-                        | crate::_internal::model::relation::RelationKind::View
-                )
-            },
+            |kind| matches!(kind, RelationKind::Table | RelationKind::View),
             format!(
                 "trigger target relation '{}' does not exist",
                 drop_trigger.table
@@ -275,13 +483,7 @@ impl AnalysisState {
     ) -> MutationResult {
         if let Err(result) = self.ensure_relation_target(
             &rename_trigger.table,
-            |kind| {
-                matches!(
-                    kind,
-                    crate::_internal::model::relation::RelationKind::Table
-                        | crate::_internal::model::relation::RelationKind::View
-                )
-            },
+            |kind| matches!(kind, RelationKind::Table | RelationKind::View),
             format!(
                 "trigger target relation '{}' does not exist",
                 rename_trigger.table

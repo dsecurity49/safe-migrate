@@ -84,7 +84,11 @@ pub(crate) enum Mutation {
     AlterViewFamily(AlterViewFamily),
     CreateIndex(CreateIndex),
     CreatePolicy(CreatePolicyMutation),
+    AlterPolicy(AlterPolicyMutation),
     DropPolicy(DropPolicyMutation),
+    CreateRule(CreateRuleMutation),
+    AlterRule(AlterRuleMutation),
+    DropRule(DropRuleMutation),
     CreateTrigger(CreateTriggerMutation),
     DropTrigger(DropTriggerMutation),
     RenameTrigger(RenameTriggerMutation),
@@ -196,6 +200,9 @@ pub(crate) enum Mutation {
         local: bool,
         is_session_auth: bool,
     },
+    AlterDefaultPrivileges(AlterDefaultPrivilegesMutation),
+    ReassignOwned(ReassignOwnedMutation),
+    DropOwned(DropOwnedMutation),
     Opaque(OpaqueMutation),
     Reindex {
         target: Option<ReindexTargetMutation>,
@@ -260,7 +267,17 @@ pub(crate) struct CreatePolicyMutation {
     pub table: ObjectId,
     pub permissive: bool,
     pub command: crate::_internal::analysis::facts::PolicyCommand,
+    pub roles: Vec<crate::_internal::analysis::facts::RoleFact>,
+    pub using_columns: Option<Vec<String>>,
+    pub check_columns: Option<Vec<String>>,
     pub semantics_complete: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct AlterPolicyMutation {
+    pub name: String,
+    pub table: ObjectId,
+    pub action: crate::_internal::analysis::facts::AlterPolicyActionFact,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -268,6 +285,32 @@ pub(crate) struct DropPolicyMutation {
     pub name: String,
     pub table: ObjectId,
     pub if_exists: bool,
+    pub cascade: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct CreateRuleMutation {
+    pub name: String,
+    pub table: ObjectId,
+    pub or_replace: bool,
+    pub event: crate::_internal::analysis::facts::RuleEventFact,
+    pub is_instead: bool,
+    pub has_where: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct AlterRuleMutation {
+    pub name: String,
+    pub table: ObjectId,
+    pub new_name: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct DropRuleMutation {
+    pub name: String,
+    pub table: ObjectId,
+    pub if_exists: bool,
+    pub cascade: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -875,18 +918,40 @@ pub(crate) struct DropSubscriptionMutation {
     pub if_exists: bool,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Default)]
 pub(crate) struct CreateRoleMutation {
     pub name: String,
     pub inherits: bool,
     pub can_login: bool,
+    pub is_superuser: bool,
+    pub can_create_db: bool,
+    pub can_create_role: bool,
+    pub can_replicate: bool,
+    pub can_bypass_rls: bool,
+    pub connection_limit: Option<i32>,
+    pub valid_until: Option<String>,
+    pub in_roles: Vec<crate::_internal::analysis::facts::RoleFact>,
+    pub role_members: Vec<crate::_internal::analysis::facts::RoleFact>,
+    pub admin_members: Vec<crate::_internal::analysis::facts::RoleFact>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Default)]
 pub(crate) struct AlterRoleMutation {
     pub name: crate::_internal::analysis::facts::RoleFact,
+    pub is_all_roles: bool,
+    pub in_database: Option<String>,
     pub inherits: Option<bool>,
+    pub can_login: Option<bool>,
+    pub is_superuser: Option<bool>,
+    pub can_create_db: Option<bool>,
+    pub can_create_role: Option<bool>,
+    pub can_replicate: Option<bool>,
+    pub can_bypass_rls: Option<bool>,
+    pub connection_limit: Option<i32>,
+    pub valid_until: Option<String>,
     pub rename_to: Option<String>,
+    pub group_membership: Option<crate::_internal::analysis::facts::AlterGroupMembershipActionFact>,
+    pub config_action: Option<crate::_internal::analysis::facts::AlterRoleConfigActionFact>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -899,12 +964,35 @@ pub(crate) struct DropRoleMutation {
 pub(crate) enum ResolvedGrantTarget {
     Tables(Vec<ObjectId>),
     AllTablesInSchema(Vec<String>),
+    Sequences(Vec<ObjectId>),
+    AllSequencesInSchema(Vec<String>),
+    Functions(Vec<ObjectId>),
+    Procedures(Vec<ObjectId>),
+    Routines(Vec<ObjectId>),
+    AllFunctionsInSchema(Vec<String>),
+    AllProceduresInSchema(Vec<String>),
+    AllRoutinesInSchema(Vec<String>),
+    Schemas(Vec<String>),
+    Databases(Vec<String>),
+    Domains(Vec<ObjectId>),
+    Types(Vec<ObjectId>),
+    Tablespaces(Vec<String>),
+    ForeignDataWrappers(Vec<String>),
+    ForeignServers(Vec<String>),
+    Languages(Vec<String>),
+    LargeObjects(Vec<String>),
+    Parameters(Vec<String>),
+    PropertyGraphs(Vec<ObjectId>),
     Roles(Vec<ObjectId>),
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct GrantMutation {
     pub privileges: crate::_internal::analysis::facts::PrivilegeSpec,
+    pub column_privileges: Vec<(
+        crate::_internal::analysis::facts::PrivilegeFact,
+        Vec<String>,
+    )>,
     pub target: ResolvedGrantTarget,
     pub grantees: Vec<crate::_internal::analysis::facts::RoleFact>,
     pub with_grant_option: bool,
@@ -917,9 +1005,32 @@ pub(crate) struct RevokeMutation {
     pub grant_option_only: bool,
     pub role_option: Option<crate::_internal::analysis::facts::RoleMembershipOptionFact>,
     pub privileges: crate::_internal::analysis::facts::PrivilegeSpec,
+    pub column_privileges: Vec<(
+        crate::_internal::analysis::facts::PrivilegeFact,
+        Vec<String>,
+    )>,
     pub target: ResolvedGrantTarget,
     pub revokees: Vec<crate::_internal::analysis::facts::RoleFact>,
     pub granted_by: Option<crate::_internal::analysis::facts::RoleFact>,
+    pub cascade: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct AlterDefaultPrivilegesMutation {
+    pub for_roles: Vec<crate::_internal::analysis::facts::RoleFact>,
+    pub in_schemas: Vec<String>,
+    pub action: crate::_internal::analysis::facts::AlterDefaultPrivilegesActionFact,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ReassignOwnedMutation {
+    pub old_roles: Vec<crate::_internal::analysis::facts::RoleFact>,
+    pub new_role: crate::_internal::analysis::facts::RoleFact,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct DropOwnedMutation {
+    pub roles: Vec<crate::_internal::analysis::facts::RoleFact>,
     pub cascade: bool,
 }
 

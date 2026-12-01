@@ -82,7 +82,11 @@ impl AnalysisState {
             Mutation::AlterViewFamily(alter) => self.apply_alter_view_family(alter),
             Mutation::CreateIndex(create) => self.apply_create_index(create),
             Mutation::CreatePolicy(create_policy) => self.apply_create_policy(create_policy),
+            Mutation::AlterPolicy(alter_policy) => self.apply_alter_policy(alter_policy),
             Mutation::DropPolicy(drop_policy) => self.apply_drop_policy(drop_policy),
+            Mutation::CreateRule(create_rule) => self.apply_create_rule(create_rule),
+            Mutation::AlterRule(alter_rule) => self.apply_alter_rule(alter_rule),
+            Mutation::DropRule(drop_rule) => self.apply_drop_rule(drop_rule),
             Mutation::CreateTrigger(create_trigger) => self.apply_create_trigger(create_trigger),
             Mutation::DropTrigger(drop_trigger) => self.apply_drop_trigger(drop_trigger),
             Mutation::RenameTrigger(rename_trigger) => self.apply_rename_trigger(rename_trigger),
@@ -180,6 +184,9 @@ impl AnalysisState {
             Mutation::DropRole(role) => self.apply_drop_role(role),
             Mutation::Grant(grant) => self.apply_grant(grant),
             Mutation::Revoke(revoke) => self.apply_revoke(revoke),
+            Mutation::AlterDefaultPrivileges(adp) => self.apply_alter_default_privileges(adp),
+            Mutation::ReassignOwned(reassign) => self.apply_reassign_owned(reassign),
+            Mutation::DropOwned(drop_owned) => self.apply_drop_owned(drop_owned),
             Mutation::CreateDatabase(create_database) => {
                 self.apply_create_database(create_database)
             }

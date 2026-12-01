@@ -1,6 +1,6 @@
 use super::*;
 
-#[derive(Clone, Debug, PartialEq, Default)]
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub(crate) enum RoleFact {
     #[default]
     Unknown,
@@ -13,18 +13,40 @@ pub(crate) enum RoleFact {
     SessionUser,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Default)]
 pub(crate) struct CreateRoleFact {
     pub name: String,
     pub inherits: bool,
     pub can_login: bool,
+    pub is_superuser: bool,
+    pub can_create_db: bool,
+    pub can_create_role: bool,
+    pub can_replicate: bool,
+    pub can_bypass_rls: bool,
+    pub connection_limit: Option<i32>,
+    pub valid_until: Option<String>,
+    pub in_roles: Vec<RoleFact>,
+    pub role_members: Vec<RoleFact>,
+    pub admin_members: Vec<RoleFact>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Default)]
 pub(crate) struct AlterRoleFact {
     pub name: RoleFact,
+    pub is_all_roles: bool,
+    pub in_database: Option<String>,
     pub inherits: Option<bool>,
+    pub can_login: Option<bool>,
+    pub is_superuser: Option<bool>,
+    pub can_create_db: Option<bool>,
+    pub can_create_role: Option<bool>,
+    pub can_replicate: Option<bool>,
+    pub can_bypass_rls: Option<bool>,
+    pub connection_limit: Option<i32>,
+    pub valid_until: Option<String>,
     pub rename_to: Option<String>,
+    pub group_membership: Option<AlterGroupMembershipActionFact>,
+    pub config_action: Option<AlterRoleConfigActionFact>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -384,6 +406,7 @@ pub(crate) struct DropSubscriptionFact {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct GrantFact {
     pub privileges: PrivilegeSpec,
+    pub column_privileges: Vec<(PrivilegeFact, Vec<String>)>,
     pub target: GrantTarget,
     pub grantees: Vec<RoleFact>,
     pub with_grant_option: bool,
@@ -396,6 +419,7 @@ pub(crate) struct RevokeFact {
     pub grant_option_only: bool,
     pub role_option: Option<RoleMembershipOptionFact>,
     pub privileges: PrivilegeSpec,
+    pub column_privileges: Vec<(PrivilegeFact, Vec<String>)>,
     pub target: GrantTarget,
     pub revokees: Vec<RoleFact>,
     pub granted_by: Option<RoleFact>,
@@ -418,7 +442,7 @@ pub(crate) enum PrivilegeSpec {
     List(Vec<PrivilegeFact>),
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum PrivilegeFact {
     Select,
     Insert,
@@ -428,9 +452,12 @@ pub(crate) enum PrivilegeFact {
     References,
     Trigger,
     Maintain,
+    Usage,
     Execute,
     Create,
+    Connect,
     Temporary,
+    Set,
     AlterSystem,
     All,
     Named(String),
@@ -442,6 +469,25 @@ pub(crate) enum PrivilegeFact {
 pub(crate) enum GrantTarget {
     Tables(Vec<QualifiedName>),
     AllTablesInSchema(Vec<String>),
+    Sequences(Vec<QualifiedName>),
+    AllSequencesInSchema(Vec<String>),
+    Functions(Vec<FunctionSigFact>),
+    Procedures(Vec<FunctionSigFact>),
+    Routines(Vec<FunctionSigFact>),
+    AllFunctionsInSchema(Vec<String>),
+    AllProceduresInSchema(Vec<String>),
+    AllRoutinesInSchema(Vec<String>),
+    Schemas(Vec<String>),
+    Databases(Vec<String>),
+    Domains(Vec<QualifiedName>),
+    Types(Vec<QualifiedName>),
+    Tablespaces(Vec<String>),
+    ForeignDataWrappers(Vec<String>),
+    ForeignServers(Vec<String>),
+    Languages(Vec<String>),
+    LargeObjects(Vec<String>),
+    Parameters(Vec<String>),
+    PropertyGraphs(Vec<QualifiedName>),
     Roles(Vec<String>),
 }
 

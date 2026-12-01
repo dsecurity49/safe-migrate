@@ -237,3 +237,83 @@ fn alter_rule_modes_validate_catalog_identity_and_rollback() {
                 .contains("rule 'missing_rule' does not exist")
     }));
 }
+
+#[test]
+fn batch6_rls_policy_and_rewrite_rule_validation() {
+    let engine = setup_engine();
+    let mut state = setup_state();
+    state.local.roles_known = true;
+    state.local.roles.insert(
+        ObjectId::new("", "app_reader"),
+        safe_migrate::_internal::model::role::RoleOverlay::Present(
+            safe_migrate::_internal::model::role::RoleState {
+                id: ObjectId::new("", "app_reader"),
+                can_login: true,
+                is_superuser: false,
+                inherits: true,
+                member_of: Vec::new(),
+                can_administer_membership: Vec::new(),
+                can_inherit_from: Vec::new(),
+                can_set_role_to: Vec::new(),
+            },
+        ),
+    );
+
+    let ok = engine
+        .analyze(
+            "CREATE TABLE docs (id int, owner_id int);
+             CREATE POLICY p_read ON docs FOR SELECT TO app_reader USING (owner_id > 0);
+             ALTER POLICY p_read ON docs RENAME TO p_read_v2;
+             ALTER POLICY p_read_v2 ON docs TO PUBLIC USING (id > 0);
+             CREATE RULE r_ins AS ON INSERT TO docs DO ALSO NOTHING;
+             ALTER RULE r_ins ON docs RENAME TO r_ins_v2;
+             ALTER TABLE docs DISABLE RULE r_ins_v2;
+             DROP RULE r_ins_v2 ON docs;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        !ok.iter().any(|v| v.rule_id == "chain-conflict"),
+        "expected valid RLS policy and rule lifecycle to succeed: {ok:?}"
+    );
+
+    // SELECT policy with WITH CHECK must be rejected
+    let bad_select_policy = engine
+        .analyze(
+            "CREATE POLICY bad_sel ON docs FOR SELECT WITH CHECK (id > 0);",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        bad_select_policy
+            .iter()
+            .any(|v| v.rule_id == "chain-conflict"),
+        "expected SELECT policy with WITH CHECK to conflict: {bad_select_policy:?}"
+    );
+
+    // INSERT policy with USING must be rejected
+    let bad_insert_policy = engine
+        .analyze(
+            "CREATE POLICY bad_ins ON docs FOR INSERT USING (id > 0);",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        bad_insert_policy
+            .iter()
+            .any(|v| v.rule_id == "chain-conflict"),
+        "expected INSERT policy with USING to conflict: {bad_insert_policy:?}"
+    );
+
+    // Policy referencing non-existent column must be rejected
+    let bad_col_policy = engine
+        .analyze(
+            "CREATE POLICY bad_col ON docs FOR SELECT USING (nonexistent_col > 0);",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        bad_col_policy.iter().any(|v| v.rule_id == "chain-conflict"),
+        "expected policy referencing missing column to conflict: {bad_col_policy:?}"
+    );
+}

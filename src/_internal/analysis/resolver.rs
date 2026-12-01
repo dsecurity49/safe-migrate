@@ -632,6 +632,9 @@ impl Resolver {
                 table,
                 permissive,
                 command,
+                roles,
+                using_columns,
+                check_columns,
                 semantics_complete,
             } => {
                 mutations.push(Self::resolve_create_policy(
@@ -639,16 +642,34 @@ impl Resolver {
                     table,
                     *permissive,
                     command,
+                    roles,
+                    using_columns,
+                    check_columns,
                     *semantics_complete,
                     state,
                 ));
+            }
+            StatementFact::AlterPolicy(fact) => {
+                mutations.push(Self::resolve_alter_policy(fact, state));
             }
             StatementFact::DropPolicy {
                 name,
                 table,
                 if_exists,
+                cascade,
             } => {
-                mutations.push(Self::resolve_drop_policy(name, table, *if_exists, state));
+                mutations.push(Self::resolve_drop_policy(
+                    name, table, *if_exists, *cascade, state,
+                ));
+            }
+            StatementFact::CreateRule(fact) => {
+                mutations.push(Self::resolve_create_rule(fact, state));
+            }
+            StatementFact::AlterRule(fact) => {
+                mutations.push(Self::resolve_alter_rule(fact, state));
+            }
+            StatementFact::DropRule(fact) => {
+                mutations.push(Self::resolve_drop_rule(fact, state));
             }
             StatementFact::CreateTrigger {
                 name,
@@ -966,6 +987,15 @@ impl Resolver {
                 is_session_auth,
             } => {
                 mutations.push(Self::resolve_set_role(role, *local, *is_session_auth));
+            }
+            StatementFact::AlterDefaultPrivileges(fact) => {
+                mutations.push(Self::resolve_alter_default_privileges(fact));
+            }
+            StatementFact::ReassignOwned(fact) => {
+                mutations.push(Self::resolve_reassign_owned(fact));
+            }
+            StatementFact::DropOwned(fact) => {
+                mutations.push(Self::resolve_drop_owned(fact));
             }
             StatementFact::Dml(dml) => {
                 let target_id = Self::resolve_relation_lookup_name(&dml.target, state);
