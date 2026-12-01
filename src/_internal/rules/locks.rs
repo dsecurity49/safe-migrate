@@ -312,6 +312,17 @@ fn lock_prediction_expected(mutation: &Mutation) -> bool {
         | Mutation::CreateRule(_)
         | Mutation::AlterRule(_)
         | Mutation::DropRule(_)
+        | Mutation::AlterTriggerExtensionDependency(_)
+        | Mutation::CreateAccessMethod(_)
+        | Mutation::DropAccessMethod(_)
+        | Mutation::CreateTablespace(_)
+        | Mutation::AlterTablespace(_)
+        | Mutation::DropTablespace(_)
+        | Mutation::Cluster(_)
+        | Mutation::CreateEventTrigger(_)
+        | Mutation::AlterEventTrigger(_)
+        | Mutation::DropEventTrigger(_)
+        | Mutation::AlterSystem(_)
         | Mutation::CreateDatabase(_)
         | Mutation::AlterDatabase(_)
         | Mutation::DropDatabase(_)
@@ -487,6 +498,20 @@ fn predict_locks(
             object_kind: ObjectKind::Table,
             object_name: table.to_string(),
             operation: "Running VACUUM FULL",
+            work: LockWork::TableRewrite,
+            targets: vec![LockTarget {
+                relation: table.clone(),
+                mode: LockModeFact::AccessExclusive,
+                role: LockTargetRole::Subject,
+            }],
+        }],
+        Mutation::Cluster(crate::_internal::analysis::mutations::ClusterMutation {
+            table: Some(table),
+            ..
+        }) => vec![LockPrediction {
+            object_kind: ObjectKind::Table,
+            object_name: table.to_string(),
+            operation: "Running CLUSTER",
             work: LockWork::TableRewrite,
             targets: vec![LockTarget {
                 relation: table.clone(),

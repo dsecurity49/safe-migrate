@@ -302,9 +302,24 @@ pub(crate) fn for_mutation(
         Mutation::Vacuum {
             is_full: true,
             table_id: Some(id),
-        } => {
+        }
+        | Mutation::Cluster(crate::_internal::analysis::mutations::ClusterMutation {
+            table: Some(id),
+            ..
+        }) => {
             reads.relations.insert(id.clone());
         }
+        Mutation::Cluster(_)
+        | Mutation::AlterTriggerExtensionDependency(_)
+        | Mutation::CreateAccessMethod(_)
+        | Mutation::DropAccessMethod(_)
+        | Mutation::CreateTablespace(_)
+        | Mutation::AlterTablespace(_)
+        | Mutation::DropTablespace(_)
+        | Mutation::CreateEventTrigger(_)
+        | Mutation::AlterEventTrigger(_)
+        | Mutation::DropEventTrigger(_)
+        | Mutation::AlterSystem(_) => {}
         Mutation::Vacuum { .. } => {}
         Mutation::Dml(dml) => {
             reads.relations.insert(dml.target_id.clone());

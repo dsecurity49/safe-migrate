@@ -334,6 +334,9 @@ pub(crate) enum StatementFact {
         table: QualifiedName,
         function: Option<QualifiedName>,
         row_level: bool,
+        or_replace: bool,
+        update_of_columns: Vec<String>,
+        when_columns: Vec<String>,
     },
     DropTrigger {
         name: String,
@@ -343,7 +346,7 @@ pub(crate) enum StatementFact {
     AlterTrigger {
         name: String,
         table: QualifiedName,
-        new_name: String,
+        action: AlterTriggerActionFact,
     },
     AlterTable {
         name: QualifiedName,
@@ -521,6 +524,16 @@ pub(crate) enum StatementFact {
     AlterDefaultPrivileges(AlterDefaultPrivilegesFact),
     ReassignOwned(ReassignOwnedFact),
     DropOwned(DropOwnedFact),
+    CreateAccessMethod(CreateAccessMethodFact),
+    DropAccessMethod(DropAccessMethodFact),
+    CreateTablespace(CreateTablespaceFact),
+    AlterTablespace(AlterTablespaceFact),
+    DropTablespace(DropTablespaceFact),
+    Cluster(ClusterFact),
+    CreateEventTrigger(CreateEventTriggerFact),
+    AlterEventTrigger(AlterEventTriggerFact),
+    DropEventTrigger(DropEventTriggerFact),
+    AlterSystem(AlterSystemFact),
     Dml(DmlFact),
 }
 

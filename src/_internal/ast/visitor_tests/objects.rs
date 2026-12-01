@@ -197,7 +197,7 @@ fn alter_trigger_rename_to_extracts_quoted_name_and_table() {
     let StatementFact::AlterTrigger {
         name,
         table,
-        new_name,
+        action: crate::_internal::analysis::facts::AlterTriggerActionFact::RenameTo(new_name),
     } = fact
     else {
         panic!("expected alter trigger fact");

@@ -116,3 +116,99 @@ pub(crate) struct DropRuleFact {
     pub if_exists: bool,
     pub cascade: bool,
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AccessMethodTypeFact {
+    Table,
+    Index,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct CreateAccessMethodFact {
+    pub name: String,
+    pub method_type: AccessMethodTypeFact,
+    pub handler: QualifiedName,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct DropAccessMethodFact {
+    pub name: String,
+    pub if_exists: bool,
+    pub cascade: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct CreateTablespaceFact {
+    pub name: String,
+    pub owner: Option<RoleFact>,
+    pub location: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum AlterTablespaceActionFact {
+    RenameTo(String),
+    OwnerTo(RoleFact),
+    SetOptions(Vec<AttributeFact>),
+    ResetOptions(Vec<AttributeFact>),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct AlterTablespaceFact {
+    pub name: String,
+    pub action: AlterTablespaceActionFact,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct DropTablespaceFact {
+    pub name: String,
+    pub if_exists: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ClusterFact {
+    pub table: Option<QualifiedName>,
+    pub index_name: Option<String>,
+    pub verbose: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct CreateEventTriggerFact {
+    pub name: String,
+    pub event: String,
+    pub function: QualifiedName,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum AlterEventTriggerActionFact {
+    Disable,
+    Enable,
+    EnableReplica,
+    EnableAlways,
+    OwnerTo(RoleFact),
+    RenameTo(String),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct AlterEventTriggerFact {
+    pub name: String,
+    pub action: AlterEventTriggerActionFact,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct DropEventTriggerFact {
+    pub name: String,
+    pub if_exists: bool,
+    pub cascade: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum AlterTriggerActionFact {
+    RenameTo(String),
+    DependsOnExtension(String),
+    NoDependsOnExtension(String),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct AlterSystemFact {
+    pub action: AlterRoleConfigActionFact,
+}

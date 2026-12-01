@@ -227,11 +227,30 @@ impl Rule for VacuumFullRule {
     }
 
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
-        if let Mutation::Vacuum {
-            is_full: true,
-            table_id,
-        } = context.mutation()
-        {
+        if context.result().is_conflict() {
+            return vec![];
+        }
+        let rewrite_target: Option<(
+            &Option<crate::_internal::ast::identifiers::ObjectId>,
+            &str,
+            &'static str,
+        )> = match context.mutation() {
+            Mutation::Vacuum {
+                is_full: true,
+                table_id,
+            } => Some((
+                table_id,
+                "VACUUM FULL rewrites the entire table",
+                self.recipe(),
+            )),
+            Mutation::Cluster(c) => Some((
+                &c.table,
+                "CLUSTER rewrites the entire table under an ACCESS EXCLUSIVE lock",
+                "CLUSTER rewrites the entire table while holding an ACCESS EXCLUSIVE lock. Run online reorganization tools (such as pg_repack) outside migration pipelines.",
+            )),
+            _ => None,
+        };
+        if let Some((table_id, reason_str, recipe_str)) = rewrite_target {
             let object_name = table_id
                 .as_ref()
                 .map(|id| id.to_string())
@@ -264,8 +283,8 @@ impl Rule for VacuumFullRule {
                 object_kind: ObjectKind::Table,
                 object_name,
                 tier,
-                reason: "VACUUM FULL rewrites the entire table".to_string(),
-                recipe: self.recipe(),
+                reason: reason_str.to_string(),
+                recipe: recipe_str,
                 dedup_key: None,
                 sql: None,
             }];

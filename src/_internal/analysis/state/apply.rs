@@ -52,6 +52,15 @@ impl AnalysisState {
                         });
                     }
                 }
+                Mutation::Cluster(crate::_internal::analysis::mutations::ClusterMutation {
+                    table: Some(id),
+                    ..
+                }) => {
+                    self.local.push_undo(StateChange::TransactionTableActivity {
+                        id: id.clone(),
+                        is_dml: false,
+                    });
+                }
                 _ => {}
             }
         }
@@ -187,6 +196,19 @@ impl AnalysisState {
             Mutation::AlterDefaultPrivileges(adp) => self.apply_alter_default_privileges(adp),
             Mutation::ReassignOwned(reassign) => self.apply_reassign_owned(reassign),
             Mutation::DropOwned(drop_owned) => self.apply_drop_owned(drop_owned),
+            Mutation::AlterTriggerExtensionDependency(dep) => {
+                self.apply_alter_trigger_extension_dependency(dep)
+            }
+            Mutation::CreateAccessMethod(cam) => self.apply_create_access_method(cam),
+            Mutation::DropAccessMethod(dam) => self.apply_drop_access_method(dam),
+            Mutation::CreateTablespace(cts) => self.apply_create_tablespace(cts),
+            Mutation::AlterTablespace(ats) => self.apply_alter_tablespace(ats),
+            Mutation::DropTablespace(dts) => self.apply_drop_tablespace(dts),
+            Mutation::Cluster(cluster) => self.apply_cluster(cluster),
+            Mutation::CreateEventTrigger(cet) => self.apply_create_event_trigger(cet),
+            Mutation::AlterEventTrigger(aet) => self.apply_alter_event_trigger(aet),
+            Mutation::DropEventTrigger(det) => self.apply_drop_event_trigger(det),
+            Mutation::AlterSystem(asys) => self.apply_alter_system(asys),
             Mutation::CreateDatabase(create_database) => {
                 self.apply_create_database(create_database)
             }

@@ -65,6 +65,10 @@ impl Mutation {
             Mutation::Vacuum { table_id, .. } => table_id
                 .as_ref()
                 .map(|id| (ObjectKind::Table, id.to_string())),
+            Mutation::Cluster(c) => c
+                .table
+                .as_ref()
+                .map(|id| (ObjectKind::Table, id.to_string())),
             Mutation::LockTable(m) => relation_target(&m.targets),
             Mutation::Truncate(m) => relation_target(&m.targets),
             Mutation::Dml(m) => one(ObjectKind::Table, &m.target_id),

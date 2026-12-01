@@ -480,6 +480,36 @@ impl AstVisitor {
         if let Some(node) = ast::Analyze::cast(syntax.clone()) {
             return Self::extract_analyze(&node);
         }
+        if let Some(node) = ast::CreateEventTrigger::cast(syntax.clone()) {
+            return Self::extract_create_event_trigger(&node);
+        }
+        if let Some(node) = ast::AlterEventTrigger::cast(syntax.clone()) {
+            return Self::extract_alter_event_trigger(&node);
+        }
+        if let Some(node) = ast::DropEventTrigger::cast(syntax.clone()) {
+            return Self::extract_drop_event_trigger(&node);
+        }
+        if let Some(node) = ast::CreateAccessMethod::cast(syntax.clone()) {
+            return Self::extract_create_access_method(&node);
+        }
+        if let Some(node) = ast::DropAccessMethod::cast(syntax.clone()) {
+            return Self::extract_drop_access_method(&node);
+        }
+        if let Some(node) = ast::CreateTablespace::cast(syntax.clone()) {
+            return Self::extract_create_tablespace(&node);
+        }
+        if let Some(node) = ast::AlterTablespace::cast(syntax.clone()) {
+            return Self::extract_alter_tablespace(&node);
+        }
+        if let Some(node) = ast::DropTablespace::cast(syntax.clone()) {
+            return Self::extract_drop_tablespace(&node);
+        }
+        if let Some(node) = ast::Cluster::cast(syntax.clone()) {
+            return Self::extract_cluster(&node);
+        }
+        if let Some(node) = ast::AlterSystem::cast(syntax.clone()) {
+            return Self::extract_alter_system(&node);
+        }
 
         None
     }

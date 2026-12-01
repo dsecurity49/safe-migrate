@@ -676,9 +676,19 @@ impl Resolver {
                 table,
                 function,
                 row_level,
+                or_replace,
+                update_of_columns,
+                when_columns,
             } => {
                 mutations.push(Self::resolve_create_trigger(
-                    name, table, function, *row_level, state,
+                    name,
+                    table,
+                    function,
+                    *row_level,
+                    *or_replace,
+                    update_of_columns,
+                    when_columns,
+                    state,
                 ));
             }
             StatementFact::DropTrigger {
@@ -691,8 +701,8 @@ impl Resolver {
             StatementFact::AlterTrigger {
                 name,
                 table,
-                new_name,
-            } => mutations.push(Self::resolve_alter_trigger(name, table, new_name, state)),
+                action,
+            } => mutations.push(Self::resolve_alter_trigger(name, table, action, state)),
             StatementFact::AlterIndex {
                 name,
                 if_exists,
@@ -996,6 +1006,36 @@ impl Resolver {
             }
             StatementFact::DropOwned(fact) => {
                 mutations.push(Self::resolve_drop_owned(fact));
+            }
+            StatementFact::CreateAccessMethod(fact) => {
+                mutations.push(Self::resolve_create_access_method(fact, state));
+            }
+            StatementFact::DropAccessMethod(fact) => {
+                mutations.push(Self::resolve_drop_access_method(fact));
+            }
+            StatementFact::CreateTablespace(fact) => {
+                mutations.push(Self::resolve_create_tablespace(fact));
+            }
+            StatementFact::AlterTablespace(fact) => {
+                mutations.push(Self::resolve_alter_tablespace(fact));
+            }
+            StatementFact::DropTablespace(fact) => {
+                mutations.push(Self::resolve_drop_tablespace(fact));
+            }
+            StatementFact::Cluster(fact) => {
+                mutations.push(Self::resolve_cluster(fact, state));
+            }
+            StatementFact::CreateEventTrigger(fact) => {
+                mutations.push(Self::resolve_create_event_trigger(fact, state));
+            }
+            StatementFact::AlterEventTrigger(fact) => {
+                mutations.push(Self::resolve_alter_event_trigger(fact));
+            }
+            StatementFact::DropEventTrigger(fact) => {
+                mutations.push(Self::resolve_drop_event_trigger(fact));
+            }
+            StatementFact::AlterSystem(fact) => {
+                mutations.push(Self::resolve_alter_system(fact));
             }
             StatementFact::Dml(dml) => {
                 let target_id = Self::resolve_relation_lookup_name(&dml.target, state);

@@ -203,6 +203,17 @@ pub(crate) enum Mutation {
     AlterDefaultPrivileges(AlterDefaultPrivilegesMutation),
     ReassignOwned(ReassignOwnedMutation),
     DropOwned(DropOwnedMutation),
+    AlterTriggerExtensionDependency(AlterTriggerExtensionDependencyMutation),
+    CreateAccessMethod(CreateAccessMethodMutation),
+    DropAccessMethod(DropAccessMethodMutation),
+    CreateTablespace(CreateTablespaceMutation),
+    AlterTablespace(AlterTablespaceMutation),
+    DropTablespace(DropTablespaceMutation),
+    Cluster(ClusterMutation),
+    CreateEventTrigger(CreateEventTriggerMutation),
+    AlterEventTrigger(AlterEventTriggerMutation),
+    DropEventTrigger(DropEventTriggerMutation),
+    AlterSystem(AlterSystemMutation),
     Opaque(OpaqueMutation),
     Reindex {
         target: Option<ReindexTargetMutation>,
@@ -319,6 +330,82 @@ pub(crate) struct CreateTriggerMutation {
     pub table: ObjectId,
     pub function_id: ObjectId,
     pub row_level: bool,
+    pub or_replace: bool,
+    pub update_of_columns: Vec<String>,
+    pub when_columns: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct AlterTriggerExtensionDependencyMutation {
+    pub name: String,
+    pub table: ObjectId,
+    pub extension: String,
+    pub is_no: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct CreateAccessMethodMutation {
+    pub name: String,
+    pub method_type: crate::_internal::analysis::facts::AccessMethodTypeFact,
+    pub handler_id: ObjectId,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct DropAccessMethodMutation {
+    pub name: String,
+    pub if_exists: bool,
+    pub cascade: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct CreateTablespaceMutation {
+    pub name: String,
+    pub owner: Option<crate::_internal::analysis::facts::RoleFact>,
+    pub location: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct AlterTablespaceMutation {
+    pub name: String,
+    pub action: crate::_internal::analysis::facts::AlterTablespaceActionFact,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct DropTablespaceMutation {
+    pub name: String,
+    pub if_exists: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ClusterMutation {
+    pub table: Option<ObjectId>,
+    pub index_name: Option<String>,
+    pub verbose: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct CreateEventTriggerMutation {
+    pub name: String,
+    pub event: String,
+    pub function_id: ObjectId,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct AlterEventTriggerMutation {
+    pub name: String,
+    pub action: crate::_internal::analysis::facts::AlterEventTriggerActionFact,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct DropEventTriggerMutation {
+    pub name: String,
+    pub if_exists: bool,
+    pub cascade: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct AlterSystemMutation {
+    pub action: crate::_internal::analysis::facts::AlterRoleConfigActionFact,
 }
 
 #[derive(Clone, Debug, PartialEq)]
