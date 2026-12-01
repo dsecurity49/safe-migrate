@@ -654,6 +654,8 @@ pub(crate) struct RelationState {
     pub has_toast_table: Option<bool>,
     #[serde(skip)]
     pub migration_added_columns: HashSet<String>,
+    #[serde(skip)]
+    pub on_delete_cascade_fks: HashSet<String>,
 }
 
 fn columns_are_complete() -> bool {
@@ -702,6 +704,7 @@ impl Default for RelationState {
             columns_complete: true,
             has_toast_table: None,
             migration_added_columns: HashSet::new(),
+            on_delete_cascade_fks: HashSet::new(),
         }
     }
 }
@@ -767,6 +770,7 @@ impl RelationState {
             columns_complete: true,
             has_toast_table: None,
             migration_added_columns: HashSet::new(),
+            on_delete_cascade_fks: HashSet::new(),
         }
     }
 

@@ -117,6 +117,7 @@ fn alter_table_reads_only_its_target_and_foreign_key_parent() {
             from_columns: vec!["customer_id".to_string()],
             to_columns: vec!["id".to_string()],
             not_valid: false,
+            on_delete_cascade: false,
         },
     });
 

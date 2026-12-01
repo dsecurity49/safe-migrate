@@ -1,4 +1,5 @@
 use super::*;
+use crate::_internal::analysis::mutations::AlterTableActionMutation;
 
 impl AnalysisState {
     /// Apply one mutation, aborting the enclosing transaction on conflict. The
@@ -24,6 +25,35 @@ impl AnalysisState {
         let result = self.apply_inner(mutation, precomputed_cascade);
         if matches!(result, MutationResult::Conflict(_)) && !self.local.transactions.is_empty() {
             self.local.transaction_aborted = true;
+        } else if matches!(result, MutationResult::Applied) && self.in_transaction() {
+            match mutation {
+                Mutation::AlterTable(alter)
+                    if !matches!(
+                        alter.action,
+                        AlterTableActionMutation::ValidateConstraint { .. }
+                    ) =>
+                {
+                    self.local.push_undo(StateChange::TransactionTableActivity {
+                        id: alter.id.clone(),
+                        is_dml: false,
+                    });
+                }
+                Mutation::CreateIndex(ci) if !ci.concurrently => {
+                    self.local.push_undo(StateChange::TransactionTableActivity {
+                        id: ci.table.clone(),
+                        is_dml: false,
+                    });
+                }
+                Mutation::LockTable(lt) => {
+                    for target in &lt.targets {
+                        self.local.push_undo(StateChange::TransactionTableActivity {
+                            id: target.id.clone(),
+                            is_dml: false,
+                        });
+                    }
+                }
+                _ => {}
+            }
         }
         // Keep the derived dependency indexes inside their invariant boundary
         // while the state-delta migration is in progress. This is debug-only
@@ -160,6 +190,7 @@ impl AnalysisState {
                 target,
                 concurrently,
             } => self.apply_reindex(target, *concurrently),
+            Mutation::Dml(dml) => self.apply_dml(dml),
         }
     }
 }

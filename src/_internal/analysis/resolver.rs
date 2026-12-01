@@ -967,6 +967,66 @@ impl Resolver {
             } => {
                 mutations.push(Self::resolve_set_role(role, *local, *is_session_auth));
             }
+            StatementFact::Dml(dml) => {
+                let target_id = Self::resolve_relation_lookup_name(&dml.target, state);
+                let mut referenced_columns = Vec::new();
+                for (idx, r) in dml.referenced_relations.iter().enumerate() {
+                    let Some(col) = &r.column else {
+                        continue;
+                    };
+                    if col == "\0*" || col.starts_with("\0?*\0@") {
+                        continue;
+                    }
+                    let rel_id = Self::resolve_relation_lookup_name(&r.relation, state);
+                    if let Some(stripped) = col.strip_prefix("\0?*") {
+                        referenced_columns.push(
+                            crate::_internal::analysis::mutations::DmlReferencedColumnMutation {
+                                relation: rel_id,
+                                column: stripped.to_string(),
+                                candidate_group: Some(idx),
+                                shadowable: false,
+                            },
+                        );
+                    } else if let Some(stripped) = col.strip_prefix("\0?~") {
+                        referenced_columns.push(
+                            crate::_internal::analysis::mutations::DmlReferencedColumnMutation {
+                                relation: rel_id,
+                                column: stripped.to_string(),
+                                candidate_group: None,
+                                shadowable: true,
+                            },
+                        );
+                    } else {
+                        referenced_columns.push(
+                            crate::_internal::analysis::mutations::DmlReferencedColumnMutation {
+                                relation: rel_id,
+                                column: col.clone(),
+                                candidate_group: None,
+                                shadowable: false,
+                            },
+                        );
+                    }
+                }
+                mutations.push(Mutation::Dml(
+                    crate::_internal::analysis::mutations::DmlMutation {
+                        kind: dml.kind,
+                        target_id,
+                        only: dml.only,
+                        target_is_cte: dml.target_is_cte,
+                        explicit_target_columns: dml.explicit_target_columns.clone(),
+                        insert_source: dml.insert_source.clone(),
+                        overriding: dml.overriding,
+                        on_conflict: dml.on_conflict.clone(),
+                        assignments: dml.assignments.clone(),
+                        merge_actions: dml.merge_actions.clone(),
+                        has_where: dml.has_where,
+                        where_is_const_false: dml.where_is_const_false,
+                        has_from_or_using: dml.has_from_or_using,
+                        predicate_target_columns: dml.predicate_target_columns.clone(),
+                        referenced_columns,
+                    },
+                ));
+            }
         }
         debug_assert!(
             !mutations.is_empty(),

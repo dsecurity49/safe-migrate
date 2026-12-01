@@ -305,6 +305,7 @@ impl AnalysisState {
                 StateChange::CastsSnapshot { previous } => {
                     self.local.casts = previous;
                 }
+                StateChange::TransactionTableActivity { .. } => {}
             }
         }
         if self.not_evaluated.iter().any(|entry| {

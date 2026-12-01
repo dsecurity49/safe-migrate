@@ -299,6 +299,33 @@ pub(crate) fn for_mutation(
             reads.relations.insert(id.clone());
         }
         Mutation::Vacuum { .. } => {}
+        Mutation::Dml(dml) => {
+            reads.relations.insert(dml.target_id.clone());
+            let mut visited = HashSet::from([dml.target_id.clone()]);
+            let mut queue = std::collections::VecDeque::from([dml.target_id.clone()]);
+            while let Some(curr) = queue.pop_front() {
+                for edge in state.local.graph.edges() {
+                    if edge.referenced == curr {
+                        match &edge.kind {
+                            crate::_internal::analysis::graph::DependencyKind::IndexOnRelation {
+                                ..
+                            } => {
+                                reads.indexes.insert(edge.dependent.clone());
+                            }
+                            crate::_internal::analysis::graph::DependencyKind::ForeignKey {
+                                ..
+                            } => {
+                                reads.relations.insert(edge.dependent.clone());
+                                if visited.insert(edge.dependent.clone()) {
+                                    queue.push_back(edge.dependent.clone());
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        }
     }
 
     reads

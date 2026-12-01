@@ -291,6 +291,7 @@ fn lock_prediction_expected(mutation: &Mutation) -> bool {
         | Mutation::AlterStatistics(_)
         | Mutation::DropStatistics(_)
         | Mutation::Analyze(_)
+        | Mutation::Dml(_)
         | Mutation::CreatePublication(_)
         | Mutation::AlterPublication(_)
         | Mutation::DropPublication(_)

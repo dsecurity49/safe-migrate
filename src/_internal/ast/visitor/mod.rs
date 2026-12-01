@@ -25,6 +25,7 @@ use squawk_syntax::{SyntaxKind, ast};
 
 mod alter_table;
 mod databases;
+mod dml;
 mod extensions;
 mod grants;
 mod indexes;
@@ -260,6 +261,10 @@ impl AstVisitor {
                 });
             }
             Stmt::Reindex(node) => return Self::extract_reindex_fact(node),
+            Stmt::Insert(node) => return Self::extract_insert_dml(node),
+            Stmt::Update(node) => return Self::extract_update_dml(node),
+            Stmt::Delete(node) => return Self::extract_delete_dml(node),
+            Stmt::Merge(node) => return Self::extract_merge_dml(node),
             _ => {}
         }
 

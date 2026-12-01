@@ -510,6 +510,7 @@ pub(crate) enum StatementFact {
         local: bool,
         is_session_auth: bool,
     },
+    Dml(DmlFact),
 }
 
 /// A relation target whose `ONLY` modifier materially changes inheritance and
@@ -770,8 +771,15 @@ pub(crate) enum ExtensionMemberFact {
     Unmodeled(String),
 }
 
+#[path = "facts/dml.rs"]
+mod dml;
 #[path = "facts/routines_and_security.rs"]
 mod routines_and_security;
+pub(crate) use dml::{
+    DmlAssignmentFact, DmlConflictActionFact, DmlConflictTargetFact, DmlFact, DmlInsertSourceFact,
+    DmlKind, DmlMergeActionFact, DmlOnConflictFact, DmlOverridingKind, DmlTargetColumnFact,
+    DmlValueExprFact,
+};
 pub(crate) use routines_and_security::*;
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -998,6 +1006,7 @@ pub(crate) struct FkFact {
     pub references: QualifiedName,
     pub from_columns: Vec<String>,
     pub to_columns: Vec<String>,
+    pub on_delete_cascade: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1118,6 +1127,7 @@ pub(crate) enum AlterTableActionFact {
         from_columns: Vec<String>,
         to_columns: Vec<String>,
         not_valid: bool,
+        on_delete_cascade: bool,
     },
     AlterConstraint {
         name: Option<String>,

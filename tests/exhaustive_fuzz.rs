@@ -336,11 +336,12 @@ mod exhaustive_fuzz_tests {
                 &mut state,
             )
             .unwrap();
-        assert!(
-            violations
-                .iter()
-                .any(|violation| violation.rule_id == "opaque-dynamic-sql")
-        );
+        assert!(violations.iter().any(|violation| {
+            violation.rule_id == "chain-conflict"
+                && violation
+                    .reason
+                    .contains("multiple assignments to same column \"name\"")
+        }));
     }
 
     #[test]

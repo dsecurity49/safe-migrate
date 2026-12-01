@@ -597,6 +597,7 @@ impl AnalysisState {
                     from_columns,
                     to_columns,
                     not_valid,
+                    on_delete_cascade,
                 } => {
                     let constraint_name = constraint_name.clone().unwrap_or_else(|| {
                         self.next_generated_constraint_name_avoiding(
@@ -625,6 +626,12 @@ impl AnalysisState {
                             .pending_validation
                             .insert((alter.id.clone(), constraint_name.clone()));
                     }
+                    if *on_delete_cascade
+                        && let Some(RelationOverlay::Present(r)) =
+                            self.local.relations.get_mut(&alter.id)
+                    {
+                        r.on_delete_cascade_fks.insert(constraint_name.clone());
+                    }
                     let edge = DependencyEdge::new(
                         alter.id.clone(),
                         to_table.clone(),
@@ -643,6 +650,11 @@ impl AnalysisState {
                     self.clone_foreign_key_to_partition_descendants(&alter.id, &edge);
                 }
                 AlterTableActionMutation::DropConstraint { name, .. } => {
+                    if let Some(RelationOverlay::Present(r)) =
+                        self.local.relations.get_mut(&alter.id)
+                    {
+                        r.on_delete_cascade_fks.remove(name);
+                    }
                     self.snapshot_constraint(&alter.id, name);
                     let removed_constraint = self
                         .local

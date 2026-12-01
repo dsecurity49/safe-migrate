@@ -67,6 +67,7 @@ impl Mutation {
                 .map(|id| (ObjectKind::Table, id.to_string())),
             Mutation::LockTable(m) => relation_target(&m.targets),
             Mutation::Truncate(m) => relation_target(&m.targets),
+            Mutation::Dml(m) => one(ObjectKind::Table, &m.target_id),
 
             _ => None,
         }

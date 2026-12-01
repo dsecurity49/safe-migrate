@@ -205,6 +205,7 @@ pub(crate) enum Mutation {
         table_id: Option<ObjectId>,
         is_full: bool,
     },
+    Dml(DmlMutation),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -605,6 +606,7 @@ pub(crate) struct FkMutation {
     pub to_table: ObjectId,
     pub from_columns: Vec<String>,
     pub to_columns: Vec<String>,
+    pub on_delete_cascade: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -987,6 +989,7 @@ pub(crate) enum AlterTableActionMutation {
         from_columns: Vec<String>,
         to_columns: Vec<String>,
         not_valid: bool,
+        on_delete_cascade: bool,
     },
     AlterConstraint {
         name: Option<String>,
@@ -1250,4 +1253,32 @@ pub(crate) struct AnalyzeTargetMutation {
 pub(crate) struct AnalyzeMutation {
     pub options: Vec<crate::_internal::analysis::facts::AttributeFact>,
     pub targets: Vec<AnalyzeTargetMutation>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct DmlReferencedColumnMutation {
+    pub relation: ObjectId,
+    pub column: String,
+    pub candidate_group: Option<usize>,
+    pub shadowable: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct DmlMutation {
+    pub kind: crate::_internal::analysis::facts::DmlKind,
+    pub target_id: ObjectId,
+    pub only: bool,
+    pub target_is_cte: bool,
+    pub explicit_target_columns:
+        Option<Vec<crate::_internal::analysis::facts::DmlTargetColumnFact>>,
+    pub insert_source: Option<crate::_internal::analysis::facts::DmlInsertSourceFact>,
+    pub overriding: Option<crate::_internal::analysis::facts::DmlOverridingKind>,
+    pub on_conflict: Option<crate::_internal::analysis::facts::DmlOnConflictFact>,
+    pub assignments: Vec<crate::_internal::analysis::facts::DmlAssignmentFact>,
+    pub merge_actions: Vec<crate::_internal::analysis::facts::DmlMergeActionFact>,
+    pub has_where: bool,
+    pub where_is_const_false: bool,
+    pub has_from_or_using: bool,
+    pub predicate_target_columns: Vec<String>,
+    pub referenced_columns: Vec<DmlReferencedColumnMutation>,
 }

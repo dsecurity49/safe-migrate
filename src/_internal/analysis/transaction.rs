@@ -178,6 +178,10 @@ pub(crate) enum StateChange {
     CastsSnapshot {
         previous: crate::_internal::model::cast::CastCatalogue,
     },
+    TransactionTableActivity {
+        id: ObjectId,
+        is_dml: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

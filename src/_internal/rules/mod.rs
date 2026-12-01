@@ -1,6 +1,7 @@
 pub(crate) mod conflict;
 pub(crate) mod constraints;
 pub(crate) mod destructive;
+pub(crate) mod dml;
 pub(crate) mod drift;
 pub(crate) mod expressions;
 pub(crate) mod functions;
@@ -139,6 +140,9 @@ impl RuleCapability {
             }
             Mutation::RefreshMaterializedView(refresh) => {
                 targets.push(refresh.id.clone());
+            }
+            Mutation::Dml(dml) => {
+                targets.push(dml.target_id.clone());
             }
             Mutation::AlterDomain(alter) => {
                 targets.extend(

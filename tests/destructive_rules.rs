@@ -770,4 +770,213 @@ mod destructive_rule_tests {
             "Dropping NOT NULL on a baseline column must emit destructive-object-drop: {drop_nn:?}"
         );
     }
+
+    fn build_dml_state() -> AnalysisState {
+        let engine = setup_engine();
+        let cache = crate::common::synced_cache();
+        let mut state = AnalysisState::new(cache);
+        engine
+            .analyze(
+                "CREATE TABLE users (
+                    id int GENERATED ALWAYS AS IDENTITY,
+                    email text NOT NULL,
+                    status text DEFAULT 'pending',
+                    gen_slug text GENERATED ALWAYS AS (lower(email)) STORED
+                );",
+                &mut state,
+            )
+            .unwrap();
+        if let Some(safe_migrate::_internal::analysis::state::RelationOverlay::Present(rel)) =
+            state.local.relations.get_mut(&object_id("public", "users"))
+        {
+            rel.estimated_rows = Some(2_000_000);
+            rel.generation = 0;
+        }
+        state
+    }
+
+    #[test]
+    fn deterministic_dml_runtime_checks_catch_postgres_errors() {
+        let engine = setup_engine();
+
+        // 1. Missing column on UPDATE / after DROP COLUMN
+        let mut state = build_dml_state();
+        let v = engine
+            .analyze(
+                "ALTER TABLE users DROP COLUMN status; UPDATE users SET status = 'active' WHERE id = 1;",
+                &mut state,
+            )
+            .unwrap();
+        assert!(
+            v.iter().any(|x| {
+                x.rule_id == "chain-conflict"
+                    && x.reason.contains("column \"status\" of relation")
+                    && x.reason.contains("does not exist")
+            }),
+            "got violations: {v:?}"
+        );
+
+        // 2. Generated & GENERATED ALWAYS AS IDENTITY column checks
+        let mut state = build_dml_state();
+        let v = engine
+            .analyze(
+                "INSERT INTO users (id, email) VALUES (1, 'a@b.com');",
+                &mut state,
+            )
+            .unwrap();
+        assert!(v.iter().any(|x| {
+            x.rule_id == "chain-conflict"
+                && x.reason
+                    .contains("cannot insert a non-DEFAULT value into column \"id\"")
+        }));
+
+        let mut state = build_dml_state();
+        let v = engine
+            .analyze(
+                "INSERT INTO users (id, email) OVERRIDING SYSTEM VALUE VALUES (1, 'a@b.com');",
+                &mut state,
+            )
+            .unwrap();
+        assert!(!v.iter().any(|x| x.rule_id == "chain-conflict"));
+
+        let mut state = build_dml_state();
+        let v = engine
+            .analyze("UPDATE users SET gen_slug = 'x' WHERE id = 1;", &mut state)
+            .unwrap();
+        assert!(v.iter().any(|x| {
+            x.rule_id == "chain-conflict"
+                && x.reason
+                    .contains("column \"gen_slug\" can only be updated to DEFAULT")
+        }));
+
+        // 3. Unconditional NOT NULL violation on INSERT (omitted required column email) and UPDATE (SET email = NULL)
+        let mut state = build_dml_state();
+        let v = engine
+            .analyze("INSERT INTO users (status) VALUES ('active');", &mut state)
+            .unwrap();
+        assert!(v.iter().any(|x| {
+            x.rule_id == "chain-conflict"
+                && x.reason
+                    .contains("null value in column \"email\" of relation")
+                && x.reason.contains("violates not-null constraint")
+        }));
+
+        let mut state = build_dml_state();
+        let v = engine
+            .analyze("UPDATE users SET email = NULL WHERE id = 1;", &mut state)
+            .unwrap();
+        assert!(v.iter().any(|x| {
+            x.rule_id == "chain-conflict"
+                && x.reason
+                    .contains("null value in column \"email\" of relation")
+                && x.reason.contains("violates not-null constraint")
+        }));
+
+        // 4. INSERT ... ON CONFLICT arbiter validation
+        let mut state = build_dml_state();
+        let v = engine
+            .analyze(
+                "INSERT INTO users (email) VALUES ('a@b.com') ON CONFLICT (email) DO NOTHING;",
+                &mut state,
+            )
+            .unwrap();
+        assert!(v.iter().any(|x| x.rule_id == "chain-conflict"
+            && x.reason.contains(
+                "there is no unique or exclusion constraint matching the ON CONFLICT specification"
+            )));
+
+        // 5. Logical replication REPLICA IDENTITY enforcement
+        let mut state = build_dml_state();
+        let v = engine
+            .analyze(
+                "CREATE PUBLICATION pub_all FOR ALL TABLES; UPDATE users SET status = 'ok' WHERE id = 1;",
+                &mut state,
+            )
+            .unwrap();
+        assert!(v.iter().any(|x| {
+            x.rule_id == "chain-conflict"
+                && x.reason
+                    .contains("because it does not have a replica identity and publishes updates")
+        }));
+    }
+
+    #[test]
+    fn dml_rules_detect_unbounded_unindexed_cascade_and_lock_amplification() {
+        let engine = setup_engine();
+
+        // 1. unbounded-dml on 2M row table -> Tier 1
+        let mut state = build_dml_state();
+        let v = engine
+            .analyze("UPDATE users SET status = 'archived';", &mut state)
+            .unwrap();
+        assert!(
+            v.iter()
+                .any(|x| x.rule_id == "unbounded-dml" && x.tier == ViolationTier::Tier1)
+        );
+
+        // 2. unindexed-dml-scan when WHERE filters on unindexed column vs silence when indexed
+        let mut state = build_dml_state();
+        let v = engine
+            .analyze(
+                "UPDATE users SET status = 'archived' WHERE email = 'a@b.com';",
+                &mut state,
+            )
+            .unwrap();
+        assert!(
+            v.iter()
+                .any(|x| x.rule_id == "unindexed-dml-scan" && x.tier == ViolationTier::Tier1)
+        );
+
+        let mut state = build_dml_state();
+        let v = engine
+            .analyze(
+                "CREATE INDEX CONCURRENTLY idx_users_email ON users (email); UPDATE users SET status = 'archived' WHERE email = 'a@b.com';",
+                &mut state,
+            )
+            .unwrap();
+        assert!(!v.iter().any(|x| x.rule_id == "unindexed-dml-scan"));
+
+        // 3. unindexed-fk-cascade-scan & cascading-delete-blast-radius
+        let mut state = build_dml_state();
+        engine
+            .analyze(
+                "ALTER TABLE users ADD CONSTRAINT users_pkey PRIMARY KEY (id);
+                 CREATE TABLE orders (id int PRIMARY KEY, user_id int REFERENCES users(id) ON DELETE CASCADE);",
+                &mut state,
+            )
+            .unwrap();
+        if let Some(safe_migrate::_internal::analysis::state::RelationOverlay::Present(orders)) =
+            state
+                .local
+                .relations
+                .get_mut(&object_id("public", "orders"))
+        {
+            orders.estimated_rows = Some(1_500_000);
+            orders.generation = 0;
+        }
+        let v = engine
+            .analyze("DELETE FROM users WHERE id = 42;", &mut state)
+            .unwrap();
+        assert!(v.iter().any(|x| x.rule_id == "unindexed-fk-cascade-scan" && x.tier == ViolationTier::Tier1));
+        assert!(v.iter().any(
+            |x| x.rule_id == "cascading-delete-blast-radius" && x.tier == ViolationTier::Tier1
+        ));
+
+        // 4. dml-after-access-exclusive-lock inside a transaction
+        let mut state = build_dml_state();
+        let v = engine
+            .analyze(
+                "BEGIN;
+                 ALTER TABLE users ADD COLUMN tag text;
+                 UPDATE users SET tag = 'v1' WHERE id = 1;
+                 COMMIT;",
+                &mut state,
+            )
+            .unwrap();
+        assert!(
+            v.iter()
+                .any(|x| x.rule_id == "dml-after-access-exclusive-lock"
+                    && x.tier == ViolationTier::Tier1)
+        );
+    }
 }

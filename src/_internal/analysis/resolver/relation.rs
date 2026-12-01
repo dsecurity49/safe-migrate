@@ -163,6 +163,7 @@ impl Resolver {
                 to_table: Self::resolve_relation_lookup_name(&foreign_key.references, state),
                 from_columns: foreign_key.from_columns.clone(),
                 to_columns: foreign_key.to_columns.clone(),
+                on_delete_cascade: foreign_key.on_delete_cascade,
             })
             .collect();
         let is_temporary = matches!(persistence, PersistenceMutation::Temporary);
@@ -326,6 +327,7 @@ impl Resolver {
                     from_columns,
                     to_columns,
                     not_valid,
+                    on_delete_cascade,
                 } => {
                     let to_table = Self::resolve_relation_lookup_name(references, state);
                     AlterTableActionMutation::AddForeignKey {
@@ -334,6 +336,7 @@ impl Resolver {
                         from_columns: from_columns.clone(),
                         to_columns: to_columns.clone(),
                         not_valid: *not_valid,
+                        on_delete_cascade: *on_delete_cascade,
                     }
                 }
                 AlterTableActionFact::AlterConstraint { name, deferrable } => {

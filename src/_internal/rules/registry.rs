@@ -6,6 +6,10 @@ use crate::_internal::rules::destructive::{
     CascadingDropRule, CreateTableAsSelectRule, DropDatabaseRule, DropSchemaCascadeRule,
     GeneralCascadeRule, ReversibilityRule, SizeAwareAddColumnRule, TypeChangeRewriteRule,
 };
+use crate::_internal::rules::dml::{
+    CascadingDeleteBlastRadiusRule, DmlAfterAccessExclusiveLockRule, UnboundedDmlRule,
+    UnindexedDmlScanRule, UnindexedFkCascadeScanRule,
+};
 use crate::_internal::rules::drift::DriftDetectionRule;
 use crate::_internal::rules::expressions::VolatileDefaultRule;
 use crate::_internal::rules::functions::{BrokenComputeRule, FunctionVolatilityRule};
@@ -311,6 +315,46 @@ pub(crate) static PRIMARY_RULES: &[RuleDescriptor] = &[
         DriftDetectionRule
     ),
     descriptor!(
+        "unbounded-dml",
+        "Unbounded DML",
+        "Flags UPDATE and DELETE statements without a WHERE clause.",
+        "locking",
+        UnboundedDmlRule,
+        WITH_ROW_THRESHOLDS
+    ),
+    descriptor!(
+        "unindexed-dml-scan",
+        "Unindexed DML scan",
+        "Flags UPDATE, DELETE, and MERGE predicates that force sequential scans on large tables.",
+        "locking",
+        UnindexedDmlScanRule,
+        WITH_ROW_THRESHOLDS
+    ),
+    descriptor!(
+        "unindexed-fk-cascade-scan",
+        "Unindexed foreign-key cascade scan",
+        "Flags parent DELETE and key UPDATE operations that scan unindexed foreign-key columns on large child tables.",
+        "locking",
+        UnindexedFkCascadeScanRule,
+        WITH_ROW_THRESHOLDS
+    ),
+    descriptor!(
+        "cascading-delete-blast-radius",
+        "Cascading delete blast radius",
+        "Flags DELETE statements that cascade via ON DELETE CASCADE across large child tables.",
+        "data loss",
+        CascadingDeleteBlastRadiusRule,
+        WITH_ROW_THRESHOLDS
+    ),
+    descriptor!(
+        "dml-after-access-exclusive-lock",
+        "DML in strong-lock DDL transaction",
+        "Flags bulk DML executed in the same transaction as strong-lock DDL on a large table.",
+        "locking",
+        DmlAfterAccessExclusiveLockRule,
+        WITH_ROW_THRESHOLDS
+    ),
+    descriptor!(
         "chain-conflict",
         "Migration chain conflict",
         "Flags statements that conflict with prior migration state.",
@@ -468,6 +512,11 @@ mod tests {
             "blocking-mat-view-refresh",
             "blocking-partition-mutation",
             "vacuum-full",
+            "unbounded-dml",
+            "unindexed-dml-scan",
+            "unindexed-fk-cascade-scan",
+            "cascading-delete-blast-radius",
+            "dml-after-access-exclusive-lock",
         ]
         .into_iter()
         .collect();
@@ -505,6 +554,11 @@ mod tests {
             "concurrent-in-transaction",
             "alter-type-add-value-txn",
             "schema-drift",
+            "unbounded-dml",
+            "unindexed-dml-scan",
+            "unindexed-fk-cascade-scan",
+            "cascading-delete-blast-radius",
+            "dml-after-access-exclusive-lock",
         ]
         .into_iter()
         .collect();

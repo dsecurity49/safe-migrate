@@ -1,0 +1,113 @@
+use crate::_internal::analysis::facts::RoutineRelationReferenceFact;
+use crate::_internal::ast::identifiers::QualifiedName;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DmlKind {
+    Insert,
+    Update,
+    Delete,
+    Merge,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DmlOverridingKind {
+    SystemValue,
+    UserValue,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DmlValueExprFact {
+    Default,
+    ExplicitNull,
+    Other,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct DmlTargetColumnFact {
+    pub name: String,
+    pub has_sub_accessor: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct DmlAssignmentFact {
+    pub columns: Vec<DmlTargetColumnFact>,
+    pub value_arity: Option<usize>,
+    pub values: Vec<DmlValueExprFact>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum DmlInsertSourceFact {
+    DefaultValues,
+    Values {
+        row_widths: Vec<usize>,
+        rows: Vec<Vec<DmlValueExprFact>>,
+        has_star_expansion: bool,
+    },
+    Select {
+        projection_width: Option<usize>,
+        first_row_values: Option<Vec<DmlValueExprFact>>,
+    },
+    Other,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum DmlConflictTargetFact {
+    None,
+    OnConstraint(String),
+    OnIndex {
+        columns: Vec<String>,
+        has_expression_items: bool,
+        has_where_predicate: bool,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(clippy::enum_variant_names)]
+pub(crate) enum DmlConflictActionFact {
+    DoNothing,
+    DoSelect,
+    DoUpdate {
+        assignments: Vec<DmlAssignmentFact>,
+        has_where: bool,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct DmlOnConflictFact {
+    pub target: DmlConflictTargetFact,
+    pub action: DmlConflictActionFact,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum DmlMergeActionFact {
+    Update {
+        assignments: Vec<DmlAssignmentFact>,
+    },
+    Delete,
+    Insert {
+        explicit_target_columns: Option<Vec<DmlTargetColumnFact>>,
+        source: DmlInsertSourceFact,
+        overriding: Option<DmlOverridingKind>,
+    },
+    DoNothing,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct DmlFact {
+    pub kind: DmlKind,
+    pub target: QualifiedName,
+    pub only: bool,
+    pub target_is_cte: bool,
+    pub explicit_target_columns: Option<Vec<DmlTargetColumnFact>>,
+    pub insert_source: Option<DmlInsertSourceFact>,
+    pub overriding: Option<DmlOverridingKind>,
+    pub on_conflict: Option<DmlOnConflictFact>,
+    pub assignments: Vec<DmlAssignmentFact>,
+    pub merge_actions: Vec<DmlMergeActionFact>,
+    pub has_where: bool,
+    pub where_is_const_false: bool,
+    pub has_from_or_using: bool,
+    pub predicate_target_columns: Vec<String>,
+    pub referenced_relations: Vec<RoutineRelationReferenceFact>,
+    pub multi_table_scope: bool,
+}

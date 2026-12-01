@@ -274,6 +274,12 @@ impl AnalysisState {
                     backing_index: None,
                 },
             );
+            if fk.on_delete_cascade
+                && let Some(RelationOverlay::Present(rel)) =
+                    self.local.relations.get_mut(&create.id)
+            {
+                rel.on_delete_cascade_fks.insert(constraint_name.clone());
+            }
             self.local.graph.add_edge(DependencyEdge::new(
                 create.id.clone(),
                 fk.to_table.clone(),

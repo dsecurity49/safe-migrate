@@ -31,6 +31,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::hash::Hash;
 
 mod apply_cast;
+mod apply_dml;
 mod apply_extension;
 mod apply_misc;
 mod apply_policy_trigger;
