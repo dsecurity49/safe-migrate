@@ -517,13 +517,257 @@ mod destructive_rule_tests {
             "int to text should trigger type-change-rewrite"
         );
 
-        // For small tables, it should be Tier2 (not escalated)
+        // For very small tables (< tier2_threshold 10,000), it should step down to Tier3
         if let Some(viol) = v.iter().find(|v| v.rule_id == "type-change-rewrite") {
             assert_eq!(
                 viol.tier,
-                ViolationTier::Tier2,
-                "Small table unsafe type change should be Tier2"
+                ViolationTier::Tier3,
+                "Very small table (< tier2_threshold) unsafe type change should be Tier3"
             );
         }
+    }
+
+    #[test]
+    fn test_add_column_inline_constraints_and_if_not_exists_skip() {
+        let engine = setup_engine();
+        let mut cache = crate::common::synced_cache();
+
+        let users_id = object_id("public", "users");
+        let mut users = RelationState::new(
+            users_id.clone(),
+            ObjectId::new("public", "postgres"),
+            0,
+            Some(1_500_000),
+            RelationKind::Table,
+            Persistence::Permanent,
+            0,
+        );
+        users.apply_column_action(
+            &safe_migrate::_internal::model::relation::ColumnAction::Add {
+                name: "id".to_string(),
+                data_type: Some("bigint".to_string()),
+                not_null: true,
+                default: None,
+            },
+        );
+        cache.insert_baseline(users_id.clone(), users);
+        cache.constraints.push(
+            safe_migrate::_internal::model::constraint::ConstraintState {
+                table_id: users_id.clone(),
+                name: "users_pkey".to_string(),
+                kind: safe_migrate::_internal::model::constraint::ConstraintKind::PrimaryKey,
+                validated: true,
+                definition: None,
+                backing_index: Some(object_id("public", "users_pkey")),
+            },
+        );
+        cache
+            .constraint_keys
+            .push(safe_migrate::_internal::db::cache::ConstraintKeyCache {
+                table_id: users_id.clone(),
+                constraint_name: "users_pkey".to_string(),
+                columns: vec!["id".to_string()],
+                is_primary: true,
+            });
+
+        let orders_id = object_id("public", "orders");
+        let mut orders = RelationState::new(
+            orders_id.clone(),
+            ObjectId::new("public", "postgres"),
+            0,
+            Some(2_000_000),
+            RelationKind::Table,
+            Persistence::Permanent,
+            0,
+        );
+        orders.apply_column_action(
+            &safe_migrate::_internal::model::relation::ColumnAction::Add {
+                name: "existing_col".to_string(),
+                data_type: Some("bigint".to_string()),
+                not_null: false,
+                default: None,
+            },
+        );
+        cache.insert_baseline(orders_id, orders);
+
+        let mut state = AnalysisState::new(cache);
+
+        // 1. Inline REFERENCES on ADD COLUMN fires blocking-constraint (Tier 1) and registers FK
+        let v_fk = engine
+            .analyze(
+                "ALTER TABLE orders ADD COLUMN user_id bigint REFERENCES users(id);",
+                &mut state,
+            )
+            .unwrap();
+        assert!(
+            v_fk.iter()
+                .any(|v| v.rule_id == "blocking-constraint" && v.tier == ViolationTier::Tier1),
+            "Inline REFERENCES on large table must fire Tier 1 blocking-constraint: {v_fk:?}"
+        );
+
+        // 2. Inline CHECK and UNIQUE on ADD COLUMN fire blocking-constraint and blocking-index-constraint
+        let v_chk_uq = engine
+            .analyze(
+                "ALTER TABLE orders ADD COLUMN amount numeric CHECK (amount >= 0), ADD COLUMN code text UNIQUE;",
+                &mut state,
+            )
+            .unwrap();
+        assert!(
+            v_chk_uq
+                .iter()
+                .any(|v| v.rule_id == "blocking-constraint" && v.tier == ViolationTier::Tier1),
+            "Inline CHECK on large table must fire Tier 1 blocking-constraint: {v_chk_uq:?}"
+        );
+        assert!(
+            v_chk_uq
+                .iter()
+                .any(|v| v.rule_id == "blocking-index-constraint" && v.tier == ViolationTier::Tier1),
+            "Inline UNIQUE on large table must fire Tier 1 blocking-index-constraint: {v_chk_uq:?}"
+        );
+
+        // 3. ADD COLUMN IF NOT EXISTS on an already-present column skips subsidiary inline constraints
+        let v_skip = engine
+            .analyze(
+                "ALTER TABLE orders ADD COLUMN IF NOT EXISTS existing_col bigint REFERENCES users(id);",
+                &mut state,
+            )
+            .unwrap();
+        assert!(
+            !v_skip.iter().any(|v| v.rule_id == "blocking-constraint"),
+            "Skipped ADD COLUMN IF NOT EXISTS must not queue inline FK constraint: {v_skip:?}"
+        );
+    }
+
+    #[test]
+    fn test_add_column_not_null_without_default_and_three_tier_thresholds() {
+        let engine = setup_engine();
+        let mut cache = crate::common::synced_cache();
+
+        for (name, rows) in [
+            ("small_tbl", 3_u64),
+            ("med_tbl", 25_000),
+            ("big_tbl", 500_000),
+            ("empty_tbl", 0),
+        ] {
+            let id = object_id("public", name);
+            let mut rel = RelationState::new(
+                id.clone(),
+                ObjectId::new("public", "postgres"),
+                0,
+                Some(rows),
+                RelationKind::Table,
+                Persistence::Permanent,
+                0,
+            );
+            rel.apply_column_action(
+                &safe_migrate::_internal::model::relation::ColumnAction::Add {
+                    name: "val".to_string(),
+                    data_type: Some("integer".to_string()),
+                    not_null: true,
+                    default: None,
+                },
+            );
+            cache.insert_baseline(id, rel);
+        }
+
+        let mut state = AnalysisState::new(cache);
+
+        // 1. VACUUM FULL 3-tier ladder
+        let vf_small = engine
+            .analyze("VACUUM FULL small_tbl;", &mut state)
+            .unwrap();
+        assert_eq!(
+            vf_small
+                .iter()
+                .find(|v| v.rule_id == "vacuum-full")
+                .map(|v| &v.tier),
+            Some(&ViolationTier::Tier3)
+        );
+        let vf_med = engine.analyze("VACUUM FULL med_tbl;", &mut state).unwrap();
+        assert_eq!(
+            vf_med
+                .iter()
+                .find(|v| v.rule_id == "vacuum-full")
+                .map(|v| &v.tier),
+            Some(&ViolationTier::Tier2)
+        );
+        let vf_big = engine.analyze("VACUUM FULL big_tbl;", &mut state).unwrap();
+        assert_eq!(
+            vf_big
+                .iter()
+                .find(|v| v.rule_id == "vacuum-full")
+                .map(|v| &v.tier),
+            Some(&ViolationTier::Tier1)
+        );
+
+        // 2. ADD COLUMN ... NOT NULL without DEFAULT
+        let nn_populated = engine
+            .analyze(
+                "ALTER TABLE small_tbl ADD COLUMN req text NOT NULL;",
+                &mut state,
+            )
+            .unwrap();
+        assert_eq!(
+            nn_populated
+                .iter()
+                .find(|v| v.rule_id == "size-aware-add-column")
+                .map(|v| &v.tier),
+            Some(&ViolationTier::Tier1),
+            "Populated baseline table ADD COLUMN NOT NULL without DEFAULT must be Tier 1: {nn_populated:?}"
+        );
+
+        let nn_empty = engine
+            .analyze(
+                "ALTER TABLE empty_tbl ADD COLUMN req text NOT NULL;",
+                &mut state,
+            )
+            .unwrap();
+        assert_eq!(
+            nn_empty
+                .iter()
+                .find(|v| v.rule_id == "size-aware-add-column")
+                .map(|v| &v.tier),
+            Some(&ViolationTier::Tier2),
+            "Empty baseline table ADD COLUMN NOT NULL without DEFAULT must be Tier 2: {nn_empty:?}"
+        );
+
+        let nn_new = engine
+            .analyze(
+                "CREATE TABLE brand_new (id int); ALTER TABLE brand_new ADD COLUMN req text NOT NULL;",
+                &mut state,
+            )
+            .unwrap();
+        assert!(
+            !nn_new.iter().any(|v| v.rule_id == "size-aware-add-column"),
+            "Newly created table in the same migration must not fire size-aware-add-column: {nn_new:?}"
+        );
+
+        // 3. Baseline rename and drop warnings
+        let rename_col = engine
+            .analyze(
+                "ALTER TABLE small_tbl RENAME COLUMN val TO val_v2;",
+                &mut state,
+            )
+            .unwrap();
+        assert!(
+            rename_col
+                .iter()
+                .any(|v| v.rule_id == "backwards-incompatible-rename"
+                    && v.tier == ViolationTier::Tier2),
+            "Renaming a baseline column must emit backwards-incompatible-rename: {rename_col:?}"
+        );
+
+        let drop_nn = engine
+            .analyze(
+                "ALTER TABLE med_tbl ALTER COLUMN val DROP NOT NULL;",
+                &mut state,
+            )
+            .unwrap();
+        assert!(
+            drop_nn
+                .iter()
+                .any(|v| v.rule_id == "destructive-object-drop" && v.tier == ViolationTier::Tier2),
+            "Dropping NOT NULL on a baseline column must emit destructive-object-drop: {drop_nn:?}"
+        );
     }
 }

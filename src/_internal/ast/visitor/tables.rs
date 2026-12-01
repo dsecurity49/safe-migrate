@@ -686,10 +686,18 @@ impl AstVisitor {
                                 .and_then(|p| Self::path_to_qualified_name(&p))
                         })?;
                     Some(FkFact {
-                        constraint_name: None,
+                        constraint_name: rc
+                            .constraint_name_clause()
+                            .and_then(|cn| cn.constraint_name())
+                            .and_then(|cn| cn.ident_token())
+                            .map(|t| Self::resolve_identifier_token(t.text())),
                         references: ref_path,
                         from_columns: col_name.iter().cloned().collect(),
-                        to_columns: Vec::new(),
+                        to_columns: rc
+                            .column()
+                            .and_then(|c| c.syntax().first_token())
+                            .map(|t| vec![Self::resolve_identifier_token(t.text())])
+                            .unwrap_or_default(),
                     })
                 } else {
                     None

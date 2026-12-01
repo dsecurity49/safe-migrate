@@ -148,7 +148,7 @@ pub(crate) static PRIMARY_RULES: &[RuleDescriptor] = &[
         "Flags column additions that can rewrite large tables.",
         "rewrite",
         SizeAwareAddColumnRule,
-        WITH_TIER1_THRESHOLD
+        WITH_ROW_THRESHOLDS
     ),
     descriptor!(
         "type-change-rewrite",
@@ -156,7 +156,7 @@ pub(crate) static PRIMARY_RULES: &[RuleDescriptor] = &[
         "Flags column type changes that rewrite data.",
         "rewrite",
         TypeChangeRewriteRule,
-        WITH_TIER1_THRESHOLD
+        WITH_ROW_THRESHOLDS
     ),
     descriptor!(
         "blocking-constraint",
@@ -279,7 +279,8 @@ pub(crate) static PRIMARY_RULES: &[RuleDescriptor] = &[
         "Vacuum full",
         "Flags VACUUM FULL in migrations.",
         "locking",
-        VacuumFullRule
+        VacuumFullRule,
+        WITH_ROW_THRESHOLDS
     ),
     descriptor!(
         "opaque-dynamic-sql",
@@ -357,6 +358,14 @@ const SECONDARY_RULES: &[SecondaryRule] = &[
     SecondaryRule {
         id: "inline-suppression-disabled",
         title: "Inline suppression disabled",
+    },
+    SecondaryRule {
+        id: "backwards-incompatible-rename",
+        title: "Backwards-incompatible rename",
+    },
+    SecondaryRule {
+        id: "destructive-object-drop",
+        title: "Destructive object or constraint drop",
     },
 ];
 
@@ -450,18 +459,15 @@ mod tests {
 
     #[test]
     fn descriptors_advertise_only_configuration_the_rules_consume() {
-        let tier1_only: HashSet<_> = [
-            "irreversible-migration",
+        let tier1_only: HashSet<_> = ["irreversible-migration"].into_iter().collect();
+        let both_thresholds: HashSet<_> = [
             "size-aware-add-column",
             "type-change-rewrite",
-        ]
-        .into_iter()
-        .collect();
-        let both_thresholds: HashSet<_> = [
             "blocking-constraint",
             "require-concurrent-index",
             "blocking-mat-view-refresh",
             "blocking-partition-mutation",
+            "vacuum-full",
         ]
         .into_iter()
         .collect();

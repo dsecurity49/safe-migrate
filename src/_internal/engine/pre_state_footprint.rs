@@ -50,6 +50,9 @@ pub(crate) fn for_mutation(
                         }
                     }
                 }
+                AlterTableActionMutation::DropConstraint { name, .. } => {
+                    reads.constraints.insert((alter.id.clone(), name.clone()));
+                }
                 _ => {}
             }
         }
@@ -222,7 +225,7 @@ pub(crate) fn for_mutation(
         Mutation::AlterRoutine(alter) => {
             reads.functions.insert(alter.id.clone());
         }
-        Mutation::DropRoutine(_) => {
+        Mutation::DropRoutine(_) | Mutation::DropAggregate(_) => {
             reads.functions.require_all();
         }
         Mutation::AlterStatistics(_) | Mutation::DropStatistics(_) => {
@@ -268,7 +271,6 @@ pub(crate) fn for_mutation(
         | Mutation::CreateProcedure(_)
         | Mutation::CreateAggregate(_)
         | Mutation::AlterAggregate(_)
-        | Mutation::DropAggregate(_)
         | Mutation::CreatePublication(_)
         | Mutation::AlterPublication(_)
         | Mutation::DropPublication(_)
@@ -289,8 +291,14 @@ pub(crate) fn for_mutation(
         | Mutation::CreateCast(_)
         | Mutation::DropCast(_)
         | Mutation::CreateStatistics(_)
-        | Mutation::Analyze(_)
-        | Mutation::Vacuum { .. } => {}
+        | Mutation::Analyze(_) => {}
+        Mutation::Vacuum {
+            is_full: true,
+            table_id: Some(id),
+        } => {
+            reads.relations.insert(id.clone());
+        }
+        Mutation::Vacuum { .. } => {}
     }
 
     reads

@@ -236,13 +236,34 @@ impl Rule for VacuumFullRule {
                 .as_ref()
                 .map(|id| id.to_string())
                 .unwrap_or_else(|| "<all tables>".to_string());
+            let tier = match table_id
+                .as_ref()
+                .and_then(|id| context.pre_state().relations.get(id))
+            {
+                Some(rel) => {
+                    if let Some(rows) = rel.estimated_rows {
+                        let tier1 = context.config().rule_tier1_threshold(self.id());
+                        let tier2 = context.config().rule_tier2_threshold(self.id());
+                        if rows >= tier1 {
+                            ViolationTier::Tier1
+                        } else if rows >= tier2 {
+                            ViolationTier::Tier2
+                        } else {
+                            ViolationTier::Tier3
+                        }
+                    } else {
+                        ViolationTier::Tier1
+                    }
+                }
+                _ => ViolationTier::Tier1,
+            };
             return vec![Violation {
                 source_range: None,
                 rule_id: self.id(),
 
                 object_kind: ObjectKind::Table,
                 object_name,
-                tier: self.default_tier(),
+                tier,
                 reason: "VACUUM FULL rewrites the entire table".to_string(),
                 recipe: self.recipe(),
                 dedup_key: None,

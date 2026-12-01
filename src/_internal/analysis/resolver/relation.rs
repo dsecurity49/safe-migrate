@@ -205,17 +205,26 @@ impl Resolver {
 
     /// Resolve ALTER TABLE actions in order; missing targets and RENAMEs are separate.
     pub(super) fn resolve_alter_table(
-        name: &QualifiedName,
+        table_name: &QualifiedName,
         only: bool,
         if_exists: bool,
         actions: &[AlterTableActionFact],
         state: &AnalysisState,
     ) -> Vec<Mutation> {
-        let id = Self::resolve_relation_lookup_name(name, state);
+        let id = Self::resolve_relation_lookup_name(table_name, state);
         let mut mutations = Vec::with_capacity(actions.len());
         if !if_exists {
             mutations.extend(Self::unresolved_reference(ObjectKind::Table, &id, state));
         }
+        let mut tracked_columns: Option<std::collections::HashSet<String>> =
+            match state.local.relations.get(&id) {
+                Some(crate::_internal::model::relation::RelationOverlay::Present(rel))
+                    if !state.baseline_relation_is_known(&id) || !rel.columns.is_empty() =>
+                {
+                    Some(rel.columns.iter().map(|c| c.name.clone()).collect())
+                }
+                _ => None,
+            };
         for action_fact in actions {
             let action = match action_fact {
                 AlterTableActionFact::AddColumn {
@@ -228,33 +237,71 @@ impl Resolver {
                     identity_sequence,
                     generated_expr,
                     generated_expr_sql,
-                } => AlterTableActionMutation::AddColumn {
-                    name: name.clone(),
-                    ty: ty.clone(),
-                    if_not_exists: *if_not_exists,
-                    not_null: *not_null,
-                    default: default.clone(),
-                    depends_on: None,
-                    generation: *generation,
-                    identity_sequence: identity_sequence
+                    inline_constraints,
+                } => {
+                    let already_exists = tracked_columns
                         .as_ref()
-                        .map(|options| Self::resolve_identity_sequence_options(options, state)),
-                    generated_expr: generated_expr.clone(),
-                    generated_expr_sql: generated_expr_sql.clone(),
-                },
+                        .is_some_and(|cols| cols.contains(name));
+                    if let Some(cols) = &mut tracked_columns {
+                        cols.insert(name.clone());
+                    }
+                    mutations.push(Mutation::AlterTable(AlterTable {
+                        id: id.clone(),
+                        only,
+                        if_exists,
+                        action: AlterTableActionMutation::AddColumn {
+                            name: name.clone(),
+                            ty: ty.clone(),
+                            if_not_exists: *if_not_exists,
+                            not_null: *not_null,
+                            default: default.clone(),
+                            depends_on: None,
+                            generation: *generation,
+                            identity_sequence: identity_sequence.as_ref().map(|options| {
+                                Self::resolve_identity_sequence_options(options, state)
+                            }),
+                            generated_expr: generated_expr.clone(),
+                            generated_expr_sql: generated_expr_sql.clone(),
+                        },
+                    }));
+                    if !(*if_not_exists && already_exists) && !inline_constraints.is_empty() {
+                        for inline in Self::resolve_alter_table(
+                            table_name,
+                            only,
+                            true,
+                            inline_constraints,
+                            state,
+                        ) {
+                            mutations.push(inline);
+                        }
+                    }
+                    continue;
+                }
                 AlterTableActionFact::DropColumn {
                     name,
                     if_exists,
                     cascade,
-                } => AlterTableActionMutation::DropColumn {
-                    name: name.clone(),
-                    if_exists: *if_exists,
-                    cascade: *cascade,
-                },
+                } => {
+                    if let Some(cols) = &mut tracked_columns {
+                        cols.remove(name);
+                    }
+                    AlterTableActionMutation::DropColumn {
+                        name: name.clone(),
+                        if_exists: *if_exists,
+                        cascade: *cascade,
+                    }
+                }
                 AlterTableActionFact::RenameColumn { from, to } => {
+                    let from_name = from.resolve();
+                    let to_name = to.resolve();
+                    if let Some(cols) = &mut tracked_columns
+                        && cols.remove(&from_name)
+                    {
+                        cols.insert(to_name.clone());
+                    }
                     AlterTableActionMutation::RenameColumn {
-                        from: from.resolve(),
-                        to: to.resolve(),
+                        from: from_name,
+                        to: to_name,
                     }
                 }
                 AlterTableActionFact::RenameTo { new_name } => {
