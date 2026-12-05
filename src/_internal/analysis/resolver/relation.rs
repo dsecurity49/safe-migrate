@@ -217,15 +217,16 @@ impl Resolver {
         if !if_exists {
             mutations.extend(Self::unresolved_reference(ObjectKind::Table, &id, state));
         }
-        let mut tracked_columns: Option<std::collections::HashSet<String>> =
+        let mut tracked_columns: std::collections::HashSet<String> =
             match state.local.relations.get(&id) {
                 Some(crate::_internal::model::relation::RelationOverlay::Present(rel))
                     if !state.baseline_relation_is_known(&id) || !rel.columns.is_empty() =>
                 {
-                    Some(rel.columns.iter().map(|c| c.name.clone()).collect())
+                    rel.columns.iter().map(|c| c.name.clone()).collect()
                 }
-                _ => None,
+                _ => std::collections::HashSet::new(),
             };
+        let mut deferred_inline_fks: Vec<AlterTableActionFact> = Vec::new();
         for action_fact in actions {
             let action = match action_fact {
                 AlterTableActionFact::AddColumn {
@@ -240,12 +241,8 @@ impl Resolver {
                     generated_expr_sql,
                     inline_constraints,
                 } => {
-                    let already_exists = tracked_columns
-                        .as_ref()
-                        .is_some_and(|cols| cols.contains(name));
-                    if let Some(cols) = &mut tracked_columns {
-                        cols.insert(name.clone());
-                    }
+                    let already_exists = tracked_columns.contains(name);
+                    tracked_columns.insert(name.clone());
                     mutations.push(Mutation::AlterTable(AlterTable {
                         id: id.clone(),
                         only,
@@ -266,14 +263,24 @@ impl Resolver {
                         },
                     }));
                     if !(*if_not_exists && already_exists) && !inline_constraints.is_empty() {
-                        for inline in Self::resolve_alter_table(
-                            table_name,
-                            only,
-                            true,
-                            inline_constraints,
-                            state,
-                        ) {
-                            mutations.push(inline);
+                        let mut immediate_inlines = Vec::new();
+                        for ic in inline_constraints {
+                            if matches!(ic, AlterTableActionFact::AddForeignKey { .. }) {
+                                deferred_inline_fks.push(ic.clone());
+                            } else {
+                                immediate_inlines.push(ic.clone());
+                            }
+                        }
+                        if !immediate_inlines.is_empty() {
+                            for inline in Self::resolve_alter_table(
+                                table_name,
+                                only,
+                                true,
+                                &immediate_inlines,
+                                state,
+                            ) {
+                                mutations.push(inline);
+                            }
                         }
                     }
                     continue;
@@ -283,9 +290,7 @@ impl Resolver {
                     if_exists,
                     cascade,
                 } => {
-                    if let Some(cols) = &mut tracked_columns {
-                        cols.remove(name);
-                    }
+                    tracked_columns.remove(name);
                     AlterTableActionMutation::DropColumn {
                         name: name.clone(),
                         if_exists: *if_exists,
@@ -295,10 +300,8 @@ impl Resolver {
                 AlterTableActionFact::RenameColumn { from, to } => {
                     let from_name = from.resolve();
                     let to_name = to.resolve();
-                    if let Some(cols) = &mut tracked_columns
-                        && cols.remove(&from_name)
-                    {
-                        cols.insert(to_name.clone());
+                    if tracked_columns.remove(&from_name) {
+                        tracked_columns.insert(to_name.clone());
                     }
                     AlterTableActionMutation::RenameColumn {
                         from: from_name,
@@ -636,6 +639,13 @@ impl Resolver {
                 if_exists,
                 action,
             }));
+        }
+        if !deferred_inline_fks.is_empty() {
+            for inline in
+                Self::resolve_alter_table(table_name, only, true, &deferred_inline_fks, state)
+            {
+                mutations.push(inline);
+            }
         }
         mutations
     }

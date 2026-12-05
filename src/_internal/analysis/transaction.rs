@@ -29,8 +29,10 @@ pub(crate) struct NamespaceSnapshot {
     pub baseline_relations: HashSet<ObjectId>,
     pub baseline_indexes: HashSet<ObjectId>,
     pub baseline_foreign_keys: HashSet<(ObjectId, String)>,
+    pub baseline_constraints: HashSet<(ObjectId, String)>,
     pub baseline_fk_dependencies: HashSet<ObjectId>,
     pub baseline_sequences: HashSet<ObjectId>,
+    pub baseline_functions: HashSet<ObjectId>,
     pub scoped_external_dependencies: HashSet<crate::_internal::db::cache::ScopedDependencyEdge>,
     pub baseline_schemas: Option<HashSet<String>>,
     pub search_path: Vec<SearchPathEntry>,
@@ -44,6 +46,7 @@ pub(crate) enum BaselineSet {
     Indexes,
     FkDependencies,
     Sequences,
+    Functions,
 }
 
 /// One reversible edit, replayed in reverse to undo a statement, savepoint, or
@@ -142,6 +145,9 @@ pub(crate) enum StateChange {
         previous: Option<crate::_internal::model::constraint::ConstraintState>,
     },
     BaselineForeignKeysSnapshot {
+        previous: HashSet<(ObjectId, String)>,
+    },
+    BaselineConstraintsSnapshot {
         previous: HashSet<(ObjectId, String)>,
     },
     BaselineSetRenameSnapshot {

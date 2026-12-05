@@ -44,7 +44,7 @@ impl AnalysisState {
                         is_dml: false,
                     });
                 }
-                Mutation::LockTable(lt) => {
+                Mutation::LockTable(lt) if lt.mode.blocks_writes() => {
                     for target in &lt.targets {
                         self.local.push_undo(StateChange::TransactionTableActivity {
                             id: target.id.clone(),
@@ -58,6 +58,12 @@ impl AnalysisState {
                 }) => {
                     self.local.push_undo(StateChange::TransactionTableActivity {
                         id: id.clone(),
+                        is_dml: false,
+                    });
+                }
+                Mutation::Rename(rename) => {
+                    self.local.push_undo(StateChange::TransactionTableActivity {
+                        id: rename.new_id.clone(),
                         is_dml: false,
                     });
                 }

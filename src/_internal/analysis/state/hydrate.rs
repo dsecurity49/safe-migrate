@@ -595,6 +595,11 @@ impl AnalysisState {
                     table_id: t.table_id.clone(),
                     function_id: t.function_id.clone(),
                     row_level: t.row_level,
+                    timing_event_mask: cache
+                        .trigger_timing_events
+                        .get(&trigger_key)
+                        .copied()
+                        .unwrap_or(0),
                     parent_trigger_id: t.parent_trigger_id.clone(),
                     enabled_mode: t.enabled_mode,
                     generation: 0,

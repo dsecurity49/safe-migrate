@@ -14,7 +14,7 @@ use crate::_internal::model::relation::{
     IdentityGeneration, Persistence, RelationKind, RelationState, RuleEnableMode, ViewUpdatability,
 };
 use crate::_internal::model::replication::PublicationOverlay;
-use crate::_internal::model::trigger::{TriggerEnableMode, TriggerOverlay};
+use crate::_internal::model::trigger::TriggerOverlay;
 use crate::_internal::model::types::{TypeKind, TypeOverlay};
 use std::collections::{HashMap, HashSet};
 
@@ -122,14 +122,18 @@ impl AnalysisState {
         None
     }
 
-    fn has_active_row_trigger(&self, table_id: &ObjectId, rel: &RelationState) -> bool {
+    fn has_row_modifying_trigger_for(
+        &self,
+        table_id: &ObjectId,
+        rel: &RelationState,
+        is_insert: bool,
+        is_update: bool,
+    ) -> bool {
         if self.local.triggers.values().any(|ov| {
             matches!(
                 ov,
                 TriggerOverlay::Present(t)
-                    if &t.table_id == table_id
-                        && t.row_level
-                        && t.enabled_mode != TriggerEnableMode::Disabled
+                    if &t.table_id == table_id && t.can_modify_row_for(is_insert, is_update)
             )
         }) {
             return true;
@@ -140,6 +144,43 @@ impl AnalysisState {
                 .triggers
                 .values()
                 .any(|ov| matches!(ov, TriggerOverlay::Present(t) if &t.table_id == table_id))
+    }
+
+    fn has_view_dml_trigger(
+        &self,
+        table_id: &ObjectId,
+        rel: &RelationState,
+        dml_kind: DmlKind,
+    ) -> bool {
+        let is_insert = matches!(dml_kind, DmlKind::Insert | DmlKind::Merge);
+        let is_update = matches!(dml_kind, DmlKind::Update | DmlKind::Merge);
+        let is_delete = matches!(dml_kind, DmlKind::Delete | DmlKind::Merge);
+        if self.local.triggers.values().any(|ov| {
+            matches!(
+                ov,
+                TriggerOverlay::Present(t)
+                    if &t.table_id == table_id
+                        && t.can_intercept_view_dml(is_insert, is_update, is_delete)
+            )
+        }) {
+            return true;
+        }
+        !rel.triggers.is_empty()
+            && !self
+                .local
+                .triggers
+                .values()
+                .any(|ov| matches!(ov, TriggerOverlay::Present(t) if &t.table_id == table_id))
+    }
+
+    fn relation_exposes_system_column(rel: &RelationState, col_name: &str) -> bool {
+        matches!(
+            rel.kind,
+            RelationKind::Table | RelationKind::MaterializedView | RelationKind::ForeignTable
+        ) && matches!(
+            col_name,
+            "ctid" | "xmin" | "xmax" | "cmin" | "cmax" | "tableoid"
+        )
     }
 
     fn column_domain_has_default(&self, col: &crate::_internal::model::column::Column) -> bool {
@@ -205,6 +246,13 @@ impl AnalysisState {
                     has_star_expansion: false,
                     ..
                 } => {
+                    if let Some(&first_w) = row_widths.first()
+                        && row_widths.iter().any(|&w| w != first_w)
+                    {
+                        return Some(MutationResult::conflict(
+                            "VALUES lists must all be the same length".to_string(),
+                        ));
+                    }
                     for &w in row_widths {
                         if w > total_cols {
                             return Some(MutationResult::conflict(
@@ -306,7 +354,10 @@ impl AnalysisState {
                     )));
                 }
             }
+            let discarded_by_overriding_user = overriding == Some(DmlOverridingKind::UserValue)
+                && rel.identity_columns.contains_key(col_name);
             if !has_row_trigger
+                && !discarded_by_overriding_user
                 && rel.kind == RelationKind::Table
                 && let Some(col_meta) = rel.columns.iter().find(|c| &c.name == col_name)
                 && !col_meta.is_nullable
@@ -320,15 +371,14 @@ impl AnalysisState {
             }
         }
 
-        if !has_row_trigger
-            && rel.kind == RelationKind::Table
-            && matches!(
-                source,
-                DmlInsertSourceFact::DefaultValues
-                    | DmlInsertSourceFact::Values { .. }
-                    | DmlInsertSourceFact::Select { .. }
-            )
-        {
+        let source_may_produce_rows = match source {
+            DmlInsertSourceFact::DefaultValues | DmlInsertSourceFact::Values { .. } => true,
+            DmlInsertSourceFact::Select {
+                definitely_empty, ..
+            } => !*definitely_empty,
+            DmlInsertSourceFact::Other => false,
+        };
+        if !has_row_trigger && rel.kind == RelationKind::Table && source_may_produce_rows {
             for col in &rel.columns {
                 if !target_col_names.contains(&col.name)
                     && !col.is_nullable
@@ -501,11 +551,7 @@ impl AnalysisState {
                         .edges()
                         .iter()
                         .find(|e| {
-                            e.dependent == curr
-                                && matches!(
-                                    e.kind,
-                                    DependencyKind::PartitionOf | DependencyKind::InheritanceOf
-                                )
+                            e.dependent == curr && matches!(e.kind, DependencyKind::PartitionOf)
                         })
                         .map(|e| e.referenced.clone())
                     {
@@ -575,12 +621,16 @@ impl AnalysisState {
             }
         }
 
-        if let DmlConflictActionFact::DoUpdate { assignments, .. } = &on_conflict.action
+        if let DmlConflictActionFact::DoUpdate {
+            assignments,
+            where_is_const_false,
+            ..
+        } = &on_conflict.action
             && let Some(conflict) = self.validate_update_assignments_against_relation(
                 target_id,
                 rel,
                 assignments,
-                false,
+                *where_is_const_false,
                 has_row_trigger,
             )
         {
@@ -637,13 +687,15 @@ impl AnalysisState {
         rel: &RelationState,
     ) -> bool {
         match rel.replica_identity.as_deref() {
-            Some("f") | Some("i") => true,
-            Some("n") => false,
-            _ => self
+            Some("f") | Some("i") | Some("FULL") | Some("USING INDEX") => true,
+            Some(s) if s.starts_with("USING INDEX ") => true,
+            Some("n") | Some("NOTHING") => false,
+            None | Some("d") | Some("DEFAULT") => self
                 .local
                 .constraints
                 .iter()
                 .any(|((tid, _), c)| tid == table_id && c.kind == ConstraintKind::PrimaryKey),
+            Some(_) => false,
         }
     }
 
@@ -773,7 +825,7 @@ impl AnalysisState {
                 ));
             }
             RelationKind::View => {
-                let has_trigger = self.has_active_row_trigger(&dml.target_id, &rel);
+                let has_trigger = self.has_view_dml_trigger(&dml.target_id, &rel, dml.kind);
                 let has_enabled_rule = rel
                     .rules
                     .values()
@@ -810,7 +862,10 @@ impl AnalysisState {
             ));
         }
 
-        let has_row_trigger = self.has_active_row_trigger(&dml.target_id, &rel);
+        let has_insert_trigger =
+            self.has_row_modifying_trigger_for(&dml.target_id, &rel, true, false);
+        let has_update_trigger =
+            self.has_row_modifying_trigger_for(&dml.target_id, &rel, false, true);
 
         match dml.kind {
             DmlKind::Insert => {
@@ -821,7 +876,7 @@ impl AnalysisState {
                         &dml.explicit_target_columns,
                         source,
                         dml.overriding,
-                        has_row_trigger,
+                        has_insert_trigger,
                     )
                 {
                     return conflict;
@@ -831,7 +886,7 @@ impl AnalysisState {
                         &dml.target_id,
                         &rel,
                         on_conflict,
-                        has_row_trigger,
+                        has_update_trigger,
                     )
                 {
                     return conflict;
@@ -843,7 +898,7 @@ impl AnalysisState {
                     &rel,
                     &dml.assignments,
                     dml.where_is_const_false,
-                    has_row_trigger,
+                    has_update_trigger,
                 ) {
                     return conflict;
                 }
@@ -859,7 +914,7 @@ impl AnalysisState {
                                     &rel,
                                     assignments,
                                     false,
-                                    has_row_trigger,
+                                    has_update_trigger,
                                 )
                             {
                                 return conflict;
@@ -876,7 +931,7 @@ impl AnalysisState {
                                 explicit_target_columns,
                                 source,
                                 *overriding,
-                                has_row_trigger,
+                                has_insert_trigger,
                             ) {
                                 return conflict;
                             }
@@ -906,6 +961,7 @@ impl AnalysisState {
                 self.local.relations.get(&col_ref.relation)
                 && ref_rel.columns_complete
                 && !ref_rel.has_column(&col_ref.column)
+                && !Self::relation_exposes_system_column(ref_rel, &col_ref.column)
             {
                 return MutationResult::conflict(format!(
                     "column \"{}\" of relation \"{}\" does not exist",
@@ -917,9 +973,15 @@ impl AnalysisState {
             let mut all_known_complete = true;
             let mut any_has_col = false;
             for rid in &rel_ids {
+                if rid.name == "\0alias_matched" {
+                    any_has_col = true;
+                    break;
+                }
                 match self.local.relations.get(rid) {
                     Some(RelationOverlay::Present(r)) if r.columns_complete => {
-                        if r.has_column(&col_name) {
+                        if r.has_column(&col_name)
+                            || Self::relation_exposes_system_column(r, &col_name)
+                        {
                             any_has_col = true;
                             break;
                         }
@@ -956,6 +1018,29 @@ impl AnalysisState {
             performs_delete,
         ) {
             return conflict;
+        }
+
+        let may_insert_rows = match dml.kind {
+            DmlKind::Insert => !matches!(
+                dml.insert_source,
+                Some(DmlInsertSourceFact::Select {
+                    definitely_empty: true,
+                    ..
+                })
+            ),
+            DmlKind::Merge => dml
+                .merge_actions
+                .iter()
+                .any(|a| matches!(a, DmlMergeActionFact::Insert { .. })),
+            _ => false,
+        };
+        if may_insert_rows && rel.generation > 0 && rel.estimated_rows == Some(0) {
+            self.snapshot_relation(&dml.target_id);
+            if let Some(RelationOverlay::Present(target_rel)) =
+                self.local.relations.get_mut(&dml.target_id)
+            {
+                target_rel.estimated_rows = Some(1);
+            }
         }
 
         if self.in_transaction() {

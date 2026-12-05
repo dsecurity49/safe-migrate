@@ -979,4 +979,399 @@ mod destructive_rule_tests {
                     && x.tier == ViolationTier::Tier1)
         );
     }
+
+    #[test]
+    fn coderabbit_pr35_dml_and_rule_regression_suite() {
+        let engine = setup_engine();
+
+        // M1: Positional column alias in FROM (UPDATE t SET status = k FROM s AS src(k))
+        let mut state = build_dml_state();
+        let v = engine
+            .analyze(
+                "CREATE TABLE s (a text);
+                 UPDATE users SET status = k FROM s AS src(k) WHERE users.id = 1;",
+                &mut state,
+            )
+            .unwrap();
+        assert!(!v.iter().any(|x| x.rule_id == "chain-conflict"));
+
+        // M2: Derived subquery in FROM (UPDATE t SET status = k FROM (SELECT 'ok' AS k) AS src)
+        let mut state = build_dml_state();
+        let v = engine
+            .analyze(
+                "UPDATE users SET status = k FROM (SELECT 'ok'::text AS k) AS src WHERE users.id = 1;",
+                &mut state,
+            )
+            .unwrap();
+        assert!(!v.iter().any(|x| x.rule_id == "chain-conflict"));
+
+        // M3 & Minor 1: Zero-row INSERT ... SELECT (WHERE FALSE or LIMIT 0)
+        let mut state = build_dml_state();
+        let v = engine
+            .analyze(
+                "INSERT INTO users (status) SELECT 'active' WHERE FALSE;
+                 INSERT INTO users (email) SELECT NULL::text LIMIT 0;",
+                &mut state,
+            )
+            .unwrap();
+        assert!(!v.iter().any(|x| x.rule_id == "chain-conflict"));
+
+        // M4: Data-modifying CTEs (WITH gone AS (DELETE FROM users) UPDATE ...)
+        let mut state = build_dml_state();
+        let v = engine
+            .analyze(
+                "CREATE TABLE flags (done boolean);
+                 WITH gone AS (DELETE FROM users) UPDATE flags SET done = true WHERE done = false;",
+                &mut state,
+            )
+            .unwrap();
+        assert!(
+            v.iter()
+                .any(|x| x.rule_id == "unbounded-dml" && x.tier == ViolationTier::Tier1)
+        );
+
+        // M5: Partial index whose predicate excludes target rows does not suppress unindexed-dml-scan
+        let mut state = build_dml_state();
+        let v = engine
+            .analyze(
+                "CREATE INDEX CONCURRENTLY idx_users_email_active ON users (email) WHERE status = 'active';
+                 DELETE FROM users WHERE email = 'a@b.com' AND status = 'archived';",
+                &mut state,
+            )
+            .unwrap();
+        assert!(v.iter().any(|x| x.rule_id == "unindexed-dml-scan"));
+
+        let mut state = build_dml_state();
+        let v = engine
+            .analyze(
+                "CREATE INDEX CONCURRENTLY idx_users_email_active ON users (email) WHERE status = 'active';
+                 DELETE FROM users WHERE email = 'a@b.com' AND status = 'active';",
+                &mut state,
+            )
+            .unwrap();
+        assert!(!v.iter().any(|x| x.rule_id == "unindexed-dml-scan"));
+
+        // M6: ON CONFLICT DO UPDATE ... WHERE FALSE skips dead branch nullability check
+        let mut state = build_dml_state();
+        let v = engine
+            .analyze(
+                "ALTER TABLE users ADD CONSTRAINT users_pkey PRIMARY KEY (id);
+                 INSERT INTO users (id, email) OVERRIDING SYSTEM VALUE VALUES (1, 'a@b.com')
+                 ON CONFLICT (id) DO UPDATE SET email = NULL WHERE FALSE;",
+                &mut state,
+            )
+            .unwrap();
+        assert!(!v.iter().any(|x| x.rule_id == "chain-conflict"));
+
+        // M7: OVERRIDING USER VALUE on GENERATED ALWAYS AS IDENTITY allows VALUES (NULL)
+        let mut state = build_dml_state();
+        let v = engine
+            .analyze(
+                "INSERT INTO users (id, email) OVERRIDING USER VALUE VALUES (NULL, 'a@b.com');",
+                &mut state,
+            )
+            .unwrap();
+        assert!(!v.iter().any(|x| x.rule_id == "chain-conflict"));
+
+        // M8: Unequal VALUES row widths without explicit target columns
+        let mut state = build_dml_state();
+        let v = engine
+            .analyze(
+                "CREATE TABLE pair_t (a int, b int);
+                 INSERT INTO pair_t VALUES (1), (2, 3);",
+                &mut state,
+            )
+            .unwrap();
+        assert!(v.iter().any(|x| {
+            x.rule_id == "chain-conflict"
+                && x.reason
+                    .contains("VALUES lists must all be the same length")
+        }));
+
+        // M9 & M10: Multi-hop ON DELETE CASCADE and partial child index rejection
+        let mut state = build_dml_state();
+        engine
+            .analyze(
+                "ALTER TABLE users ADD CONSTRAINT users_pkey PRIMARY KEY (id);
+                 CREATE TABLE orders (id int PRIMARY KEY, user_id int REFERENCES users(id) ON DELETE CASCADE);
+                 CREATE INDEX idx_orders_user_id ON orders (user_id);
+                 CREATE TABLE order_items (id int PRIMARY KEY, order_id int REFERENCES orders(id) ON DELETE CASCADE);",
+                &mut state,
+            )
+            .unwrap();
+        if let Some(safe_migrate::_internal::analysis::state::RelationOverlay::Present(items)) =
+            state
+                .local
+                .relations
+                .get_mut(&object_id("public", "order_items"))
+        {
+            items.estimated_rows = Some(50_000);
+            items.generation = 0;
+        }
+        let v = engine
+            .analyze("DELETE FROM users WHERE id = 1;", &mut state)
+            .unwrap();
+        assert!(v.iter().any(|x| x.rule_id == "unindexed-fk-cascade-scan"));
+
+        // M11 & Minor 2: DELETE ... USING without target WHERE and self-join USING filtering only source alias
+        let mut state = build_dml_state();
+        let v = engine
+            .analyze(
+                "CREATE TABLE one_row (id int);
+                 DELETE FROM users USING one_row;",
+                &mut state,
+            )
+            .unwrap();
+        assert!(v.iter().any(|x| x.rule_id == "unbounded-dml"));
+
+        let mut state = build_dml_state();
+        let v = engine
+            .analyze(
+                "DELETE FROM users AS dst USING users AS src WHERE src.id = 1;",
+                &mut state,
+            )
+            .unwrap();
+        assert!(v.iter().any(|x| x.rule_id == "unbounded-dml"));
+
+        // M12: AFTER DELETE row trigger does not suppress UPDATE ... SET email = NULL conflict
+        let mut state = build_dml_state();
+        let v = engine
+            .analyze(
+                "CREATE FUNCTION trg_fn() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$;
+                 CREATE TRIGGER trg_after_del AFTER DELETE ON users FOR EACH ROW EXECUTE FUNCTION trg_fn();
+                 UPDATE users SET email = NULL WHERE id = 1;",
+                &mut state,
+            )
+            .unwrap();
+        assert!(v.iter().any(|x| x.rule_id == "chain-conflict"));
+
+        // M13: System column ctid allowed on tables, rejected on views
+        let mut state = build_dml_state();
+        let v = engine
+            .analyze("DELETE FROM users WHERE ctid = '(0,1)';", &mut state)
+            .unwrap();
+        assert!(!v.iter().any(|x| x.rule_id == "chain-conflict"));
+
+        // M26: REPLICA IDENTITY FULL allows UPDATE under logical replication; NOTHING rejects
+        let mut state = build_dml_state();
+        let v = engine
+            .analyze(
+                "CREATE PUBLICATION pub_all FOR ALL TABLES;
+                 ALTER TABLE users REPLICA IDENTITY FULL;
+                 UPDATE users SET status = 'ok' WHERE id = 1;",
+                &mut state,
+            )
+            .unwrap();
+        assert!(!v.iter().any(|x| x.rule_id == "chain-conflict"));
+
+        // Minor 3 & Minor 13: LOCK TABLE IN ACCESS SHARE MODE does not fire dml-after-access-exclusive-lock,
+        // while ALTER TABLE RENAME TO followed by UPDATE fires it
+        let mut state = build_dml_state();
+        let v = engine
+            .analyze(
+                "BEGIN;
+                 LOCK TABLE users IN ACCESS SHARE MODE;
+                 UPDATE users SET status = 'ok' WHERE id = 1;
+                 COMMIT;",
+                &mut state,
+            )
+            .unwrap();
+        assert!(
+            !v.iter()
+                .any(|x| x.rule_id == "dml-after-access-exclusive-lock")
+        );
+
+        let mut state = build_dml_state();
+        let v = engine
+            .analyze(
+                "BEGIN;
+                 ALTER TABLE users RENAME TO accounts;
+                 UPDATE accounts SET status = 'ok' WHERE id = 1;
+                 COMMIT;",
+                &mut state,
+            )
+            .unwrap();
+        assert!(
+            v.iter()
+                .any(|x| x.rule_id == "dml-after-access-exclusive-lock")
+        );
+    }
+
+    #[test]
+    fn coderabbit_pr35_ddl_and_baseline_regression_suite() {
+        let engine = setup_engine();
+
+        // M17 & M23: ADD COLUMN ... NOT NULL DEFAULT NULL and same-migration INSERT before ADD COLUMN ... NOT NULL
+        let mut state = build_dml_state();
+        let v = engine
+            .analyze(
+                "ALTER TABLE users ADD COLUMN bad_col text NOT NULL DEFAULT NULL;",
+                &mut state,
+            )
+            .unwrap();
+        assert!(
+            v.iter()
+                .any(|x| x.rule_id == "size-aware-add-column" && x.tier == ViolationTier::Tier1)
+        );
+
+        let mut state = setup_state();
+        let v = engine
+            .analyze(
+                "CREATE TABLE fresh_t (id int);
+                 INSERT INTO fresh_t VALUES (1);
+                 ALTER TABLE fresh_t ADD COLUMN req text NOT NULL;",
+                &mut state,
+            )
+            .unwrap();
+        assert!(
+            v.iter()
+                .any(|x| x.rule_id == "size-aware-add-column" && x.tier == ViolationTier::Tier1)
+        );
+
+        // M27: Wide column escalation when table rows are below Tier 2 threshold
+        let mut cache = crate::common::synced_cache();
+        let tid = object_id("public", "wide_small");
+        let mut rel = RelationState::new(
+            tid.clone(),
+            object_id("public", "postgres"),
+            0,
+            Some(500),
+            RelationKind::Table,
+            Persistence::Permanent,
+            0,
+        );
+        rel.columns.push(Column {
+            name: "payload".into(),
+            data_type: Some("jsonb".into()),
+            type_id: None,
+            is_nullable: true,
+            default: None,
+            avg_width: Some(2048),
+            default_expr_text: None,
+            type_modifier: None,
+            storage: None,
+            compression: None,
+            statistics_target: None,
+            options: Default::default(),
+            generated: None,
+        });
+        cache.insert_baseline(tid, rel);
+        let mut state = AnalysisState::new(cache);
+        let v = engine
+            .analyze(
+                "ALTER TABLE wide_small ADD COLUMN token text DEFAULT random()::text;",
+                &mut state,
+            )
+            .unwrap();
+        assert!(
+            v.iter()
+                .any(|x| x.rule_id == "size-aware-add-column" && x.tier == ViolationTier::Tier1)
+        );
+
+        // M18 & M19: Multi-target VACUUM FULL and partitioned parent VACUUM FULL
+        let mut state = build_dml_state();
+        let v = engine
+            .analyze(
+                "CREATE TABLE tiny_t (id int);
+                 VACUUM FULL tiny_t, users;",
+                &mut state,
+            )
+            .unwrap();
+        assert!(
+            v.iter()
+                .any(|x| x.rule_id == "vacuum-full" && x.tier == ViolationTier::Tier1)
+        );
+
+        let mut state = setup_state();
+        engine
+            .analyze(
+                "CREATE TABLE part_parent (id int) PARTITION BY RANGE (id);
+                 CREATE TABLE part_leaf PARTITION OF part_parent FOR VALUES FROM (1) TO (1000);",
+                &mut state,
+            )
+            .unwrap();
+        if let Some(safe_migrate::_internal::analysis::state::RelationOverlay::Present(leaf)) =
+            state
+                .local
+                .relations
+                .get_mut(&object_id("public", "part_leaf"))
+        {
+            leaf.estimated_rows = Some(200_000);
+            leaf.generation = 0;
+        }
+        if let Some(safe_migrate::_internal::analysis::state::RelationOverlay::Present(parent)) =
+            state
+                .local
+                .relations
+                .get_mut(&object_id("public", "part_parent"))
+        {
+            parent.estimated_rows = Some(0);
+            parent.generation = 0;
+        }
+        let v = engine
+            .analyze("VACUUM FULL part_parent;", &mut state)
+            .unwrap();
+        assert!(
+            v.iter()
+                .any(|x| x.rule_id == "vacuum-full" && x.tier == ViolationTier::Tier1)
+        );
+
+        // M21 & M24: DROP COLUMN auto-drops multi-column CHECK without CASCADE and cleans self-FK on CASCADE
+        let mut state = setup_state();
+        let v = engine
+            .analyze(
+                "CREATE TABLE chk_t (x int, y int, CONSTRAINT chk_xy CHECK (x > y));
+                 ALTER TABLE chk_t DROP COLUMN x;",
+                &mut state,
+            )
+            .unwrap();
+        assert!(!v.iter().any(|x| x.rule_id == "chain-conflict"));
+
+        let mut state = setup_state();
+        let v = engine
+            .analyze(
+                "CREATE TABLE emp (id int UNIQUE, manager_id int REFERENCES emp(id));
+                 ALTER TABLE emp DROP COLUMN id CASCADE;",
+                &mut state,
+            )
+            .unwrap();
+        assert!(!v.iter().any(|x| x.rule_id == "chain-conflict"));
+
+        // Minor 5 & Minor 6: Inline ADD COLUMN constraints in a single ALTER TABLE regardless of order
+        let mut cache = crate::common::synced_cache();
+        let tid = object_id("public", "zero_col_t");
+        let rel = RelationState::new(
+            tid.clone(),
+            object_id("public", "postgres"),
+            0,
+            Some(0),
+            RelationKind::Table,
+            Persistence::Permanent,
+            0,
+        );
+        cache.insert_baseline(tid, rel);
+        let mut state = AnalysisState::new(cache);
+        let v = engine
+            .analyze(
+                "ALTER TABLE zero_col_t
+                 ADD COLUMN parent_id int REFERENCES zero_col_t(id),
+                 ADD COLUMN id int PRIMARY KEY;",
+                &mut state,
+            )
+            .unwrap();
+        assert!(!v.iter().any(|x| x.rule_id == "chain-conflict"));
+
+        // Minor 11: RENAME COLUMN updates partial index predicate so subsequent non-boolean SET TYPE conflicts
+        let mut state = setup_state();
+        let v = engine
+            .analyze(
+                "CREATE TABLE items (id int, flag boolean);
+                 CREATE INDEX idx_items_flag ON items (id) WHERE flag;
+                 ALTER TABLE items RENAME COLUMN flag TO is_active;
+                 ALTER TABLE items ALTER COLUMN is_active TYPE integer USING 1;",
+                &mut state,
+            )
+            .unwrap();
+        assert!(v.iter().any(|x| x.rule_id == "chain-conflict"));
+    }
 }

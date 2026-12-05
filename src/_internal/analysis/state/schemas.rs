@@ -397,8 +397,16 @@ impl AnalysisState {
         remap_set(&mut self.baseline_indexes);
         remap_set(&mut self.baseline_fk_dependencies);
         remap_set(&mut self.baseline_sequences);
+        remap_set(&mut self.baseline_functions);
         remap_edges(&mut self.scoped_external_dependencies);
         self.baseline_foreign_keys = std::mem::take(&mut self.baseline_foreign_keys)
+            .into_iter()
+            .map(|(mut table, name)| {
+                Self::remap_schema_id(&mut table, old_name, new_name);
+                (table, name)
+            })
+            .collect();
+        self.baseline_constraints = std::mem::take(&mut self.baseline_constraints)
             .into_iter()
             .map(|(mut table, name)| {
                 Self::remap_schema_id(&mut table, old_name, new_name);

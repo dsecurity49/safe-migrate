@@ -235,14 +235,37 @@ impl AstVisitor {
             .call_expr()
             .and_then(|call| call.expr())
             .and_then(Self::expr_to_qualified_name);
+        use crate::_internal::model::trigger::TriggerState;
+        let mut timing_event_mask = TriggerState::MASK_KNOWN;
+        match node.timing() {
+            Some(ast::Timing::TimingBefore(_)) => {
+                timing_event_mask |= TriggerState::MASK_BEFORE;
+            }
+            Some(ast::Timing::TimingInsteadOf(_)) => {
+                timing_event_mask |= TriggerState::MASK_INSTEAD_OF;
+            }
+            Some(ast::Timing::TimingAfter(_)) | None => {}
+        }
         let mut update_of_columns = Vec::new();
         if let Some(ev_list) = node.trigger_event_list() {
             for ev in ev_list.trigger_events() {
-                if let ast::TriggerEvent::TriggerEventUpdate(upd) = ev {
-                    for col in upd.column_name_refs() {
-                        let col_name = Self::resolve_ast_identifier(&col);
-                        if !update_of_columns.contains(&col_name) {
-                            update_of_columns.push(col_name);
+                match ev {
+                    ast::TriggerEvent::TriggerEventInsert(_) => {
+                        timing_event_mask |= TriggerState::MASK_INSERT;
+                    }
+                    ast::TriggerEvent::TriggerEventDelete(_) => {
+                        timing_event_mask |= TriggerState::MASK_DELETE;
+                    }
+                    ast::TriggerEvent::TriggerEventTruncate(_) => {
+                        timing_event_mask |= TriggerState::MASK_TRUNCATE;
+                    }
+                    ast::TriggerEvent::TriggerEventUpdate(upd) => {
+                        timing_event_mask |= TriggerState::MASK_UPDATE;
+                        for col in upd.column_name_refs() {
+                            let col_name = Self::resolve_ast_identifier(&col);
+                            if !update_of_columns.contains(&col_name) {
+                                update_of_columns.push(col_name);
+                            }
                         }
                     }
                 }
@@ -295,6 +318,7 @@ impl AstVisitor {
             table,
             function,
             row_level: matches!(node.trigger_level(), Some(ast::TriggerLevel::ForEachRow(_))),
+            timing_event_mask,
             or_replace: node.or_replace().is_some(),
             update_of_columns,
             when_columns,

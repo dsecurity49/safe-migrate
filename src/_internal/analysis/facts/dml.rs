@@ -1,3 +1,4 @@
+use crate::_internal::analysis::expr_ir::ExprIr;
 use crate::_internal::analysis::facts::RoutineRelationReferenceFact;
 use crate::_internal::ast::identifiers::QualifiedName;
 
@@ -46,6 +47,7 @@ pub(crate) enum DmlInsertSourceFact {
     Select {
         projection_width: Option<usize>,
         first_row_values: Option<Vec<DmlValueExprFact>>,
+        definitely_empty: bool,
     },
     Other,
 }
@@ -69,6 +71,7 @@ pub(crate) enum DmlConflictActionFact {
     DoUpdate {
         assignments: Vec<DmlAssignmentFact>,
         has_where: bool,
+        where_is_const_false: bool,
     },
 }
 
@@ -106,8 +109,10 @@ pub(crate) struct DmlFact {
     pub merge_actions: Vec<DmlMergeActionFact>,
     pub has_where: bool,
     pub where_is_const_false: bool,
+    pub where_expr_ir: Option<ExprIr>,
     pub has_from_or_using: bool,
     pub predicate_target_columns: Vec<String>,
     pub referenced_relations: Vec<RoutineRelationReferenceFact>,
     pub multi_table_scope: bool,
+    pub cte_dml_facts: Vec<DmlFact>,
 }

@@ -158,6 +158,15 @@ impl AnalysisState {
             .push_undo(StateChange::BaselineForeignKeysSnapshot { previous });
     }
 
+    pub(super) fn snapshot_baseline_constraints(&mut self) {
+        if !self.local.records_undo() {
+            return;
+        }
+        let previous = self.baseline_constraints.clone();
+        self.local
+            .push_undo(StateChange::BaselineConstraintsSnapshot { previous });
+    }
+
     /// Remove constraint metadata and baseline FK identities for objects that
     /// PostgreSQL drops as part of a relation dependency operation.
     pub(super) fn remove_dropped_constraints(
@@ -203,6 +212,16 @@ impl AnalysisState {
         {
             self.snapshot_baseline_foreign_keys();
             self.baseline_foreign_keys
+                .retain(|(table_id, name)| !should_remove(table_id, name));
+        }
+
+        if self
+            .baseline_constraints
+            .iter()
+            .any(|(table_id, name)| should_remove(table_id, name))
+        {
+            self.snapshot_baseline_constraints();
+            self.baseline_constraints
                 .retain(|(table_id, name)| !should_remove(table_id, name));
         }
     }

@@ -676,6 +676,7 @@ impl Resolver {
                 table,
                 function,
                 row_level,
+                timing_event_mask,
                 or_replace,
                 update_of_columns,
                 when_columns,
@@ -685,6 +686,7 @@ impl Resolver {
                     table,
                     function,
                     *row_level,
+                    *timing_event_mask,
                     *or_replace,
                     update_of_columns,
                     when_columns,
@@ -1038,64 +1040,129 @@ impl Resolver {
                 mutations.push(Self::resolve_alter_system(fact));
             }
             StatementFact::Dml(dml) => {
-                let target_id = Self::resolve_relation_lookup_name(&dml.target, state);
-                let mut referenced_columns = Vec::new();
-                for (idx, r) in dml.referenced_relations.iter().enumerate() {
-                    let Some(col) = &r.column else {
-                        continue;
-                    };
-                    if col == "\0*" || col.starts_with("\0?*\0@") {
-                        continue;
+                for single in dml.cte_dml_facts.iter().chain(std::iter::once(dml)) {
+                    let target_id = Self::resolve_relation_lookup_name(&single.target, state);
+                    let mut referenced_columns = Vec::new();
+                    for (idx, r) in single.referenced_relations.iter().enumerate() {
+                        let Some(col) = &r.column else {
+                            continue;
+                        };
+                        if col == "\0*" {
+                            continue;
+                        }
+                        let rel_id = if r.relation.name.resolve() == "\0unknown_source" {
+                            ObjectId::new("", "\0unknown_source")
+                        } else {
+                            Self::resolve_relation_lookup_name(&r.relation, state)
+                        };
+                        if let Some(stripped) = col.strip_prefix("\0?*") {
+                            if stripped.starts_with("\0@") {
+                                continue;
+                            }
+                            let (written_col, resolved_ok) =
+                                if let Some((written, pos_str)) = stripped.split_once("\0@") {
+                                    let ok = pos_str.parse::<usize>().ok().is_some_and(|pos| {
+                                        if state.relation_columns_complete(&rel_id) {
+                                            state
+                                                .relation_columns(&rel_id)
+                                                .is_some_and(|cols| pos < cols.len())
+                                        } else {
+                                            true
+                                        }
+                                    });
+                                    (written, ok)
+                                } else {
+                                    (stripped, true)
+                                };
+                            if resolved_ok {
+                                referenced_columns.push(
+                                    crate::_internal::analysis::mutations::DmlReferencedColumnMutation {
+                                        relation: if stripped.contains("\0@")
+                                            && state.relation_columns_complete(&rel_id)
+                                        {
+                                            ObjectId::new("", "\0alias_matched")
+                                        } else {
+                                            rel_id
+                                        },
+                                        column: written_col.to_string(),
+                                        candidate_group: Some(idx),
+                                        shadowable: false,
+                                    },
+                                );
+                            }
+                        } else if let Some(stripped) = col.strip_prefix("\0?~") {
+                            let resolved_col = if let Some(pos_str) = stripped.strip_prefix("\0@") {
+                                pos_str
+                                    .parse::<usize>()
+                                    .ok()
+                                    .and_then(|pos| {
+                                        state
+                                            .relation_columns(&rel_id)
+                                            .and_then(|cols| cols.get(pos))
+                                            .map(|c| c.name.clone())
+                                    })
+                                    .unwrap_or_else(|| stripped.to_string())
+                            } else {
+                                stripped.to_string()
+                            };
+                            referenced_columns.push(
+                                crate::_internal::analysis::mutations::DmlReferencedColumnMutation {
+                                    relation: rel_id,
+                                    column: resolved_col,
+                                    candidate_group: None,
+                                    shadowable: true,
+                                },
+                            );
+                        } else if let Some(pos_str) = col.strip_prefix("\0@") {
+                            if let Ok(pos) = pos_str.parse::<usize>()
+                                && state.relation_columns_complete(&rel_id)
+                                && let Some(cols) = state.relation_columns(&rel_id)
+                            {
+                                let mapped = cols
+                                    .get(pos)
+                                    .map(|c| c.name.clone())
+                                    .unwrap_or_else(|| format!("__out_of_range_alias_{pos}__"));
+                                referenced_columns.push(
+                                    crate::_internal::analysis::mutations::DmlReferencedColumnMutation {
+                                        relation: rel_id,
+                                        column: mapped,
+                                        candidate_group: None,
+                                        shadowable: false,
+                                    },
+                                );
+                            }
+                        } else {
+                            referenced_columns.push(
+                                crate::_internal::analysis::mutations::DmlReferencedColumnMutation {
+                                    relation: rel_id,
+                                    column: col.clone(),
+                                    candidate_group: None,
+                                    shadowable: false,
+                                },
+                            );
+                        }
                     }
-                    let rel_id = Self::resolve_relation_lookup_name(&r.relation, state);
-                    if let Some(stripped) = col.strip_prefix("\0?*") {
-                        referenced_columns.push(
-                            crate::_internal::analysis::mutations::DmlReferencedColumnMutation {
-                                relation: rel_id,
-                                column: stripped.to_string(),
-                                candidate_group: Some(idx),
-                                shadowable: false,
-                            },
-                        );
-                    } else if let Some(stripped) = col.strip_prefix("\0?~") {
-                        referenced_columns.push(
-                            crate::_internal::analysis::mutations::DmlReferencedColumnMutation {
-                                relation: rel_id,
-                                column: stripped.to_string(),
-                                candidate_group: None,
-                                shadowable: true,
-                            },
-                        );
-                    } else {
-                        referenced_columns.push(
-                            crate::_internal::analysis::mutations::DmlReferencedColumnMutation {
-                                relation: rel_id,
-                                column: col.clone(),
-                                candidate_group: None,
-                                shadowable: false,
-                            },
-                        );
-                    }
+                    mutations.push(Mutation::Dml(
+                        crate::_internal::analysis::mutations::DmlMutation {
+                            kind: single.kind,
+                            target_id,
+                            only: single.only,
+                            target_is_cte: single.target_is_cte,
+                            explicit_target_columns: single.explicit_target_columns.clone(),
+                            insert_source: single.insert_source.clone(),
+                            overriding: single.overriding,
+                            on_conflict: single.on_conflict.clone(),
+                            assignments: single.assignments.clone(),
+                            merge_actions: single.merge_actions.clone(),
+                            has_where: single.has_where,
+                            where_is_const_false: single.where_is_const_false,
+                            where_expr_ir: single.where_expr_ir.clone(),
+                            has_from_or_using: single.has_from_or_using,
+                            predicate_target_columns: single.predicate_target_columns.clone(),
+                            referenced_columns,
+                        },
+                    ));
                 }
-                mutations.push(Mutation::Dml(
-                    crate::_internal::analysis::mutations::DmlMutation {
-                        kind: dml.kind,
-                        target_id,
-                        only: dml.only,
-                        target_is_cte: dml.target_is_cte,
-                        explicit_target_columns: dml.explicit_target_columns.clone(),
-                        insert_source: dml.insert_source.clone(),
-                        overriding: dml.overriding,
-                        on_conflict: dml.on_conflict.clone(),
-                        assignments: dml.assignments.clone(),
-                        merge_actions: dml.merge_actions.clone(),
-                        has_where: dml.has_where,
-                        where_is_const_false: dml.where_is_const_false,
-                        has_from_or_using: dml.has_from_or_using,
-                        predicate_target_columns: dml.predicate_target_columns.clone(),
-                        referenced_columns,
-                    },
-                ));
             }
         }
         debug_assert!(

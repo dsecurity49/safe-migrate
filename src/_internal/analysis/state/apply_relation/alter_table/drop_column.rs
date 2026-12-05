@@ -58,38 +58,31 @@ impl AnalysisState {
                         from_columns,
                         to_columns,
                         ..
-                    } if dependent == &resolved_table => {
-                        if from_columns.is_empty() {
-                            unknown_dependency = true;
-                        } else if from_columns.iter().any(|column| column == name) {
-                            known_dependency = true;
-                            if let Some(constraint_name) = constraint_name {
-                                drop_column_constraints
-                                    .insert((resolved_table.clone(), constraint_name.clone()));
-                            } else {
+                    } if dependent == &resolved_table || referenced == &resolved_table => {
+                        if dependent == &resolved_table {
+                            if from_columns.is_empty() {
                                 unknown_dependency = true;
+                            } else if from_columns.iter().any(|column| column == name) {
+                                known_dependency = true;
+                                if let Some(constraint_name) = constraint_name {
+                                    drop_column_constraints
+                                        .insert((resolved_table.clone(), constraint_name.clone()));
+                                } else {
+                                    unknown_dependency = true;
+                                }
                             }
                         }
-                        // The source-side columns are the only columns on this
-                        // relation represented by the edge. Keep this branch
-                        // explicit so a future edge shape cannot be mistaken
-                        // for a source-column dependency.
-                        let _ = to_columns;
-                    }
-                    DependencyKind::ForeignKey {
-                        constraint_name,
-                        to_columns,
-                        ..
-                    } if referenced == &resolved_table => {
-                        if to_columns.is_empty() {
-                            unknown_dependency = true;
-                        } else if to_columns.iter().any(|column| column == name) {
-                            known_dependency = true;
-                            if let Some(constraint_name) = constraint_name {
-                                drop_column_constraints
-                                    .insert((dependent.clone(), constraint_name.clone()));
-                            } else {
+                        if referenced == &resolved_table {
+                            if to_columns.is_empty() {
                                 unknown_dependency = true;
+                            } else if to_columns.iter().any(|column| column == name) {
+                                known_dependency = true;
+                                if let Some(constraint_name) = constraint_name {
+                                    drop_column_constraints
+                                        .insert((dependent.clone(), constraint_name.clone()));
+                                } else {
+                                    unknown_dependency = true;
+                                }
                             }
                         }
                     }
@@ -171,7 +164,8 @@ impl AnalysisState {
                                 }
                             }
                             Some(crate::_internal::model::function::FunctionOverlay::Dropped) => {}
-                            None => unknown_dependency = true,
+                            None if *cascade => unknown_dependency = true,
+                            None => known_dependency = true,
                         }
                     }
                     DependencyKind::ConstraintDependency {
@@ -179,7 +173,14 @@ impl AnalysisState {
                         columns,
                     } if dependent == &resolved_table => {
                         if columns.iter().any(|column| column == name) {
-                            known_dependency = true;
+                            let is_table_owned_check = self
+                                .local
+                                .constraints
+                                .get(&(resolved_table.clone(), constraint_name.clone()))
+                                .is_some_and(|c| c.kind == ConstraintKind::Check);
+                            if !is_table_owned_check {
+                                known_dependency = true;
+                            }
                             drop_column_constraints
                                 .insert((resolved_table.clone(), constraint_name.clone()));
                         }

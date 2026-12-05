@@ -255,12 +255,42 @@ impl Rule for VacuumFullRule {
                 .as_ref()
                 .map(|id| id.to_string())
                 .unwrap_or_else(|| "<all tables>".to_string());
-            let tier = match table_id
-                .as_ref()
-                .and_then(|id| context.pre_state().relations.get(id))
-            {
-                Some(rel) => {
-                    if let Some(rows) = rel.estimated_rows {
+            let tier = match (
+                table_id.as_ref(),
+                table_id
+                    .as_ref()
+                    .and_then(|id| context.pre_state().relations.get(id)),
+            ) {
+                (Some(id), Some(rel)) => {
+                    let effective_rows = if rel.partition_type.is_some() {
+                        let descendants = context.state().local.graph.partition_descendants(id);
+                        if descendants.is_empty() {
+                            None
+                        } else {
+                            let mut max_rows: Option<u64> = rel.estimated_rows;
+                            let mut all_known = true;
+                            for child in &descendants {
+                                match context
+                                    .pre_state()
+                                    .relations
+                                    .get(child)
+                                    .and_then(|r| r.estimated_rows)
+                                {
+                                    Some(r) => {
+                                        max_rows = Some(max_rows.map_or(r, |m| m.max(r)));
+                                    }
+                                    None => {
+                                        all_known = false;
+                                        break;
+                                    }
+                                }
+                            }
+                            if all_known { max_rows } else { None }
+                        }
+                    } else {
+                        rel.estimated_rows
+                    };
+                    if let Some(rows) = effective_rows {
                         let tier1 = context.config().rule_tier1_threshold(self.id());
                         let tier2 = context.config().rule_tier2_threshold(self.id());
                         if rows >= tier1 {

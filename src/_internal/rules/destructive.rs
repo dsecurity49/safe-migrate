@@ -183,8 +183,25 @@ impl Rule for SizeAwareAddColumnRule {
                 crate::_internal::analysis::facts::ColumnGeneration::IdentityAlways
                     | crate::_internal::analysis::facts::ColumnGeneration::IdentityByDefault
             );
+            let default_is_missing_or_null = match default {
+                None => true,
+                Some(expr) => {
+                    fn is_provably_null(e: &crate::_internal::analysis::expr_ir::ExprIr) -> bool {
+                        match e {
+                            crate::_internal::analysis::expr_ir::ExprIr::Literal(lit) => {
+                                lit.trim().eq_ignore_ascii_case("null")
+                            }
+                            crate::_internal::analysis::expr_ir::ExprIr::Cast { expr, .. } => {
+                                is_provably_null(expr)
+                            }
+                            _ => false,
+                        }
+                    }
+                    is_provably_null(expr)
+                }
+            };
             let is_not_null_without_default = *not_null
-                && default.is_none()
+                && default_is_missing_or_null
                 && matches!(
                     generation,
                     crate::_internal::analysis::facts::ColumnGeneration::Ordinary
@@ -227,7 +244,7 @@ impl Rule for SizeAwareAddColumnRule {
                         object_name: alter.id.to_string(),
                         tier,
                         reason,
-                        recipe: "Add the column as nullable (or with a constant DEFAULT on PostgreSQL 11+), backfill existing rows, and then add a NOT VALID CHECK constraint before setting NOT NULL.",
+                        recipe: "Add the column as nullable (or with a compatible non-NULL DEFAULT on PostgreSQL 11+), backfill existing rows, roll out all application writers to supply the column before adding a NOT VALID CHECK constraint, and then validate and set NOT NULL.",
                         dedup_key: None,
                         sql: None,
                     });
@@ -283,7 +300,7 @@ impl Rule for SizeAwareAddColumnRule {
                     ViolationTier::Tier3
                 };
 
-                if has_wide_columns && tier == ViolationTier::Tier2 {
+                if has_wide_columns && tier != ViolationTier::Tier1 {
                     tier = ViolationTier::Tier1;
                 }
 
@@ -728,7 +745,7 @@ impl Rule for ReversibilityRule {
                             && rel.generation == 0
                             && let Some(constraint) =
                                 pre_state.constraints.get(&(a.id.clone(), name.clone()))
-                            && state
+                            && pre_state
                                 .baseline_constraints
                                 .contains(&(a.id.clone(), name.clone()))
                         {
@@ -752,6 +769,7 @@ impl Rule for ReversibilityRule {
                         if let Some(rel) = pre_state.relations.get(&a.id)
                             && rel.generation == 0
                             && !rel.migration_added_columns.contains(column)
+                            && rel.get_column(column).is_some_and(|c| !c.is_nullable)
                         {
                             violations.push(Violation {
                                 source_range: None,

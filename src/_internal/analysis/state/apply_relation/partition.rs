@@ -829,6 +829,7 @@ impl AnalysisState {
                     table_id: child.clone(),
                     function_id: parent_trigger.function_id.clone(),
                     row_level: true,
+                    timing_event_mask: parent_trigger.timing_event_mask,
                     parent_trigger_id: Some(parent_trigger.id.clone()),
                     enabled_mode: parent_trigger.enabled_mode,
                     generation,
@@ -1342,7 +1343,20 @@ impl AnalysisState {
             .constraints
             .get(&(parent_edge.dependent.clone(), parent_name.clone()))
             .is_none_or(|constraint| constraint.validated);
+        let parent_is_cascade = matches!(
+            self.local.relations.get(&parent_edge.dependent),
+            Some(RelationOverlay::Present(parent_rel))
+                if parent_rel.on_delete_cascade_fks.contains(parent_name)
+        );
         let constraint_name = self.partition_clone_constraint_name(child, parent_name);
+        if parent_is_cascade {
+            self.snapshot_relation(child);
+            if let Some(RelationOverlay::Present(child_rel)) = self.local.relations.get_mut(child) {
+                child_rel
+                    .on_delete_cascade_fks
+                    .insert(constraint_name.clone());
+            }
+        }
         self.snapshot_constraint(child, &constraint_name);
         self.local.constraints.insert(
             (child.clone(), constraint_name.clone()),

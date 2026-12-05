@@ -308,6 +308,9 @@ pub(crate) fn for_mutation(
             ..
         }) => {
             reads.relations.insert(id.clone());
+            for child in state.local.graph.partition_descendants(id) {
+                reads.relations.insert(child);
+            }
         }
         Mutation::Cluster(_)
         | Mutation::AlterTriggerExtensionDependency(_)

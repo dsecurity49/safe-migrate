@@ -334,6 +334,7 @@ pub(crate) enum StatementFact {
         table: QualifiedName,
         function: Option<QualifiedName>,
         row_level: bool,
+        timing_event_mask: u8,
         or_replace: bool,
         update_of_columns: Vec<String>,
         when_columns: Vec<String>,

@@ -208,14 +208,24 @@ impl DependencyGraph {
                                 }
                                 crate::_internal::model::index::IndexKeyKind::CatalogExpression(
                                     expr,
-                                ) => expr
+                                )
+                                | crate::_internal::model::index::IndexKeyKind::Expression(Some(
+                                    expr,
+                                )) => expr
                                     .referenced_columns()
                                     .is_some_and(|cols| cols.contains(old_name)),
-                                crate::_internal::model::index::IndexKeyKind::Expression(_) => {
+                                crate::_internal::model::index::IndexKeyKind::Expression(None) => {
                                     false
                                 }
                             });
-                        in_keys || dependency_columns.iter().any(|c| c == old_name)
+                        let in_pred = match &definition.predicate {
+                            crate::_internal::model::index::IndexPredicate::Parsed(expr)
+                            | crate::_internal::model::index::IndexPredicate::Catalog(expr) => expr
+                                .referenced_columns()
+                                .is_some_and(|cols| cols.contains(old_name)),
+                            _ => false,
+                        };
+                        in_keys || in_pred || dependency_columns.iter().any(|c| c == old_name)
                     }
                 }
                 DependencyKind::SequenceOwnedBy { column } => {
@@ -295,11 +305,20 @@ impl DependencyGraph {
                             }
                             crate::_internal::model::index::IndexKeyKind::CatalogExpression(
                                 expr,
-                            ) => {
+                            )
+                            | crate::_internal::model::index::IndexKeyKind::Expression(Some(
+                                expr,
+                            )) => {
                                 expr.rename_column(old_name, new_name);
                             }
-                            crate::_internal::model::index::IndexKeyKind::Expression(_) => {}
+                            crate::_internal::model::index::IndexKeyKind::Expression(None) => {}
                         }
+                    }
+                    if let crate::_internal::model::index::IndexPredicate::Parsed(expr)
+                    | crate::_internal::model::index::IndexPredicate::Catalog(expr) =
+                        &mut definition.predicate
+                    {
+                        expr.rename_column(old_name, new_name);
                     }
                     for column in dependency_columns.iter_mut() {
                         if column == old_name {

@@ -293,6 +293,17 @@ impl AnalysisState {
             ));
         }
         for (constraint_name, edge) in partition_foreign_keys {
+            let parent_is_cascade = match &edge.kind {
+                DependencyKind::ForeignKey {
+                    constraint_name: Some(parent_name),
+                    ..
+                } => matches!(
+                    self.local.relations.get(&edge.dependent),
+                    Some(RelationOverlay::Present(parent_rel))
+                        if parent_rel.on_delete_cascade_fks.contains(parent_name)
+                ),
+                _ => false,
+            };
             let DependencyKind::ForeignKey {
                 from_columns,
                 to_columns,
@@ -314,6 +325,12 @@ impl AnalysisState {
                     backing_index: None,
                 },
             );
+            if parent_is_cascade
+                && let Some(RelationOverlay::Present(rel)) =
+                    self.local.relations.get_mut(&create.id)
+            {
+                rel.on_delete_cascade_fks.insert(constraint_name.clone());
+            }
             self.snapshot_graph();
             self.local.graph.add_edge(DependencyEdge::new(
                 create.id.clone(),

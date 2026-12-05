@@ -335,16 +335,19 @@ pub(super) fn load_default_sequence_dependencies(
 }
 
 /// Load foreign keys with their ordered columns and equality operators.
+pub(super) type LoadedForeignKeys = (Vec<ForeignKeyCache>, Vec<(ObjectId, String)>);
+
 pub(super) fn load_foreign_keys(
     client: &mut impl GenericClient,
     schemas: Option<&[String]>,
     schema_values: &Option<Vec<String>>,
     schema_filter_n1_or_n2: &str,
-) -> Result<Vec<ForeignKeyCache>> {
+) -> Result<LoadedForeignKeys> {
     let query = format!(
         "
         SELECT
             c.conname AS constraint_name,
+            (c.confdeltype = 'c') AS on_delete_cascade,
             n1.nspname AS from_schema, t1.relname AS from_table,
             n2.nspname AS to_schema, t2.relname AS to_table,
             ARRAY(
@@ -401,68 +404,75 @@ pub(super) fn load_foreign_keys(
         {schema_filter_n1_or_n2};
     "
     );
-    client
+    let mut fks = Vec::new();
+    let mut cascade_fks = Vec::new();
+    for row in client
         .query(&query, &[schema_values])
         .context("Failed to load foreign keys from pg_constraint")?
-        .into_iter()
-        .map(|row| {
-            let constraint_name: String = row
-                .try_get("constraint_name")
-                .context("foreign-key constraint name")?;
-            let from_schema: String = row
-                .try_get("from_schema")
-                .context("foreign-key source schema")?;
-            let from_table: String = row
-                .try_get("from_table")
-                .context("foreign-key source table")?;
-            let to_schema: String = row
-                .try_get("to_schema")
-                .context("foreign-key target schema")?;
-            let to_table: String = row
-                .try_get("to_table")
-                .context("foreign-key target table")?;
-            let from_columns: Vec<String> = row
-                .try_get("from_columns")
-                .context("foreign-key source columns")?;
-            let to_columns: Vec<String> = row
-                .try_get("to_columns")
-                .context("foreign-key target columns")?;
-            let pk_fk_equality_operators: Vec<String> = row
-                .try_get("pk_fk_equality_operators")
-                .context("foreign-key PK/FK equality operators")?;
-            let pk_pk_equality_operators: Vec<String> = row
-                .try_get("pk_pk_equality_operators")
-                .context("foreign-key PK/PK equality operators")?;
-            let fk_fk_equality_operators: Vec<String> = row
-                .try_get("fk_fk_equality_operators")
-                .context("foreign-key FK/FK equality operators")?;
-            if let Some(scoped_schemas) = schemas
-                && (!scoped_schemas.contains(&from_schema)
-                    || !scoped_schemas.contains(&to_schema))
-            {
-                let (out_of_scope_schema, out_of_scope_table) =
-                    if !scoped_schemas.contains(&from_schema) {
-                        (&from_schema, &from_table)
-                    } else {
-                        (&to_schema, &to_table)
-                    };
-                eprintln!(
-                    "[WARN] Foreign key '{}' crosses schema boundary. Table '{}.{}' was pulled into cache as a dependency to evaluate cross-team locks.",
-                    constraint_name, out_of_scope_schema, out_of_scope_table
-                );
-            }
-            Ok(ForeignKeyCache {
-                constraint_name,
-                from_table: ObjectId::new(from_schema, from_table),
-                to_table: ObjectId::new(to_schema, to_table),
-                from_columns,
-                to_columns,
-                pk_fk_equality_operators,
-                pk_pk_equality_operators,
-                fk_fk_equality_operators,
-            })
-        })
-        .collect()
+    {
+        let constraint_name: String = row
+            .try_get("constraint_name")
+            .context("foreign-key constraint name")?;
+        let on_delete_cascade: bool = row
+            .try_get("on_delete_cascade")
+            .context("foreign-key on_delete_cascade")?;
+        let from_schema: String = row
+            .try_get("from_schema")
+            .context("foreign-key source schema")?;
+        let from_table: String = row
+            .try_get("from_table")
+            .context("foreign-key source table")?;
+        let to_schema: String = row
+            .try_get("to_schema")
+            .context("foreign-key target schema")?;
+        let to_table: String = row
+            .try_get("to_table")
+            .context("foreign-key target table")?;
+        let from_columns: Vec<String> = row
+            .try_get("from_columns")
+            .context("foreign-key source columns")?;
+        let to_columns: Vec<String> = row
+            .try_get("to_columns")
+            .context("foreign-key target columns")?;
+        let pk_fk_equality_operators: Vec<String> = row
+            .try_get("pk_fk_equality_operators")
+            .context("foreign-key PK/FK equality operators")?;
+        let pk_pk_equality_operators: Vec<String> = row
+            .try_get("pk_pk_equality_operators")
+            .context("foreign-key PK/PK equality operators")?;
+        let fk_fk_equality_operators: Vec<String> = row
+            .try_get("fk_fk_equality_operators")
+            .context("foreign-key FK/FK equality operators")?;
+        if let Some(scoped_schemas) = schemas
+            && (!scoped_schemas.contains(&from_schema) || !scoped_schemas.contains(&to_schema))
+        {
+            let (out_of_scope_schema, out_of_scope_table) =
+                if !scoped_schemas.contains(&from_schema) {
+                    (&from_schema, &from_table)
+                } else {
+                    (&to_schema, &to_table)
+                };
+            eprintln!(
+                "[WARN] Foreign key '{}' crosses schema boundary. Table '{}.{}' was pulled into cache as a dependency to evaluate cross-team locks.",
+                constraint_name, out_of_scope_schema, out_of_scope_table
+            );
+        }
+        let from_table = ObjectId::new(from_schema, from_table);
+        if on_delete_cascade {
+            cascade_fks.push((from_table.clone(), constraint_name.clone()));
+        }
+        fks.push(ForeignKeyCache {
+            constraint_name,
+            from_table,
+            to_table: ObjectId::new(to_schema, to_table),
+            from_columns,
+            to_columns,
+            pk_fk_equality_operators,
+            pk_pk_equality_operators,
+            fk_fk_equality_operators,
+        });
+    }
+    Ok((fks, cascade_fks))
 }
 
 pub(super) fn load_index_attachments(

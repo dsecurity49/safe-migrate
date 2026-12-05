@@ -1,8 +1,10 @@
+use crate::_internal::analysis::expr_ir::ExprIr;
 use crate::_internal::analysis::facts::{DmlConflictActionFact, DmlKind, DmlMergeActionFact};
 use crate::_internal::analysis::graph::DependencyKind;
 use crate::_internal::analysis::mutations::{AlterTableActionMutation, Mutation};
 use crate::_internal::analysis::transaction::StateChange;
 use crate::_internal::ast::identifiers::ObjectId;
+use crate::_internal::model::index::IndexPredicate;
 use crate::_internal::model::relation::Persistence;
 use crate::_internal::report::violations::{ObjectKind, Violation, ViolationTier};
 use crate::_internal::rules::{
@@ -21,6 +23,69 @@ const DML_TRANSACTION_CAPABILITIES: &[RuleCapability] = &[
     RuleCapability::RowStatistics,
     RuleCapability::TransactionState,
 ];
+
+fn normalize_conjunct(expr: &ExprIr) -> ExprIr {
+    match expr {
+        ExprIr::BinaryOp { left, op, right } if op == "=" => {
+            if let (ExprIr::ColumnRef(col), ExprIr::Literal(lit)) = (left.as_ref(), right.as_ref())
+            {
+                if lit.eq_ignore_ascii_case("true") {
+                    return ExprIr::ColumnRef(col.clone());
+                }
+                if lit.eq_ignore_ascii_case("false") {
+                    return ExprIr::UnaryOp {
+                        op: "NOT".to_string(),
+                        expr: Box::new(ExprIr::ColumnRef(col.clone())),
+                    };
+                }
+            }
+            if let (ExprIr::Literal(lit), ExprIr::ColumnRef(col)) = (left.as_ref(), right.as_ref())
+            {
+                if lit.eq_ignore_ascii_case("true") {
+                    return ExprIr::ColumnRef(col.clone());
+                }
+                if lit.eq_ignore_ascii_case("false") {
+                    return ExprIr::UnaryOp {
+                        op: "NOT".to_string(),
+                        expr: Box::new(ExprIr::ColumnRef(col.clone())),
+                    };
+                }
+            }
+            expr.clone()
+        }
+        _ => expr.clone(),
+    }
+}
+
+fn collect_and_conjuncts(expr: &ExprIr, out: &mut Vec<ExprIr>) {
+    match expr {
+        ExprIr::BinaryOp { left, op, right } if op.eq_ignore_ascii_case("AND") => {
+            collect_and_conjuncts(left, out);
+            collect_and_conjuncts(right, out);
+        }
+        other => out.push(normalize_conjunct(other)),
+    }
+}
+
+fn query_where_implies_index_predicate(
+    where_ir: Option<&ExprIr>,
+    index_predicate: &IndexPredicate,
+) -> bool {
+    match index_predicate {
+        IndexPredicate::None => true,
+        IndexPredicate::Opaque => false,
+        IndexPredicate::Parsed(idx_expr) | IndexPredicate::Catalog(idx_expr) => {
+            let Some(where_expr) = where_ir else {
+                return false;
+            };
+            let mut query_conjuncts = Vec::new();
+            collect_and_conjuncts(where_expr, &mut query_conjuncts);
+            let mut idx_conjuncts = Vec::new();
+            collect_and_conjuncts(idx_expr, &mut idx_conjuncts);
+            !idx_conjuncts.is_empty() && idx_conjuncts.iter().all(|ic| query_conjuncts.contains(ic))
+        }
+    }
+}
 
 pub(crate) struct UnboundedDmlRule;
 
@@ -53,8 +118,8 @@ impl Rule for UnboundedDmlRule {
             return Vec::new();
         };
         if !matches!(dml.kind, DmlKind::Update | DmlKind::Delete)
-            || dml.has_where
-            || dml.has_from_or_using
+            || dml.where_is_const_false
+            || (dml.has_where && !dml.predicate_target_columns.is_empty())
         {
             return Vec::new();
         }
@@ -91,7 +156,7 @@ impl Rule for UnboundedDmlRule {
             object_name: dml.target_id.to_string(),
             tier,
             reason: format!(
-                "Unbounded {op} without a WHERE clause on table \"{}\" ({row_desc}) locks and rewrites or deletes every tuple in one transaction",
+                "Unbounded {op} without a target WHERE predicate on table \"{}\" ({row_desc}) locks and rewrites or deletes every tuple in one transaction",
                 dml.target_id
             ),
             recipe: self.recipe(),
@@ -166,6 +231,12 @@ impl Rule for UnindexedDmlScanRule {
                 return false;
             };
             if !definition.is_usable() && !definition.unestablished {
+                return false;
+            }
+            if !query_where_implies_index_predicate(
+                dml.where_expr_ir.as_ref(),
+                &definition.predicate,
+            ) {
                 return false;
             }
             if let Some(first_key) = definition.key_column_names().first()
@@ -281,91 +352,104 @@ impl Rule for UnindexedFkCascadeScanRule {
         let tier1 = context.config().rule_tier1_threshold(self.id());
         let tier2 = context.config().rule_tier2_threshold(self.id());
         let mut violations = Vec::new();
+        let mut visited_parents = HashSet::from([dml.target_id.clone()]);
+        let mut parent_queue = VecDeque::from([(dml.target_id.clone(), is_delete)]);
 
-        for edge in context.state().local.graph.edges() {
-            if edge.referenced != dml.target_id {
-                continue;
-            }
-            let DependencyKind::ForeignKey {
-                constraint_name,
-                from_columns,
-                to_columns,
-                ..
-            } = &edge.kind
-            else {
-                continue;
-            };
-            if from_columns.is_empty() {
-                continue;
-            }
-            if !is_delete
-                && !to_columns
-                    .iter()
-                    .any(|tc| updated_cols.contains(tc.as_str()))
-            {
-                continue;
-            }
-
-            let child_id = &edge.dependent;
-            let Some(child_rel) = context.pre_state().relations.get(child_id) else {
-                continue;
-            };
-            let Some(child_rows) = child_rel.estimated_rows else {
-                continue;
-            };
-            if child_rows < tier2 {
-                continue;
-            }
-
-            let fk_col_set: HashSet<&str> = from_columns.iter().map(String::as_str).collect();
-            let child_has_fk_index = context.pre_state().indexes.iter().any(|idx_edge| {
-                if &idx_edge.referenced != child_id {
-                    return false;
+        while let Some((parent_id, parent_is_delete)) = parent_queue.pop_front() {
+            for edge in context.state().local.graph.edges() {
+                if edge.referenced != parent_id {
+                    continue;
                 }
-                let DependencyKind::IndexOnRelation { definition, .. } = &idx_edge.kind else {
-                    return false;
+                let DependencyKind::ForeignKey {
+                    constraint_name,
+                    from_columns,
+                    to_columns,
+                    ..
+                } = &edge.kind
+                else {
+                    continue;
                 };
-                if !definition.is_usable() && !definition.unestablished {
-                    return false;
+                if from_columns.is_empty() {
+                    continue;
                 }
-                let key_names = definition.key_column_names();
-                if key_names.len() < fk_col_set.len() {
-                    return false;
+                if !parent_is_delete
+                    && !to_columns
+                        .iter()
+                        .any(|tc| updated_cols.contains(tc.as_str()))
+                {
+                    continue;
                 }
-                let prefix_set: HashSet<&str> = key_names
-                    .iter()
-                    .take(fk_col_set.len())
-                    .map(String::as_str)
-                    .collect();
-                prefix_set == fk_col_set
-            });
 
-            if !child_has_fk_index {
-                let tier = if child_rows >= tier1 {
-                    ViolationTier::Tier1
-                } else {
-                    ViolationTier::Tier2
+                let child_id = &edge.dependent;
+                let Some(child_rel) = context.pre_state().relations.get(child_id) else {
+                    continue;
                 };
-                let fk_label = constraint_name
-                    .as_deref()
-                    .map(|n| format!(" (constraint \"{n}\")"))
-                    .unwrap_or_default();
-                violations.push(Violation {
-                    source_range: None,
-                    rule_id: self.id(),
-                    object_kind: ObjectKind::Table,
-                    object_name: child_id.to_string(),
-                    tier,
-                    reason: format!(
-                        "Modifying parent table \"{}\" triggers a foreign-key check on child table \"{}\"{fk_label} (~{child_rows} rows) whose referencing column(s) ({}) have no supporting index",
-                        dml.target_id,
-                        child_id,
-                        from_columns.join(", ")
-                    ),
-                    recipe: self.recipe(),
-                    dedup_key: None,
-                    sql: None,
+
+                if parent_is_delete
+                    && let Some(cname) = constraint_name
+                    && child_rel.on_delete_cascade_fks.contains(cname)
+                    && visited_parents.insert(child_id.clone())
+                {
+                    parent_queue.push_back((child_id.clone(), true));
+                }
+
+                let Some(child_rows) = child_rel.estimated_rows else {
+                    continue;
+                };
+                if child_rows < tier2 {
+                    continue;
+                }
+
+                let fk_col_set: HashSet<&str> = from_columns.iter().map(String::as_str).collect();
+                let child_has_fk_index = context.pre_state().indexes.iter().any(|idx_edge| {
+                    if &idx_edge.referenced != child_id {
+                        return false;
+                    }
+                    let DependencyKind::IndexOnRelation { definition, .. } = &idx_edge.kind else {
+                        return false;
+                    };
+                    if (!definition.is_usable() && !definition.unestablished)
+                        || definition.has_predicate()
+                    {
+                        return false;
+                    }
+                    let key_names = definition.key_column_names();
+                    if key_names.len() < fk_col_set.len() {
+                        return false;
+                    }
+                    let prefix_set: HashSet<&str> = key_names
+                        .iter()
+                        .take(fk_col_set.len())
+                        .map(String::as_str)
+                        .collect();
+                    prefix_set == fk_col_set
                 });
+
+                if !child_has_fk_index {
+                    let tier = if child_rows >= tier1 {
+                        ViolationTier::Tier1
+                    } else {
+                        ViolationTier::Tier2
+                    };
+                    let fk_label = constraint_name
+                        .as_deref()
+                        .map(|n| format!(" (constraint \"{n}\")"))
+                        .unwrap_or_default();
+                    violations.push(Violation {
+                        source_range: None,
+                        rule_id: self.id(),
+                        object_kind: ObjectKind::Table,
+                        object_name: child_id.to_string(),
+                        tier,
+                        reason: format!(
+                            "Modifying parent table \"{parent_id}\" triggers a foreign-key check on child table \"{child_id}\"{fk_label} (~{child_rows} rows) whose referencing column(s) ({}) have no supporting index",
+                            from_columns.join(", ")
+                        ),
+                        recipe: self.recipe(),
+                        dedup_key: None,
+                        sql: None,
+                    });
+                }
             }
         }
 
@@ -410,8 +494,7 @@ impl Rule for CascadingDeleteBlastRadiusRule {
 
         let mut visited = HashSet::from([dml.target_id.clone()]);
         let mut queue = VecDeque::from([dml.target_id.clone()]);
-        let mut cascaded_children: Vec<(ObjectId, u64)> = Vec::new();
-        let mut total_cascaded_rows: u64 = 0;
+        let mut raw_cascaded: Vec<(ObjectId, Option<u64>)> = Vec::new();
 
         while let Some(parent_id) = queue.pop_front() {
             for edge in context.state().local.graph.edges() {
@@ -433,17 +516,54 @@ impl Rule for CascadingDeleteBlastRadiusRule {
                     continue;
                 }
                 if visited.insert(child_id.clone()) {
-                    let rows = child_rel.estimated_rows.unwrap_or(0);
-                    total_cascaded_rows = total_cascaded_rows.saturating_add(rows);
-                    cascaded_children.push((child_id.clone(), rows));
+                    raw_cascaded.push((child_id.clone(), child_rel.estimated_rows));
                     queue.push_back(child_id.clone());
                 }
             }
         }
 
+        if raw_cascaded.is_empty() {
+            return Vec::new();
+        }
+
+        // Avoid double-counting a partitioned parent and its leaf partitions when both
+        // are reached via cloned partition FKs. If a parent's leaf partitions are in the
+        // cascade set and carry non-zero estimates, drop the parent's redundant aggregate
+        // or zero placeholder when summing.
+        let cascaded_set: HashSet<ObjectId> =
+            raw_cascaded.iter().map(|(id, _)| id.clone()).collect();
+        let mut cascaded_children: Vec<(ObjectId, Option<u64>)> = Vec::new();
+        let mut total_cascaded_rows: u64 = 0;
+        let mut any_unknown_rows = false;
+
+        for (id, est) in &raw_cascaded {
+            let descendants = context.state().local.graph.partition_descendants(id);
+            let has_counted_descendant = descendants.iter().any(|d| {
+                cascaded_set.contains(d)
+                    && context
+                        .pre_state()
+                        .relations
+                        .get(d)
+                        .and_then(|r| r.estimated_rows)
+                        .is_some_and(|rows| rows > 0)
+            });
+            if has_counted_descendant && est.unwrap_or(0) == 0 {
+                continue;
+            }
+            match est {
+                Some(rows) => {
+                    total_cascaded_rows = total_cascaded_rows.saturating_add(*rows);
+                }
+                None => {
+                    any_unknown_rows = true;
+                }
+            }
+            cascaded_children.push((id.clone(), *est));
+        }
+
         let tier1 = context.config().rule_tier1_threshold(self.id());
         let tier2 = context.config().rule_tier2_threshold(self.id());
-        if cascaded_children.is_empty() || total_cascaded_rows < tier2 {
+        if !any_unknown_rows && total_cascaded_rows < tier2 {
             return Vec::new();
         }
 
@@ -454,9 +574,18 @@ impl Rule for CascadingDeleteBlastRadiusRule {
         };
         let chain_desc = cascaded_children
             .iter()
-            .map(|(id, r)| format!("{id} (~{r} rows)"))
+            .map(|(id, r)| match r {
+                Some(rows) => format!("{id} (~{rows} rows)"),
+                None => format!("{id} (unknown row count)"),
+            })
             .collect::<Vec<_>>()
             .join(" -> ");
+
+        let cumulative_desc = if any_unknown_rows {
+            format!("~{total_cascaded_rows}+ cumulative child rows (incomplete statistics)")
+        } else {
+            format!("~{total_cascaded_rows} cumulative child rows")
+        };
 
         vec![Violation {
             source_range: None,
@@ -465,7 +594,7 @@ impl Rule for CascadingDeleteBlastRadiusRule {
             object_name: dml.target_id.to_string(),
             tier,
             reason: format!(
-                "DELETE on \"{}\" cascades via ON DELETE CASCADE to {} (~{total_cascaded_rows} cumulative child rows)",
+                "DELETE on \"{}\" cascades via ON DELETE CASCADE to {} ({cumulative_desc})",
                 dml.target_id, chain_desc
             ),
             recipe: self.recipe(),
@@ -478,38 +607,30 @@ impl Rule for CascadingDeleteBlastRadiusRule {
 pub(crate) struct DmlAfterAccessExclusiveLockRule;
 
 impl DmlAfterAccessExclusiveLockRule {
-    fn transaction_has_prior_ddl_on(
+    fn transaction_has_prior_activity_on(
         state: &crate::_internal::analysis::state::AnalysisState,
         table_id: &ObjectId,
+        expected_is_dml: bool,
     ) -> bool {
-        state.local.transactions.iter().any(|frame| {
-            frame.undo_log.iter().any(|change| {
-                matches!(
-                    change,
-                    StateChange::TransactionTableActivity {
-                        id,
-                        is_dml: false,
-                    } if id == table_id
-                )
-            })
-        })
-    }
-
-    fn transaction_has_prior_dml_on(
-        state: &crate::_internal::analysis::state::AnalysisState,
-        table_id: &ObjectId,
-    ) -> bool {
-        state.local.transactions.iter().any(|frame| {
-            frame.undo_log.iter().any(|change| {
-                matches!(
-                    change,
-                    StateChange::TransactionTableActivity {
-                        id,
-                        is_dml: true,
-                    } if id == table_id
-                )
-            })
-        })
+        let mut matching_ids = HashSet::from([table_id.clone()]);
+        for frame in state.local.transactions.iter().rev() {
+            for change in frame.undo_log.iter().rev() {
+                match change {
+                    StateChange::RelationRename { old_id, new_id, .. } => {
+                        if matching_ids.remove(new_id) {
+                            matching_ids.insert(old_id.clone());
+                        }
+                    }
+                    StateChange::TransactionTableActivity { id, is_dml }
+                        if *is_dml == expected_is_dml && matching_ids.contains(id) =>
+                    {
+                        return true;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        false
     }
 }
 
@@ -569,11 +690,8 @@ impl Rule for DmlAfterAccessExclusiveLockRule {
             return Vec::new();
         }
 
-        let combined = if current_is_dml {
-            Self::transaction_has_prior_ddl_on(context.state(), table_id)
-        } else {
-            Self::transaction_has_prior_dml_on(context.state(), table_id)
-        };
+        let combined =
+            Self::transaction_has_prior_activity_on(context.state(), table_id, !current_is_dml);
         if !combined {
             return Vec::new();
         }
@@ -591,10 +709,10 @@ impl Rule for DmlAfterAccessExclusiveLockRule {
             object_name: table_id.to_string(),
             tier,
             reason: format!(
-                "Executing DML and strong-lock DDL on table \"{table_id}\" (~{rows} rows) in the same transaction holds table locks across the entire data modification"
+                "Combining strong-lock DDL and DML on table \"{table_id}\" (~{rows} rows) in the same transaction holds table locks across the entire data modification"
             ),
             recipe: self.recipe(),
-            dedup_key: Some(format!("{}:{table_id}", self.id())),
+            dedup_key: None,
             sql: None,
         }]
     }

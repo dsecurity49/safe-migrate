@@ -1,11 +1,12 @@
 use super::AstVisitor;
+use crate::_internal::analysis::expr_visitor::ExprVisitor;
 use crate::_internal::analysis::facts::{
     AggregateBindingFact, AggregateScopeFact, DmlAssignmentFact, DmlConflictActionFact,
     DmlConflictTargetFact, DmlFact, DmlInsertSourceFact, DmlKind, DmlMergeActionFact,
     DmlOnConflictFact, DmlOverridingKind, DmlTargetColumnFact, DmlValueExprFact,
     RoutineRelationReferenceFact, StatementFact,
 };
-use crate::_internal::ast::identifiers::QualifiedName;
+use crate::_internal::ast::identifiers::{Ident, QualifiedName};
 use squawk_syntax::ast::{self, AstNode};
 use squawk_syntax::{SyntaxKind, SyntaxNode};
 use std::collections::HashSet;
@@ -191,6 +192,31 @@ impl AstVisitor {
         }
     }
 
+    fn select_has_zero_limit(sel: &ast::Select) -> bool {
+        for tail in sel.tail_clauses() {
+            match tail {
+                ast::SelectTailClause::LimitClause(lc) => {
+                    if let Some(ast::LimitValue::Expr(expr)) = lc.limit_value()
+                        && expr.syntax().text().to_string().trim() == "0"
+                    {
+                        return true;
+                    }
+                }
+                ast::SelectTailClause::FetchClause(fc)
+                    if fc
+                        .syntax()
+                        .children()
+                        .find_map(ast::Expr::cast)
+                        .is_some_and(|e| e.syntax().text().to_string().trim() == "0") =>
+                {
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+
     fn extract_insert_source_fact(source: Option<ast::InsertSource>) -> DmlInsertSourceFact {
         match source {
             Some(ast::InsertSource::DefaultValues(_)) => DmlInsertSourceFact::DefaultValues,
@@ -198,23 +224,29 @@ impl AstVisitor {
                 Self::extract_values_fact(&values)
             }
             Some(ast::InsertSource::SelectVariant(ast::SelectVariant::Select(sel))) => {
-                let (projection_width, first_row_values) = sel
-                    .select_clause()
-                    .and_then(|sc| sc.target_list())
-                    .map(|tl| {
-                        let targets: Vec<_> = tl.targets().collect();
-                        let has_star = targets.iter().any(|t| {
-                            t.star_token().is_some()
-                                || t.expr().is_some_and(|e| {
+                let where_false = sel
+                    .where_clause()
+                    .is_some_and(|wc| Self::expr_is_const_false(wc.expr()));
+                let limit_zero = Self::select_has_zero_limit(&sel);
+                let definitely_empty = where_false || limit_zero;
+                let (projection_width, first_row_values) =
+                    sel.select_clause()
+                        .and_then(|sc| sc.target_list())
+                        .map(|tl| {
+                            let targets: Vec<_> = tl.targets().collect();
+                            let has_star = targets.iter().any(|t| {
+                                t.star_token().is_some() || t.expr().is_some_and(|e| {
                                     matches!(
                                         e,
                                         ast::Expr::FieldExpr(ref fe) if fe.star_token().is_some()
                                     )
                                 })
-                        });
-                        if !has_star && !targets.is_empty() {
-                            let vals =
-                                if sel.from_clause().is_none() && sel.where_clause().is_none() {
+                            });
+                            if !has_star && !targets.is_empty() {
+                                let vals = if !definitely_empty
+                                    && sel.from_clause().is_none()
+                                    && sel.where_clause().is_none()
+                                {
                                     Some(
                                         targets
                                             .iter()
@@ -228,15 +260,16 @@ impl AstVisitor {
                                 } else {
                                     None
                                 };
-                            (Some(targets.len()), vals)
-                        } else {
-                            (None, None)
-                        }
-                    })
-                    .unwrap_or((None, None));
+                                (Some(targets.len()), vals)
+                            } else {
+                                (None, None)
+                            }
+                        })
+                        .unwrap_or((None, None));
                 DmlInsertSourceFact::Select {
                     projection_width,
                     first_row_values,
+                    definitely_empty,
                 }
             }
             _ => DmlInsertSourceFact::Other,
@@ -271,6 +304,31 @@ impl AstVisitor {
             }
             _ => false,
         }
+    }
+
+    fn extract_with_clause_dml_facts(with_clause: Option<ast::WithClause>) -> Vec<DmlFact> {
+        let Some(with_clause) = with_clause else {
+            return Vec::new();
+        };
+        let mut facts = Vec::new();
+        for wt in with_clause.with_tables() {
+            let Some(query) = wt.query() else {
+                continue;
+            };
+            let extracted = match query {
+                ast::WithQuery::Insert(ins) => Self::extract_insert_dml(&ins),
+                ast::WithQuery::Update(upd) => Self::extract_update_dml(&upd),
+                ast::WithQuery::Delete(del) => Self::extract_delete_dml(&del),
+                ast::WithQuery::Merge(mrg) => Self::extract_merge_dml(&mrg),
+                _ => None,
+            };
+            if let Some(StatementFact::Dml(mut dml_fact)) = extracted {
+                let nested = std::mem::take(&mut dml_fact.cte_dml_facts);
+                facts.extend(nested);
+                facts.push(dml_fact);
+            }
+        }
+        facts
     }
 
     pub(super) fn collect_scoped_dml_expr_columns(
@@ -343,6 +401,10 @@ impl AstVisitor {
             }
         }
         if !scope.bindings.is_empty() {
+            let unknown_binding_qname = QualifiedName {
+                schema: None,
+                name: Ident::new("\0unknown_source", false),
+            };
             for name_ref in dml_syntax.descendants().filter_map(ast::NameRef::cast) {
                 if Self::has_intermediate_dml_or_select(name_ref.syntax(), dml_syntax)
                     || field_children.contains(name_ref.syntax())
@@ -386,6 +448,13 @@ impl AstVisitor {
                 } else {
                     for (idx, binding) in scope.bindings.iter().enumerate() {
                         let Some(ref b_qname) = binding.relation else {
+                            let rel_fact = RoutineRelationReferenceFact {
+                                relation: unknown_binding_qname.clone(),
+                                column: Some(format!("\0?*{col_name}")),
+                            };
+                            if !relations.contains(&rel_fact) {
+                                relations.push(rel_fact);
+                            }
                             continue;
                         };
                         if idx > 0
@@ -393,12 +462,33 @@ impl AstVisitor {
                             && b_qname.schema.is_none()
                             && cte_names.contains(&b_qname.name.resolve())
                         {
+                            let rel_fact = RoutineRelationReferenceFact {
+                                relation: unknown_binding_qname.clone(),
+                                column: Some(format!("\0?*{col_name}")),
+                            };
+                            if !relations.contains(&rel_fact) {
+                                relations.push(rel_fact);
+                            }
                             continue;
                         }
                         let mapped = binding.map_column(&col_name);
+                        let col_expr = if let Some(pos) = mapped.strip_prefix("\0@") {
+                            format!("\0?*{col_name}\0@{pos}")
+                        } else {
+                            format!("\0?*{mapped}")
+                        };
                         let rel_fact = RoutineRelationReferenceFact {
                             relation: b_qname.clone(),
-                            column: Some(format!("\0?*{mapped}")),
+                            column: Some(col_expr),
+                        };
+                        if !relations.contains(&rel_fact) {
+                            relations.push(rel_fact);
+                        }
+                    }
+                    if scope.unknown {
+                        let rel_fact = RoutineRelationReferenceFact {
+                            relation: unknown_binding_qname.clone(),
+                            column: Some(format!("\0?*{col_name}")),
                         };
                         if !relations.contains(&rel_fact) {
                             relations.push(rel_fact);
@@ -415,27 +505,86 @@ impl AstVisitor {
         scope: &AggregateScopeFact,
         cte_names: &HashSet<String>,
     ) -> Vec<String> {
-        let mut refs = Vec::new();
-        Self::collect_scoped_dml_expr_columns(pred_syntax, rel_qname, scope, cte_names, &mut refs);
-        let mut cols = Vec::new();
-        for r in refs {
-            if &r.relation != rel_qname {
+        let Some(target_binding) = scope.bindings.first() else {
+            return Vec::new();
+        };
+        let target_alias = &target_binding.alias;
+        let mut field_children = HashSet::new();
+        let mut callees = HashSet::new();
+        for node in pred_syntax.descendants() {
+            if Self::has_intermediate_dml_or_select(&node, pred_syntax) {
                 continue;
             }
-            if let Some(col) = r.column {
-                let stripped = col
-                    .strip_prefix("\0?*")
-                    .or_else(|| col.strip_prefix("\0?~"))
-                    .unwrap_or(&col);
-                if !stripped.starts_with('\0') && !cols.contains(&stripped.to_string()) {
-                    cols.push(stripped.to_string());
+            if let Some(call) = ast::CallExpr::cast(node.clone())
+                && let Some(callee) = call.expr()
+            {
+                callees.insert(callee.syntax().clone());
+            }
+            if let Some(field) = ast::FieldExpr::cast(node) {
+                if let Some(b) = field.base() {
+                    field_children.insert(b.syntax().clone());
                 }
+                if let Some(f) = field.field() {
+                    field_children.insert(f.syntax().clone());
+                }
+            }
+        }
+
+        let mut cols = Vec::new();
+        for field in pred_syntax.descendants().filter_map(ast::FieldExpr::cast) {
+            if Self::has_intermediate_dml_or_select(field.syntax(), pred_syntax)
+                || callees.contains(field.syntax())
+            {
+                continue;
+            }
+            let Some(ast::Expr::NameRef(base_name)) = field.base() else {
+                continue;
+            };
+            let Some(qualifier) = base_name
+                .syntax()
+                .first_token()
+                .map(|t| Self::resolve_identifier_token(t.text()))
+            else {
+                continue;
+            };
+            if &qualifier == target_alias
+                && let Some(col_name) = field
+                    .field()
+                    .and_then(|f| f.syntax().first_token())
+                    .map(|t| target_binding.map_column(&Self::resolve_identifier_token(t.text())))
+                && !col_name.starts_with('\0')
+                && !cols.contains(&col_name)
+            {
+                cols.push(col_name);
+            }
+        }
+
+        for name_ref in pred_syntax.descendants().filter_map(ast::NameRef::cast) {
+            if Self::has_intermediate_dml_or_select(name_ref.syntax(), pred_syntax)
+                || field_children.contains(name_ref.syntax())
+                || callees.contains(name_ref.syntax())
+                || Self::name_ref_in_non_column_position(&name_ref, pred_syntax)
+            {
+                continue;
+            }
+            let col_name = Self::resolve_name_ref(&name_ref);
+            if col_name.starts_with('$')
+                || (!Self::name_ref_is_quoted(&name_ref)
+                    && Self::is_sql_special_value_ident(&col_name))
+            {
+                continue;
+            }
+            let _ = (rel_qname, cte_names);
+            let mapped = target_binding.map_column(&col_name);
+            if !mapped.starts_with('\0') && !cols.contains(&mapped) {
+                cols.push(mapped);
             }
         }
         cols
     }
 
     pub(super) fn extract_insert_dml(insert: &ast::Insert) -> Option<StatementFact> {
+        let cte_dml_facts = Self::extract_with_clause_dml_facts(insert.with_clause());
         let rel_qname = insert
             .relation_name_ref()
             .and_then(|rnr| rnr.path_ref())
@@ -491,9 +640,14 @@ impl AstVisitor {
             };
             let action = match occ.conflict_action() {
                 Some(ast::ConflictAction::ConflictDoUpdateSet(du)) => {
+                    let has_where = du.where_clause().is_some();
+                    let where_is_const_false = du
+                        .where_clause()
+                        .is_some_and(|wc| Self::expr_is_const_false(wc.expr()));
                     DmlConflictActionFact::DoUpdate {
                         assignments: Self::extract_set_clause_assignments(du.set_clause()),
-                        has_where: du.where_clause().is_some(),
+                        has_where,
+                        where_is_const_false,
                     }
                 }
                 Some(ast::ConflictAction::ConflictDoSelect(_)) => DmlConflictActionFact::DoSelect,
@@ -546,14 +700,17 @@ impl AstVisitor {
             merge_actions: Vec::new(),
             has_where: false,
             where_is_const_false: false,
+            where_expr_ir: None,
             has_from_or_using: false,
             predicate_target_columns: Vec::new(),
             referenced_relations,
             multi_table_scope: false,
+            cte_dml_facts,
         }))
     }
 
     pub(super) fn extract_update_dml(update: &ast::Update) -> Option<StatementFact> {
+        let cte_dml_facts = Self::extract_with_clause_dml_facts(update.with_clause());
         let rn = update.relation_name()?;
         let only = rn.only_token().is_some();
         let rel_qname = rn
@@ -603,6 +760,12 @@ impl AstVisitor {
             }
             _ => false,
         };
+        let where_expr_ir = match &where_node {
+            Some(ast::WhereClauseOrCurrentOf::WhereClause(wc)) => {
+                wc.expr().map(ExprVisitor::convert)
+            }
+            _ => None,
+        };
         let mut predicate_target_columns = Vec::new();
         if let Some(wn) = &where_node {
             for col in
@@ -639,14 +802,17 @@ impl AstVisitor {
             merge_actions: Vec::new(),
             has_where,
             where_is_const_false,
+            where_expr_ir,
             has_from_or_using: has_from,
             predicate_target_columns,
             referenced_relations,
             multi_table_scope,
+            cte_dml_facts,
         }))
     }
 
     pub(super) fn extract_delete_dml(delete: &ast::Delete) -> Option<StatementFact> {
+        let cte_dml_facts = Self::extract_with_clause_dml_facts(delete.with_clause());
         let rn = delete.relation_name()?;
         let only = rn.only_token().is_some();
         let rel_qname = rn
@@ -695,6 +861,12 @@ impl AstVisitor {
             }
             _ => false,
         };
+        let where_expr_ir = match &where_node {
+            Some(ast::WhereClauseOrCurrentOf::WhereClause(wc)) => {
+                wc.expr().map(ExprVisitor::convert)
+            }
+            _ => None,
+        };
         let mut predicate_target_columns = Vec::new();
         if let Some(wn) = &where_node {
             for col in
@@ -731,14 +903,17 @@ impl AstVisitor {
             merge_actions: Vec::new(),
             has_where,
             where_is_const_false,
+            where_expr_ir,
             has_from_or_using: has_using,
             predicate_target_columns,
             referenced_relations,
             multi_table_scope,
+            cte_dml_facts,
         }))
     }
 
     pub(super) fn extract_merge_dml(merge: &ast::Merge) -> Option<StatementFact> {
+        let cte_dml_facts = Self::extract_with_clause_dml_facts(merge.with_clause());
         let trn = merge.table_relation_name()?;
         let only = trn.only_token().is_some();
         let rel_qname = trn
@@ -876,10 +1051,12 @@ impl AstVisitor {
             merge_actions,
             has_where: true,
             where_is_const_false: false,
+            where_expr_ir: None,
             has_from_or_using: true,
             predicate_target_columns,
             referenced_relations,
             multi_table_scope: true,
+            cte_dml_facts,
         }))
     }
 }

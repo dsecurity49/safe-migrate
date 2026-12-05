@@ -139,6 +139,8 @@ pub(crate) struct DbCache {
     pub routine_dependencies_complete: bool,
     #[serde(skip)]
     pub statistics_routines: std::collections::BTreeMap<ObjectId, Vec<ObjectId>>,
+    #[serde(skip)]
+    pub trigger_timing_events: std::collections::BTreeMap<ObjectId, u8>,
 }
 
 // Durable cache layout version.
@@ -173,6 +175,10 @@ pub(crate) struct CacheExtensionV12_1 {
     pub statistics_owners: std::collections::BTreeMap<ObjectId, ObjectId>,
     #[serde(default)]
     pub statistics_routines: std::collections::BTreeMap<ObjectId, Vec<ObjectId>>,
+    #[serde(default)]
+    pub on_delete_cascade_fks: std::collections::BTreeMap<ObjectId, BTreeSet<String>>,
+    #[serde(default)]
+    pub trigger_timing_events: std::collections::BTreeMap<ObjectId, u8>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -229,6 +235,20 @@ impl DbCacheVersioned {
                     .map(|owner| (stat.id.clone(), owner.clone()))
             })
             .collect();
+        let on_delete_cascade_fks = cache
+            .relations
+            .iter()
+            .filter_map(|(id, rel)| {
+                if rel.on_delete_cascade_fks.is_empty() {
+                    None
+                } else {
+                    Some((
+                        id.clone(),
+                        rel.on_delete_cascade_fks.iter().cloned().collect(),
+                    ))
+                }
+            })
+            .collect();
         let ext = CacheExtensionV12_1 {
             casts: cache
                 .casts
@@ -239,6 +259,8 @@ impl DbCacheVersioned {
             routine_metadata,
             statistics_owners,
             statistics_routines: cache.statistics_routines.clone(),
+            on_delete_cascade_fks,
+            trigger_timing_events: cache.trigger_timing_events.clone(),
         };
         DbCacheVersioned::V12_1(Box::new(cache), ext)
     }
@@ -373,6 +395,12 @@ impl DbCacheVersioned {
                     }
                 }
                 c.statistics_routines = ext.statistics_routines;
+                for (table_id, fks) in ext.on_delete_cascade_fks {
+                    if let Some(rel) = c.relations.get_mut(&table_id) {
+                        rel.on_delete_cascade_fks.extend(fks);
+                    }
+                }
+                c.trigger_timing_events = ext.trigger_timing_events;
                 c.validate_semantics()?;
                 Ok(*c)
             }
@@ -427,6 +455,7 @@ impl DbCache {
             routine_dependencies: Vec::new(),
             routine_dependencies_complete: true,
             statistics_routines: std::collections::BTreeMap::new(),
+            trigger_timing_events: std::collections::BTreeMap::new(),
         }
     }
 

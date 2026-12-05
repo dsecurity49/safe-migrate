@@ -567,7 +567,10 @@ pub(super) fn load_triggers(
     client: &mut impl GenericClient,
     schema_values: &Option<Vec<String>>,
     schema_filter_with_fk: &str,
-) -> Result<Vec<crate::_internal::db::cache::TriggerCache>> {
+) -> Result<(
+    Vec<crate::_internal::db::cache::TriggerCache>,
+    std::collections::BTreeMap<ObjectId, u8>,
+)> {
     let query = format!(
         "
         SELECT
@@ -576,6 +579,12 @@ pub(super) fn load_triggers(
             t.tgname AS trigger_name,
             t.tgenabled::text AS enabled_mode,
             (t.tgtype & 1) <> 0 AS row_level,
+            (t.tgtype & 2) <> 0 AS is_before,
+            (t.tgtype & 64) <> 0 AS is_instead,
+            (t.tgtype & 4) <> 0 AS on_insert,
+            (t.tgtype & 8) <> 0 AS on_delete,
+            (t.tgtype & 16) <> 0 AS on_update,
+            (t.tgtype & 32) <> 0 AS on_truncate,
             pn.nspname AS parent_table_schema,
             pc.relname AS parent_table_name,
             pt.tgname AS parent_trigger_name,
@@ -597,56 +606,90 @@ pub(super) fn load_triggers(
           {schema_filter_with_fk};
     "
     );
-    client
+    let mut triggers = Vec::new();
+    let mut timing_events = std::collections::BTreeMap::new();
+    for row in client
         .query(&query, &[schema_values])
         .context("Failed to load triggers and trigger functions")?
-        .into_iter()
-        .map(|row| {
-            let table_schema: String = row.try_get("table_schema").context("trigger schema")?;
-            let enabled_mode: String = row
-                .try_get("enabled_mode")
-                .context("trigger enabled mode")?;
-            Ok(crate::_internal::db::cache::TriggerCache {
-                trigger_id: ObjectId::new(
-                    &table_schema,
-                    row.try_get::<_, String>("trigger_name")
-                        .context("trigger name")?,
-                ),
-                table_id: ObjectId::new(
-                    &table_schema,
-                    row.try_get::<_, String>("table_name")
-                        .context("trigger table name")?,
-                ),
-                function_id: ObjectId::new(
-                    row.try_get::<_, String>("function_schema")
-                        .context("trigger function schema")?,
-                    row.try_get::<_, String>("function_name")
-                        .context("trigger function name")?,
-                ),
-                row_level: row.try_get("row_level").context("trigger level")?,
-                parent_trigger_id: match (
-                    row.try_get::<_, Option<String>>("parent_table_schema")
-                        .context("parent trigger table schema")?,
-                    row.try_get::<_, Option<String>>("parent_table_name")
-                        .context("parent trigger table name")?,
-                    row.try_get::<_, Option<String>>("parent_trigger_name")
-                        .context("parent trigger name")?,
-                ) {
-                    (Some(schema), Some(table), Some(name)) => {
-                        Some(ObjectId::new(schema, format!("{table}\0{name}")))
-                    }
-                    (None, None, None) => None,
-                    _ => anyhow::bail!("PostgreSQL returned incomplete parent trigger identity"),
-                },
-                enabled_mode: crate::_internal::model::trigger::TriggerEnableMode::from_pg_code(
-                    &enabled_mode,
-                )
-                .ok_or_else(|| {
-                    anyhow::anyhow!("unknown pg_trigger.tgenabled value {enabled_mode}")
-                })?,
-            })
-        })
-        .collect()
+    {
+        let table_schema: String = row.try_get("table_schema").context("trigger schema")?;
+        let table_name: String = row.try_get("table_name").context("trigger table name")?;
+        let trigger_name: String = row.try_get("trigger_name").context("trigger name")?;
+        let enabled_mode: String = row
+            .try_get("enabled_mode")
+            .context("trigger enabled mode")?;
+        use crate::_internal::model::trigger::TriggerState;
+        let mut mask = TriggerState::MASK_KNOWN;
+        if row
+            .try_get::<_, bool>("is_before")
+            .context("trigger is_before")?
+        {
+            mask |= TriggerState::MASK_BEFORE;
+        }
+        if row
+            .try_get::<_, bool>("is_instead")
+            .context("trigger is_instead")?
+        {
+            mask |= TriggerState::MASK_INSTEAD_OF;
+        }
+        if row
+            .try_get::<_, bool>("on_insert")
+            .context("trigger on_insert")?
+        {
+            mask |= TriggerState::MASK_INSERT;
+        }
+        if row
+            .try_get::<_, bool>("on_delete")
+            .context("trigger on_delete")?
+        {
+            mask |= TriggerState::MASK_DELETE;
+        }
+        if row
+            .try_get::<_, bool>("on_update")
+            .context("trigger on_update")?
+        {
+            mask |= TriggerState::MASK_UPDATE;
+        }
+        if row
+            .try_get::<_, bool>("on_truncate")
+            .context("trigger on_truncate")?
+        {
+            mask |= TriggerState::MASK_TRUNCATE;
+        }
+        let table_id = ObjectId::new(&table_schema, &table_name);
+        let composite_key = ObjectId::new(&table_schema, format!("{table_name}\0{trigger_name}"));
+        timing_events.insert(composite_key, mask);
+        triggers.push(crate::_internal::db::cache::TriggerCache {
+            trigger_id: ObjectId::new(&table_schema, trigger_name),
+            table_id,
+            function_id: ObjectId::new(
+                row.try_get::<_, String>("function_schema")
+                    .context("trigger function schema")?,
+                row.try_get::<_, String>("function_name")
+                    .context("trigger function name")?,
+            ),
+            row_level: row.try_get("row_level").context("trigger level")?,
+            parent_trigger_id: match (
+                row.try_get::<_, Option<String>>("parent_table_schema")
+                    .context("parent trigger table schema")?,
+                row.try_get::<_, Option<String>>("parent_table_name")
+                    .context("parent trigger table name")?,
+                row.try_get::<_, Option<String>>("parent_trigger_name")
+                    .context("parent trigger name")?,
+            ) {
+                (Some(schema), Some(table), Some(name)) => {
+                    Some(ObjectId::new(schema, format!("{table}\0{name}")))
+                }
+                (None, None, None) => None,
+                _ => anyhow::bail!("PostgreSQL returned incomplete parent trigger identity"),
+            },
+            enabled_mode: crate::_internal::model::trigger::TriggerEnableMode::from_pg_code(
+                &enabled_mode,
+            )
+            .ok_or_else(|| anyhow::anyhow!("unknown pg_trigger.tgenabled value {enabled_mode}"))?,
+        });
+    }
+    Ok((triggers, timing_events))
 }
 
 /// Loads inheritance and partition-parent edges, including detach-pending state.

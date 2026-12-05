@@ -401,6 +401,7 @@ impl AnalysisState {
                 table_id: create_trigger.table.clone(),
                 function_id: create_trigger.function_id.clone(),
                 row_level: create_trigger.row_level,
+                timing_event_mask: create_trigger.timing_event_mask,
                 parent_trigger_id: None,
                 enabled_mode: TriggerEnableMode::Origin,
                 generation,

@@ -287,6 +287,7 @@ pub(crate) struct PreState {
     pub indexes: Vec<crate::_internal::analysis::graph::DependencyEdge>,
     pub constraints: HashMap<(ObjectId, String), ConstraintState>,
     pub baseline_foreign_keys: HashSet<(ObjectId, String)>,
+    pub baseline_constraints: HashSet<(ObjectId, String)>,
 }
 
 impl PreState {
