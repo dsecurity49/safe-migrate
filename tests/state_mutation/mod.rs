@@ -82,6 +82,7 @@ fn attach_fixture(sql: &str) -> (AnalysisState, Vec<Violation>) {
     (state, violations)
 }
 
+mod composites_and_ranges;
 mod extension;
 mod identity;
 mod indexes;
@@ -94,5 +95,4 @@ mod statement_semantics;
 mod tables_constraints;
 mod triggers_policies;
 mod types;
-mod types_advanced;
 mod views;

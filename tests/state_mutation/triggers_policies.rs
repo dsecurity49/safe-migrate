@@ -239,7 +239,7 @@ fn alter_rule_modes_validate_catalog_identity_and_rollback() {
 }
 
 #[test]
-fn batch6_rls_policy_and_rewrite_rule_validation() {
+fn rls_policy_and_rewrite_rule_lifecycle_and_validation() {
     let engine = setup_engine();
     let mut state = setup_state();
     state.local.roles_known = true;
@@ -319,7 +319,7 @@ fn batch6_rls_policy_and_rewrite_rule_validation() {
 }
 
 #[test]
-fn batch7_triggers_event_triggers_access_methods_tablespaces_cluster_and_alter_system() {
+fn triggers_event_triggers_access_methods_tablespaces_cluster_and_alter_system() {
     let engine = setup_engine();
     let mut state = setup_state();
     engine

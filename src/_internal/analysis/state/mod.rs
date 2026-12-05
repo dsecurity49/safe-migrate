@@ -33,7 +33,7 @@ use std::hash::Hash;
 mod apply_cast;
 mod apply_dml;
 mod apply_extension;
-mod apply_misc;
+mod apply_index;
 mod apply_policy_trigger;
 mod apply_relation;
 mod apply_replication;
@@ -45,7 +45,7 @@ mod apply_settings;
 mod apply_statistics;
 mod apply_transaction;
 mod apply_type;
-mod apply_view_index;
+mod apply_view;
 mod index_topology;
 mod type_cascade;
 
@@ -53,17 +53,13 @@ mod accessors;
 mod aggregate;
 mod apply;
 mod cascade;
-mod evidence;
-mod grants;
 mod hydrate;
 mod lookup;
 mod names;
 mod pre_state;
 pub(crate) use pre_state::{PreStateReadSet, ReadScope};
-mod publication;
 mod roles;
 mod rollback;
-mod schemas;
 mod snapshots;
 mod types;
 
@@ -480,3 +476,63 @@ mod types_tests;
 mod evidence_tests;
 
 pub(crate) use aggregate::{AggregateCallArgument, AggregateCandidateResolution};
+
+impl AnalysisState {
+    /// Adds conservative-analysis evidence and marks later chain state tainted.
+    pub(crate) fn record_evidence(&mut self, mut record: EvidenceRecord) {
+        if record.location.is_none() {
+            record.location = self.local.current_evidence_location.clone();
+        }
+        if self.local.evidence.contains(&record) {
+            return;
+        }
+        self.snapshot_evidence();
+        if self.local.confidence != Confidence::Tainted {
+            self.snapshot_confidence();
+            self.local.confidence = Confidence::Tainted;
+        }
+        self.local.evidence.insert(record);
+    }
+
+    pub(crate) fn taint(&mut self, code: EvidenceCode, scope: EvidenceScope) {
+        self.record_evidence(EvidenceRecord::new(code, scope));
+    }
+
+    /// Record `code` and return the outcome carrying it, so the reported
+    /// evidence and the rule-visible cause cannot disagree.
+    pub(crate) fn unresolved(&mut self, code: EvidenceCode) -> MutationResult {
+        self.taint(code, EvidenceScope::Chain);
+        MutationResult::Unresolved(code)
+    }
+
+    /// `unresolved` for a cause that stays scoped to its own statement.
+    pub(crate) fn unresolved_statement(&mut self, code: EvidenceCode) -> MutationResult {
+        self.taint(code, EvidenceScope::Statement);
+        MutationResult::Unresolved(code)
+    }
+
+    pub(crate) fn set_evidence_location(&mut self, location: Option<EvidenceLocation>) {
+        self.local.current_evidence_location = location;
+    }
+
+    pub(crate) fn evidence(&self) -> &[EvidenceRecord] {
+        self.local.evidence.records()
+    }
+
+    pub(crate) fn confidence(&self) -> &Confidence {
+        &self.local.confidence
+    }
+}
+
+impl AnalysisState {
+    #[cfg(test)]
+    pub(crate) fn new(cache: DbCache) -> Self {
+        Self::with_baseline(cache, true)
+    }
+
+    /// Construct an authoritative state only from a semantically valid cache.
+    #[cfg(test)]
+    pub(crate) fn try_new(cache: DbCache) -> Result<Self, String> {
+        Ok(Self::new(cache.validated()?))
+    }
+}

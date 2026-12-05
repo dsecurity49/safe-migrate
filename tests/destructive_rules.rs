@@ -981,10 +981,10 @@ mod destructive_rule_tests {
     }
 
     #[test]
-    fn coderabbit_pr35_dml_and_rule_regression_suite() {
+    fn dml_from_aliases_ctes_zero_row_sources_and_cascade_edge_cases() {
         let engine = setup_engine();
 
-        // M1: Positional column alias in FROM (UPDATE t SET status = k FROM s AS src(k))
+        // Positional column alias in FROM (UPDATE t SET status = k FROM s AS src(k))
         let mut state = build_dml_state();
         let v = engine
             .analyze(
@@ -995,7 +995,7 @@ mod destructive_rule_tests {
             .unwrap();
         assert!(!v.iter().any(|x| x.rule_id == "chain-conflict"));
 
-        // M2: Derived subquery in FROM (UPDATE t SET status = k FROM (SELECT 'ok' AS k) AS src)
+        // Derived subquery in FROM (UPDATE t SET status = k FROM (SELECT 'ok' AS k) AS src)
         let mut state = build_dml_state();
         let v = engine
             .analyze(
@@ -1005,7 +1005,7 @@ mod destructive_rule_tests {
             .unwrap();
         assert!(!v.iter().any(|x| x.rule_id == "chain-conflict"));
 
-        // M3 & Minor 1: Zero-row INSERT ... SELECT (WHERE FALSE or LIMIT 0)
+        // Zero-row INSERT ... SELECT (WHERE FALSE or LIMIT 0)
         let mut state = build_dml_state();
         let v = engine
             .analyze(
@@ -1016,7 +1016,7 @@ mod destructive_rule_tests {
             .unwrap();
         assert!(!v.iter().any(|x| x.rule_id == "chain-conflict"));
 
-        // M4: Data-modifying CTEs (WITH gone AS (DELETE FROM users) UPDATE ...)
+        // Data-modifying CTEs (WITH gone AS (DELETE FROM users) UPDATE ...)
         let mut state = build_dml_state();
         let v = engine
             .analyze(
@@ -1030,7 +1030,7 @@ mod destructive_rule_tests {
                 .any(|x| x.rule_id == "unbounded-dml" && x.tier == ViolationTier::Tier1)
         );
 
-        // M5: Partial index whose predicate excludes target rows does not suppress unindexed-dml-scan
+        // Partial index whose predicate excludes target rows does not suppress unindexed-dml-scan
         let mut state = build_dml_state();
         let v = engine
             .analyze(
@@ -1051,7 +1051,7 @@ mod destructive_rule_tests {
             .unwrap();
         assert!(!v.iter().any(|x| x.rule_id == "unindexed-dml-scan"));
 
-        // M6: ON CONFLICT DO UPDATE ... WHERE FALSE skips dead branch nullability check
+        // ON CONFLICT DO UPDATE ... WHERE FALSE skips dead branch nullability check
         let mut state = build_dml_state();
         let v = engine
             .analyze(
@@ -1063,7 +1063,7 @@ mod destructive_rule_tests {
             .unwrap();
         assert!(!v.iter().any(|x| x.rule_id == "chain-conflict"));
 
-        // M7: OVERRIDING USER VALUE on GENERATED ALWAYS AS IDENTITY allows VALUES (NULL)
+        // OVERRIDING USER VALUE on GENERATED ALWAYS AS IDENTITY allows VALUES (NULL)
         let mut state = build_dml_state();
         let v = engine
             .analyze(
@@ -1073,7 +1073,7 @@ mod destructive_rule_tests {
             .unwrap();
         assert!(!v.iter().any(|x| x.rule_id == "chain-conflict"));
 
-        // M8: Unequal VALUES row widths without explicit target columns
+        // Unequal VALUES row widths without explicit target columns
         let mut state = build_dml_state();
         let v = engine
             .analyze(
@@ -1088,7 +1088,7 @@ mod destructive_rule_tests {
                     .contains("VALUES lists must all be the same length")
         }));
 
-        // M9 & M10: Multi-hop ON DELETE CASCADE and partial child index rejection
+        // Multi-hop ON DELETE CASCADE and partial child index rejection
         let mut state = build_dml_state();
         engine
             .analyze(
@@ -1113,7 +1113,7 @@ mod destructive_rule_tests {
             .unwrap();
         assert!(v.iter().any(|x| x.rule_id == "unindexed-fk-cascade-scan"));
 
-        // M11 & Minor 2: DELETE ... USING without target WHERE and self-join USING filtering only source alias
+        // DELETE ... USING without target WHERE and self-join USING filtering only source alias
         let mut state = build_dml_state();
         let v = engine
             .analyze(
@@ -1133,7 +1133,7 @@ mod destructive_rule_tests {
             .unwrap();
         assert!(v.iter().any(|x| x.rule_id == "unbounded-dml"));
 
-        // M12: AFTER DELETE row trigger does not suppress UPDATE ... SET email = NULL conflict
+        // AFTER DELETE row trigger does not suppress UPDATE ... SET email = NULL conflict
         let mut state = build_dml_state();
         let v = engine
             .analyze(
@@ -1145,14 +1145,14 @@ mod destructive_rule_tests {
             .unwrap();
         assert!(v.iter().any(|x| x.rule_id == "chain-conflict"));
 
-        // M13: System column ctid allowed on tables, rejected on views
+        // System column ctid allowed on tables, rejected on views
         let mut state = build_dml_state();
         let v = engine
             .analyze("DELETE FROM users WHERE ctid = '(0,1)';", &mut state)
             .unwrap();
         assert!(!v.iter().any(|x| x.rule_id == "chain-conflict"));
 
-        // M26: REPLICA IDENTITY FULL allows UPDATE under logical replication; NOTHING rejects
+        // REPLICA IDENTITY FULL allows UPDATE under logical replication; NOTHING rejects
         let mut state = build_dml_state();
         let v = engine
             .analyze(
@@ -1164,7 +1164,7 @@ mod destructive_rule_tests {
             .unwrap();
         assert!(!v.iter().any(|x| x.rule_id == "chain-conflict"));
 
-        // Minor 3 & Minor 13: LOCK TABLE IN ACCESS SHARE MODE does not fire dml-after-access-exclusive-lock,
+        // LOCK TABLE IN ACCESS SHARE MODE does not fire dml-after-access-exclusive-lock,
         // while ALTER TABLE RENAME TO followed by UPDATE fires it
         let mut state = build_dml_state();
         let v = engine
@@ -1198,10 +1198,10 @@ mod destructive_rule_tests {
     }
 
     #[test]
-    fn coderabbit_pr35_ddl_and_baseline_regression_suite() {
+    fn add_column_vacuum_full_drop_column_and_predicate_rename_edge_cases() {
         let engine = setup_engine();
 
-        // M17 & M23: ADD COLUMN ... NOT NULL DEFAULT NULL and same-migration INSERT before ADD COLUMN ... NOT NULL
+        // ADD COLUMN ... NOT NULL DEFAULT NULL and same-migration INSERT before ADD COLUMN ... NOT NULL
         let mut state = build_dml_state();
         let v = engine
             .analyze(
@@ -1228,7 +1228,7 @@ mod destructive_rule_tests {
                 .any(|x| x.rule_id == "size-aware-add-column" && x.tier == ViolationTier::Tier1)
         );
 
-        // M27: Wide column escalation when table rows are below Tier 2 threshold
+        // Wide column escalation when table rows are below Tier 2 threshold
         let mut cache = crate::common::synced_cache();
         let tid = object_id("public", "wide_small");
         let mut rel = RelationState::new(
@@ -1268,7 +1268,7 @@ mod destructive_rule_tests {
                 .any(|x| x.rule_id == "size-aware-add-column" && x.tier == ViolationTier::Tier1)
         );
 
-        // M18 & M19: Multi-target VACUUM FULL and partitioned parent VACUUM FULL
+        // Multi-target VACUUM FULL and partitioned parent VACUUM FULL
         let mut state = build_dml_state();
         let v = engine
             .analyze(
@@ -1316,7 +1316,7 @@ mod destructive_rule_tests {
                 .any(|x| x.rule_id == "vacuum-full" && x.tier == ViolationTier::Tier1)
         );
 
-        // M21 & M24: DROP COLUMN auto-drops multi-column CHECK without CASCADE and cleans self-FK on CASCADE
+        // DROP COLUMN auto-drops multi-column CHECK without CASCADE and cleans self-FK on CASCADE
         let mut state = setup_state();
         let v = engine
             .analyze(
@@ -1337,7 +1337,7 @@ mod destructive_rule_tests {
             .unwrap();
         assert!(!v.iter().any(|x| x.rule_id == "chain-conflict"));
 
-        // Minor 5 & Minor 6: Inline ADD COLUMN constraints in a single ALTER TABLE regardless of order
+        // Inline ADD COLUMN constraints in a single ALTER TABLE regardless of order
         let mut cache = crate::common::synced_cache();
         let tid = object_id("public", "zero_col_t");
         let rel = RelationState::new(
@@ -1361,7 +1361,7 @@ mod destructive_rule_tests {
             .unwrap();
         assert!(!v.iter().any(|x| x.rule_id == "chain-conflict"));
 
-        // Minor 11: RENAME COLUMN updates partial index predicate so subsequent non-boolean SET TYPE conflicts
+        // RENAME COLUMN updates partial index predicate so subsequent non-boolean SET TYPE conflicts
         let mut state = setup_state();
         let v = engine
             .analyze(
@@ -1373,5 +1373,123 @@ mod destructive_rule_tests {
             )
             .unwrap();
         assert!(v.iter().any(|x| x.rule_id == "chain-conflict"));
+    }
+
+    use safe_migrate::_internal::db::cache::{CatalogCoverage, DbCache, SchemaCoverage};
+    use safe_migrate::_internal::engine::engine::SafeMigrateEngine;
+    use safe_migrate::_internal::model::schema::SchemaState;
+    use safe_migrate::api::Config;
+
+    /// A synced baseline holding schema `public` and no relations.
+    fn synced_empty_baseline() -> DbCache {
+        let mut cache = crate::common::synced_cache();
+        cache.metadata.schemas = Some(vec!["public".to_string()]);
+        cache.coverage = CatalogCoverage {
+            schema_scope: SchemaCoverage::from_sync_scope(Some(&["public".to_string()])),
+            families: cache.coverage.families.clone(),
+        };
+        cache.schemas.insert(
+            "public".to_string(),
+            SchemaState {
+                name: "public".to_string(),
+                owner: safe_migrate::_internal::ast::identifiers::ObjectId::new(
+                    "pg_catalog",
+                    "postgres",
+                ),
+                generation: 0,
+            },
+        );
+        cache
+    }
+
+    #[test]
+    fn missing_baseline_object_is_reported_as_schema_drift() {
+        let engine = SafeMigrateEngine::new(Config::default());
+        let mut state = AnalysisState::with_baseline(synced_empty_baseline(), true);
+        let violations = engine
+            .analyze("ALTER TABLE absent_table ADD COLUMN x int;", &mut state)
+            .unwrap();
+
+        let drift = violations
+            .iter()
+            .find(|violation| violation.rule_id == "schema-drift")
+            .expect("a table absent from a synced baseline is schema drift");
+        assert!(
+            drift.reason.contains("absent_table"),
+            "drift must name the missing object: {}",
+            drift.reason
+        );
+    }
+
+    #[test]
+    fn unknown_object_is_not_drift_without_a_synced_baseline() {
+        // Without a baseline the object is unknown, so drift would be a false alarm.
+        let engine = SafeMigrateEngine::new(Config::default());
+        let mut state = AnalysisState::with_baseline(crate::common::synced_cache(), false);
+        let violations = engine
+            .analyze("ALTER TABLE absent_table ADD COLUMN x int;", &mut state)
+            .unwrap();
+
+        assert!(
+            !violations
+                .iter()
+                .any(|violation| violation.rule_id == "schema-drift"),
+            "absence is unknown, so drift must not be claimed"
+        );
+    }
+
+    #[test]
+    fn object_created_earlier_in_the_migration_is_never_drift() {
+        let engine = SafeMigrateEngine::new(Config::default());
+        let mut state = AnalysisState::with_baseline(synced_empty_baseline(), true);
+        let violations = engine
+            .analyze(
+                "CREATE TABLE fresh_table (id int);
+             ALTER TABLE fresh_table ADD COLUMN x int;",
+                &mut state,
+            )
+            .unwrap();
+
+        let drift: Vec<_> = violations
+            .iter()
+            .filter(|violation| violation.rule_id == "schema-drift")
+            .collect();
+        assert!(
+            drift.is_empty(),
+            "a table created in the same migration is present in local state, got: {:?}",
+            drift
+                .iter()
+                .map(|violation| violation.reason.clone())
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn alter_sequence_if_exists_does_not_claim_drift_for_an_absent_sequence() {
+        let engine = SafeMigrateEngine::new(Config::default());
+        let mut state = AnalysisState::with_baseline(synced_empty_baseline(), true);
+
+        let violations = engine
+            .analyze(
+                "ALTER SEQUENCE IF EXISTS absent_seq MAXVALUE 10;",
+                &mut state,
+            )
+            .unwrap();
+        assert!(
+            !violations
+                .iter()
+                .any(|violation| violation.rule_id == "schema-drift"),
+            "the statement is a no-op, so absence is not drift: {violations:#?}"
+        );
+
+        let violations = engine
+            .analyze("ALTER SEQUENCE absent_seq MAXVALUE 10;", &mut state)
+            .unwrap();
+        assert!(
+            violations
+                .iter()
+                .any(|violation| violation.rule_id == "schema-drift"),
+            "without IF EXISTS the statement is drift: {violations:#?}"
+        );
     }
 }

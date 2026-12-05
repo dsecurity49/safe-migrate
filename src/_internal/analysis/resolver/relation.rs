@@ -1,7 +1,14 @@
 use super::Resolver;
+use crate::_internal::analysis::expr_ir::ExprIr;
+use crate::_internal::analysis::facts::{
+    AlterIndexActionFact, ReindexTargetKindFact, StatisticsTarget,
+};
 use crate::_internal::analysis::facts::{
     AlterTableActionFact, ColumnFact, FkFact, PersistenceFact, SelectOutputFact,
     TableConstraintFact,
+};
+use crate::_internal::analysis::mutations::{
+    AlterIndexActionMutation, AlterIndexMutation, CreateIndex, ReindexTargetMutation,
 };
 use crate::_internal::analysis::mutations::{
     AlterTable, AlterTableActionMutation, ColumnMutation, CreateTable, DropIndex,
@@ -10,6 +17,7 @@ use crate::_internal::analysis::mutations::{
 };
 use crate::_internal::analysis::state::AnalysisState;
 use crate::_internal::ast::identifiers::{ObjectId, QualifiedName};
+use crate::_internal::model::index::{IndexOrder, IndexPredicate, WrittenName};
 use crate::_internal::report::violations::ObjectKind;
 impl Resolver {
     /// Resolve CREATE TABLE inputs and sources into a mutation.
@@ -734,5 +742,227 @@ impl Resolver {
                 .as_ref()
                 .map(|name| Self::resolve_creation_name(name, state)),
         }
+    }
+
+    pub(super) fn resolve_reindex(
+        target_kind: &ReindexTargetKindFact,
+        target_name: Option<&QualifiedName>,
+        concurrently: bool,
+        state: &AnalysisState,
+    ) -> Mutation {
+        let target = match (target_kind, target_name) {
+            // The grammar makes the database name optional for `DATABASE` and
+            // `SYSTEM` alike, so both forms carry the same identity.
+            (ReindexTargetKindFact::Database, name_opt) => Some(ReindexTargetMutation::Database(
+                name_opt.map(|name| name.name.resolve()).unwrap_or_default(),
+            )),
+            (ReindexTargetKindFact::Schema, Some(name)) => {
+                Some(ReindexTargetMutation::Schema(name.name.resolve()))
+            }
+            (ReindexTargetKindFact::System, name_opt) => Some(ReindexTargetMutation::System(
+                name_opt.map(|n| n.name.resolve()),
+            )),
+            (ReindexTargetKindFact::Table, Some(name)) => Some(ReindexTargetMutation::Table(
+                Self::resolve_relation_lookup_name(name, state),
+            )),
+            (ReindexTargetKindFact::Index, Some(name)) => Some(ReindexTargetMutation::Index(
+                Self::resolve_relation_lookup_name(name, state),
+            )),
+            _ => None, // Syntax error recovery states (missing required names)
+        };
+
+        Mutation::Reindex {
+            target,
+            concurrently,
+        }
+    }
+
+    /// Resolve a view's columns, updatability, routines, and cast dependencies
+    /// against the current state. Materialized-view sources disable automatic
+    /// updatability even when the SELECT shape qualifies.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn resolve_create_index(
+        name: &QualifiedName,
+        relation: &QualifiedName,
+        if_not_exists: bool,
+        concurrently: bool,
+        only: bool,
+        using_method: &Option<String>,
+        predicate: &IndexPredicate,
+        unique: bool,
+        nulls_not_distinct: bool,
+        key_columns: &[String],
+        key_expressions: &[Option<ExprIr>],
+        key_orders: &[IndexOrder],
+        key_opclasses: &[Option<WrittenName>],
+        key_collations: &[Option<WrittenName>],
+        included_columns: &[String],
+        state: &AnalysisState,
+    ) -> Mutation {
+        let table = Self::resolve_relation_lookup_name(relation, state);
+        // PostgreSQL places an unqualified index in the indexed relation's
+        // schema, not the first schema in search_path.
+        let id = if name.schema.is_some() {
+            Self::resolve_creation_name(name, state)
+        } else {
+            ObjectId::new(table.schema.clone(), name.name.resolve())
+        };
+        Mutation::CreateIndex(CreateIndex {
+            id,
+            table,
+            if_not_exists,
+            concurrently,
+            only,
+            using_method: using_method.clone(),
+            predicate: predicate.clone(),
+            unique,
+            nulls_not_distinct,
+            key_columns: key_columns.to_vec(),
+            key_expressions: key_expressions.to_vec(),
+            key_orders: key_orders.to_vec(),
+            key_opclasses: key_opclasses.to_vec(),
+            key_collations: key_collations.to_vec(),
+            included_columns: included_columns.to_vec(),
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn resolve_alter_index(
+        name: &QualifiedName,
+        if_exists: bool,
+        actions: &[AlterIndexActionFact],
+        state: &AnalysisState,
+    ) -> Mutation {
+        let index_id = Self::resolve_relation_lookup_name(name, state);
+        let resolved_actions = actions
+            .iter()
+            .map(|action| match action {
+                AlterIndexActionFact::RenameTo { new_name } => {
+                    let mut new_id = ObjectId::new(index_id.schema.clone(), new_name.resolve());
+                    new_id.inferred_schema = index_id.inferred_schema;
+                    AlterIndexActionMutation::RenameTo { new_id }
+                }
+                AlterIndexActionFact::SetTablespace { new_tablespace } => {
+                    AlterIndexActionMutation::SetTablespace {
+                        tablespace_name: new_tablespace.resolve(),
+                    }
+                }
+                AlterIndexActionFact::AttachPartition { partition_name } => {
+                    let partition_id = Self::resolve_relation_lookup_name(partition_name, state);
+                    AlterIndexActionMutation::AttachPartition { partition_id }
+                }
+                AlterIndexActionFact::DependsOnExtension { extension_name } => {
+                    AlterIndexActionMutation::DependsOnExtension {
+                        extension_name: extension_name.resolve(),
+                    }
+                }
+                AlterIndexActionFact::NoDependsOnExtension { extension_name } => {
+                    AlterIndexActionMutation::NoDependsOnExtension {
+                        extension_name: extension_name.resolve(),
+                    }
+                }
+                AlterIndexActionFact::SetStatistics { column, target } => {
+                    AlterIndexActionMutation::SetStatistics {
+                        column: column.clone(),
+                        target: match target {
+                            StatisticsTarget::Default => StatisticsTarget::Default,
+                            StatisticsTarget::Value(n) => StatisticsTarget::Value(*n),
+                        },
+                    }
+                }
+                AlterIndexActionFact::SetOptions { options } => {
+                    AlterIndexActionMutation::SetOptions {
+                        options: options.clone(),
+                    }
+                }
+                AlterIndexActionFact::ResetOptions { options } => {
+                    AlterIndexActionMutation::ResetOptions {
+                        options: options.clone(),
+                    }
+                }
+            })
+            .collect();
+
+        Mutation::AlterIndex(AlterIndexMutation {
+            index_id,
+            if_exists,
+            actions: resolved_actions,
+        })
+    }
+    pub(super) fn resolve_create_access_method(
+        fact: &crate::_internal::analysis::facts::CreateAccessMethodFact,
+        state: &AnalysisState,
+    ) -> Mutation {
+        Mutation::CreateAccessMethod(
+            crate::_internal::analysis::mutations::CreateAccessMethodMutation {
+                name: fact.name.clone(),
+                method_type: fact.method_type,
+                handler_id: Self::resolve_routine_lookup_name(
+                    &fact.handler,
+                    &["internal".to_string()],
+                    state,
+                ),
+            },
+        )
+    }
+
+    pub(super) fn resolve_drop_access_method(
+        fact: &crate::_internal::analysis::facts::DropAccessMethodFact,
+    ) -> Mutation {
+        Mutation::DropAccessMethod(
+            crate::_internal::analysis::mutations::DropAccessMethodMutation {
+                name: fact.name.clone(),
+                if_exists: fact.if_exists,
+                cascade: fact.cascade,
+            },
+        )
+    }
+
+    pub(super) fn resolve_create_tablespace(
+        fact: &crate::_internal::analysis::facts::CreateTablespaceFact,
+    ) -> Mutation {
+        Mutation::CreateTablespace(
+            crate::_internal::analysis::mutations::CreateTablespaceMutation {
+                name: fact.name.clone(),
+                owner: fact.owner.clone(),
+                location: fact.location.clone(),
+            },
+        )
+    }
+
+    pub(super) fn resolve_alter_tablespace(
+        fact: &crate::_internal::analysis::facts::AlterTablespaceFact,
+    ) -> Mutation {
+        Mutation::AlterTablespace(
+            crate::_internal::analysis::mutations::AlterTablespaceMutation {
+                name: fact.name.clone(),
+                action: fact.action.clone(),
+            },
+        )
+    }
+
+    pub(super) fn resolve_drop_tablespace(
+        fact: &crate::_internal::analysis::facts::DropTablespaceFact,
+    ) -> Mutation {
+        Mutation::DropTablespace(
+            crate::_internal::analysis::mutations::DropTablespaceMutation {
+                name: fact.name.clone(),
+                if_exists: fact.if_exists,
+            },
+        )
+    }
+
+    pub(super) fn resolve_cluster(
+        fact: &crate::_internal::analysis::facts::ClusterFact,
+        state: &AnalysisState,
+    ) -> Mutation {
+        Mutation::Cluster(crate::_internal::analysis::mutations::ClusterMutation {
+            table: fact
+                .table
+                .as_ref()
+                .map(|t| Self::resolve_relation_lookup_name(t, state)),
+            index_name: fact.index_name.clone(),
+            verbose: fact.verbose,
+        })
     }
 }

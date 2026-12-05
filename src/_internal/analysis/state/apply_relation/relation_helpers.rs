@@ -661,4 +661,44 @@ impl AnalysisState {
             }
         }
     }
+
+    /// of the index to the constraint. PostgreSQL renames the index when an
+    /// explicit constraint name differs, so keep the modeled index identity
+    /// in sync with the catalog-visible name.
+    pub(in crate::_internal::analysis::state) fn adopt_index_for_constraint(
+        &mut self,
+        index: &ObjectId,
+        table: &ObjectId,
+        constraint_name: &str,
+    ) {
+        let adopted = ObjectId::new(index.schema.clone(), constraint_name);
+        if adopted == *index {
+            return;
+        }
+        let Some(edge) = self
+            .local
+            .graph
+            .edges()
+            .iter()
+            .find(|edge| {
+                matches!(edge.kind, DependencyKind::IndexOnRelation { .. })
+                    && edge.dependent == *index
+                    && edge.referenced == *table
+            })
+            .cloned()
+        else {
+            return;
+        };
+        let DependencyKind::IndexOnRelation { .. } = edge.kind else {
+            return;
+        };
+        self.snapshot_graph_full();
+        self.local.graph.retain_edges(|existing| {
+            !(matches!(existing.kind, DependencyKind::IndexOnRelation { .. })
+                && existing.dependent == *index)
+        });
+        self.local
+            .graph
+            .add_edge(DependencyEdge::new(adopted, table.clone(), edge.kind));
+    }
 }

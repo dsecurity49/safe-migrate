@@ -1,16 +1,17 @@
 use super::index_topology::AttachRefusal;
-use super::{AnalysisState, MutationResult};
+use super::{AnalysisState, ConflictKind, MutationResult, ObjectLookup, RelationOverlay};
 use crate::_internal::analysis::evidence::{EvidenceCode, EvidenceScope};
 use crate::_internal::analysis::facts::{IndexStatisticsColumn, StatisticsTarget};
-use crate::_internal::analysis::graph::DependencyKind;
+use crate::_internal::analysis::graph::{DependencyEdge, DependencyKind};
 use crate::_internal::analysis::mutations::{
-    AlterDatabaseMutation, AlterIndexActionMutation, AlterIndexAllInTablespaceMutation,
-    AlterIndexMutation, CreateDatabaseMutation, DropDatabaseMutation, LockTableMutation,
-    ReindexTargetMutation, Rename, TruncateMutation,
+    AlterIndexActionMutation, AlterIndexAllInTablespaceMutation, AlterIndexMutation, CreateIndex,
+    DropIndex, ReindexTargetMutation, Rename,
 };
 use crate::_internal::ast::identifiers::ObjectId;
+use crate::_internal::model::index::{IndexDefinition, index_keys};
 use crate::_internal::model::relation::RelationKind;
-use std::collections::HashSet;
+
+type IndexLookup = ObjectLookup;
 
 /// Smallest statistics target PostgreSQL accepts; -1 means the server default.
 const SET_STATISTICS_MIN: i32 = -1;
@@ -32,107 +33,349 @@ fn reindex_target_database_name(target: &ReindexTargetMutation) -> Option<&str> 
 }
 
 impl AnalysisState {
-    pub(super) fn apply_lock_table(&mut self, lock: &LockTableMutation) -> MutationResult {
-        for target in &lock.targets {
-            if let Err(result) = self.ensure_relation_target(
-                &target.id,
-                |kind| *kind == RelationKind::Table,
-                format!("locked relation '{}' does not exist", target.id),
-                format!("locked relation '{}' is not a table", target.id),
-            ) {
-                return result;
-            }
+    fn index_lookup(&self, id: &ObjectId) -> IndexLookup {
+        if self.lookup_shadowed(id) {
+            return IndexLookup::Unknown;
         }
-        // Locks are transaction-scoped runtime state.  Validating each target
-        // is exact; retaining them in the schema snapshot would incorrectly
-        // make a lock survive COMMIT or ROLLBACK.
-        MutationResult::Applied
+        if self.local.graph.edges().iter().any(|edge| {
+            matches!(edge.kind, DependencyKind::IndexOnRelation { .. }) && edge.dependent == *id
+        }) {
+            IndexLookup::Present
+        } else if self
+            .baseline_covers_family_object(id, crate::_internal::db::cache::CatalogFamily::Indexes)
+        {
+            IndexLookup::AuthoritativelyAbsent
+        } else {
+            IndexLookup::Unknown
+        }
     }
 
-    pub(super) fn apply_truncate(&mut self, truncate: &TruncateMutation) -> MutationResult {
-        for target in &truncate.targets {
-            if let Err(result) = self.ensure_relation_target(
-                &target.id,
-                |kind| kind.is_table_like(),
-                format!("truncated relation '{}' does not exist", target.id),
-                format!("truncated relation '{}' is not a table", target.id),
-            ) {
-                return result;
-            }
+    /// Create or replace a view and rebuild its dependency edges.
+    pub(super) fn apply_create_index(&mut self, create: &CreateIndex) -> MutationResult {
+        if create.concurrently && self.in_transaction() {
+            return MutationResult::Conflict(ConflictKind::ConcurrentInTransaction);
         }
-        // Row contents are runtime data rather than schema catalog state. A
-        // `RESTART IDENTITY` also resets owned sequence counters, including
-        // tables reached through `CASCADE`, which this model does not expand.
-        // Forget every owned runtime rather than leave a value that a later
-        // bound check could treat as exact.
-        if truncate.restart_identity {
-            let targets = truncate
-                .targets
-                .iter()
-                .map(|target| &target.id)
-                .collect::<HashSet<_>>();
-            let owned = self
-                .local
-                .sequences
-                .iter()
-                .filter_map(|(id, overlay)| match overlay {
-                    crate::_internal::model::sequence::SequenceOverlay::Present(sequence)
-                        if sequence.owned_by.as_ref().is_some_and(|(table, _)| {
-                            truncate.cascade || targets.contains(table)
-                        }) =>
-                    {
-                        Some(id.clone())
-                    }
-                    _ => None,
-                })
-                .collect::<Vec<_>>();
-            for id in owned {
-                self.snapshot_sequence(&id);
-                if let Some(crate::_internal::model::sequence::SequenceOverlay::Present(sequence)) =
-                    self.local.sequences.get_mut(&id)
-                {
-                    sequence.runtime =
-                        crate::_internal::model::sequence::SequenceRuntime::unknown();
-                    sequence.runtime_exact = false;
+        if let Err(result) = self.ensure_creation_target(&create.id) {
+            return result;
+        }
+        // `IF NOT EXISTS` guards the whole name, not just an index: PostgreSQL emits
+        // a notice and skips whatever relation already holds the name.
+        if create.if_not_exists && self.relation_namespace_is_taken(&create.id) {
+            return MutationResult::NoOp;
+        }
+        if self.relation_namespace_is_taken(&create.id) {
+            return MutationResult::conflict(format!("relation '{}' already exists", create.id));
+        }
+        if let Err(result) = self.ensure_relation_target(
+            &create.table,
+            |kind| matches!(kind, RelationKind::Table | RelationKind::MaterializedView),
+            format!("index target relation '{}' does not exist", create.table),
+            format!("index target '{}' cannot be indexed", create.table),
+        ) {
+            return result;
+        }
+        // PostgreSQL looks every named key and INCLUDE column up by name and
+        // rejects an unknown one. An expression key is typed, not looked up,
+        // and an incomplete column list cannot prove absence.
+        let target_columns: Option<std::collections::HashSet<String>> =
+            match self.local.relations.get(&create.table) {
+                Some(RelationOverlay::Present(relation)) if relation.columns_complete => Some(
+                    relation
+                        .columns
+                        .iter()
+                        .map(|column| column.name.clone())
+                        .collect(),
+                ),
+                _ => None,
+            };
+        if let Some(columns) = target_columns {
+            for column in create.key_columns.iter().chain(&create.included_columns) {
+                if !columns.contains(column) {
+                    return MutationResult::conflict(format!("column \"{column}\" does not exist"));
                 }
             }
-            self.taint(EvidenceCode::UnmodeledState, EvidenceScope::Chain);
+        }
+        if create.concurrently
+            && self
+                .local
+                .relations
+                .get(&create.table)
+                .and_then(|overlay| match overlay {
+                    RelationOverlay::Present(relation) => relation.partition_type.as_deref(),
+                    RelationOverlay::Dropped => None,
+                })
+                .is_some()
+        {
+            return MutationResult::conflict(format!(
+                "CREATE INDEX CONCURRENTLY cannot run on partitioned table '{}'",
+                create.table
+            ));
+        }
+        self.snapshot_graph();
+        // `ON ONLY` declines recursion into partitions: the parent stays
+        // invalid while partitions exist (indexcmds.c's INDEX_CREATE_INVALID),
+        // and is valid with none to cover.
+        let partitions: Vec<ObjectId> = self
+            .local
+            .graph
+            .partitions_of(&create.table)
+            .into_iter()
+            .cloned()
+            .collect();
+        let declined = create.only && !partitions.is_empty();
+        let kind = DependencyKind::IndexOnRelation {
+            definition: IndexDefinition {
+                method: create
+                    .using_method
+                    .clone()
+                    .or_else(|| Some("btree".to_string())),
+                keys: self.resolved_statement_index_keys(create),
+                included: index_keys(create.included_columns.clone()),
+                expression_keys: create
+                    .key_expressions
+                    .iter()
+                    .filter(|key| key.is_some())
+                    .count(),
+                unique: create.unique,
+                nulls_not_distinct: Some(create.nulls_not_distinct),
+                predicate: create.predicate.clone(),
+                unestablished: false,
+                valid: !declined,
+                ready: true,
+                live: true,
+            },
+            dependency_columns: create
+                .key_columns
+                .iter()
+                .chain(&create.included_columns)
+                .cloned()
+                .collect(),
+            dependency_columns_known: create.key_expressions.iter().all(Option::is_none)
+                && !create.predicate.has_predicate(),
+            is_concurrent: create.concurrently,
+            is_immediate: true,
+            eligibility_known: true,
+        };
+        self.local.graph.add_edge(DependencyEdge::new(
+            create.id.clone(),
+            create.table.clone(),
+            kind.clone(),
+        ));
+        if !declined && !partitions.is_empty() {
+            for partition in &partitions {
+                self.ensure_partition_index_child(
+                    &create.id,
+                    partition,
+                    &kind,
+                    super::index_topology::ChildReuseRule::Creation,
+                );
+            }
+            // `DefineIndex` invalidates the parent when any partition's
+            // resulting child is invalid; the children were ensured above, so
+            // coverage is exactly the invalidate-parent check.
+            let covered = self.index_is_fully_attached(&create.id);
+            self.snapshot_graph_full();
+            self.local
+                .graph
+                .update_index_definition(&create.id, |stored| stored.valid = covered);
         }
         MutationResult::Applied
     }
 
-    pub(super) fn apply_check_timeouts(&mut self) -> MutationResult {
+    pub(super) fn apply_drop_index(&mut self, drop: &DropIndex) -> MutationResult {
+        if drop.concurrently && self.in_transaction() {
+            return MutationResult::Conflict(ConflictKind::ConcurrentInTransaction);
+        }
+        if drop.concurrently && drop.cascade {
+            return MutationResult::conflict(
+                "DROP INDEX CONCURRENTLY cannot use CASCADE".to_string(),
+            );
+        }
+        for id in &drop.ids {
+            if let Some(result) = self.extension_member_drop_conflict(
+                crate::_internal::model::extension::ExtensionMemberKind::Index,
+                id,
+                "index",
+            ) {
+                return result;
+            }
+        }
+        // PostgreSQL resolves every target before it applies a multi-index
+        // DROP. Preflight the complete statement so a later invalid target
+        // cannot leave an earlier index removed from simulated state.
+        let mut targets = Vec::new();
+        for id in &drop.ids {
+            match self.index_lookup(id) {
+                IndexLookup::Present => {
+                    if !targets.contains(id) {
+                        targets.push(id.clone());
+                    }
+                }
+                IndexLookup::AuthoritativelyAbsent if drop.if_exists => {}
+                IndexLookup::AuthoritativelyAbsent => {
+                    return MutationResult::conflict(format!("index '{}' does not exist", id));
+                }
+                IndexLookup::Unknown => {
+                    return self.unresolved(EvidenceCode::UnknownObjectState);
+                }
+                IndexLookup::WrongKind | IndexLookup::Tombstone => {
+                    unreachable!("indexes have no overlay kind or tombstone")
+                }
+            }
+        }
+
+        if targets.is_empty() {
+            return MutationResult::NoOp;
+        }
+
+        if targets.iter().any(|id| {
+            self.baseline_scoped_family_object(
+                id,
+                crate::_internal::db::cache::CatalogFamily::Indexes,
+            )
+        }) {
+            // Scoped index rows do not yet carry a complete backing-constraint
+            // identity or every external dependency, so PostgreSQL's DROP
+            // INDEX conflict semantics cannot be proven from the partial
+            // graph. Leave the baseline unchanged until index ownership
+            // coverage is object-complete.
+            return self.unresolved(EvidenceCode::CatalogCoverageIncomplete);
+        }
+
+        for id in &targets {
+            let Some(index_edge) = self.local.graph.edges().iter().find(|edge| {
+                matches!(edge.kind, DependencyKind::IndexOnRelation { .. }) && edge.dependent == *id
+            }) else {
+                return self.unresolved(EvidenceCode::CatalogCoverageIncomplete);
+            };
+            let referenced_table = self.local.graph.resolve_rename(&index_edge.referenced);
+            let resolved_index = self.local.graph.resolve_rename(id);
+            if drop.concurrently
+                && self
+                    .local
+                    .relations
+                    .get(referenced_table)
+                    .and_then(|overlay| match overlay {
+                        RelationOverlay::Present(relation) => relation.partition_type.as_deref(),
+                        RelationOverlay::Dropped => None,
+                    })
+                    .is_some()
+            {
+                return MutationResult::conflict(format!(
+                    "DROP INDEX CONCURRENTLY cannot run on partitioned index '{}'",
+                    id
+                ));
+            }
+            let unresolved_constraint = self.baseline_indexes.contains(id)
+                && self
+                    .local
+                    .constraints
+                    .iter()
+                    .any(|((table, _), constraint)| {
+                        self.local.graph.resolve_rename(table) == referenced_table
+                            && matches!(
+                                constraint.kind,
+                                crate::_internal::model::constraint::ConstraintKind::PrimaryKey
+                                    | crate::_internal::model::constraint::ConstraintKind::Unique
+                                    | crate::_internal::model::constraint::ConstraintKind::Exclusion
+                            )
+                            && constraint.backing_index.is_none()
+                    });
+            if unresolved_constraint {
+                return self.unresolved(EvidenceCode::CatalogCoverageIncomplete);
+            }
+            let backs_constraint = self
+                .local
+                .constraints
+                .iter()
+                .any(|((table, _), constraint)| {
+                    self.local.graph.resolve_rename(table) == referenced_table
+                        && constraint.backing_index.as_ref() == Some(resolved_index)
+                });
+            if backs_constraint {
+                return MutationResult::conflict(format!(
+                    "cannot drop index '{}' because a constraint requires it",
+                    id
+                ));
+            }
+            if matches!(
+                index_edge.kind,
+                DependencyKind::IndexOnRelation {
+                    eligibility_known: false,
+                    ..
+                }
+            ) {
+                return self.unresolved(EvidenceCode::CatalogCoverageIncomplete);
+            }
+        }
+        // An attached child index cannot be dropped on its own. PostgreSQL
+        // refuses unconditionally here: CASCADE does not help and IF EXISTS
+        // does not downgrade it. A statement that drops the parent too is
+        // exempt, because PostgreSQL applies a statement's targets as a batch.
+        for target in &targets {
+            if let Some(parent) = self.index_parent_of(target)
+                && !targets.iter().any(|other| {
+                    self.local.graph.resolve_rename(other)
+                        == self.local.graph.resolve_rename(parent)
+                })
+            {
+                return MutationResult::conflict(format!(
+                    "cannot drop index '{}' because index '{}' requires it",
+                    target.name, parent.name
+                ));
+            }
+        }
+        // An attached partition index goes with its parent, and an intermediate
+        // partitioned index carries its own attached children.
+        let mut attached_children: Vec<ObjectId> = Vec::new();
+        let mut frontier: Vec<ObjectId> = targets.clone();
+        while let Some(parent) = frontier.pop() {
+            for child in self.index_partitions_of(&parent) {
+                if !attached_children.contains(&child) {
+                    frontier.push(child.clone());
+                    attached_children.push(child);
+                }
+            }
+        }
+        let mut removed = targets.clone();
+        removed.extend(attached_children);
+        let table_indexes = self
+            .local
+            .graph
+            .edges()
+            .iter()
+            .filter(|edge| {
+                matches!(edge.kind, DependencyKind::IndexOnRelation { .. })
+                    && removed.iter().any(|target| {
+                        self.local.graph.resolve_rename(target)
+                            == self.local.graph.resolve_rename(&edge.dependent)
+                    })
+            })
+            .map(|edge| (edge.referenced.clone(), edge.dependent.name.clone()))
+            .collect::<Vec<_>>();
+        for (table, index_name) in table_indexes {
+            self.snapshot_relation(&table);
+            if let Some(RelationOverlay::Present(relation)) = self.local.relations.get_mut(&table) {
+                relation.clear_index_settings(&index_name);
+            }
+        }
+        self.snapshot_graph_full();
+        let resolution_graph = self.local.graph.clone();
+        let dropped = |id: &ObjectId| {
+            removed.iter().any(|target| {
+                resolution_graph.resolve_rename(target) == resolution_graph.resolve_rename(id)
+            })
+        };
+        self.local.graph.retain_edges(|edge| match edge.kind {
+            DependencyKind::IndexOnRelation { .. } => !dropped(&edge.dependent),
+            DependencyKind::IndexPartitionOf => {
+                !dropped(&edge.dependent) && !dropped(&edge.referenced)
+            }
+            _ => true,
+        });
         MutationResult::Applied
     }
 
-    pub(super) fn apply_create_database(
-        &mut self,
-        _create_database: &CreateDatabaseMutation,
-    ) -> MutationResult {
-        // Database objects are outside the current-database schema model.
-        // Keep the mutation available to database-specific rules, but do not
-        // claim an exact catalog state transition.
-        self.taint(EvidenceCode::UnmodeledState, EvidenceScope::Chain);
-        MutationResult::Applied
-    }
-
-    pub(super) fn apply_alter_database(
-        &mut self,
-        _alter_database: &AlterDatabaseMutation,
-    ) -> MutationResult {
-        self.taint(EvidenceCode::UnmodeledState, EvidenceScope::Chain);
-        MutationResult::Applied
-    }
-
-    pub(super) fn apply_drop_database(
-        &mut self,
-        _drop_database: &DropDatabaseMutation,
-    ) -> MutationResult {
-        self.taint(EvidenceCode::UnmodeledState, EvidenceScope::Chain);
-        MutationResult::Applied
-    }
-
-    /// Validate a REINDEX target and mark a rebuilt leaf index valid.
     pub(super) fn apply_reindex(
         &mut self,
         target: &Option<ReindexTargetMutation>,
@@ -268,20 +511,6 @@ impl AnalysisState {
         MutationResult::Applied
     }
 
-    pub(super) fn apply_vacuum(
-        &mut self,
-        _table_id: &Option<ObjectId>,
-        _is_full: bool,
-    ) -> MutationResult {
-        // VACUUM changes physical visibility/storage state and may refresh
-        // planner statistics, neither of which is represented in the
-        // normalized relation model. Keep the statement available to rules,
-        // but do not claim an exact post-VACUUM catalog state.
-        self.taint(EvidenceCode::UnsupportedSemantics, EvidenceScope::Statement);
-        MutationResult::Applied
-    }
-
-    /// Apply ALTER INDEX actions and validate reloptions and partition attachments.
     pub(super) fn apply_alter_index(&mut self, alter: &AlterIndexMutation) -> MutationResult {
         // Validate the index exists before applying any actions.
         if !self.index_is_present(&alter.index_id) {

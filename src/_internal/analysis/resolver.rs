@@ -9,14 +9,15 @@ use crate::_internal::report::violations::ObjectKind;
 
 mod extension;
 mod relation;
-mod relation_aux;
 mod replication;
 mod routine;
 mod schema;
 mod security;
 mod sequence;
 mod session;
+mod triggers_policies;
 mod types;
+mod views;
 
 pub(crate) struct Resolver;
 

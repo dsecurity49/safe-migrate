@@ -811,7 +811,7 @@ fn v12_0_cache_with_partial_cast_coverage_stays_honest_on_drop_cast() {
 }
 
 #[test]
-fn audit_v0_14_0_c2_to_c6_h1_to_h9_v1_to_v7_m1_to_m3() {
+fn cast_statistics_analyze_and_atomic_routine_body_semantics() {
     use safe_migrate::_internal::analysis::facts::CastContextFact;
     use safe_migrate::_internal::db::cache::{RoutineDependencyCache, RoutineDependencyTarget};
     use safe_migrate::_internal::engine::engine::SafeMigrateEngine;
@@ -1291,7 +1291,7 @@ fn audit_v0_14_0_c2_to_c6_h1_to_h9_v1_to_v7_m1_to_m3() {
         "V7: ALTER STATISTICS IF EXISTS ... OWNER TO must conflict as in PostgreSQL grammar: {f_v7_bad:?}"
     );
 
-    // M1: Cache semantic validation rejects dangling routine_dependencies
+    // Cache semantic validation rejects dangling routine_dependencies
     let mut bad_cache = base_cache.clone();
     bad_cache.routine_dependencies.push(RoutineDependencyCache {
         dependent: object_id("public", "nonexistent_fn()"),
@@ -1302,12 +1302,12 @@ fn audit_v0_14_0_c2_to_c6_h1_to_h9_v1_to_v7_m1_to_m3() {
     });
     assert!(
         bad_cache.validate_semantics().is_err(),
-        "M1: validate_semantics must reject routine_dependencies with missing routine"
+        "validate_semantics must reject routine_dependencies with missing routine"
     );
 }
 
 #[test]
-fn coderabbit_pr33_v2_postgres_ground_truth_regressions() {
+fn routine_gucs_analyze_options_and_expression_statistics_semantics() {
     let engine = setup_engine();
     let base_cache = cache_with_table("public", "seed_tbl", None);
 
@@ -1564,7 +1564,7 @@ fn coderabbit_pr33_v2_postgres_ground_truth_regressions() {
         "H5: BEGIN ATOMIC INSERT column dependency must block DROP COLUMN"
     );
 
-    // Deep-Dive H6, M3, M4: Routine GUCs and ANALYZE boolean options
+    // Routine GUCs and ANALYZE boolean options
     let mut s_h6 = AnalysisState::new(base_cache.clone());
     let v_h6_ok = engine
         .analyze(
@@ -1589,14 +1589,14 @@ fn coderabbit_pr33_v2_postgres_ground_truth_regressions() {
         .unwrap();
     assert!(
         v_m4_bad.iter().any(|v| v.rule_id == "chain-conflict"),
-        "M4: invalid default_transaction_isolation must conflict"
+        "invalid default_transaction_isolation must conflict"
     );
     let v_m3_bad = engine
         .analyze("ANALYZE (SKIP_LOCKED '1') public.st_txt;", &mut s_cr)
         .unwrap();
     assert!(
         v_m3_bad.iter().any(|v| v.rule_id == "chain-conflict"),
-        "M3: quoted '1' in ANALYZE boolean option must conflict"
+        "quoted '1' in ANALYZE boolean option must conflict"
     );
 
     // #09: SELECT t.* in BEGIN ATOMIC routine records dependencies on every column of t
@@ -2000,7 +2000,7 @@ fn alter_column_type_dependent_expressions_and_version_gated_analyze_statistics_
 }
 
 #[test]
-fn deep_dive_audit_2580715_new_h1_to_h5_m1_to_m4_l1_to_l3_regressions() {
+fn atomic_dml_column_dependencies_and_memory_guc_parsing() {
     use safe_migrate::_internal::analysis::state::Confidence;
     use safe_migrate::_internal::engine::engine::SafeMigrateEngine;
     use safe_migrate::api::Config;
@@ -2174,7 +2174,7 @@ fn deep_dive_audit_2580715_new_h1_to_h5_m1_to_m4_l1_to_l3_regressions() {
         );
     }
 
-    // NEW-H5 (1-5) & NEW-M3: BEGIN ATOMIC DML column dependencies
+    // BEGIN ATOMIC DML column dependencies
     for dml_conflict_sql in [
         "CREATE TABLE public.t (id int, a int); CREATE TABLE public.u (id int, x int); CREATE FUNCTION public.f() RETURNS void LANGUAGE sql BEGIN ATOMIC UPDATE public.t SET a = x FROM public.u WHERE t.id = u.id; END; ALTER TABLE public.u DROP COLUMN x;",
         "CREATE TABLE public.t (id int); CREATE TABLE public.u (id int, flag boolean); CREATE FUNCTION public.f() RETURNS void LANGUAGE sql BEGIN ATOMIC DELETE FROM public.t USING public.u WHERE t.id = u.id AND flag; END; ALTER TABLE public.u DROP COLUMN flag;",
@@ -2204,10 +2204,10 @@ fn deep_dive_audit_2580715_new_h1_to_h5_m1_to_m4_l1_to_l3_regressions() {
     assert_eq!(s_m3.local.confidence, Confidence::Exact);
     assert!(
         !v_m3.iter().any(|v| v.rule_id == "chain-conflict"),
-        "NEW-M3: INSERT INTO t VALUES (1) must not record dependency on unassigned column b: {v_m3:?}"
+        "INSERT INTO t VALUES (1) must not record dependency on unassigned column b: {v_m3:?}"
     );
 
-    // NEW-M1: Routine-level SET check_function_bodies = 'off'
+    // Routine-level SET check_function_bodies = 'off'
     let mut s_m1 = state_18();
     let v_m1 = engine
         .analyze(
@@ -2220,10 +2220,10 @@ fn deep_dive_audit_2580715_new_h1_to_h5_m1_to_m4_l1_to_l3_regressions() {
     assert_eq!(s_m1.local.confidence, Confidence::Exact);
     assert!(
         !v_m1.iter().any(|v| v.rule_id == "chain-conflict"),
-        "NEW-M1: routine-level SET check_function_bodies = 'off' must suppress body validation: {v_m1:?}"
+        "routine-level SET check_function_bodies = 'off' must suppress body validation: {v_m1:?}"
     );
 
-    // NEW-M2: Memory GUC quoted underscores, 0o/0b radices, and PG 14-15 unquoted numeric underscores
+    // Memory GUC quoted underscores, 0o/0b radices, and PG 14-15 unquoted numeric underscores
     for bad_mem_sql in [
         "CREATE FUNCTION public.f1() RETURNS int LANGUAGE sql SET work_mem = '1_024kB' AS 'SELECT 1';",
         "CREATE FUNCTION public.f2() RETURNS int LANGUAGE sql SET work_mem = '0o1000' AS 'SELECT 1';",
@@ -2238,7 +2238,7 @@ fn deep_dive_audit_2580715_new_h1_to_h5_m1_to_m4_l1_to_l3_regressions() {
                     && v.reason
                         .contains("invalid value for parameter \"work_mem\"")
             }),
-            "NEW-M2: expected conflict on `{bad_mem_sql}`, got: {v:?}"
+            "expected conflict on `{bad_mem_sql}`, got: {v:?}"
         );
     }
     let mut cache_pg15 = base_cache.clone();
@@ -2261,10 +2261,10 @@ fn deep_dive_audit_2580715_new_h1_to_h5_m1_to_m4_l1_to_l3_regressions() {
                 && v.reason
                     .contains("invalid value for parameter \"work_mem\"")
         }),
-        "NEW-M2: unquoted 1_024 must conflict on PG 15: {v_m2_15:?}"
+        "unquoted 1_024 must conflict on PG 15: {v_m2_15:?}"
     );
 
-    // NEW-M4: No "\0ambiguous" leak in missing-idempotency
+    // No "\0ambiguous" leak in missing-idempotency
     let mut s_m4 = state_18();
     let v_m4 = engine
         .analyze(

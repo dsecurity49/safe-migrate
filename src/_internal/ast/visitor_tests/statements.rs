@@ -1,4 +1,5 @@
 use super::*;
+use crate::_internal::analysis::facts::AlterSchemaActionFact;
 
 #[test]
 fn test_create_table_temporary() {
@@ -329,5 +330,19 @@ fn squawk_264_validation_matrix_rejects_invalid_expression_shapes() {
     ] {
         let parsed = SourceFile::parse(sql);
         assert!(parsed.errors().is_empty(), "expected valid SQL: {sql}");
+    }
+}
+
+#[test]
+fn test_alter_schema_pipeline() {
+    let fact = parse_and_extract_statement("ALTER SCHEMA old_name RENAME TO new_name");
+    match &fact {
+        Some(StatementFact::AlterSchema { name, action }) => {
+            assert_eq!(name.name.text, "old_name");
+            assert!(
+                matches!(action, AlterSchemaActionFact::RenameTo { new_name } if new_name.text == "new_name")
+            );
+        }
+        other => panic!("Expected AlterSchema, got {:?}", other),
     }
 }

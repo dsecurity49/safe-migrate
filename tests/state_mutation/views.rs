@@ -1666,7 +1666,7 @@ fn alter_column_type_is_rejected_when_used_by_synced_in_chain_or_materialized_vi
 }
 
 #[test]
-fn evidence_audit_f01_to_f23_and_coderabbit_regressions() {
+fn view_dependency_collation_and_check_option_semantics() {
     let engine = setup_engine();
 
     // F-01 & F-02: CREATE STATISTICS on partitioned table and ANALYZE vs ANALYZE ONLY recursion
@@ -1973,7 +1973,7 @@ fn evidence_audit_f01_to_f23_and_coderabbit_regressions() {
 }
 
 #[test]
-fn coderabbit_pr33_round3_postgres_ground_truth_regressions() {
+fn view_replacement_column_rename_and_updatability_semantics() {
     let engine = setup_engine();
 
     // Thread 1 & 2: Quoted type names containing '(' or '.' in routine signatures and cast endpoints

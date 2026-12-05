@@ -909,9 +909,7 @@ mod phase10_bug_fixes_and_sorting_tests {
         assert_eq!(violation.object_name, "<all tables>");
     }
 
-    // ─────────────────────────────────────────────
     // Partition strategy matching.
-    // ─────────────────────────────────────────────
     #[test]
     fn test_finding2_partition_strategy_mismatch_silent_on_regular_child() {
         let engine = setup_engine();
@@ -1027,9 +1025,7 @@ mod phase10_bug_fixes_and_sorting_tests {
         );
     }
 
-    // ─────────────────────────────────────────────
     // Enum additions inside transactions.
-    // ─────────────────────────────────────────────
     #[test]
     fn test_finding2_alter_type_add_value_fires_inside_txn() {
         let engine = setup_engine();
@@ -1088,9 +1084,7 @@ mod phase10_bug_fixes_and_sorting_tests {
         );
     }
 
-    // ─────────────────────────────────────────────
     // Guarded column drops.
-    // ─────────────────────────────────────────────
     #[test]
     fn test_finding8_drop_column_if_exists_noop() {
         let engine = setup_engine();
@@ -1167,9 +1161,7 @@ mod phase10_bug_fixes_and_sorting_tests {
         );
     }
 
-    // ─────────────────────────────────────────────
     // Bug 16 — Duplicate column name on Rename
-    // ─────────────────────────────────────────────
     #[test]
     fn test_bug016_rename_prevents_duplicate_column_name() {
         use safe_migrate::_internal::model::column::Column;
@@ -1230,9 +1222,7 @@ mod phase10_bug_fixes_and_sorting_tests {
         assert!(rel.has_column("b"), "column 'b' should still exist");
     }
 
-    // ─────────────────────────────────────────────
     // Bug 17 — SetType/SetDefault on nonexistent column
-    // ─────────────────────────────────────────────
     #[test]
     fn test_bug017_set_type_on_nonexistent_column_is_a_conflict() {
         let engine = setup_engine();
@@ -1316,9 +1306,7 @@ mod phase10_bug_fixes_and_sorting_tests {
 
         assert_eq!(state.local.confidence, Confidence::Exact);
     }
-    // ─────────────────────────────────────────────
     // Bug 9 — Privilege enum consistency: All variant
-    // ─────────────────────────────────────────────
     #[test]
     fn test_bug009_privilege_all_variant_consistency() {
         use safe_migrate::_internal::model::relation::Privilege;
@@ -1385,9 +1373,7 @@ mod phase10_bug_fixes_and_sorting_tests {
             );
         }
     }
-    // ─────────────────────────────────────────────
     // Bug 14 — Directive parsing tolerates whitespace
-    // ─────────────────────────────────────────────
     #[test]
     fn an_assumed_version_drives_maintain_expansion() {
         use safe_migrate::_internal::model::relation::{Privilege, RelationOverlay};
@@ -1526,9 +1512,7 @@ mod phase10_bug_fixes_and_sorting_tests {
         );
     }
 
-    // ─────────────────────────────────────────────
     // Bug 15 — stmt_text strips leading comments
-    // ─────────────────────────────────────────────
     #[test]
     fn test_bug015_violation_sql_strips_leading_line_comments() {
         let engine = setup_engine();
@@ -1571,9 +1555,7 @@ mod phase10_bug_fixes_and_sorting_tests {
         );
     }
 
-    // ─────────────────────────────────────────────
     // Bug 12 — Partition threshold integer division floor at 1
-    // ─────────────────────────────────────────────
     #[test]
     fn test_bug012_partition_threshold_floor_at_one() {
         let config = safe_migrate::api::Config {
@@ -1763,7 +1745,6 @@ mod phase10_bug_fixes_and_sorting_tests {
         );
     }
 }
-// ─────────────────────────────────────────────
 
 mod audit_regressions {
     use crate::common::*;

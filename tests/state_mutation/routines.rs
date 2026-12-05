@@ -1937,7 +1937,7 @@ fn drop_aggregate_enforces_and_cascades_dependent_atomic_routines() {
 }
 
 #[test]
-fn differential_audit_f1_to_f10_regression_suite() {
+fn routine_signature_body_dependency_and_cast_regressions() {
     use safe_migrate::_internal::analysis::facts::CastContextFact;
     use safe_migrate::_internal::db::cache::{
         DbCacheVersioned, RoutineDependencyCache, RoutineDependencyTarget,

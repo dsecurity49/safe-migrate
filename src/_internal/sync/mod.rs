@@ -673,3 +673,6 @@ pub(crate) use populate::populate_cache_in_current_transaction;
 #[cfg(test)]
 use populate::*;
 use writer::*;
+
+#[cfg(test)]
+mod tests;

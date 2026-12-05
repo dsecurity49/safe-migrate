@@ -1047,7 +1047,3 @@ mod architectural_gap_tests {
         assert!(r2.is_ok(), "EnableReplicaTrigger should not crash");
     }
 }
-
-// ─────────────────────────────────────────────
-// 10. Multi-File Execution (analyze_chain)
-// ─────────────────────────────────────────────

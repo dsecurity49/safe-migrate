@@ -2,8 +2,8 @@ use super::*;
 use crate::_internal::analysis::mutations::AlterTable;
 use crate::_internal::model::relation::Persistence;
 
-mod drop_column;
-mod finish;
+mod column_dependencies;
+mod commit;
 
 struct AlterTableContext {
     recursive_rename_descendants: Vec<ObjectId>,
@@ -1610,6 +1610,6 @@ impl AnalysisState {
             cascade_view_roots,
             cascade_routine_roots,
         };
-        self.alter_table_finish(alter, context)
+        self.commit_alter_table(alter, context)
     }
 }

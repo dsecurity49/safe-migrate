@@ -798,17 +798,20 @@ pub(crate) enum ExtensionMemberFact {
 
 #[path = "facts/dml.rs"]
 mod dml;
-#[path = "facts/routines_and_security.rs"]
-mod routines_and_security;
-#[path = "facts/security_and_rules.rs"]
-mod security_and_rules;
+#[path = "facts/replication.rs"]
+mod replication;
+#[path = "facts/routines.rs"]
+mod routines;
+#[path = "facts/security.rs"]
+mod security;
 pub(crate) use dml::{
     DmlAssignmentFact, DmlConflictActionFact, DmlConflictTargetFact, DmlFact, DmlInsertSourceFact,
     DmlKind, DmlMergeActionFact, DmlOnConflictFact, DmlOverridingKind, DmlTargetColumnFact,
     DmlValueExprFact,
 };
-pub(crate) use routines_and_security::*;
-pub(crate) use security_and_rules::*;
+pub(crate) use replication::*;
+pub(crate) use routines::*;
+pub(crate) use security::*;
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct AttributeFact {
@@ -1407,4 +1410,118 @@ pub(crate) struct AnalyzeTargetFact {
 pub(crate) struct AnalyzeFact {
     pub options: Vec<AttributeFact>,
     pub targets: Vec<AnalyzeTargetFact>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum ReindexTargetKindFact {
+    Database,
+    Schema,
+    System,
+    Table,
+    Index,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct CreateDatabaseFact {
+    pub name: String,
+    pub options: Vec<DatabaseOptionFact>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum DatabaseOptionFact {
+    Owner(DatabaseOptionValue),
+    Template(DatabaseOptionValue),
+    Encoding(DatabaseOptionValue),
+    Tablespace(DatabaseOptionValue),
+    ConnectionLimit(DatabaseOptionValue),
+    Named(String, DatabaseOptionValue),
+    Unknown(DatabaseOptionValue),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum DatabaseOptionValue {
+    Default,
+    Literal(Option<String>),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct AlterDatabaseFact {
+    pub name: QualifiedName,
+    pub action: AlterDatabaseAction,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum AlterDatabaseAction {
+    Rename { to: String },
+    OwnerChange(RoleFact),
+    TablespaceChange { new_tablespace: String },
+    SetConfigParam { param: String },
+    ResetConfigParam { param: Option<String> },
+    RefreshCollationVersion,
+    OptionChanges(Vec<DatabaseOptionFact>),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct DropDatabaseFact {
+    pub name: QualifiedName,
+    pub if_exists: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AccessMethodTypeFact {
+    Table,
+    Index,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct CreateAccessMethodFact {
+    pub name: String,
+    pub method_type: AccessMethodTypeFact,
+    pub handler: QualifiedName,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct DropAccessMethodFact {
+    pub name: String,
+    pub if_exists: bool,
+    pub cascade: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct CreateTablespaceFact {
+    pub name: String,
+    pub owner: Option<RoleFact>,
+    pub location: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum AlterTablespaceActionFact {
+    RenameTo(String),
+    OwnerTo(RoleFact),
+    SetOptions(Vec<AttributeFact>),
+    ResetOptions(Vec<AttributeFact>),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct AlterTablespaceFact {
+    pub name: String,
+    pub action: AlterTablespaceActionFact,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct DropTablespaceFact {
+    pub name: String,
+    pub if_exists: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ClusterFact {
+    pub table: Option<QualifiedName>,
+    pub index_name: Option<String>,
+    pub verbose: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct AlterSystemFact {
+    pub action: AlterRoleConfigActionFact,
 }

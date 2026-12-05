@@ -79,7 +79,3 @@ mod expression_parsing_tests {
         assert!(engine.analyze("CREATE TABLE (;", &mut state).is_err());
     }
 }
-
-// ─────────────────────────────────────────────
-// 6. Identifier Casing & Quoting Isolation
-// ─────────────────────────────────────────────

@@ -5,6 +5,7 @@ use crate::_internal::analysis::graph::{DependencyEdge, DependencyKind};
 use crate::_internal::analysis::mutations::{
     AlterTableActionMutation, CreateTable, DropTable, PersistenceMutation, Rename,
 };
+use crate::_internal::analysis::mutations::{LockTableMutation, TruncateMutation};
 use crate::_internal::analysis::namespace::is_session_temp_schema;
 use crate::_internal::ast::identifiers::ObjectId;
 use crate::_internal::model::builtin_type::BuiltinTypeCatalogue;
@@ -651,5 +652,95 @@ fn alter_table_action_permits(
         Action::RenameConstraint { .. } => table_like,
         Action::AttachPartition { .. } | Action::DetachPartition { .. } => partitioned_table,
         Action::OwnerTo { .. } => table_like || view || matview,
+    }
+}
+
+impl AnalysisState {
+    pub(in crate::_internal::analysis::state) fn apply_lock_table(
+        &mut self,
+        lock: &LockTableMutation,
+    ) -> MutationResult {
+        for target in &lock.targets {
+            if let Err(result) = self.ensure_relation_target(
+                &target.id,
+                |kind| *kind == RelationKind::Table,
+                format!("locked relation '{}' does not exist", target.id),
+                format!("locked relation '{}' is not a table", target.id),
+            ) {
+                return result;
+            }
+        }
+        // Locks are transaction-scoped runtime state.  Validating each target
+        // is exact; retaining them in the schema snapshot would incorrectly
+        // make a lock survive COMMIT or ROLLBACK.
+        MutationResult::Applied
+    }
+
+    pub(in crate::_internal::analysis::state) fn apply_truncate(
+        &mut self,
+        truncate: &TruncateMutation,
+    ) -> MutationResult {
+        for target in &truncate.targets {
+            if let Err(result) = self.ensure_relation_target(
+                &target.id,
+                |kind| kind.is_table_like(),
+                format!("truncated relation '{}' does not exist", target.id),
+                format!("truncated relation '{}' is not a table", target.id),
+            ) {
+                return result;
+            }
+        }
+        // Row contents are runtime data rather than schema catalog state. A
+        // `RESTART IDENTITY` also resets owned sequence counters, including
+        // tables reached through `CASCADE`, which this model does not expand.
+        // Forget every owned runtime rather than leave a value that a later
+        // bound check could treat as exact.
+        if truncate.restart_identity {
+            let targets = truncate
+                .targets
+                .iter()
+                .map(|target| &target.id)
+                .collect::<HashSet<_>>();
+            let owned = self
+                .local
+                .sequences
+                .iter()
+                .filter_map(|(id, overlay)| match overlay {
+                    crate::_internal::model::sequence::SequenceOverlay::Present(sequence)
+                        if sequence.owned_by.as_ref().is_some_and(|(table, _)| {
+                            truncate.cascade || targets.contains(table)
+                        }) =>
+                    {
+                        Some(id.clone())
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            for id in owned {
+                self.snapshot_sequence(&id);
+                if let Some(crate::_internal::model::sequence::SequenceOverlay::Present(sequence)) =
+                    self.local.sequences.get_mut(&id)
+                {
+                    sequence.runtime =
+                        crate::_internal::model::sequence::SequenceRuntime::unknown();
+                    sequence.runtime_exact = false;
+                }
+            }
+            self.taint(EvidenceCode::UnmodeledState, EvidenceScope::Chain);
+        }
+        MutationResult::Applied
+    }
+
+    pub(in crate::_internal::analysis::state) fn apply_vacuum(
+        &mut self,
+        _table_id: &Option<ObjectId>,
+        _is_full: bool,
+    ) -> MutationResult {
+        // VACUUM changes physical visibility/storage state and may refresh
+        // planner statistics, neither of which is represented in the
+        // normalized relation model. Keep the statement available to rules,
+        // but do not claim an exact post-VACUUM catalog state.
+        self.taint(EvidenceCode::UnsupportedSemantics, EvidenceScope::Statement);
+        MutationResult::Applied
     }
 }

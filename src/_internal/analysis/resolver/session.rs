@@ -96,4 +96,12 @@ impl Resolver {
             restart_identity,
         })
     }
+
+    pub(super) fn resolve_alter_system(
+        fact: &crate::_internal::analysis::facts::AlterSystemFact,
+    ) -> Mutation {
+        Mutation::AlterSystem(crate::_internal::analysis::mutations::AlterSystemMutation {
+            action: fact.action.clone(),
+        })
+    }
 }

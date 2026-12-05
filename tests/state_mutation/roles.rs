@@ -1732,7 +1732,7 @@ fn role_membership_grantor_is_unresolved_without_a_server_version() {
 }
 
 #[test]
-fn batch6_roles_groups_users_and_owned_objects_lifecycle() {
+fn roles_groups_users_default_privileges_and_owned_objects_lifecycle() {
     let engine = setup_engine();
     let mut state = setup_state();
     state.local.roles_known = true;
