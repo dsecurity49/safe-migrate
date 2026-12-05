@@ -1140,14 +1140,20 @@ fn cached_check_dependency_blocks_drop_without_cascade_and_cleans_up_with_cascad
         .analyze("ALTER TABLE accounts DROP COLUMN note;", &mut state)
         .unwrap();
     assert!(
-        findings
+        !findings
             .iter()
             .any(|finding| finding.rule_id == "chain-conflict")
     );
-    assert!(matches!(
+    assert!(!matches!(
         state.get_relation(&table),
         Some(RelationOverlay::Present(relation)) if relation.has_column("note")
     ));
+    assert!(
+        !state
+            .local
+            .constraints
+            .contains_key(&(table.clone(), "accounts_note_check".to_string()))
+    );
 
     let mut cascade_state = crate::_internal::analysis::state::AnalysisState::new(cache);
     let findings = engine

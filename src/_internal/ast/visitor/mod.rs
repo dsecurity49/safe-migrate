@@ -25,6 +25,7 @@ use squawk_syntax::{SyntaxKind, ast};
 
 mod alter_table;
 mod databases;
+mod dml;
 mod extensions;
 mod grants;
 mod indexes;
@@ -245,12 +246,15 @@ impl AstVisitor {
             Stmt::SetSessionAuth(node) => return Self::extract_set_session_auth(node),
             Stmt::Vacuum(node) => {
                 let relation = if let Some(list) = node.table_and_columns_list() {
-                    list.table_and_columnss()
-                        .next()
-                        .and_then(|tc| tc.table_relation_name())
-                        .and_then(|rn| rn.table_name_ref())
-                        .and_then(|tr| tr.path_ref())
-                        .and_then(|path| Self::path_ref_to_qualified_name(&path))
+                    let mut items = list.table_and_columnss();
+                    match (items.next(), items.next()) {
+                        (Some(tc), None) => tc
+                            .table_relation_name()
+                            .and_then(|rn| rn.table_name_ref())
+                            .and_then(|tr| tr.path_ref())
+                            .and_then(|path| Self::path_ref_to_qualified_name(&path)),
+                        _ => None,
+                    }
                 } else {
                     None
                 };
@@ -260,6 +264,10 @@ impl AstVisitor {
                 });
             }
             Stmt::Reindex(node) => return Self::extract_reindex_fact(node),
+            Stmt::Insert(node) => return Self::extract_insert_dml(node),
+            Stmt::Update(node) => return Self::extract_update_dml(node),
+            Stmt::Delete(node) => return Self::extract_delete_dml(node),
+            Stmt::Merge(node) => return Self::extract_merge_dml(node),
             _ => {}
         }
 
@@ -322,8 +330,20 @@ impl AstVisitor {
         if let Some(node) = CreatePolicy::cast(syntax.clone()) {
             return Self::extract_create_policy(&node);
         }
+        if let Some(node) = ast::AlterPolicy::cast(syntax.clone()) {
+            return Self::extract_alter_policy(&node);
+        }
         if let Some(node) = DropPolicy::cast(syntax.clone()) {
             return Self::extract_drop_policy(&node);
+        }
+        if let Some(node) = ast::CreateRule::cast(syntax.clone()) {
+            return Self::extract_create_rule(&node);
+        }
+        if let Some(node) = ast::AlterRule::cast(syntax.clone()) {
+            return Self::extract_alter_rule(&node);
+        }
+        if let Some(node) = ast::DropRule::cast(syntax.clone()) {
+            return Self::extract_drop_rule(&node);
         }
         if let Some(node) = CreateTrigger::cast(syntax.clone()) {
             return Self::extract_create_trigger(&node);
@@ -406,11 +426,35 @@ impl AstVisitor {
         if let Some(node) = ast::CreateRole::cast(syntax.clone()) {
             return Self::extract_create_role(&node);
         }
+        if let Some(node) = ast::CreateGroup::cast(syntax.clone()) {
+            return Self::extract_create_group(&node);
+        }
         if let Some(node) = ast::AlterRole::cast(syntax.clone()) {
             return Self::extract_alter_role(&node);
         }
+        if let Some(node) = ast::AlterUser::cast(syntax.clone()) {
+            return Self::extract_alter_user(&node);
+        }
+        if let Some(node) = ast::AlterGroup::cast(syntax.clone()) {
+            return Self::extract_alter_group(&node);
+        }
         if let Some(node) = ast::DropRole::cast(syntax.clone()) {
             return Self::extract_drop_role(&node);
+        }
+        if let Some(node) = ast::DropUser::cast(syntax.clone()) {
+            return Self::extract_drop_user(&node);
+        }
+        if let Some(node) = ast::DropGroup::cast(syntax.clone()) {
+            return Self::extract_drop_group(&node);
+        }
+        if let Some(node) = ast::AlterDefaultPrivileges::cast(syntax.clone()) {
+            return Self::extract_alter_default_privileges(&node);
+        }
+        if let Some(node) = ast::Reassign::cast(syntax.clone()) {
+            return Self::extract_reassign(&node);
+        }
+        if let Some(node) = ast::DropOwned::cast(syntax.clone()) {
+            return Self::extract_drop_owned(&node);
         }
         if let Some(node) = CreateDatabase::cast(syntax.clone()) {
             return Self::extract_create_database(&node);
@@ -438,6 +482,36 @@ impl AstVisitor {
         }
         if let Some(node) = ast::Analyze::cast(syntax.clone()) {
             return Self::extract_analyze(&node);
+        }
+        if let Some(node) = ast::CreateEventTrigger::cast(syntax.clone()) {
+            return Self::extract_create_event_trigger(&node);
+        }
+        if let Some(node) = ast::AlterEventTrigger::cast(syntax.clone()) {
+            return Self::extract_alter_event_trigger(&node);
+        }
+        if let Some(node) = ast::DropEventTrigger::cast(syntax.clone()) {
+            return Self::extract_drop_event_trigger(&node);
+        }
+        if let Some(node) = ast::CreateAccessMethod::cast(syntax.clone()) {
+            return Self::extract_create_access_method(&node);
+        }
+        if let Some(node) = ast::DropAccessMethod::cast(syntax.clone()) {
+            return Self::extract_drop_access_method(&node);
+        }
+        if let Some(node) = ast::CreateTablespace::cast(syntax.clone()) {
+            return Self::extract_create_tablespace(&node);
+        }
+        if let Some(node) = ast::AlterTablespace::cast(syntax.clone()) {
+            return Self::extract_alter_tablespace(&node);
+        }
+        if let Some(node) = ast::DropTablespace::cast(syntax.clone()) {
+            return Self::extract_drop_tablespace(&node);
+        }
+        if let Some(node) = ast::Cluster::cast(syntax.clone()) {
+            return Self::extract_cluster(&node);
+        }
+        if let Some(node) = ast::AlterSystem::cast(syntax.clone()) {
+            return Self::extract_alter_system(&node);
         }
 
         None

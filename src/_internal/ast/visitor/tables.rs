@@ -685,11 +685,27 @@ impl AstVisitor {
                                 .find_map(Path::cast)
                                 .and_then(|p| Self::path_to_qualified_name(&p))
                         })?;
+                    let on_delete_cascade = rc.referential_actions().any(|a| {
+                        matches!(
+                            a,
+                            ast::ReferentialAction::OnDeleteAction(od)
+                                if matches!(od.ref_action(), Some(ast::RefAction::Cascade(_)))
+                        )
+                    });
                     Some(FkFact {
-                        constraint_name: None,
+                        constraint_name: rc
+                            .constraint_name_clause()
+                            .and_then(|cn| cn.constraint_name())
+                            .and_then(|cn| cn.ident_token())
+                            .map(|t| Self::resolve_identifier_token(t.text())),
                         references: ref_path,
                         from_columns: col_name.iter().cloned().collect(),
-                        to_columns: Vec::new(),
+                        to_columns: rc
+                            .column()
+                            .and_then(|c| c.syntax().first_token())
+                            .map(|t| vec![Self::resolve_identifier_token(t.text())])
+                            .unwrap_or_default(),
+                        on_delete_cascade,
                     })
                 } else {
                     None
@@ -714,11 +730,19 @@ impl AstVisitor {
             let from_columns = column_lists.first().cloned().unwrap_or_default();
             let to_columns = column_lists.get(1).cloned().unwrap_or_default();
 
+            let on_delete_cascade = fkc.referential_actions().any(|a| {
+                matches!(
+                    a,
+                    ast::ReferentialAction::OnDeleteAction(od)
+                        if matches!(od.ref_action(), Some(ast::RefAction::Cascade(_)))
+                )
+            });
             return Some(FkFact {
                 constraint_name,
                 references,
                 from_columns,
                 to_columns,
+                on_delete_cascade,
             });
         }
         None

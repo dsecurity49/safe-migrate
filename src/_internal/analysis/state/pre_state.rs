@@ -219,6 +219,7 @@ impl AnalysisState {
             indexes,
             constraints,
             baseline_foreign_keys,
+            baseline_constraints,
         } = pre_state;
 
         sync_selected_map(
@@ -351,6 +352,20 @@ impl AnalysisState {
                 );
             }
             ReadScope::All => baseline_foreign_keys.clone_from(&self.baseline_foreign_keys),
+        }
+
+        match &reads.constraints {
+            ReadScope::None => baseline_constraints.clear(),
+            ReadScope::Selected(pairs) => {
+                baseline_constraints.clear();
+                baseline_constraints.extend(
+                    pairs
+                        .iter()
+                        .filter(|pair| self.baseline_constraints.contains(*pair))
+                        .cloned(),
+                );
+            }
+            ReadScope::All => baseline_constraints.clone_from(&self.baseline_constraints),
         }
     }
 }

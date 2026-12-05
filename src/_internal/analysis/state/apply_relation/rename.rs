@@ -244,6 +244,10 @@ impl AnalysisState {
             .baseline_foreign_keys
             .iter()
             .any(|(table, _)| table == &rename.old_id);
+        let baseline_constraints_move = self
+            .baseline_constraints
+            .iter()
+            .any(|(table, _)| table == &rename.old_id);
 
         // A rename is a localized key move, not a namespace-wide rewrite. The
         // length marker covers appended rename edges; the plan records only
@@ -471,6 +475,19 @@ impl AnalysisState {
             if baseline_foreign_keys_move {
                 self.snapshot_baseline_foreign_keys();
                 self.baseline_foreign_keys = std::mem::take(&mut self.baseline_foreign_keys)
+                    .into_iter()
+                    .map(|(table, name)| {
+                        if table == rename.old_id {
+                            (rename.new_id.clone(), name)
+                        } else {
+                            (table, name)
+                        }
+                    })
+                    .collect();
+            }
+            if baseline_constraints_move {
+                self.snapshot_baseline_constraints();
+                self.baseline_constraints = std::mem::take(&mut self.baseline_constraints)
                     .into_iter()
                     .map(|(table, name)| {
                         if table == rename.old_id {

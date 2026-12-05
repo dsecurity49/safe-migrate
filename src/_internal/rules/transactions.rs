@@ -227,24 +227,94 @@ impl Rule for VacuumFullRule {
     }
 
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
-        if let Mutation::Vacuum {
-            is_full: true,
-            table_id,
-        } = context.mutation()
-        {
+        if context.result().is_conflict() {
+            return vec![];
+        }
+        let rewrite_target: Option<(
+            &Option<crate::_internal::ast::identifiers::ObjectId>,
+            &str,
+            &'static str,
+        )> = match context.mutation() {
+            Mutation::Vacuum {
+                is_full: true,
+                table_id,
+            } => Some((
+                table_id,
+                "VACUUM FULL rewrites the entire table",
+                self.recipe(),
+            )),
+            Mutation::Cluster(c) => Some((
+                &c.table,
+                "CLUSTER rewrites the entire table under an ACCESS EXCLUSIVE lock",
+                "CLUSTER rewrites the entire table while holding an ACCESS EXCLUSIVE lock. Run online reorganization tools (such as pg_repack) outside migration pipelines.",
+            )),
+            _ => None,
+        };
+        if let Some((table_id, reason_str, recipe_str)) = rewrite_target {
             let object_name = table_id
                 .as_ref()
                 .map(|id| id.to_string())
                 .unwrap_or_else(|| "<all tables>".to_string());
+            let tier = match (
+                table_id.as_ref(),
+                table_id
+                    .as_ref()
+                    .and_then(|id| context.pre_state().relations.get(id)),
+            ) {
+                (Some(id), Some(rel)) => {
+                    let effective_rows = if rel.partition_type.is_some() {
+                        let descendants = context.state().local.graph.partition_descendants(id);
+                        if descendants.is_empty() {
+                            None
+                        } else {
+                            let mut max_rows: Option<u64> = rel.estimated_rows;
+                            let mut all_known = true;
+                            for child in &descendants {
+                                match context
+                                    .pre_state()
+                                    .relations
+                                    .get(child)
+                                    .and_then(|r| r.estimated_rows)
+                                {
+                                    Some(r) => {
+                                        max_rows = Some(max_rows.map_or(r, |m| m.max(r)));
+                                    }
+                                    None => {
+                                        all_known = false;
+                                        break;
+                                    }
+                                }
+                            }
+                            if all_known { max_rows } else { None }
+                        }
+                    } else {
+                        rel.estimated_rows
+                    };
+                    if let Some(rows) = effective_rows {
+                        let tier1 = context.config().rule_tier1_threshold(self.id());
+                        let tier2 = context.config().rule_tier2_threshold(self.id());
+                        if rows >= tier1 {
+                            ViolationTier::Tier1
+                        } else if rows >= tier2 {
+                            ViolationTier::Tier2
+                        } else {
+                            ViolationTier::Tier3
+                        }
+                    } else {
+                        ViolationTier::Tier1
+                    }
+                }
+                _ => ViolationTier::Tier1,
+            };
             return vec![Violation {
                 source_range: None,
                 rule_id: self.id(),
 
                 object_kind: ObjectKind::Table,
                 object_name,
-                tier: self.default_tier(),
-                reason: "VACUUM FULL rewrites the entire table".to_string(),
-                recipe: self.recipe(),
+                tier,
+                reason: reason_str.to_string(),
+                recipe: recipe_str,
                 dedup_key: None,
                 sql: None,
             }];

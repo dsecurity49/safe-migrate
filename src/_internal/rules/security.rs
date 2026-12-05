@@ -51,6 +51,52 @@ impl Rule for OverbroadGrantRule {
                         .collect::<Vec<_>>()
                         .join(", "),
                 ),
+                crate::_internal::analysis::mutations::ResolvedGrantTarget::Sequences(ids) => (
+                    ObjectKind::Sequence,
+                    ids.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(", "),
+                ),
+                crate::_internal::analysis::mutations::ResolvedGrantTarget::Functions(ids)
+                | crate::_internal::analysis::mutations::ResolvedGrantTarget::Routines(ids) => (
+                    ObjectKind::Function,
+                    ids.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(", "),
+                ),
+                crate::_internal::analysis::mutations::ResolvedGrantTarget::Procedures(ids) => (
+                    ObjectKind::Procedure,
+                    ids.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(", "),
+                ),
+                crate::_internal::analysis::mutations::ResolvedGrantTarget::Domains(ids) => (
+                    ObjectKind::Domain,
+                    ids.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(", "),
+                ),
+                crate::_internal::analysis::mutations::ResolvedGrantTarget::Types(ids) => (
+                    ObjectKind::Type,
+                    ids.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(", "),
+                ),
+                crate::_internal::analysis::mutations::ResolvedGrantTarget::Schemas(names)
+                | crate::_internal::analysis::mutations::ResolvedGrantTarget::AllSequencesInSchema(names)
+                | crate::_internal::analysis::mutations::ResolvedGrantTarget::AllFunctionsInSchema(names)
+                | crate::_internal::analysis::mutations::ResolvedGrantTarget::AllProceduresInSchema(names)
+                | crate::_internal::analysis::mutations::ResolvedGrantTarget::AllRoutinesInSchema(names) => (
+                    ObjectKind::Schema,
+                    names.join(", "),
+                ),
+                crate::_internal::analysis::mutations::ResolvedGrantTarget::Databases(names) => (
+                    ObjectKind::Database,
+                    names.join(", "),
+                ),
+                crate::_internal::analysis::mutations::ResolvedGrantTarget::Tablespaces(names)
+                | crate::_internal::analysis::mutations::ResolvedGrantTarget::ForeignDataWrappers(names)
+                | crate::_internal::analysis::mutations::ResolvedGrantTarget::ForeignServers(names)
+                | crate::_internal::analysis::mutations::ResolvedGrantTarget::Languages(names)
+                | crate::_internal::analysis::mutations::ResolvedGrantTarget::LargeObjects(names)
+                | crate::_internal::analysis::mutations::ResolvedGrantTarget::Parameters(names) => (
+                    ObjectKind::Unknown,
+                    names.join(", "),
+                ),
+                crate::_internal::analysis::mutations::ResolvedGrantTarget::PropertyGraphs(ids) => (
+                    ObjectKind::Unknown,
+                    ids.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(", "),
+                ),
             };
 
             let is_public = grant.grantees.iter().any(|g| {

@@ -31,6 +31,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::hash::Hash;
 
 mod apply_cast;
+mod apply_dml;
 mod apply_extension;
 mod apply_misc;
 mod apply_policy_trigger;
@@ -286,6 +287,7 @@ pub(crate) struct PreState {
     pub indexes: Vec<crate::_internal::analysis::graph::DependencyEdge>,
     pub constraints: HashMap<(ObjectId, String), ConstraintState>,
     pub baseline_foreign_keys: HashSet<(ObjectId, String)>,
+    pub baseline_constraints: HashSet<(ObjectId, String)>,
 }
 
 impl PreState {
@@ -398,6 +400,8 @@ pub(crate) struct AnalysisState {
     pub baseline_foreign_keys: HashSet<(ObjectId, String)>,
     pub baseline_fk_dependencies: HashSet<ObjectId>,
     pub baseline_sequences: HashSet<ObjectId>,
+    pub baseline_functions: HashSet<ObjectId>,
+    pub baseline_constraints: HashSet<(ObjectId, String)>,
     pub scoped_external_dependencies: HashSet<ScopedDependencyEdge>,
     /// Out-of-scope schemas that reference the scope through a catalog class
     /// the model does not hold, so no edge can attribute them to a family.

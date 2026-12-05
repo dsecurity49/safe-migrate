@@ -76,6 +76,7 @@ impl Rule for BlockingConstraintRule {
                     }
                     | AlterTableActionMutation::AddExcludeConstraint { .. }
                     | AlterTableActionMutation::SetAccessMethod { .. }
+                    | AlterTableActionMutation::SetTablespace { .. }
                     | AlterTableActionMutation::ValidateConstraint { .. }
             );
             if !action_is_relevant || context.result().is_noop() {
@@ -350,18 +351,50 @@ impl Rule for BlockingConstraintRule {
                         reason.push_str(" [WARNING: Based on offline/stale statistics]");
                     }
 
-                    violations.push(Violation { source_range: None,
+                    violations.push(Violation {
+                        source_range: None,
                         rule_id: "table-rewrite-access-method",
-
                         object_kind: ObjectKind::Table,
                         object_name: alter.id.to_string(),
                         tier,
                         reason,
                         recipe: "Changing table access method rewrites the table. Execute during a planned maintenance window.",
                         dedup_key: None,
-                                    sql: None,
-
+                        sql: None,
                     });
+                }
+                AlterTableActionMutation::SetTablespace { tablespace } => {
+                    let is_partitioned = context
+                        .pre_state()
+                        .relations
+                        .get(&alter.id)
+                        .is_some_and(|r| r.partition_type.is_some());
+                    let same_ts = context
+                        .pre_state()
+                        .relations
+                        .get(&alter.id)
+                        .and_then(|r| r.tablespace.as_deref())
+                        .is_some_and(|cur| cur == tablespace);
+                    if !is_partitioned && !same_ts {
+                        let mut reason = format!(
+                            "Moving {} to tablespace {} copies the entire table under an ACCESS EXCLUSIVE lock",
+                            alter.id, tablespace
+                        );
+                        if is_stale {
+                            reason.push_str(" [WARNING: Based on offline/stale statistics]");
+                        }
+                        violations.push(Violation {
+                            source_range: None,
+                            rule_id: "table-rewrite-access-method",
+                            object_kind: ObjectKind::Table,
+                            object_name: alter.id.to_string(),
+                            tier,
+                            reason,
+                            recipe: "SET TABLESPACE copies every block of a non-partitioned table while holding an ACCESS EXCLUSIVE lock. Schedule during a maintenance window.",
+                            dedup_key: None,
+                            sql: None,
+                        });
+                    }
                 }
                 _ => {}
             }

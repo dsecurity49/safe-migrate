@@ -6,6 +6,10 @@ use crate::_internal::rules::destructive::{
     CascadingDropRule, CreateTableAsSelectRule, DropDatabaseRule, DropSchemaCascadeRule,
     GeneralCascadeRule, ReversibilityRule, SizeAwareAddColumnRule, TypeChangeRewriteRule,
 };
+use crate::_internal::rules::dml::{
+    CascadingDeleteBlastRadiusRule, DmlAfterAccessExclusiveLockRule, UnboundedDmlRule,
+    UnindexedDmlScanRule, UnindexedFkCascadeScanRule,
+};
 use crate::_internal::rules::drift::DriftDetectionRule;
 use crate::_internal::rules::expressions::VolatileDefaultRule;
 use crate::_internal::rules::functions::{BrokenComputeRule, FunctionVolatilityRule};
@@ -148,7 +152,7 @@ pub(crate) static PRIMARY_RULES: &[RuleDescriptor] = &[
         "Flags column additions that can rewrite large tables.",
         "rewrite",
         SizeAwareAddColumnRule,
-        WITH_TIER1_THRESHOLD
+        WITH_ROW_THRESHOLDS
     ),
     descriptor!(
         "type-change-rewrite",
@@ -156,7 +160,7 @@ pub(crate) static PRIMARY_RULES: &[RuleDescriptor] = &[
         "Flags column type changes that rewrite data.",
         "rewrite",
         TypeChangeRewriteRule,
-        WITH_TIER1_THRESHOLD
+        WITH_ROW_THRESHOLDS
     ),
     descriptor!(
         "blocking-constraint",
@@ -279,7 +283,8 @@ pub(crate) static PRIMARY_RULES: &[RuleDescriptor] = &[
         "Vacuum full",
         "Flags VACUUM FULL in migrations.",
         "locking",
-        VacuumFullRule
+        VacuumFullRule,
+        WITH_ROW_THRESHOLDS
     ),
     descriptor!(
         "opaque-dynamic-sql",
@@ -308,6 +313,46 @@ pub(crate) static PRIMARY_RULES: &[RuleDescriptor] = &[
         "Flags references missing from the baseline.",
         "correctness",
         DriftDetectionRule
+    ),
+    descriptor!(
+        "unbounded-dml",
+        "Unbounded DML",
+        "Flags UPDATE and DELETE statements without a WHERE clause.",
+        "locking",
+        UnboundedDmlRule,
+        WITH_ROW_THRESHOLDS
+    ),
+    descriptor!(
+        "unindexed-dml-scan",
+        "Unindexed DML scan",
+        "Flags UPDATE, DELETE, and MERGE predicates that force sequential scans on large tables.",
+        "locking",
+        UnindexedDmlScanRule,
+        WITH_ROW_THRESHOLDS
+    ),
+    descriptor!(
+        "unindexed-fk-cascade-scan",
+        "Unindexed foreign-key cascade scan",
+        "Flags parent DELETE and key UPDATE operations that scan unindexed foreign-key columns on large child tables.",
+        "locking",
+        UnindexedFkCascadeScanRule,
+        WITH_ROW_THRESHOLDS
+    ),
+    descriptor!(
+        "cascading-delete-blast-radius",
+        "Cascading delete blast radius",
+        "Flags DELETE statements that cascade via ON DELETE CASCADE across large child tables.",
+        "data loss",
+        CascadingDeleteBlastRadiusRule,
+        WITH_ROW_THRESHOLDS
+    ),
+    descriptor!(
+        "dml-after-access-exclusive-lock",
+        "DML in strong-lock DDL transaction",
+        "Flags bulk DML executed in the same transaction as strong-lock DDL on a large table.",
+        "locking",
+        DmlAfterAccessExclusiveLockRule,
+        WITH_ROW_THRESHOLDS
     ),
     descriptor!(
         "chain-conflict",
@@ -357,6 +402,14 @@ const SECONDARY_RULES: &[SecondaryRule] = &[
     SecondaryRule {
         id: "inline-suppression-disabled",
         title: "Inline suppression disabled",
+    },
+    SecondaryRule {
+        id: "backwards-incompatible-rename",
+        title: "Backwards-incompatible rename",
+    },
+    SecondaryRule {
+        id: "destructive-object-drop",
+        title: "Destructive object or constraint drop",
     },
 ];
 
@@ -450,18 +503,20 @@ mod tests {
 
     #[test]
     fn descriptors_advertise_only_configuration_the_rules_consume() {
-        let tier1_only: HashSet<_> = [
-            "irreversible-migration",
+        let tier1_only: HashSet<_> = ["irreversible-migration"].into_iter().collect();
+        let both_thresholds: HashSet<_> = [
             "size-aware-add-column",
             "type-change-rewrite",
-        ]
-        .into_iter()
-        .collect();
-        let both_thresholds: HashSet<_> = [
             "blocking-constraint",
             "require-concurrent-index",
             "blocking-mat-view-refresh",
             "blocking-partition-mutation",
+            "vacuum-full",
+            "unbounded-dml",
+            "unindexed-dml-scan",
+            "unindexed-fk-cascade-scan",
+            "cascading-delete-blast-radius",
+            "dml-after-access-exclusive-lock",
         ]
         .into_iter()
         .collect();
@@ -499,6 +554,11 @@ mod tests {
             "concurrent-in-transaction",
             "alter-type-add-value-txn",
             "schema-drift",
+            "unbounded-dml",
+            "unindexed-dml-scan",
+            "unindexed-fk-cascade-scan",
+            "cascading-delete-blast-radius",
+            "dml-after-access-exclusive-lock",
         ]
         .into_iter()
         .collect();

@@ -61,8 +61,10 @@ impl AnalysisState {
                     self.baseline_relations = snapshot.baseline_relations;
                     self.baseline_indexes = snapshot.baseline_indexes;
                     self.baseline_foreign_keys = snapshot.baseline_foreign_keys;
+                    self.baseline_constraints = snapshot.baseline_constraints;
                     self.baseline_fk_dependencies = snapshot.baseline_fk_dependencies;
                     self.baseline_sequences = snapshot.baseline_sequences;
+                    self.baseline_functions = snapshot.baseline_functions;
                     self.scoped_external_dependencies = snapshot.scoped_external_dependencies;
                     self.baseline_schemas = snapshot.baseline_schemas;
                     self.local.search_path = snapshot.search_path;
@@ -194,6 +196,9 @@ impl AnalysisState {
                 StateChange::BaselineForeignKeysSnapshot { previous } => {
                     self.baseline_foreign_keys = previous;
                 }
+                StateChange::BaselineConstraintsSnapshot { previous } => {
+                    self.baseline_constraints = previous;
+                }
                 StateChange::BaselineSetRenameSnapshot {
                     set,
                     old,
@@ -206,6 +211,7 @@ impl AnalysisState {
                         BaselineSet::Indexes => &mut self.baseline_indexes,
                         BaselineSet::FkDependencies => &mut self.baseline_fk_dependencies,
                         BaselineSet::Sequences => &mut self.baseline_sequences,
+                        BaselineSet::Functions => &mut self.baseline_functions,
                     };
                     if !new_present {
                         target.remove(&new);
@@ -305,6 +311,7 @@ impl AnalysisState {
                 StateChange::CastsSnapshot { previous } => {
                     self.local.casts = previous;
                 }
+                StateChange::TransactionTableActivity { .. } => {}
             }
         }
         if self.not_evaluated.iter().any(|entry| {

@@ -210,6 +210,7 @@ fn role_inherit_option_is_preserved_across_mutations() {
         name: role_id.name.clone(),
         inherits: false,
         can_login: false,
+        ..Default::default()
     });
     assert_eq!(state.apply(&create, None), MutationResult::Applied);
     let Some(crate::_internal::model::role::RoleOverlay::Present(role)) =
@@ -226,6 +227,7 @@ fn role_inherit_option_is_preserved_across_mutations() {
         },
         inherits: Some(true),
         rename_to: None,
+        ..Default::default()
     });
     assert_eq!(state.apply(&alter, None), MutationResult::Applied);
     let Some(crate::_internal::model::role::RoleOverlay::Present(role)) =
@@ -986,6 +988,7 @@ fn stale_trigger_generation_does_not_block_schema_restrict() {
             table_id: ObjectId::new("old_schema", "table"),
             function_id: ObjectId::new("other_schema", "fn()"),
             row_level: true,
+            timing_event_mask: 0,
             parent_trigger_id: None,
             enabled_mode: crate::_internal::model::trigger::TriggerEnableMode::Origin,
             generation: 0,

@@ -1,6 +1,7 @@
 pub(crate) mod conflict;
 pub(crate) mod constraints;
 pub(crate) mod destructive;
+pub(crate) mod dml;
 pub(crate) mod drift;
 pub(crate) mod expressions;
 pub(crate) mod functions;
@@ -139,6 +140,39 @@ impl RuleCapability {
             }
             Mutation::RefreshMaterializedView(refresh) => {
                 targets.push(refresh.id.clone());
+            }
+            Mutation::Dml(dml) => {
+                targets.push(dml.target_id.clone());
+                let is_delete = dml.kind == crate::_internal::analysis::facts::DmlKind::Delete
+                    || dml.merge_actions.iter().any(|a| {
+                        matches!(a, crate::_internal::analysis::facts::DmlMergeActionFact::Delete)
+                    });
+                let mut visited = std::collections::HashSet::from([dml.target_id.clone()]);
+                let mut queue = std::collections::VecDeque::from([dml.target_id.clone()]);
+                while let Some(curr) = queue.pop_front() {
+                    for edge in state.local.graph.edges() {
+                        if edge.referenced != curr {
+                            continue;
+                        }
+                        if let DependencyKind::ForeignKey {
+                            constraint_name, ..
+                        } = &edge.kind
+                        {
+                            let child_id = &edge.dependent;
+                            targets.push(child_id.clone());
+                            if is_delete
+                                && let Some(cname) = constraint_name
+                                && pre_state
+                                    .relations
+                                    .get(child_id)
+                                    .is_some_and(|r| r.on_delete_cascade_fks.contains(cname))
+                                && visited.insert(child_id.clone())
+                            {
+                                queue.push_back(child_id.clone());
+                            }
+                        }
+                    }
+                }
             }
             Mutation::AlterDomain(alter) => {
                 targets.extend(

@@ -63,12 +63,15 @@ mod phase10_bug_fixes_and_sorting_tests {
                 .expect("Squawk should parse duplicate assignments");
 
             assert!(
-                violations
-                    .iter()
-                    .any(|violation| violation.rule_id == "opaque-dynamic-sql"),
-                "duplicate DML assignment must remain opaque: {sql}"
+                violations.iter().any(|violation| {
+                    violation.rule_id == "chain-conflict"
+                        && violation
+                            .reason
+                            .contains("multiple assignments to same column \"display_name\"")
+                }),
+                "duplicate DML assignment must report exact conflict: {sql}"
             );
-            assert_eq!(state.local.confidence, Confidence::Tainted);
+            assert_eq!(state.local.confidence, Confidence::Exact);
         }
     }
 

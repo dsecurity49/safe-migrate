@@ -2563,8 +2563,8 @@
     "safe_002_alter_table.sql",
     "011_select.sql",
     "safe_004_create_index.sql",
-    "013_update.sql",
-    "014_delete.sql",
+    "safe_013_update.sql",
+    "safe_014_delete.sql",
     "safe_015_comment_on.sql"
    ],
    "expected_live_errors": {
@@ -2591,7 +2591,7 @@
      "reason": "Requires a constraint named fk_constraint, which is absent from the canonical enterprise baseline."
     },
     {
-     "fixture": "012_insert.sql",
+     "fixture": "safe_012_insert.sql",
      "reason": "PostgreSQL rejects the single unqualified value because public.test_table has multiple non-generated columns."
     },
     {

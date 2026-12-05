@@ -166,6 +166,8 @@ impl Rule for SizeAwareAddColumnRule {
 
         if let Mutation::AlterTable(alter) = mutation
             && let AlterTableActionMutation::AddColumn {
+                name,
+                not_null,
                 default,
                 generation,
                 ..
@@ -181,11 +183,73 @@ impl Rule for SizeAwareAddColumnRule {
                 crate::_internal::analysis::facts::ColumnGeneration::IdentityAlways
                     | crate::_internal::analysis::facts::ColumnGeneration::IdentityByDefault
             );
+            let default_is_missing_or_null = match default {
+                None => true,
+                Some(expr) => {
+                    fn is_provably_null(e: &crate::_internal::analysis::expr_ir::ExprIr) -> bool {
+                        match e {
+                            crate::_internal::analysis::expr_ir::ExprIr::Literal(lit) => {
+                                lit.trim().eq_ignore_ascii_case("null")
+                            }
+                            crate::_internal::analysis::expr_ir::ExprIr::Cast { expr, .. } => {
+                                is_provably_null(expr)
+                            }
+                            _ => false,
+                        }
+                    }
+                    is_provably_null(expr)
+                }
+            };
+            let is_not_null_without_default = *not_null
+                && default_is_missing_or_null
+                && matches!(
+                    generation,
+                    crate::_internal::analysis::facts::ColumnGeneration::Ordinary
+                );
 
             let requires_rewrite = is_volatile
                 || is_stored_generated
                 || is_identity
                 || (default.is_some() && pg_version < 110000);
+
+            if is_not_null_without_default {
+                let (newly_created_empty, rows) = match pre_state.relations.get(&alter.id) {
+                    Some(rel) => (
+                        rel.generation > 0 && rel.estimated_rows == Some(0),
+                        rel.estimated_rows.unwrap_or(config.default_rows),
+                    ),
+                    None => (false, config.default_rows),
+                };
+                if !newly_created_empty {
+                    let tier = if rows > 0 {
+                        ViolationTier::Tier1
+                    } else {
+                        ViolationTier::Tier2
+                    };
+                    let reason = if rows > 0 {
+                        format!(
+                            "Adding NOT NULL column '{}' without a DEFAULT to non-empty table {} fails at runtime and scans the table",
+                            name, alter.id
+                        )
+                    } else {
+                        format!(
+                            "Adding NOT NULL column '{}' without a DEFAULT to {} breaks concurrent INSERT statements from older application instances during rolling deployments",
+                            name, alter.id
+                        )
+                    };
+                    violations.push(Violation {
+                        source_range: None,
+                        rule_id: self.id(),
+                        object_kind: ObjectKind::Table,
+                        object_name: alter.id.to_string(),
+                        tier,
+                        reason,
+                        recipe: "Add the column as nullable (or with a compatible non-NULL DEFAULT on PostgreSQL 11+), backfill existing rows, roll out all application writers to supply the column before adding a NOT VALID CHECK constraint, and then validate and set NOT NULL.",
+                        dedup_key: None,
+                        sql: None,
+                    });
+                }
+            }
 
             if requires_rewrite {
                 let (has_wide_columns, is_stale, rows) = match pre_state.relations.get(&alter.id) {
@@ -227,13 +291,16 @@ impl Rule for SizeAwareAddColumnRule {
                 }
 
                 let tier1_threshold = config.rule_tier1_threshold(self.id());
+                let tier2_threshold = config.rule_tier2_threshold(self.id());
                 let mut tier = if rows >= tier1_threshold {
                     ViolationTier::Tier1
-                } else {
+                } else if rows >= tier2_threshold {
                     ViolationTier::Tier2
+                } else {
+                    ViolationTier::Tier3
                 };
 
-                if has_wide_columns && tier == ViolationTier::Tier2 {
+                if has_wide_columns && tier != ViolationTier::Tier1 {
                     tier = ViolationTier::Tier1;
                 }
 
@@ -619,6 +686,229 @@ impl Rule for ReversibilityRule {
                 sql: None,
             });
         }
+
+        if *result == MutationResult::Applied {
+            match mutation {
+                Mutation::Rename(r) => {
+                    if let Some(rel) = pre_state.relations.get(&r.old_id)
+                        && rel.generation == 0
+                    {
+                        let object_kind = match rel.kind {
+                            crate::_internal::model::relation::RelationKind::View => {
+                                ObjectKind::View
+                            }
+                            crate::_internal::model::relation::RelationKind::MaterializedView => {
+                                ObjectKind::MaterializedView
+                            }
+                            _ => ObjectKind::Table,
+                        };
+                        violations.push(Violation {
+                            source_range: None,
+                            rule_id: "backwards-incompatible-rename",
+                            object_kind,
+                            object_name: r.old_id.to_string(),
+                            tier: ViolationTier::Tier2,
+                            reason: format!(
+                                "Renaming baseline relation {} to {} breaks running application queries during rolling deployments",
+                                r.old_id, r.new_id
+                            ),
+                            recipe: "Use an expand-contract migration: create the new object or view alias first, migrate application readers and writers, and drop the old name in a subsequent deployment.",
+                            dedup_key: None,
+                            sql: None,
+                        });
+                    }
+                }
+                Mutation::AlterTable(a) => match &a.action {
+                    AlterTableActionMutation::RenameColumn { from, to } => {
+                        if let Some(rel) = pre_state.relations.get(&a.id)
+                            && rel.generation == 0
+                            && !rel.migration_added_columns.contains(from)
+                        {
+                            violations.push(Violation {
+                                source_range: None,
+                                rule_id: "backwards-incompatible-rename",
+                                object_kind: ObjectKind::Table,
+                                object_name: a.id.column_name(from),
+                                tier: ViolationTier::Tier2,
+                                reason: format!(
+                                    "Renaming baseline column {}.{} to {} breaks running application queries during rolling deployments",
+                                    a.id, from, to
+                                ),
+                                recipe: "Add the new column, dual-write or backfill via a trigger, switch application queries to the new column, and drop the old column in a later deployment.",
+                                dedup_key: None,
+                                sql: None,
+                            });
+                        }
+                    }
+                    AlterTableActionMutation::DropConstraint { name, .. } => {
+                        if let Some(rel) = pre_state.relations.get(&a.id)
+                            && rel.generation == 0
+                            && let Some(constraint) =
+                                pre_state.constraints.get(&(a.id.clone(), name.clone()))
+                            && pre_state
+                                .baseline_constraints
+                                .contains(&(a.id.clone(), name.clone()))
+                        {
+                            violations.push(Violation {
+                                source_range: None,
+                                rule_id: "destructive-object-drop",
+                                object_kind: ObjectKind::Table,
+                                object_name: format!("{}.{}", a.id, name),
+                                tier: ViolationTier::Tier2,
+                                reason: format!(
+                                    "Dropping baseline {:?} constraint '{}' on {} removes a data integrity or key guarantee",
+                                    constraint.kind, name, a.id
+                                ),
+                                recipe: "Verify no application queries, foreign keys, or logical replication consumers rely on this constraint before dropping it.",
+                                dedup_key: None,
+                                sql: None,
+                            });
+                        }
+                    }
+                    AlterTableActionMutation::DropNotNull { column } => {
+                        if let Some(rel) = pre_state.relations.get(&a.id)
+                            && rel.generation == 0
+                            && !rel.migration_added_columns.contains(column)
+                            && rel.get_column(column).is_some_and(|c| !c.is_nullable)
+                        {
+                            violations.push(Violation {
+                                source_range: None,
+                                rule_id: "destructive-object-drop",
+                                object_kind: ObjectKind::Table,
+                                object_name: a.id.column_name(column),
+                                tier: ViolationTier::Tier2,
+                                reason: format!(
+                                    "Dropping NOT NULL from baseline column {}.{} allows NULL values that existing application consumers may not handle",
+                                    a.id, column
+                                ),
+                                recipe: "Ensure all downstream application readers and deserializers handle NULL values for this column before dropping NOT NULL.",
+                                dedup_key: None,
+                                sql: None,
+                            });
+                        }
+                    }
+                    _ => {}
+                },
+                Mutation::AlterType(a) => match &a.action {
+                    AlterTypeActionMutation::RenameValue {
+                        old_value: from,
+                        new_value: to,
+                    }
+                    | AlterTypeActionMutation::RenameAttribute {
+                        old_name: from,
+                        new_name: to,
+                        ..
+                    } => {
+                        if let Some(ty) = pre_state.types.get(&a.id)
+                            && ty.generation == 0
+                        {
+                            violations.push(Violation {
+                                source_range: None,
+                                rule_id: "backwards-incompatible-rename",
+                                object_kind: ObjectKind::Type,
+                                object_name: a.id.to_string(),
+                                tier: ViolationTier::Tier2,
+                                reason: format!(
+                                    "Renaming baseline type member '{}' to '{}' on {} breaks running application instances expecting the old name",
+                                    from, to, a.id
+                                ),
+                                recipe: "Add the new enum value or attribute first, update application code to use the new name, and retire the old name after rollout completes.",
+                                dedup_key: None,
+                                sql: None,
+                            });
+                        }
+                    }
+                    _ => {}
+                },
+                Mutation::DropView(d) => {
+                    for id in &d.ids {
+                        if let Some(rel) = pre_state.relations.get(id)
+                            && rel.generation == 0
+                        {
+                            violations.push(Violation {
+                                source_range: None,
+                                rule_id: "destructive-object-drop",
+                                object_kind: ObjectKind::View,
+                                object_name: id.to_string(),
+                                tier: ViolationTier::Tier2,
+                                reason: format!(
+                                    "Dropping baseline view {} removes a queryable relation that application code may depend on",
+                                    id
+                                ),
+                                recipe: "Verify all application queries have stopped reading from this view before dropping it.",
+                                dedup_key: None,
+                                sql: None,
+                            });
+                        }
+                    }
+                }
+                Mutation::DropMaterializedView(d) => {
+                    for id in &d.ids {
+                        if let Some(rel) = pre_state.relations.get(id)
+                            && rel.generation == 0
+                        {
+                            let object_kind = if matches!(
+                                rel.kind,
+                                crate::_internal::model::relation::RelationKind::MaterializedView
+                            ) {
+                                ObjectKind::MaterializedView
+                            } else {
+                                ObjectKind::View
+                            };
+                            violations.push(Violation {
+                                source_range: None,
+                                rule_id: "destructive-object-drop",
+                                object_kind,
+                                object_name: id.to_string(),
+                                tier: ViolationTier::Tier2,
+                                reason: format!(
+                                    "Dropping baseline view {} removes a queryable relation that application code may depend on",
+                                    id
+                                ),
+                                recipe: "Verify all application queries have stopped reading from this view before dropping it.",
+                                dedup_key: None,
+                                sql: None,
+                            });
+                        }
+                    }
+                }
+                Mutation::DropFunction(_)
+                | Mutation::DropProcedure(_)
+                | Mutation::DropAggregate(_)
+                | Mutation::DropRoutine(_) => {
+                    let mut dropped_baseline: Vec<crate::_internal::ast::identifiers::ObjectId> = pre_state
+                        .functions
+                        .keys()
+                        .filter(|id| {
+                            state.baseline_functions.contains(*id)
+                                && !matches!(
+                                    state.local.functions.get(*id),
+                                    Some(crate::_internal::model::function::FunctionOverlay::Present(_))
+                                )
+                        })
+                        .cloned()
+                        .collect();
+                    dropped_baseline.sort();
+                    for id in dropped_baseline {
+                        violations.push(Violation {
+                            source_range: None,
+                            rule_id: "destructive-object-drop",
+                            object_kind: ObjectKind::Function,
+                            object_name: id.to_string(),
+                            tier: ViolationTier::Tier2,
+                            reason: format!(
+                                "Dropping baseline routine {} may break application callers or external triggers",
+                                id
+                            ),
+                            recipe: "Verify all application callers and external jobs have stopped invoking this routine before dropping it.",
+                            dedup_key: None,
+                            sql: None,
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
         violations
     }
 }
@@ -880,11 +1170,14 @@ impl Rule for TypeChangeRewriteRule {
 
             if !is_safe {
                 let tier1_threshold = config.rule_tier1_threshold(self.id());
+                let tier2_threshold = config.rule_tier2_threshold(self.id());
 
                 let tier = if rows >= tier1_threshold {
                     ViolationTier::Tier1
-                } else {
+                } else if rows >= tier2_threshold {
                     ViolationTier::Tier2
+                } else {
+                    ViolationTier::Tier3
                 };
 
                 if is_type_change_lossy(&old_type_str, ty, state.builtin_types()) {
@@ -959,8 +1252,10 @@ impl Rule for TypeChangeRewriteRule {
                     let rows = rows.unwrap_or(config.default_rows);
                     let tier = if rows >= config.rule_tier1_threshold(self.id()) {
                         ViolationTier::Tier1
-                    } else {
+                    } else if rows >= config.rule_tier2_threshold(self.id()) {
                         ViolationTier::Tier2
+                    } else {
+                        ViolationTier::Tier3
                     };
                     let lossy = is_type_change_lossy(old_type, data_type, state.builtin_types());
                     violations.push(Violation {

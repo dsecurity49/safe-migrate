@@ -153,7 +153,10 @@ pub(super) fn populate_cache_from_client(
         }
     }
 
-    cache.triggers = load_triggers(client, &schema_values, schema_filter_with_fk)?;
+    let (triggers, trigger_timing_events) =
+        load_triggers(client, &schema_values, schema_filter_with_fk)?;
+    cache.triggers = triggers;
+    cache.trigger_timing_events = trigger_timing_events;
     coverage.record(CatalogFamily::Triggers);
 
     cache.constraints = load_constraints(client, &schema_values, schema_filter_with_fk)?;
@@ -166,8 +169,14 @@ pub(super) fn populate_cache_from_client(
     cache.default_sequence_dependencies =
         load_default_sequence_dependencies(client, &schema_values, schema_filter_with_fk)?;
 
-    cache.foreign_keys =
+    let (foreign_keys, cascade_fks) =
         load_foreign_keys(client, schemas, &schema_values, schema_filter_n1_or_n2)?;
+    for (table_id, cname) in cascade_fks {
+        if let Some(rel) = cache.relations.get_mut(&table_id) {
+            rel.on_delete_cascade_fks.insert(cname);
+        }
+    }
+    cache.foreign_keys = foreign_keys;
 
     cache.inheritances = load_inheritances(client, &schema_values)?;
     cache.index_attachments = load_index_attachments(client, &schema_values)?;

@@ -146,7 +146,9 @@ impl AnalysisState {
             if rel_state.is_fk_dependency {
                 baseline_fk_dependencies.insert(id.clone());
             }
-            relations.insert(id.clone(), RelationOverlay::Present(rel_state.clone()));
+            let mut hydrated_rel = rel_state.clone();
+            hydrated_rel.migration_added_columns.clear();
+            relations.insert(id.clone(), RelationOverlay::Present(hydrated_rel));
             baseline_relations.insert(id.clone());
         }
 
@@ -323,6 +325,12 @@ impl AnalysisState {
             })
             .collect();
         let baseline_sequences = cache.sequences.keys().cloned().collect();
+        let baseline_functions: HashSet<ObjectId> = cache.functions.keys().cloned().collect();
+        let baseline_constraints: HashSet<(ObjectId, String)> = cache
+            .constraints
+            .iter()
+            .map(|c| (c.table_id.clone(), c.name.clone()))
+            .collect();
         let scoped_external_dependencies =
             cache.scoped_external_dependencies.iter().cloned().collect();
         let external_referencing_schemas =
@@ -587,6 +595,11 @@ impl AnalysisState {
                     table_id: t.table_id.clone(),
                     function_id: t.function_id.clone(),
                     row_level: t.row_level,
+                    timing_event_mask: cache
+                        .trigger_timing_events
+                        .get(&trigger_key)
+                        .copied()
+                        .unwrap_or(0),
                     parent_trigger_id: t.parent_trigger_id.clone(),
                     enabled_mode: t.enabled_mode,
                     generation: 0,
@@ -699,6 +712,8 @@ impl AnalysisState {
             baseline_foreign_keys,
             baseline_fk_dependencies,
             baseline_sequences,
+            baseline_functions,
+            baseline_constraints,
             scoped_external_dependencies,
             external_referencing_schemas,
             co_dropped_objects: HashSet::new(),

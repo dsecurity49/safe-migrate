@@ -652,6 +652,10 @@ pub(crate) struct RelationState {
     /// TOAST presence depends on its column types).
     #[serde(default)]
     pub has_toast_table: Option<bool>,
+    #[serde(skip)]
+    pub migration_added_columns: HashSet<String>,
+    #[serde(skip)]
+    pub on_delete_cascade_fks: HashSet<String>,
 }
 
 fn columns_are_complete() -> bool {
@@ -699,6 +703,8 @@ impl Default for RelationState {
             of_type: None,
             columns_complete: true,
             has_toast_table: None,
+            migration_added_columns: HashSet::new(),
+            on_delete_cascade_fks: HashSet::new(),
         }
     }
 }
@@ -763,6 +769,8 @@ impl RelationState {
             of_type: None,
             columns_complete: true,
             has_toast_table: None,
+            migration_added_columns: HashSet::new(),
+            on_delete_cascade_fks: HashSet::new(),
         }
     }
 
@@ -819,6 +827,7 @@ impl RelationState {
                         !(*not_null || is_serial),
                         normalized_default,
                     ));
+                    self.migration_added_columns.insert(name.clone());
                     self.column_inheritance.insert(
                         name.clone(),
                         ColumnInheritance {
@@ -830,6 +839,7 @@ impl RelationState {
             }
             ColumnAction::Drop { name } => {
                 self.columns.retain(|c| c.name != *name);
+                self.migration_added_columns.remove(name);
                 self.column_inheritance.remove(name);
                 self.identity_columns.remove(name);
                 self.generated_columns.remove(name);
@@ -841,6 +851,9 @@ impl RelationState {
                     && !self.columns.iter().any(|c| c.name == *to)
                 {
                     self.columns[pos].name = to.clone();
+                    if self.migration_added_columns.remove(from) {
+                        self.migration_added_columns.insert(to.clone());
+                    }
                     if let Some(provenance) = self.column_inheritance.remove(from) {
                         self.column_inheritance.insert(to.clone(), provenance);
                     }

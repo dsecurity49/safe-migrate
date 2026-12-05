@@ -163,6 +163,7 @@ impl Resolver {
                 to_table: Self::resolve_relation_lookup_name(&foreign_key.references, state),
                 from_columns: foreign_key.from_columns.clone(),
                 to_columns: foreign_key.to_columns.clone(),
+                on_delete_cascade: foreign_key.on_delete_cascade,
             })
             .collect();
         let is_temporary = matches!(persistence, PersistenceMutation::Temporary);
@@ -205,17 +206,27 @@ impl Resolver {
 
     /// Resolve ALTER TABLE actions in order; missing targets and RENAMEs are separate.
     pub(super) fn resolve_alter_table(
-        name: &QualifiedName,
+        table_name: &QualifiedName,
         only: bool,
         if_exists: bool,
         actions: &[AlterTableActionFact],
         state: &AnalysisState,
     ) -> Vec<Mutation> {
-        let id = Self::resolve_relation_lookup_name(name, state);
+        let id = Self::resolve_relation_lookup_name(table_name, state);
         let mut mutations = Vec::with_capacity(actions.len());
         if !if_exists {
             mutations.extend(Self::unresolved_reference(ObjectKind::Table, &id, state));
         }
+        let mut tracked_columns: std::collections::HashSet<String> =
+            match state.local.relations.get(&id) {
+                Some(crate::_internal::model::relation::RelationOverlay::Present(rel))
+                    if !state.baseline_relation_is_known(&id) || !rel.columns.is_empty() =>
+                {
+                    rel.columns.iter().map(|c| c.name.clone()).collect()
+                }
+                _ => std::collections::HashSet::new(),
+            };
+        let mut deferred_inline_fks: Vec<AlterTableActionFact> = Vec::new();
         for action_fact in actions {
             let action = match action_fact {
                 AlterTableActionFact::AddColumn {
@@ -228,33 +239,73 @@ impl Resolver {
                     identity_sequence,
                     generated_expr,
                     generated_expr_sql,
-                } => AlterTableActionMutation::AddColumn {
-                    name: name.clone(),
-                    ty: ty.clone(),
-                    if_not_exists: *if_not_exists,
-                    not_null: *not_null,
-                    default: default.clone(),
-                    depends_on: None,
-                    generation: *generation,
-                    identity_sequence: identity_sequence
-                        .as_ref()
-                        .map(|options| Self::resolve_identity_sequence_options(options, state)),
-                    generated_expr: generated_expr.clone(),
-                    generated_expr_sql: generated_expr_sql.clone(),
-                },
+                    inline_constraints,
+                } => {
+                    let already_exists = tracked_columns.contains(name);
+                    tracked_columns.insert(name.clone());
+                    mutations.push(Mutation::AlterTable(AlterTable {
+                        id: id.clone(),
+                        only,
+                        if_exists,
+                        action: AlterTableActionMutation::AddColumn {
+                            name: name.clone(),
+                            ty: ty.clone(),
+                            if_not_exists: *if_not_exists,
+                            not_null: *not_null,
+                            default: default.clone(),
+                            depends_on: None,
+                            generation: *generation,
+                            identity_sequence: identity_sequence.as_ref().map(|options| {
+                                Self::resolve_identity_sequence_options(options, state)
+                            }),
+                            generated_expr: generated_expr.clone(),
+                            generated_expr_sql: generated_expr_sql.clone(),
+                        },
+                    }));
+                    if !(*if_not_exists && already_exists) && !inline_constraints.is_empty() {
+                        let mut immediate_inlines = Vec::new();
+                        for ic in inline_constraints {
+                            if matches!(ic, AlterTableActionFact::AddForeignKey { .. }) {
+                                deferred_inline_fks.push(ic.clone());
+                            } else {
+                                immediate_inlines.push(ic.clone());
+                            }
+                        }
+                        if !immediate_inlines.is_empty() {
+                            for inline in Self::resolve_alter_table(
+                                table_name,
+                                only,
+                                true,
+                                &immediate_inlines,
+                                state,
+                            ) {
+                                mutations.push(inline);
+                            }
+                        }
+                    }
+                    continue;
+                }
                 AlterTableActionFact::DropColumn {
                     name,
                     if_exists,
                     cascade,
-                } => AlterTableActionMutation::DropColumn {
-                    name: name.clone(),
-                    if_exists: *if_exists,
-                    cascade: *cascade,
-                },
+                } => {
+                    tracked_columns.remove(name);
+                    AlterTableActionMutation::DropColumn {
+                        name: name.clone(),
+                        if_exists: *if_exists,
+                        cascade: *cascade,
+                    }
+                }
                 AlterTableActionFact::RenameColumn { from, to } => {
+                    let from_name = from.resolve();
+                    let to_name = to.resolve();
+                    if tracked_columns.remove(&from_name) {
+                        tracked_columns.insert(to_name.clone());
+                    }
                     AlterTableActionMutation::RenameColumn {
-                        from: from.resolve(),
-                        to: to.resolve(),
+                        from: from_name,
+                        to: to_name,
                     }
                 }
                 AlterTableActionFact::RenameTo { new_name } => {
@@ -279,6 +330,7 @@ impl Resolver {
                     from_columns,
                     to_columns,
                     not_valid,
+                    on_delete_cascade,
                 } => {
                     let to_table = Self::resolve_relation_lookup_name(references, state);
                     AlterTableActionMutation::AddForeignKey {
@@ -287,6 +339,7 @@ impl Resolver {
                         from_columns: from_columns.clone(),
                         to_columns: to_columns.clone(),
                         not_valid: *not_valid,
+                        on_delete_cascade: *on_delete_cascade,
                     }
                 }
                 AlterTableActionFact::AlterConstraint { name, deferrable } => {
@@ -586,6 +639,13 @@ impl Resolver {
                 if_exists,
                 action,
             }));
+        }
+        if !deferred_inline_fks.is_empty() {
+            for inline in
+                Self::resolve_alter_table(table_name, only, true, &deferred_inline_fks, state)
+            {
+                mutations.push(inline);
+            }
         }
         mutations
     }

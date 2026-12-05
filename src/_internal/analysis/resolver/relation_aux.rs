@@ -926,11 +926,15 @@ impl Resolver {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn resolve_create_policy(
         name: &str,
         table: &QualifiedName,
         permissive: bool,
         command: &PolicyCommand,
+        roles: &[crate::_internal::analysis::facts::RoleFact],
+        using_columns: &Option<Vec<String>>,
+        check_columns: &Option<Vec<String>>,
         semantics_complete: bool,
         state: &AnalysisState,
     ) -> Mutation {
@@ -939,7 +943,21 @@ impl Resolver {
             table: Self::resolve_relation_lookup_name(table, state),
             permissive,
             command: command.clone(),
+            roles: roles.to_vec(),
+            using_columns: using_columns.clone(),
+            check_columns: check_columns.clone(),
             semantics_complete,
+        })
+    }
+
+    pub(super) fn resolve_alter_policy(
+        fact: &crate::_internal::analysis::facts::AlterPolicyFact,
+        state: &AnalysisState,
+    ) -> Mutation {
+        Mutation::AlterPolicy(crate::_internal::analysis::mutations::AlterPolicyMutation {
+            name: fact.name.clone(),
+            table: Self::resolve_relation_lookup_name(&fact.table, state),
+            action: fact.action.clone(),
         })
     }
 
@@ -947,20 +965,64 @@ impl Resolver {
         name: &str,
         table: &QualifiedName,
         if_exists: bool,
+        cascade: bool,
         state: &AnalysisState,
     ) -> Mutation {
         Mutation::DropPolicy(DropPolicyMutation {
             name: name.to_string(),
             table: Self::resolve_relation_lookup_name(table, state),
             if_exists,
+            cascade,
         })
     }
 
+    pub(super) fn resolve_create_rule(
+        fact: &crate::_internal::analysis::facts::CreateRuleFact,
+        state: &AnalysisState,
+    ) -> Mutation {
+        Mutation::CreateRule(crate::_internal::analysis::mutations::CreateRuleMutation {
+            name: fact.name.clone(),
+            table: Self::resolve_relation_lookup_name(&fact.table, state),
+            or_replace: fact.or_replace,
+            event: fact.event,
+            is_instead: fact.is_instead,
+            has_where: fact.has_where,
+        })
+    }
+
+    pub(super) fn resolve_alter_rule(
+        fact: &crate::_internal::analysis::facts::AlterRuleFact,
+        state: &AnalysisState,
+    ) -> Mutation {
+        Mutation::AlterRule(crate::_internal::analysis::mutations::AlterRuleMutation {
+            name: fact.name.clone(),
+            table: Self::resolve_relation_lookup_name(&fact.table, state),
+            new_name: fact.new_name.clone(),
+        })
+    }
+
+    pub(super) fn resolve_drop_rule(
+        fact: &crate::_internal::analysis::facts::DropRuleFact,
+        state: &AnalysisState,
+    ) -> Mutation {
+        Mutation::DropRule(crate::_internal::analysis::mutations::DropRuleMutation {
+            name: fact.name.clone(),
+            table: Self::resolve_relation_lookup_name(&fact.table, state),
+            if_exists: fact.if_exists,
+            cascade: fact.cascade,
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn resolve_create_trigger(
         name: &str,
         table: &QualifiedName,
         function: &Option<QualifiedName>,
         row_level: bool,
+        timing_event_mask: u8,
+        or_replace: bool,
+        update_of_columns: &[String],
+        when_columns: &[String],
         state: &AnalysisState,
     ) -> Mutation {
         let Some(function) = function else {
@@ -972,6 +1034,10 @@ impl Resolver {
             table: Self::resolve_relation_lookup_name(table, state),
             function_id,
             row_level,
+            timing_event_mask,
+            or_replace,
+            update_of_columns: update_of_columns.to_vec(),
+            when_columns: when_columns.to_vec(),
         })
     }
 
@@ -991,13 +1057,159 @@ impl Resolver {
     pub(super) fn resolve_alter_trigger(
         name: &str,
         table: &QualifiedName,
-        new_name: &str,
+        action: &crate::_internal::analysis::facts::AlterTriggerActionFact,
         state: &AnalysisState,
     ) -> Mutation {
-        Mutation::RenameTrigger(RenameTriggerMutation {
-            name: name.to_string(),
-            table: Self::resolve_relation_lookup_name(table, state),
-            new_name: new_name.to_string(),
+        let table_id = Self::resolve_relation_lookup_name(table, state);
+        match action {
+            crate::_internal::analysis::facts::AlterTriggerActionFact::RenameTo(new_name) => {
+                Mutation::RenameTrigger(RenameTriggerMutation {
+                    name: name.to_string(),
+                    table: table_id,
+                    new_name: new_name.clone(),
+                })
+            }
+            crate::_internal::analysis::facts::AlterTriggerActionFact::DependsOnExtension(ext) => {
+                Mutation::AlterTriggerExtensionDependency(
+                    crate::_internal::analysis::mutations::AlterTriggerExtensionDependencyMutation {
+                        name: name.to_string(),
+                        table: table_id,
+                        extension: ext.clone(),
+                        is_no: false,
+                    },
+                )
+            }
+            crate::_internal::analysis::facts::AlterTriggerActionFact::NoDependsOnExtension(
+                ext,
+            ) => Mutation::AlterTriggerExtensionDependency(
+                crate::_internal::analysis::mutations::AlterTriggerExtensionDependencyMutation {
+                    name: name.to_string(),
+                    table: table_id,
+                    extension: ext.clone(),
+                    is_no: true,
+                },
+            ),
+        }
+    }
+
+    pub(super) fn resolve_create_event_trigger(
+        fact: &crate::_internal::analysis::facts::CreateEventTriggerFact,
+        state: &AnalysisState,
+    ) -> Mutation {
+        Mutation::CreateEventTrigger(
+            crate::_internal::analysis::mutations::CreateEventTriggerMutation {
+                name: fact.name.clone(),
+                event: fact.event.clone(),
+                function_id: Self::resolve_routine_lookup_name(&fact.function, &[], state),
+            },
+        )
+    }
+
+    pub(super) fn resolve_alter_event_trigger(
+        fact: &crate::_internal::analysis::facts::AlterEventTriggerFact,
+    ) -> Mutation {
+        Mutation::AlterEventTrigger(
+            crate::_internal::analysis::mutations::AlterEventTriggerMutation {
+                name: fact.name.clone(),
+                action: fact.action.clone(),
+            },
+        )
+    }
+
+    pub(super) fn resolve_drop_event_trigger(
+        fact: &crate::_internal::analysis::facts::DropEventTriggerFact,
+    ) -> Mutation {
+        Mutation::DropEventTrigger(
+            crate::_internal::analysis::mutations::DropEventTriggerMutation {
+                name: fact.name.clone(),
+                if_exists: fact.if_exists,
+                cascade: fact.cascade,
+            },
+        )
+    }
+
+    pub(super) fn resolve_create_access_method(
+        fact: &crate::_internal::analysis::facts::CreateAccessMethodFact,
+        state: &AnalysisState,
+    ) -> Mutation {
+        Mutation::CreateAccessMethod(
+            crate::_internal::analysis::mutations::CreateAccessMethodMutation {
+                name: fact.name.clone(),
+                method_type: fact.method_type,
+                handler_id: Self::resolve_routine_lookup_name(
+                    &fact.handler,
+                    &["internal".to_string()],
+                    state,
+                ),
+            },
+        )
+    }
+
+    pub(super) fn resolve_drop_access_method(
+        fact: &crate::_internal::analysis::facts::DropAccessMethodFact,
+    ) -> Mutation {
+        Mutation::DropAccessMethod(
+            crate::_internal::analysis::mutations::DropAccessMethodMutation {
+                name: fact.name.clone(),
+                if_exists: fact.if_exists,
+                cascade: fact.cascade,
+            },
+        )
+    }
+
+    pub(super) fn resolve_create_tablespace(
+        fact: &crate::_internal::analysis::facts::CreateTablespaceFact,
+    ) -> Mutation {
+        Mutation::CreateTablespace(
+            crate::_internal::analysis::mutations::CreateTablespaceMutation {
+                name: fact.name.clone(),
+                owner: fact.owner.clone(),
+                location: fact.location.clone(),
+            },
+        )
+    }
+
+    pub(super) fn resolve_alter_tablespace(
+        fact: &crate::_internal::analysis::facts::AlterTablespaceFact,
+    ) -> Mutation {
+        Mutation::AlterTablespace(
+            crate::_internal::analysis::mutations::AlterTablespaceMutation {
+                name: fact.name.clone(),
+                action: fact.action.clone(),
+            },
+        )
+    }
+
+    pub(super) fn resolve_drop_tablespace(
+        fact: &crate::_internal::analysis::facts::DropTablespaceFact,
+    ) -> Mutation {
+        Mutation::DropTablespace(
+            crate::_internal::analysis::mutations::DropTablespaceMutation {
+                name: fact.name.clone(),
+                if_exists: fact.if_exists,
+            },
+        )
+    }
+
+    pub(super) fn resolve_cluster(
+        fact: &crate::_internal::analysis::facts::ClusterFact,
+        state: &AnalysisState,
+    ) -> Mutation {
+        Mutation::Cluster(crate::_internal::analysis::mutations::ClusterMutation {
+            table: fact
+                .table
+                .as_ref()
+                .map(|t| Self::resolve_relation_lookup_name(t, state)),
+            index_name: fact.index_name.clone(),
+            verbose: fact.verbose,
+        })
+    }
+
+    pub(super) fn resolve_alter_system(
+        fact: &crate::_internal::analysis::facts::AlterSystemFact,
+    ) -> Mutation {
+        Mutation::AlterSystem(crate::_internal::analysis::mutations::AlterSystemMutation {
+            action: fact.action.clone(),
         })
     }
 

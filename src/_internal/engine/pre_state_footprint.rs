@@ -50,6 +50,9 @@ pub(crate) fn for_mutation(
                         }
                     }
                 }
+                AlterTableActionMutation::DropConstraint { name, .. } => {
+                    reads.constraints.insert((alter.id.clone(), name.clone()));
+                }
                 _ => {}
             }
         }
@@ -222,7 +225,7 @@ pub(crate) fn for_mutation(
         Mutation::AlterRoutine(alter) => {
             reads.functions.insert(alter.id.clone());
         }
-        Mutation::DropRoutine(_) => {
+        Mutation::DropRoutine(_) | Mutation::DropAggregate(_) => {
             reads.functions.require_all();
         }
         Mutation::AlterStatistics(_) | Mutation::DropStatistics(_) => {
@@ -235,7 +238,14 @@ pub(crate) fn for_mutation(
         | Mutation::CreateMaterializedView(_)
         | Mutation::AlterViewFamily(_)
         | Mutation::CreatePolicy(_)
+        | Mutation::AlterPolicy(_)
         | Mutation::DropPolicy(_)
+        | Mutation::CreateRule(_)
+        | Mutation::AlterRule(_)
+        | Mutation::DropRule(_)
+        | Mutation::AlterDefaultPrivileges(_)
+        | Mutation::ReassignOwned(_)
+        | Mutation::DropOwned(_)
         | Mutation::CreateTrigger(_)
         | Mutation::DropTrigger(_)
         | Mutation::RenameTrigger(_)
@@ -268,7 +278,6 @@ pub(crate) fn for_mutation(
         | Mutation::CreateProcedure(_)
         | Mutation::CreateAggregate(_)
         | Mutation::AlterAggregate(_)
-        | Mutation::DropAggregate(_)
         | Mutation::CreatePublication(_)
         | Mutation::AlterPublication(_)
         | Mutation::DropPublication(_)
@@ -289,8 +298,59 @@ pub(crate) fn for_mutation(
         | Mutation::CreateCast(_)
         | Mutation::DropCast(_)
         | Mutation::CreateStatistics(_)
-        | Mutation::Analyze(_)
-        | Mutation::Vacuum { .. } => {}
+        | Mutation::Analyze(_) => {}
+        Mutation::Vacuum {
+            is_full: true,
+            table_id: Some(id),
+        }
+        | Mutation::Cluster(crate::_internal::analysis::mutations::ClusterMutation {
+            table: Some(id),
+            ..
+        }) => {
+            reads.relations.insert(id.clone());
+            for child in state.local.graph.partition_descendants(id) {
+                reads.relations.insert(child);
+            }
+        }
+        Mutation::Cluster(_)
+        | Mutation::AlterTriggerExtensionDependency(_)
+        | Mutation::CreateAccessMethod(_)
+        | Mutation::DropAccessMethod(_)
+        | Mutation::CreateTablespace(_)
+        | Mutation::AlterTablespace(_)
+        | Mutation::DropTablespace(_)
+        | Mutation::CreateEventTrigger(_)
+        | Mutation::AlterEventTrigger(_)
+        | Mutation::DropEventTrigger(_)
+        | Mutation::AlterSystem(_) => {}
+        Mutation::Vacuum { .. } => {}
+        Mutation::Dml(dml) => {
+            reads.relations.insert(dml.target_id.clone());
+            let mut visited = HashSet::from([dml.target_id.clone()]);
+            let mut queue = std::collections::VecDeque::from([dml.target_id.clone()]);
+            while let Some(curr) = queue.pop_front() {
+                for edge in state.local.graph.edges() {
+                    if edge.referenced == curr {
+                        match &edge.kind {
+                            crate::_internal::analysis::graph::DependencyKind::IndexOnRelation {
+                                ..
+                            } => {
+                                reads.indexes.insert(edge.dependent.clone());
+                            }
+                            crate::_internal::analysis::graph::DependencyKind::ForeignKey {
+                                ..
+                            } => {
+                                reads.relations.insert(edge.dependent.clone());
+                                if visited.insert(edge.dependent.clone()) {
+                                    queue.push_back(edge.dependent.clone());
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        }
     }
 
     reads

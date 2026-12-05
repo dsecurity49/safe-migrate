@@ -84,7 +84,11 @@ pub(crate) enum Mutation {
     AlterViewFamily(AlterViewFamily),
     CreateIndex(CreateIndex),
     CreatePolicy(CreatePolicyMutation),
+    AlterPolicy(AlterPolicyMutation),
     DropPolicy(DropPolicyMutation),
+    CreateRule(CreateRuleMutation),
+    AlterRule(AlterRuleMutation),
+    DropRule(DropRuleMutation),
     CreateTrigger(CreateTriggerMutation),
     DropTrigger(DropTriggerMutation),
     RenameTrigger(RenameTriggerMutation),
@@ -196,6 +200,20 @@ pub(crate) enum Mutation {
         local: bool,
         is_session_auth: bool,
     },
+    AlterDefaultPrivileges(AlterDefaultPrivilegesMutation),
+    ReassignOwned(ReassignOwnedMutation),
+    DropOwned(DropOwnedMutation),
+    AlterTriggerExtensionDependency(AlterTriggerExtensionDependencyMutation),
+    CreateAccessMethod(CreateAccessMethodMutation),
+    DropAccessMethod(DropAccessMethodMutation),
+    CreateTablespace(CreateTablespaceMutation),
+    AlterTablespace(AlterTablespaceMutation),
+    DropTablespace(DropTablespaceMutation),
+    Cluster(ClusterMutation),
+    CreateEventTrigger(CreateEventTriggerMutation),
+    AlterEventTrigger(AlterEventTriggerMutation),
+    DropEventTrigger(DropEventTriggerMutation),
+    AlterSystem(AlterSystemMutation),
     Opaque(OpaqueMutation),
     Reindex {
         target: Option<ReindexTargetMutation>,
@@ -205,6 +223,7 @@ pub(crate) enum Mutation {
         table_id: Option<ObjectId>,
         is_full: bool,
     },
+    Dml(DmlMutation),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -259,7 +278,17 @@ pub(crate) struct CreatePolicyMutation {
     pub table: ObjectId,
     pub permissive: bool,
     pub command: crate::_internal::analysis::facts::PolicyCommand,
+    pub roles: Vec<crate::_internal::analysis::facts::RoleFact>,
+    pub using_columns: Option<Vec<String>>,
+    pub check_columns: Option<Vec<String>>,
     pub semantics_complete: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct AlterPolicyMutation {
+    pub name: String,
+    pub table: ObjectId,
+    pub action: crate::_internal::analysis::facts::AlterPolicyActionFact,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -267,6 +296,32 @@ pub(crate) struct DropPolicyMutation {
     pub name: String,
     pub table: ObjectId,
     pub if_exists: bool,
+    pub cascade: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct CreateRuleMutation {
+    pub name: String,
+    pub table: ObjectId,
+    pub or_replace: bool,
+    pub event: crate::_internal::analysis::facts::RuleEventFact,
+    pub is_instead: bool,
+    pub has_where: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct AlterRuleMutation {
+    pub name: String,
+    pub table: ObjectId,
+    pub new_name: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct DropRuleMutation {
+    pub name: String,
+    pub table: ObjectId,
+    pub if_exists: bool,
+    pub cascade: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -275,6 +330,83 @@ pub(crate) struct CreateTriggerMutation {
     pub table: ObjectId,
     pub function_id: ObjectId,
     pub row_level: bool,
+    pub timing_event_mask: u8,
+    pub or_replace: bool,
+    pub update_of_columns: Vec<String>,
+    pub when_columns: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct AlterTriggerExtensionDependencyMutation {
+    pub name: String,
+    pub table: ObjectId,
+    pub extension: String,
+    pub is_no: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct CreateAccessMethodMutation {
+    pub name: String,
+    pub method_type: crate::_internal::analysis::facts::AccessMethodTypeFact,
+    pub handler_id: ObjectId,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct DropAccessMethodMutation {
+    pub name: String,
+    pub if_exists: bool,
+    pub cascade: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct CreateTablespaceMutation {
+    pub name: String,
+    pub owner: Option<crate::_internal::analysis::facts::RoleFact>,
+    pub location: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct AlterTablespaceMutation {
+    pub name: String,
+    pub action: crate::_internal::analysis::facts::AlterTablespaceActionFact,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct DropTablespaceMutation {
+    pub name: String,
+    pub if_exists: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ClusterMutation {
+    pub table: Option<ObjectId>,
+    pub index_name: Option<String>,
+    pub verbose: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct CreateEventTriggerMutation {
+    pub name: String,
+    pub event: String,
+    pub function_id: ObjectId,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct AlterEventTriggerMutation {
+    pub name: String,
+    pub action: crate::_internal::analysis::facts::AlterEventTriggerActionFact,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct DropEventTriggerMutation {
+    pub name: String,
+    pub if_exists: bool,
+    pub cascade: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct AlterSystemMutation {
+    pub action: crate::_internal::analysis::facts::AlterRoleConfigActionFact,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -605,6 +737,7 @@ pub(crate) struct FkMutation {
     pub to_table: ObjectId,
     pub from_columns: Vec<String>,
     pub to_columns: Vec<String>,
+    pub on_delete_cascade: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -873,18 +1006,40 @@ pub(crate) struct DropSubscriptionMutation {
     pub if_exists: bool,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Default)]
 pub(crate) struct CreateRoleMutation {
     pub name: String,
     pub inherits: bool,
     pub can_login: bool,
+    pub is_superuser: bool,
+    pub can_create_db: bool,
+    pub can_create_role: bool,
+    pub can_replicate: bool,
+    pub can_bypass_rls: bool,
+    pub connection_limit: Option<i32>,
+    pub valid_until: Option<String>,
+    pub in_roles: Vec<crate::_internal::analysis::facts::RoleFact>,
+    pub role_members: Vec<crate::_internal::analysis::facts::RoleFact>,
+    pub admin_members: Vec<crate::_internal::analysis::facts::RoleFact>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Default)]
 pub(crate) struct AlterRoleMutation {
     pub name: crate::_internal::analysis::facts::RoleFact,
+    pub is_all_roles: bool,
+    pub in_database: Option<String>,
     pub inherits: Option<bool>,
+    pub can_login: Option<bool>,
+    pub is_superuser: Option<bool>,
+    pub can_create_db: Option<bool>,
+    pub can_create_role: Option<bool>,
+    pub can_replicate: Option<bool>,
+    pub can_bypass_rls: Option<bool>,
+    pub connection_limit: Option<i32>,
+    pub valid_until: Option<String>,
     pub rename_to: Option<String>,
+    pub group_membership: Option<crate::_internal::analysis::facts::AlterGroupMembershipActionFact>,
+    pub config_action: Option<crate::_internal::analysis::facts::AlterRoleConfigActionFact>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -897,12 +1052,35 @@ pub(crate) struct DropRoleMutation {
 pub(crate) enum ResolvedGrantTarget {
     Tables(Vec<ObjectId>),
     AllTablesInSchema(Vec<String>),
+    Sequences(Vec<ObjectId>),
+    AllSequencesInSchema(Vec<String>),
+    Functions(Vec<ObjectId>),
+    Procedures(Vec<ObjectId>),
+    Routines(Vec<ObjectId>),
+    AllFunctionsInSchema(Vec<String>),
+    AllProceduresInSchema(Vec<String>),
+    AllRoutinesInSchema(Vec<String>),
+    Schemas(Vec<String>),
+    Databases(Vec<String>),
+    Domains(Vec<ObjectId>),
+    Types(Vec<ObjectId>),
+    Tablespaces(Vec<String>),
+    ForeignDataWrappers(Vec<String>),
+    ForeignServers(Vec<String>),
+    Languages(Vec<String>),
+    LargeObjects(Vec<String>),
+    Parameters(Vec<String>),
+    PropertyGraphs(Vec<ObjectId>),
     Roles(Vec<ObjectId>),
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct GrantMutation {
     pub privileges: crate::_internal::analysis::facts::PrivilegeSpec,
+    pub column_privileges: Vec<(
+        crate::_internal::analysis::facts::PrivilegeFact,
+        Vec<String>,
+    )>,
     pub target: ResolvedGrantTarget,
     pub grantees: Vec<crate::_internal::analysis::facts::RoleFact>,
     pub with_grant_option: bool,
@@ -915,9 +1093,32 @@ pub(crate) struct RevokeMutation {
     pub grant_option_only: bool,
     pub role_option: Option<crate::_internal::analysis::facts::RoleMembershipOptionFact>,
     pub privileges: crate::_internal::analysis::facts::PrivilegeSpec,
+    pub column_privileges: Vec<(
+        crate::_internal::analysis::facts::PrivilegeFact,
+        Vec<String>,
+    )>,
     pub target: ResolvedGrantTarget,
     pub revokees: Vec<crate::_internal::analysis::facts::RoleFact>,
     pub granted_by: Option<crate::_internal::analysis::facts::RoleFact>,
+    pub cascade: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct AlterDefaultPrivilegesMutation {
+    pub for_roles: Vec<crate::_internal::analysis::facts::RoleFact>,
+    pub in_schemas: Vec<String>,
+    pub action: crate::_internal::analysis::facts::AlterDefaultPrivilegesActionFact,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ReassignOwnedMutation {
+    pub old_roles: Vec<crate::_internal::analysis::facts::RoleFact>,
+    pub new_role: crate::_internal::analysis::facts::RoleFact,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct DropOwnedMutation {
+    pub roles: Vec<crate::_internal::analysis::facts::RoleFact>,
     pub cascade: bool,
 }
 
@@ -987,6 +1188,7 @@ pub(crate) enum AlterTableActionMutation {
         from_columns: Vec<String>,
         to_columns: Vec<String>,
         not_valid: bool,
+        on_delete_cascade: bool,
     },
     AlterConstraint {
         name: Option<String>,
@@ -1250,4 +1452,33 @@ pub(crate) struct AnalyzeTargetMutation {
 pub(crate) struct AnalyzeMutation {
     pub options: Vec<crate::_internal::analysis::facts::AttributeFact>,
     pub targets: Vec<AnalyzeTargetMutation>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct DmlReferencedColumnMutation {
+    pub relation: ObjectId,
+    pub column: String,
+    pub candidate_group: Option<usize>,
+    pub shadowable: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct DmlMutation {
+    pub kind: crate::_internal::analysis::facts::DmlKind,
+    pub target_id: ObjectId,
+    pub only: bool,
+    pub target_is_cte: bool,
+    pub explicit_target_columns:
+        Option<Vec<crate::_internal::analysis::facts::DmlTargetColumnFact>>,
+    pub insert_source: Option<crate::_internal::analysis::facts::DmlInsertSourceFact>,
+    pub overriding: Option<crate::_internal::analysis::facts::DmlOverridingKind>,
+    pub on_conflict: Option<crate::_internal::analysis::facts::DmlOnConflictFact>,
+    pub assignments: Vec<crate::_internal::analysis::facts::DmlAssignmentFact>,
+    pub merge_actions: Vec<crate::_internal::analysis::facts::DmlMergeActionFact>,
+    pub has_where: bool,
+    pub where_is_const_false: bool,
+    pub where_expr_ir: Option<crate::_internal::analysis::expr_ir::ExprIr>,
+    pub has_from_or_using: bool,
+    pub predicate_target_columns: Vec<String>,
+    pub referenced_columns: Vec<DmlReferencedColumnMutation>,
 }

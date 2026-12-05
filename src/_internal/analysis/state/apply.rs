@@ -1,4 +1,5 @@
 use super::*;
+use crate::_internal::analysis::mutations::AlterTableActionMutation;
 
 impl AnalysisState {
     /// Apply one mutation, aborting the enclosing transaction on conflict. The
@@ -24,6 +25,50 @@ impl AnalysisState {
         let result = self.apply_inner(mutation, precomputed_cascade);
         if matches!(result, MutationResult::Conflict(_)) && !self.local.transactions.is_empty() {
             self.local.transaction_aborted = true;
+        } else if matches!(result, MutationResult::Applied) && self.in_transaction() {
+            match mutation {
+                Mutation::AlterTable(alter)
+                    if !matches!(
+                        alter.action,
+                        AlterTableActionMutation::ValidateConstraint { .. }
+                    ) =>
+                {
+                    self.local.push_undo(StateChange::TransactionTableActivity {
+                        id: alter.id.clone(),
+                        is_dml: false,
+                    });
+                }
+                Mutation::CreateIndex(ci) if !ci.concurrently => {
+                    self.local.push_undo(StateChange::TransactionTableActivity {
+                        id: ci.table.clone(),
+                        is_dml: false,
+                    });
+                }
+                Mutation::LockTable(lt) if lt.mode.blocks_writes() => {
+                    for target in &lt.targets {
+                        self.local.push_undo(StateChange::TransactionTableActivity {
+                            id: target.id.clone(),
+                            is_dml: false,
+                        });
+                    }
+                }
+                Mutation::Cluster(crate::_internal::analysis::mutations::ClusterMutation {
+                    table: Some(id),
+                    ..
+                }) => {
+                    self.local.push_undo(StateChange::TransactionTableActivity {
+                        id: id.clone(),
+                        is_dml: false,
+                    });
+                }
+                Mutation::Rename(rename) => {
+                    self.local.push_undo(StateChange::TransactionTableActivity {
+                        id: rename.new_id.clone(),
+                        is_dml: false,
+                    });
+                }
+                _ => {}
+            }
         }
         // Keep the derived dependency indexes inside their invariant boundary
         // while the state-delta migration is in progress. This is debug-only
@@ -52,7 +97,11 @@ impl AnalysisState {
             Mutation::AlterViewFamily(alter) => self.apply_alter_view_family(alter),
             Mutation::CreateIndex(create) => self.apply_create_index(create),
             Mutation::CreatePolicy(create_policy) => self.apply_create_policy(create_policy),
+            Mutation::AlterPolicy(alter_policy) => self.apply_alter_policy(alter_policy),
             Mutation::DropPolicy(drop_policy) => self.apply_drop_policy(drop_policy),
+            Mutation::CreateRule(create_rule) => self.apply_create_rule(create_rule),
+            Mutation::AlterRule(alter_rule) => self.apply_alter_rule(alter_rule),
+            Mutation::DropRule(drop_rule) => self.apply_drop_rule(drop_rule),
             Mutation::CreateTrigger(create_trigger) => self.apply_create_trigger(create_trigger),
             Mutation::DropTrigger(drop_trigger) => self.apply_drop_trigger(drop_trigger),
             Mutation::RenameTrigger(rename_trigger) => self.apply_rename_trigger(rename_trigger),
@@ -150,6 +199,22 @@ impl AnalysisState {
             Mutation::DropRole(role) => self.apply_drop_role(role),
             Mutation::Grant(grant) => self.apply_grant(grant),
             Mutation::Revoke(revoke) => self.apply_revoke(revoke),
+            Mutation::AlterDefaultPrivileges(adp) => self.apply_alter_default_privileges(adp),
+            Mutation::ReassignOwned(reassign) => self.apply_reassign_owned(reassign),
+            Mutation::DropOwned(drop_owned) => self.apply_drop_owned(drop_owned),
+            Mutation::AlterTriggerExtensionDependency(dep) => {
+                self.apply_alter_trigger_extension_dependency(dep)
+            }
+            Mutation::CreateAccessMethod(cam) => self.apply_create_access_method(cam),
+            Mutation::DropAccessMethod(dam) => self.apply_drop_access_method(dam),
+            Mutation::CreateTablespace(cts) => self.apply_create_tablespace(cts),
+            Mutation::AlterTablespace(ats) => self.apply_alter_tablespace(ats),
+            Mutation::DropTablespace(dts) => self.apply_drop_tablespace(dts),
+            Mutation::Cluster(cluster) => self.apply_cluster(cluster),
+            Mutation::CreateEventTrigger(cet) => self.apply_create_event_trigger(cet),
+            Mutation::AlterEventTrigger(aet) => self.apply_alter_event_trigger(aet),
+            Mutation::DropEventTrigger(det) => self.apply_drop_event_trigger(det),
+            Mutation::AlterSystem(asys) => self.apply_alter_system(asys),
             Mutation::CreateDatabase(create_database) => {
                 self.apply_create_database(create_database)
             }
@@ -160,6 +225,7 @@ impl AnalysisState {
                 target,
                 concurrently,
             } => self.apply_reindex(target, *concurrently),
+            Mutation::Dml(dml) => self.apply_dml(dml),
         }
     }
 }

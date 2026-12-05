@@ -117,6 +117,7 @@ impl AnalysisState {
         let resolved_table = self.local.graph.resolve_rename(table_id).clone();
         let mut has_unknown_view_dep = false;
         let mut dependent_exprs = Vec::new();
+        let mut predicate_exprs = Vec::new();
         for edge in self.local.graph.edges() {
             if !self.dependency_edge_is_current(edge) {
                 continue;
@@ -209,7 +210,7 @@ impl AnalysisState {
                     if let IndexPredicate::Parsed(ir) | IndexPredicate::Catalog(ir) =
                         &definition.predicate
                     {
-                        dependent_exprs.push(ir.clone());
+                        predicate_exprs.push(ir.clone());
                     }
                 }
                 _ => {}
@@ -245,11 +246,38 @@ impl AnalysisState {
                 dependent_exprs.push(ir);
             }
         }
-        for ir in &dependent_exprs {
+        for ir in dependent_exprs.iter().chain(&predicate_exprs) {
             if let Some(conflict) =
                 self.validate_dependent_expr_ir_on_set_type(&resolved_table, column, new_ty, ir)
             {
                 return Some(conflict);
+            }
+        }
+        let canonical_new_ty =
+            crate::_internal::analysis::resolver::Resolver::normalize_function_arg_type(
+                new_ty,
+                self.builtin_types(),
+            )
+            .render();
+        if canonical_new_ty != "boolean" && canonical_new_ty != "bool" {
+            for pred_ir in &predicate_exprs {
+                let is_direct_col_bool = match pred_ir {
+                    crate::_internal::analysis::expr_ir::ExprIr::ColumnRef(c) => c == column,
+                    crate::_internal::analysis::expr_ir::ExprIr::UnaryOp { op, expr }
+                        if op.eq_ignore_ascii_case("NOT") =>
+                    {
+                        matches!(
+                            expr.as_ref(),
+                            crate::_internal::analysis::expr_ir::ExprIr::ColumnRef(c) if c == column
+                        )
+                    }
+                    _ => false,
+                };
+                if is_direct_col_bool {
+                    return Some(MutationResult::conflict(format!(
+                        "argument of WHERE must be type boolean, not type {canonical_new_ty}"
+                    )));
+                }
             }
         }
         if has_unknown_view_dep {
@@ -597,6 +625,7 @@ impl AnalysisState {
                     from_columns,
                     to_columns,
                     not_valid,
+                    on_delete_cascade,
                 } => {
                     let constraint_name = constraint_name.clone().unwrap_or_else(|| {
                         self.next_generated_constraint_name_avoiding(
@@ -625,6 +654,12 @@ impl AnalysisState {
                             .pending_validation
                             .insert((alter.id.clone(), constraint_name.clone()));
                     }
+                    if *on_delete_cascade
+                        && let Some(RelationOverlay::Present(r)) =
+                            self.local.relations.get_mut(&alter.id)
+                    {
+                        r.on_delete_cascade_fks.insert(constraint_name.clone());
+                    }
                     let edge = DependencyEdge::new(
                         alter.id.clone(),
                         to_table.clone(),
@@ -643,6 +678,11 @@ impl AnalysisState {
                     self.clone_foreign_key_to_partition_descendants(&alter.id, &edge);
                 }
                 AlterTableActionMutation::DropConstraint { name, .. } => {
+                    if let Some(RelationOverlay::Present(r)) =
+                        self.local.relations.get_mut(&alter.id)
+                    {
+                        r.on_delete_cascade_fks.remove(name);
+                    }
                     self.snapshot_constraint(&alter.id, name);
                     let removed_constraint = self
                         .local
@@ -728,6 +768,14 @@ impl AnalysisState {
                         self.baseline_foreign_keys
                             .remove(&(alter.id.clone(), name.clone()));
                     }
+                    if self
+                        .baseline_constraints
+                        .contains(&(alter.id.clone(), name.clone()))
+                    {
+                        self.snapshot_baseline_constraints();
+                        self.baseline_constraints
+                            .remove(&(alter.id.clone(), name.clone()));
+                    }
                     self.snapshot_graph_full();
                     let resolution_graph = self.local.graph.clone();
                     self.local.graph.retain_edges(|e| {
@@ -783,6 +831,22 @@ impl AnalysisState {
                             .remove(&(alter.id.clone(), old_name.clone()));
                         self.baseline_foreign_keys
                             .insert((alter.id.clone(), new_name.clone()));
+                    }
+                    if self
+                        .baseline_constraints
+                        .contains(&(alter.id.clone(), old_name.clone()))
+                    {
+                        self.snapshot_baseline_constraints();
+                        self.baseline_constraints
+                            .remove(&(alter.id.clone(), old_name.clone()));
+                        self.baseline_constraints
+                            .insert((alter.id.clone(), new_name.clone()));
+                    }
+                    if let Some(RelationOverlay::Present(r)) =
+                        self.local.relations.get_mut(&alter.id)
+                        && r.on_delete_cascade_fks.remove(old_name)
+                    {
+                        r.on_delete_cascade_fks.insert(new_name.clone());
                     }
                     self.snapshot_graph_full();
                     self.local
@@ -1583,6 +1647,12 @@ impl AnalysisState {
         if matches!(alter.action, AlterTableActionMutation::DropColumn { .. })
             && !drop_column_constraints.is_empty()
         {
+            for (table_id, cname) in &drop_column_constraints {
+                self.snapshot_relation(table_id);
+                if let Some(RelationOverlay::Present(r)) = self.local.relations.get_mut(table_id) {
+                    r.on_delete_cascade_fks.remove(cname);
+                }
+            }
             self.remove_dropped_constraints(&HashSet::new(), &drop_column_constraints);
             self.snapshot_graph_full();
             let resolution_graph = self.local.graph.clone();

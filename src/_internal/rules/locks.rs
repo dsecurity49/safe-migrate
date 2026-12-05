@@ -180,7 +180,11 @@ fn mutation_targets_only_temporary_relations(mutation: &Mutation, pre_state: &Pr
         | Mutation::SetReloptions { id, .. }
         | Mutation::ResetReloptions { id, .. } => vec![id],
         Mutation::CreatePolicy(policy) => vec![&policy.table],
+        Mutation::AlterPolicy(policy) => vec![&policy.table],
         Mutation::DropPolicy(policy) => vec![&policy.table],
+        Mutation::CreateRule(rule) => vec![&rule.table],
+        Mutation::AlterRule(rule) => vec![&rule.table],
+        Mutation::DropRule(rule) => vec![&rule.table],
         Mutation::CreateTrigger(trigger) => vec![&trigger.table],
         Mutation::DropTrigger(trigger) => vec![&trigger.table],
         Mutation::RenameTrigger(trigger) => vec![&trigger.table],
@@ -291,6 +295,7 @@ fn lock_prediction_expected(mutation: &Mutation) -> bool {
         | Mutation::AlterStatistics(_)
         | Mutation::DropStatistics(_)
         | Mutation::Analyze(_)
+        | Mutation::Dml(_)
         | Mutation::CreatePublication(_)
         | Mutation::AlterPublication(_)
         | Mutation::DropPublication(_)
@@ -300,6 +305,24 @@ fn lock_prediction_expected(mutation: &Mutation) -> bool {
         | Mutation::CreateRole(_)
         | Mutation::AlterRole(_)
         | Mutation::DropRole(_)
+        | Mutation::AlterDefaultPrivileges(_)
+        | Mutation::ReassignOwned(_)
+        | Mutation::DropOwned(_)
+        | Mutation::AlterPolicy(_)
+        | Mutation::CreateRule(_)
+        | Mutation::AlterRule(_)
+        | Mutation::DropRule(_)
+        | Mutation::AlterTriggerExtensionDependency(_)
+        | Mutation::CreateAccessMethod(_)
+        | Mutation::DropAccessMethod(_)
+        | Mutation::CreateTablespace(_)
+        | Mutation::AlterTablespace(_)
+        | Mutation::DropTablespace(_)
+        | Mutation::Cluster(_)
+        | Mutation::CreateEventTrigger(_)
+        | Mutation::AlterEventTrigger(_)
+        | Mutation::DropEventTrigger(_)
+        | Mutation::AlterSystem(_)
         | Mutation::CreateDatabase(_)
         | Mutation::AlterDatabase(_)
         | Mutation::DropDatabase(_)
@@ -475,6 +498,20 @@ fn predict_locks(
             object_kind: ObjectKind::Table,
             object_name: table.to_string(),
             operation: "Running VACUUM FULL",
+            work: LockWork::TableRewrite,
+            targets: vec![LockTarget {
+                relation: table.clone(),
+                mode: LockModeFact::AccessExclusive,
+                role: LockTargetRole::Subject,
+            }],
+        }],
+        Mutation::Cluster(crate::_internal::analysis::mutations::ClusterMutation {
+            table: Some(table),
+            ..
+        }) => vec![LockPrediction {
+            object_kind: ObjectKind::Table,
+            object_name: table.to_string(),
+            operation: "Running CLUSTER",
             work: LockWork::TableRewrite,
             targets: vec![LockTarget {
                 relation: table.clone(),
