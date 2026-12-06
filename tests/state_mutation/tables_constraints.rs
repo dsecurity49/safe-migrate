@@ -986,7 +986,7 @@ fn test_state_storage_and_access_method() {
 }
 
 #[test]
-fn test_bug011_set_storage_multiple_spaces() {
+fn set_storage_with_multiple_spaces_applies_cleanly() {
     let engine = setup_engine();
     let mut state = setup_state();
 

@@ -319,7 +319,7 @@ fn rls_policy_and_rewrite_rule_lifecycle_and_validation() {
 }
 
 #[test]
-fn triggers_event_triggers_access_methods_tablespaces_cluster_and_alter_system() {
+fn trigger_column_validation_or_replace_and_extension_dependency() {
     let engine = setup_engine();
     let mut state = setup_state();
     engine
@@ -328,15 +328,7 @@ fn triggers_event_triggers_access_methods_tablespaces_cluster_and_alter_system()
             &mut state,
         )
         .unwrap();
-    if let Some(RelationOverlay::Present(rel)) = state
-        .local
-        .relations
-        .get_mut(&object_id("public", "large_events"))
-    {
-        rel.estimated_rows = Some(500_000);
-    }
 
-    // 1. Trigger with UPDATE OF and WHEN column validation + OR REPLACE + DEPENDS ON EXTENSION
     let trig_ok = engine
         .analyze(
             "CREATE FUNCTION tr_fn() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END; $$;
@@ -363,8 +355,19 @@ fn triggers_event_triggers_access_methods_tablespaces_cluster_and_alter_system()
         trig_bad_col.iter().any(|v| v.rule_id == "chain-conflict"),
         "expected trigger UPDATE OF missing_col to conflict: {trig_bad_col:?}"
     );
+}
 
-    // 2. Event trigger validation
+#[test]
+fn event_trigger_and_access_method_handler_validation() {
+    let engine = setup_engine();
+    let mut state = setup_state();
+    engine
+        .analyze(
+            "CREATE FUNCTION tr_fn() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END; $$;",
+            &mut state,
+        )
+        .unwrap();
+
     let evt_ok = engine
         .analyze(
             "CREATE FUNCTION evt_fn() RETURNS event_trigger LANGUAGE plpgsql AS $$ BEGIN END; $$;
@@ -391,7 +394,6 @@ fn triggers_event_triggers_access_methods_tablespaces_cluster_and_alter_system()
         "expected event trigger with non-event_trigger function to conflict: {evt_bad_ret:?}"
     );
 
-    // 3. Access method validation
     let am_ok = engine
         .analyze(
             "CREATE FUNCTION custom_idx_handler(internal) RETURNS index_am_handler LANGUAGE internal AS 'bthandler';
@@ -415,8 +417,26 @@ fn triggers_event_triggers_access_methods_tablespaces_cluster_and_alter_system()
         am_bad.iter().any(|v| v.rule_id == "chain-conflict"),
         "expected table AM with index_am_handler to conflict: {am_bad:?}"
     );
+}
 
-    // 4. SET TABLESPACE rewrite rule on large table
+#[test]
+fn tablespace_cluster_and_alter_system_rewrite_and_transaction_guards() {
+    let engine = setup_engine();
+    let mut state = setup_state();
+    engine
+        .analyze(
+            "CREATE TABLE large_events (id integer NOT NULL, payload text);",
+            &mut state,
+        )
+        .unwrap();
+    if let Some(RelationOverlay::Present(rel)) = state
+        .local
+        .relations
+        .get_mut(&object_id("public", "large_events"))
+    {
+        rel.estimated_rows = Some(500_000);
+    }
+
     let ts_violations = engine
         .analyze(
             "ALTER TABLE large_events SET TABLESPACE fast_ssd;",
@@ -431,7 +451,6 @@ fn triggers_event_triggers_access_methods_tablespaces_cluster_and_alter_system()
         "expected SET TABLESPACE on 500k-row table to emit Tier1 table-rewrite-access-method: {ts_violations:?}"
     );
 
-    // 5. CLUSTER validation and rewrite rule
     let cluster_no_idx = engine.analyze("CLUSTER large_events;", &mut state).unwrap();
     assert!(
         cluster_no_idx.iter().any(|v| v.rule_id == "chain-conflict"),
@@ -455,7 +474,6 @@ fn triggers_event_triggers_access_methods_tablespaces_cluster_and_alter_system()
         "expected CLUSTER on 500k-row table to emit Tier1 vacuum-full rewrite finding: {cluster_ok:?}"
     );
 
-    // 6. Tablespace & ALTER SYSTEM transaction block rejection
     let ts_in_tx = engine
         .analyze(
             "BEGIN; CREATE TABLESPACE fast_ts LOCATION '/data/fast'; COMMIT;",

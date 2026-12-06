@@ -9,16 +9,20 @@ pub(crate) fn live_database_test_lock() -> LiveDatabaseGuard {
     LiveDatabaseGuard::acquire()
 }
 
-#[path = "../tests/architectural_gaps.rs"]
-mod architectural_gaps;
-#[path = "../tests/bug_fixes.rs"]
-mod bug_fixes;
+#[path = "../tests/aborted_transaction_and_not_null_check_guards.rs"]
+mod aborted_transaction_and_not_null_check_guards;
+#[path = "../tests/baseline_stats_and_cascade_guards.rs"]
+mod baseline_stats_and_cascade_guards;
+#[path = "../tests/cascade_and_alter_table_semantics.rs"]
+mod cascade_and_alter_table_semantics;
 #[path = "../tests/chain_execution.rs"]
 mod chain_execution;
 #[path = "../tests/cli_tests.rs"]
 mod cli_tests;
 #[path = "../tests/destructive_rules.rs"]
 mod destructive_rules;
+#[path = "../tests/directives_and_column_conflict_guards.rs"]
+mod directives_and_column_conflict_guards;
 #[path = "../tests/evidence_outcome.rs"]
 mod evidence_outcome;
 #[path = "../tests/exhaustive_fuzz.rs"]

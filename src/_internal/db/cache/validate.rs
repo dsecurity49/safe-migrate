@@ -88,40 +88,35 @@ impl DbCache {
     }
 
     /// Validate cross-record identity, relationship, and catalog-coverage
+    /// Rejects empty, schema-missing, or resolver-inferred object identities at the cache boundary.
+    fn validate_role_ref(&self, label: &str, id: &ObjectId) -> Result<(), String> {
+        validate_id(label, id, false)?;
+        if !self.roles.is_empty() && !self.roles.contains_key(id) {
+            return Err(format!(
+                "{label} '{}' references a role absent from the synchronized role catalog",
+                id.name
+            ));
+        }
+        Ok(())
+    }
+
+    /// Validate cross-record identity, relationship, and catalog-coverage
     /// invariants before a cache is used as an authoritative baseline.
     pub(crate) fn validate_semantics(&self) -> Result<(), String> {
-        // Cache identities are authoritative catalog names, never resolver
-        // guesses. Reject malformed or inferred IDs at the boundary so every
-        // downstream map lookup has one canonical representation.
-        let validate_id = |label: &str, id: &ObjectId, require_schema: bool| {
-            if id.name.is_empty() {
-                return Err(format!("{label} has an empty object name"));
-            }
-            if require_schema && id.schema.is_empty() {
-                return Err(format!(
-                    "{label} '{}' must include a schema identity",
-                    id.name
-                ));
-            }
-            if id.inferred_schema {
-                return Err(format!(
-                    "{label} '{}' is marked as an inferred schema identity",
-                    id
-                ));
-            }
-            Ok(())
-        };
-        let validate_role_ref = |label: &str, id: &ObjectId| {
-            validate_id(label, id, false)?;
-            if !self.roles.is_empty() && !self.roles.contains_key(id) {
-                return Err(format!(
-                    "{label} '{}' references a role absent from the synchronized role catalog",
-                    id.name
-                ));
-            }
-            Ok(())
-        };
+        self.validate_metadata_and_coverage()?;
+        self.validate_relations_and_columns()?;
+        self.validate_routines_types_and_extensions()?;
+        self.validate_roles_schemas_sequences_and_replication()?;
+        self.validate_role_memberships_and_grantors()?;
+        self.validate_constraints_and_indexes()?;
+        self.validate_triggers_fks_and_inheritance()?;
+        self.validate_catalog_dependency_graphs()?;
+        Ok(())
+    }
 
+    /// Validates PostgreSQL version support, schema scope metadata, search path,
+    /// required catalog-family coverage, and scoped external dependency edges.
+    fn validate_metadata_and_coverage(&self) -> Result<(), String> {
         if self
             .pg_version_num
             .is_some_and(|version| !crate::_internal::sync::is_supported_postgres_version(version))
@@ -237,12 +232,18 @@ impl DbCache {
                 "Cache schema coverage disagrees with legacy metadata schema scope".to_string(),
             );
         }
+        Ok(())
+    }
+
+    /// Validates relation identities, column layouts, extended statistics, rules,
+    /// inheritance/identity/generated column flags, typed-table layouts, and ACLs.
+    fn validate_relations_and_columns(&self) -> Result<(), String> {
         let mut extended_statistics_ids = HashSet::new();
         // 1. Validate relation entries, column metadata, extended statistics, and table privileges.
         for (id, relation) in &self.relations {
             validate_id("relation cache identity", id, true)?;
             validate_id("relation embedded identity", &relation.id, true)?;
-            validate_role_ref("relation owner identity", &relation.owner)?;
+            self.validate_role_ref("relation owner identity", &relation.owner)?;
             if id != &relation.id {
                 return Err(format!(
                     "relation cache key '{}' disagrees with embedded identity '{}'",
@@ -498,6 +499,11 @@ impl DbCache {
                 }
             }
         }
+        Ok(())
+    }
+
+    /// Validates routine cache entries, custom types/domains, and installed extensions.
+    fn validate_routines_types_and_extensions(&self) -> Result<(), String> {
         // 2. Validate routine entries and their signature identifiers.
         for (id, function) in &self.functions {
             validate_id("routine cache identity", id, true)?;
@@ -513,7 +519,7 @@ impl DbCache {
         for (id, ty) in &self.types {
             validate_id("type cache identity", id, true)?;
             validate_id("type embedded identity", &ty.id, true)?;
-            validate_role_ref("type owner identity", &ty.owner)?;
+            self.validate_role_ref("type owner identity", &ty.owner)?;
             if id != &ty.id {
                 return Err(format!(
                     "type cache key '{}' disagrees with embedded identity '{}'",
@@ -688,7 +694,7 @@ impl DbCache {
             {
                 return Err(format!("extension '{}' has an empty version", name));
             }
-            validate_role_ref("extension owner identity", &extension.owner)?;
+            self.validate_role_ref("extension owner identity", &extension.owner)?;
             for member in &extension.members {
                 validate_id("extension member identity", &member.id, false)?;
                 if let ExtensionMemberKind::Unmodeled(class) = &member.kind
@@ -718,6 +724,11 @@ impl DbCache {
                 }
             }
         }
+        Ok(())
+    }
+
+    /// Validates roles, schemas, sequences, sequence ownership, publications, and subscriptions.
+    fn validate_roles_schemas_sequences_and_replication(&self) -> Result<(), String> {
         // 5. Validate database roles, schemas, sequences, publications, and subscriptions.
         for (id, role) in &self.roles {
             validate_id("role cache identity", id, false)?;
@@ -748,7 +759,7 @@ impl DbCache {
             if schema.name.is_empty() {
                 return Err("schema cache contains an empty embedded schema identity".to_string());
             }
-            validate_role_ref("schema owner identity", &schema.owner)?;
+            self.validate_role_ref("schema owner identity", &schema.owner)?;
             if name != &schema.name {
                 return Err(format!(
                     "schema cache key '{}' disagrees with embedded identity '{}'",
@@ -759,7 +770,7 @@ impl DbCache {
         for (id, sequence) in &self.sequences {
             validate_id("sequence cache identity", id, true)?;
             validate_id("sequence embedded identity", &sequence.id, true)?;
-            validate_role_ref("sequence owner identity", &sequence.owner)?;
+            self.validate_role_ref("sequence owner identity", &sequence.owner)?;
             if id != &sequence.id {
                 return Err(format!(
                     "sequence cache key '{}' disagrees with embedded identity '{}'",
@@ -1021,6 +1032,11 @@ impl DbCache {
             }
         }
 
+        Ok(())
+    }
+
+    /// Validates role membership target sets, SET/ADMIN/INHERIT subsets, and grantor provenance.
+    fn validate_role_memberships_and_grantors(&self) -> Result<(), String> {
         // 6. Validate role membership graphs, capability subsets, and grantor provenance.
         for (id, role) in &self.roles {
             let mut memberships = HashSet::new();
@@ -1153,6 +1169,11 @@ impl DbCache {
                 }
             }
         }
+        Ok(())
+    }
+
+    /// Validates table constraints, constraint key columns, indexes, and cluster/replica-identity indexes.
+    fn validate_constraints_and_indexes(&self) -> Result<(), String> {
         let mut constraint_ids = HashSet::new();
         // 7. Validate table constraints, key-column sets, and indexes against their owning relations.
         for constraint in &self.constraints {
@@ -1434,6 +1455,11 @@ impl DbCache {
                 ));
             }
         }
+        Ok(())
+    }
+
+    /// Validates triggers, parent trigger links, foreign keys, and table inheritance/partition edges.
+    fn validate_triggers_fks_and_inheritance(&self) -> Result<(), String> {
         // 8. Validate triggers, foreign keys, inheritance/partition edges, and column/view/routine dependencies.
         let mut trigger_ids = HashSet::new();
         for trigger in &self.triggers {
@@ -1683,6 +1709,11 @@ impl DbCache {
                 ));
             }
         }
+        Ok(())
+    }
+
+    /// Validates constraint/generated-column/default-sequence/view/routine dependency graphs and custom casts.
+    fn validate_catalog_dependency_graphs(&self) -> Result<(), String> {
         let mut constraint_dependency_ids = HashSet::new();
         for dependency in &self.constraint_dependencies {
             validate_id(
@@ -1986,4 +2017,26 @@ impl DbCache {
         self.validate_semantics()?;
         Ok(self)
     }
+}
+
+/// Cache identities are authoritative catalog names, never resolver guesses.
+/// Reject malformed or inferred IDs at the boundary so every downstream map
+/// lookup has one canonical representation.
+fn validate_id(label: &str, id: &ObjectId, require_schema: bool) -> Result<(), String> {
+    if id.name.is_empty() {
+        return Err(format!("{label} has an empty object name"));
+    }
+    if require_schema && id.schema.is_empty() {
+        return Err(format!(
+            "{label} '{}' must include a schema identity",
+            id.name
+        ));
+    }
+    if id.inferred_schema {
+        return Err(format!(
+            "{label} '{}' is marked as an inferred schema identity",
+            id
+        ));
+    }
+    Ok(())
 }

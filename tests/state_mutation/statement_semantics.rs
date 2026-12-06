@@ -811,17 +811,14 @@ fn v12_0_cache_with_partial_cast_coverage_stays_honest_on_drop_cast() {
 }
 
 #[test]
-fn cast_statistics_analyze_and_atomic_routine_body_semantics() {
+fn extension_owned_casts_statistics_expressions_and_support_functions() {
     use safe_migrate::_internal::analysis::facts::CastContextFact;
-    use safe_migrate::_internal::db::cache::{RoutineDependencyCache, RoutineDependencyTarget};
-    use safe_migrate::_internal::engine::engine::SafeMigrateEngine;
     use safe_migrate::_internal::model::cast::{CastCatalogue, CastEntry, CastEntryMethod};
     use safe_migrate::_internal::model::extension::{
         ExtensionMember, ExtensionMemberKind, ExtensionState,
     };
     use safe_migrate::_internal::model::relation::{ColumnAction, ExtendedStatisticsState};
     use safe_migrate::_internal::model::types::{BaseTypeOptions, TypeKind, TypeState};
-    use safe_migrate::api::Config;
 
     let mut base_cache = synced_cache();
     base_cache.pg_version_num = Some(180_000);
@@ -1172,8 +1169,16 @@ fn cast_statistics_analyze_and_atomic_routine_body_semantics() {
         Confidence::Tainted,
         "H9: ALTER FUNCTION SET unknown GUC must taint"
     );
+}
 
-    // V1-V7: Version gates (PG 15 vs PG 16 vs PG 17 vs PG 18) and ALTER STATISTICS IF EXISTS
+#[test]
+fn version_gated_analyze_statistics_and_partitioned_unlogged_guards() {
+    use safe_migrate::_internal::db::cache::{RoutineDependencyCache, RoutineDependencyTarget};
+    use safe_migrate::_internal::engine::engine::SafeMigrateEngine;
+    use safe_migrate::api::Config;
+    let engine = setup_engine();
+    let mut base_cache = synced_cache();
+    base_cache.pg_version_num = Some(180_000);
     let mut cache_pg15 = base_cache.clone();
     cache_pg15.pg_version_num = Some(150_000);
     let engine_pg15 = SafeMigrateEngine::new(Config {
@@ -1307,7 +1312,7 @@ fn cast_statistics_analyze_and_atomic_routine_body_semantics() {
 }
 
 #[test]
-fn routine_gucs_analyze_options_and_expression_statistics_semantics() {
+fn view_subquery_positional_aliases_and_statistics_expression_types() {
     let engine = setup_engine();
     let base_cache = cache_with_table("public", "seed_tbl", None);
 
@@ -1494,8 +1499,16 @@ fn routine_gucs_analyze_options_and_expression_statistics_semantics() {
         !v_h2.iter().any(|v| v.rule_id == "chain-conflict"),
         "H2: CREATE CAST WITH FUNCTION pg_catalog.length(text) must succeed"
     );
+}
 
-    // Deep-Dive H4: Omitted argument lists in ALTER/DROP FUNCTION/ROUTINE/PROCEDURE
+#[test]
+fn omitted_routine_arg_lists_atomic_dml_dependencies_and_type_narrowing() {
+    let engine = setup_engine();
+    let base_cache = cache_with_table("public", "seed_tbl", None);
+    let mut s_cr = AnalysisState::new(base_cache.clone());
+    engine
+        .analyze("CREATE TABLE public.st_txt (id int, val text);", &mut s_cr)
+        .unwrap();
     let v_h4_ok = engine
         .analyze(
             "CREATE FUNCTION public.f_one(int) RETURNS int LANGUAGE sql AS $$ SELECT $1 $$;
@@ -1719,7 +1732,7 @@ fn routine_gucs_analyze_options_and_expression_statistics_semantics() {
 }
 
 #[test]
-fn alter_column_type_dependent_expressions_and_version_gated_analyze_statistics_regressions() {
+fn alter_column_type_validates_generated_statistics_index_and_check_expressions() {
     use safe_migrate::_internal::analysis::state::Confidence;
     use safe_migrate::_internal::engine::engine::SafeMigrateEngine;
     use safe_migrate::_internal::model::function::{FunctionState, RoutineKind};
@@ -2000,7 +2013,7 @@ fn alter_column_type_dependent_expressions_and_version_gated_analyze_statistics_
 }
 
 #[test]
-fn atomic_dml_column_dependencies_and_memory_guc_parsing() {
+fn routine_keyword_gucs_temp_buffers_rounding_and_atomic_dml_column_edges() {
     use safe_migrate::_internal::analysis::state::Confidence;
     use safe_migrate::_internal::engine::engine::SafeMigrateEngine;
     use safe_migrate::api::Config;

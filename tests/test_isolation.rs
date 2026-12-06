@@ -1,11 +1,12 @@
-//! Test-isolation invariants.
+//! Test-isolation and repository-hygiene invariants.
 //!
 //! `DATABASE_URL` and the live test database are process-wide resources shared
 //! by every test in the binary. A test that reads the URL without the shared
 //! lock races with the tests that replace or remove it, and silently changes
 //! behaviour depending on scheduling; that showed up as a suite that failed a
 //! different handful of tests on each run. These tests make the rule mechanical
-//! instead of a convention.
+//! instead of a convention, alongside automated checks that `CONTRIBUTING.md`
+//! paths and module naming rules stay synchronized with the tree.
 
 mod test_isolation_tests {
     use std::collections::BTreeMap;
@@ -42,6 +43,20 @@ mod test_isolation_tests {
             .unwrap_or(path)
             .to_string_lossy()
             .into_owned()
+    }
+
+    fn backticked_spans(line: &str) -> Vec<&str> {
+        let mut spans = Vec::new();
+        let mut rest = line;
+        while let Some(start) = rest.find('`') {
+            let after_start = &rest[start + 1..];
+            let Some(end) = after_start.find('`') else {
+                break;
+            };
+            spans.push(&after_start[..end]);
+            rest = &after_start[end + 1..];
+        }
+        spans
     }
 
     /// Reading `DATABASE_URL` from the environment is only safe while holding
@@ -144,6 +159,124 @@ mod test_isolation_tests {
         assert!(
             offenders.is_empty(),
             "bind the guard (`let _guard = ...`) so it lives for the test body: {offenders:?}"
+        );
+    }
+
+    /// Every file or directory path referenced in `CONTRIBUTING.md` must exist
+    /// on disk so the onboarding map and checklists never drift from the tree.
+    #[test]
+    fn contributing_md_referenced_paths_exist() {
+        const FORBIDDEN_NEGATIVE_EXAMPLES: [&str; 3] = ["finish.rs", "*_more.rs", "*_advanced.rs"];
+        let root = repo_root();
+        let contributing =
+            std::fs::read_to_string(root.join("CONTRIBUTING.md")).expect("read CONTRIBUTING.md");
+        let mut missing = Vec::new();
+        let mut checked = 0usize;
+
+        for (line_idx, line) in contributing.lines().enumerate() {
+            let line_no = line_idx + 1;
+            let row_base_dir = if line.trim_start().starts_with('|') {
+                line.split('|')
+                    .nth(1)
+                    .and_then(|first_col| backticked_spans(first_col).into_iter().next())
+                    .filter(|span| span.ends_with('/'))
+            } else {
+                None
+            };
+
+            for span in backticked_spans(line) {
+                if FORBIDDEN_NEGATIVE_EXAMPLES.contains(&span) {
+                    continue;
+                }
+                for token in span.split_whitespace() {
+                    let candidate =
+                        token.trim_matches(|ch: char| matches!(ch, '(' | ')' | ',' | ';'));
+                    if candidate.is_empty() || FORBIDDEN_NEGATIVE_EXAMPLES.contains(&candidate) {
+                        continue;
+                    }
+                    if candidate.contains("<domain>") {
+                        let parent = candidate
+                            .split("<domain>")
+                            .next()
+                            .unwrap_or_default()
+                            .trim_end_matches(|ch: char| ch != '/');
+                        checked += 1;
+                        if !root.join(parent).exists() {
+                            missing
+                                .push(format!("line {line_no}: `{candidate}` (parent `{parent}`)"));
+                        }
+                        continue;
+                    }
+                    let is_repo_prefixed = candidate.starts_with("src/")
+                        || candidate.starts_with("tests/")
+                        || candidate.starts_with("live_tests/")
+                        || candidate.starts_with("scripts/")
+                        || candidate.starts_with("docs/")
+                        || matches!(candidate, "CHANGELOG.md" | "CONTRIBUTING.md" | "Cargo.toml");
+                    if is_repo_prefixed {
+                        checked += 1;
+                        if !root.join(candidate).exists() {
+                            missing.push(format!("line {line_no}: `{candidate}`"));
+                        }
+                    } else if let Some(base_dir) = row_base_dir {
+                        let is_relative_entry = candidate.ends_with(".rs")
+                            || candidate.ends_with(".sql")
+                            || candidate.ends_with(".json")
+                            || candidate.ends_with(".cache")
+                            || (candidate.ends_with('/') && !candidate.contains(' '));
+                        if is_relative_entry {
+                            let joined = format!("{base_dir}{candidate}");
+                            checked += 1;
+                            if !root.join(&joined).exists() {
+                                missing.push(format!(
+                                    "line {line_no}: `{joined}` (from `{candidate}`)"
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        assert!(
+            checked >= 80,
+            "expected at least 80 path references in CONTRIBUTING.md, checked {checked}"
+        );
+        assert!(
+            missing.is_empty(),
+            "CONTRIBUTING.md references paths that do not exist on disk: {missing:#?}"
+        );
+    }
+
+    /// Module and test files must be named for the domain behavior they own,
+    /// never continuation suffixes or grab-bag names.
+    #[test]
+    fn module_and_test_filenames_follow_domain_naming_rules() {
+        let offenders: Vec<String> = all_rust_sources()
+            .into_iter()
+            .filter_map(|path| {
+                let rel = relative(&path);
+                let file_name = path.file_name()?.to_str()?;
+                let stem = path.file_stem()?.to_str()?;
+                let forbidden = file_name == "finish.rs"
+                    || stem.ends_with("_finish")
+                    || stem.ends_with("_more")
+                    || stem.ends_with("_advanced")
+                    || stem == "misc"
+                    || stem.starts_with("misc_")
+                    || stem.ends_with("_misc")
+                    || stem == "aux"
+                    || stem.starts_with("aux_")
+                    || stem.ends_with("_aux")
+                    || file_name == "bug_fixes.rs"
+                    || file_name == "architectural_gaps.rs";
+                forbidden.then_some(rel)
+            })
+            .collect();
+
+        assert!(
+            offenders.is_empty(),
+            "source/test files violate domain naming rules in CONTRIBUTING.md: {offenders:?}"
         );
     }
 }
