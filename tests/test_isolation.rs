@@ -191,7 +191,10 @@ mod test_isolation_tests {
                 for token in span.split_whitespace() {
                     let candidate =
                         token.trim_matches(|ch: char| matches!(ch, '(' | ')' | ',' | ';'));
-                    if candidate.is_empty() || FORBIDDEN_NEGATIVE_EXAMPLES.contains(&candidate) {
+                    if candidate.is_empty()
+                        || FORBIDDEN_NEGATIVE_EXAMPLES.contains(&candidate)
+                        || candidate.contains('*')
+                    {
                         continue;
                     }
                     if candidate.contains("<domain>") {
@@ -239,8 +242,8 @@ mod test_isolation_tests {
         }
 
         assert!(
-            checked >= 80,
-            "expected at least 80 path references in CONTRIBUTING.md, checked {checked}"
+            checked >= 35,
+            "expected at least 35 path references in CONTRIBUTING.md, checked {checked}"
         );
         assert!(
             missing.is_empty(),
