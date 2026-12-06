@@ -490,6 +490,7 @@ impl AstVisitor {
     /// or role-membership name) into a `PrivilegeFact` and optional column list.
     pub(super) fn extract_privilege_from_revoke_command(
         cmd: &RevokeCommand,
+        has_on_target: bool,
     ) -> crate::_internal::analysis::facts::PrivilegeFact {
         if cmd.select_token().is_some() {
             crate::_internal::analysis::facts::PrivilegeFact::Select
@@ -518,7 +519,7 @@ impl AstVisitor {
         } else if let Some(ident) = cmd.ident_token() {
             let raw = ident.text().to_string();
             let name = Self::resolve_identifier_token(&raw);
-            if !Self::identifier_from_token(&raw).quoted {
+            if has_on_target && !Self::identifier_from_token(&raw).quoted {
                 match name.as_str() {
                     "maintain" => {
                         return crate::_internal::analysis::facts::PrivilegeFact::Maintain;
@@ -531,6 +532,11 @@ impl AstVisitor {
             }
             crate::_internal::analysis::facts::PrivilegeFact::RoleMembership(name)
         } else if let Some(role_ref) = cmd.role_ref() {
+            if !has_on_target {
+                let raw = role_ref.syntax().text().to_string();
+                let name = Self::resolve_identifier_token(raw.trim());
+                return crate::_internal::analysis::facts::PrivilegeFact::RoleMembership(name);
+            }
             if let Some(squawk_syntax::ast::RoleRefValue::RoleNameRef(r)) =
                 role_ref.role_ref_value()
             {

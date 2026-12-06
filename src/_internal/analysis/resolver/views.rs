@@ -531,11 +531,26 @@ impl Resolver {
                     && state.relation_columns_complete(&rel_id)
                     && let Some(cols) = state.relation_columns(&rel_id)
                 {
-                    if let Some(col_name) = cols
-                        .iter()
-                        .find(|c| c.name == candidate_raw)
-                        .map(|c| c.name.clone())
-                    {
+                    let matched = if let Some(pos_str) = candidate_raw.strip_prefix("\0@") {
+                        pos_str
+                            .parse::<usize>()
+                            .ok()
+                            .and_then(|pos| cols.get(pos))
+                            .map(|c| c.name.clone())
+                    } else if let Some(offset_rest) = candidate_raw.strip_prefix("\0>") {
+                        offset_rest.split_once(':').and_then(|(off_s, name)| {
+                            let off = off_s.parse::<usize>().ok()?;
+                            cols.iter()
+                                .skip(off)
+                                .find(|c| c.name == name)
+                                .map(|c| c.name.clone())
+                        })
+                    } else {
+                        cols.iter()
+                            .find(|c| c.name == candidate_raw)
+                            .map(|c| c.name.clone())
+                    };
+                    if let Some(col_name) = matched {
                         let item =
                             crate::_internal::analysis::mutations::RoutineRelationDependency {
                                 relation: rel_id,
@@ -567,6 +582,14 @@ impl Resolver {
                             .ok()
                             .and_then(|pos| cols.get(pos))
                             .map(|c| c.name.clone())
+                    } else if let Some(offset_rest) = candidate_raw.strip_prefix("\0>") {
+                        offset_rest.split_once(':').and_then(|(off_s, name)| {
+                            let off = off_s.parse::<usize>().ok()?;
+                            cols.iter()
+                                .skip(off)
+                                .find(|c| c.name == name)
+                                .map(|c| c.name.clone())
+                        })
                     } else {
                         cols.iter()
                             .find(|c| c.name == candidate_raw)
@@ -604,6 +627,14 @@ impl Resolver {
                             .ok()
                             .and_then(|pos| cols.get(pos))
                             .map(|c| c.name.clone())
+                    } else if let Some(offset_rest) = candidate_raw.strip_prefix("\0>") {
+                        offset_rest.split_once(':').and_then(|(off_s, name)| {
+                            let off = off_s.parse::<usize>().ok()?;
+                            cols.iter()
+                                .skip(off)
+                                .find(|c| c.name == name)
+                                .map(|c| c.name.clone())
+                        })
                     } else {
                         cols.iter()
                             .find(|c| c.name == candidate_raw)
@@ -619,7 +650,7 @@ impl Resolver {
                             resolved.push(item);
                         }
                     }
-                } else if !candidate_raw.starts_with("\0@") {
+                } else if !candidate_raw.starts_with("\0@") && !candidate_raw.starts_with("\0>") {
                     let item = crate::_internal::analysis::mutations::RoutineRelationDependency {
                         relation: rel_id,
                         column: Some(candidate_raw.to_string()),
@@ -630,8 +661,8 @@ impl Resolver {
                 }
                 continue;
             }
-            let mapped_col = match dep.column.as_deref().and_then(|c| c.strip_prefix("\0@")) {
-                Some(pos_str) => {
+            let mapped_col =
+                if let Some(pos_str) = dep.column.as_deref().and_then(|c| c.strip_prefix("\0@")) {
                     if let Ok(pos) = pos_str.parse::<usize>() {
                         if let Some(cols) = state.relation_columns(&rel_id)
                             && !cols.is_empty()
@@ -645,9 +676,29 @@ impl Resolver {
                     } else {
                         dep.column.clone()
                     }
-                }
-                None => dep.column.clone(),
-            };
+                } else if let Some(offset_rest) =
+                    dep.column.as_deref().and_then(|c| c.strip_prefix("\0>"))
+                {
+                    if let Some((off_s, name)) = offset_rest.split_once(':')
+                        && let Ok(off) = off_s.parse::<usize>()
+                    {
+                        if let Some(cols) = state.relation_columns(&rel_id)
+                            && !cols.is_empty()
+                        {
+                            cols.iter()
+                                .skip(off)
+                                .find(|c| c.name == name)
+                                .map(|c| c.name.clone())
+                                .or_else(|| Some(format!("\0>hidden:{name}")))
+                        } else {
+                            None
+                        }
+                    } else {
+                        dep.column.clone()
+                    }
+                } else {
+                    dep.column.clone()
+                };
             let item = crate::_internal::analysis::mutations::RoutineRelationDependency {
                 relation: rel_id,
                 column: mapped_col,

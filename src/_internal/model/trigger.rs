@@ -58,8 +58,15 @@ impl TriggerState {
     pub(crate) const MASK_TRUNCATE: u8 = 1 << 5;
     pub(crate) const MASK_KNOWN: u8 = 1 << 7;
 
+    pub(crate) fn fires_in_default_session(&self) -> bool {
+        matches!(
+            self.enabled_mode,
+            TriggerEnableMode::Origin | TriggerEnableMode::Always
+        )
+    }
+
     pub(crate) fn can_modify_row_for(&self, is_insert: bool, is_update: bool) -> bool {
-        if !self.row_level || self.enabled_mode == TriggerEnableMode::Disabled {
+        if !self.row_level || !self.fires_in_default_session() {
             return false;
         }
         if (self.timing_event_mask & Self::MASK_KNOWN) == 0 {
@@ -85,15 +92,14 @@ impl TriggerState {
         is_update: bool,
         is_delete: bool,
     ) -> bool {
-        if !self.row_level || self.enabled_mode == TriggerEnableMode::Disabled {
+        if !self.row_level || !self.fires_in_default_session() {
             return false;
         }
         if (self.timing_event_mask & Self::MASK_KNOWN) == 0 {
             return true;
         }
-        let is_before_or_instead =
-            (self.timing_event_mask & (Self::MASK_BEFORE | Self::MASK_INSTEAD_OF)) != 0;
-        if !is_before_or_instead {
+        let is_instead = (self.timing_event_mask & Self::MASK_INSTEAD_OF) != 0;
+        if !is_instead {
             return false;
         }
         (is_insert && (self.timing_event_mask & Self::MASK_INSERT) != 0)

@@ -906,7 +906,17 @@ impl AnalysisState {
                 existing.internal_type_owner.clone(),
                 Some(existing.owner.clone()),
             ),
-            _ => (None, None),
+            _ => {
+                if self.baseline_functions.contains(&function.id) {
+                    self.snapshot_baseline_set_rename(
+                        crate::_internal::analysis::transaction::BaselineSet::Functions,
+                        &function.id,
+                        &function.id,
+                    );
+                    self.baseline_functions.remove(&function.id);
+                }
+                (None, None)
+            }
         };
         let parameters = Self::routine_parameters(&function.params, function.return_type.as_ref());
         self.local.functions.insert(
@@ -1564,6 +1574,18 @@ impl AnalysisState {
             self.taint(EvidenceCode::UnsupportedSemantics, EvidenceScope::Chain);
         }
 
+        if !matches!(
+            self.local.functions.get(&procedure.id),
+            Some(FunctionOverlay::Present(_))
+        ) && self.baseline_functions.contains(&procedure.id)
+        {
+            self.snapshot_baseline_set_rename(
+                crate::_internal::analysis::transaction::BaselineSet::Functions,
+                &procedure.id,
+                &procedure.id,
+            );
+            self.baseline_functions.remove(&procedure.id);
+        }
         let procedure_parameters = Self::routine_parameters(&procedure.params, None);
         let procedure_declares_outputs = procedure_parameters
             .iter()

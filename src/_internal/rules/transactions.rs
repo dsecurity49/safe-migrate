@@ -275,7 +275,7 @@ impl Rule for VacuumFullRule {
                             None
                         } else {
                             let mut max_rows: Option<u64> = rel.estimated_rows;
-                            let mut all_known = true;
+                            let mut all_known = rel.estimated_rows.is_some();
                             for child in &descendants {
                                 match context
                                     .pre_state()

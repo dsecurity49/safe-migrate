@@ -174,6 +174,8 @@ impl AnalysisState {
         self.snapshot_baseline_set_rename(BaselineSet::Functions, old_id, new_id);
         if self.baseline_functions.remove(old_id) {
             self.baseline_functions.insert(new_id.clone());
+        } else if old_id != new_id {
+            self.baseline_functions.remove(new_id);
         }
         if let Some(crate::_internal::model::function::FunctionOverlay::Present(mut function)) =
             self.local.functions.remove(old_id)

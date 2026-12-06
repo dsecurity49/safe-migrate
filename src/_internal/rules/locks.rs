@@ -243,6 +243,7 @@ fn lock_prediction_expected(mutation: &Mutation) -> bool {
         | Mutation::SetReloptions { .. }
         | Mutation::ResetReloptions { .. }
         | Mutation::CreatePolicy(_)
+        | Mutation::AlterPolicy(_)
         | Mutation::DropPolicy(_)
         | Mutation::CreateTrigger(_)
         | Mutation::DropTrigger(_)
@@ -311,7 +312,6 @@ fn lock_prediction_expected(mutation: &Mutation) -> bool {
         | Mutation::AlterDefaultPrivileges(_)
         | Mutation::ReassignOwned(_)
         | Mutation::DropOwned(_)
-        | Mutation::AlterPolicy(_)
         | Mutation::CreateRule(_)
         | Mutation::AlterRule(_)
         | Mutation::DropRule(_)
@@ -511,17 +511,24 @@ fn predict_locks(
         Mutation::Cluster(crate::_internal::analysis::mutations::ClusterMutation {
             table: Some(table),
             ..
-        }) => vec![LockPrediction {
-            object_kind: ObjectKind::Table,
-            object_name: table.to_string(),
-            operation: "Running CLUSTER",
-            work: LockWork::TableRewrite,
-            targets: vec![LockTarget {
+        }) => {
+            let mut targets = vec![LockTarget {
                 relation: table.clone(),
                 mode: LockModeFact::AccessExclusive,
                 role: LockTargetRole::Subject,
-            }],
-        }],
+            }];
+            let mut seen = HashSet::from([table.clone()]);
+            for descendant in state.local.graph.partition_descendants(table) {
+                push_partition_target(&mut targets, &mut seen, descendant, LockTargetRole::Child);
+            }
+            vec![LockPrediction {
+                object_kind: ObjectKind::Table,
+                object_name: table.to_string(),
+                operation: "Running CLUSTER",
+                work: LockWork::TableRewrite,
+                targets,
+            }]
+        }
         Mutation::Truncate(truncate) => truncate
             .targets
             .iter()

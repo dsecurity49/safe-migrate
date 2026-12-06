@@ -129,7 +129,12 @@ impl ExprIr {
             "<slice>",
             "<type>",
         ];
-        let is_sentinel = |value: &str| SENTINELS.contains(&value);
+        let is_sentinel = |value: &str| {
+            SENTINELS.contains(&value)
+                || value == "<isnull>"
+                || value == "<notnull>"
+                || value.starts_with("<postfix:")
+        };
         match self {
             Self::Sentinel(_) => true,
             Self::Literal(_) | Self::ColumnRef(_) => false,
@@ -144,6 +149,48 @@ impl ExprIr {
                 !matches!(op.as_str(), "+" | "-" | "NOT") || expr.contains_opaque()
             }
             Self::Omitted => true,
+        }
+    }
+
+    /// Rewrites target-qualified `<field>(ColumnRef(target_alias), Literal(col))` nodes into
+    /// `ColumnRef(col)` while keeping `<field>` nodes qualified by other range-table aliases intact.
+    pub(crate) fn normalize_target_qualifier(&self, target_alias: &str) -> ExprIr {
+        match self {
+            Self::FunctionCall { name, args } if name == "<field>" => {
+                if let [Self::ColumnRef(tbl), Self::Literal(col)] = args.as_slice()
+                    && tbl == target_alias
+                {
+                    return Self::ColumnRef(col.clone());
+                }
+                Self::FunctionCall {
+                    name: name.clone(),
+                    args: args
+                        .iter()
+                        .map(|a| a.normalize_target_qualifier(target_alias))
+                        .collect(),
+                }
+            }
+            Self::FunctionCall { name, args } => Self::FunctionCall {
+                name: name.clone(),
+                args: args
+                    .iter()
+                    .map(|a| a.normalize_target_qualifier(target_alias))
+                    .collect(),
+            },
+            Self::BinaryOp { left, op, right } => Self::BinaryOp {
+                left: Box::new(left.normalize_target_qualifier(target_alias)),
+                op: op.clone(),
+                right: Box::new(right.normalize_target_qualifier(target_alias)),
+            },
+            Self::Cast { expr, target_type } => Self::Cast {
+                expr: Box::new(expr.normalize_target_qualifier(target_alias)),
+                target_type: target_type.clone(),
+            },
+            Self::UnaryOp { op, expr } => Self::UnaryOp {
+                op: op.clone(),
+                expr: Box::new(expr.normalize_target_qualifier(target_alias)),
+            },
+            other => other.clone(),
         }
     }
 

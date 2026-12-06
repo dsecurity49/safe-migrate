@@ -219,8 +219,8 @@ impl DependencyGraph {
                                 | crate::_internal::model::index::IndexKeyKind::Expression(Some(
                                     expr,
                                 )) => expr
-                                    .referenced_columns()
-                                    .is_some_and(|cols| cols.contains(old_name)),
+                                    .known_referenced_columns_for_table(None)
+                                    .contains(old_name),
                                 crate::_internal::model::index::IndexKeyKind::Expression(None) => {
                                     false
                                 }
@@ -228,8 +228,8 @@ impl DependencyGraph {
                         let in_pred = match &definition.predicate {
                             crate::_internal::model::index::IndexPredicate::Parsed(expr)
                             | crate::_internal::model::index::IndexPredicate::Catalog(expr) => expr
-                                .referenced_columns()
-                                .is_some_and(|cols| cols.contains(old_name)),
+                                .known_referenced_columns_for_table(None)
+                                .contains(old_name),
                             _ => false,
                         };
                         in_keys || in_pred || dependency_columns.iter().any(|c| c == old_name)

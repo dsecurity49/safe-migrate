@@ -358,6 +358,18 @@ impl AnalysisState {
             self.taint(EvidenceCode::UnmodeledState, EvidenceScope::Chain);
         }
         self.snapshot_function(&aggregate.id);
+        if !matches!(
+            self.local.functions.get(&aggregate.id),
+            Some(FunctionOverlay::Present(_))
+        ) && self.baseline_functions.contains(&aggregate.id)
+        {
+            self.snapshot_baseline_set_rename(
+                crate::_internal::analysis::transaction::BaselineSet::Functions,
+                &aggregate.id,
+                &aggregate.id,
+            );
+            self.baseline_functions.remove(&aggregate.id);
+        }
         let aggregate_parameters = Self::routine_parameters(&aggregate.params, None);
         self.local.functions.insert(
             aggregate.id.clone(),
@@ -976,8 +988,9 @@ impl AnalysisState {
                             "ctid" | "xmin" | "xmax" | "cmin" | "cmax" | "tableoid"
                         )
                     {
+                        let display_col = col.strip_prefix("\0>hidden:").unwrap_or(col.as_str());
                         return Err(MutationResult::conflict(format!(
-                            "column \"{col}\" does not exist"
+                            "column \"{display_col}\" does not exist"
                         )));
                     }
                 }

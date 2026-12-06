@@ -204,6 +204,17 @@ impl AnalysisState {
                 .as_deref()
                 .and_then(|dt| self.resolve_type_reference(dt))
         });
+        self.domain_id_has_non_null_default(type_id)
+    }
+
+    /// Returns `true` if the given type specification resolves to a domain (or chain of domains)
+    /// that declares a non-NULL `DEFAULT`.
+    pub(crate) fn domain_type_has_non_null_default(&self, raw_type: Option<&str>) -> bool {
+        let type_id = raw_type.and_then(|dt| self.resolve_type_reference(dt));
+        self.domain_id_has_non_null_default(type_id)
+    }
+
+    fn domain_id_has_non_null_default(&self, type_id: Option<ObjectId>) -> bool {
         let Some(mut curr_id) = type_id else {
             return false;
         };
@@ -220,8 +231,19 @@ impl AnalysisState {
             else {
                 break;
             };
-            if default.is_some() {
-                return true;
+            if let Some(def_expr) = default {
+                fn expr_ir_is_null(e: &crate::_internal::analysis::expr_ir::ExprIr) -> bool {
+                    match e {
+                        crate::_internal::analysis::expr_ir::ExprIr::Literal(lit) => {
+                            lit.trim().eq_ignore_ascii_case("null")
+                        }
+                        crate::_internal::analysis::expr_ir::ExprIr::Cast { expr, .. } => {
+                            expr_ir_is_null(expr)
+                        }
+                        _ => false,
+                    }
+                }
+                return !expr_ir_is_null(def_expr);
             }
             let Some(next) = base_type_id.clone() else {
                 break;
@@ -710,7 +732,7 @@ impl AnalysisState {
         rel: &RelationState,
     ) -> bool {
         match rel.replica_identity.as_deref() {
-            Some("f") | Some("i") | Some("FULL") | Some("USING INDEX") => true,
+            Some("f") | Some("i") | Some("FULL") => true,
             Some(s) if s.starts_with("USING INDEX ") => true,
             Some("n") | Some("NOTHING") => false,
             None | Some("d") | Some("DEFAULT") => self
@@ -851,11 +873,10 @@ impl AnalysisState {
                 ));
             }
             RelationKind::View => {
-                let has_trigger = self.has_view_dml_trigger(&dml.target_id, &rel, dml.kind);
                 let has_enabled_rule = rel
                     .rules
                     .values()
-                    .any(|mode| *mode != RuleEnableMode::Disabled);
+                    .any(|mode| matches!(mode, RuleEnableMode::Origin | RuleEnableMode::Always));
                 if dml.kind == DmlKind::Merge && has_enabled_rule {
                     return MutationResult::conflict(format!(
                         "cannot execute MERGE on relation \"{}\" because it has rules",
@@ -863,18 +884,43 @@ impl AnalysisState {
                     ));
                 }
                 if let ViewUpdatability::NotUpdatable(reason) = &rel.view_updatability {
-                    let allowed_by_rewrite = dml.kind != DmlKind::Merge && has_enabled_rule;
-                    if !has_trigger && !allowed_by_rewrite {
-                        let verb = match dml.kind {
-                            DmlKind::Insert => "insert into",
-                            DmlKind::Update => "update",
-                            DmlKind::Delete => "delete from",
-                            DmlKind::Merge => "merge into",
-                        };
-                        return MutationResult::conflict(format!(
-                            "cannot {verb} view \"{}\" ({reason:?})",
-                            dml.target_id
-                        ));
+                    if dml.kind == DmlKind::Merge {
+                        for action in &dml.merge_actions {
+                            let required_kind = match action {
+                                DmlMergeActionFact::Insert { .. } => {
+                                    Some((DmlKind::Insert, "insert into"))
+                                }
+                                DmlMergeActionFact::Update { .. } => {
+                                    Some((DmlKind::Update, "update"))
+                                }
+                                DmlMergeActionFact::Delete => {
+                                    Some((DmlKind::Delete, "delete from"))
+                                }
+                                DmlMergeActionFact::DoNothing => None,
+                            };
+                            if let Some((action_kind, verb)) = required_kind
+                                && !self.has_view_dml_trigger(&dml.target_id, &rel, action_kind)
+                            {
+                                return MutationResult::conflict(format!(
+                                    "cannot {verb} view \"{}\" ({reason:?})",
+                                    dml.target_id
+                                ));
+                            }
+                        }
+                    } else {
+                        let has_trigger = self.has_view_dml_trigger(&dml.target_id, &rel, dml.kind);
+                        if !has_trigger && !has_enabled_rule {
+                            let verb = match dml.kind {
+                                DmlKind::Insert => "insert into",
+                                DmlKind::Update => "update",
+                                DmlKind::Delete => "delete from",
+                                DmlKind::Merge => "merge into",
+                            };
+                            return MutationResult::conflict(format!(
+                                "cannot {verb} view \"{}\" ({reason:?})",
+                                dml.target_id
+                            ));
+                        }
                     }
                 }
             }
@@ -1002,6 +1048,9 @@ impl AnalysisState {
                 if rid.name == "\0alias_matched" {
                     any_has_col = true;
                     break;
+                }
+                if rid.name == "\0alias_hidden" {
+                    continue;
                 }
                 match self.local.relations.get(rid) {
                     Some(RelationOverlay::Present(r)) if r.columns_complete => {

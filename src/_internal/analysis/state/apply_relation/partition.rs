@@ -1331,15 +1331,34 @@ impl AnalysisState {
         else {
             return;
         };
+        let (parent_is_cascade, parent_is_update_cascade) =
+            match self.local.relations.get(&parent_edge.dependent) {
+                Some(RelationOverlay::Present(parent_rel)) => (
+                    parent_rel.on_delete_cascade_fks.contains(parent_name),
+                    parent_rel.on_update_cascade_fks.contains(parent_name),
+                ),
+                _ => (false, false),
+            };
         let already_present = existing.iter().any(|edge| match &edge.kind {
             DependencyKind::ForeignKey {
+                constraint_name,
                 from_columns: child_from_columns,
                 to_columns: child_to_columns,
                 ..
             } => {
+                let (child_is_cascade, child_is_update_cascade) =
+                    match (constraint_name.as_ref(), self.local.relations.get(child)) {
+                        (Some(cname), Some(RelationOverlay::Present(child_rel))) => (
+                            child_rel.on_delete_cascade_fks.contains(cname),
+                            child_rel.on_update_cascade_fks.contains(cname),
+                        ),
+                        _ => (false, false),
+                    };
                 edge.referenced == parent_edge.referenced
                     && child_from_columns == from_columns
                     && child_to_columns == to_columns
+                    && child_is_cascade == parent_is_cascade
+                    && child_is_update_cascade == parent_is_update_cascade
             }
             _ => false,
         });
@@ -1355,18 +1374,20 @@ impl AnalysisState {
             .constraints
             .get(&(parent_edge.dependent.clone(), parent_name.clone()))
             .is_none_or(|constraint| constraint.validated);
-        let parent_is_cascade = matches!(
-            self.local.relations.get(&parent_edge.dependent),
-            Some(RelationOverlay::Present(parent_rel))
-                if parent_rel.on_delete_cascade_fks.contains(parent_name)
-        );
         let constraint_name = self.partition_clone_constraint_name(child, parent_name);
-        if parent_is_cascade {
+        if parent_is_cascade || parent_is_update_cascade {
             self.snapshot_relation(child);
             if let Some(RelationOverlay::Present(child_rel)) = self.local.relations.get_mut(child) {
-                child_rel
-                    .on_delete_cascade_fks
-                    .insert(constraint_name.clone());
+                if parent_is_cascade {
+                    child_rel
+                        .on_delete_cascade_fks
+                        .insert(constraint_name.clone());
+                }
+                if parent_is_update_cascade {
+                    child_rel
+                        .on_update_cascade_fks
+                        .insert(constraint_name.clone());
+                }
             }
         }
         self.snapshot_constraint(child, &constraint_name);

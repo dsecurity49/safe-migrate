@@ -43,7 +43,10 @@ impl AnalysisState {
         let Some(RelationOverlay::Present(rel)) = self.local.relations.get(table) else {
             return Ok(());
         };
-        let columns_known = !rel.columns.is_empty() || rel.estimated_rows.is_some();
+        let columns_known = rel.columns_complete
+            && (!self.baseline_relation_is_known(table)
+                || !rel.columns.is_empty()
+                || rel.estimated_rows.is_some());
         if !columns_known {
             return Ok(());
         }
@@ -52,6 +55,9 @@ impl AnalysisState {
             .flatten()
             .chain(check_columns.into_iter().flatten())
         {
+            if col.starts_with("\0?~") {
+                continue;
+            }
             if !rel.has_column(col) {
                 return Err(MutationResult::conflict(format!(
                     "column \"{}\" of relation \"{}\" does not exist",
@@ -115,6 +121,8 @@ impl AnalysisState {
                 ));
             }
             rel.policies.insert(create_policy.name.clone());
+            rel.policy_commands
+                .insert(create_policy.name.clone(), create_policy.command);
         } else {
             return MutationResult::conflict(format!(
                 "relation '{}' does not exist",
@@ -167,6 +175,9 @@ impl AnalysisState {
                 }
                 rel.policies.remove(&alter_policy.name);
                 rel.policies.insert(new_name.clone());
+                if let Some(cmd) = rel.policy_commands.remove(&alter_policy.name) {
+                    rel.policy_commands.insert(new_name.clone(), cmd);
+                }
                 MutationResult::Applied
             }
             AlterPolicyActionFact::AlterOptions {
@@ -174,18 +185,37 @@ impl AnalysisState {
                 using_columns,
                 check_columns,
             } => {
-                let exists = self
-                    .local
-                    .relations
-                    .get(&alter_policy.table)
-                    .is_some_and(|overlay| {
-                        matches!(overlay, RelationOverlay::Present(rel) if rel.policies.contains(&alter_policy.name))
-                    });
+                let (exists, existing_cmd) = match self.local.relations.get(&alter_policy.table) {
+                    Some(RelationOverlay::Present(rel))
+                        if rel.policies.contains(&alter_policy.name) =>
+                    {
+                        (true, rel.policy_commands.get(&alter_policy.name).copied())
+                    }
+                    _ => (false, None),
+                };
                 if !exists {
                     return MutationResult::conflict(format!(
                         "policy '{}' does not exist on relation '{}'",
                         alter_policy.name, alter_policy.table
                     ));
+                }
+                match existing_cmd {
+                    Some(PolicyCommand::Select | PolicyCommand::Delete)
+                        if check_columns.is_some() =>
+                    {
+                        return MutationResult::conflict(
+                            "WITH CHECK cannot be applied to SELECT or DELETE".to_string(),
+                        );
+                    }
+                    Some(PolicyCommand::Insert) if using_columns.is_some() => {
+                        return MutationResult::conflict(
+                            "only WITH CHECK expression allowed for INSERT".to_string(),
+                        );
+                    }
+                    None if using_columns.is_some() || check_columns.is_some() => {
+                        self.taint(EvidenceCode::UnmodeledState, EvidenceScope::Chain);
+                    }
+                    _ => {}
                 }
                 if let Some(roles) = roles
                     && !roles.is_empty()
@@ -231,6 +261,7 @@ impl AnalysisState {
                 };
             }
             rel.policies.remove(&drop_policy.name);
+            rel.policy_commands.remove(&drop_policy.name);
         } else {
             return MutationResult::conflict(format!(
                 "relation '{}' does not exist",
@@ -271,6 +302,9 @@ impl AnalysisState {
             .copied()
             .unwrap_or(RuleEnableMode::Origin);
         rel.rules.insert(rule.name.clone(), existing_mode);
+        if rule.has_where || !rule.is_do_nothing {
+            self.taint(EvidenceCode::UnmodeledState, EvidenceScope::Chain);
+        }
         MutationResult::Applied
     }
 
@@ -425,7 +459,11 @@ impl AnalysisState {
         {
             rel.triggers.insert(create_trigger.name.clone());
         }
-        self.snapshot_graph();
+        self.snapshot_graph_full();
+        self.local.graph.retain_edges(|edge| {
+            !(matches!(edge.kind, DependencyKind::TriggerOnTable { .. })
+                && edge.dependent == trigger_id)
+        });
         self.local.graph.add_edge(DependencyEdge::new(
             trigger_id.clone(),
             create_trigger.table.clone(),
@@ -595,7 +633,25 @@ impl AnalysisState {
             TriggerLookup::WrongKind => unreachable!("triggers have a dedicated namespace"),
         }
         match self.local.extensions.get(&dep.extension) {
-            Some(crate::_internal::model::extension::ExtensionOverlay::Present(_)) => {}
+            Some(crate::_internal::model::extension::ExtensionOverlay::Present(_)) => {
+                self.snapshot_extension(&dep.extension);
+                if let Some(crate::_internal::model::extension::ExtensionOverlay::Present(ext)) =
+                    self.local.extensions.get_mut(&dep.extension)
+                {
+                    let member = crate::_internal::model::extension::ExtensionMember {
+                        kind: crate::_internal::model::extension::ExtensionMemberKind::Trigger,
+                        id: ObjectId::new(
+                            dep.table.schema.clone(),
+                            format!("{}.{}", dep.table.name, dep.name),
+                        ),
+                    };
+                    if dep.is_no {
+                        ext.members.remove(&member);
+                    } else {
+                        ext.members.insert(member);
+                    }
+                }
+            }
             Some(crate::_internal::model::extension::ExtensionOverlay::Dropped) => {
                 return MutationResult::conflict(format!(
                     "extension \"{}\" does not exist",
@@ -829,12 +885,17 @@ impl AnalysisState {
         }
         if let Some(index_name) = &cluster.index_name {
             let index_id = ObjectId::new(&table_id.schema, index_name);
-            let index_belongs = self.local.graph.edges().iter().any(|edge| {
-                matches!(edge.kind, DependencyKind::IndexOnRelation { .. })
-                    && edge.dependent == index_id
+            let matched_def = self.local.graph.edges().iter().find_map(|edge| {
+                if edge.dependent == index_id
                     && edge.referenced == *table_id
+                    && let DependencyKind::IndexOnRelation { definition, .. } = &edge.kind
+                {
+                    Some(definition)
+                } else {
+                    None
+                }
             });
-            if !index_belongs {
+            let Some(definition) = matched_def else {
                 if self.baseline_covers_family_object(
                     &index_id,
                     crate::_internal::db::cache::CatalogFamily::Indexes,
@@ -846,6 +907,12 @@ impl AnalysisState {
                     ));
                 }
                 return self.unresolved(EvidenceCode::UnknownObjectState);
+            };
+            if definition.has_predicate() {
+                return MutationResult::conflict(format!(
+                    "cannot cluster on partial index \"{}\"",
+                    index_name
+                ));
             }
             self.snapshot_relation(table_id);
             if let Some(RelationOverlay::Present(rel)) = self.local.relations.get_mut(table_id) {

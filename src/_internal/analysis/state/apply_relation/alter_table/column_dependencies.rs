@@ -72,7 +72,6 @@ impl AnalysisState {
                             if from_columns.is_empty() {
                                 unknown_dependency = true;
                             } else if from_columns.iter().any(|column| column == name) {
-                                known_dependency = true;
                                 if let Some(constraint_name) = constraint_name {
                                     drop_column_constraints
                                         .insert((resolved_table.clone(), constraint_name.clone()));
@@ -684,7 +683,8 @@ impl AnalysisState {
                 self.builtin_types(),
             )
             .render();
-        if canonical_new_ty != "boolean" && canonical_new_ty != "bool" {
+        let base_new_ty = self.unwrap_domain_to_base(canonical_new_ty.clone());
+        if base_new_ty != "boolean" && base_new_ty != "bool" {
             for pred_ir in &predicate_exprs {
                 let is_direct_col_bool = match pred_ir {
                     crate::_internal::analysis::expr_ir::ExprIr::ColumnRef(c) => c == column,

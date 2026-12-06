@@ -132,6 +132,7 @@ pub(super) struct ProvenanceCatalog {
     pub(super) pg_version_num: u32,
     pub(super) metadata: crate::_internal::db::cache::CacheMetadata,
     pub(super) search_path: Vec<String>,
+    pub(super) database_default_tablespace: Option<String>,
 }
 
 /// Read the server version, effective search path, and source settings, then
@@ -184,7 +185,11 @@ pub(super) fn load_provenance(
         .query_one(
             "SELECT current_database(), current_user, session_user,
                     (SELECT setting::bigint FROM pg_settings WHERE name = 'lock_timeout'),
-                    (SELECT setting::bigint FROM pg_settings WHERE name = 'statement_timeout');",
+                    (SELECT setting::bigint FROM pg_settings WHERE name = 'statement_timeout'),
+                    (SELECT ts.spcname
+                     FROM pg_database db
+                     JOIN pg_tablespace ts ON ts.oid = db.dattablespace
+                     WHERE db.datname = current_database());",
             &[],
         )
         .context("Failed to load synchronization provenance and timeout settings")?;
@@ -230,5 +235,8 @@ pub(super) fn load_provenance(
             schemas: schemas.map(<[String]>::to_vec),
         },
         search_path: cache_search_path(effective_search_path, schemas),
+        database_default_tablespace: row
+            .try_get(5)
+            .context("synchronization provenance default tablespace field")?,
     })
 }

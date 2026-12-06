@@ -577,13 +577,24 @@ impl AnalysisState {
                 .remove(&(table_id.clone(), old_name.clone()));
             constraint.name = new_name.clone();
             constraint.backing_index = Some(new.clone());
-            if old_name != new_name
-                && let Some(delta) = self
+            if old_name != new_name {
+                if self
+                    .baseline_constraints
+                    .contains(&(table_id.clone(), old_name.clone()))
+                {
+                    self.snapshot_baseline_constraints();
+                    self.baseline_constraints
+                        .remove(&(table_id.clone(), old_name.clone()));
+                    self.baseline_constraints
+                        .insert((table_id.clone(), new_name.clone()));
+                }
+                if let Some(delta) = self
                     .local
                     .graph
                     .rename_constraint_recorded(&table_id, &old_name, &new_name)
-            {
-                self.record_graph_delta(delta);
+                {
+                    self.record_graph_delta(delta);
+                }
             }
             self.local
                 .constraints

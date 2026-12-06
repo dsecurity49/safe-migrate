@@ -6,12 +6,13 @@
 
 use super::{AnalysisState, MutationResult, ObjectLookup};
 use crate::_internal::analysis::evidence::{EvidenceCode, EvidenceScope};
-use crate::_internal::analysis::facts::{RoleFact, RoleMembershipOptionFact};
+use crate::_internal::analysis::facts::{PrivilegeFact, RoleFact, RoleMembershipOptionFact};
 use crate::_internal::analysis::mutations::{
     AlterRoleMutation, CreateRoleMutation, DropRoleMutation, GrantMutation, ResolvedGrantTarget,
     RevokeMutation,
 };
 use crate::_internal::ast::identifiers::ObjectId;
+use crate::_internal::model::relation::Privilege;
 use crate::_internal::model::role::{RoleOverlay, RoleState};
 use std::collections::{HashMap, HashSet};
 
@@ -538,12 +539,12 @@ impl AnalysisState {
             );
         }
         if let Err(result) =
-            Self::validate_non_table_grant_privileges(&grant.privileges, &grant.target)
+            self.validate_column_privileges(&grant.column_privileges, &grant.target)
         {
             return result;
         }
         if let Err(result) =
-            self.validate_column_privileges(&grant.column_privileges, &grant.target)
+            Self::validate_non_table_grant_privileges(&grant.privileges, &grant.target)
         {
             return result;
         }
@@ -551,6 +552,32 @@ impl AnalysisState {
             Ok(privileges) => privileges,
             Err(result) => return result,
         };
+        let mut auth_privileges = privileges.clone();
+        for (p_fact, _) in &grant.column_privileges {
+            match p_fact {
+                PrivilegeFact::Select => {
+                    auth_privileges.insert(Privilege::Select);
+                }
+                PrivilegeFact::Insert => {
+                    auth_privileges.insert(Privilege::Insert);
+                }
+                PrivilegeFact::Update => {
+                    auth_privileges.insert(Privilege::Update);
+                }
+                PrivilegeFact::References => {
+                    auth_privileges.insert(Privilege::References);
+                }
+                PrivilegeFact::All => {
+                    auth_privileges.extend([
+                        Privilege::Select,
+                        Privilege::Insert,
+                        Privilege::Update,
+                        Privilege::References,
+                    ]);
+                }
+                _ => {}
+            }
+        }
         match &grant.target {
             ResolvedGrantTarget::Tables(ids) => {
                 let grantor = self.grantor_identity(grant.granted_by.as_ref());
@@ -569,7 +596,7 @@ impl AnalysisState {
                                     relation,
                                 ) => self.authorize_relation_grant(
                                     relation,
-                                    &privileges,
+                                    &auth_privileges,
                                     grantor.as_ref(),
                                 ),
                                 crate::_internal::model::relation::RelationOverlay::Dropped => {
@@ -593,13 +620,18 @@ impl AnalysisState {
                         ),
                         None => {}
                     }
-                    self.apply_grant_to_relation(
-                        id,
-                        &privileges,
-                        &grantees,
-                        grant.with_grant_option,
-                        grantor.clone(),
-                    );
+                    if !privileges.is_empty() {
+                        self.apply_grant_to_relation(
+                            id,
+                            &privileges,
+                            &grantees,
+                            grant.with_grant_option,
+                            grantor.clone(),
+                        );
+                    }
+                }
+                if !grant.column_privileges.is_empty() {
+                    self.taint(EvidenceCode::UnmodeledState, EvidenceScope::Chain);
                 }
             }
             ResolvedGrantTarget::AllTablesInSchema(schemas) => {
@@ -972,12 +1004,12 @@ impl AnalysisState {
             );
         }
         if let Err(result) =
-            Self::validate_non_table_grant_privileges(&revoke.privileges, &revoke.target)
+            self.validate_column_privileges(&revoke.column_privileges, &revoke.target)
         {
             return result;
         }
         if let Err(result) =
-            self.validate_column_privileges(&revoke.column_privileges, &revoke.target)
+            Self::validate_non_table_grant_privileges(&revoke.privileges, &revoke.target)
         {
             return result;
         }
@@ -985,6 +1017,32 @@ impl AnalysisState {
             Ok(privileges) => privileges,
             Err(result) => return result,
         };
+        let mut auth_privileges = privileges.clone();
+        for (p_fact, _) in &revoke.column_privileges {
+            match p_fact {
+                PrivilegeFact::Select => {
+                    auth_privileges.insert(Privilege::Select);
+                }
+                PrivilegeFact::Insert => {
+                    auth_privileges.insert(Privilege::Insert);
+                }
+                PrivilegeFact::Update => {
+                    auth_privileges.insert(Privilege::Update);
+                }
+                PrivilegeFact::References => {
+                    auth_privileges.insert(Privilege::References);
+                }
+                PrivilegeFact::All => {
+                    auth_privileges.extend([
+                        Privilege::Select,
+                        Privilege::Insert,
+                        Privilege::Update,
+                        Privilege::References,
+                    ]);
+                }
+                _ => {}
+            }
+        }
         match &revoke.target {
             ResolvedGrantTarget::Tables(ids) => {
                 let grantor = self.grantor_identity(revoke.granted_by.as_ref());
@@ -1003,7 +1061,7 @@ impl AnalysisState {
                                     relation,
                                 ) => self.authorize_relation_grant(
                                     relation,
-                                    &privileges,
+                                    &auth_privileges,
                                     grantor.as_ref(),
                                 ),
                                 crate::_internal::model::relation::RelationOverlay::Dropped => {
@@ -1027,34 +1085,39 @@ impl AnalysisState {
                         ),
                         None => {}
                     }
-                    if grantor.is_some()
-                        && self.local.relations.get(id).is_some_and(|overlay| {
-                            matches!(
-                                overlay,
-                                crate::_internal::model::relation::RelationOverlay::Present(relation)
-                                    if revokees.iter().any(|revokee| {
-                                        if revoke.grant_option_only {
-                                            !relation.privileges.targeted_grant_option_revoke_provenance_is_known(revokee, &privileges)
-                                        } else {
-                                            !relation.privileges.targeted_revoke_provenance_is_known(revokee, &privileges)
-                                        }
-                                    })
-                            )
-                        })
-                    {
-                        self.taint(
-                            EvidenceCode::CatalogCoverageIncomplete,
-                            EvidenceScope::Chain,
+                    if !privileges.is_empty() {
+                        if grantor.is_some()
+                            && self.local.relations.get(id).is_some_and(|overlay| {
+                                matches!(
+                                    overlay,
+                                    crate::_internal::model::relation::RelationOverlay::Present(relation)
+                                        if revokees.iter().any(|revokee| {
+                                            if revoke.grant_option_only {
+                                                !relation.privileges.targeted_grant_option_revoke_provenance_is_known(revokee, &privileges)
+                                            } else {
+                                                !relation.privileges.targeted_revoke_provenance_is_known(revokee, &privileges)
+                                            }
+                                        })
+                                )
+                            })
+                        {
+                            self.taint(
+                                EvidenceCode::CatalogCoverageIncomplete,
+                                EvidenceScope::Chain,
+                            );
+                        }
+                        self.apply_revoke_to_relation(
+                            id,
+                            &privileges,
+                            &revokees,
+                            revoke.grant_option_only,
+                            grantor.as_ref(),
+                            revoke.cascade,
                         );
                     }
-                    self.apply_revoke_to_relation(
-                        id,
-                        &privileges,
-                        &revokees,
-                        revoke.grant_option_only,
-                        grantor.as_ref(),
-                        revoke.cascade,
-                    );
+                }
+                if !revoke.column_privileges.is_empty() {
+                    self.taint(EvidenceCode::UnmodeledState, EvidenceScope::Chain);
                 }
             }
             ResolvedGrantTarget::AllTablesInSchema(schemas) => {
@@ -1442,12 +1505,26 @@ impl AnalysisState {
             }
             ResolvedGrantTarget::Functions(ids) => {
                 for id in ids {
-                    self.ensure_routine_target(
-                        id,
-                        crate::_internal::model::function::RoutineKind::Function,
-                        format!("grant target function '{}' does not exist", id),
-                        format!("grant target '{}' is not a function", id),
-                    )?;
+                    match self.routine_lookup(id, |kind| {
+                        kind != crate::_internal::model::function::RoutineKind::Procedure
+                    }) {
+                        ObjectLookup::Present => {}
+                        ObjectLookup::WrongKind => {
+                            return Err(MutationResult::conflict(format!(
+                                "grant target '{}' is not a function",
+                                id
+                            )));
+                        }
+                        ObjectLookup::Tombstone | ObjectLookup::AuthoritativelyAbsent => {
+                            return Err(MutationResult::conflict(format!(
+                                "grant target function '{}' does not exist",
+                                id
+                            )));
+                        }
+                        ObjectLookup::Unknown => {
+                            return Err(self.unresolved(EvidenceCode::UnknownObjectState));
+                        }
+                    }
                 }
             }
             ResolvedGrantTarget::Procedures(ids) => {
@@ -1562,9 +1639,12 @@ impl AnalysisState {
     ) -> Result<Vec<ObjectId>, MutationResult> {
         let mut ids = Vec::with_capacity(facts.len());
         for fact in facts {
-            let Some((name, _identity_known)) = self.role_fact_identity(fact) else {
+            let Some((name, identity_known)) = self.role_fact_identity(fact) else {
                 return Err(self.unresolved(EvidenceCode::UnresolvedReference));
             };
+            if !identity_known {
+                return Err(self.unresolved(EvidenceCode::UnresolvedReference));
+            }
             let id = ObjectId::new("", name.clone());
             match self.role_lookup(&id) {
                 RoleLookup::Present => ids.push(id),

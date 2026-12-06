@@ -8,6 +8,7 @@ impl AstVisitor {
     /// column-specific privileges (such as `GRANT SELECT (id, email) ON users`).
     fn extract_privileges_and_columns(
         privileges: Option<ast::Privileges>,
+        has_on_target: bool,
     ) -> (
         crate::_internal::analysis::facts::PrivilegeSpec,
         Vec<(
@@ -22,18 +23,22 @@ impl AstVisitor {
                 if !cols.is_empty() {
                     column_privileges
                         .push((crate::_internal::analysis::facts::PrivilegeFact::All, cols));
+                    crate::_internal::analysis::facts::PrivilegeSpec::List(Vec::new())
+                } else {
+                    crate::_internal::analysis::facts::PrivilegeSpec::All
                 }
-                crate::_internal::analysis::facts::PrivilegeSpec::All
             }
             Some(ast::Privileges::RevokeCommandList(commands)) => {
                 let mut list = Vec::new();
                 for command in commands.revoke_commands() {
-                    let priv_fact = Self::extract_privilege_from_revoke_command(&command);
+                    let priv_fact =
+                        Self::extract_privilege_from_revoke_command(&command, has_on_target);
                     let cols = Self::extract_column_ref_list(command.column_ref_list());
                     if !cols.is_empty() {
-                        column_privileges.push((priv_fact.clone(), cols));
+                        column_privileges.push((priv_fact, cols));
+                    } else {
+                        list.push(priv_fact);
                     }
-                    list.push(priv_fact);
                 }
                 crate::_internal::analysis::facts::PrivilegeSpec::List(list)
             }
@@ -44,8 +49,9 @@ impl AstVisitor {
 
     /// Extract a `GRANT` statement (either object privileges or role-to-role membership).
     pub(super) fn extract_grant(node: &Grant) -> Option<StatementFact> {
+        let has_on_target = node.on_privilege_objects_clause().is_some();
         let (privileges, column_privileges) =
-            Self::extract_privileges_and_columns(node.privileges());
+            Self::extract_privileges_and_columns(node.privileges(), has_on_target);
 
         let target = if let Some(objects) = node
             .on_privilege_objects_clause()
@@ -127,8 +133,9 @@ impl AstVisitor {
             ),
         };
 
+        let has_on_target = node.on_privilege_objects_clause().is_some();
         let (privileges, column_privileges) =
-            Self::extract_privileges_and_columns(node.privileges());
+            Self::extract_privileges_and_columns(node.privileges(), has_on_target);
 
         let target = if let Some(objects) = node
             .on_privilege_objects_clause()
@@ -139,19 +146,17 @@ impl AstVisitor {
             if !column_privileges.is_empty() {
                 return None;
             }
-            let ast::Privileges::RevokeCommandList(commands) = node.privileges()? else {
+            let crate::_internal::analysis::facts::PrivilegeSpec::List(items) = &privileges else {
                 return None;
             };
-            let roles = commands
-                .revoke_commands()
-                .map(
-                    |command| match Self::extract_privilege_from_revoke_command(&command) {
-                        crate::_internal::analysis::facts::PrivilegeFact::RoleMembership(name) => {
-                            Some(name)
-                        }
-                        _ => None,
-                    },
-                )
+            let roles = items
+                .iter()
+                .map(|item| match item {
+                    crate::_internal::analysis::facts::PrivilegeFact::RoleMembership(name) => {
+                        Some(name.clone())
+                    }
+                    _ => None,
+                })
                 .collect::<Option<Vec<_>>>()?;
             if roles.is_empty() {
                 return None;
@@ -229,7 +234,7 @@ impl AstVisitor {
         let action = match node.action()? {
             ast::AlterDefaultPrivilegesAction::GrantDefaultPrivileges(g) => {
                 let (privileges, column_privileges) =
-                    Self::extract_privileges_and_columns(g.privileges());
+                    Self::extract_privileges_and_columns(g.privileges(), true);
                 let target = map_target(g.privilege_target()?);
                 let grantees = g
                     .role_ref_list()
@@ -248,7 +253,7 @@ impl AstVisitor {
             }
             ast::AlterDefaultPrivilegesAction::RevokeDefaultPrivileges(r) => {
                 let (privileges, column_privileges) =
-                    Self::extract_privileges_and_columns(r.privileges());
+                    Self::extract_privileges_and_columns(r.privileges(), true);
                 let target = map_target(r.privilege_target()?);
                 let revokees = r
                     .role_ref_list()

@@ -925,8 +925,14 @@ impl Resolver {
             }
             StatementFact::OpaqueBlock => mutations.push(Mutation::Opaque(OpaqueMutation::DoBlock)),
             StatementFact::Execute => mutations.push(Mutation::Opaque(OpaqueMutation::Execute)),
-            StatementFact::Vacuum { relation, is_full } => {
-                mutations.push(Self::resolve_vacuum(relation.as_ref(), *is_full, state))
+            StatementFact::Vacuum { relations, is_full } => {
+                if relations.is_empty() {
+                    mutations.push(Self::resolve_vacuum(None, *is_full, state));
+                } else {
+                    for rel in relations {
+                        mutations.push(Self::resolve_vacuum(Some(rel), *is_full, state));
+                    }
+                }
             }
             StatementFact::CreateFunction(f) => {
                 mutations.push(Self::resolve_create_function(f, state));
@@ -1087,6 +1093,36 @@ impl Resolver {
                             if stripped.starts_with("\0@") {
                                 continue;
                             }
+                            if let Some((written, offset_rest)) = stripped.split_once("\0>") {
+                                if let Some((offset_str, target_col)) = offset_rest.split_once(':')
+                                    && let Ok(offset) = offset_str.parse::<usize>()
+                                {
+                                    let rel_out = if state.relation_columns_complete(&rel_id) {
+                                        let visible =
+                                            state.relation_columns(&rel_id).is_some_and(|cols| {
+                                                cols.iter()
+                                                    .skip(offset)
+                                                    .any(|c| c.name == target_col)
+                                            });
+                                        if visible {
+                                            ObjectId::new("", "\0alias_matched")
+                                        } else {
+                                            ObjectId::new("", "\0alias_hidden")
+                                        }
+                                    } else {
+                                        rel_id
+                                    };
+                                    referenced_columns.push(
+                                        crate::_internal::analysis::mutations::DmlReferencedColumnMutation {
+                                            relation: rel_out,
+                                            column: written.to_string(),
+                                            candidate_group: Some(idx),
+                                            shadowable: false,
+                                        },
+                                    );
+                                }
+                                continue;
+                            }
                             let (written_col, resolved_ok) =
                                 if let Some((written, pos_str)) = stripped.split_once("\0@") {
                                     let ok = pos_str.parse::<usize>().ok().is_some_and(|pos| {
@@ -1130,6 +1166,11 @@ impl Resolver {
                                             .map(|c| c.name.clone())
                                     })
                                     .unwrap_or_else(|| stripped.to_string())
+                            } else if let Some(offset_rest) = stripped.strip_prefix("\0>") {
+                                offset_rest
+                                    .split_once(':')
+                                    .map(|(_, c)| c.to_string())
+                                    .unwrap_or_else(|| stripped.to_string())
                             } else {
                                 stripped.to_string()
                             };
@@ -1159,6 +1200,32 @@ impl Resolver {
                                     },
                                 );
                             }
+                        } else if let Some(offset_rest) = col.strip_prefix("\0>") {
+                            if let Some((offset_str, target_col)) = offset_rest.split_once(':')
+                                && let Ok(offset) = offset_str.parse::<usize>()
+                                && state.relation_columns_complete(&rel_id)
+                                && let Some(cols) = state.relation_columns(&rel_id)
+                            {
+                                let mapped =
+                                    if cols.iter().skip(offset).any(|c| c.name == target_col)
+                                        || matches!(
+                                            target_col,
+                                            "ctid" | "xmin" | "xmax" | "cmin" | "cmax" | "tableoid"
+                                        )
+                                    {
+                                        target_col.to_string()
+                                    } else {
+                                        format!("__hidden_by_alias_{target_col}__")
+                                    };
+                                referenced_columns.push(
+                                    crate::_internal::analysis::mutations::DmlReferencedColumnMutation {
+                                        relation: rel_id,
+                                        column: mapped,
+                                        candidate_group: None,
+                                        shadowable: false,
+                                    },
+                                );
+                            }
                         } else {
                             referenced_columns.push(
                                 crate::_internal::analysis::mutations::DmlReferencedColumnMutation {
@@ -1168,6 +1235,43 @@ impl Resolver {
                                     shadowable: false,
                                 },
                             );
+                        }
+                    }
+                    let non_target_from_rels: Vec<ObjectId> = single
+                        .referenced_relations
+                        .iter()
+                        .filter_map(|r| {
+                            if r.relation.name.resolve() == "\0unknown_source" {
+                                None
+                            } else {
+                                let rid = Self::resolve_relation_lookup_name(&r.relation, state);
+                                (rid != target_id).then_some(rid)
+                            }
+                        })
+                        .collect();
+                    let mut predicate_target_columns = Vec::new();
+                    for raw_col in &single.predicate_target_columns {
+                        if let Some(unqual_col) = raw_col.strip_prefix("\0?u:") {
+                            let from_has_col = non_target_from_rels.iter().any(|rid| {
+                                state
+                                    .relation_columns(rid)
+                                    .is_some_and(|cols| cols.iter().any(|c| c.name == unqual_col))
+                            });
+                            let include = if state.relation_columns_complete(&target_id) {
+                                let target_has_col = state
+                                    .relation_columns(&target_id)
+                                    .is_some_and(|cols| cols.iter().any(|c| c.name == unqual_col));
+                                target_has_col && !from_has_col
+                            } else {
+                                !from_has_col
+                            };
+                            if include
+                                && !predicate_target_columns.contains(&unqual_col.to_string())
+                            {
+                                predicate_target_columns.push(unqual_col.to_string());
+                            }
+                        } else if !predicate_target_columns.contains(raw_col) {
+                            predicate_target_columns.push(raw_col.clone());
                         }
                     }
                     mutations.push(Mutation::Dml(
@@ -1186,7 +1290,7 @@ impl Resolver {
                             where_is_const_false: single.where_is_const_false,
                             where_expr_ir: single.where_expr_ir.clone(),
                             has_from_or_using: single.has_from_or_using,
-                            predicate_target_columns: single.predicate_target_columns.clone(),
+                            predicate_target_columns,
                             referenced_columns,
                         },
                     ));

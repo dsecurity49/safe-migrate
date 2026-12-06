@@ -50,13 +50,26 @@ pub(crate) enum ReplicaIdentityFact {
     UsingIndex(QualifiedName),
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) enum PolicyCommand {
     All,
     Select,
     Insert,
     Update,
     Delete,
+}
+
+impl PolicyCommand {
+    pub(crate) fn from_pg_code(code: char) -> Option<Self> {
+        match code {
+            '*' => Some(Self::All),
+            'r' => Some(Self::Select),
+            'a' => Some(Self::Insert),
+            'w' => Some(Self::Update),
+            'd' => Some(Self::Delete),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -483,7 +496,7 @@ pub(crate) enum StatementFact {
         concurrently: bool,
     },
     Vacuum {
-        relation: Option<QualifiedName>,
+        relations: Vec<QualifiedName>,
         is_full: bool,
     },
     CreateFunction(CreateFunctionFact),
@@ -954,6 +967,8 @@ impl AggregateBindingFact {
     pub(crate) fn map_column(&self, col_name: &str) -> String {
         if let Some(pos) = self.column_aliases.iter().position(|c| c == col_name) {
             format!("\0@{pos}")
+        } else if !self.column_aliases.is_empty() {
+            format!("\0>{}:{}", self.column_aliases.len(), col_name)
         } else {
             col_name.to_string()
         }
@@ -1044,6 +1059,7 @@ pub(crate) struct FkFact {
     pub from_columns: Vec<String>,
     pub to_columns: Vec<String>,
     pub on_delete_cascade: bool,
+    pub on_update_cascade: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1165,6 +1181,7 @@ pub(crate) enum AlterTableActionFact {
         to_columns: Vec<String>,
         not_valid: bool,
         on_delete_cascade: bool,
+        on_update_cascade: bool,
     },
     AlterConstraint {
         name: Option<String>,

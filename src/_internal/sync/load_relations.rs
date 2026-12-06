@@ -413,6 +413,8 @@ pub(super) struct RelationDecoration {
     pub(super) relation_id: ObjectId,
     pub(super) triggers: Vec<String>,
     pub(super) policies: Vec<String>,
+    pub(super) policy_commands:
+        std::collections::HashMap<String, crate::_internal::analysis::facts::PolicyCommand>,
     pub(super) rules:
         std::collections::HashMap<String, crate::_internal::model::relation::RuleEnableMode>,
 }
@@ -439,6 +441,18 @@ pub(super) fn load_relation_decorations(
             COALESCE(array_agg(DISTINCT t.tgname) FILTER (WHERE t.tgname IS NOT NULL AND t.tgisinternal = false), '{{}}') as triggers,
             COALESCE(array_agg(DISTINCT p.polname) FILTER (WHERE p.polname IS NOT NULL), '{{}}') as policies,
             ARRAY(
+                SELECT pol.polname
+                FROM pg_policy pol
+                WHERE pol.polrelid = c.oid
+                ORDER BY pol.oid
+            ) AS policy_cmd_names,
+            ARRAY(
+                SELECT pol.polcmd::text
+                FROM pg_policy pol
+                WHERE pol.polrelid = c.oid
+                ORDER BY pol.oid
+            ) AS policy_cmd_codes,
+            ARRAY(
                 SELECT r.rulename
                 FROM pg_rewrite r
                 WHERE r.ev_class = c.oid AND r.rulename <> '_RETURN'
@@ -464,6 +478,28 @@ pub(super) fn load_relation_decorations(
         .context("Failed to load relation triggers and policies")?
         .into_iter()
         .map(|row| {
+            let policy_cmd_names: Vec<String> = row
+                .try_get("policy_cmd_names")
+                .context("relation policy names")?;
+            let policy_cmd_codes: Vec<String> = row
+                .try_get("policy_cmd_codes")
+                .context("relation policy commands")?;
+            if policy_cmd_names.len() != policy_cmd_codes.len() {
+                anyhow::bail!("PostgreSQL returned mismatched relation policy metadata");
+            }
+            let policy_commands = policy_cmd_names
+                .into_iter()
+                .zip(policy_cmd_codes)
+                .map(|(name, code)| {
+                    let mut chars = code.chars();
+                    let cmd = chars
+                        .next()
+                        .filter(|_| chars.next().is_none())
+                        .and_then(crate::_internal::analysis::facts::PolicyCommand::from_pg_code)
+                        .with_context(|| format!("policy '{name}' command code"))?;
+                    Ok((name, cmd))
+                })
+                .collect::<Result<std::collections::HashMap<_, _>>>()?;
             let rule_names: Vec<String> = row.try_get("rule_names").context("relation rules")?;
             let rule_modes: Vec<String> =
                 row.try_get("rule_modes").context("relation rule modes")?;
@@ -492,6 +528,7 @@ pub(super) fn load_relation_decorations(
                 ),
                 triggers: row.try_get("triggers").context("relation trigger names")?,
                 policies: row.try_get("policies").context("relation policy names")?,
+                policy_commands,
                 rules,
             })
         })

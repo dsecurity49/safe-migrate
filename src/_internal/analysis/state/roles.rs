@@ -518,7 +518,10 @@ impl AnalysisState {
             }
             for id in ids {
                 if let Some(RelationOverlay::Present(rel)) = self.local.relations.get(id) {
-                    let columns_known = !rel.columns.is_empty() || rel.estimated_rows.is_some();
+                    let columns_known = rel.columns_complete
+                        && (!self.baseline_relation_is_known(id)
+                            || !rel.columns.is_empty()
+                            || rel.estimated_rows.is_some());
                     if columns_known {
                         for col in cols {
                             if !rel.has_column(col) {
@@ -785,7 +788,14 @@ impl AnalysisState {
             let has_grants = matches!(
                 self.local.relations.get(&id),
                 Some(RelationOverlay::Present(rel))
-                    if target_set.iter().any(|r| rel.privileges.grants.contains_key(r))
+                    if target_set.iter().any(|r| {
+                        rel.privileges.grants.contains_key(r)
+                            || rel.privileges.grant_options.contains_key(r)
+                    }) || rel.privileges.grantors.iter().any(|((g, _), s)| {
+                        target_set.contains(g) || s.iter().any(|src| target_set.contains(src))
+                    }) || rel.privileges.grant_option_grantors.iter().any(|((g, _), s)| {
+                        target_set.contains(g) || s.iter().any(|src| target_set.contains(src))
+                    })
             );
             if has_grants {
                 self.snapshot_relation(&id);
@@ -793,6 +803,66 @@ impl AnalysisState {
                     for role_id in &target_set {
                         rel.privileges.grants.remove(role_id);
                         rel.privileges.grant_options.remove(role_id);
+                    }
+                    rel.privileges
+                        .grantors
+                        .retain(|(grantee, _), _| !target_set.contains(grantee));
+                    rel.privileges
+                        .grant_option_grantors
+                        .retain(|(grantee, _), _| !target_set.contains(grantee));
+
+                    let grantor_keys: Vec<_> = rel.privileges.grantors.keys().cloned().collect();
+                    for key in grantor_keys {
+                        let empty_after =
+                            if let Some(sources) = rel.privileges.grantors.get_mut(&key) {
+                                let had_target = sources.iter().any(|s| target_set.contains(s));
+                                if had_target {
+                                    sources.retain(|s| !target_set.contains(s));
+                                    sources.is_empty()
+                                } else {
+                                    false
+                                }
+                            } else {
+                                false
+                            };
+                        if empty_after {
+                            rel.privileges.grantors.remove(&key);
+                            if let Some(granted) = rel.privileges.grants.get_mut(&key.0) {
+                                granted.remove(&key.1);
+                            }
+                            if let Some(opts) = rel.privileges.grant_options.get_mut(&key.0) {
+                                opts.remove(&key.1);
+                            }
+                            rel.privileges.grant_option_grantors.remove(&key);
+                        }
+                    }
+
+                    let option_keys: Vec<_> = rel
+                        .privileges
+                        .grant_option_grantors
+                        .keys()
+                        .cloned()
+                        .collect();
+                    for key in option_keys {
+                        let empty_after = if let Some(sources) =
+                            rel.privileges.grant_option_grantors.get_mut(&key)
+                        {
+                            let had_target = sources.iter().any(|s| target_set.contains(s));
+                            if had_target {
+                                sources.retain(|s| !target_set.contains(s));
+                                sources.is_empty()
+                            } else {
+                                false
+                            }
+                        } else {
+                            false
+                        };
+                        if empty_after {
+                            rel.privileges.grant_option_grantors.remove(&key);
+                            if let Some(opts) = rel.privileges.grant_options.get_mut(&key.0) {
+                                opts.remove(&key.1);
+                            }
+                        }
                     }
                 }
             }
@@ -864,6 +934,56 @@ impl AnalysisState {
             self.local.types.insert(id, TypeOverlay::Dropped);
         }
 
+        let mut unknown_pub_owner = false;
+        let owned_pubs: Vec<String> = self
+            .local
+            .publications
+            .iter()
+            .filter_map(|(name, overlay)| match overlay {
+                crate::_internal::model::replication::PublicationOverlay::Present(p) => {
+                    match &p.owner {
+                        Some(owner) if target_set.contains(&ObjectId::new("", owner)) => {
+                            Some(name.clone())
+                        }
+                        Some(_) => None,
+                        None => {
+                            unknown_pub_owner = true;
+                            None
+                        }
+                    }
+                }
+                _ => None,
+            })
+            .collect();
+        if !owned_pubs.is_empty() {
+            for name in &owned_pubs {
+                self.snapshot_publication(name);
+                self.local.publications.insert(
+                    name.clone(),
+                    crate::_internal::model::replication::PublicationOverlay::Dropped,
+                );
+            }
+            self.snapshot_graph_full();
+            self.local.graph.retain_edges(|edge| {
+                !matches!(
+                    &edge.kind,
+                    DependencyKind::PublicationIncludes { publication_name }
+                        if owned_pubs.contains(publication_name)
+                )
+            });
+        }
+        if unknown_pub_owner
+            || (self.baseline_is_available()
+                && !self.baseline_has_coverage(
+                    crate::_internal::db::cache::CatalogFamily::Publications,
+                ))
+        {
+            self.taint(
+                EvidenceCode::CatalogCoverageIncomplete,
+                EvidenceScope::Chain,
+            );
+        }
+
         let owned_schemas: Vec<String> = self
             .local
             .schemas
@@ -873,9 +993,17 @@ impl AnalysisState {
                 _ => None,
             })
             .collect();
-        for name in owned_schemas {
-            self.snapshot_schema(&name);
-            self.local.schemas.insert(name, SchemaOverlay::Dropped);
+        if !owned_schemas.is_empty() {
+            let res = self.apply_drop_schema(
+                &crate::_internal::analysis::mutations::DropSchemaMutation {
+                    names: owned_schemas,
+                    if_exists: false,
+                    cascade: drop_owned.cascade,
+                },
+            );
+            if !matches!(res, MutationResult::Applied | MutationResult::NoOp) {
+                return res;
+            }
         }
 
         MutationResult::Applied

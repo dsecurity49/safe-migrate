@@ -87,6 +87,26 @@ impl Rule for BlockingConstraintRule {
             if !action_is_relevant || context.result().is_noop() {
                 return violations;
             }
+            if let AlterTableActionMutation::SetTablespace { tablespace } = &alter.action {
+                let is_partitioned = context
+                    .pre_state()
+                    .relations
+                    .get(&alter.id)
+                    .is_some_and(|r| r.partition_type.is_some());
+                let default_ts = context
+                    .state()
+                    .database_default_tablespace
+                    .as_deref()
+                    .unwrap_or("pg_default");
+                let same_ts = context
+                    .pre_state()
+                    .relations
+                    .get(&alter.id)
+                    .is_some_and(|r| r.tablespace.as_deref().unwrap_or(default_ts) == tablespace);
+                if is_partitioned || same_ts {
+                    return violations;
+                }
+            }
 
             let max_locked_rows = match &alter.action {
                 AlterTableActionMutation::AddForeignKey { to_table, .. } => {
@@ -369,37 +389,24 @@ impl Rule for BlockingConstraintRule {
                     });
                 }
                 AlterTableActionMutation::SetTablespace { tablespace } => {
-                    let is_partitioned = context
-                        .pre_state()
-                        .relations
-                        .get(&alter.id)
-                        .is_some_and(|r| r.partition_type.is_some());
-                    let same_ts = context
-                        .pre_state()
-                        .relations
-                        .get(&alter.id)
-                        .and_then(|r| r.tablespace.as_deref())
-                        .is_some_and(|cur| cur == tablespace);
-                    if !is_partitioned && !same_ts {
-                        let mut reason = format!(
-                            "Moving {} to tablespace {} copies the entire table under an ACCESS EXCLUSIVE lock",
-                            alter.id, tablespace
-                        );
-                        if is_stale {
-                            reason.push_str(" [WARNING: Based on offline/stale statistics]");
-                        }
-                        violations.push(Violation {
-                            source_range: None,
-                            rule_id: "table-rewrite-access-method",
-                            object_kind: ObjectKind::Table,
-                            object_name: alter.id.to_string(),
-                            tier,
-                            reason,
-                            recipe: "SET TABLESPACE copies every block of a non-partitioned table while holding an ACCESS EXCLUSIVE lock. Schedule during a maintenance window.",
-                            dedup_key: None,
-                            sql: None,
-                        });
+                    let mut reason = format!(
+                        "Moving {} to tablespace {} copies the entire table under an ACCESS EXCLUSIVE lock",
+                        alter.id, tablespace
+                    );
+                    if is_stale {
+                        reason.push_str(" [WARNING: Based on offline/stale statistics]");
                     }
+                    violations.push(Violation {
+                        source_range: None,
+                        rule_id: "table-rewrite-access-method",
+                        object_kind: ObjectKind::Table,
+                        object_name: alter.id.to_string(),
+                        tier,
+                        reason,
+                        recipe: "SET TABLESPACE copies every block of a non-partitioned table while holding an ACCESS EXCLUSIVE lock. Schedule during a maintenance window.",
+                        dedup_key: None,
+                        sql: None,
+                    });
                 }
                 _ => {}
             }

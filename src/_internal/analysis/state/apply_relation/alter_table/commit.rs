@@ -342,6 +342,7 @@ impl AnalysisState {
                     to_columns,
                     not_valid,
                     on_delete_cascade,
+                    on_update_cascade,
                 } => {
                     let constraint_name = constraint_name.clone().unwrap_or_else(|| {
                         self.next_generated_constraint_name_avoiding(
@@ -370,11 +371,16 @@ impl AnalysisState {
                             .pending_validation
                             .insert((alter.id.clone(), constraint_name.clone()));
                     }
-                    if *on_delete_cascade
+                    if (*on_delete_cascade || *on_update_cascade)
                         && let Some(RelationOverlay::Present(r)) =
                             self.local.relations.get_mut(&alter.id)
                     {
-                        r.on_delete_cascade_fks.insert(constraint_name.clone());
+                        if *on_delete_cascade {
+                            r.on_delete_cascade_fks.insert(constraint_name.clone());
+                        }
+                        if *on_update_cascade {
+                            r.on_update_cascade_fks.insert(constraint_name.clone());
+                        }
                     }
                     let edge = DependencyEdge::new(
                         alter.id.clone(),
@@ -398,6 +404,7 @@ impl AnalysisState {
                         self.local.relations.get_mut(&alter.id)
                     {
                         r.on_delete_cascade_fks.remove(name);
+                        r.on_update_cascade_fks.remove(name);
                     }
                     self.snapshot_constraint(&alter.id, name);
                     let removed_constraint = self
@@ -560,9 +567,13 @@ impl AnalysisState {
                     }
                     if let Some(RelationOverlay::Present(r)) =
                         self.local.relations.get_mut(&alter.id)
-                        && r.on_delete_cascade_fks.remove(old_name)
                     {
-                        r.on_delete_cascade_fks.insert(new_name.clone());
+                        if r.on_delete_cascade_fks.remove(old_name) {
+                            r.on_delete_cascade_fks.insert(new_name.clone());
+                        }
+                        if r.on_update_cascade_fks.remove(old_name) {
+                            r.on_update_cascade_fks.insert(new_name.clone());
+                        }
                     }
                     self.snapshot_graph_full();
                     self.local
@@ -1373,6 +1384,7 @@ impl AnalysisState {
                 self.snapshot_relation(table_id);
                 if let Some(RelationOverlay::Present(r)) = self.local.relations.get_mut(table_id) {
                     r.on_delete_cascade_fks.remove(cname);
+                    r.on_update_cascade_fks.remove(cname);
                 }
             }
             self.remove_dropped_constraints(&HashSet::new(), &drop_column_constraints);

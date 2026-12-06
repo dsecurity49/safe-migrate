@@ -236,6 +236,77 @@ impl AstVisitor {
         false
     }
 
+    /// Returns true when a `SELECT` query has an `OFFSET` clause whose expression is not literal `0`.
+    fn select_has_nonzero_offset(sel: &ast::Select) -> bool {
+        let check_offset = |oc: ast::OffsetClause| -> bool {
+            oc.syntax()
+                .children()
+                .find_map(ast::Expr::cast)
+                .is_none_or(|e| e.syntax().text().to_string().trim() != "0")
+        };
+        for tail in sel.tail_clauses() {
+            if let ast::SelectTailClause::OffsetClause(oc) = tail
+                && check_offset(oc)
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Returns true when a `SELECT` can still emit a summary row on empty input (such as
+    /// `SELECT count(*) WHERE false` without a non-empty `GROUP BY`, or `GROUP BY ()` / `ROLLUP` / `CUBE`).
+    fn select_may_emit_row_on_empty_input(sel: &ast::Select) -> bool {
+        if let Some(gbc) = sel.group_by_clause() {
+            let text_compact = gbc.syntax().text().to_string().replace(' ', "");
+            let has_empty_grouping_set = text_compact.contains("()")
+                || gbc.syntax().descendants_with_tokens().any(|el| {
+                    el.into_token().is_some_and(|t| {
+                        matches!(
+                            t.kind(),
+                            SyntaxKind::ROLLUP_KW | SyntaxKind::CUBE_KW | SyntaxKind::SETS_KW
+                        )
+                    })
+                });
+            return has_empty_grouping_set;
+        }
+        if sel.having_clause().is_some() {
+            return true;
+        }
+        let Some(tl) = sel.select_clause().and_then(|sc| sc.target_list()) else {
+            return false;
+        };
+        for target in tl.targets() {
+            for (call, nested) in Self::target_list_calls(&target) {
+                if nested || call.over_clause().is_some() {
+                    continue;
+                }
+                if Self::is_pg_catalog_aggregate(&call)
+                    || call.filter_clause().is_some()
+                    || call.within_clause().is_some()
+                    || call.arg_list().is_some_and(|args| {
+                        args.star_token().is_some()
+                            || args.all_or_distinct().is_some()
+                            || args.args().any(|a| a.order_by_clause().is_some())
+                    })
+                {
+                    return true;
+                }
+                if let Some(callee) = call.expr().and_then(Self::expr_to_qualified_name) {
+                    let name = callee.name.resolve();
+                    if Self::is_aggregate_name(&name)
+                        || !crate::_internal::model::builtin_routine::is_builtin_pg_catalog_routine(
+                            &name,
+                        )
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
     /// Classify the data source of an `INSERT` (`DEFAULT VALUES`, `VALUES`, or a `SELECT`/table query).
     fn extract_insert_source_fact(source: Option<ast::InsertSource>) -> DmlInsertSourceFact {
         match source {
@@ -248,7 +319,13 @@ impl AstVisitor {
                     .where_clause()
                     .is_some_and(|wc| Self::expr_is_const_false(wc.expr()));
                 let limit_zero = Self::select_has_zero_limit(&sel);
-                let definitely_empty = where_false || limit_zero;
+                let has_nonzero_offset = Self::select_has_nonzero_offset(&sel);
+                let emits_on_empty = Self::select_may_emit_row_on_empty_input(&sel);
+                let definitely_empty = limit_zero
+                    || (where_false && !emits_on_empty)
+                    || (has_nonzero_offset
+                        && sel.from_clause().is_none()
+                        && sel.group_by_clause().is_none());
                 let (projection_width, first_row_values) =
                     sel.select_clause()
                         .and_then(|sc| sc.target_list())
@@ -264,6 +341,7 @@ impl AstVisitor {
                             });
                             if !has_star && !targets.is_empty() {
                                 let vals = if !definitely_empty
+                                    && !has_nonzero_offset
                                     && sel.from_clause().is_none()
                                     && sel.where_clause().is_none()
                                 {
@@ -507,6 +585,8 @@ impl AstVisitor {
                         let mapped = binding.map_column(&col_name);
                         let col_expr = if let Some(pos) = mapped.strip_prefix("\0@") {
                             format!("\0?*{col_name}\0@{pos}")
+                        } else if let Some(offset_rest) = mapped.strip_prefix("\0>") {
+                            format!("\0?*{col_name}\0>{offset_rest}")
                         } else {
                             format!("\0?*{mapped}")
                         };
@@ -532,9 +612,51 @@ impl AstVisitor {
         }
     }
 
+    /// Unwraps parentheses and extracts `(is_qualified_with_target, column_name)` when `expr`
+    /// is a simple column reference (`col` or `target_alias.col`).
+    fn expr_as_target_or_unqualified_column(
+        mut expr: ast::Expr,
+        target_binding: &AggregateBindingFact,
+    ) -> Option<(bool, String)> {
+        while let ast::Expr::ParenExpr(pe) = expr {
+            expr = pe.expr()?;
+        }
+        match expr {
+            ast::Expr::FieldExpr(fe) => {
+                if fe.star_token().is_some() {
+                    return None;
+                }
+                let ast::Expr::NameRef(base_name) = fe.base()? else {
+                    return None;
+                };
+                let qualifier =
+                    Self::resolve_identifier_token(base_name.syntax().first_token()?.text());
+                if qualifier != target_binding.alias {
+                    return None;
+                }
+                let field_tok = fe.field()?.syntax().first_token()?;
+                let mapped =
+                    target_binding.map_column(&Self::resolve_identifier_token(field_tok.text()));
+                (!mapped.starts_with('\0')).then_some((true, mapped))
+            }
+            ast::Expr::NameRef(nr) => {
+                let col_name = Self::resolve_name_ref(&nr);
+                if col_name.starts_with('$')
+                    || (!Self::name_ref_is_quoted(&nr)
+                        && Self::is_sql_special_value_ident(&col_name))
+                {
+                    return None;
+                }
+                let mapped = target_binding.map_column(&col_name);
+                (!mapped.starts_with('\0')).then_some((false, mapped))
+            }
+            _ => None,
+        }
+    }
+
     /// Extract columns of the DML target table that are filtered in the `WHERE` clause.
     /// Used by `unbounded-dml` and `unindexed-dml-scan` to verify that the predicate actually
-    /// restricts the target table rather than only a joined `FROM`/`USING` source.
+    /// restricts the target table rather than only a joined `FROM`/`USING` source or a self-equality tautology.
     fn extract_predicate_target_columns(
         pred_syntax: &SyntaxNode,
         rel_qname: &QualifiedName,
@@ -545,11 +667,30 @@ impl AstVisitor {
             return Vec::new();
         };
         let target_alias = &target_binding.alias;
+        let single_table_scope = scope.bindings.len() == 1 && !scope.unknown;
         let mut field_children = HashSet::new();
         let mut callees = HashSet::new();
+        let mut tautology_nodes = HashSet::new();
         for node in pred_syntax.descendants() {
             if Self::has_intermediate_dml_or_select(&node, pred_syntax) {
                 continue;
+            }
+            if let Some(bin) = ast::BinExpr::cast(node.clone())
+                && matches!(
+                    bin.op(),
+                    Some(ast::BinOp::Eq(_) | ast::BinOp::IsNotDistinctFrom(_))
+                )
+                && let (Some(lhs), Some(rhs)) = (bin.lhs(), bin.rhs())
+                && let (Some((l_qual, l_col)), Some((r_qual, r_col))) = (
+                    Self::expr_as_target_or_unqualified_column(lhs, target_binding),
+                    Self::expr_as_target_or_unqualified_column(rhs, target_binding),
+                )
+                && l_col == r_col
+                && (single_table_scope || l_qual == r_qual)
+            {
+                for desc in bin.syntax().descendants() {
+                    tautology_nodes.insert(desc);
+                }
             }
             if let Some(call) = ast::CallExpr::cast(node.clone())
                 && let Some(callee) = call.expr()
@@ -570,6 +711,8 @@ impl AstVisitor {
         for field in pred_syntax.descendants().filter_map(ast::FieldExpr::cast) {
             if Self::has_intermediate_dml_or_select(field.syntax(), pred_syntax)
                 || callees.contains(field.syntax())
+                || tautology_nodes.contains(field.syntax())
+                || field.star_token().is_some()
             {
                 continue;
             }
@@ -599,6 +742,7 @@ impl AstVisitor {
             if Self::has_intermediate_dml_or_select(name_ref.syntax(), pred_syntax)
                 || field_children.contains(name_ref.syntax())
                 || callees.contains(name_ref.syntax())
+                || tautology_nodes.contains(name_ref.syntax())
                 || Self::name_ref_in_non_column_position(&name_ref, pred_syntax)
             {
                 continue;
@@ -612,8 +756,15 @@ impl AstVisitor {
             }
             let _ = (rel_qname, cte_names);
             let mapped = target_binding.map_column(&col_name);
-            if !mapped.starts_with('\0') && !cols.contains(&mapped) {
-                cols.push(mapped);
+            if !mapped.starts_with('\0') {
+                let entry = if single_table_scope {
+                    mapped
+                } else {
+                    format!("\0?u:{mapped}")
+                };
+                if !cols.contains(&entry) {
+                    cols.push(entry);
+                }
             }
         }
         cols
@@ -768,7 +919,7 @@ impl AstVisitor {
             .unwrap_or_else(|| rel_qname.name.resolve());
         let mut scope = AggregateScopeFact {
             bindings: vec![AggregateBindingFact {
-                alias: target_alias,
+                alias: target_alias.clone(),
                 relation: Some(rel_qname.clone()),
                 column_aliases: Vec::new(),
             }],
@@ -799,9 +950,10 @@ impl AstVisitor {
             _ => false,
         };
         let where_expr_ir = match &where_node {
-            Some(ast::WhereClauseOrCurrentOf::WhereClause(wc)) => {
-                wc.expr().map(ExprVisitor::convert)
-            }
+            Some(ast::WhereClauseOrCurrentOf::WhereClause(wc)) => wc
+                .expr()
+                .map(ExprVisitor::convert)
+                .map(|ir| ir.normalize_target_qualifier(&target_alias)),
             _ => None,
         };
         let mut predicate_target_columns = Vec::new();
@@ -870,7 +1022,7 @@ impl AstVisitor {
             .unwrap_or_else(|| rel_qname.name.resolve());
         let mut scope = AggregateScopeFact {
             bindings: vec![AggregateBindingFact {
-                alias: target_alias,
+                alias: target_alias.clone(),
                 relation: Some(rel_qname.clone()),
                 column_aliases: Vec::new(),
             }],
@@ -901,9 +1053,10 @@ impl AstVisitor {
             _ => false,
         };
         let where_expr_ir = match &where_node {
-            Some(ast::WhereClauseOrCurrentOf::WhereClause(wc)) => {
-                wc.expr().map(ExprVisitor::convert)
-            }
+            Some(ast::WhereClauseOrCurrentOf::WhereClause(wc)) => wc
+                .expr()
+                .map(ExprVisitor::convert)
+                .map(|ir| ir.normalize_target_qualifier(&target_alias)),
             _ => None,
         };
         let mut predicate_target_columns = Vec::new();

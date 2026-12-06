@@ -1109,9 +1109,25 @@ mod destructive_rule_tests {
             items.generation = 0;
         }
         let v = engine
-            .analyze("DELETE FROM users WHERE id = 1;", &mut state)
+            .analyze(
+                "CREATE INDEX idx_order_items_partial ON order_items (order_id) WHERE id > 0;
+                 DELETE FROM users WHERE id = 1;",
+                &mut state,
+            )
             .unwrap();
-        assert!(v.iter().any(|x| x.rule_id == "unindexed-fk-cascade-scan"));
+        assert!(v.iter().any(|x| {
+            x.rule_id == "unindexed-fk-cascade-scan" && x.object_name.contains("order_items")
+        }));
+        let v_full = engine
+            .analyze(
+                "CREATE INDEX idx_order_items_full ON order_items (order_id);
+                 DELETE FROM users WHERE id = 1;",
+                &mut state,
+            )
+            .unwrap();
+        assert!(!v_full.iter().any(|x| {
+            x.rule_id == "unindexed-fk-cascade-scan" && x.object_name.contains("order_items")
+        }));
 
         // DELETE ... USING without target WHERE and self-join USING filtering only source alias
         let mut state = build_dml_state();
@@ -1195,6 +1211,92 @@ mod destructive_rule_tests {
             v.iter()
                 .any(|x| x.rule_id == "dml-after-access-exclusive-lock")
         );
+
+        // Prior DML followed by write-blocking LOCK TABLE fires dml-after-access-exclusive-lock
+        let mut state = build_dml_state();
+        let v = engine
+            .analyze(
+                "BEGIN;
+                 UPDATE users SET status = 'ok' WHERE id = 1;
+                 LOCK TABLE users IN ACCESS EXCLUSIVE MODE;
+                 COMMIT;",
+                &mut state,
+            )
+            .unwrap();
+        assert!(
+            v.iter()
+                .any(|x| x.rule_id == "dml-after-access-exclusive-lock")
+        );
+
+        // Reflexive WHERE id = id is provably nonselective and still fires unbounded-dml
+        let mut state = build_dml_state();
+        let v = engine
+            .analyze(
+                "UPDATE users SET status = 'archived' WHERE id = id;",
+                &mut state,
+            )
+            .unwrap();
+        assert!(
+            v.iter()
+                .any(|x| x.rule_id == "unbounded-dml" && x.tier == ViolationTier::Tier1)
+        );
+
+        // DELETE ... WHERE FALSE skips FK scan and cascade blast radius warnings
+        let mut state = build_dml_state();
+        engine
+            .analyze(
+                "ALTER TABLE users ADD CONSTRAINT users_pkey PRIMARY KEY (id);
+                 CREATE TABLE orders (id int PRIMARY KEY, user_id int REFERENCES users(id) ON DELETE CASCADE);",
+                &mut state,
+            )
+            .unwrap();
+        if let Some(safe_migrate::_internal::analysis::state::RelationOverlay::Present(orders)) =
+            state
+                .local
+                .relations
+                .get_mut(&object_id("public", "orders"))
+        {
+            orders.estimated_rows = Some(200_000);
+            orders.generation = 0;
+        }
+        let v = engine
+            .analyze("DELETE FROM users WHERE FALSE;", &mut state)
+            .unwrap();
+        assert!(!v.iter().any(|x| x.rule_id == "unindexed-fk-cascade-scan"));
+        assert!(
+            !v.iter()
+                .any(|x| x.rule_id == "cascading-delete-blast-radius")
+        );
+
+        // Multi-hop ON UPDATE CASCADE reaches unindexed grandchild and leading expression index does not cover FK
+        let mut state = build_dml_state();
+        engine
+            .analyze(
+                "ALTER TABLE users ADD CONSTRAINT users_email_key UNIQUE (email);
+                 CREATE TABLE orders (id int PRIMARY KEY, user_email text UNIQUE REFERENCES users(email) ON UPDATE CASCADE);
+                 CREATE TABLE order_items (id int PRIMARY KEY, label text, user_email text REFERENCES orders(user_email) ON UPDATE CASCADE);
+                 CREATE INDEX idx_order_items_expr_first ON order_items (lower(label), user_email);",
+                &mut state,
+            )
+            .unwrap();
+        if let Some(safe_migrate::_internal::analysis::state::RelationOverlay::Present(items)) =
+            state
+                .local
+                .relations
+                .get_mut(&object_id("public", "order_items"))
+        {
+            items.estimated_rows = Some(50_000);
+            items.generation = 0;
+        }
+        let v = engine
+            .analyze(
+                "UPDATE users SET email = 'new@b.com' WHERE email = 'a@b.com';",
+                &mut state,
+            )
+            .unwrap();
+        assert!(v.iter().any(|x| {
+            x.rule_id == "unindexed-fk-cascade-scan" && x.object_name.contains("order_items")
+        }));
     }
 
     #[test]
@@ -1213,6 +1315,17 @@ mod destructive_rule_tests {
             v.iter()
                 .any(|x| x.rule_id == "size-aware-add-column" && x.tier == ViolationTier::Tier1)
         );
+
+        // Domain with non-NULL DEFAULT satisfies NOT NULL column addition without explicit column DEFAULT
+        let mut state = build_dml_state();
+        let v = engine
+            .analyze(
+                "CREATE DOMAIN non_null_int AS integer DEFAULT 1;
+                 ALTER TABLE users ADD COLUMN dom_col non_null_int NOT NULL;",
+                &mut state,
+            )
+            .unwrap();
+        assert!(!v.iter().any(|x| x.rule_id == "size-aware-add-column"));
 
         let mut state = setup_state();
         let v = engine
@@ -1296,7 +1409,7 @@ mod destructive_rule_tests {
                 .relations
                 .get_mut(&object_id("public", "part_leaf"))
         {
-            leaf.estimated_rows = Some(200_000);
+            leaf.estimated_rows = Some(25_000);
             leaf.generation = 0;
         }
         if let Some(safe_migrate::_internal::analysis::state::RelationOverlay::Present(parent)) =
@@ -1313,7 +1426,7 @@ mod destructive_rule_tests {
             .unwrap();
         assert!(
             v.iter()
-                .any(|x| x.rule_id == "vacuum-full" && x.tier == ViolationTier::Tier1)
+                .any(|x| x.rule_id == "vacuum-full" && x.tier == ViolationTier::Tier2)
         );
 
         // DROP COLUMN auto-drops multi-column CHECK without CASCADE and cleans self-FK on CASCADE

@@ -178,6 +178,7 @@ impl Resolver {
                 from_columns: foreign_key.from_columns.clone(),
                 to_columns: foreign_key.to_columns.clone(),
                 on_delete_cascade: foreign_key.on_delete_cascade,
+                on_update_cascade: foreign_key.on_update_cascade,
             })
             .collect();
         let is_temporary = matches!(persistence, PersistenceMutation::Temporary);
@@ -240,6 +241,7 @@ impl Resolver {
                 }
                 _ => std::collections::HashSet::new(),
             };
+        let mut deferred_inline_non_fks: Vec<AlterTableActionFact> = Vec::new();
         let mut deferred_inline_fks: Vec<AlterTableActionFact> = Vec::new();
         for action_fact in actions {
             let action = match action_fact {
@@ -277,23 +279,11 @@ impl Resolver {
                         },
                     }));
                     if !(*if_not_exists && already_exists) && !inline_constraints.is_empty() {
-                        let mut immediate_inlines = Vec::new();
                         for ic in inline_constraints {
                             if matches!(ic, AlterTableActionFact::AddForeignKey { .. }) {
                                 deferred_inline_fks.push(ic.clone());
                             } else {
-                                immediate_inlines.push(ic.clone());
-                            }
-                        }
-                        if !immediate_inlines.is_empty() {
-                            for inline in Self::resolve_alter_table(
-                                table_name,
-                                only,
-                                true,
-                                &immediate_inlines,
-                                state,
-                            ) {
-                                mutations.push(inline);
+                                deferred_inline_non_fks.push(ic.clone());
                             }
                         }
                     }
@@ -345,6 +335,7 @@ impl Resolver {
                     to_columns,
                     not_valid,
                     on_delete_cascade,
+                    on_update_cascade,
                 } => {
                     let to_table = Self::resolve_relation_lookup_name(references, state);
                     AlterTableActionMutation::AddForeignKey {
@@ -354,6 +345,7 @@ impl Resolver {
                         to_columns: to_columns.clone(),
                         not_valid: *not_valid,
                         on_delete_cascade: *on_delete_cascade,
+                        on_update_cascade: *on_update_cascade,
                     }
                 }
                 AlterTableActionFact::AlterConstraint { name, deferrable } => {
@@ -653,6 +645,13 @@ impl Resolver {
                 if_exists,
                 action,
             }));
+        }
+        if !deferred_inline_non_fks.is_empty() {
+            for inline in
+                Self::resolve_alter_table(table_name, only, true, &deferred_inline_non_fks, state)
+            {
+                mutations.push(inline);
+            }
         }
         if !deferred_inline_fks.is_empty() {
             for inline in

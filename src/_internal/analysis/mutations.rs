@@ -314,6 +314,7 @@ pub(crate) struct CreateRuleMutation {
     pub event: crate::_internal::analysis::facts::RuleEventFact,
     pub is_instead: bool,
     pub has_where: bool,
+    pub is_do_nothing: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -745,6 +746,7 @@ pub(crate) struct FkMutation {
     pub from_columns: Vec<String>,
     pub to_columns: Vec<String>,
     pub on_delete_cascade: bool,
+    pub on_update_cascade: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1196,6 +1198,7 @@ pub(crate) enum AlterTableActionMutation {
         to_columns: Vec<String>,
         not_valid: bool,
         on_delete_cascade: bool,
+        on_update_cascade: bool,
     },
     AlterConstraint {
         name: Option<String>,

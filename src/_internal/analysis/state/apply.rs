@@ -56,6 +56,18 @@ impl AnalysisState {
                             id: target.id.clone(),
                             is_dml: false,
                         });
+                        if !target.only {
+                            for desc in self
+                                .inherited_descendants(&target.id)
+                                .into_iter()
+                                .chain(self.local.graph.partition_descendants(&target.id))
+                            {
+                                self.local.push_undo(StateChange::TransactionTableActivity {
+                                    id: desc,
+                                    is_dml: false,
+                                });
+                            }
+                        }
                     }
                 }
                 Mutation::Cluster(crate::_internal::analysis::mutations::ClusterMutation {
@@ -66,6 +78,12 @@ impl AnalysisState {
                         id: id.clone(),
                         is_dml: false,
                     });
+                    for desc in self.local.graph.partition_descendants(id) {
+                        self.local.push_undo(StateChange::TransactionTableActivity {
+                            id: desc,
+                            is_dml: false,
+                        });
+                    }
                 }
                 Mutation::Rename(rename) => {
                     self.local.push_undo(StateChange::TransactionTableActivity {

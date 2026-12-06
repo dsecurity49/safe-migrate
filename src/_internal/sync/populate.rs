@@ -43,6 +43,7 @@ pub(super) fn populate_cache_from_client(
     let provenance = load_provenance(client, schemas)?;
     cache.pg_version_num = Some(provenance.pg_version_num);
     cache.metadata = provenance.metadata;
+    cache.database_default_tablespace = provenance.database_default_tablespace;
     let mut coverage = CatalogCoverageBuilder::from_sync_scope(schemas);
     cache.search_path = provenance.search_path;
 
@@ -132,6 +133,7 @@ pub(super) fn populate_cache_from_client(
             })?;
         relation.triggers.extend(decoration.triggers);
         relation.policies.extend(decoration.policies);
+        relation.policy_commands.extend(decoration.policy_commands);
         relation.rules.extend(decoration.rules);
     }
     for grant in relation_grants {
@@ -172,11 +174,16 @@ pub(super) fn populate_cache_from_client(
     cache.default_sequence_dependencies =
         load_default_sequence_dependencies(client, &schema_values, schema_filter_with_fk)?;
 
-    let (foreign_keys, cascade_fks) =
+    let (foreign_keys, cascade_fks, update_cascade_fks) =
         load_foreign_keys(client, schemas, &schema_values, schema_filter_n1_or_n2)?;
     for (table_id, cname) in cascade_fks {
         if let Some(rel) = cache.relations.get_mut(&table_id) {
             rel.on_delete_cascade_fks.insert(cname);
+        }
+    }
+    for (table_id, cname) in update_cascade_fks {
+        if let Some(rel) = cache.relations.get_mut(&table_id) {
+            rel.on_update_cascade_fks.insert(cname);
         }
     }
     cache.foreign_keys = foreign_keys;

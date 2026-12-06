@@ -180,6 +180,13 @@ impl AstVisitor {
                                                 if matches!(od.ref_action(), Some(ast::RefAction::Cascade(_)))
                                         )
                                     });
+                                    let on_update_cascade = rc.referential_actions().any(|a| {
+                                        matches!(
+                                            a,
+                                            ast::ReferentialAction::OnUpdateAction(ou)
+                                                if matches!(ou.ref_action(), Some(ast::RefAction::Cascade(_)))
+                                        )
+                                    });
                                     inline_constraints.push(AlterTableActionFact::AddForeignKey {
                                         constraint_name,
                                         references,
@@ -187,6 +194,7 @@ impl AstVisitor {
                                         to_columns,
                                         not_valid,
                                         on_delete_cascade,
+                                        on_update_cascade,
                                     });
                                 }
                                 Constraint::CheckConstraint(cc) => {
@@ -930,6 +938,13 @@ impl AstVisitor {
                             if matches!(od.ref_action(), Some(ast::RefAction::Cascade(_)))
                     )
                 });
+                let on_update_cascade = fkc.referential_actions().any(|a| {
+                    matches!(
+                        a,
+                        ast::ReferentialAction::OnUpdateAction(ou)
+                            if matches!(ou.ref_action(), Some(ast::RefAction::Cascade(_)))
+                    )
+                });
                 Some(AlterTableActionFact::AddForeignKey {
                     constraint_name,
                     references,
@@ -937,6 +952,7 @@ impl AstVisitor {
                     to_columns: column_lists.get(1).cloned().unwrap_or_default(),
                     not_valid,
                     on_delete_cascade,
+                    on_update_cascade,
                 })
             }
             ast::Constraint::CheckConstraint(cc) => {

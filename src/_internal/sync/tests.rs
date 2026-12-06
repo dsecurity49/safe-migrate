@@ -409,10 +409,11 @@ fn test_db_cache_serialization_roundtrip() {
             .unwrap()
             .0;
     assert_eq!(decoded.format_version(), 12);
-    assert_eq!(decoded.minor_version(), 1);
+    assert_eq!(decoded.minor_version(), 2);
     let deserialized = match decoded {
         crate::_internal::db::cache::DbCacheVersioned::V12(c)
-        | crate::_internal::db::cache::DbCacheVersioned::V12_1(c, _) => c,
+        | crate::_internal::db::cache::DbCacheVersioned::V12_1(c, _)
+        | crate::_internal::db::cache::DbCacheVersioned::V12_2(c, _, _) => c,
         _ => panic!("Expected the current cache format"),
     };
     assert_eq!(deserialized.pg_version_num, Some(160000));
@@ -519,10 +520,11 @@ fn test_db_cache_column_sync_fields() {
             .unwrap()
             .0;
     assert_eq!(decoded.format_version(), 12);
-    assert_eq!(decoded.minor_version(), 1);
+    assert_eq!(decoded.minor_version(), 2);
     let deserialized = match decoded {
         crate::_internal::db::cache::DbCacheVersioned::V12(c)
-        | crate::_internal::db::cache::DbCacheVersioned::V12_1(c, _) => c,
+        | crate::_internal::db::cache::DbCacheVersioned::V12_1(c, _)
+        | crate::_internal::db::cache::DbCacheVersioned::V12_2(c, _, _) => c,
         _ => panic!("Expected the current cache format"),
     };
     let rel = deserialized.relations.get(&id).unwrap();

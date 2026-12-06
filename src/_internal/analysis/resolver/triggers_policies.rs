@@ -25,7 +25,7 @@ impl Resolver {
             name: name.to_string(),
             table: Self::resolve_relation_lookup_name(table, state),
             permissive,
-            command: command.clone(),
+            command: *command,
             roles: roles.to_vec(),
             using_columns: using_columns.clone(),
             check_columns: check_columns.clone(),
@@ -70,6 +70,7 @@ impl Resolver {
             event: fact.event,
             is_instead: fact.is_instead,
             has_where: fact.has_where,
+            is_do_nothing: fact.is_do_nothing,
         })
     }
 

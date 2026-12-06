@@ -90,6 +90,61 @@ fn query_where_implies_index_predicate(
     }
 }
 
+fn strip_ir_casts(mut expr: &ExprIr) -> &ExprIr {
+    while let ExprIr::Cast { expr: inner, .. } = expr {
+        expr = inner;
+    }
+    expr
+}
+
+fn column_ref_tail(raw: &str) -> &str {
+    raw.rsplit('.').next().unwrap_or(raw)
+}
+
+fn where_is_provably_nonselective_on_target(
+    expr: &ExprIr,
+    target_cols: &[String],
+    rel: Option<&crate::_internal::model::relation::RelationState>,
+) -> bool {
+    match strip_ir_casts(expr) {
+        ExprIr::Literal(lit) => {
+            !lit.trim().eq_ignore_ascii_case("false") && !lit.trim().eq_ignore_ascii_case("null")
+        }
+        ExprIr::BinaryOp { left, op, right } if op.eq_ignore_ascii_case("AND") => {
+            where_is_provably_nonselective_on_target(left, target_cols, rel)
+                && where_is_provably_nonselective_on_target(right, target_cols, rel)
+        }
+        ExprIr::BinaryOp { left, op, right } if op.eq_ignore_ascii_case("OR") => {
+            where_is_provably_nonselective_on_target(left, target_cols, rel)
+                || where_is_provably_nonselective_on_target(right, target_cols, rel)
+        }
+        ExprIr::BinaryOp { left, op, right }
+            if matches!(
+                op.to_ascii_uppercase().as_str(),
+                "=" | ">=" | "<=" | "IS NOT DISTINCT FROM"
+            ) && strip_ir_casts(left) == strip_ir_casts(right) =>
+        {
+            true
+        }
+        ExprIr::FunctionCall { name, args }
+            if (name.eq_ignore_ascii_case("NOTNULL")
+                || name.eq_ignore_ascii_case("IS NOT NULL"))
+                && args.len() == 1 =>
+        {
+            if let ExprIr::ColumnRef(c) = strip_ir_casts(&args[0]) {
+                let tail = column_ref_tail(c);
+                rel.and_then(|r| r.get_column(tail))
+                    .is_some_and(|col| !col.is_nullable)
+            } else {
+                false
+            }
+        }
+        other => other
+            .referenced_columns()
+            .is_some_and(|cols| !target_cols.iter().any(|tc| cols.contains(tc))),
+    }
+}
+
 pub(crate) struct UnboundedDmlRule;
 
 impl Rule for UnboundedDmlRule {
@@ -121,13 +176,18 @@ impl Rule for UnboundedDmlRule {
         let Mutation::Dml(dml) = context.mutation() else {
             return Vec::new();
         };
-        if !matches!(dml.kind, DmlKind::Update | DmlKind::Delete)
-            || dml.where_is_const_false
-            || (dml.has_where && !dml.predicate_target_columns.is_empty())
-        {
+        if !matches!(dml.kind, DmlKind::Update | DmlKind::Delete) || dml.where_is_const_false {
             return Vec::new();
         }
         let rel = context.pre_state().relations.get(&dml.target_id);
+        let has_selective_target_where = dml.has_where
+            && !dml.predicate_target_columns.is_empty()
+            && !dml.where_expr_ir.as_ref().is_some_and(|expr| {
+                where_is_provably_nonselective_on_target(expr, &dml.predicate_target_columns, rel)
+            });
+        if has_selective_target_where {
+            return Vec::new();
+        }
         if rel.is_some_and(|r| r.generation > 0 || r.persistence == Persistence::Temporary) {
             return Vec::new();
         }
@@ -322,25 +382,31 @@ impl Rule for UnindexedFkCascadeScanRule {
             return Vec::new();
         };
 
-        let mut updated_cols: HashSet<&str> = HashSet::new();
-        let is_delete = dml.kind == DmlKind::Delete
+        let mut updated_cols: std::collections::BTreeSet<String> =
+            std::collections::BTreeSet::new();
+        let is_delete = (dml.kind == DmlKind::Delete && !dml.where_is_const_false)
             || dml
                 .merge_actions
                 .iter()
                 .any(|a| matches!(a, DmlMergeActionFact::Delete));
-        if dml.kind == DmlKind::Update {
+        if dml.kind == DmlKind::Update && !dml.where_is_const_false {
             for a in &dml.assignments {
                 for c in &a.columns {
-                    updated_cols.insert(c.name.as_str());
+                    updated_cols.insert(c.name.clone());
                 }
             }
         }
         if let Some(oc) = &dml.on_conflict
-            && let DmlConflictActionFact::DoUpdate { assignments, .. } = &oc.action
+            && let DmlConflictActionFact::DoUpdate {
+                assignments,
+                where_is_const_false,
+                ..
+            } = &oc.action
+            && !where_is_const_false
         {
             for a in assignments {
                 for c in &a.columns {
-                    updated_cols.insert(c.name.as_str());
+                    updated_cols.insert(c.name.clone());
                 }
             }
         }
@@ -348,7 +414,7 @@ impl Rule for UnindexedFkCascadeScanRule {
             if let DmlMergeActionFact::Update { assignments } = action {
                 for a in assignments {
                     for c in &a.columns {
-                        updated_cols.insert(c.name.as_str());
+                        updated_cols.insert(c.name.clone());
                     }
                 }
             }
@@ -360,10 +426,14 @@ impl Rule for UnindexedFkCascadeScanRule {
         let tier1 = context.config().rule_tier1_threshold(self.id());
         let tier2 = context.config().rule_tier2_threshold(self.id());
         let mut violations = Vec::new();
-        let mut visited_parents = HashSet::from([dml.target_id.clone()]);
-        let mut parent_queue = VecDeque::from([(dml.target_id.clone(), is_delete)]);
+        let mut visited_states =
+            HashSet::from([(dml.target_id.clone(), is_delete, updated_cols.clone())]);
+        let mut emitted_fks: HashSet<(ObjectId, Option<String>, Vec<String>)> = HashSet::new();
+        let mut parent_queue = VecDeque::from([(dml.target_id.clone(), is_delete, updated_cols)]);
 
-        while let Some((parent_id, parent_is_delete)) = parent_queue.pop_front() {
+        while let Some((parent_id, parent_is_delete, parent_updated_cols)) =
+            parent_queue.pop_front()
+        {
             for edge in context.state().local.graph.edges() {
                 if edge.referenced != parent_id {
                     continue;
@@ -380,11 +450,11 @@ impl Rule for UnindexedFkCascadeScanRule {
                 if from_columns.is_empty() {
                     continue;
                 }
-                if !parent_is_delete
-                    && !to_columns
+                let touches_updated_key = to_columns.is_empty()
+                    || to_columns
                         .iter()
-                        .any(|tc| updated_cols.contains(tc.as_str()))
-                {
+                        .any(|tc| parent_updated_cols.contains(tc.as_str()));
+                if !parent_is_delete && !touches_updated_key {
                     continue;
                 }
 
@@ -396,15 +466,37 @@ impl Rule for UnindexedFkCascadeScanRule {
                 if parent_is_delete
                     && let Some(cname) = constraint_name
                     && child_rel.on_delete_cascade_fks.contains(cname)
-                    && visited_parents.insert(child_id.clone())
                 {
-                    parent_queue.push_back((child_id.clone(), true));
+                    let next_state = (child_id.clone(), true, std::collections::BTreeSet::new());
+                    if visited_states.insert(next_state.clone()) {
+                        parent_queue.push_back(next_state);
+                    }
+                }
+
+                if touches_updated_key
+                    && !parent_updated_cols.is_empty()
+                    && let Some(cname) = constraint_name
+                    && child_rel.on_update_cascade_fks.contains(cname)
+                {
+                    let next_cols: std::collections::BTreeSet<String> =
+                        from_columns.iter().cloned().collect();
+                    let next_state = (child_id.clone(), false, next_cols);
+                    if visited_states.insert(next_state.clone()) {
+                        parent_queue.push_back(next_state);
+                    }
                 }
 
                 let Some(child_rows) = child_rel.estimated_rows else {
                     continue;
                 };
                 if child_rows < tier2 {
+                    continue;
+                }
+                if !emitted_fks.insert((
+                    child_id.clone(),
+                    constraint_name.clone(),
+                    from_columns.clone(),
+                )) {
                     continue;
                 }
 
@@ -421,15 +513,18 @@ impl Rule for UnindexedFkCascadeScanRule {
                     {
                         return false;
                     }
-                    let key_names = definition.key_column_names();
-                    if key_names.len() < fk_col_set.len() {
+                    if definition.keys.len() < fk_col_set.len() {
                         return false;
                     }
-                    let prefix_set: HashSet<&str> = key_names
+                    let Some(prefix_set) = definition
+                        .keys
                         .iter()
                         .take(fk_col_set.len())
-                        .map(String::as_str)
-                        .collect();
+                        .map(|key| key.kind.as_column())
+                        .collect::<Option<HashSet<&str>>>()
+                    else {
+                        return false;
+                    };
                     prefix_set == fk_col_set
                 });
 
@@ -492,7 +587,7 @@ impl Rule for CascadingDeleteBlastRadiusRule {
         let Mutation::Dml(dml) = context.mutation() else {
             return Vec::new();
         };
-        let is_delete = dml.kind == DmlKind::Delete
+        let is_delete = (dml.kind == DmlKind::Delete && !dml.where_is_const_false)
             || dml
                 .merge_actions
                 .iter()
@@ -556,7 +651,7 @@ impl Rule for CascadingDeleteBlastRadiusRule {
                         .and_then(|r| r.estimated_rows)
                         .is_some_and(|rows| rows > 0)
             });
-            if has_counted_descendant && est.unwrap_or(0) == 0 {
+            if has_counted_descendant {
                 continue;
             }
             match est {
@@ -667,64 +762,95 @@ impl Rule for DmlAfterAccessExclusiveLockRule {
             return Vec::new();
         }
 
-        let target_and_is_dml: Option<(&ObjectId, bool)> = match context.mutation() {
-            Mutation::Dml(dml) => Some((&dml.target_id, true)),
+        let (targets, current_is_dml): (Vec<ObjectId>, bool) = match context.mutation() {
+            Mutation::Dml(dml) => (vec![dml.target_id.clone()], true),
             Mutation::AlterTable(alter) => {
                 if matches!(
                     alter.action,
                     AlterTableActionMutation::ValidateConstraint { .. }
                 ) {
-                    None
+                    (Vec::new(), false)
                 } else {
-                    Some((&alter.id, false))
+                    (vec![alter.id.clone()], false)
                 }
             }
-            Mutation::CreateIndex(ci) if !ci.concurrently => Some((&ci.table, false)),
-            _ => None,
+            Mutation::CreateIndex(ci) if !ci.concurrently => (vec![ci.table.clone()], false),
+            Mutation::LockTable(lt) if lt.mode.blocks_writes() => {
+                let mut ids = Vec::new();
+                for target in &lt.targets {
+                    ids.push(target.id.clone());
+                    if !target.only {
+                        ids.extend(context.state().inherited_descendants(&target.id));
+                        ids.extend(
+                            context
+                                .state()
+                                .local
+                                .graph
+                                .partition_descendants(&target.id),
+                        );
+                    }
+                }
+                (ids, false)
+            }
+            Mutation::Cluster(crate::_internal::analysis::mutations::ClusterMutation {
+                table: Some(id),
+                ..
+            }) => {
+                let mut ids = vec![id.clone()];
+                ids.extend(context.state().local.graph.partition_descendants(id));
+                (ids, false)
+            }
+            _ => (Vec::new(), false),
         };
-        let Some((table_id, current_is_dml)) = target_and_is_dml else {
-            return Vec::new();
-        };
-
-        let Some(rel) = context.pre_state().relations.get(table_id) else {
-            return Vec::new();
-        };
-        if rel.generation > 0 || rel.persistence == Persistence::Temporary {
+        if targets.is_empty() {
             return Vec::new();
         }
-        let Some(rows) = rel.estimated_rows else {
-            return Vec::new();
-        };
+
         let tier1 = context.config().rule_tier1_threshold(self.id());
         let tier2 = context.config().rule_tier2_threshold(self.id());
-        if rows < tier2 {
-            return Vec::new();
+        let mut seen_tables = HashSet::new();
+        let mut violations = Vec::new();
+
+        for table_id in &targets {
+            if !seen_tables.insert(table_id.clone()) {
+                continue;
+            }
+            let Some(rel) = context.pre_state().relations.get(table_id) else {
+                continue;
+            };
+            if rel.generation > 0 || rel.persistence == Persistence::Temporary {
+                continue;
+            }
+            let Some(rows) = rel.estimated_rows else {
+                continue;
+            };
+            if rows < tier2 {
+                continue;
+            }
+            if !Self::transaction_has_prior_activity_on(context.state(), table_id, !current_is_dml)
+            {
+                continue;
+            }
+            let tier = if rows >= tier1 {
+                ViolationTier::Tier1
+            } else {
+                ViolationTier::Tier2
+            };
+            violations.push(Violation {
+                source_range: None,
+                rule_id: self.id(),
+                object_kind: ObjectKind::Table,
+                object_name: table_id.to_string(),
+                tier,
+                reason: format!(
+                    "Combining strong-lock DDL and DML on table \"{table_id}\" (~{rows} rows) in the same transaction holds table locks across the entire data modification"
+                ),
+                recipe: self.recipe(),
+                dedup_key: None,
+                sql: None,
+            });
         }
 
-        let combined =
-            Self::transaction_has_prior_activity_on(context.state(), table_id, !current_is_dml);
-        if !combined {
-            return Vec::new();
-        }
-
-        let tier = if rows >= tier1 {
-            ViolationTier::Tier1
-        } else {
-            ViolationTier::Tier2
-        };
-
-        vec![Violation {
-            source_range: None,
-            rule_id: self.id(),
-            object_kind: ObjectKind::Table,
-            object_name: table_id.to_string(),
-            tier,
-            reason: format!(
-                "Combining strong-lock DDL and DML on table \"{table_id}\" (~{rows} rows) in the same transaction holds table locks across the entire data modification"
-            ),
-            recipe: self.recipe(),
-            dedup_key: None,
-            sql: None,
-        }]
+        violations
     }
 }

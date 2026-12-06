@@ -710,6 +710,13 @@ impl AstVisitor {
                                 if matches!(od.ref_action(), Some(ast::RefAction::Cascade(_)))
                         )
                     });
+                    let on_update_cascade = rc.referential_actions().any(|a| {
+                        matches!(
+                            a,
+                            ast::ReferentialAction::OnUpdateAction(ou)
+                                if matches!(ou.ref_action(), Some(ast::RefAction::Cascade(_)))
+                        )
+                    });
                     Some(FkFact {
                         constraint_name: rc
                             .constraint_name_clause()
@@ -724,6 +731,7 @@ impl AstVisitor {
                             .map(|t| vec![Self::resolve_identifier_token(t.text())])
                             .unwrap_or_default(),
                         on_delete_cascade,
+                        on_update_cascade,
                     })
                 } else {
                     None
@@ -756,12 +764,20 @@ impl AstVisitor {
                         if matches!(od.ref_action(), Some(ast::RefAction::Cascade(_)))
                 )
             });
+            let on_update_cascade = fkc.referential_actions().any(|a| {
+                matches!(
+                    a,
+                    ast::ReferentialAction::OnUpdateAction(ou)
+                        if matches!(ou.ref_action(), Some(ast::RefAction::Cascade(_)))
+                )
+            });
             return Some(FkFact {
                 constraint_name,
                 references,
                 from_columns,
                 to_columns,
                 on_delete_cascade,
+                on_update_cascade,
             });
         }
         None

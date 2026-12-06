@@ -480,11 +480,37 @@ impl ExprVisitor {
     }
 
     fn convert_postfix_expr(pe: squawk_syntax::ast::PostfixExpr) -> ExprIr {
-        let args = pe.expr().map(Self::convert).into_iter().collect();
-        ExprIr::FunctionCall {
-            name: "<postfix>".into(),
-            args,
+        use squawk_syntax::SyntaxKind;
+        let expr_node = pe.expr();
+        let expr_range = expr_node.as_ref().map(|e| e.syntax().text_range());
+        let mut has_isnull = false;
+        let mut has_notnull = false;
+        let mut op_tokens = String::new();
+        for elem in pe.syntax().children_with_tokens() {
+            if let Some(tok) = elem.into_token() {
+                if expr_range.is_some_and(|r| r.contains_range(tok.text_range()))
+                    || tok.kind().is_trivia()
+                {
+                    continue;
+                }
+                match tok.kind() {
+                    SyntaxKind::ISNULL_KW => has_isnull = true,
+                    SyntaxKind::NOTNULL_KW => has_notnull = true,
+                    _ => op_tokens.push_str(tok.text()),
+                }
+            }
         }
+        let name = if has_isnull {
+            "<isnull>".to_string()
+        } else if has_notnull {
+            "<notnull>".to_string()
+        } else if !op_tokens.trim().is_empty() {
+            format!("<postfix:{}>", op_tokens.trim().to_ascii_lowercase())
+        } else {
+            "<postfix>".to_string()
+        };
+        let args = expr_node.map(Self::convert).into_iter().collect();
+        ExprIr::FunctionCall { name, args }
     }
 }
 

@@ -287,17 +287,26 @@ impl Resolver {
                     .as_ref()
                     .map(|r| Self::resolve_relation_lookup_name(r, state))
                     .or_else(|| single_source.clone());
-                let resolved_col = match (
-                    resolved_rel.as_ref(),
-                    column
-                        .strip_prefix("\0@")
-                        .and_then(|s| s.parse::<usize>().ok()),
-                ) {
-                    (Some(rel_id), Some(pos)) => state
-                        .relation_columns(rel_id)
+                let resolved_col = if let Some(pos) = column
+                    .strip_prefix("\0@")
+                    .and_then(|s| s.parse::<usize>().ok())
+                {
+                    resolved_rel
+                        .as_ref()
+                        .and_then(|rel_id| state.relation_columns(rel_id))
                         .and_then(|cols| cols.get(pos))
-                        .map_or_else(|| column.clone(), |c| c.name.clone()),
-                    _ => column.clone(),
+                        .map_or_else(|| column.clone(), |c| c.name.clone())
+                } else if let Some((off_s, name)) =
+                    column.strip_prefix("\0>").and_then(|s| s.split_once(':'))
+                    && let Ok(off) = off_s.parse::<usize>()
+                {
+                    resolved_rel
+                        .as_ref()
+                        .and_then(|rel_id| state.relation_columns(rel_id))
+                        .and_then(|cols| cols.iter().skip(off).find(|c| c.name == name))
+                        .map_or_else(|| format!("\0>hidden:{name}"), |c| c.name.clone())
+                } else {
+                    column.clone()
                 };
                 RoutineReturnExprMutation::Column {
                     relation: resolved_rel,

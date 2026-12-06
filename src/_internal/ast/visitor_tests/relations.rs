@@ -637,10 +637,10 @@ fn test_vacuum_with_table() {
     let facts = parse_and_extract_statement(sql);
     assert!(facts.is_some());
     match facts.unwrap() {
-        StatementFact::Vacuum { relation, is_full } => {
+        StatementFact::Vacuum { relations, is_full } => {
             assert!(is_full);
-            assert!(relation.is_some());
-            let rel = relation.unwrap();
+            assert_eq!(relations.len(), 1);
+            let rel = &relations[0];
             assert_eq!(rel.name.resolve(), "accounts");
             assert!(rel.schema.is_none());
         }

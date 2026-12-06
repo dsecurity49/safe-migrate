@@ -43,10 +43,10 @@ impl AstVisitor {
                 continue;
             }
             if let Some(col) = r.column {
-                let stripped = col
-                    .strip_prefix("\0?*")
-                    .or_else(|| col.strip_prefix("\0?~"))
-                    .unwrap_or(&col);
+                if col.starts_with("\0?~") {
+                    continue;
+                }
+                let stripped = col.strip_prefix("\0?*").unwrap_or(&col);
                 if !stripped.starts_with('\0') && !cols.contains(&stripped.to_string()) {
                     cols.push(stripped.to_string());
                 }
@@ -196,6 +196,12 @@ impl AstVisitor {
             }
         };
         let is_instead = node.rule_do().is_some_and(|d| d.instead_token().is_some());
+        let is_do_nothing = node.rule_do().is_some_and(|d| {
+            d.syntax().descendants_with_tokens().any(|el| {
+                el.into_token()
+                    .is_some_and(|t| t.kind() == SyntaxKind::NOTHING_KW)
+            })
+        });
         let has_where = rule_on.where_clause().is_some();
         Some(StatementFact::CreateRule(CreateRuleFact {
             name,
@@ -204,6 +210,7 @@ impl AstVisitor {
             event,
             is_instead,
             has_where,
+            is_do_nothing,
         }))
     }
 
@@ -315,10 +322,14 @@ impl AstVisitor {
                     continue;
                 }
                 if let Some(col) = r.column {
+                    let is_unqualified = col.starts_with("\0?*") || col.starts_with("\0?~");
                     let stripped = col
                         .strip_prefix("\0?*")
                         .or_else(|| col.strip_prefix("\0?~"))
                         .unwrap_or(&col);
+                    if is_unqualified && (stripped == "old" || stripped == "new") {
+                        continue;
+                    }
                     if !stripped.starts_with('\0') && !when_columns.contains(&stripped.to_string())
                     {
                         when_columns.push(stripped.to_string());

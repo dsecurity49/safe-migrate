@@ -252,21 +252,21 @@ impl AstVisitor {
             Stmt::SetRole(node) => return Self::extract_set_role(node),
             Stmt::SetSessionAuth(node) => return Self::extract_set_session_auth(node),
             Stmt::Vacuum(node) => {
-                let relation = if let Some(list) = node.table_and_columns_list() {
-                    let mut items = list.table_and_columnss();
-                    match (items.next(), items.next()) {
-                        (Some(tc), None) => tc
-                            .table_relation_name()
-                            .and_then(|rn| rn.table_name_ref())
-                            .and_then(|tr| tr.path_ref())
-                            .and_then(|path| Self::path_ref_to_qualified_name(&path)),
-                        _ => None,
-                    }
-                } else {
-                    None
-                };
+                let relations = node
+                    .table_and_columns_list()
+                    .map(|list| {
+                        list.table_and_columnss()
+                            .filter_map(|tc| {
+                                tc.table_relation_name()
+                                    .and_then(|rn| rn.table_name_ref())
+                                    .and_then(|tr| tr.path_ref())
+                                    .and_then(|path| Self::path_ref_to_qualified_name(&path))
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
                 return Some(StatementFact::Vacuum {
-                    relation,
+                    relations,
                     is_full: node.is_full(),
                 });
             }

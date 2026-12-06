@@ -173,6 +173,7 @@ impl Rule for SizeAwareAddColumnRule {
         if let Mutation::AlterTable(alter) = mutation
             && let AlterTableActionMutation::AddColumn {
                 name,
+                ty,
                 not_null,
                 default,
                 generation,
@@ -190,7 +191,7 @@ impl Rule for SizeAwareAddColumnRule {
                     | crate::_internal::analysis::facts::ColumnGeneration::IdentityByDefault
             );
             let default_is_missing_or_null = match default {
-                None => true,
+                None => !state.domain_type_has_non_null_default(ty.as_deref()),
                 Some(expr) => {
                     fn is_provably_null(e: &crate::_internal::analysis::expr_ir::ExprIr) -> bool {
                         match e {

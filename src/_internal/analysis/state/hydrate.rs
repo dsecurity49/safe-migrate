@@ -708,6 +708,7 @@ impl AnalysisState {
             not_evaluated: Vec::new(),
             asserted_pg_version_num: None,
             target_database: None,
+            database_default_tablespace: cache.database_default_tablespace.clone(),
             baseline_available,
             baseline_boundary_queries_complete,
             baseline_routine_dependencies_complete,

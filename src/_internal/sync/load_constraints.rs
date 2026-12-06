@@ -341,7 +341,11 @@ pub(super) fn load_default_sequence_dependencies(
 }
 
 /// Load foreign keys with their ordered columns and equality operators.
-pub(super) type LoadedForeignKeys = (Vec<ForeignKeyCache>, Vec<(ObjectId, String)>);
+pub(super) type LoadedForeignKeys = (
+    Vec<ForeignKeyCache>,
+    Vec<(ObjectId, String)>,
+    Vec<(ObjectId, String)>,
+);
 
 /// Queries `pg_constraint` (`contype = 'f'`) to load foreign key relationships, column lists,
 /// `ON DELETE CASCADE` flags, and equality operator OIDs (`conpfeqop`, `conppeqop`, `conffeqop`).
@@ -356,6 +360,7 @@ pub(super) fn load_foreign_keys(
         SELECT
             c.conname AS constraint_name,
             (c.confdeltype = 'c') AS on_delete_cascade,
+            (c.confupdtype = 'c') AS on_update_cascade,
             n1.nspname AS from_schema, t1.relname AS from_table,
             n2.nspname AS to_schema, t2.relname AS to_table,
             ARRAY(
@@ -414,6 +419,7 @@ pub(super) fn load_foreign_keys(
     );
     let mut fks = Vec::new();
     let mut cascade_fks = Vec::new();
+    let mut update_cascade_fks = Vec::new();
     for row in client
         .query(&query, &[schema_values])
         .context("Failed to load foreign keys from pg_constraint")?
@@ -424,6 +430,9 @@ pub(super) fn load_foreign_keys(
         let on_delete_cascade: bool = row
             .try_get("on_delete_cascade")
             .context("foreign-key on_delete_cascade")?;
+        let on_update_cascade: bool = row
+            .try_get("on_update_cascade")
+            .context("foreign-key on_update_cascade")?;
         let from_schema: String = row
             .try_get("from_schema")
             .context("foreign-key source schema")?;
@@ -469,6 +478,9 @@ pub(super) fn load_foreign_keys(
         if on_delete_cascade {
             cascade_fks.push((from_table.clone(), constraint_name.clone()));
         }
+        if on_update_cascade {
+            update_cascade_fks.push((from_table.clone(), constraint_name.clone()));
+        }
         fks.push(ForeignKeyCache {
             constraint_name,
             from_table,
@@ -480,7 +492,7 @@ pub(super) fn load_foreign_keys(
             fk_fk_equality_operators,
         });
     }
-    Ok((fks, cascade_fks))
+    Ok((fks, cascade_fks, update_cascade_fks))
 }
 
 pub(super) fn load_index_attachments(

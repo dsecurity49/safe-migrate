@@ -26,9 +26,9 @@ fn test_vacuum_full() {
     let facts = parse_and_extract_statement(sql);
     assert!(facts.is_some());
     match facts.unwrap() {
-        StatementFact::Vacuum { relation, is_full } => {
+        StatementFact::Vacuum { relations, is_full } => {
             assert!(is_full);
-            assert!(relation.is_none());
+            assert!(relations.is_empty());
         }
         _ => panic!("Expected Vacuum fact"),
     }
@@ -40,9 +40,9 @@ fn test_vacuum() {
     let facts = parse_and_extract_statement(sql);
     assert!(facts.is_some());
     match facts.unwrap() {
-        StatementFact::Vacuum { relation, is_full } => {
+        StatementFact::Vacuum { relations, is_full } => {
             assert!(!is_full);
-            assert!(relation.is_none());
+            assert!(relations.is_empty());
         }
         _ => panic!("Expected Vacuum fact"),
     }

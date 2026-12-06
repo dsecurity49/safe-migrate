@@ -246,6 +246,7 @@ pub(crate) struct CreateRuleFact {
     pub event: RuleEventFact,
     pub is_instead: bool,
     pub has_where: bool,
+    pub is_do_nothing: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]

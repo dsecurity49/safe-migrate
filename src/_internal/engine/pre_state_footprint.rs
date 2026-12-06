@@ -262,7 +262,6 @@ pub(crate) fn for_mutation(
         | Mutation::RenameDomain(_)
         | Mutation::AlterIndex(_)
         | Mutation::AlterIndexAllInTablespace(_)
-        | Mutation::LockTable(_)
         | Mutation::ChangeRelationOwner { .. }
         | Mutation::SetReloptions { .. }
         | Mutation::ResetReloptions { .. }
@@ -328,29 +327,89 @@ pub(crate) fn for_mutation(
         | Mutation::AlterEventTrigger(_)
         | Mutation::DropEventTrigger(_)
         | Mutation::AlterSystem(_) => {}
-        Mutation::Vacuum { .. } => {}
+        Mutation::LockTable(lt) if lt.mode.blocks_writes() => {
+            for target in &lt.targets {
+                reads.relations.insert(target.id.clone());
+                if !target.only {
+                    for child in state.inherited_descendants(&target.id) {
+                        reads.relations.insert(child);
+                    }
+                    for child in state.local.graph.partition_descendants(&target.id) {
+                        reads.relations.insert(child);
+                    }
+                }
+            }
+        }
+        Mutation::LockTable(_) | Mutation::Vacuum { .. } => {}
         Mutation::Dml(dml) => {
             reads.relations.insert(dml.target_id.clone());
-            let mut visited = HashSet::from([dml.target_id.clone()]);
-            let mut queue = std::collections::VecDeque::from([dml.target_id.clone()]);
-            while let Some(curr) = queue.pop_front() {
+            let can_cascade_or_check_parent_fk = matches!(
+                dml.kind,
+                crate::_internal::analysis::facts::DmlKind::Delete
+                    | crate::_internal::analysis::facts::DmlKind::Update
+                    | crate::_internal::analysis::facts::DmlKind::Merge
+            ) || dml.on_conflict.as_ref().is_some_and(|oc| {
+                matches!(
+                    oc.action,
+                    crate::_internal::analysis::facts::DmlConflictActionFact::DoUpdate { .. }
+                )
+            });
+
+            if !can_cascade_or_check_parent_fk {
                 for edge in state.local.graph.edges() {
-                    if edge.referenced == curr {
-                        match &edge.kind {
-                            crate::_internal::analysis::graph::DependencyKind::IndexOnRelation {
-                                ..
-                            } => {
-                                reads.indexes.insert(edge.dependent.clone());
+                    if edge.referenced == dml.target_id
+                        && matches!(
+                            edge.kind,
+                            crate::_internal::analysis::graph::DependencyKind::IndexOnRelation { .. }
+                        )
+                    {
+                        reads.indexes.insert(edge.dependent.clone());
+                    }
+                }
+            } else {
+                let mut indexes_by_rel = std::collections::HashMap::<
+                    crate::_internal::ast::identifiers::ObjectId,
+                    Vec<crate::_internal::ast::identifiers::ObjectId>,
+                >::new();
+                let mut fk_children_by_parent = std::collections::HashMap::<
+                    crate::_internal::ast::identifiers::ObjectId,
+                    Vec<crate::_internal::ast::identifiers::ObjectId>,
+                >::new();
+                for edge in state.local.graph.edges() {
+                    match &edge.kind {
+                        crate::_internal::analysis::graph::DependencyKind::IndexOnRelation {
+                            ..
+                        } => {
+                            indexes_by_rel
+                                .entry(edge.referenced.clone())
+                                .or_default()
+                                .push(edge.dependent.clone());
+                        }
+                        crate::_internal::analysis::graph::DependencyKind::ForeignKey {
+                            ..
+                        } => {
+                            fk_children_by_parent
+                                .entry(edge.referenced.clone())
+                                .or_default()
+                                .push(edge.dependent.clone());
+                        }
+                        _ => {}
+                    }
+                }
+                let mut visited = HashSet::from([dml.target_id.clone()]);
+                let mut queue = std::collections::VecDeque::from([dml.target_id.clone()]);
+                while let Some(curr) = queue.pop_front() {
+                    if let Some(idxs) = indexes_by_rel.get(&curr) {
+                        for idx_id in idxs {
+                            reads.indexes.insert(idx_id.clone());
+                        }
+                    }
+                    if let Some(children) = fk_children_by_parent.get(&curr) {
+                        for child_id in children {
+                            reads.relations.insert(child_id.clone());
+                            if visited.insert(child_id.clone()) {
+                                queue.push_back(child_id.clone());
                             }
-                            crate::_internal::analysis::graph::DependencyKind::ForeignKey {
-                                ..
-                            } => {
-                                reads.relations.insert(edge.dependent.clone());
-                                if visited.insert(edge.dependent.clone()) {
-                                    queue.push_back(edge.dependent.clone());
-                                }
-                            }
-                            _ => {}
                         }
                     }
                 }

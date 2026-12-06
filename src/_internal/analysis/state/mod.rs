@@ -381,6 +381,8 @@ pub(crate) struct AnalysisState {
     asserted_pg_version_num: Option<u32>,
     /// Database the migrations are applied to, as stated by configuration.
     target_database: Option<String>,
+    /// Default tablespace of the synchronized database (`pg_database.dattablespace`).
+    pub database_default_tablespace: Option<String>,
     /// Whether the initial cache was loaded from a real cache file. An empty
     /// cache can be a valid baseline for an empty database, so availability
     /// must not be inferred from the number of modeled objects.
