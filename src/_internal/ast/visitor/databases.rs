@@ -1,6 +1,10 @@
+//! AST extraction for database-level DDL (`CREATE/ALTER/DROP DATABASE`).
+
 use super::*;
 
 impl AstVisitor {
+    /// Extracts a single `CREATE/ALTER DATABASE` option (`OWNER`, `TEMPLATE`, `ENCODING`,
+    /// `TABLESPACE`, `CONNECTION LIMIT`, or generic named option).
     pub(super) fn extract_db_option(
         opt: squawk_syntax::ast::DatabaseOption,
     ) -> crate::_internal::analysis::facts::DatabaseOptionFact {
@@ -67,6 +71,7 @@ impl AstVisitor {
         }
     }
 
+    /// Extracts a `CREATE DATABASE` statement.
     pub(super) fn extract_create_database(node: &CreateDatabase) -> Option<StatementFact> {
         let name = node
             .database()
@@ -82,6 +87,7 @@ impl AstVisitor {
         ))
     }
 
+    /// Extracts an `ALTER DATABASE` statement.
     pub(super) fn extract_alter_database(node: &ast::AlterDatabase) -> Option<StatementFact> {
         use squawk_syntax::ast::AlterDatabaseAction;
         let name = node
@@ -149,6 +155,7 @@ impl AstVisitor {
         ))
     }
 
+    /// Extracts a `DROP DATABASE` statement.
     pub(super) fn extract_drop_database(node: &ast::DropDatabase) -> Option<StatementFact> {
         let name = node
             .database_ref()

@@ -1,3 +1,5 @@
+//! Routine catalog model ([`FunctionState`], [`FunctionOverlay`], [`RoutineKind`], [`RoutineParameter`]).
+
 use crate::_internal::ast::identifiers::ObjectId;
 use serde::{Deserialize, Serialize};
 

@@ -1,3 +1,9 @@
+//! Column-level dependency validation and cascade planning for `ALTER TABLE`.
+//!
+//! Handles `DROP COLUMN`, `RENAME COLUMN`, and `ALTER COLUMN ... SET DATA TYPE` checks across
+//! inheritance children, partitions, views, routines, foreign keys, constraints, indexes,
+//! policies, triggers, publications, and extended statistics.
+
 use super::*;
 
 pub(super) struct DropColumnPlan {
@@ -10,6 +16,9 @@ pub(super) struct DropColumnPlan {
 }
 
 impl AnalysisState {
+    /// Computes the full set of dependent objects affected by `ALTER TABLE ... DROP COLUMN`,
+    /// rejecting the drop under `RESTRICT` when external views, routines, foreign keys,
+    /// publications, or partitioned-table keys depend on the column.
     pub(super) fn plan_drop_column_dependents(
         &mut self,
         alter: &AlterTable,
@@ -462,6 +471,8 @@ impl AnalysisState {
         }
     }
 
+    /// Verifies that `ALTER TABLE ... RENAME COLUMN` can be applied across all inheritance
+    /// and partition descendants without colliding with an existing column name or `ONLY` restriction.
     pub(in crate::_internal::analysis::state) fn validate_rename_column_descendants(
         &mut self,
         alter_id: &ObjectId,
@@ -518,6 +529,8 @@ impl AnalysisState {
         None
     }
 
+    /// Validates `ALTER TABLE ... ALTER COLUMN ... TYPE` against dependent views, rules, triggers,
+    /// partition keys, foreign keys, generated columns, indexes, constraints, and extended statistics.
     pub(in crate::_internal::analysis::state) fn check_column_set_type_dependents(
         &mut self,
         table_id: &ObjectId,

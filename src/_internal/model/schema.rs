@@ -1,3 +1,5 @@
+//! Database schema (namespace) catalog model ([`SchemaState`] and [`SchemaOverlay`]).
+
 use crate::_internal::ast::identifiers::ObjectId;
 use serde::{Deserialize, Serialize};
 

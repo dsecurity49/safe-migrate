@@ -1,3 +1,8 @@
+//! SQL data-type parser and canonical formatter ([`ParsedDataType`] and [`TypeIdentity`]).
+//!
+//! Normalizes PostgreSQL type aliases (`int4` -> `integer`, `varchar(n)` -> `character varying(n)`,
+//! `timestamptz` -> `timestamp with time zone`), computes `atttypmod`, and checks implicit/assignment coercibility.
+
 use std::fmt;
 
 use super::builtin_type::{BuiltinType, BuiltinTypeCatalogue, TypeCategory};

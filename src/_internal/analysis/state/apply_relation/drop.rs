@@ -1,3 +1,6 @@
+//! State transitions for `DROP TABLE`, including `RESTRICT` vs. `CASCADE` dependency checks
+//! and cleanup of owned sequences, indexes, constraints, triggers, policies, and publication memberships.
+
 use super::*;
 
 impl AnalysisState {

@@ -1350,6 +1350,7 @@ pub enum BaselineSchemaScope {
 }
 
 impl BaselineInspection {
+    /// Summarizes object counts, catalog coverage, and server metadata from a loaded [`Baseline`] cache.
     fn from_baseline(baseline: &Baseline) -> Self {
         let cache = &baseline.inner;
         let mut tables = 0;
@@ -1787,6 +1788,7 @@ impl From<InternalRuleConfigurationField> for RuleConfigurationField {
 }
 
 impl From<&InternalObjectKind> for ObjectKind {
+    /// Converts an internal `InternalObjectKind` into the public API [`ObjectKind`].
     fn from(value: &InternalObjectKind) -> Self {
         match value {
             InternalObjectKind::Table => Self::Table,

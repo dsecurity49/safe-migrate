@@ -1,3 +1,5 @@
+//! Static SQL migration analysis pipeline: AST facts, name/overload resolution, catalog state simulation, and dependency graph.
+
 pub(crate) mod evidence;
 pub(crate) mod expr_ir;
 pub(crate) mod expr_visitor;

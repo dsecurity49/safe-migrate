@@ -1,3 +1,9 @@
+//! Resolution for views and materialized views (`CREATE/ALTER/REFRESH [MATERIALIZED] VIEW`).
+//!
+//! Infers view output column types from single-source projections, settles view auto-updatability
+//! by checking whether unqualified aggregate-named calls resolve to aggregates or scalar functions,
+//! and resolves table, column, routine, and cast-type dependencies.
+
 use super::Resolver;
 use crate::_internal::analysis::facts::ViewUpdatabilityFact;
 use crate::_internal::analysis::facts::{
@@ -21,6 +27,8 @@ enum AggregateCorrelation {
 use crate::_internal::model::relation::ViewUpdatabilityReason;
 
 impl Resolver {
+    /// Resolves a `CREATE [OR REPLACE] VIEW` fact, including output column types, simple-updatability
+    /// verdict, and dependencies on tables, columns, routines, and cast types.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn resolve_create_view(
         name: &QualifiedName,
@@ -455,7 +463,8 @@ impl Resolver {
             .collect()
     }
 
-    /// The types a view body casts to, as identities the drop path can match.
+    /// Resolves relation and column references collected from a view or routine query against the active
+    /// `search_path`, expanding `SELECT *` and positional/guarded column markers against known table columns.
     pub(super) fn resolve_view_column_dependencies(
         deps: &[crate::_internal::analysis::facts::RoutineRelationReferenceFact],
         state: &AnalysisState,
@@ -650,6 +659,7 @@ impl Resolver {
         resolved
     }
 
+    /// Resolves the target types of `CAST` / `::` expressions in a view, routine, or statistics expression.
     pub(crate) fn resolve_cast_types(
         cast_types: &[crate::_internal::analysis::facts::CastTypeReferenceFact],
         state: &AnalysisState,
@@ -664,6 +674,7 @@ impl Resolver {
         resolved
     }
 
+    /// Resolves an `ALTER VIEW` fact (`RENAME TO`, `SET SCHEMA`, `OWNER TO`, `ALTER COLUMN ... SET/DROP DEFAULT`, `SET/RESET` reloptions).
     pub(super) fn resolve_alter_view(
         name: &QualifiedName,
         action: &AlterViewAction,

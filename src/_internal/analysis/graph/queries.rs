@@ -1,3 +1,9 @@
+//! Rename propagation and reverse-dependency query helpers on [`DependencyGraph`].
+//!
+//! Updates dependency edge payloads when tables, columns, constraints, sequences, triggers,
+//! routines, or publications are renamed, and queries dependent views, routines, triggers,
+//! and extended statistics objects before drops or type changes.
+
 use super::*;
 
 impl DependencyGraph {
@@ -92,6 +98,7 @@ impl DependencyGraph {
         let _ = self.rename_constraint_recorded(table_id, old_name, new_name);
     }
 
+    /// Renames a constraint owned by `table_id` across all matching graph edges and returns an undo delta.
     pub(crate) fn rename_constraint_recorded(
         &mut self,
         table_id: &ObjectId,
@@ -571,6 +578,7 @@ impl DependencyGraph {
             .collect()
     }
 
+    /// Returns all `RoutineUsesRoutine` edges where another routine depends on `function_id`.
     pub(crate) fn routines_for_function(&self, function_id: &ObjectId) -> Vec<&DependencyEdge> {
         let (schema, signature) = Self::split_routine_signature(function_id);
         self.edges
@@ -585,6 +593,7 @@ impl DependencyGraph {
             .collect()
     }
 
+    /// Returns all `RoutineUsesType` edges where a routine body casts to or depends on `ty`.
     pub(crate) fn routines_for_type(&self, ty: &ObjectId) -> Vec<&DependencyEdge> {
         let target = self.resolve_rename(ty);
         self.edges
@@ -596,6 +605,7 @@ impl DependencyGraph {
             .collect()
     }
 
+    /// Returns all `StatisticsUsesType` edges where an extended statistics expression casts to `ty`.
     pub(crate) fn statistics_for_type(&self, ty: &ObjectId) -> Vec<&DependencyEdge> {
         let target = self.resolve_rename(ty);
         self.edges
@@ -607,6 +617,7 @@ impl DependencyGraph {
             .collect()
     }
 
+    /// Returns all `StatisticsUsesRoutine` edges where an extended statistics expression calls `function_id`.
     pub(crate) fn statistics_for_function(&self, function_id: &ObjectId) -> Vec<&DependencyEdge> {
         let (schema, signature) = Self::split_routine_signature(function_id);
         self.edges
@@ -623,6 +634,7 @@ impl DependencyGraph {
             .collect()
     }
 
+    /// Returns all `TriggerOnTable` edges that execute `function_id`.
     pub(crate) fn triggers_for_function(&self, function_id: &ObjectId) -> Vec<&DependencyEdge> {
         self.edges
             .iter()

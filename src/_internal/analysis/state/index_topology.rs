@@ -279,7 +279,7 @@ impl AnalysisState {
     }
 
     /// Whether the definitions describe the same index shape.
-    /// This is exactly [`IndexDefinition::attach_equivalence`], so sort order
+    /// This is exactly `IndexDefinition::attach_equivalence`, so sort order
     /// and lifecycle state play no part: PostgreSQL attaches to an invalid
     /// parent precisely because partitions are still missing.
     fn compare_index_definitions(&self, parent: &ObjectId, child: &ObjectId) -> IndexComparison {

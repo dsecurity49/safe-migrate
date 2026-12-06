@@ -1,3 +1,8 @@
+//! State transitions and validation for `CREATE TABLE`, `CREATE TABLE AS`, and `SELECT INTO`.
+//!
+//! Handles `LIKE` source expansion, `INHERITS` and `PARTITION OF` column merging, `OF type` typed tables,
+//! serial/identity sequence creation, generated columns, inline/table constraints, and partition keys.
+
 use super::*;
 
 impl AnalysisState {

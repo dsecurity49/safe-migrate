@@ -1,3 +1,8 @@
+//! Relation rename, schema move (`SET SCHEMA`), and ownership change (`OWNER TO`) transitions.
+//!
+//! Co-moves owned sequences, indexes, and triggers when a relation changes schema, and updates
+//! stored expressions and dependency graph edges when a relation is renamed.
+
 use super::*;
 use crate::_internal::analysis::graph::GraphRenamePlan;
 use crate::_internal::analysis::transaction::BaselineSet;
@@ -621,6 +626,8 @@ impl AnalysisState {
         }
     }
 
+    /// Validates and applies `ALTER TABLE/VIEW/MATERIALIZED VIEW/SEQUENCE ... OWNER TO`,
+    /// rejecting ownership changes on partition children or when the new owner role does not exist.
     pub(in crate::_internal::analysis::state) fn apply_change_relation_owner(
         &mut self,
         id: &ObjectId,

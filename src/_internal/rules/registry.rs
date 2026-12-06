@@ -1,3 +1,5 @@
+//! Rule registry (`all_rules`) and rule metadata catalogue (`rules()` / `rule()`).
+
 use crate::_internal::report::violations::ViolationTier;
 use crate::_internal::rules::Rule;
 use crate::_internal::rules::conflict::ConflictRule;

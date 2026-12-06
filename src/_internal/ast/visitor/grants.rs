@@ -1,6 +1,11 @@
+//! AST extraction for privilege and ownership commands (`GRANT`, `REVOKE`,
+//! `ALTER DEFAULT PRIVILEGES`, `REASSIGN OWNED BY`, and `DROP OWNED BY`).
+
 use super::*;
 
 impl AstVisitor {
+    /// Separate privilege kinds into statement-wide privileges (`PrivilegeSpec`) and
+    /// column-specific privileges (such as `GRANT SELECT (id, email) ON users`).
     fn extract_privileges_and_columns(
         privileges: Option<ast::Privileges>,
     ) -> (
@@ -37,6 +42,7 @@ impl AstVisitor {
         (spec, column_privileges)
     }
 
+    /// Extract a `GRANT` statement (either object privileges or role-to-role membership).
     pub(super) fn extract_grant(node: &Grant) -> Option<StatementFact> {
         let (privileges, column_privileges) =
             Self::extract_privileges_and_columns(node.privileges());
@@ -102,6 +108,7 @@ impl AstVisitor {
         ))
     }
 
+    /// Extract a `REVOKE` statement, including `GRANT OPTION FOR` and `CASCADE` modifiers.
     pub(super) fn extract_revoke(node: &Revoke) -> Option<StatementFact> {
         let (grant_option_only, role_option) = match node.revoke_option_for() {
             None => (false, None),
@@ -176,6 +183,7 @@ impl AstVisitor {
         ))
     }
 
+    /// Extract `ALTER DEFAULT PRIVILEGES [FOR ROLE ...] [IN SCHEMA ...] GRANT/REVOKE ...`.
     pub(super) fn extract_alter_default_privileges(
         node: &ast::AlterDefaultPrivileges,
     ) -> Option<StatementFact> {
@@ -268,6 +276,7 @@ impl AstVisitor {
         ))
     }
 
+    /// Extract `REASSIGN OWNED BY old_role [, ...] TO new_role`.
     pub(super) fn extract_reassign(node: &ast::Reassign) -> Option<StatementFact> {
         let mut lists: Vec<ast::RoleRefList> = node
             .syntax()
@@ -292,6 +301,7 @@ impl AstVisitor {
         ))
     }
 
+    /// Extract `DROP OWNED BY role [, ...] [CASCADE | RESTRICT]`.
     pub(super) fn extract_drop_owned(node: &ast::DropOwned) -> Option<StatementFact> {
         let roles: Vec<_> = node
             .role_ref_list()?

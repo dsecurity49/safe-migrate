@@ -1,3 +1,6 @@
+//! Resolution for roles, privileges (`GRANT`/`REVOKE`/`ALTER DEFAULT PRIVILEGES`),
+//! ownership reassignment (`REASSIGN OWNED`/`DROP OWNED`), databases, and `SET ROLE`.
+
 use super::Resolver;
 use crate::_internal::analysis::facts::{
     AlterDatabaseFact, AlterDefaultPrivilegesFact, AlterRoleFact, CreateDatabaseFact,
@@ -14,6 +17,7 @@ use crate::_internal::analysis::state::AnalysisState;
 use crate::_internal::ast::identifiers::ObjectId;
 
 impl Resolver {
+    /// Resolves object names inside a `GRANT` or `REVOKE` target clause against the active `search_path`.
     fn resolve_grant_target(target: &GrantTarget, state: &AnalysisState) -> ResolvedGrantTarget {
         match target {
             GrantTarget::Tables(names) => ResolvedGrantTarget::Tables(
@@ -116,6 +120,7 @@ impl Resolver {
         }
     }
 
+    /// Resolves a `CREATE ROLE`/`USER`/`GROUP` fact.
     pub(super) fn resolve_create_role(fact: &CreateRoleFact) -> Mutation {
         Mutation::CreateRole(CreateRoleMutation {
             name: fact.name.clone(),
@@ -134,6 +139,7 @@ impl Resolver {
         })
     }
 
+    /// Resolves an `ALTER ROLE`/`USER`/`GROUP` fact.
     pub(super) fn resolve_alter_role(fact: &AlterRoleFact) -> Mutation {
         Mutation::AlterRole(AlterRoleMutation {
             name: fact.name.clone(),
@@ -154,6 +160,7 @@ impl Resolver {
         })
     }
 
+    /// Resolves a `DROP ROLE`/`USER`/`GROUP` fact.
     pub(super) fn resolve_drop_role(fact: &DropRoleFact) -> Mutation {
         Mutation::DropRole(DropRoleMutation {
             names: fact.names.clone(),
@@ -161,6 +168,7 @@ impl Resolver {
         })
     }
 
+    /// Resolves a `GRANT` fact and its target objects.
     pub(super) fn resolve_grant(fact: &GrantFact, state: &AnalysisState) -> Mutation {
         Mutation::Grant(GrantMutation {
             privileges: fact.privileges.clone(),
@@ -173,6 +181,7 @@ impl Resolver {
         })
     }
 
+    /// Resolves a `REVOKE` fact and its target objects.
     pub(super) fn resolve_revoke(fact: &RevokeFact, state: &AnalysisState) -> Mutation {
         Mutation::Revoke(RevokeMutation {
             grant_option_only: fact.grant_option_only,

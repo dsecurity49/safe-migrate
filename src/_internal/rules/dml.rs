@@ -1,3 +1,6 @@
+//! DML safety and performance rules (`unbounded-dml`, `unindexed-dml-scan`,
+//! `unindexed-fk-cascade-scan`, `cascading-delete-blast-radius`, `dml-after-access-exclusive-lock`).
+
 use crate::_internal::analysis::expr_ir::ExprIr;
 use crate::_internal::analysis::facts::{DmlConflictActionFact, DmlKind, DmlMergeActionFact};
 use crate::_internal::analysis::graph::DependencyKind;
@@ -110,6 +113,7 @@ impl Rule for UnboundedDmlRule {
         true
     }
 
+    /// Flags `UPDATE` and `DELETE` statements without a `WHERE` clause (or `FROM`/`USING` join) on non-empty tables.
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
         if context.result().is_conflict() {
             return Vec::new();
@@ -185,6 +189,8 @@ impl Rule for UnindexedDmlScanRule {
         BASELINE_STATS_CAPABILITIES
     }
 
+    /// Flags `UPDATE`, `DELETE`, and `MERGE` statements whose `WHERE` filter columns are not covered
+    /// by any usable index on a large or pre-existing table.
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
         if context.result().is_conflict() {
             return Vec::new();
@@ -306,6 +312,8 @@ impl Rule for UnindexedFkCascadeScanRule {
         DML_TOPOLOGY_CAPABILITIES
     }
 
+    /// Flags `DELETE` (and primary/unique key `UPDATE`) statements on a parent table when a referencing
+    /// child table's foreign key columns lack a supporting index, forcing a sequential scan per deleted row.
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
         if context.result().is_conflict() {
             return Vec::new();
@@ -476,6 +484,7 @@ impl Rule for CascadingDeleteBlastRadiusRule {
         DML_TOPOLOGY_CAPABILITIES
     }
 
+    /// Flags `DELETE` statements on a parent table that trigger `ON DELETE CASCADE` deletions across referencing child tables.
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
         if context.result().is_conflict() {
             return Vec::new();
@@ -651,6 +660,8 @@ impl Rule for DmlAfterAccessExclusiveLockRule {
         DML_TRANSACTION_CAPABILITIES
     }
 
+    /// Flags DML statements executed inside a transaction block after an earlier statement in the same
+    /// transaction acquired an `ACCESS EXCLUSIVE` lock on a pre-existing table, prolonging the lock window.
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
         if context.result().is_conflict() || !context.state().in_transaction() {
             return Vec::new();

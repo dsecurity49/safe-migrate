@@ -1,3 +1,6 @@
+//! Rule `high-lock-risk`: predicts the PostgreSQL lock mode (`ACCESS EXCLUSIVE`, `SHARE`,
+//! `SHARE UPDATE EXCLUSIVE`, etc.) acquired by each DDL operation and warns when reads or writes are blocked.
+
 use crate::_internal::analysis::facts::{
     AlterDomainActionFact, DetachPartitionMode, DomainConstraintFact, LockModeFact,
 };

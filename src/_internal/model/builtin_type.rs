@@ -35,6 +35,7 @@ pub(crate) enum TypeCategory {
 }
 
 impl TypeCategory {
+    /// Converts a single-character `pg_type.typcategory` code (`"A"`, `"B"`, `"N"`, `"S"`, etc.) into [`TypeCategory`].
     pub(crate) fn from_catalog(code: &str) -> Self {
         match code {
             "A" => Self::Array,
@@ -98,7 +99,7 @@ impl BuiltinType {}
 ///
 /// `char` is the unquoted `CHAR_P opt_varying` production, which names `bpchar`.
 /// The quoted `"char"` is a separate type (OID 18) that keeps its own
-/// `typname`, so it stays reachable through [`BuiltinTypeCatalogue::by_oid`]
+/// `typname`, so it stays reachable through `BuiltinTypeCatalogue::by_oid`
 /// rather than through this table.
 const TYPE_ALIASES: &[(&str, &str)] = &[
     ("int", "int4"),

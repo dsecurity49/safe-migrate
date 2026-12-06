@@ -1,3 +1,8 @@
+//! State transitions for row-level security policies, rewrite rules, table triggers, event triggers, and `CLUSTER`.
+//!
+//! Validates target relation kinds (for example, rejecting policies on views or materialized views),
+//! referenced columns in `USING`/`WITH CHECK`/`WHEN`/`UPDATE OF` clauses, and trigger handler functions.
+
 use super::{AnalysisState, MutationResult, ObjectLookup, RelationOverlay};
 use crate::_internal::analysis::evidence::{EvidenceCode, EvidenceScope};
 use crate::_internal::analysis::facts::{AlterPolicyActionFact, PolicyCommand, RuleEventFact};
@@ -57,6 +62,8 @@ impl AnalysisState {
         Ok(())
     }
 
+    /// Validates and applies `CREATE POLICY`, checking that the target is a table or partitioned table,
+    /// verifying referenced roles and columns, and recording the policy on the relation.
     pub(super) fn apply_create_policy(
         &mut self,
         create_policy: &CreatePolicyMutation,
@@ -122,6 +129,7 @@ impl AnalysisState {
         MutationResult::Applied
     }
 
+    /// Validates and applies `ALTER POLICY` (renaming a policy or updating its roles and `USING`/`WITH CHECK` expressions).
     pub(super) fn apply_alter_policy(
         &mut self,
         alter_policy: &AlterPolicyMutation,
@@ -198,6 +206,7 @@ impl AnalysisState {
         }
     }
 
+    /// Validates and applies `DROP POLICY`, removing the policy from its target table.
     pub(super) fn apply_drop_policy(&mut self, drop_policy: &DropPolicyMutation) -> MutationResult {
         if let Err(result) = self.ensure_relation_target(
             &drop_policy.table,
@@ -231,6 +240,7 @@ impl AnalysisState {
         MutationResult::Applied
     }
 
+    /// Validates and applies `CREATE [OR REPLACE] RULE` on a table or view.
     pub(super) fn apply_create_rule(&mut self, rule: &CreateRuleMutation) -> MutationResult {
         if let Err(result) = self.ensure_relation_target(
             &rule.table,
@@ -264,6 +274,7 @@ impl AnalysisState {
         MutationResult::Applied
     }
 
+    /// Validates and applies `ALTER RULE ... ON table RENAME TO new_name`.
     pub(super) fn apply_alter_rule(&mut self, rule: &AlterRuleMutation) -> MutationResult {
         if let Err(result) = self.ensure_relation_target(
             &rule.table,
@@ -294,6 +305,7 @@ impl AnalysisState {
         MutationResult::Applied
     }
 
+    /// Validates and applies `DROP RULE`.
     pub(super) fn apply_drop_rule(&mut self, rule: &DropRuleMutation) -> MutationResult {
         if let Err(result) = self.ensure_relation_target(
             &rule.table,
@@ -426,6 +438,7 @@ impl AnalysisState {
         MutationResult::Applied
     }
 
+    /// Validates and applies `DROP TRIGGER`, removing the trigger from the target table (and any child partitions).
     pub(super) fn apply_drop_trigger(
         &mut self,
         drop_trigger: &DropTriggerMutation,
@@ -554,6 +567,7 @@ impl AnalysisState {
         MutationResult::Applied
     }
 
+    /// Validates and applies `ALTER TRIGGER ... [NO] DEPENDS ON EXTENSION`.
     pub(super) fn apply_alter_trigger_extension_dependency(
         &mut self,
         dep: &crate::_internal::analysis::mutations::AlterTriggerExtensionDependencyMutation,
@@ -605,6 +619,8 @@ impl AnalysisState {
         MutationResult::Applied
     }
 
+    /// Validates and applies `CREATE EVENT TRIGGER`, verifying the event name (`ddl_command_start`, `ddl_command_end`,
+    /// `sql_drop`, `table_rewrite`) and that the handler function takes zero arguments and returns `event_trigger`.
     pub(super) fn apply_create_event_trigger(
         &mut self,
         cet: &crate::_internal::analysis::mutations::CreateEventTriggerMutation,
@@ -676,6 +692,8 @@ impl AnalysisState {
         MutationResult::Applied
     }
 
+    /// Validates and applies `CREATE ACCESS METHOD`, verifying that the handler function accepts `(internal)` and returns
+    /// `table_am_handler` (for `TYPE TABLE`) or `index_am_handler` (for `TYPE INDEX`).
     pub(super) fn apply_create_access_method(
         &mut self,
         cam: &crate::_internal::analysis::mutations::CreateAccessMethodMutation,
@@ -781,6 +799,8 @@ impl AnalysisState {
         MutationResult::Applied
     }
 
+    /// Validates and applies `CLUSTER`, checking that the target table and clustering index exist
+    /// and that the index is eligible for clustering.
     pub(super) fn apply_cluster(
         &mut self,
         cluster: &crate::_internal::analysis::mutations::ClusterMutation,

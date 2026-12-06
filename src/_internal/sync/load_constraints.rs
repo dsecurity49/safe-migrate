@@ -1,3 +1,6 @@
+//! Catalog queries for `pg_constraint` (`PRIMARY KEY`, `UNIQUE`, `CHECK`, `EXCLUDE`, `FOREIGN KEY`)
+//! and column-default / generated-column `pg_depend` edges.
+
 use super::*;
 
 /// Load table constraints, retaining a backing index only for key and
@@ -89,6 +92,7 @@ pub(super) fn load_constraints(
         .collect()
 }
 
+/// Queries `pg_constraint` and `pg_attribute` to load ordered key column names for `PRIMARY KEY` and `UNIQUE` constraints.
 pub(super) fn load_constraint_keys(
     client: &mut impl GenericClient,
     schema_values: &Option<Vec<String>>,
@@ -213,6 +217,7 @@ pub(super) fn load_constraint_dependencies(
         .collect()
 }
 
+/// Queries `pg_depend` (`deptype = 'a'`) to load column-to-column dependencies for `GENERATED ALWAYS AS (...) STORED` columns.
 pub(super) fn load_generated_column_dependencies(
     client: &mut impl GenericClient,
     schema_values: &Option<Vec<String>>,
@@ -274,6 +279,7 @@ pub(super) fn load_generated_column_dependencies(
         .collect()
 }
 
+/// Queries `pg_attrdef` and `pg_depend` to load column default dependencies on sequences (`nextval(...)`).
 pub(super) fn load_default_sequence_dependencies(
     client: &mut impl GenericClient,
     schema_values: &Option<Vec<String>>,
@@ -337,6 +343,8 @@ pub(super) fn load_default_sequence_dependencies(
 /// Load foreign keys with their ordered columns and equality operators.
 pub(super) type LoadedForeignKeys = (Vec<ForeignKeyCache>, Vec<(ObjectId, String)>);
 
+/// Queries `pg_constraint` (`contype = 'f'`) to load foreign key relationships, column lists,
+/// `ON DELETE CASCADE` flags, and equality operator OIDs (`conpfeqop`, `conppeqop`, `conffeqop`).
 pub(super) fn load_foreign_keys(
     client: &mut impl GenericClient,
     schemas: Option<&[String]>,

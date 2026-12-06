@@ -1,3 +1,9 @@
+//! Core PostgreSQL catalog state machine ([`AnalysisState`] and [`LocalState`]).
+//!
+//! Tracks in-memory overlays for schemas, tables, views, indexes, constraints, sequences, types,
+//! domains, functions, procedures, aggregates, roles, privileges, triggers, policies, publications,
+//! subscriptions, extensions, casts, session settings, transaction undo logs, and analysis confidence.
+
 use crate::_internal::analysis::evidence::{
     EvidenceCode, EvidenceLocation, EvidenceLog, EvidenceRecord, EvidenceScope,
 };

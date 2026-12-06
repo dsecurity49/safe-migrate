@@ -1,3 +1,6 @@
+//! Table and view column model ([`Column`]) storing data type, `attnum`, nullability, default expression,
+//! storage mode (`PLAIN`/`EXTENDED`/`EXTERNAL`/`MAIN`), compression, and statistics target.
+
 use crate::_internal::analysis::expr_ir::ExprIr;
 use crate::_internal::ast::identifiers::ObjectId;
 use serde::{Deserialize, Serialize};

@@ -1,3 +1,5 @@
+//! Catalog queries for `pg_index`, `pg_opclass`, `pg_am`, index key expressions, and partial index predicates.
+
 use super::*;
 use crate::_internal::analysis::expr_ir::ExprIr;
 use crate::_internal::analysis::expr_visitor::ExprVisitor;
@@ -409,6 +411,7 @@ pub(super) fn build_index_definition(
     }
 }
 
+/// Queries `pg_opclass`, `pg_opfamily`, `pg_am`, and `pg_type` to load operator classes and default family mappings.
 pub(super) fn load_opclasses(
     client: &mut impl GenericClient,
 ) -> Result<crate::_internal::model::opclass::OpclassCatalogue> {

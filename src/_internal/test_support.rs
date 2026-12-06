@@ -1,3 +1,5 @@
+//! Shared process-global mutex (`env_lock`) and environment variable RAII guard (`EnvGuard`) for tests.
+
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
 /// Serializes every test that reads or mutates process-global state, and every

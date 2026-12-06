@@ -1,3 +1,8 @@
+//! Preflight validation and orchestration for `ALTER TABLE` actions.
+//!
+//! Validates target relation kind, column existence, constraint invariants, identity/generated
+//! column rules, and storage/reloption settings before delegating to [`AnalysisState::commit_alter_table`].
+
 use super::*;
 use crate::_internal::analysis::mutations::AlterTable;
 use crate::_internal::model::relation::Persistence;

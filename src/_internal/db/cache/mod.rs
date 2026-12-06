@@ -1,3 +1,8 @@
+//! Versioned baseline catalog cache (`DbCache` and `DbCacheVersioned`) and baseline cache structures.
+//!
+//! Decodes bincode/JSON cache payloads, migrates supported format versions, and validates semantic
+//! catalog invariants before hydrating [`crate::_internal::analysis::state::AnalysisState`].
+
 use crate::_internal::ast::identifiers::ObjectId;
 use crate::_internal::model::builtin_type::BuiltinTypeCatalogue;
 use crate::_internal::model::constraint::{ConstraintKind, ConstraintState};
@@ -265,6 +270,7 @@ impl DbCacheVersioned {
         DbCacheVersioned::V12_1(Box::new(cache), ext)
     }
 
+    /// Returns the numeric schema-cache format version tag for this serialized payload.
     pub(crate) fn format_version(&self) -> u32 {
         match self {
             DbCacheVersioned::V1 => 1,
@@ -289,6 +295,7 @@ impl DbCacheVersioned {
         }
     }
 
+    /// Upgrades a versioned cache payload into the current [`DbCache`] structure or rejects retired cache versions.
     pub(crate) fn into_cache(self) -> Result<DbCache, String> {
         match self {
             DbCacheVersioned::V1

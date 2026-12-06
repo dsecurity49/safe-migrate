@@ -1,3 +1,8 @@
+//! AST extraction for `ALTER TABLE` statements and their subcommands.
+//!
+//! Preserves subcommand execution order so multi-action `ALTER TABLE` statements can be
+//! validated and applied with PostgreSQL's subcommand-ordering rules.
+
 use super::*;
 
 impl AstVisitor {
@@ -707,6 +712,9 @@ impl AstVisitor {
         })
     }
 
+    /// Extracts a single `ALTER COLUMN` subcommand (`SET DATA TYPE`, `SET/DROP DEFAULT`,
+    /// `SET/DROP NOT NULL`, `ADD GENERATED`, `SET/DROP EXPRESSION`, `SET STORAGE`, `SET COMPRESSION`,
+    /// `SET STATISTICS`, or `SET/RESET` attribute options).
     pub(super) fn extract_alter_column_option(
         col_name: String,
         opt: AlterColumnOption,

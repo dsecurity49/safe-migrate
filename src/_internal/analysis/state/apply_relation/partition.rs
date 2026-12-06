@@ -1,3 +1,10 @@
+//! Partitioning and table-inheritance state transitions (`ATTACH PARTITION`, `DETACH PARTITION`,
+//! `INHERIT`, `NO INHERIT`).
+//!
+//! Validates partition bounds (`LIST`, `RANGE`, `HASH`, `DEFAULT`) for overlap, clones parent
+//! constraints, indexes, and row triggers onto attached partitions, and synthesizes retained
+//! `CHECK` constraints on `DETACH PARTITION FINALIZE`.
+
 use super::*;
 
 impl AnalysisState {
@@ -75,6 +82,8 @@ impl AnalysisState {
         ));
     }
 
+    /// Synthesizes the partition-bound `CHECK` constraint that PostgreSQL 14+ leaves on a partition
+    /// when `DETACH PARTITION CONCURRENTLY` is completed with `DETACH PARTITION ... FINALIZE`.
     pub(super) fn retained_check_for_detached_partition(
         &mut self,
         parent: &ObjectId,
@@ -518,6 +527,8 @@ impl AnalysisState {
         }
     }
 
+    /// Builds the negated union of sibling partition bounds that defines a `DEFAULT` partition's
+    /// effective constraint when it is finalized after concurrent detach.
     pub(super) fn synthesize_default_partition_constraint(
         &self,
         parent: &ObjectId,
@@ -796,6 +807,7 @@ impl AnalysisState {
             .collect()
     }
 
+    /// Clones row-level triggers from a partitioned parent table onto a newly created or attached child partition.
     pub(super) fn clone_row_triggers_to_partition(
         &mut self,
         parent: &ObjectId,

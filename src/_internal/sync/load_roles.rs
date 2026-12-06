@@ -1,3 +1,6 @@
+//! Catalog queries for `pg_roles` and `pg_auth_members`, computing transitive role memberships
+//! and PostgreSQL 16+ `ADMIN`/`INHERIT`/`SET` capabilities.
+
 use super::*;
 
 /// Load role identities and effective membership capabilities. PostgreSQL 16+

@@ -1,3 +1,9 @@
+//! Baseline catalog cache hydration into [`AnalysisState`].
+//!
+//! Loads synchronized schemas, relations, columns, constraints, indexes, sequences, types,
+//! routines, roles, privileges, publications, extensions, casts, and dependency edges from
+//! [`crate::_internal::db::cache::DbCache`] into the state machine before migration replay begins.
+
 use super::*;
 
 impl AnalysisState {
@@ -799,6 +805,7 @@ impl AnalysisState {
         state
     }
 
+    /// Populates `pg_depend`-equivalent cast dependencies from hydrated custom casts (`CREATE CAST`).
     fn hydrate_cast_dependencies(&mut self) {
         if !self.local.casts.has_full_cast_coverage() {
             return;
@@ -865,6 +872,7 @@ impl AnalysisState {
         }
     }
 
+    /// Populates `StatisticsUsesRoutine` and `StatisticsUsesType` edges from hydrated extended statistics expressions.
     fn hydrate_statistics_expression_dependencies(
         &mut self,
         statistics_routines: &std::collections::BTreeMap<ObjectId, Vec<ObjectId>>,

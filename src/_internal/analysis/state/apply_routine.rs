@@ -1,3 +1,9 @@
+//! State transitions for functions and procedures (`CREATE/ALTER/DROP FUNCTION` and `PROCEDURE`).
+//!
+//! Validates parameter types and defaults, return-type compatibility on `CREATE OR REPLACE`,
+//! routine option combinations (`IMMUTABLE`/`STABLE`, `PARALLEL`, `COST`/`ROWS`, `SET` GUCs, `SUPPORT`),
+//! and SQL body dependencies.
+
 use super::{AnalysisState, MutationResult, ObjectLookup};
 use crate::_internal::analysis::evidence::{EvidenceCode, EvidenceScope};
 use crate::_internal::analysis::facts::{
@@ -54,6 +60,7 @@ pub(super) fn drop_command_for(kind: RoutineKind) -> &'static str {
 }
 
 impl AnalysisState {
+    /// Looks up a routine by its signature [`ObjectId`] and checks whether its [`RoutineKind`] satisfies `expected`.
     pub(super) fn routine_lookup(
         &self,
         id: &ObjectId,
@@ -479,6 +486,8 @@ impl AnalysisState {
         MutationResult::Applied
     }
 
+    /// Validates `CREATE/ALTER FUNCTION` and `PROCEDURE` option clauses, rejecting conflicting duplicate
+    /// options, invalid `COST`/`ROWS` values, and invalid `SET` GUC parameters.
     pub(super) fn validate_routine_options(
         &mut self,
         is_procedure: bool,
@@ -1614,6 +1623,7 @@ impl AnalysisState {
         MutationResult::Applied
     }
 
+    /// Validates and applies `ALTER PROCEDURE` (rename, owner, schema, extension dependency, or option changes).
     pub(super) fn apply_alter_procedure(
         &mut self,
         procedure: &AlterProcedureMutation,
@@ -1713,6 +1723,7 @@ impl AnalysisState {
         MutationResult::Applied
     }
 
+    /// Validates and applies `DROP PROCEDURE`, enforcing `RESTRICT` vs. `CASCADE` across dependent routines.
     pub(super) fn apply_drop_procedure(
         &mut self,
         procedure: &DropProcedureMutation,

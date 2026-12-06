@@ -1,3 +1,5 @@
+//! Rule `idempotency`: warns when `CREATE`, `ALTER`, or `DROP` statements omit `IF NOT EXISTS` or `IF EXISTS` guards.
+
 use crate::_internal::analysis::mutations::{AlterTableActionMutation, Mutation};
 use crate::_internal::report::violations::{ObjectKind, Violation, ViolationTier};
 use crate::_internal::rules::{Rule, RuleContext};
@@ -15,6 +17,7 @@ impl Rule for IdempotencyRule {
         "Use IF EXISTS or IF NOT EXISTS to prevent migration failures on partial re-runs."
     }
 
+    /// Checks DDL mutations for missing `IF EXISTS`, `IF NOT EXISTS`, or `OR REPLACE` idempotency clauses.
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
         // Idempotency is syntactic, so a skipped mutation still needs an explicit guard.
 

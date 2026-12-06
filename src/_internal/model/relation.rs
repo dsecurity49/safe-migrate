@@ -1,3 +1,8 @@
+//! Relation catalog model ([`RelationState`], [`RelationOverlay`], [`RelationKind`], [`Persistence`]).
+//!
+//! Represents tables, partitioned tables, views, and materialized views along with their columns,
+//! row-security flags, policies, rewrite rules, extended statistics, and table privileges.
+
 use crate::_internal::analysis::expr_ir::ExprIr;
 use crate::_internal::ast::identifiers::ObjectId;
 use crate::_internal::model::column::Column;
@@ -721,6 +726,7 @@ impl RelationState {
         }
     }
 
+    /// Constructs a new [`RelationState`] with default table options, empty policy/rule/statistics maps, and default owner privileges.
     pub(crate) fn new(
         id: ObjectId,
         owner: ObjectId,

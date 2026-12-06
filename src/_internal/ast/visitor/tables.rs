@@ -1,3 +1,8 @@
+//! AST extraction for table creation, table drops, `LOCK TABLE`, and `TRUNCATE`.
+//!
+//! Handles `CREATE TABLE`, `CREATE TABLE AS`, `SELECT INTO`, `LIKE` clauses, identity/serial
+//! sequences, generated columns, inline/table-level constraints, and partition key clauses.
+
 use super::*;
 
 impl AstVisitor {
@@ -104,6 +109,7 @@ impl AstVisitor {
         })
     }
 
+    /// Extracts a `CREATE TABLE ... AS SELECT` statement.
     pub(super) fn extract_create_table_as(node: &CreateTableAs) -> Option<StatementFact> {
         let path = node.table_name()?.path()?;
         let persistence = match node.persistence() {
@@ -153,6 +159,7 @@ impl AstVisitor {
         })
     }
 
+    /// Extracts a `SELECT ... INTO` table-creation statement, preserving single-table projection columns when resolvable.
     pub(super) fn extract_select_into(node: &SelectInto) -> Option<StatementFact> {
         let into = node.into_clause()?;
         let name = into.table_name()?.path()?;
@@ -206,6 +213,7 @@ impl AstVisitor {
         })
     }
 
+    /// Extracts a `DROP TABLE` statement.
     pub(super) fn extract_drop_table(node: &DropTable) -> Option<StatementFact> {
         let names: Vec<QualifiedName> = node
             .table_name_refs()
@@ -222,6 +230,7 @@ impl AstVisitor {
         })
     }
 
+    /// Extracts a `LOCK [TABLE]` statement, its target tables, lock mode, and `NOWAIT` flag.
     pub(super) fn extract_lock(node: &Lock) -> Option<StatementFact> {
         let targets = node
             .relation_list()?
@@ -252,6 +261,7 @@ impl AstVisitor {
         })
     }
 
+    /// Extracts a `TRUNCATE` statement, its target tables, `RESTART IDENTITY`, and `CASCADE` options.
     pub(super) fn extract_truncate(node: &Truncate) -> Option<StatementFact> {
         let targets = node
             .table_list()?
@@ -275,6 +285,7 @@ impl AstVisitor {
         })
     }
 
+    /// Parses `INCLUDING` and `EXCLUDING` options on a `CREATE TABLE ... (LIKE ...)` clause.
     pub(super) fn extract_like_properties(like: &ast::LikeClause) -> Option<LikePropertiesFact> {
         let mut properties = LikePropertiesFact::default();
         for option in like.like_options() {
@@ -310,6 +321,7 @@ impl AstVisitor {
         Some(properties)
     }
 
+    /// Extracts columns, foreign keys, table constraints, and `LIKE` sources from a `CREATE TABLE` element list.
     #[allow(clippy::type_complexity)]
     pub(super) fn extract_table_body(
         args: impl Iterator<Item = TableArg>,
@@ -404,6 +416,8 @@ impl AstVisitor {
         Self::extract_sequence_options(options.sequence_options())
     }
 
+    /// Parses sequence generator options (`AS`, `INCREMENT`, `MINVALUE`, `MAXVALUE`, `START`, `CACHE`, `CYCLE`)
+    /// used by `CREATE SEQUENCE` and identity column clauses.
     pub(super) fn extract_sequence_options(
         options: impl Iterator<Item = ast::SequenceOption>,
     ) -> Option<crate::_internal::analysis::facts::IdentitySequenceOptionsFact> {
@@ -449,6 +463,8 @@ impl AstVisitor {
         Some(result)
     }
 
+    /// Extracts a single column definition from `CREATE TABLE`, including serial/identity/generated
+    /// metadata and inline `NOT NULL`, `DEFAULT`, `PRIMARY KEY`, and `UNIQUE` constraints.
     pub(super) fn extract_column_fact(col: &Column) -> Option<ColumnFact> {
         let name_token = col.name().and_then(|n| n.ident_token()).or_else(|| {
             col.syntax()
@@ -582,6 +598,7 @@ impl AstVisitor {
             )
     }
 
+    /// Extracts a table-level `PRIMARY KEY`, `UNIQUE`, `CHECK`, or `EXCLUDE` constraint from `CREATE TABLE`.
     pub(super) fn extract_table_constraint_fact(
         tc: &TableConstraint,
     ) -> Option<TableConstraintFact> {
@@ -659,6 +676,7 @@ impl AstVisitor {
         }
     }
 
+    /// Extracts inline `REFERENCES` foreign key constraints attached to a single column.
     pub(super) fn extract_column_fk_facts(col: &Column) -> Vec<FkFact> {
         let col_name = col
             .name()
@@ -714,6 +732,7 @@ impl AstVisitor {
             .collect()
     }
 
+    /// Extracts a table-level `FOREIGN KEY (...) REFERENCES ...` constraint.
     pub(super) fn extract_table_fk_fact(tc: &TableConstraint) -> Option<FkFact> {
         if let TableConstraint::ForeignKeyConstraint(fkc) = tc {
             let constraint_name = fkc

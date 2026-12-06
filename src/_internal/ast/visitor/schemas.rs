@@ -1,6 +1,10 @@
+//! AST extraction for schema DDL (`CREATE/ALTER/DROP SCHEMA`).
+
 use super::*;
 
 impl AstVisitor {
+    /// Extracts a `CREATE SCHEMA` statement, including `CREATE SCHEMA AUTHORIZATION <role>`
+    /// where the schema name is implicitly taken from the role name.
     pub(super) fn extract_create_schema(node: &ast::CreateSchema) -> Option<StatementFact> {
         let (name, authorization) = match node.create_schema_target()? {
             ast::CreateSchemaTarget::NamedSchema(ns) => (
@@ -28,6 +32,7 @@ impl AstVisitor {
         })
     }
 
+    /// Extracts an `ALTER SCHEMA` statement (`RENAME TO` or `OWNER TO`).
     pub(super) fn extract_alter_schema(node: &ast::AlterSchema) -> Option<StatementFact> {
         let nr = node.schema_ref()?.syntax().first_token()?;
         let name = QualifiedName::new(None, Self::identifier_from_token(nr.text()));
@@ -48,6 +53,7 @@ impl AstVisitor {
         Some(StatementFact::AlterSchema { name, action })
     }
 
+    /// Extracts a `DROP SCHEMA` statement.
     pub(super) fn extract_drop_schema(node: &ast::DropSchema) -> Option<StatementFact> {
         // DROP SCHEMA uses NameRef nodes (bare identifiers), NOT Path nodes.
         // Squawk's DropSchema accessor exposes name_refs() for exactly this reason.

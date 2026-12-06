@@ -1,3 +1,9 @@
+//! Directed catalog dependency graph ([`DependencyGraph`]) modeling PostgreSQL `pg_depend` relationships.
+//!
+//! Tracks foreign keys, views, routines, types, indexes, constraints, inheritance, partitions,
+//! owned sequences, generated columns, triggers, and publications, with lazy adjacency indexes
+//! for fast `DROP ... CASCADE` and cycle checks.
+
 use crate::_internal::ast::identifiers::ObjectId;
 use crate::_internal::model::index::{IndexDefinition, KeyCollation, ResolvedName};
 use std::cell::OnceCell;
@@ -1135,6 +1141,8 @@ impl DependencyGraph {
         }
     }
 
+    /// Rewrites `dependent`, `referenced`, and any embedded [`ObjectId`] payloads on `edge`
+    /// according to `plan`, returning `true` if any endpoint or payload changed.
     fn apply_plan_to_edge(edge: &mut DependencyEdge, plan: &GraphRenamePlan) -> bool {
         let mut changed = false;
         match &mut edge.kind {

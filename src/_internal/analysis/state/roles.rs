@@ -1,3 +1,6 @@
+//! Role identity resolution, membership graph traversal, privilege validation, and ownership
+//! bulk operations (`ALTER DEFAULT PRIVILEGES`, `REASSIGN OWNED`, `DROP OWNED`).
+
 use super::*;
 
 impl AnalysisState {
@@ -414,6 +417,8 @@ impl AnalysisState {
         )
     }
 
+    /// Validates that each privilege in `spec` is valid for a non-table `GRANT`/`REVOKE` target
+    /// (for example, `USAGE`/`SELECT`/`UPDATE` on sequences, `EXECUTE` on routines, `CREATE`/`USAGE` on schemas).
     pub(super) fn validate_non_table_grant_privileges(
         spec: &crate::_internal::analysis::facts::PrivilegeSpec,
         target: &crate::_internal::analysis::mutations::ResolvedGrantTarget,
@@ -477,6 +482,8 @@ impl AnalysisState {
         Ok(())
     }
 
+    /// Validates column-level `GRANT`/`REVOKE` clauses (`SELECT (col)`, `INSERT (col)`, `UPDATE (col)`, `REFERENCES (col)`),
+    /// ensuring the target is a relation and every named column exists.
     pub(super) fn validate_column_privileges(
         &mut self,
         column_privileges: &[(
@@ -528,6 +535,7 @@ impl AnalysisState {
         Ok(())
     }
 
+    /// Validates and applies `ALTER DEFAULT PRIVILEGES`, checking target roles, schemas, and object-kind privilege sets.
     pub(super) fn apply_alter_default_privileges(
         &mut self,
         adp: &crate::_internal::analysis::mutations::AlterDefaultPrivilegesMutation,
@@ -616,6 +624,8 @@ impl AnalysisState {
         MutationResult::Applied
     }
 
+    /// Validates and applies `REASSIGN OWNED BY ... TO ...`, transferring ownership of all objects
+    /// and default privileges owned by the source roles to the target role.
     pub(super) fn apply_reassign_owned(
         &mut self,
         reassign: &crate::_internal::analysis::mutations::ReassignOwnedMutation,
@@ -758,6 +768,8 @@ impl AnalysisState {
         MutationResult::Applied
     }
 
+    /// Validates and applies `DROP OWNED BY ... [CASCADE | RESTRICT]`, revoking privileges and dropping
+    /// objects owned by the specified roles.
     pub(super) fn apply_drop_owned(
         &mut self,
         drop_owned: &crate::_internal::analysis::mutations::DropOwnedMutation,

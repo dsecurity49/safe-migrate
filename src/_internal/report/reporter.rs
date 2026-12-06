@@ -1,3 +1,5 @@
+//! Output formatters (`Human`, `Compact`, `Json`, `Sarif`) for migration analysis findings and `NotEvaluated` notices.
+
 use crate::_internal::analysis::evidence::EvidenceRecord;
 use crate::_internal::analysis::outcome::AnalysisOutcome;
 use crate::_internal::analysis::state::Confidence;

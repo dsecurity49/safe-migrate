@@ -1,3 +1,5 @@
+//! Rule `state-conflict`: reports statements that PostgreSQL would reject with an execution error (duplicate object, missing dependency, invalid option, etc.).
+
 use crate::_internal::analysis::state::MutationResult;
 use crate::_internal::report::violations::{ObjectKind, Violation, ViolationTier};
 use crate::_internal::rules::{Rule, RuleContext};

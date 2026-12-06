@@ -1,3 +1,8 @@
+//! Read-only catalog query methods on [`AnalysisState`].
+//!
+//! Provides lookups for table columns, constraints, indexes, partitions, inheritance trees,
+//! routines, types, sequences, and session settings used by both state transitions and lint rules.
+
 use super::*;
 
 impl AnalysisState {

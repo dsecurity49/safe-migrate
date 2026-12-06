@@ -1,3 +1,9 @@
+//! Resolution for table, index, access-method, tablespace, `REINDEX`, and `CLUSTER` DDL.
+//!
+//! Resolves `CREATE/ALTER/DROP TABLE`, `CREATE/ALTER/DROP INDEX`, `REINDEX`, `CLUSTER`,
+//! access methods, and tablespaces, expanding multi-action `ALTER TABLE` statements into
+//! ordered [`Mutation`] sequences.
+
 use super::Resolver;
 use crate::_internal::analysis::expr_ir::ExprIr;
 use crate::_internal::analysis::facts::{
@@ -744,6 +750,7 @@ impl Resolver {
         }
     }
 
+    /// Resolves a `REINDEX` fact (`INDEX`, `TABLE`, `SCHEMA`, `DATABASE`, or `SYSTEM`).
     pub(super) fn resolve_reindex(
         target_kind: &ReindexTargetKindFact,
         target_name: Option<&QualifiedName>,
@@ -777,9 +784,7 @@ impl Resolver {
         }
     }
 
-    /// Resolve a view's columns, updatability, routines, and cast dependencies
-    /// against the current state. Materialized-view sources disable automatic
-    /// updatability even when the SELECT shape qualifies.
+    /// Resolves a `CREATE INDEX` fact, placing unqualified index names into the target table's schema.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn resolve_create_index(
         name: &QualifiedName,
@@ -826,6 +831,7 @@ impl Resolver {
         })
     }
 
+    /// Resolves an `ALTER INDEX` fact and its subcommands (rename, tablespace, partition attach, extension dependency, statistics, options).
     #[allow(clippy::too_many_arguments)]
     pub(super) fn resolve_alter_index(
         name: &QualifiedName,

@@ -1,3 +1,5 @@
+//! Rule `volatile-default`: warns when a column default uses a volatile function (`random()`, `gen_random_uuid()`, etc.).
+
 use crate::_internal::analysis::mutations::Mutation;
 
 use crate::_internal::report::violations::{ObjectKind, Violation, ViolationTier};
@@ -16,6 +18,7 @@ impl Rule for VolatileDefaultRule {
         "Using volatile functions such as random() or gen_random_uuid() as defaults can cause unexpected behavior in logical replication or caching."
     }
 
+    /// Inspects `CREATE TABLE` and `ALTER TABLE ... ADD COLUMN / SET DEFAULT` expressions for volatile functions.
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
         // The statement was skipped, so no default was created.
         if context.result().is_noop() {

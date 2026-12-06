@@ -1,3 +1,5 @@
+//! CLI entry point (`safe-migrate`) implementing `analyze`, `sync`, `inspect-cache`, `rules`, and `init` commands.
+
 use anyhow::{Context, Result, anyhow};
 use clap::{Parser, Subcommand};
 use safe_migrate::api::{
@@ -214,6 +216,7 @@ fn main() {
     }
 }
 
+/// Parses CLI arguments and dispatches to the requested subcommand (`analyze`, `sync`, `inspect-cache`, `rules`, or `init`).
 fn run() -> Result<()> {
     let cli = Cli::parse();
 
@@ -303,6 +306,7 @@ fn rules_separator() -> String {
     "-".repeat((width as f32 * 0.82) as usize)
 }
 
+/// Implements `safe-migrate rules`, printing either the full rule table or detailed documentation for one rule.
 fn run_rules(rule_id: Option<&str>, json: bool, config_path: Option<&Path>) -> Result<()> {
     let config = load_config(config_path)?;
     let all_rules = api::rules(&config).map_err(anyhow::Error::new)?;
@@ -394,6 +398,7 @@ fn run_lint(
     finish_analysis(outcome, auto_sync, output_mode, no_color)
 }
 
+/// Implements `safe-migrate analyze --chain`, evaluating an entire migration directory sequentially from an empty state.
 fn run_lint_chain(
     dir: &Path,
     config_path: Option<&Path>,
@@ -484,6 +489,7 @@ fn run_cache_inspect(cache_path: &Path, config_path: Option<&Path>, json: bool) 
     }
     Ok(())
 }
+/// Prints a human-readable summary of a `.safe-migrate.cache` snapshot for `safe-migrate inspect-cache`.
 fn print_cache_inspection(cache_path: &Path, inspection: &BaselineInspection) {
     println!("Cache: {}", display_path(cache_path));
     println!(
@@ -703,6 +709,8 @@ fn maybe_auto_sync(
     }
 }
 
+/// Formats and prints the final [`AnalysisOutcome`] (human, compact, JSON, SARIF, or interactive TUI)
+/// and exits with code 1 when blocking violations or `--strict-confidence` failures occur.
 fn finish_analysis(
     outcome: AnalysisOutcome,
     auto_sync: AutoSyncStatus,

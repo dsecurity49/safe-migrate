@@ -1,3 +1,6 @@
+//! AST fact types for functions, procedures, aggregates, and generic routine DDL,
+//! including parameter signatures, options, and body dependency sets.
+
 use super::*;
 
 #[derive(Clone, Debug, PartialEq, Eq)]

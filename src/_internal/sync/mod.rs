@@ -1,3 +1,8 @@
+//! Live PostgreSQL catalog synchronization (`safe-migrate sync`).
+//!
+//! Connects to a PostgreSQL 14–18 server in a `REPEATABLE READ READ ONLY` transaction, queries
+//! `pg_catalog` tables across all modeled object families, and writes a validated `.safe-migrate.cache` snapshot.
+
 use crate::_internal::ast::identifiers::ObjectId;
 use crate::_internal::db::cache::{
     CACHE_MAGIC, CatalogCoverageBuilder, CatalogFamily, ConstraintDependencyCache,

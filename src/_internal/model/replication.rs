@@ -1,3 +1,5 @@
+//! Logical replication catalog models ([`PublicationState`], [`PublicationOverlay`], [`SubscriptionState`], [`SubscriptionOverlay`]).
+
 use crate::_internal::analysis::facts::{AttributeFact, ConnectionTarget, PublicationScope};
 use serde::{Deserialize, Serialize};
 

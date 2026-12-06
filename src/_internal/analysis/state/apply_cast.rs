@@ -1,3 +1,8 @@
+//! State transitions and PostgreSQL validation rules for `CREATE CAST` and `DROP CAST`.
+//!
+//! Validates source and target types, binary coercibility (`WITHOUT FUNCTION`) layout rules
+//! (size, pass-by-value, alignment, composite/enum/domain restrictions), and cast function signatures.
+
 use super::{AnalysisState, MutationResult};
 use crate::_internal::analysis::evidence::{EvidenceCode, EvidenceScope};
 use crate::_internal::analysis::mutations::{
@@ -7,6 +12,7 @@ use crate::_internal::ast::identifiers::ObjectId;
 use std::collections::HashSet;
 
 impl AnalysisState {
+    /// Returns `true` if `type_name` is a PostgreSQL pseudo-type (`any`, `anyelement`, `record`, `trigger`, `void`, `internal`, etc.).
     fn is_pseudo_type_name(type_name: &str) -> bool {
         let stripped = type_name.trim().trim_end_matches("[]").trim();
         matches!(
@@ -40,6 +46,7 @@ impl AnalysisState {
         )
     }
 
+    /// Validates that a cast source or target type exists and is not a pseudo-type.
     fn validate_cast_type(
         &mut self,
         type_name: &str,
@@ -66,6 +73,7 @@ impl AnalysisState {
         Err(self.unresolved(EvidenceCode::UnknownObjectState))
     }
 
+    /// Resolves `raw` to its canonical `schema.type` identity in the cast catalogue.
     pub(in crate::_internal::analysis::state) fn canonical_cast_type(&self, raw: &str) -> String {
         if let Some(id) = self.resolve_type_reference(raw) {
             return id.to_string();
@@ -84,6 +92,7 @@ impl AnalysisState {
         identity.render()
     }
 
+    /// Unwraps a domain type (or nested domain chain) down to its underlying base type identity.
     pub(in crate::_internal::analysis::state) fn unwrap_domain_to_base(
         &self,
         mut ty: String,
@@ -119,6 +128,7 @@ impl AnalysisState {
         ty
     }
 
+    /// Returns the custom `WITHOUT FUNCTION` cast `(source_type, target_type)` required to coerce `from_raw` to `to_raw`, if any.
     pub(in crate::_internal::analysis::state) fn resolve_binary_coercible_cast_dependency(
         &self,
         from: &str,
@@ -139,6 +149,7 @@ impl AnalysisState {
             .then_some((from_base, to_canon))
     }
 
+    /// Returns `true` if `from` is binary-coercible to `to` (after unwrapping domains), matching PostgreSQL's `IsBinaryCoercibleWithCast`.
     fn cast_type_is_binary_coercible(&mut self, from: &str, to: &str) -> bool {
         let from_canon = self.canonical_cast_type(from);
         let to_canon = self.canonical_cast_type(to);
@@ -166,6 +177,8 @@ impl AnalysisState {
         false
     }
 
+    /// Returns `(typlen, typbyval, typalign)` for a built-in PostgreSQL base type so
+    /// `CREATE CAST ... WITHOUT FUNCTION` can verify binary compatibility.
     fn builtin_base_physical_layout(&self, type_name: &str) -> Option<(i16, bool, char)> {
         match type_name {
             "\"char\"" | "char" | "boolean" | "bool" => Some((1, true, 'c')),
@@ -237,6 +250,8 @@ impl AnalysisState {
         }
     }
 
+    /// Validates that `type_name` can participate in a `CREATE CAST ... WITHOUT FUNCTION`
+    /// (rejecting composite, enum, range, multirange, domain, and pseudo-types) and returns its physical layout.
     fn validate_binary_compatible_cast_type(
         &self,
         type_name: &str,
@@ -349,6 +364,8 @@ impl AnalysisState {
         Ok(self.builtin_base_physical_layout(type_name))
     }
 
+    /// Validates and applies `CREATE CAST`, checking identical source/target types, duplicate casts,
+    /// binary layout compatibility for `WITHOUT FUNCTION`, and argument/return types for `WITH FUNCTION`.
     pub(super) fn apply_create_cast(&mut self, cast: &CreateCastMutation) -> MutationResult {
         if let Err(result) = self.validate_cast_type(&cast.source_type, true) {
             return result;
@@ -672,6 +689,7 @@ impl AnalysisState {
         MutationResult::Applied
     }
 
+    /// Validates and applies `DROP CAST`, rejecting drops of built-in system casts and missing casts (unless `IF EXISTS`).
     pub(super) fn apply_drop_cast(&mut self, cast: &DropCastMutation) -> MutationResult {
         if !cast.if_exists {
             if let Err(result) = self.validate_cast_type(&cast.source_type, true) {

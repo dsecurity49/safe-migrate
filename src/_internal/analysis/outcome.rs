@@ -1,3 +1,5 @@
+//! Analysis result container pairing rule findings with overall [`Confidence`] and [`EvidenceRecord`]s.
+
 use crate::_internal::analysis::evidence::EvidenceRecord;
 use crate::_internal::analysis::state::Confidence;
 

@@ -1,3 +1,5 @@
+//! Structured evidence codes and deduplicated log for tracking why analysis confidence became conservative (`Tainted`).
+
 use serde::Serialize;
 use std::collections::HashSet;
 

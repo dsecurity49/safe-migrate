@@ -1,3 +1,7 @@
+//! Destructive and table-rewrite migration rules (`cascading-drop`, `size-aware-add-column`,
+//! `drop-database`, `drop-schema-cascade`, `create-table-as-select`, `irreversible-operation`,
+//! `general-cascade`, and `type-change-rewrite`).
+
 use crate::_internal::analysis::mutations::{
     AlterTableActionMutation, AlterTypeActionMutation, Mutation,
 };
@@ -151,6 +155,8 @@ impl Rule for SizeAwareAddColumnRule {
         BASELINE_STATS_CAPABILITIES
     }
 
+    /// Flags `ALTER TABLE ... ADD COLUMN` statements that force a full table rewrite (such as
+    /// volatile defaults, `GENERATED ... STORED` columns, or `NOT NULL` without a default on non-empty tables).
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
         // The statement was skipped, so no column was added and nothing is rewritten.
         if context.result().is_noop() {
@@ -497,6 +503,8 @@ impl Rule for ReversibilityRule {
         "This operation is irreversible. Ensure backups are available."
     }
 
+    /// Flags irreversible data-destroying operations (`DROP TABLE`, `DROP COLUMN`, `TRUNCATE`,
+    /// `DROP SCHEMA`, `DROP SEQUENCE`, `DROP TYPE`, `DROP VIEW`, `DROP MATERIALIZED VIEW`, `DROP DATABASE`, `DROP OWNED`).
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
         let mutation = context.mutation();
         let result = context.result();
@@ -1105,6 +1113,8 @@ impl Rule for TypeChangeRewriteRule {
         BASELINE_STATS_CAPABILITIES
     }
 
+    /// Flags `ALTER TABLE ... ALTER COLUMN ... TYPE` changes that are not binary-coercible in PostgreSQL
+    /// and therefore require a full table and index rewrite under `ACCESS EXCLUSIVE` lock.
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
         let mutation = context.mutation();
         let result = context.result();

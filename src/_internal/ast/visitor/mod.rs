@@ -1,3 +1,9 @@
+//! Top-level SQL AST visitor that converts `squawk_syntax` parse trees into typed [`StatementFact`]s.
+//!
+//! [`AstVisitor::extract`] dispatches each parsed SQL statement to domain-specific extractors
+//! (`tables`, `alter_table`, `views`, `indexes`, `routines`, `dml`, `roles`, `grants`, etc.)
+//! without consulting catalog state or `search_path`.
+
 use crate::_internal::analysis::expr_ir::ExprIr;
 use crate::_internal::analysis::facts::IndexStatisticsColumn;
 use crate::_internal::analysis::facts::{
@@ -132,6 +138,7 @@ impl ViewUpdatabilityOutcome {
     }
 }
 
+/// Stateless AST visitor that extracts typed [`StatementFact`]s from parsed SQL statements.
 pub(crate) struct AstVisitor;
 
 impl AstVisitor {

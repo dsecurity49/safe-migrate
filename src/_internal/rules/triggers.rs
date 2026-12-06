@@ -1,3 +1,5 @@
+//! Rule `disable-trigger`: warns when `ALTER TABLE ... DISABLE TRIGGER` disables triggers in production.
+
 use crate::_internal::analysis::mutations::{AlterTableActionMutation, Mutation};
 
 use crate::_internal::report::violations::{ObjectKind, Violation, ViolationTier};

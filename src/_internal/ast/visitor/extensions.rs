@@ -1,6 +1,12 @@
+//! AST extraction for extensions, casts, extended statistics, `ANALYZE`, aggregates, and generic `ROUTINE` DDL.
+//!
+//! Converts `CREATE/ALTER/DROP EXTENSION`, `CAST`, `STATISTICS`, `AGGREGATE`, `ALTER/DROP ROUTINE`,
+//! and `ANALYZE` syntax nodes into typed [`StatementFact`] values.
+
 use super::*;
 
 impl AstVisitor {
+    /// Extracts a `CREATE EXTENSION` statement, including its target schema, version, and `CASCADE` flag.
     pub(super) fn extract_create_extension(node: &ast::CreateExtension) -> Option<StatementFact> {
         let name = Self::extension_name(node.extension()?.ident_token()?)?;
         let schema = node
@@ -19,6 +25,7 @@ impl AstVisitor {
         ))
     }
 
+    /// Extracts an `ALTER EXTENSION` statement (`ADD`/`DROP` member object, `UPDATE`, or `SET SCHEMA`).
     pub(super) fn extract_alter_extension(node: &ast::AlterExtension) -> Option<StatementFact> {
         let name = Self::extension_name(node.extension_ref()?.ident_token()?)?;
         let action = match node.action()? {
@@ -48,6 +55,7 @@ impl AstVisitor {
         ))
     }
 
+    /// Extracts a `DROP EXTENSION` statement.
     pub(super) fn extract_drop_extension(node: &ast::DropExtension) -> Option<StatementFact> {
         let names = node
             .extension_refs()
@@ -99,6 +107,7 @@ impl AstVisitor {
             })
     }
 
+    /// Converts an `ALTER EXTENSION ... ADD/DROP <object>` target into an `ExtensionMemberFact`.
     fn extension_member_fact(
         object: ast::ExtensionMemberObject,
     ) -> Option<crate::_internal::analysis::facts::ExtensionMemberFact> {
@@ -225,6 +234,7 @@ impl AstVisitor {
         Some((source, target))
     }
 
+    /// Extracts a `CREATE CAST` statement (source/target types, cast method, and cast context).
     pub(super) fn extract_create_cast(node: &ast::CreateCast) -> Option<StatementFact> {
         let (source_type, target_type) = Self::extract_cast_sig_types(&node.cast_sig()?)?;
         let method = match node.cast_method()? {
@@ -265,6 +275,7 @@ impl AstVisitor {
         ))
     }
 
+    /// Extracts a `DROP CAST` statement.
     pub(super) fn extract_drop_cast(node: &ast::DropCast) -> Option<StatementFact> {
         let (source_type, target_type) = Self::extract_cast_sig_types(&node.cast_sig()?)?;
         Some(StatementFact::DropCast(
@@ -277,6 +288,8 @@ impl AstVisitor {
         ))
     }
 
+    /// Extracts a `CREATE STATISTICS` statement, separating simple column references from expressions
+    /// and collecting any routines or cast types used in statistics expressions.
     pub(super) fn extract_create_statistics(node: &ast::CreateStatistics) -> Option<StatementFact> {
         let name = node
             .statistics()
@@ -376,6 +389,8 @@ impl AstVisitor {
         cleaned.parse::<f64>().ok()
     }
 
+    /// Parses a PostgreSQL 32-bit integer literal, supporting decimal, `0x` hex, `0o` octal,
+    /// `0b` binary, and single underscore digit separators.
     fn parse_postgres_i32_literal(raw: &str) -> Option<i32> {
         let s = raw.trim();
         let (sign, rest) = if let Some(r) = s.strip_prefix('-') {
@@ -416,6 +431,7 @@ impl AstVisitor {
         i32::try_from(sign.checked_mul(mag)?).ok()
     }
 
+    /// Extracts an `ALTER STATISTICS` statement (`RENAME TO`, `OWNER TO`, `SET SCHEMA`, or `SET STATISTICS`).
     pub(super) fn extract_alter_statistics(node: &ast::AlterStatistics) -> Option<StatementFact> {
         let path = node.statistics_ref()?.path_ref()?;
         let name = Self::path_ref_to_qualified_name(&path)?;
@@ -468,6 +484,7 @@ impl AstVisitor {
         ))
     }
 
+    /// Extracts a `DROP STATISTICS` statement.
     pub(super) fn extract_drop_statistics(node: &ast::DropStatistics) -> Option<StatementFact> {
         let names: Vec<QualifiedName> = node
             .statistics_refs()
@@ -486,6 +503,7 @@ impl AstVisitor {
         ))
     }
 
+    /// Extracts an `ANALYZE` statement, its options, and its target tables and columns.
     pub(super) fn extract_analyze(node: &ast::Analyze) -> Option<StatementFact> {
         let mut options = Vec::new();
         if node.verbose_token().is_some() {
@@ -659,6 +677,7 @@ impl AstVisitor {
         ))
     }
 
+    /// Extracts an `ALTER AGGREGATE` statement (`RENAME TO`, `OWNER TO`, or `SET SCHEMA`).
     pub(super) fn extract_alter_aggregate(node: &ast::AlterAggregate) -> Option<StatementFact> {
         let aggregate = node.aggregate()?;
         let name = Self::path_ref_to_qualified_name(&aggregate.path_ref()?)?;
@@ -693,6 +712,7 @@ impl AstVisitor {
         ))
     }
 
+    /// Extracts a `DROP AGGREGATE` statement.
     pub(super) fn extract_drop_aggregate(node: &ast::DropAggregate) -> Option<StatementFact> {
         let signatures = node
             .aggregates()
@@ -712,6 +732,7 @@ impl AstVisitor {
         ))
     }
 
+    /// Extracts an `ALTER ROUTINE` statement, which can target an aggregate, function, or procedure.
     pub(super) fn extract_alter_routine(node: &ast::AlterRoutine) -> Option<StatementFact> {
         let sig = node.routine_sig()?;
         let path = sig.routine_name_ref()?.path_ref()?;
@@ -766,6 +787,7 @@ impl AstVisitor {
         ))
     }
 
+    /// Extracts a `DROP ROUTINE` statement.
     pub(super) fn extract_drop_routine(node: &ast::DropRoutine) -> Option<StatementFact> {
         let signatures = node
             .routine_sig_list()

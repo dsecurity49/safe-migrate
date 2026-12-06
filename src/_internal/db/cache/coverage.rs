@@ -1,3 +1,8 @@
+//! Per-family catalog coverage tracking ([`CatalogFamily`] and [`CatalogCoverage`]).
+//!
+//! Records which PostgreSQL catalog families (`schemas`, `relations`, `functions`, `casts`, etc.)
+//! were completely synchronized and which schemas were included in a scoped sync.
+
 use super::*;
 
 /// Catalog families whose completeness is independently meaningful to the
@@ -42,6 +47,7 @@ impl CatalogFamily {
         CatalogFamily::Subscriptions,
     ];
 
+    /// Returns the stable snake_case identifier for this catalog family.
     pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::Schemas => "schemas",

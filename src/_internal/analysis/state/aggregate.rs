@@ -1,3 +1,8 @@
+//! PostgreSQL aggregate vs. scalar overload resolution for view auto-updatability.
+//!
+//! Determines whether an unqualified call in a view target list (such as `count(x)` or `max(x)`)
+//! resolves to a `pg_catalog` aggregate or a user-defined scalar function on the active `search_path`.
+
 use super::*;
 
 /// How an unqualified call the caller matched against PostgreSQL's built-in

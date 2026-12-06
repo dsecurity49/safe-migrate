@@ -1,3 +1,5 @@
+//! Resolution for row-level security policies, rewrite rules, table triggers, and event triggers.
+
 use super::*;
 use crate::_internal::analysis::facts::PolicyCommand;
 use crate::_internal::analysis::mutations::{
@@ -6,6 +8,7 @@ use crate::_internal::analysis::mutations::{
 };
 
 impl Resolver {
+    /// Resolves a `CREATE POLICY` fact against its target table.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn resolve_create_policy(
         name: &str,
@@ -93,6 +96,7 @@ impl Resolver {
         })
     }
 
+    /// Resolves a `CREATE [OR REPLACE] TRIGGER` fact, binding both the target table and the trigger function.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn resolve_create_trigger(
         name: &str,
@@ -134,6 +138,7 @@ impl Resolver {
         })
     }
 
+    /// Resolves an `ALTER TRIGGER` fact (`RENAME TO` or `[NO] DEPENDS ON EXTENSION`).
     pub(super) fn resolve_alter_trigger(
         name: &str,
         table: &QualifiedName,

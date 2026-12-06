@@ -1,3 +1,9 @@
+//! State transitions for `CREATE EXTENSION`, `ALTER EXTENSION`, and `DROP EXTENSION`.
+//!
+//! Materializes curated extension member objects (functions, types, operators, tables, casts)
+//! for well-known PostgreSQL contrib extensions (`citext`, `pgcrypto`, `uuid-ossp`, `hstore`,
+//! `ltree`, `pg_trgm`, `btree_gin`, `btree_gist`, `unaccent`, `vector`, etc.) and tracks member ownership.
+
 use super::{AnalysisState, MutationResult};
 use crate::_internal::analysis::evidence::{EvidenceCode, EvidenceScope};
 use crate::_internal::analysis::facts::{AlterFunctionAction, FunctionSigFact};
@@ -33,6 +39,8 @@ macro_rules! extension_try {
 }
 
 impl AnalysisState {
+    /// Validates and applies `CREATE EXTENSION`, checking target schema existence, prerequisite
+    /// extensions (`CASCADE`), and registering curated member types and functions.
     pub(super) fn apply_create_extension(
         &mut self,
         create: &CreateExtensionMutation,
@@ -596,6 +604,8 @@ impl AnalysisState {
         }
     }
 
+    /// Validates and applies `DROP EXTENSION`, enforcing `RESTRICT` vs. `CASCADE` across extension
+    /// member objects and external dependents.
     pub(super) fn apply_drop_extension(&mut self, drop: &DropExtensionMutation) -> MutationResult {
         for name in &drop.names {
             match self.local.extensions.get(name) {

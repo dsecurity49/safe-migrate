@@ -1,3 +1,6 @@
+//! Catalog queries for `pg_depend`, `pg_rewrite`, `pg_trigger`, and `pg_inherits` to load view,
+//! routine, trigger, statistics, and inheritance/partition dependencies.
+
 use super::*;
 
 /// Load view dependencies on routines and types across the scope boundary.
@@ -117,6 +120,7 @@ pub(super) fn load_view_object_dependencies(
     Ok(dependencies)
 }
 
+/// Queries `pg_rewrite` and `pg_depend` to load relation and column dependencies of views and materialized views.
 pub(super) fn load_view_dependencies(
     client: &mut impl GenericClient,
     schema_values: &Option<Vec<String>>,
@@ -367,6 +371,8 @@ pub(super) struct ScopedExternalDependencies {
     pub(super) external_schemas: Vec<String>,
 }
 
+/// Queries `pg_depend` and `pg_proc` to load dependencies of functions, procedures, and aggregates
+/// on tables, columns, other routines, and user-defined types.
 pub(super) fn load_routine_dependencies(
     client: &mut impl GenericClient,
     schema_values: &Option<Vec<String>>,
@@ -530,6 +536,7 @@ pub(super) fn load_routine_dependencies(
     Ok(dependencies)
 }
 
+/// Queries `pg_depend` and `pg_statistic_ext` to load routines referenced by extended statistics expressions.
 pub(super) fn load_statistics_routine_dependencies(
     client: &mut impl GenericClient,
     schema_values: &Option<Vec<String>>,

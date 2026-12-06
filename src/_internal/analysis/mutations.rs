@@ -1,3 +1,9 @@
+//! Resolved state-machine mutation types ([`Mutation`]) and human-readable target formatting.
+//!
+//! Produced by [`crate::_internal::analysis::resolver::Resolver`] after binding syntax-level
+//! [`crate::_internal::analysis::facts::StatementFact`]s against the active `search_path`,
+//! and consumed by [`crate::_internal::analysis::state::AnalysisState::apply`] and lint rules.
+
 use crate::_internal::analysis::expr_ir::ExprIr;
 use crate::_internal::analysis::facts::{
     AttributeFact, DomainConstraintFact, DomainDefaultFact, LockModeFact, ResetSettingTarget,

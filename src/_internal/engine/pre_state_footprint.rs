@@ -1,3 +1,8 @@
+//! Computes the minimal `PreStateFootprint` needed by lint rules before a [`Mutation`] is applied.
+//!
+//! Avoids full-catalog clones per statement by identifying only the relations, types, sequences,
+//! routines, and index edges that rules inspecting `mutation` can read.
+
 use crate::_internal::analysis::mutations::{
     AlterTableActionMutation, AlterTypeActionMutation, Mutation, ReindexTargetMutation,
 };

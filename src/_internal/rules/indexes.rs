@@ -1,3 +1,7 @@
+//! Index concurrency rules (`concurrent-index` and `require-concurrent-reindex`).
+//!
+//! Flags `CREATE INDEX`, `DROP INDEX`, and `REINDEX` operations on existing tables that omit `CONCURRENTLY`.
+
 use crate::_internal::analysis::mutations::{Mutation, ReindexTargetMutation};
 
 use crate::_internal::model::relation::Persistence;
@@ -31,6 +35,8 @@ impl Rule for ConcurrentIndexRule {
             if drop.ids.iter().any(|id| transition.pre_state().indexes.iter().any(|edge| edge.dependent == *id)))
     }
 
+    /// Flags `CREATE INDEX` and `DROP INDEX` statements without `CONCURRENTLY` on tables that were not
+    /// newly created in the current migration.
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
         // The statement was skipped, so no index was built or dropped.
         if context.result().is_noop() {

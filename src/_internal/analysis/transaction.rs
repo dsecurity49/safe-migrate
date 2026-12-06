@@ -1,3 +1,9 @@
+//! Reversible state-change undo log and transaction/savepoint frame types.
+//!
+//! Every catalog mutation records fine-grained [`StateChange`] snapshots on the active
+//! [`TransactionFrame`] so `ROLLBACK`, `ROLLBACK TO SAVEPOINT`, and aborted-transaction
+//! recovery can restore exact prior state in reverse order.
+
 use crate::_internal::analysis::graph::{DependencyEdge, GraphEdgeDelta};
 use crate::_internal::analysis::namespace::SearchPathEntry;
 use crate::_internal::ast::identifiers::ObjectId;

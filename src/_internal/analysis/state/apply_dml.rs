@@ -1,3 +1,9 @@
+//! State transitions and catalog validation for DML statements (`INSERT`, `UPDATE`, `DELETE`, `MERGE`).
+//!
+//! Checks target relation updatability, column existence, generated/identity column write rules,
+//! `VALUES`/`SELECT` arity, `ON CONFLICT` arbiter indexes/constraints, and marks tables non-empty
+//! after successful inserts.
+
 use super::{AnalysisState, MutationResult, ObjectLookup, RelationOverlay};
 use crate::_internal::analysis::evidence::EvidenceCode;
 use crate::_internal::analysis::facts::{
@@ -19,6 +25,8 @@ use crate::_internal::model::types::{TypeKind, TypeOverlay};
 use std::collections::{HashMap, HashSet};
 
 impl AnalysisState {
+    /// Rejects `INSERT` column lists that name the same whole column more than once
+    /// (subfield/subscript assignments like `INSERT INTO t (c.a, c.b)` are allowed by PostgreSQL).
     fn check_duplicate_insert_targets(columns: &[DmlTargetColumnFact]) -> Option<MutationResult> {
         let mut seen_whole = HashSet::new();
         let mut seen_any = HashSet::new();
@@ -42,6 +50,7 @@ impl AnalysisState {
         None
     }
 
+    /// Validates `UPDATE SET` clauses for duplicate whole-column targets and multi-column `(a, b) = ROW(...)` arity mismatches.
     fn check_duplicate_and_arity_update_assignments(
         assignments: &[DmlAssignmentFact],
     ) -> Option<MutationResult> {
@@ -78,6 +87,7 @@ impl AnalysisState {
         None
     }
 
+    /// Checks that an `INSERT` with an explicit target column list supplies no more values per row than target columns.
     fn check_explicit_insert_arity(
         explicit_cols: &[DmlTargetColumnFact],
         source: &DmlInsertSourceFact,
@@ -122,6 +132,8 @@ impl AnalysisState {
         None
     }
 
+    /// Returns `true` if `table_id` has an enabled `BEFORE` or `INSTEAD OF` row-level trigger for `event_bit`
+    /// that could fill in a `NOT NULL` column before PostgreSQL's row check runs.
     fn has_row_modifying_trigger_for(
         &self,
         table_id: &ObjectId,
@@ -146,6 +158,8 @@ impl AnalysisState {
                 .any(|ov| matches!(ov, TriggerOverlay::Present(t) if &t.table_id == table_id))
     }
 
+    /// Returns `true` if `view_id` has an `INSTEAD OF` trigger or `DO INSTEAD` rewrite rule for `dml_kind`,
+    /// making an otherwise non-updatable view accept the DML statement.
     fn has_view_dml_trigger(
         &self,
         table_id: &ObjectId,
@@ -183,6 +197,7 @@ impl AnalysisState {
         )
     }
 
+    /// Returns `true` if a column's type is a domain (or chain of domains) that declares a non-null `DEFAULT`.
     fn column_domain_has_default(&self, col: &crate::_internal::model::column::Column) -> bool {
         let type_id = col.type_id.clone().or_else(|| {
             col.data_type
@@ -216,6 +231,8 @@ impl AnalysisState {
         false
     }
 
+    /// Validates an `INSERT` (or `MERGE ... THEN INSERT`) against a known target table or view:
+    /// checks target columns, `GENERATED ALWAYS` identity/stored column restrictions, and row value counts.
     #[allow(clippy::too_many_arguments)]
     fn validate_insert_against_relation(
         &self,
@@ -400,6 +417,8 @@ impl AnalysisState {
         None
     }
 
+    /// Validates `UPDATE SET` (or `DO UPDATE SET` / `MERGE ... THEN UPDATE`) column assignments,
+    /// rejecting duplicate target columns, missing columns, and writes to `GENERATED ALWAYS` columns.
     fn validate_update_assignments_against_relation(
         &self,
         target_id: &ObjectId,
@@ -455,6 +474,8 @@ impl AnalysisState {
         None
     }
 
+    /// Validates an `INSERT ... ON CONFLICT` clause: rejects views and tables with `INSTEAD` rules,
+    /// verifies `ON CONSTRAINT` names or unique index inference targets, and checks `DO UPDATE` assignments.
     fn validate_on_conflict_against_relation(
         &self,
         target_id: &ObjectId,
@@ -639,6 +660,7 @@ impl AnalysisState {
         None
     }
 
+    /// Returns `true` if `table_id` is included in any active logical replication publication that publishes `op` (`"update"` or `"delete"`).
     fn relation_is_published_for_operation(&self, table_id: &ObjectId, op: &str) -> bool {
         for overlay in self.local.publications.values() {
             let PublicationOverlay::Present(pub_state) = overlay else {
@@ -681,6 +703,7 @@ impl AnalysisState {
         false
     }
 
+    /// Returns `true` if `rel` has a valid replica identity (`FULL`, `USING INDEX`, or `DEFAULT` with a primary key) for published `UPDATE`/`DELETE`.
     fn relation_has_valid_replica_identity(
         &self,
         table_id: &ObjectId,
@@ -699,6 +722,7 @@ impl AnalysisState {
         }
     }
 
+    /// Verifies that a published table has a valid replica identity before executing an `UPDATE`, `DELETE`, or `MERGE`.
     fn check_replica_identity_for_dml(
         &self,
         target_id: &ObjectId,
@@ -728,6 +752,8 @@ impl AnalysisState {
         None
     }
 
+    /// Validates and applies an `INSERT`, `UPDATE`, `DELETE`, or `MERGE` statement (including
+    /// data-modifying CTEs) and updates table row-presence state (`known_empty`).
     pub(super) fn apply_dml(&mut self, dml: &DmlMutation) -> MutationResult {
         if let Some(cols) = &dml.explicit_target_columns
             && let Some(conflict) = Self::check_duplicate_insert_targets(cols)

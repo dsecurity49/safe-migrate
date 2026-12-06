@@ -1,3 +1,5 @@
+//! Pre-computation of transitive `DROP ... CASCADE` closures ([`CascadeResult`]) on [`AnalysisState`].
+
 use super::*;
 
 impl AnalysisState {

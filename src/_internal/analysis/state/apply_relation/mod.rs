@@ -1,3 +1,6 @@
+//! Relation state-transition module root (`CREATE/ALTER/DROP TABLE`, `LOCK TABLE`, `TRUNCATE`, `VACUUM`)
+//! and shared table-target validation helpers.
+
 use super::{AnalysisState, CascadeResult, MutationResult, ObjectLookup, RelationOverlay};
 use crate::_internal::analysis::evidence::{EvidenceCode, EvidenceScope};
 use crate::_internal::analysis::facts::TableConstraintFact;

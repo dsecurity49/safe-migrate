@@ -1,3 +1,8 @@
+//! Schema lifecycle state transitions (`CREATE/ALTER/DROP SCHEMA`) and schema lookup helpers.
+//!
+//! Handles `DROP SCHEMA ... RESTRICT` vs. `CASCADE`, moving or removing all contained relations,
+//! sequences, types, routines, and statistics objects when a schema is renamed or dropped.
+
 use super::*;
 use super::{AnalysisState, MutationResult, ObjectLookup};
 use crate::_internal::analysis::evidence::{EvidenceCode, EvidenceScope};
@@ -19,6 +24,8 @@ type SchemaLookup = ObjectLookup;
 type SequenceDrop = (ObjectId, SequenceKind, Option<(ObjectId, String)>);
 
 impl AnalysisState {
+    /// Validates and applies `CREATE SCHEMA`, rejecting reserved `pg_*` names and duplicate schemas
+    /// (unless `IF NOT EXISTS`) and refreshing the resolved `search_path`.
     pub(super) fn apply_create_schema(
         &mut self,
         create_schema: &CreateSchemaMutation,
@@ -79,6 +86,8 @@ impl AnalysisState {
         MutationResult::Applied
     }
 
+    /// Validates and applies `ALTER SCHEMA` (`RENAME TO` or `OWNER TO`), remapping all objects
+    /// and dependency edges inside the schema when it is renamed.
     pub(super) fn apply_alter_schema(
         &mut self,
         alter_schema: &AlterSchemaMutation,

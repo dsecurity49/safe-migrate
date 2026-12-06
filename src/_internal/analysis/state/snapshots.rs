@@ -1,3 +1,8 @@
+//! Snapshot recording and object-removal helpers on [`AnalysisState`] and [`LocalState`].
+//!
+//! Pushes pre-image [`StateChange`] entries onto the active transaction frame's undo log before
+//! mutating catalog overlays or dependency graph edges.
+
 use super::*;
 
 impl LocalState {
@@ -235,6 +240,8 @@ impl AnalysisState {
         }
     }
 
+    /// Marks routine `id` as dropped, removes any custom casts implemented by `id`,
+    /// and deletes all dependency edges referencing or owned by `id`.
     pub(super) fn drop_routine_with_edges(&mut self, id: &ObjectId) {
         if !self.local.casts.casts_using_function(id).is_empty() {
             self.snapshot_casts();

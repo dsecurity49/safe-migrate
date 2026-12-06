@@ -1,3 +1,8 @@
+//! Partitioning rules (`partition-lock` and `partition-strategy-mismatch`).
+//!
+//! Flags `ATTACH PARTITION` without a pre-validated matching `CHECK` constraint, non-concurrent
+//! `DETACH PARTITION`, and partition bound/strategy mismatches.
+
 use crate::_internal::analysis::mutations::{AlterTableActionMutation, Mutation};
 
 use crate::_internal::model::relation::Persistence;
@@ -293,6 +298,8 @@ impl Rule for PartitionStrategyMismatchRule {
         crate::_internal::rules::BASELINE_RELATION_CAPABILITIES
     }
 
+    /// Checks `ATTACH PARTITION` bounds (`IN`, `FROM ... TO`, `WITH (MODULUS ...)`) against the parent
+    /// partitioned table's declared partitioning strategy (`LIST`, `RANGE`, `HASH`).
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
         let mut violations = Vec::new();
 

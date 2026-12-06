@@ -1,3 +1,5 @@
+//! Lint rule trait ([`Rule`]), evaluation context ([`RuleContext`]), capability requirements, and shared table-size helpers.
+
 pub(crate) mod conflict;
 pub(crate) mod constraints;
 pub(crate) mod destructive;

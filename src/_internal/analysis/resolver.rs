@@ -1,3 +1,9 @@
+//! Schema and overload resolution pass that converts syntax-level [`StatementFact`]s into [`Mutation`]s.
+//!
+//! Binds unqualified table, view, index, type, sequence, statistics, and routine names against
+//! the active PostgreSQL `search_path` (including `pg_temp` and implicit `pg_catalog`) and
+//! normalizes routine parameter signatures before the state machine applies each mutation.
+
 use crate::_internal::analysis::facts::StatementFact;
 use crate::_internal::analysis::mutations::{Mutation, OpaqueMutation};
 use crate::_internal::analysis::namespace::{SearchPathEntry, temp_object_id};
@@ -19,9 +25,12 @@ mod triggers_policies;
 mod types;
 mod views;
 
+/// Resolves syntax-level [`StatementFact`]s into state-machine [`Mutation`]s using the current catalog state and `search_path`.
 pub(crate) struct Resolver;
 
 impl Resolver {
+    /// Resolves the target schema for a newly created object: uses an explicit schema if written,
+    /// otherwise selects the first existing schema on the active `search_path`.
     fn resolve_creation_name(name: &QualifiedName, state: &AnalysisState) -> ObjectId {
         if let Some(schema) = &name.schema {
             return ObjectId::new(schema.resolve(), name.name.resolve());
@@ -61,6 +70,8 @@ impl Resolver {
         }
     }
 
+    /// Resolves an existing object name by walking the namespace's effective search path and
+    /// returning the first schema where `present` holds, or falling back to the first search-path entry.
     fn resolve_in_namespace(
         name: &QualifiedName,
         object_name: String,
@@ -95,6 +106,7 @@ impl Resolver {
         id
     }
 
+    /// Resolves an extended statistics object name across the active search path.
     pub(super) fn resolve_statistics_lookup_name(
         name: &QualifiedName,
         state: &AnalysisState,
@@ -108,6 +120,7 @@ impl Resolver {
         )
     }
 
+    /// Normalizes a cast source or target type to its canonical `schema.type` identity.
     pub(super) fn resolve_cast_type_identity(raw: &str, state: &AnalysisState) -> String {
         if let Some(id) = state.resolve_type_reference(raw) {
             return id.to_string();
@@ -115,6 +128,7 @@ impl Resolver {
         Self::normalize_function_arg_type(raw, state.builtin_types()).render()
     }
 
+    /// Resolves a table, view, materialized view, sequence, or index lookup name across `relation_search_path`.
     fn resolve_relation_lookup_name(name: &QualifiedName, state: &AnalysisState) -> ObjectId {
         Self::resolve_in_namespace(
             name,
@@ -143,6 +157,8 @@ impl Resolver {
         })
     }
 
+    /// Resolves a data type or domain lookup name across `relation_search_path`, routing array types (`T[]`)
+    /// through their element type.
     fn resolve_type_lookup_name(name: &QualifiedName, state: &AnalysisState) -> ObjectId {
         if name.schema.is_none() {
             // An array type is never independently addressable: it resolves
@@ -180,6 +196,7 @@ impl Resolver {
         )
     }
 
+    /// Resolves a routine signature (`name(arg_types)`) across `routine_search_path` without filtering by routine kind.
     pub(super) fn resolve_routine_lookup_name(
         name: &QualifiedName,
         params: &[String],
@@ -188,6 +205,11 @@ impl Resolver {
         Self::resolve_routine_lookup_name_filtered(name, params, state, |_| true)
     }
 
+    /// Resolves a routine lookup signature filtered by expected `RoutineKind` (for example,
+    /// excluding procedures in `ALTER/DROP FUNCTION` or requiring procedures in `ALTER/DROP PROCEDURE`).
+    ///
+    /// Also handles omitted argument lists (`DROP FUNCTION foo`) and unmarked procedure parameter lists
+    /// that may match `OUT` parameters in PostgreSQL.
     pub(super) fn resolve_routine_lookup_name_filtered(
         name: &QualifiedName,
         params: &[String],
@@ -339,6 +361,7 @@ impl Resolver {
         input_resolved
     }
 
+    /// Resolves an index referenced by `ADD CONSTRAINT ... USING INDEX` or `CLUSTER ON` into the table's schema.
     fn resolve_constraint_index_name(name: &QualifiedName, table: &ObjectId) -> ObjectId {
         let schema = name
             .schema
@@ -348,6 +371,8 @@ impl Resolver {
         ObjectId::new(schema, name.name.resolve())
     }
 
+    /// Builds the canonical `schema.name(arg_types)` [`ObjectId`] for a routine being created,
+    /// excluding `OUT` parameters from the identity signature.
     fn resolve_function_id(
         name: &QualifiedName,
         params: &[crate::_internal::analysis::facts::ParamFact],
@@ -368,6 +393,7 @@ impl Resolver {
         Self::resolve_function_id_by_sig(&base_id, &sig, state)
     }
 
+    /// Normalizes each comma-separated argument type in `sig` and appends `({normalized_sig})` to `base_id`.
     fn resolve_function_id_by_sig(
         base_id: &ObjectId,
         sig: &str,
@@ -403,6 +429,7 @@ impl Resolver {
         identity.render()
     }
 
+    /// Parses a SQL parameter type string into its canonical [`TypeIdentity`] (for example, `int` -> `integer`).
     pub(crate) fn normalize_function_arg_type(
         raw: &str,
         catalogue: &BuiltinTypeCatalogue,

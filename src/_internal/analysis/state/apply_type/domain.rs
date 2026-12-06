@@ -1,3 +1,8 @@
+//! State transitions for domains (`CREATE/ALTER/DROP DOMAIN`, `RENAME DOMAIN`) and base-type option helpers.
+//!
+//! Enforces PostgreSQL domain rules (rejecting pseudo-type bases, conflicting `NULL`/`NOT NULL`
+//! qualifiers, duplicate constraint names, and dependent columns/routines/types on `DROP DOMAIN`).
+
 use super::super::{AnalysisState, MutationResult, ObjectLookup, RelationOverlay};
 use crate::_internal::analysis::evidence::{EvidenceCode, EvidenceScope};
 use crate::_internal::analysis::expr_ir::ExprIr;
@@ -19,6 +24,8 @@ use std::collections::{BTreeMap, HashSet};
 type TypeLookup = ObjectLookup;
 
 impl AnalysisState {
+    /// Validates and applies `CREATE DOMAIN`, checking base type validity, collation compatibility,
+    /// `DEFAULT` and `NULL`/`NOT NULL` clauses, and domain `CHECK` constraints.
     pub(in crate::_internal::analysis::state) fn apply_create_domain(
         &mut self,
         create: &CreateDomainMutation,

@@ -1,3 +1,6 @@
+//! Top-level catalog extraction coordinator (`populate_cache`) that runs all `load_*` queries
+//! inside a single read-only repeatable-read snapshot and assembles a validated [`DbCache`].
+
 use super::*;
 
 pub(crate) fn populate_cache(client: &mut Client, schemas: Option<&[String]>) -> Result<DbCache> {

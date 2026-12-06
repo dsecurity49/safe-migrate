@@ -1,6 +1,13 @@
+//! Lightweight intermediate representation ([`ExprIr`]) for SQL expressions.
+//!
+//! Used across column defaults, `CHECK` constraints, index keys/predicates, generated columns,
+//! row filters, and `WHERE` clauses to extract referenced columns, propagate column renames,
+//! and detect volatile default functions (`random()`, `clock_timestamp()`, `gen_random_uuid()`, etc.).
+
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
+/// Normalized tree representation of a SQL expression.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub(crate) enum ExprIr {
     Literal(String),
@@ -71,6 +78,8 @@ impl ExprIr {
         columns
     }
 
+    /// Returns all unqualified column names referenced by the expression, or `None` if any part
+    /// of the expression was converted to an opaque sentinel or omitted node.
     pub(crate) fn referenced_columns(&self) -> Option<BTreeSet<String>> {
         fn collect(expression: &ExprIr, columns: &mut BTreeSet<String>) -> Option<()> {
             match expression {
@@ -138,6 +147,7 @@ impl ExprIr {
         }
     }
 
+    /// Renames every occurrence of column `from` to `to` in place, returning `true` if any node changed.
     pub(crate) fn rename_column(&mut self, from: &str, to: &str) -> bool {
         match self {
             Self::ColumnRef(name) => {
@@ -165,6 +175,9 @@ impl ExprIr {
         }
     }
 
+    /// Returns `true` when the expression calls a known PostgreSQL `VOLATILE` function (such as
+    /// `random()`, `clock_timestamp()`, `nextval()`, or `gen_random_uuid()`) that forces a table rewrite
+    /// when used as an `ADD COLUMN ... DEFAULT`.
     pub(crate) fn is_volatile(&self) -> bool {
         match self {
             ExprIr::FunctionCall { name, args } => {

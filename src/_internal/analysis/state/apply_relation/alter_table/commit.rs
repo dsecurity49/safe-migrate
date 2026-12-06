@@ -1,6 +1,12 @@
+//! Commit phase for `ALTER TABLE` subcommands after preflight validation succeeds.
+//!
+//! Mutates [`RelationState`], constraints, indexes, sequences, triggers, and dependency graph edges
+//! while recording undo snapshots on the active transaction frame.
+
 use super::*;
 
 impl AnalysisState {
+    /// Applies a validated [`AlterTable`] action to the catalog state and dependency graph.
     pub(super) fn commit_alter_table(
         &mut self,
         alter: &AlterTable,
@@ -1001,6 +1007,7 @@ impl AnalysisState {
                     ))
             });
         }
+        // Phase 2: Update inheritance provenance, partition constraints/clones, and identity propagation.
         match &alter.action {
             AlterTableActionMutation::InheritTable { parent }
             | AlterTableActionMutation::NoInheritTable { parent } => {
@@ -1143,6 +1150,7 @@ impl AnalysisState {
             }
             _ => {}
         }
+        // Phase 3: Refresh `ColumnDefaultOnSequence` edges when a column's `DEFAULT` expression changes.
         if let AlterTableActionMutation::SetDefault { column, default } = &alter.action {
             self.snapshot_graph_full();
             self.local.graph.retain_edges(|edge| {
@@ -1181,6 +1189,7 @@ impl AnalysisState {
                 }
             }
         }
+        // Phase 4: Refresh `ColumnGeneratedFrom` edges when a generated column expression is updated or dropped.
         match &alter.action {
             AlterTableActionMutation::SetGeneratedExpression { column, expr, .. } => {
                 let references = expr
@@ -1221,6 +1230,7 @@ impl AnalysisState {
             }
             _ => {}
         }
+        // Phase 5: Propagate `RENAME COLUMN` across inheritance/partition descendants and publication column lists.
         if let AlterTableActionMutation::RenameColumn { from, to } = &alter.action {
             let mut all_affected = Vec::with_capacity(recursive_rename_descendants.len() + 1);
             all_affected.push(alter.id.clone());
@@ -1289,6 +1299,7 @@ impl AnalysisState {
                 }
             }
         }
+        // Phase 6: Materialize the backing sequence for newly added `SERIAL` or `GENERATED ... AS IDENTITY` columns.
         if let Some((sequence_id, column_name, kind, identity_options)) = implicit_add {
             let (column_type, persistence) = self
                 .local
@@ -1354,6 +1365,7 @@ impl AnalysisState {
                 },
             ));
         }
+        // Phase 7: Clean up dependent constraints, cascade views/routines, indexes, and owned sequences for `DROP COLUMN`.
         if matches!(alter.action, AlterTableActionMutation::DropColumn { .. })
             && !drop_column_constraints.is_empty()
         {

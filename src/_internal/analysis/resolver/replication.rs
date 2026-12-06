@@ -1,3 +1,5 @@
+//! Resolution for logical replication publications and subscriptions (`CREATE/ALTER/DROP PUBLICATION` and `SUBSCRIPTION`).
+
 use super::Resolver;
 use crate::_internal::analysis::facts::{
     AlterPublicationActionFact, AlterPublicationFact, AlterSubscriptionFact, CreatePublicationFact,

@@ -1,3 +1,6 @@
+//! Rule `blocking-constraint`: flags `ADD CONSTRAINT` (`FOREIGN KEY`, `CHECK`, `UNIQUE`, `PRIMARY KEY`, `EXCLUDE`)
+//! and `SET NOT NULL` operations that scan existing rows while holding an `ACCESS EXCLUSIVE` or `SHARE ROW EXCLUSIVE` lock.
+
 use crate::_internal::analysis::facts::{AlterDomainActionFact, DomainConstraintFact};
 use crate::_internal::analysis::mutations::{
     AlterDomainMutation, AlterTableActionMutation, Mutation,
@@ -29,6 +32,8 @@ impl Rule for BlockingConstraintRule {
         BASELINE_STATS_CAPABILITIES
     }
 
+    /// Evaluates `ALTER TABLE` and `ALTER DOMAIN` constraint additions and `SET NOT NULL` transitions,
+    /// recommending `NOT VALID` + `VALIDATE CONSTRAINT` or `USING INDEX` on pre-built unique indexes.
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
         let mut violations = Vec::new();
 

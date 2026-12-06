@@ -1,3 +1,5 @@
+//! Table trigger and event trigger catalog models ([`TriggerState`], [`TriggerOverlay`], [`TriggerEnableMode`]).
+
 use crate::_internal::ast::identifiers::ObjectId;
 use serde::{Deserialize, Serialize};
 

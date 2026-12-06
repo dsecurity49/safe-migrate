@@ -1,7 +1,12 @@
+//! Session and routine configuration (GUC) parsing and validation (`lock_timeout`, `statement_timeout`,
+//! `check_function_bodies`, `DateStyle`, `IntervalStyle`, `TimeZone`, and isolation/logging levels).
+
 /// PostgreSQL stores `lock_timeout` and `statement_timeout` as signed 32-bit
 /// millisecond GUCs. Values above this limit are rejected by PostgreSQL.
 pub(crate) const MAX_TIMEOUT_MS: u64 = i32::MAX as u64;
 
+/// Tracks a session GUC setting across its baseline default, session value (`SET`),
+/// and transaction-local effective value (`SET LOCAL`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ScopedSetting<T> {
     pub default: T,
@@ -23,6 +28,8 @@ impl<T: Clone> ScopedSetting<T> {
     }
 }
 
+/// Parses a PostgreSQL GUC boolean literal (`on`/`off`, `true`/`false`, `yes`/`no`, `1`/`0`,
+/// and unambiguous prefixes like `t`, `tr`, `f`, `y`, `n`, `of`).
 pub(crate) fn parse_guc_boolean(raw: &str) -> Option<bool> {
     let unquoted = raw
         .strip_prefix('\'')
@@ -47,6 +54,8 @@ pub(crate) enum GucEnumCheck {
     ValidRequiresRuntimeTzDb,
 }
 
+/// Validates an enum-valued GUC setting attached to a function or procedure (`SET key = value`),
+/// including `DateStyle` comma lists and POSIX/IANA `TimeZone` specifications.
 pub(crate) fn validate_routine_enum_guc(key: &str, raw: &str) -> GucEnumCheck {
     let raw_val = raw.trim().trim_matches('\'').trim_matches('"').trim();
     let lower_val = raw_val.to_ascii_lowercase();
@@ -303,6 +312,7 @@ pub(crate) fn validate_routine_enum_guc(key: &str, raw: &str) -> GucEnumCheck {
                         Some(&s[len..])
                     }
                 }
+                // Parses a POSIX timezone offset (`[+|-]hh[:mm[:ss]]` with hours 0..=167) and returns the remaining slice.
                 fn parse_posix_tz_offset(s: &str) -> Option<&str> {
                     let rest = s
                         .strip_prefix('+')

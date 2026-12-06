@@ -1,3 +1,5 @@
+//! Resolution for sequence DDL (`CREATE/ALTER/DROP SEQUENCE`), including `OWNED BY` table references.
+
 use super::Resolver;
 use crate::_internal::analysis::facts::AlterSequenceActionFact;
 use crate::_internal::analysis::mutations::{
@@ -8,6 +10,7 @@ use crate::_internal::analysis::state::AnalysisState;
 use crate::_internal::ast::identifiers::{ObjectId, QualifiedName};
 
 impl Resolver {
+    /// Resolves the target table in a sequence `OWNED BY table.column` clause.
     fn resolve_owned_by(
         owned_by: &Option<(QualifiedName, String)>,
         state: &AnalysisState,
@@ -20,6 +23,7 @@ impl Resolver {
         })
     }
 
+    /// Resolves a `CREATE SEQUENCE` fact.
     pub(super) fn resolve_create_sequence(
         name: &QualifiedName,
         if_not_exists: bool,
@@ -57,6 +61,7 @@ impl Resolver {
         })
     }
 
+    /// Resolves an `ALTER SEQUENCE` fact, including option updates, `OWNED BY`, rename, owner, and schema changes.
     pub(super) fn resolve_alter_sequence(
         name: &QualifiedName,
         if_exists: bool,
@@ -107,6 +112,7 @@ impl Resolver {
         })
     }
 
+    /// Resolves a `DROP SEQUENCE` fact.
     pub(super) fn resolve_drop_sequence(
         names: &[QualifiedName],
         if_exists: bool,

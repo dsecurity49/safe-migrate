@@ -1,3 +1,5 @@
+//! Custom data type and domain catalog models ([`TypeState`], [`TypeOverlay`], [`TypeKind`], [`DomainConstraintState`], [`BaseTypeOptions`]).
+
 use crate::_internal::analysis::expr_ir::ExprIr;
 use crate::_internal::ast::identifiers::ObjectId;
 use serde::{Deserialize, Serialize};

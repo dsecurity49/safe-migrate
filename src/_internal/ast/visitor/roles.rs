@@ -1,6 +1,10 @@
+//! AST extraction for role, user, and group DDL (`CREATE/ALTER/DROP ROLE`, `USER`, `GROUP`)
+//! and shared privilege/target helpers used by `GRANT` and `REVOKE`.
+
 use super::*;
 
 #[derive(Default)]
+/// Normalized role attributes parsed from a `CREATE` or `ALTER` role option list.
 struct ExtractedRoleOptions {
     inherits: Option<bool>,
     can_login: Option<bool>,
@@ -18,6 +22,7 @@ struct ExtractedRoleOptions {
 }
 
 impl AstVisitor {
+    /// Extract a role identifier or special role keyword (`CURRENT_USER`, `SESSION_USER`, `PUBLIC`).
     pub(super) fn extract_role(
         role_ref: &squawk_syntax::ast::RoleRef,
     ) -> crate::_internal::analysis::facts::RoleFact {
@@ -83,6 +88,7 @@ impl AstVisitor {
         crate::_internal::analysis::facts::RoleFact::Unknown
     }
 
+    /// Extract `CREATE ROLE` (defaults to `NOLOGIN` unless `LOGIN` is specified).
     pub(super) fn extract_create_role(
         node: &squawk_syntax::ast::CreateRole,
     ) -> Option<StatementFact> {
@@ -90,6 +96,7 @@ impl AstVisitor {
         Self::build_create_role_fact(name, node.role_option_list(), false)
     }
 
+    /// Extract `CREATE USER` (identical to `CREATE ROLE` except it defaults to `LOGIN`).
     pub(super) fn extract_create_user(
         node: &squawk_syntax::ast::CreateUser,
     ) -> Option<StatementFact> {
@@ -97,6 +104,7 @@ impl AstVisitor {
         Self::build_create_role_fact(name, node.role_option_list(), true)
     }
 
+    /// Extract `CREATE GROUP` (alias for `CREATE ROLE`, defaulting to `NOLOGIN`).
     pub(super) fn extract_create_group(
         node: &squawk_syntax::ast::CreateGroup,
     ) -> Option<StatementFact> {
@@ -132,6 +140,9 @@ impl AstVisitor {
         ))
     }
 
+    /// Parse all PostgreSQL role attribute keywords (`SUPERUSER`, `CREATEDB`, `CREATEROLE`,
+    /// `INHERIT`, `LOGIN`, `REPLICATION`, `BYPASSRLS`, `CONNECTION LIMIT`, `VALID UNTIL`,
+    /// `IN ROLE`, `ROLE`, `ADMIN`). Returns `None` if an unrecognized option is present.
     fn parse_role_option_list(
         options: Option<squawk_syntax::ast::RoleOptionList>,
         allow_membership_clauses: bool,
@@ -220,6 +231,7 @@ impl AstVisitor {
         out
     }
 
+    /// Extract `ALTER ROLE`, covering attribute changes, `RENAME TO`, and `SET`/`RESET` config parameters.
     pub(super) fn extract_alter_role(
         node: &squawk_syntax::ast::AlterRole,
     ) -> Option<StatementFact> {
@@ -276,6 +288,7 @@ impl AstVisitor {
         Some(StatementFact::AlterRole(fact))
     }
 
+    /// Extract `ALTER USER` (shares `ALTER ROLE` semantics).
     pub(super) fn extract_alter_user(
         node: &squawk_syntax::ast::AlterUser,
     ) -> Option<StatementFact> {
@@ -332,6 +345,7 @@ impl AstVisitor {
         Some(StatementFact::AlterRole(fact))
     }
 
+    /// Extract `ALTER GROUP ... ADD/DROP USER` and `ALTER GROUP ... RENAME TO`.
     pub(super) fn extract_alter_group(
         node: &squawk_syntax::ast::AlterGroup,
     ) -> Option<StatementFact> {
@@ -367,6 +381,7 @@ impl AstVisitor {
         Some(StatementFact::AlterRole(fact))
     }
 
+    /// Extract a `SET param = value` or `SET param FROM CURRENT` configuration action.
     fn extract_set_config_param(
         scp: &ast::SetConfigParam,
     ) -> crate::_internal::analysis::facts::AlterRoleConfigActionFact {
@@ -410,6 +425,7 @@ impl AstVisitor {
         }
     }
 
+    /// Extract a `RESET param` or `RESET ALL` configuration action.
     fn extract_reset_config_param(
         rcp: &ast::ResetConfigParam,
     ) -> crate::_internal::analysis::facts::AlterRoleConfigActionFact {
@@ -470,6 +486,8 @@ impl AstVisitor {
             .collect()
     }
 
+    /// Map a parsed privilege node (`SELECT`, `INSERT(col)`, `UPDATE(col)`, `ALL PRIVILEGES`,
+    /// or role-membership name) into a `PrivilegeFact` and optional column list.
     pub(super) fn extract_privilege_from_revoke_command(
         cmd: &RevokeCommand,
     ) -> crate::_internal::analysis::facts::PrivilegeFact {
@@ -617,6 +635,8 @@ impl AstVisitor {
             .collect()
     }
 
+    /// Classify the object target of a `GRANT` or `REVOKE` statement across all 22 PostgreSQL
+    /// privilege-bearing object families (`TABLE`, `SEQUENCE`, `FUNCTION`, `SCHEMA`, `TYPE`, etc.).
     pub(super) fn extract_grant_target_from_privilege_objects(
         po: Option<squawk_syntax::ast::PrivilegeObjects>,
         _syntax: &squawk_syntax::SyntaxNode,
@@ -830,6 +850,7 @@ impl AstVisitor {
         }
     }
 
+    /// Extract PostgreSQL 16+ role membership options (`WITH ADMIN/INHERIT/SET OPTION`).
     pub(super) fn extract_role_membership_option(
         option: &squawk_syntax::ast::GrantRoleOption,
     ) -> Option<crate::_internal::analysis::facts::RoleMembershipOptionFact> {

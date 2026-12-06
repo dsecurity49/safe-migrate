@@ -1,3 +1,9 @@
+//! Core analysis pipeline ([`SafeMigrateEngine`]).
+//!
+//! Discovers migration `.sql` files in lexical order, parses SQL statements via `squawk_syntax`,
+//! extracts `StatementFact`s, resolves [`Mutation`]s against [`AnalysisState`], captures
+//! selective [`PreState`] snapshots, applies state transitions, and runs all active lint rules.
+
 use crate::_internal::analysis::evidence::{EvidenceCode, EvidenceLocation, EvidenceScope};
 use crate::_internal::analysis::mutations::Mutation;
 use crate::_internal::analysis::outcome::AnalysisOutcome;

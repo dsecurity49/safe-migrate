@@ -1,3 +1,6 @@
+//! AST extraction for views and materialized views (`CREATE/ALTER/DROP/REFRESH [MATERIALIZED] VIEW`),
+//! plus shared query-scope, CTE, and dependency helpers used by views, DML, and SQL routine bodies.
+
 use super::*;
 
 impl AstVisitor {
@@ -35,6 +38,8 @@ impl AstVisitor {
             .collect::<Option<Vec<_>>>()
     }
 
+    /// Extracts a `CREATE [OR REPLACE] VIEW` statement, computing its column projection,
+    /// simple-updatability verdict, and dependencies on tables, columns, routines, and cast types.
     pub(super) fn extract_create_view(node: &CreateView) -> Option<StatementFact> {
         let path = node.view()?.path()?;
         let query = node.query();
@@ -777,6 +782,8 @@ impl AstVisitor {
                 .any(|a| ast::OrderByClause::can_cast(a.kind()))
     }
 
+    /// Returns `true` when `node` sits inside a non-`LATERAL` subquery in the `FROM` clause of
+    /// `anc_select`, where sibling and outer `FROM` items of `anc_select` are not in scope.
     pub(super) fn is_inside_non_lateral_from_of_select(
         node: &squawk_syntax::SyntaxNode,
         anc_select: &ast::Select,
@@ -799,6 +806,8 @@ impl AstVisitor {
         false
     }
 
+    /// Collects the target table alias and any `FROM`/`USING` relation bindings exposed by an
+    /// enclosing `UPDATE`, `DELETE`, `INSERT`, or `MERGE` statement.
     pub(super) fn collect_dml_target_and_source_bindings(
         dml_node: &squawk_syntax::SyntaxNode,
     ) -> Vec<AggregateBindingFact> {
@@ -910,6 +919,8 @@ impl AstVisitor {
         bindings
     }
 
+    /// Collects relation bindings from enclosing `SELECT` and DML scopes that are visible to a
+    /// correlated subquery, respecting non-`LATERAL` `FROM` boundaries and `INSERT ... SELECT` isolation.
     pub(super) fn collect_enclosing_select_bindings(
         select_syntax: &squawk_syntax::SyntaxNode,
         root_syntax: &squawk_syntax::SyntaxNode,
@@ -956,6 +967,8 @@ impl AstVisitor {
         bindings
     }
 
+    /// Returns the set of CTE names (`WITH ...`) in scope at `node`, enforcing forward-only
+    /// visibility for non-recursive `WITH` clauses.
     pub(super) fn visible_cte_names_at(
         node: &squawk_syntax::SyntaxNode,
     ) -> std::collections::HashSet<String> {
@@ -1007,6 +1020,8 @@ impl AstVisitor {
         visible
     }
 
+    /// Resolves a table or alias qualifier (`alias.col`) by walking outward from the innermost
+    /// enclosing `SELECT` or DML scope up to `root_syntax`.
     pub(super) fn resolve_field_binding_in_scopes(
         field_syntax: &squawk_syntax::SyntaxNode,
         root_syntax: &squawk_syntax::SyntaxNode,
@@ -1171,6 +1186,7 @@ impl AstVisitor {
         }
     }
 
+    /// Extracts an `ALTER VIEW` statement.
     pub(super) fn extract_alter_view(node: &ast::AlterView) -> Option<StatementFact> {
         let path = node.view_ref()?.path_ref()?;
         let action_node = node.action()?;
@@ -1181,6 +1197,7 @@ impl AstVisitor {
         })
     }
 
+    /// Extracts a single `ALTER VIEW` action (`RENAME TO`, `OWNER TO`, `SET SCHEMA`, column default, rename column, or reloptions).
     pub(super) fn extract_alter_view_action(
         action_node: ast::AlterViewAction,
     ) -> Option<crate::_internal::analysis::facts::AlterViewAction> {
@@ -1242,6 +1259,7 @@ impl AstVisitor {
         })
     }
 
+    /// Extracts a `CREATE MATERIALIZED VIEW` statement, its options, projection, and dependencies.
     pub(super) fn extract_create_materialized_view(
         node: &CreateMaterializedView,
     ) -> Option<StatementFact> {
@@ -1290,6 +1308,7 @@ impl AstVisitor {
         })
     }
 
+    /// Extracts an `ALTER MATERIALIZED VIEW` statement.
     pub(super) fn extract_alter_materialized_view(
         node: &ast::AlterMaterializedView,
     ) -> Option<StatementFact> {
@@ -1307,6 +1326,7 @@ impl AstVisitor {
         })
     }
 
+    /// Extracts a single `ALTER MATERIALIZED VIEW` action (`RENAME TO`, `SET SCHEMA`, `RENAME COLUMN`, extension dependency, or table action).
     pub(super) fn extract_alter_materialized_view_action(
         action_node: ast::AlterMaterializedViewAction,
     ) -> Option<crate::_internal::analysis::facts::AlterMaterializedViewActionFact> {
@@ -1411,6 +1431,7 @@ impl AstVisitor {
         })
     }
 
+    /// Extracts a `REFRESH MATERIALIZED VIEW` statement.
     pub(super) fn extract_refresh(node: &ast::Refresh) -> Option<StatementFact> {
         let path = node.view_ref()?.path_ref()?;
         Some(StatementFact::RefreshMaterializedView {
@@ -1422,6 +1443,7 @@ impl AstVisitor {
         })
     }
 
+    /// Extracts a `DROP VIEW` statement.
     pub(super) fn extract_drop_view(node: &DropView) -> Option<StatementFact> {
         let names: Vec<QualifiedName> = node
             .view_refs()
@@ -1438,6 +1460,7 @@ impl AstVisitor {
         })
     }
 
+    /// Extracts a `DROP MATERIALIZED VIEW` statement.
     pub(super) fn extract_drop_materialized_view(
         node: &DropMaterializedView,
     ) -> Option<StatementFact> {

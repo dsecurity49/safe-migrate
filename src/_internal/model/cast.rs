@@ -134,6 +134,7 @@ impl CastCatalogue {
         Ok(())
     }
 
+    /// Validates that all cast entries in the catalogue have non-empty type identities and consistent implicit/assignment sets.
     pub(crate) fn validate_invariants(&self) -> Result<(), String> {
         for (source, targets) in &self.implicit {
             if source.trim().is_empty() || targets.is_empty() {
@@ -320,6 +321,7 @@ impl CastCatalogue {
         changed
     }
 
+    /// Returns `true` if any custom cast involving `type_name` survives outside the `dropping_types` / `dropping_funcs` closure.
     pub(crate) fn has_external_casts_for_type(
         &self,
         type_name: &str,
@@ -436,6 +438,7 @@ impl CastCatalogue {
         changed
     }
 
+    /// Updates all cast source and target type keys when a user-defined type is renamed from `old_name` to `new_name`.
     pub(crate) fn rewire_type_name(&mut self, old_name: &str, new_name: &str) -> bool {
         if old_name == new_name {
             return false;
@@ -515,6 +518,7 @@ impl CastCatalogue {
         changed
     }
 
+    /// Updates all cast source, target, and function schema prefixes when a schema is renamed from `old_schema` to `new_schema`.
     pub(crate) fn rewire_schema(&mut self, old_schema: &str, new_schema: &str) -> bool {
         if old_schema == new_schema {
             return false;

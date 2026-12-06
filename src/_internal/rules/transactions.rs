@@ -1,3 +1,6 @@
+//! Transaction-boundary and table-locking rules (`concurrent-inside-transaction`,
+//! `alter-type-add-value-in-transaction`, `explicit-lock-table`, and `vacuum-full`).
+
 use crate::_internal::analysis::facts::LockModeFact;
 use crate::_internal::analysis::mutations::{
     AlterTypeActionMutation, Mutation, ReindexTargetMutation,
@@ -22,6 +25,9 @@ impl Rule for ConcurrentInsideTransactionRule {
         TRANSACTION_CAPABILITIES
     }
 
+    /// Flags operations that PostgreSQL forbids inside an explicit `BEGIN ... COMMIT` transaction block
+    /// (such as `CREATE/DROP INDEX CONCURRENTLY`, `REINDEX CONCURRENTLY`, `VACUUM`, `DETACH PARTITION CONCURRENTLY`,
+    /// `CREATE/DROP DATABASE`, and `ALTER SYSTEM`).
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
         let mut violations = Vec::new();
 
@@ -226,6 +232,7 @@ impl Rule for VacuumFullRule {
         &[]
     }
 
+    /// Flags `VACUUM FULL` and `CLUSTER` statements that rewrite tables under `ACCESS EXCLUSIVE` lock.
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
         if context.result().is_conflict() {
             return vec![];

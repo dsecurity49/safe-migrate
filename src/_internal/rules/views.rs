@@ -1,3 +1,6 @@
+//! Rule `materialized-view-refresh`: warns when `REFRESH MATERIALIZED VIEW` runs without `CONCURRENTLY`,
+//! or when `CONCURRENTLY` is requested without a qualifying unique index.
+
 use crate::_internal::analysis::mutations::Mutation;
 
 use crate::_internal::model::relation::Persistence;
@@ -21,6 +24,7 @@ impl Rule for MaterializedViewRefreshRule {
         BASELINE_STATS_CAPABILITIES
     }
 
+    /// Evaluates `REFRESH MATERIALIZED VIEW` statements for missing `CONCURRENTLY` or missing unique indexes.
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
         let mut violations = Vec::new();
 

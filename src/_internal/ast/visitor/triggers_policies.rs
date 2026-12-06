@@ -1,8 +1,13 @@
+//! AST extraction for row-level security policies (`POLICY`), query rewrite rules (`RULE`),
+//! table triggers (`TRIGGER`), event triggers (`EVENT TRIGGER`), storage objects
+//! (`ACCESS METHOD`, `TABLESPACE`, `CLUSTER`), and `ALTER SYSTEM`.
+
 use super::*;
 use crate::_internal::analysis::facts::{AggregateBindingFact, AggregateScopeFact};
 use std::collections::HashSet;
 
 impl AstVisitor {
+    /// Extract the target role list from a policy's `TO role [, ...]` clause.
     fn extract_policy_roles(
         policy_roles: Option<ast::PolicyRoles>,
     ) -> Vec<crate::_internal::analysis::facts::RoleFact> {
@@ -15,6 +20,7 @@ impl AstVisitor {
             .unwrap_or_default()
     }
 
+    /// Extract column references from a policy's `USING (...)` and `WITH CHECK (...)` expressions.
     fn extract_policy_expr_columns(
         expr: Option<ast::Expr>,
         table: &QualifiedName,
@@ -49,6 +55,7 @@ impl AstVisitor {
         Some(cols)
     }
 
+    /// Extract `CREATE POLICY`, including `AS PERMISSIVE/RESTRICTIVE`, command scope, and column references.
     pub(super) fn extract_create_policy(node: &CreatePolicy) -> Option<StatementFact> {
         let semantics_complete = node.policy_roles().is_none()
             && node.using_expr_clause().is_none()
@@ -108,6 +115,7 @@ impl AstVisitor {
         })
     }
 
+    /// Extract `ALTER POLICY` (`RENAME TO` or `TO` / `USING` / `WITH CHECK` updates).
     pub(super) fn extract_alter_policy(node: &ast::AlterPolicy) -> Option<StatementFact> {
         let name_token = node.policy_ref()?.ident_token()?;
         let name = Self::resolve_identifier_token(name_token.text());
@@ -147,6 +155,7 @@ impl AstVisitor {
         ))
     }
 
+    /// Extract `DROP POLICY [IF EXISTS] name ON table [CASCADE]`.
     pub(super) fn extract_drop_policy(node: &DropPolicy) -> Option<StatementFact> {
         let path = node.on_table()?.table_name_ref()?.path_ref()?;
         let table = Self::path_ref_to_qualified_name(&path)?;
@@ -160,6 +169,7 @@ impl AstVisitor {
         })
     }
 
+    /// Extract `CREATE [OR REPLACE] RULE name AS ON event TO table [WHERE ...] DO [INSTEAD] ...`.
     pub(super) fn extract_create_rule(node: &ast::CreateRule) -> Option<StatementFact> {
         use crate::_internal::analysis::facts::{CreateRuleFact, RuleEventFact};
         let name = Self::resolve_identifier_token(node.rule()?.ident_token()?.text());
@@ -226,6 +236,9 @@ impl AstVisitor {
         ))
     }
 
+    /// Extract `CREATE [OR REPLACE] [CONSTRAINT] TRIGGER`, including its row/statement granularity,
+    /// timing (`BEFORE`, `AFTER`, `INSTEAD OF`), events (`INSERT`, `UPDATE OF col`, `DELETE`, `TRUNCATE`),
+    /// and `WHEN (...)` predicate columns.
     pub(super) fn extract_create_trigger(node: &CreateTrigger) -> Option<StatementFact> {
         let name_token = node.trigger()?.ident_token()?;
         let name = Self::resolve_identifier_token(name_token.text());
@@ -337,6 +350,7 @@ impl AstVisitor {
         })
     }
 
+    /// Extract `ALTER TRIGGER name ON table RENAME TO new_name` or `[NO] DEPENDS ON EXTENSION`.
     pub(super) fn extract_alter_trigger(node: &AlterTrigger) -> Option<StatementFact> {
         let name = Self::resolve_identifier_token(node.trigger_ref()?.ident_token()?.text());
         let table_path = node.on_relation()?.relation_name_ref()?.path_ref()?;
@@ -363,6 +377,7 @@ impl AstVisitor {
         })
     }
 
+    /// Extract `CREATE EVENT TRIGGER name ON event EXECUTE FUNCTION fn_name()`.
     pub(super) fn extract_create_event_trigger(
         node: &ast::CreateEventTrigger,
     ) -> Option<StatementFact> {
@@ -381,6 +396,7 @@ impl AstVisitor {
         ))
     }
 
+    /// Extracts an `ALTER EVENT TRIGGER` statement (`DISABLE`, `ENABLE [REPLICA | ALWAYS]`, `OWNER TO`, `RENAME TO`).
     pub(super) fn extract_alter_event_trigger(
         node: &ast::AlterEventTrigger,
     ) -> Option<StatementFact> {
@@ -472,6 +488,7 @@ impl AstVisitor {
         ))
     }
 
+    /// Extracts an `ALTER TABLESPACE` statement (`RENAME TO`, `OWNER TO`, `SET`, `RESET`).
     pub(super) fn extract_alter_tablespace(node: &ast::AlterTablespace) -> Option<StatementFact> {
         use crate::_internal::analysis::facts::AlterTablespaceActionFact;
         let name = Self::resolve_identifier_token(node.tablespace_ref()?.ident_token()?.text());
@@ -508,6 +525,7 @@ impl AstVisitor {
         ))
     }
 
+    /// Extract `CLUSTER [VERBOSE] [table [USING index]]`.
     pub(super) fn extract_cluster(node: &ast::Cluster) -> Option<StatementFact> {
         let verbose = node.verbose_token().is_some();
         if let Some(legacy) = node.cluster_legacy() {
@@ -548,6 +566,7 @@ impl AstVisitor {
         ))
     }
 
+    /// Extract `ALTER SYSTEM SET param = value` or `ALTER SYSTEM RESET param | ALL`.
     pub(super) fn extract_alter_system(node: &ast::AlterSystem) -> Option<StatementFact> {
         let action = match node.action()? {
             ast::AlterSystemAction::SetConfigParam(scp) => {

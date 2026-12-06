@@ -1,3 +1,5 @@
+//! Rule `overbroad-grant`: warns on `GRANT ALL`, grants to `PUBLIC`, or `SUPERUSER`/`BYPASSRLS` role grants.
+
 use crate::_internal::analysis::mutations::Mutation;
 
 use crate::_internal::report::violations::{ObjectKind, Violation, ViolationTier};
@@ -23,6 +25,7 @@ impl Rule for OverbroadGrantRule {
         matches!(transition.mutation(), Mutation::Grant(_))
     }
 
+    /// Checks `GRANT` mutations for `PUBLIC` grantees and overly broad `ALL PRIVILEGES` grants.
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
         // Nothing was granted, so there is no privilege to report.
         if context.result().is_noop() {

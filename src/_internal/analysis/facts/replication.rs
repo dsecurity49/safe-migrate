@@ -1,3 +1,5 @@
+//! AST fact types for logical replication publications and subscriptions.
+
 use super::*;
 
 #[derive(Clone, Debug, PartialEq)]

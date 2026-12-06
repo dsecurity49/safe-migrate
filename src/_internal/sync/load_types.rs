@@ -1,5 +1,9 @@
+//! Catalog queries for `pg_type`, `pg_enum`, `pg_range`, `pg_cast`, and domain constraints.
+
 use super::*;
 
+/// Queries `pg_cast` to load all built-in and user-defined type casts along with their cast context
+/// (`IMPLICIT`, `ASSIGNMENT`, `EXPLICIT`) and implementation method (`FUNCTION`, `INOUT`, `BINARY`).
 pub(super) fn load_casts(
     client: &mut impl GenericClient,
     builtin_types: &crate::_internal::model::builtin_type::BuiltinTypeCatalogue,

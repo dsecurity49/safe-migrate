@@ -1,3 +1,5 @@
+//! Table constraint state ([`ConstraintState`] and [`ConstraintKind`]: `PRIMARY KEY`, `UNIQUE`, `CHECK`, `FOREIGN KEY`, `EXCLUDE`).
+
 use crate::_internal::ast::identifiers::ObjectId;
 use serde::{Deserialize, Serialize};
 

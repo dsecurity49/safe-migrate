@@ -1,3 +1,5 @@
+//! Catalog queries for `pg_namespace` (schemas), session `search_path`, server version (`server_version_num`), and collations (`pg_collation`).
+
 use super::*;
 
 pub(super) fn load_schemas(

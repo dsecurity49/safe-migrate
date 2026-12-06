@@ -1,3 +1,9 @@
+//! State transitions for views and materialized views (`CREATE/ALTER/DROP/REFRESH [MATERIALIZED] VIEW`).
+//!
+//! Enforces PostgreSQL's `CREATE OR REPLACE VIEW` column-prefix contract (existing columns cannot
+//! be dropped, reordered, or change type/typmod), view reloptions (`security_barrier`, `security_invoker`,
+//! `check_option`), and `REFRESH MATERIALIZED VIEW CONCURRENTLY` unique-index requirements.
+
 use super::{
     AnalysisState, CascadeResult, ConflictKind, MutationResult, ObjectLookup, RelationOverlay,
 };
@@ -699,6 +705,8 @@ impl AnalysisState {
         MutationResult::Applied
     }
 
+    /// Validates and applies `CREATE [OR REPLACE] VIEW`, checking reloptions, `OR REPLACE` column-prefix
+    /// compatibility, base dependencies, and recording view dependency edges in the graph.
     pub(super) fn apply_create_view(&mut self, create: &CreateView) -> MutationResult {
         if let Some(message) = &create.invalid_aggregate {
             return MutationResult::conflict(message.clone());
@@ -1197,6 +1205,7 @@ impl AnalysisState {
         self.apply_drop_relation_family(&present, drop.cascade, "view")
     }
 
+    /// Validates and applies `DROP MATERIALIZED VIEW`, enforcing `RESTRICT` vs. `CASCADE` on dependent views and routines.
     pub(super) fn apply_drop_materialized_view(
         &mut self,
         drop: &DropMaterializedViewMutation,

@@ -1,3 +1,8 @@
+//! State transitions for sequences (`CREATE/ALTER/DROP SEQUENCE`).
+//!
+//! Validates sequence integer bounds (`AS smallint|integer|bigint`, `MINVALUE`, `MAXVALUE`,
+//! `START`, `RESTART`, `INCREMENT`, `CACHE`), `OWNED BY` table/column links, and dependent defaults.
+
 use super::{AnalysisState, MutationResult, ObjectLookup, RelationOverlay};
 use crate::_internal::analysis::evidence::{EvidenceCode, EvidenceScope};
 use crate::_internal::analysis::expr_ir::ExprIr;

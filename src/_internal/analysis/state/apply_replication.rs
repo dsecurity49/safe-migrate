@@ -1,3 +1,8 @@
+//! State transitions for logical replication (`CREATE/ALTER/DROP PUBLICATION` and `SUBSCRIPTION`).
+//!
+//! Validates published tables (rejecting views, unlogged/temp tables, and invalid column lists
+//! or row filters), publication parameters, and subscription options/transaction rules.
+
 use super::*;
 use super::{AnalysisState, MutationResult, ObjectLookup};
 use crate::_internal::analysis::evidence::{EvidenceCode, EvidenceScope};
@@ -398,6 +403,7 @@ impl AnalysisState {
         MutationResult::Applied
     }
 
+    /// Validates and applies `DROP PUBLICATION`, removing the publication and any `PublicationIncludes` edges.
     pub(super) fn apply_drop_publication(&mut self, p: &DropPublicationMutation) -> MutationResult {
         let mut present_names = Vec::new();
         let mut unknown_target = false;
@@ -884,6 +890,8 @@ impl AnalysisState {
         MutationResult::Applied
     }
 
+    /// Validates and applies `DROP SUBSCRIPTION`, enforcing PostgreSQL's rule that dropping a subscription
+    /// associated with a replication slot cannot run inside a transaction block.
     pub(super) fn apply_drop_subscription(
         &mut self,
         s: &DropSubscriptionMutation,
@@ -1154,6 +1162,8 @@ impl AnalysisState {
         Ok(())
     }
 
+    /// Returns `true` when a publication scope includes schemas or tables whose inheritance/partition
+    /// hierarchy is not completely known in the synchronized catalog cache.
     pub(super) fn publication_scope_needs_inheritance_knowledge(
         &self,
         scope: &crate::_internal::analysis::facts::PublicationScope,

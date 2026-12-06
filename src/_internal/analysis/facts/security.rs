@@ -1,3 +1,6 @@
+//! AST fact types for roles, privileges (`GRANT`/`REVOKE`/`ALTER DEFAULT PRIVILEGES`),
+//! row-level security policies, rewrite rules, and triggers.
+
 use super::*;
 
 #[derive(Clone, Debug, PartialEq, Eq, Default)]

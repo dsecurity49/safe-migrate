@@ -1,6 +1,9 @@
+//! AST extraction for index DDL (`CREATE/ALTER/DROP INDEX` and `REINDEX`).
+
 use super::*;
 
 impl AstVisitor {
+    /// Extracts a `REINDEX` statement (`INDEX`, `TABLE`, `SCHEMA`, `DATABASE`, or `SYSTEM`).
     pub(super) fn extract_reindex_fact(node: &ast::Reindex) -> Option<StatementFact> {
         let target = node.reindex_target()?;
         let concurrently = node.is_concurrently();
@@ -316,6 +319,7 @@ impl AstVisitor {
         })
     }
 
+    /// Extracts a `DROP INDEX` statement, including `CONCURRENTLY`, `IF EXISTS`, and `CASCADE`.
     pub(super) fn extract_drop_index(node: &DropIndex) -> Option<StatementFact> {
         let names: Vec<QualifiedName> = node
             .index_refs()

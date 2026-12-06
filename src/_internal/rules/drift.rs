@@ -1,3 +1,6 @@
+//! Rule `schema-drift`: reports references to tables, views, indexes, sequences, types, schemas,
+//! or routines that are provably absent from the synchronized baseline catalog.
+
 use crate::_internal::analysis::mutations::Mutation;
 use crate::_internal::report::violations::{ObjectKind, Violation, ViolationTier};
 use crate::_internal::rules::{
@@ -58,6 +61,8 @@ impl Rule for DriftDetectionRule {
         true
     }
 
+    /// Checks resolved mutations against authoritative baseline presence to report missing schemas,
+    /// tables, views, indexes, sequences, types, or routines before execution.
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
         // A missing cache is not proof that production lacks an object. Keep
         // the stateful analyzer useful offline without turning every ALTER or

@@ -1,3 +1,5 @@
+//! Resolution for extensions (`CREATE/ALTER/DROP EXTENSION`) and their member objects.
+
 use super::Resolver;
 use crate::_internal::analysis::facts::{
     AlterExtensionActionFact, AlterExtensionFact, CreateExtensionFact, ExtensionMemberFact,

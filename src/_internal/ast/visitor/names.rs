@@ -1,8 +1,12 @@
+//! Identifier and qualified-name resolution helpers for the AST visitor.
+//!
+//! Converts parser tokens, `Path`, `PathRef`, and field expressions into [`Ident`] and
+//! [`QualifiedName`] values while preserving PostgreSQL quoting and case-folding semantics.
+
 use super::*;
 
 impl AstVisitor {
-    // Schema name from a SchemaRef, which the parser builds either as a leaf
-    // node or one wrapping an identifier token.
+    /// Resolves a schema name from a `SchemaRef` node, handling both leaf tokens and wrapped identifiers.
     pub(super) fn resolve_schema_ref(schema_ref: &SchemaRef) -> String {
         schema_ref.ident_token().map_or_else(
             || Self::resolve_identifier_token(schema_ref.syntax().text().to_string()),
@@ -18,6 +22,8 @@ impl AstVisitor {
         Self::identifier_from_name(text, false)
     }
 
+    /// Builds an [`Ident`] from raw token text, stripping outer double quotes and unescaping `""`
+    /// for quoted identifiers.
     pub(super) fn identifier_from_name(text: impl AsRef<str>, quoted: bool) -> Ident {
         let text = text.as_ref();
         match text
@@ -36,6 +42,7 @@ impl AstVisitor {
         ))
     }
 
+    /// Converts a parser `PathRef` (such as `schema.table`) into a [`QualifiedName`].
     pub(super) fn path_ref_to_qualified_name(
         path_ref: &squawk_syntax::ast::PathRef,
     ) -> Option<QualifiedName> {
@@ -69,6 +76,7 @@ impl AstVisitor {
         }
     }
 
+    /// Converts a `NameRef` or dotted `FieldExpr` (such as a function callee) into a [`QualifiedName`].
     pub(super) fn expr_to_qualified_name(expr: ast::Expr) -> Option<QualifiedName> {
         fn collect_segments(expr: ast::Expr, segments: &mut Vec<Ident>) -> bool {
             match expr {
@@ -114,6 +122,7 @@ impl AstVisitor {
         }
     }
 
+    /// Converts a parser `Path` node into a [`QualifiedName`].
     pub(super) fn path_to_qualified_name(path: &Path) -> Option<QualifiedName> {
         let mut segments: Vec<Ident> = Vec::new();
 

@@ -1,3 +1,6 @@
+//! Tri-state object presence lookups ([`ObjectLookup::Present`], `Absent`, `Unknown`) across
+//! schemas, relations, sequences, types, routines, publications, subscriptions, and extensions.
+
 use super::*;
 
 impl AnalysisState {

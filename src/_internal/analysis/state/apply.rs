@@ -1,3 +1,9 @@
+//! Top-level state-machine dispatcher ([`AnalysisState::apply`]).
+//!
+//! Routes each resolved [`Mutation`] to its domain handler, enforces transaction-aborted
+//! blocking (`current transaction is aborted, commands ignored until end of transaction block`),
+//! and rolls back partial state changes whenever a statement fails with a conflict.
+
 use super::*;
 use crate::_internal::analysis::mutations::AlterTableActionMutation;
 
@@ -78,6 +84,8 @@ impl AnalysisState {
         result
     }
 
+    /// Dispatches a single [`Mutation`] to its domain-specific handler (`apply_create_table`,
+    /// `apply_alter_table`, `apply_dml`, etc.) and returns whether the transition succeeded or conflicted.
     pub(super) fn apply_inner(
         &mut self,
         mutation: &Mutation,

@@ -1,3 +1,5 @@
+//! Interactive terminal UI (`--output interactive`) for browsing migration findings with `crossterm`.
+
 use crate::_internal::analysis::state::Confidence;
 use crate::_internal::report::reporter::{human_not_evaluated, terminal_block, terminal_inline};
 use crate::_internal::report::violations::{NotEvaluated, ReportFinding};
@@ -41,6 +43,7 @@ fn require_interactive_terminal(stdin_is_terminal: bool, stdout_is_terminal: boo
     Ok(())
 }
 
+/// Launches an interactive terminal session allowing the user to step through findings, filter by severity, and inspect fix suggestions.
 pub(crate) fn run_interactive(
     findings: &[ReportFinding],
     confidence: &Confidence,

@@ -1,3 +1,6 @@
+//! PostgreSQL default constraint and index naming conventions (`{table}_{column}_{suffix}`)
+//! with 63-byte UTF-8 truncation and collision disambiguation (`_1`, `_2`, ...).
+
 use super::*;
 
 impl AnalysisState {

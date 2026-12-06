@@ -1,3 +1,9 @@
+//! Intermediate AST fact representations produced by [`crate::_internal::ast::visitor::AstVisitor`].
+//!
+//! Each SQL statement is first extracted into a syntax-level [`StatementFact`] before the
+//! [`crate::_internal::analysis::resolver::Resolver`] binds unqualified names against the active
+//! `search_path` and catalog state.
+
 use crate::_internal::analysis::expr_ir::ExprIr;
 use crate::_internal::ast::identifiers::{Ident, QualifiedName};
 use crate::_internal::model::index::{IndexOrder, IndexPredicate, WrittenName};

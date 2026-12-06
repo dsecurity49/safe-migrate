@@ -1,6 +1,10 @@
+//! AST extraction for session configuration and role switching (`SET`, `RESET`, `SET ROLE`, `SET SESSION AUTHORIZATION`).
+
 use super::*;
 
 impl AstVisitor {
+    /// Extracts `SET [LOCAL]` statements for `search_path`, `lock_timeout`, `statement_timeout`,
+    /// `check_function_bodies`, and `application_name`.
     pub(super) fn extract_set(node: &Set) -> Option<StatementFact> {
         use squawk_syntax::ast::SetTarget;
         let target = node.set_target()?;
@@ -115,6 +119,7 @@ impl AstVisitor {
         }
     }
 
+    /// Extracts `RESET` statements (`RESET ALL` or a specific configuration parameter).
     pub(super) fn extract_reset(node: &ast::Reset) -> Option<StatementFact> {
         use squawk_syntax::ast::ResetTarget;
 

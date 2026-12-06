@@ -1,3 +1,5 @@
+//! Violation, severity tier ([`ViolationTier`]), [`ObjectKind`], and [`NotEvaluated`] data structures.
+
 use crate::_internal::analysis::evidence::{EvidenceRecord, EvidenceScope};
 use crate::api::Certainty;
 
@@ -25,6 +27,7 @@ pub(crate) enum ObjectKind {
 }
 
 impl std::fmt::Display for ObjectKind {
+    /// Formats [`ObjectKind`] as a human-readable lowercase noun (`"table"`, `"column"`, `"index"`, etc.).
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             ObjectKind::Table => write!(f, "table"),

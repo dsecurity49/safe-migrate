@@ -1,3 +1,6 @@
+//! State transitions for session configuration (`SET search_path`, timeouts, `RESET`, `ALTER SYSTEM`)
+//! and database-level DDL (`CREATE/ALTER/DROP DATABASE`).
+
 use super::{AnalysisState, MutationResult};
 use crate::_internal::analysis::evidence::{EvidenceCode, EvidenceScope};
 use crate::_internal::analysis::facts::{
@@ -29,6 +32,7 @@ impl AnalysisState {
         MutationResult::Applied
     }
 
+    /// Validates and applies `SET [LOCAL]` changes to `lock_timeout`, `statement_timeout`, and `check_function_bodies`.
     pub(super) fn apply_timeout_setting(
         &mut self,
         change: &TimeoutSettingChange,

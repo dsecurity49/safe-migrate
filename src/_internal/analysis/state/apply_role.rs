@@ -1,3 +1,9 @@
+//! State transitions for roles (`CREATE/ALTER/DROP ROLE`, `SET ROLE`, `SET SESSION AUTHORIZATION`)
+//! and object privilege statements (`GRANT` and `REVOKE`).
+//!
+//! Enforces role membership loop detection, PostgreSQL 16+ `WITH ADMIN/INHERIT/SET` grant options,
+//! grantor chain revocation (`GRANT OPTION FOR` / `CASCADE`), and object-existence checks on `GRANT`/`REVOKE`.
+
 use super::{AnalysisState, MutationResult, ObjectLookup};
 use crate::_internal::analysis::evidence::{EvidenceCode, EvidenceScope};
 use crate::_internal::analysis::facts::{RoleFact, RoleMembershipOptionFact};
@@ -21,6 +27,7 @@ impl AnalysisState {
         }
     }
 
+    /// Validates and applies `CREATE ROLE`/`USER`/`GROUP`, checking initial membership clauses (`IN ROLE`, `ROLE`, `ADMIN`).
     pub(super) fn apply_create_role(&mut self, role: &CreateRoleMutation) -> MutationResult {
         let role_id = ObjectId::new("", &role.name);
         match self.role_lookup(&role_id) {
@@ -119,6 +126,7 @@ impl AnalysisState {
         MutationResult::Applied
     }
 
+    /// Validates and applies `ALTER ROLE`/`USER`/`GROUP` (attributes, rename, `SET/RESET` GUC config, or group membership).
     pub(super) fn apply_alter_role(&mut self, role: &AlterRoleMutation) -> MutationResult {
         if role.is_all_roles {
             return MutationResult::Applied;
@@ -271,6 +279,8 @@ impl AnalysisState {
         MutationResult::Applied
     }
 
+    /// Returns `true` if `role_id` owns any schema, relation, sequence, routine, type, extension,
+    /// publication, subscription, or default privilege entry, or holds granted privileges.
     fn role_has_dependent_objects(&self, role_id: &ObjectId) -> bool {
         use crate::_internal::model::{
             extension::ExtensionOverlay,
@@ -320,6 +330,8 @@ impl AnalysisState {
         })
     }
 
+    /// Validates and applies `DROP ROLE`, refusing to drop the active session/current user or any role
+    /// that still owns objects or holds privileges.
     pub(super) fn apply_drop_role(&mut self, role: &DropRoleMutation) -> MutationResult {
         let mut present_roles = Vec::new();
         for name in &role.names {
@@ -1369,6 +1381,8 @@ impl AnalysisState {
         MutationResult::Applied
     }
 
+    /// Verifies that every object named in a `GRANT` or `REVOKE` target clause exists in the catalog
+    /// and matches the expected object kind.
     fn validate_grant_targets(
         &mut self,
         target: &ResolvedGrantTarget,

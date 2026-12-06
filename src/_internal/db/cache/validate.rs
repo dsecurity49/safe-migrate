@@ -1,3 +1,9 @@
+//! Semantic invariant validation for decoded [`DbCache`] baseline snapshots.
+//!
+//! Ensures that every deserialized [`ObjectId`], relation, column, constraint, index, sequence,
+//! type, routine, role, publication, extension, and dependency edge is well-formed and
+//! cross-consistent before the analyzer trusts the cache as an authoritative baseline.
+
 use super::*;
 
 impl DbCache {
@@ -232,6 +238,7 @@ impl DbCache {
             );
         }
         let mut extended_statistics_ids = HashSet::new();
+        // 1. Validate relation entries, column metadata, extended statistics, and table privileges.
         for (id, relation) in &self.relations {
             validate_id("relation cache identity", id, true)?;
             validate_id("relation embedded identity", &relation.id, true)?;
@@ -491,6 +498,7 @@ impl DbCache {
                 }
             }
         }
+        // 2. Validate routine entries and their signature identifiers.
         for (id, function) in &self.functions {
             validate_id("routine cache identity", id, true)?;
             validate_id("routine embedded identity", &function.id, true)?;
@@ -501,6 +509,7 @@ impl DbCache {
                 ));
             }
         }
+        // 3. Validate custom types and domains (enum variants, composite fields, range subtypes, domain bases).
         for (id, ty) in &self.types {
             validate_id("type cache identity", id, true)?;
             validate_id("type embedded identity", &ty.id, true)?;
@@ -654,6 +663,7 @@ impl DbCache {
                 }
             }
         }
+        // 4. Validate installed extensions, their schemas/owners, and member object references.
         for (name, extension) in &self.extensions {
             if name.is_empty() || extension.name.is_empty() {
                 return Err("extension cache contains an empty identity".to_string());
@@ -708,6 +718,7 @@ impl DbCache {
                 }
             }
         }
+        // 5. Validate database roles, schemas, sequences, publications, and subscriptions.
         for (id, role) in &self.roles {
             validate_id("role cache identity", id, false)?;
             validate_id("role embedded identity", &role.id, false)?;
@@ -1010,6 +1021,7 @@ impl DbCache {
             }
         }
 
+        // 6. Validate role membership graphs, capability subsets, and grantor provenance.
         for (id, role) in &self.roles {
             let mut memberships = HashSet::new();
             for target in role.member_of.iter().chain(&role.can_set_role_to) {
@@ -1142,6 +1154,7 @@ impl DbCache {
             }
         }
         let mut constraint_ids = HashSet::new();
+        // 7. Validate table constraints, key-column sets, and indexes against their owning relations.
         for constraint in &self.constraints {
             validate_id("constraint table identity", &constraint.table_id, true)?;
             if constraint.name.is_empty() {
@@ -1421,6 +1434,7 @@ impl DbCache {
                 ));
             }
         }
+        // 8. Validate triggers, foreign keys, inheritance/partition edges, and column/view/routine dependencies.
         let mut trigger_ids = HashSet::new();
         for trigger in &self.triggers {
             validate_id("trigger identity", &trigger.trigger_id, true)?;

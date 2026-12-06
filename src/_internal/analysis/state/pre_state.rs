@@ -1,3 +1,8 @@
+//! Selective pre-statement state snapshot ([`PreState`]) captured for rule evaluation.
+//!
+//! Copies only the catalog slices that a statement's `PreStateFootprint` can inspect so lint
+//! rules see exact pre-mutation state without cloning the entire catalog on every statement.
+
 use super::*;
 
 /// Which entries of one catalog family the current transition can read.

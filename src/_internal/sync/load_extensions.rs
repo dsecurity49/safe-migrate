@@ -1,3 +1,5 @@
+//! Catalog queries for `pg_extension` and extension member objects (`deptype = 'e'`).
+
 use super::*;
 
 /// Load extensions and their schemas, versions, owners, and relocatability.

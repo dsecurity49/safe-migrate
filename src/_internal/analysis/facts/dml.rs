@@ -1,3 +1,9 @@
+//! AST fact types for DML statements (`INSERT`, `UPDATE`, `DELETE`, `MERGE`) and data-modifying CTEs.
+//!
+//! Captures target tables, column assignments, `VALUES`/`SELECT` row arities, `OVERRIDING` clauses,
+//! `ON CONFLICT` targets, and `WHERE` predicates so the state engine can validate DML against the
+//! current schema and track non-empty tables.
+
 use crate::_internal::analysis::expr_ir::ExprIr;
 use crate::_internal::analysis::facts::RoutineRelationReferenceFact;
 use crate::_internal::ast::identifiers::QualifiedName;
@@ -95,6 +101,7 @@ pub(crate) enum DmlMergeActionFact {
     DoNothing,
 }
 
+/// Complete AST-level summary of a single `INSERT`, `UPDATE`, `DELETE`, or `MERGE` statement.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct DmlFact {
     pub kind: DmlKind,

@@ -1,3 +1,5 @@
+//! Atomic file writer for `.safe-migrate.cache` with optional XChaCha20-Poly1305 encryption.
+
 use super::*;
 
 pub(super) fn write_cache(out_path: &Path, cache: DbCache, cache_encryption: bool) -> Result<()> {

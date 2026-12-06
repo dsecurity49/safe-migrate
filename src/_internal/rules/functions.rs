@@ -1,3 +1,8 @@
+//! Routine safety rules (`function-volatility` and `broken-compute-dependency`).
+//!
+//! Warns when a function declared `IMMUTABLE` is used by index expressions or generated columns,
+//! or when replacing/altering a routine breaks dependent views, indexes, or computed columns.
+
 use crate::_internal::analysis::mutations::Mutation;
 use crate::_internal::analysis::state::MutationResult;
 use crate::_internal::report::violations::{ObjectKind, Violation, ViolationTier};
@@ -22,6 +27,7 @@ impl Rule for FunctionVolatilityRule {
         FUNCTION_CAPABILITIES
     }
 
+    /// Checks `CREATE/ALTER FUNCTION` mutations for `IMMUTABLE` volatility downgrades when indexes or generated columns depend on the function.
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
         let mut violations = Vec::new();
 

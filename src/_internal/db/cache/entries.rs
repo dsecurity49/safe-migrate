@@ -1,3 +1,6 @@
+//! Serialized cache record types for relations, columns, constraints, foreign keys, indexes,
+//! triggers, view/routine dependencies, and inheritance edges.
+
 use super::*;
 
 /// A cross-scope dependency, keeping both endpoints.

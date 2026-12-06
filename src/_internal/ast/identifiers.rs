@@ -1,3 +1,8 @@
+//! PostgreSQL identifier types ([`Ident`], [`QualifiedName`], and resolved [`ObjectId`]).
+//!
+//! Enforces PostgreSQL case-folding (unquoted identifiers fold to ASCII lowercase; quoted
+//! identifiers preserve exact case) and `NAMEDATALEN - 1` (63-byte) UTF-8-safe truncation.
+
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]

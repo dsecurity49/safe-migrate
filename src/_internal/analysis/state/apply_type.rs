@@ -1,3 +1,8 @@
+//! State transitions for custom data types (`CREATE/ALTER/DROP TYPE`, `RENAME TYPE`).
+//!
+//! Handles shell, base, enum, composite, and range types (including auto-generated multirange
+//! companion types), enum value additions/renames, composite attribute mutations, and `DROP TYPE ... CASCADE`.
+
 use self::domain::{
     base_type_option_conflict, base_type_storage_conflict, immutable_base_type_option,
 };

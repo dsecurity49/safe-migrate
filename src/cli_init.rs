@@ -1,3 +1,8 @@
+//! Interactive and non-interactive project setup (`safe-migrate init`).
+//!
+//! Generates `safe-migrate.toml`, encryption keys (`SAFE_MIGRATE_CACHE_KEY`), `.gitignore` entries,
+//! and GitHub Actions CI workflows (`safe-migrate-verify.yml` and `safe-migrate-sync.yml`).
+
 use super::display_path;
 use anyhow::{Context, Result, anyhow};
 use chacha20poly1305::{
@@ -136,6 +141,7 @@ fn detect_default_branch() -> Result<String> {
         })
 }
 
+/// Renders the `(verify_workflow_yaml, sync_workflow_yaml)` GitHub Actions templates for `safe-migrate init`.
 fn github_actions_workflows(migration_path: &str, branch: &str) -> (String, String) {
     let path = yaml_single_quoted(migration_path);
     let branch_filter = yaml_single_quoted(branch);

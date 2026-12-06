@@ -1,3 +1,8 @@
+//! AST extraction for DML statements (`INSERT`, `UPDATE`, `DELETE`, and `MERGE`).
+//!
+//! Collects target columns, `SET` assignments, `VALUES` row shapes, `ON CONFLICT`
+//! clauses, data-modifying `WITH` CTEs, and column references in read expressions.
+
 use super::AstVisitor;
 use crate::_internal::analysis::expr_visitor::ExprVisitor;
 use crate::_internal::analysis::facts::{
@@ -12,6 +17,8 @@ use squawk_syntax::{SyntaxKind, SyntaxNode};
 use std::collections::HashSet;
 
 impl AstVisitor {
+    /// Returns true if `node` sits inside a nested subquery or CTE rather than
+    /// the outer DML statement being inspected.
     fn has_intermediate_dml_or_select(node: &SyntaxNode, root: &SyntaxNode) -> bool {
         let mut curr = node.parent();
         while let Some(p) = curr {
@@ -33,6 +40,8 @@ impl AstVisitor {
         false
     }
 
+    /// Classify a single inserted or assigned expression (`DEFAULT`, literal `NULL`,
+    /// or an arbitrary expression).
     fn classify_value_expr(expr: &ast::Expr) -> DmlValueExprFact {
         match expr {
             ast::Expr::Literal(lit) => {
@@ -62,6 +71,7 @@ impl AstVisitor {
         }
     }
 
+    /// Classify the right-hand side of a `SET col = ...` assignment.
     fn classify_set_expr(set_expr: &ast::SetExpr) -> DmlValueExprFact {
         if set_expr.default_token().is_some() {
             return DmlValueExprFact::Default;
@@ -72,6 +82,8 @@ impl AstVisitor {
         DmlValueExprFact::Other
     }
 
+    /// Extract a target column name and whether it writes a composite subfield
+    /// or array subscript (such as `SET addr.city = 'x'` or `SET tags[1] = 'y'`).
     fn extract_column_target_fact(col_target: &ast::ColumnTarget) -> Option<DmlTargetColumnFact> {
         let name = Self::resolve_ast_identifier(&col_target.name()?);
         Some(DmlTargetColumnFact {
@@ -80,12 +92,16 @@ impl AstVisitor {
         })
     }
 
+    /// Extract the parenthesized target column list of an `INSERT` or multi-column `SET`.
     fn extract_column_target_list_facts(ctl: &ast::ColumnTargetList) -> Vec<DmlTargetColumnFact> {
         ctl.column_targets()
             .filter_map(|ct| Self::extract_column_target_fact(&ct))
             .collect()
     }
 
+    /// Extract all `SET` assignments from an `UPDATE`, `ON CONFLICT DO UPDATE`, or `MERGE`.
+    /// Handles single-column (`SET a = 1`), parenthesized multi-column (`SET (a, b) = (1, 2)`),
+    /// and subquery/row-constructor (`SET (a, b) = (SELECT 1, 2)`) forms.
     fn extract_set_clause_assignments(
         set_clause: Option<ast::SetClause>,
     ) -> Vec<DmlAssignmentFact> {
@@ -170,6 +186,7 @@ impl AstVisitor {
         assignments
     }
 
+    /// Extract row widths and first-row expression kinds from a `VALUES (...), (...)` clause.
     fn extract_values_fact(values: &ast::Values) -> DmlInsertSourceFact {
         let has_star_expansion = values
             .syntax()
@@ -192,6 +209,8 @@ impl AstVisitor {
         }
     }
 
+    /// Returns true when a `SELECT` query has a literal `LIMIT 0` or `FETCH FIRST 0 ROWS ONLY`,
+    /// meaning it produces zero rows at runtime.
     fn select_has_zero_limit(sel: &ast::Select) -> bool {
         for tail in sel.tail_clauses() {
             match tail {
@@ -217,6 +236,7 @@ impl AstVisitor {
         false
     }
 
+    /// Classify the data source of an `INSERT` (`DEFAULT VALUES`, `VALUES`, or a `SELECT`/table query).
     fn extract_insert_source_fact(source: Option<ast::InsertSource>) -> DmlInsertSourceFact {
         match source {
             Some(ast::InsertSource::DefaultValues(_)) => DmlInsertSourceFact::DefaultValues,
@@ -276,6 +296,7 @@ impl AstVisitor {
         }
     }
 
+    /// Extract `OVERRIDING SYSTEM VALUE` or `OVERRIDING USER VALUE` on `INSERT`.
     fn extract_overriding_kind(clause: Option<ast::OverridingClause>) -> Option<DmlOverridingKind> {
         match clause {
             Some(ast::OverridingClause::OverridingSystemValue(_)) => {
@@ -288,6 +309,7 @@ impl AstVisitor {
         }
     }
 
+    /// Returns true when a `WHERE` predicate is a constant `FALSE` (such as `WHERE FALSE` or `WHERE NOT TRUE`).
     fn expr_is_const_false(expr: Option<ast::Expr>) -> bool {
         let Some(expr) = expr else {
             return false;
@@ -306,6 +328,7 @@ impl AstVisitor {
         }
     }
 
+    /// Extract data-modifying CTEs (`WITH cte AS (INSERT/UPDATE/DELETE/MERGE ...)`) in execution order.
     fn extract_with_clause_dml_facts(with_clause: Option<ast::WithClause>) -> Vec<DmlFact> {
         let Some(with_clause) = with_clause else {
             return Vec::new();
@@ -331,6 +354,16 @@ impl AstVisitor {
         facts
     }
 
+    /// Collect all column references read inside a DML statement (`WHERE`, `RETURNING`,
+    /// `SET` right-hand sides, and `USING`/`FROM` join conditions).
+    ///
+    /// Encoding used between the visitor, resolver, and state machine:
+    /// - `\0@<pos>`: 0-based positional column alias (`FROM s AS src(k)` maps `k` to column `0` of `s`).
+    /// - `\0?~<col>`: Unqualified name that matches a CTE or table alias in scope (may be a row reference).
+    /// - `\0?*<col>`: Unqualified column when multiple `FROM`/`USING` tables are in scope; the resolver
+    ///   groups all candidates sharing `<col>` so the statement succeeds if any table in scope has that column.
+    /// - `\0unknown_source`: Sentinel relation emitted when a subquery or CTE is in `FROM`/`USING`, telling
+    ///   the state check not to fail on an unqualified column that could come from the subquery.
     pub(super) fn collect_scoped_dml_expr_columns(
         dml_syntax: &SyntaxNode,
         rel_qname: &QualifiedName,
@@ -499,6 +532,9 @@ impl AstVisitor {
         }
     }
 
+    /// Extract columns of the DML target table that are filtered in the `WHERE` clause.
+    /// Used by `unbounded-dml` and `unindexed-dml-scan` to verify that the predicate actually
+    /// restricts the target table rather than only a joined `FROM`/`USING` source.
     fn extract_predicate_target_columns(
         pred_syntax: &SyntaxNode,
         rel_qname: &QualifiedName,
@@ -583,6 +619,7 @@ impl AstVisitor {
         cols
     }
 
+    /// Extract a `DmlFact` from an `INSERT INTO ...` statement, including `ON CONFLICT` clauses.
     pub(super) fn extract_insert_dml(insert: &ast::Insert) -> Option<StatementFact> {
         let cte_dml_facts = Self::extract_with_clause_dml_facts(insert.with_clause());
         let rel_qname = insert
@@ -709,6 +746,7 @@ impl AstVisitor {
         }))
     }
 
+    /// Extract a `DmlFact` from an `UPDATE ...` statement.
     pub(super) fn extract_update_dml(update: &ast::Update) -> Option<StatementFact> {
         let cte_dml_facts = Self::extract_with_clause_dml_facts(update.with_clause());
         let rn = update.relation_name()?;
@@ -811,6 +849,7 @@ impl AstVisitor {
         }))
     }
 
+    /// Extract a `DmlFact` from a `DELETE FROM ...` statement.
     pub(super) fn extract_delete_dml(delete: &ast::Delete) -> Option<StatementFact> {
         let cte_dml_facts = Self::extract_with_clause_dml_facts(delete.with_clause());
         let rn = delete.relation_name()?;
@@ -912,6 +951,7 @@ impl AstVisitor {
         }))
     }
 
+    /// Extract a `DmlFact` from a `MERGE INTO ...` statement, collecting all `WHEN` branch actions.
     pub(super) fn extract_merge_dml(merge: &ast::Merge) -> Option<StatementFact> {
         let cte_dml_facts = Self::extract_with_clause_dml_facts(merge.with_clause());
         let trn = merge.table_relation_name()?;

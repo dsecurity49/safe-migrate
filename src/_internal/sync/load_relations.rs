@@ -1,3 +1,6 @@
+//! Catalog queries for `pg_class`, `pg_attribute`, `pg_policy`, `pg_rewrite`, `pg_statistic_ext`,
+//! and relation ACL privileges (`relacl`).
+
 use super::*;
 
 /// Load relations and columns in scope, plus foreign-key endpoints.

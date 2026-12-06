@@ -1,3 +1,8 @@
+//! State transitions for `CREATE INDEX`, `ALTER INDEX`, `DROP INDEX`, and `REINDEX`.
+//!
+//! Validates index access methods, key columns/expressions, collations, operator classes,
+//! partial-index predicates, `CONCURRENTLY` transaction restrictions, and partitioned index attachments.
+
 use super::index_topology::AttachRefusal;
 use super::{AnalysisState, ConflictKind, MutationResult, ObjectLookup, RelationOverlay};
 use crate::_internal::analysis::evidence::{EvidenceCode, EvidenceScope};
@@ -182,6 +187,8 @@ impl AnalysisState {
         MutationResult::Applied
     }
 
+    /// Validates and applies `DROP INDEX`, rejecting `CONCURRENTLY` inside transactions or with `CASCADE`,
+    /// blocking drops of constraint-backing or partition-child indexes, and removing the index edge.
     pub(super) fn apply_drop_index(&mut self, drop: &DropIndex) -> MutationResult {
         if drop.concurrently && self.in_transaction() {
             return MutationResult::Conflict(ConflictKind::ConcurrentInTransaction);
@@ -376,6 +383,8 @@ impl AnalysisState {
         MutationResult::Applied
     }
 
+    /// Validates and applies `REINDEX` (`INDEX`, `TABLE`, `SCHEMA`, `DATABASE`, `SYSTEM`),
+    /// enforcing `CONCURRENTLY` restrictions inside transactions and on system catalogs.
     pub(super) fn apply_reindex(
         &mut self,
         target: &Option<ReindexTargetMutation>,
@@ -511,6 +520,8 @@ impl AnalysisState {
         MutationResult::Applied
     }
 
+    /// Validates and applies `ALTER INDEX` actions (`RENAME TO`, `SET TABLESPACE`, `ATTACH PARTITION`,
+    /// `[NO] DEPENDS ON EXTENSION`, `ALTER COLUMN ... SET STATISTICS`, `SET/RESET` reloptions).
     pub(super) fn apply_alter_index(&mut self, alter: &AlterIndexMutation) -> MutationResult {
         // Validate the index exists before applying any actions.
         if !self.index_is_present(&alter.index_id) {
