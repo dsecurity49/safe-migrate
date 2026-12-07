@@ -538,7 +538,15 @@ impl AnalysisState {
             }
             if let Err(result) = self.ensure_relation_target(
                 table_id,
-                |kind| *kind == crate::_internal::model::relation::RelationKind::Table,
+                |kind| {
+                    matches!(
+                        kind,
+                        crate::_internal::model::relation::RelationKind::Table
+                            | crate::_internal::model::relation::RelationKind::View
+                            | crate::_internal::model::relation::RelationKind::MaterializedView
+                            | crate::_internal::model::relation::RelationKind::ForeignTable
+                    )
+                },
                 format!("relation '{}' does not exist", table_id),
                 format!("sequence owner '{}' is not a table", table_id),
             ) {
@@ -739,7 +747,15 @@ impl AnalysisState {
                 if let Some((table_id, _)) = &current.owned_by {
                     if let Err(result) = self.ensure_relation_target(
                         table_id,
-                        |kind| *kind == crate::_internal::model::relation::RelationKind::Table,
+                        |kind| {
+                            matches!(
+                    kind,
+                    crate::_internal::model::relation::RelationKind::Table
+                        | crate::_internal::model::relation::RelationKind::View
+                        | crate::_internal::model::relation::RelationKind::MaterializedView
+                        | crate::_internal::model::relation::RelationKind::ForeignTable
+                )
+                        },
                         format!("relation '{}' does not exist", table_id),
                         format!("sequence owner '{}' is not a table", table_id),
                     ) {
@@ -838,7 +854,15 @@ impl AnalysisState {
             }
             if let Err(result) = self.ensure_relation_target(
                 table_id,
-                |kind| *kind == crate::_internal::model::relation::RelationKind::Table,
+                |kind| {
+                    matches!(
+                        kind,
+                        crate::_internal::model::relation::RelationKind::Table
+                            | crate::_internal::model::relation::RelationKind::View
+                            | crate::_internal::model::relation::RelationKind::MaterializedView
+                            | crate::_internal::model::relation::RelationKind::ForeignTable
+                    )
+                },
                 format!("relation '{}' does not exist", table_id),
                 format!("sequence owner '{}' is not a table", table_id),
             ) {

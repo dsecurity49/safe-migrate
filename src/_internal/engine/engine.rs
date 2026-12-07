@@ -514,6 +514,30 @@ impl SafeMigrateEngine {
             let mut statement_checkpoint =
                 StatementCheckpoint::capture(state, &mutations, force_full, transaction_control);
             let mut statement_failed = false;
+            state.local.compound_alter_access_exclusive_targets.clear();
+            {
+                let mut alter_counts: std::collections::HashMap<
+                    crate::_internal::ast::identifiers::ObjectId,
+                    (usize, bool),
+                > = std::collections::HashMap::new();
+                for m in &mutations {
+                    if let Mutation::AlterTable(alter) = m {
+                        let entry = alter_counts.entry(alter.id.clone()).or_insert((0, false));
+                        entry.0 += 1;
+                        if AnalysisState::alter_table_action_takes_strong_lock(&alter.action) {
+                            entry.1 = true;
+                        }
+                    }
+                }
+                for (id, (count, has_strong)) in alter_counts {
+                    if count >= 2 && has_strong {
+                        state
+                            .local
+                            .compound_alter_access_exclusive_targets
+                            .insert(id);
+                    }
+                }
+            }
 
             for mutation in mutations {
                 let pre_cascade = match &mutation {
@@ -767,6 +791,7 @@ impl SafeMigrateEngine {
                 }
             }
 
+            state.local.compound_alter_access_exclusive_targets.clear();
             statement_checkpoint.finish(state);
 
             if !statement_failed

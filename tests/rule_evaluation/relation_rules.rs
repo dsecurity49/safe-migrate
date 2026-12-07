@@ -475,18 +475,22 @@ fn test_rule_blocking_constraint_pk_and_unique() {
 
     let mut cache = crate::common::synced_cache();
 
-    cache.insert_baseline(
+    let mut rel = RelationState::new(
         object_id("public", "t"),
-        RelationState::new(
-            object_id("public", "t"),
-            ObjectId::new("public", "postgres"),
-            0,
-            Some(500_000),
-            RelationKind::Table,
-            Persistence::Permanent,
-            0,
-        ),
+        ObjectId::new("public", "postgres"),
+        0,
+        Some(500_000),
+        RelationKind::Table,
+        Persistence::Permanent,
+        0,
     );
+    rel.columns.push(Column::migration_created(
+        "id".into(),
+        Some("integer".into()),
+        false,
+        None,
+    ));
+    cache.insert_baseline(object_id("public", "t"), rel);
 
     let mut state = AnalysisState::new(cache);
 
@@ -967,7 +971,21 @@ fn reindex_of_an_exclusion_backing_index_is_not_flagged() {
 #[test]
 fn exclude_constraint_recipe_does_not_recommend_using_index() {
     let engine = setup_engine();
-    let cache = cache_with_table("public", "bookings", Some(500_000));
+    let mut cache = cache_with_table("public", "bookings", Some(500_000));
+    if let Some(rel) = cache.relations.get_mut(&object_id("public", "bookings")) {
+        rel.columns.push(Column::migration_created(
+            "room".into(),
+            Some("integer".into()),
+            true,
+            None,
+        ));
+        rel.columns.push(Column::migration_created(
+            "during".into(),
+            Some("tsrange".into()),
+            true,
+            None,
+        ));
+    }
     let mut state = AnalysisState::new(cache);
     let v = engine
         .analyze(
@@ -990,7 +1008,15 @@ fn exclude_constraint_recipe_does_not_recommend_using_index() {
 #[test]
 fn unique_constraint_recipe_still_recommends_using_index() {
     let engine = setup_engine();
-    let cache = cache_with_table("public", "bookings", Some(500_000));
+    let mut cache = cache_with_table("public", "bookings", Some(500_000));
+    if let Some(rel) = cache.relations.get_mut(&object_id("public", "bookings")) {
+        rel.columns.push(Column::migration_created(
+            "room".into(),
+            Some("integer".into()),
+            true,
+            None,
+        ));
+    }
     let mut state = AnalysisState::new(cache);
     let v = engine
         .analyze("ALTER TABLE bookings ADD UNIQUE (room);", &mut state)

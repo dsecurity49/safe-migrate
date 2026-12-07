@@ -1016,6 +1016,11 @@ impl AnalysisState {
 
         let mut candidate_groups: HashMap<String, Vec<ObjectId>> = HashMap::new();
         for col_ref in &dml.referenced_columns {
+            if let Some(dup_alias) = col_ref.column.strip_prefix("\0dup_alias:") {
+                return MutationResult::conflict(format!(
+                    "table name \"{dup_alias}\" specified more than once"
+                ));
+            }
             if col_ref.column.starts_with('\0') {
                 continue;
             }
@@ -1043,11 +1048,11 @@ impl AnalysisState {
         }
         for (col_name, rel_ids) in candidate_groups {
             let mut all_known_complete = true;
-            let mut any_has_col = false;
+            let mut match_count = 0usize;
             for rid in &rel_ids {
                 if rid.name == "\0alias_matched" {
-                    any_has_col = true;
-                    break;
+                    match_count += 1;
+                    continue;
                 }
                 if rid.name == "\0alias_hidden" {
                     continue;
@@ -1057,17 +1062,20 @@ impl AnalysisState {
                         if r.has_column(&col_name)
                             || Self::relation_exposes_system_column(r, &col_name)
                         {
-                            any_has_col = true;
-                            break;
+                            match_count += 1;
                         }
                     }
                     _ => {
                         all_known_complete = false;
-                        break;
                     }
                 }
             }
-            if all_known_complete && !any_has_col {
+            if match_count > 1 {
+                return MutationResult::conflict(format!(
+                    "column reference \"{col_name}\" is ambiguous"
+                ));
+            }
+            if all_known_complete && match_count == 0 {
                 return MutationResult::conflict(format!("column \"{col_name}\" does not exist"));
             }
         }

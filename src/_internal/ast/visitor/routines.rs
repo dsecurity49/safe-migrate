@@ -339,7 +339,13 @@ impl AstVisitor {
             if &ancestor == root {
                 break;
             }
+            if ast::OnClause::can_cast(ancestor.kind()) {
+                return false;
+            }
             if ast::FromClause::can_cast(ancestor.kind())
+                || ast::UsingClause::can_cast(ancestor.kind())
+                || ast::FromAlias::can_cast(ancestor.kind())
+                || ast::ConflictTarget::can_cast(ancestor.kind())
                 || ast::Type::can_cast(ancestor.kind())
                 || ast::FuncType::can_cast(ancestor.kind())
                 || ast::TableArgList::can_cast(ancestor.kind())

@@ -162,6 +162,27 @@ impl Resolver {
                                 generated_expr_sql: None,
                             });
                         }
+                        SelectOutputFact::Typed {
+                            output_name,
+                            declared_type,
+                        } => {
+                            projected.push(ColumnMutation {
+                                name: output_name.clone(),
+                                ty: declared_type.clone(),
+                                type_modifier: None,
+                                not_null: false,
+                                is_primary_key: false,
+                                primary_key_constraint_name: None,
+                                is_unique: false,
+                                unique_constraint_name: None,
+                                default: None,
+                                generation:
+                                    crate::_internal::analysis::facts::ColumnGeneration::Ordinary,
+                                identity_sequence: None,
+                                generated_expr: None,
+                                generated_expr_sql: None,
+                            });
+                        }
                     }
                 }
                 if complete {
@@ -450,6 +471,18 @@ impl Resolver {
                         state,
                     ),
                 },
+                AlterTableActionFact::DropIdentity { column, if_exists } => {
+                    AlterTableActionMutation::DropIdentity {
+                        column: column.clone(),
+                        if_exists: *if_exists,
+                    }
+                }
+                AlterTableActionFact::SetIdentityGeneration { column, generation } => {
+                    AlterTableActionMutation::SetIdentityGeneration {
+                        column: column.clone(),
+                        generation: *generation,
+                    }
+                }
                 AlterTableActionFact::ValidateConstraint { constraint_name } => {
                     AlterTableActionMutation::ValidateConstraint {
                         constraint_name: constraint_name.clone(),

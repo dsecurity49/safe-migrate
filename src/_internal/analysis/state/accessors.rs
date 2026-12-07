@@ -122,6 +122,115 @@ impl AnalysisState {
         &self.not_evaluated
     }
 
+    /// Returns `true` when `expr` calls a built-in volatile function or a tracked user-defined
+    /// function with `Volatility::Volatile`.
+    pub(crate) fn expr_calls_volatile_function(
+        &self,
+        expr: &crate::_internal::analysis::expr_ir::ExprIr,
+    ) -> bool {
+        if expr.is_volatile() {
+            return true;
+        }
+        self.expr_has_user_function_matching(expr, |v| {
+            matches!(v, crate::_internal::model::function::Volatility::Volatile)
+        })
+    }
+
+    /// Returns `true` when `expr` calls a non-`IMMUTABLE` built-in or user-defined function.
+    pub(crate) fn expr_calls_non_immutable_function(
+        &self,
+        expr: &crate::_internal::analysis::expr_ir::ExprIr,
+    ) -> bool {
+        if expr.calls_non_immutable_builtin() {
+            return true;
+        }
+        self.expr_has_user_function_matching(expr, |v| {
+            !matches!(v, crate::_internal::model::function::Volatility::Immutable)
+        })
+    }
+
+    fn expr_has_user_function_matching(
+        &self,
+        expr: &crate::_internal::analysis::expr_ir::ExprIr,
+        predicate: impl Fn(crate::_internal::model::function::Volatility) -> bool + Copy,
+    ) -> bool {
+        use crate::_internal::analysis::expr_ir::ExprIr;
+        match expr {
+            ExprIr::ColumnRef(_) | ExprIr::Literal(_) | ExprIr::Sentinel(_) | ExprIr::Omitted => {
+                false
+            }
+            ExprIr::Cast { expr, .. } | ExprIr::UnaryOp { expr, .. } => {
+                self.expr_has_user_function_matching(expr, predicate)
+            }
+            ExprIr::BinaryOp { left, right, .. } => {
+                self.expr_has_user_function_matching(left, predicate)
+                    || self.expr_has_user_function_matching(right, predicate)
+            }
+            ExprIr::FunctionCall { name, args } => {
+                let bare = name.rsplit('.').next().unwrap_or(name.as_str());
+                let schema_hint = name
+                    .contains('.')
+                    .then(|| name.rsplit_once('.').map(|(s, _)| s).unwrap_or("public"));
+                let matches_fn = self.local.functions.values().any(|overlay| {
+                    let crate::_internal::model::function::FunctionOverlay::Present(func) = overlay
+                    else {
+                        return false;
+                    };
+                    func.id
+                        .name
+                        .split('(')
+                        .next()
+                        .unwrap_or(func.id.name.as_str())
+                        .eq_ignore_ascii_case(bare)
+                        && schema_hint.is_none_or(|s| func.id.schema.eq_ignore_ascii_case(s))
+                        && predicate(func.volatility.clone())
+                });
+                matches_fn
+                    || args
+                        .iter()
+                        .any(|arg| self.expr_has_user_function_matching(arg, predicate))
+            }
+        }
+    }
+
+    /// Unwraps a user-defined domain type to its underlying base type when present in local state.
+    pub(crate) fn unwrap_domain_base_type(
+        &self,
+        raw_type: &str,
+        require_unconstrained: bool,
+    ) -> String {
+        let trimmed = raw_type.trim();
+        let (schema_opt, name_part) = match trimmed.rsplit_once('.') {
+            Some((s, n)) => (Some(s.trim().trim_matches('"')), n.trim().trim_matches('"')),
+            None => (None, trimmed.trim_matches('"')),
+        };
+        let candidates: Vec<ObjectId> = match schema_opt {
+            Some(schema) => vec![ObjectId::new(schema, name_part)],
+            None => self
+                .local
+                .search_path
+                .iter()
+                .filter_map(|e| e.name().map(|s| ObjectId::new(s, name_part)))
+                .collect(),
+        };
+        for cand in candidates {
+            if let Some(TypeOverlay::Present(type_state)) = self.local.types.get(&cand)
+                && let crate::_internal::model::types::TypeKind::Domain {
+                    ref base_type,
+                    not_null,
+                    ref constraints,
+                    ..
+                } = type_state.kind
+            {
+                if require_unconstrained && (not_null || !constraints.is_empty()) {
+                    return raw_type.to_string();
+                }
+                return base_type.clone();
+            }
+        }
+        raw_type.to_string()
+    }
+
     /// Record a configured version, used only when the cache carries none.
     pub(crate) fn with_asserted_pg_version(mut self, version: Option<u32>) -> Self {
         self.asserted_pg_version_num = version;

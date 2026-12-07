@@ -126,8 +126,23 @@ fn where_is_provably_nonselective_on_target(
         {
             true
         }
+        ExprIr::BinaryOp { left, op, right } if op.eq_ignore_ascii_case("IS NOT") => {
+            if let ExprIr::ColumnRef(c) = strip_ir_casts(left)
+                && matches!(
+                    strip_ir_casts(right),
+                    ExprIr::Literal(lit) if lit.trim().eq_ignore_ascii_case("null")
+                )
+            {
+                let tail = column_ref_tail(c);
+                rel.and_then(|r| r.get_column(tail))
+                    .is_some_and(|col| !col.is_nullable)
+            } else {
+                false
+            }
+        }
         ExprIr::FunctionCall { name, args }
             if (name.eq_ignore_ascii_case("NOTNULL")
+                || name.eq_ignore_ascii_case("<notnull>")
                 || name.eq_ignore_ascii_case("IS NOT NULL"))
                 && args.len() == 1 =>
         {
@@ -232,6 +247,62 @@ impl Rule for UnboundedDmlRule {
 
 pub(crate) struct UnindexedDmlScanRule;
 
+impl UnindexedDmlScanRule {
+    fn where_or_has_unindexed_branch(
+        expr: &ExprIr,
+        supported_index_cols: &HashSet<String>,
+    ) -> bool {
+        match strip_ir_casts(expr) {
+            ExprIr::BinaryOp { left, op, right } if op.eq_ignore_ascii_case("OR") => {
+                !Self::branch_uses_supported_index(left, supported_index_cols)
+                    || !Self::branch_uses_supported_index(right, supported_index_cols)
+            }
+            ExprIr::BinaryOp { left, op, right } if op.eq_ignore_ascii_case("AND") => {
+                Self::where_or_has_unindexed_branch(left, supported_index_cols)
+                    && Self::where_or_has_unindexed_branch(right, supported_index_cols)
+            }
+            _ => false,
+        }
+    }
+
+    fn branch_uses_supported_index(expr: &ExprIr, supported_index_cols: &HashSet<String>) -> bool {
+        match strip_ir_casts(expr) {
+            ExprIr::BinaryOp { left, op, right } if op.eq_ignore_ascii_case("OR") => {
+                Self::branch_uses_supported_index(left, supported_index_cols)
+                    && Self::branch_uses_supported_index(right, supported_index_cols)
+            }
+            ExprIr::BinaryOp { left, op, right } if op.eq_ignore_ascii_case("AND") => {
+                Self::branch_uses_supported_index(left, supported_index_cols)
+                    || Self::branch_uses_supported_index(right, supported_index_cols)
+            }
+            other => {
+                let mut cols = Vec::new();
+                Self::collect_column_tails(other, &mut cols);
+                cols.iter().any(|col| supported_index_cols.contains(*col))
+            }
+        }
+    }
+
+    fn collect_column_tails<'a>(expr: &'a ExprIr, out: &mut Vec<&'a str>) {
+        match expr {
+            ExprIr::ColumnRef(c) => out.push(column_ref_tail(c)),
+            ExprIr::Cast { expr: inner, .. } | ExprIr::UnaryOp { expr: inner, .. } => {
+                Self::collect_column_tails(inner, out)
+            }
+            ExprIr::BinaryOp { left, right, .. } => {
+                Self::collect_column_tails(left, out);
+                Self::collect_column_tails(right, out);
+            }
+            ExprIr::FunctionCall { args, .. } => {
+                for a in args {
+                    Self::collect_column_tails(a, out);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 impl Rule for UnindexedDmlScanRule {
     fn id(&self) -> &'static str {
         "unindexed-dml-scan"
@@ -284,9 +355,10 @@ impl Rule for UnindexedDmlScanRule {
             .map(String::as_str)
             .collect();
 
-        let has_supporting_index = context.pre_state().indexes.iter().any(|edge| {
+        let mut supported_index_cols: HashSet<String> = HashSet::new();
+        for edge in &context.pre_state().indexes {
             if edge.referenced != dml.target_id {
-                return false;
+                continue;
             }
             let DependencyKind::IndexOnRelation {
                 definition,
@@ -294,31 +366,51 @@ impl Rule for UnindexedDmlScanRule {
                 ..
             } = &edge.kind
             else {
-                return false;
+                continue;
             };
             if !definition.is_usable() && !definition.unestablished {
-                return false;
+                continue;
             }
             if !query_where_implies_index_predicate(
                 dml.where_expr_ir.as_ref(),
                 &definition.predicate,
             ) {
-                return false;
+                continue;
             }
-            if let Some(first_key) = definition.key_column_names().first()
+            let key_names = definition.key_column_names();
+            if let Some(first_key) = key_names.first()
                 && pred_set.contains(first_key.as_str())
             {
-                return true;
+                supported_index_cols.insert(first_key.clone());
             }
-            (definition.has_expression_keys()
+            if key_names.len() == 2
+                && definition
+                    .method
+                    .as_deref()
+                    .unwrap_or("btree")
+                    .eq_ignore_ascii_case("btree")
+                && pred_set.contains(key_names[1].as_str())
+            {
+                supported_index_cols.insert(key_names[1].clone());
+            }
+            if definition.has_expression_keys()
                 || definition
                     .method
                     .as_deref()
-                    .is_some_and(|m| !m.eq_ignore_ascii_case("btree")))
-                && dependency_columns
-                    .iter()
-                    .any(|c| pred_set.contains(c.as_str()))
-        });
+                    .is_some_and(|m| !m.eq_ignore_ascii_case("btree"))
+            {
+                for c in dependency_columns {
+                    if pred_set.contains(c.as_str()) {
+                        supported_index_cols.insert(c.clone());
+                    }
+                }
+            }
+        }
+        let or_branch_unindexed = dml
+            .where_expr_ir
+            .as_ref()
+            .is_some_and(|w| Self::where_or_has_unindexed_branch(w, &supported_index_cols));
+        let has_supporting_index = !supported_index_cols.is_empty() && !or_branch_unindexed;
 
         if has_supporting_index {
             return Vec::new();
@@ -711,7 +803,7 @@ impl Rule for CascadingDeleteBlastRadiusRule {
 pub(crate) struct DmlAfterAccessExclusiveLockRule;
 
 impl DmlAfterAccessExclusiveLockRule {
-    fn transaction_has_prior_activity_on(
+    pub(crate) fn transaction_has_prior_activity_on(
         state: &crate::_internal::analysis::state::AnalysisState,
         table_id: &ObjectId,
         expected_is_dml: bool,
@@ -758,10 +850,26 @@ impl Rule for DmlAfterAccessExclusiveLockRule {
     /// Flags DML statements executed inside a transaction block after an earlier statement in the same
     /// transaction acquired an `ACCESS EXCLUSIVE` lock on a pre-existing table, prolonging the lock window.
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
-        if context.result().is_conflict() || !context.state().in_transaction() {
+        if context.result().is_conflict() {
+            return Vec::new();
+        }
+        let is_compound_validate = matches!(
+            context.mutation(),
+            Mutation::AlterTable(alter)
+                if matches!(
+                    alter.action,
+                    AlterTableActionMutation::ValidateConstraint { .. }
+                ) && context
+                    .state()
+                    .local
+                    .compound_alter_access_exclusive_targets
+                    .contains(&alter.id)
+        );
+        if !context.state().in_transaction() && !is_compound_validate {
             return Vec::new();
         }
 
+        let mut is_validate_after_strong_lock = false;
         let (targets, current_is_dml): (Vec<ObjectId>, bool) = match context.mutation() {
             Mutation::Dml(dml) => (vec![dml.target_id.clone()], true),
             Mutation::AlterTable(alter) => {
@@ -769,12 +877,50 @@ impl Rule for DmlAfterAccessExclusiveLockRule {
                     alter.action,
                     AlterTableActionMutation::ValidateConstraint { .. }
                 ) {
-                    (Vec::new(), false)
-                } else {
+                    if is_compound_validate
+                        || Self::transaction_has_prior_activity_on(
+                            context.state(),
+                            &alter.id,
+                            false,
+                        )
+                    {
+                        is_validate_after_strong_lock = true;
+                        (vec![alter.id.clone()], false)
+                    } else {
+                        (Vec::new(), false)
+                    }
+                } else if crate::_internal::analysis::state::AnalysisState::alter_table_action_takes_strong_lock(
+                    &alter.action,
+                ) {
                     (vec![alter.id.clone()], false)
+                } else {
+                    (Vec::new(), false)
                 }
             }
             Mutation::CreateIndex(ci) if !ci.concurrently => (vec![ci.table.clone()], false),
+            Mutation::DropIndex(di) if !di.concurrently => {
+                let ids = di
+                    .ids
+                    .iter()
+                    .filter_map(|idx_id| {
+                        context.pre_state().indexes.iter().find_map(|edge| {
+                            (edge.dependent == *idx_id).then(|| edge.referenced.clone())
+                        })
+                    })
+                    .collect();
+                (ids, false)
+            }
+            Mutation::CreateTrigger(t) => (vec![t.table.clone()], false),
+            Mutation::DropTrigger(t) => (vec![t.table.clone()], false),
+            Mutation::RenameTrigger(t) => (vec![t.table.clone()], false),
+            Mutation::CreatePolicy(p) => (vec![p.table.clone()], false),
+            Mutation::AlterPolicy(p) => (vec![p.table.clone()], false),
+            Mutation::DropPolicy(p) => (vec![p.table.clone()], false),
+            Mutation::CreateRule(r) => (vec![r.table.clone()], false),
+            Mutation::AlterRule(r) => (vec![r.table.clone()], false),
+            Mutation::DropRule(r) => (vec![r.table.clone()], false),
+            Mutation::Truncate(tr) => (tr.targets.iter().map(|t| t.id.clone()).collect(), false),
+            Mutation::Rename(r) => (vec![r.old_id.clone(), r.new_id.clone()], false),
             Mutation::LockTable(lt) if lt.mode.blocks_writes() => {
                 let mut ids = Vec::new();
                 for target in &lt.targets {
@@ -827,7 +973,12 @@ impl Rule for DmlAfterAccessExclusiveLockRule {
             if rows < tier2 {
                 continue;
             }
-            if !Self::transaction_has_prior_activity_on(context.state(), table_id, !current_is_dml)
+            if !is_validate_after_strong_lock
+                && !Self::transaction_has_prior_activity_on(
+                    context.state(),
+                    table_id,
+                    !current_is_dml,
+                )
             {
                 continue;
             }

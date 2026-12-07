@@ -84,13 +84,19 @@ impl AnalysisState {
         // and an incomplete column list cannot prove absence.
         let target_columns: Option<std::collections::HashSet<String>> =
             match self.local.relations.get(&create.table) {
-                Some(RelationOverlay::Present(relation)) if relation.columns_complete => Some(
-                    relation
-                        .columns
-                        .iter()
-                        .map(|column| column.name.clone())
-                        .collect(),
-                ),
+                Some(RelationOverlay::Present(relation))
+                    if relation.columns_complete
+                        && (!self.baseline_relation_is_known(&create.table)
+                            || !relation.columns.is_empty()) =>
+                {
+                    Some(
+                        relation
+                            .columns
+                            .iter()
+                            .map(|column| column.name.clone())
+                            .collect(),
+                    )
+                }
                 _ => None,
             };
         if let Some(columns) = target_columns {
@@ -99,6 +105,36 @@ impl AnalysisState {
                     return MutationResult::conflict(format!("column \"{column}\" does not exist"));
                 }
             }
+        }
+        if create
+            .key_expressions
+            .iter()
+            .flatten()
+            .any(|ir| self.expr_calls_non_immutable_function(ir))
+            || matches!(
+                &create.predicate,
+                crate::_internal::model::index::IndexPredicate::Parsed(ir)
+                    if self.expr_calls_non_immutable_function(ir)
+            )
+        {
+            return MutationResult::conflict(
+                "functions in index expression and index predicate must be marked IMMUTABLE"
+                    .to_string(),
+            );
+        }
+        if create.unique
+            && let Some(RelationOverlay::Present(relation)) =
+                self.local.relations.get(&create.table)
+            && relation.partition_type.is_some()
+            && let Some(conflict) = Self::validate_partitioned_unique_key(
+                &create.table,
+                relation.partition_by.as_deref(),
+                &relation.partition_keys,
+                &create.key_columns,
+                "UNIQUE INDEX",
+            )
+        {
+            return conflict;
         }
         if create.concurrently
             && self

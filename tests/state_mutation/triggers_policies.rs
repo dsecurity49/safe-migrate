@@ -496,3 +496,83 @@ fn tablespace_cluster_and_alter_system_rewrite_and_transaction_guards() {
         "expected ALTER SYSTEM inside transaction to conflict: {sys_in_tx:?}"
     );
 }
+
+#[test]
+fn create_trigger_enforces_relation_kind_timing_and_level_matrix() {
+    let engine = setup_engine();
+
+    let mut state1 = setup_state();
+    let v_instead_table = engine
+        .analyze(
+            "CREATE TABLE t (id int);
+             CREATE FUNCTION trg_noop() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NEW; END;';
+             CREATE TRIGGER tr_bad INSTEAD OF INSERT ON t FOR EACH ROW EXECUTE FUNCTION trg_noop();",
+            &mut state1,
+        )
+        .unwrap();
+    assert!(
+        v_instead_table
+            .iter()
+            .any(|v| v.rule_id == "chain-conflict"),
+        "INSTEAD OF trigger on a table must conflict: {v_instead_table:?}"
+    );
+
+    let mut state2 = setup_state();
+    let v_before_view = engine
+        .analyze(
+            "CREATE TABLE t (id int);
+             CREATE VIEW v AS SELECT id FROM t;
+             CREATE FUNCTION trg_noop() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NEW; END;';
+             CREATE TRIGGER tr_bad BEFORE INSERT ON v FOR EACH ROW EXECUTE FUNCTION trg_noop();",
+            &mut state2,
+        )
+        .unwrap();
+    assert!(
+        v_before_view.iter().any(|v| v.rule_id == "chain-conflict"),
+        "row-level BEFORE trigger on a view must conflict: {v_before_view:?}"
+    );
+}
+
+#[test]
+fn dml_after_trigger_or_policy_in_transaction_flags_access_exclusive_hold() {
+    let engine = setup_engine();
+    let mut cache = synced_cache();
+    let uid = object_id("public", "users");
+    let mut rel = RelationState::new(
+        uid.clone(),
+        object_id("public", "postgres"),
+        0,
+        Some(250_000),
+        RelationKind::Table,
+        Persistence::Permanent,
+        0,
+    );
+    rel.apply_column_action(
+        &safe_migrate::_internal::model::relation::ColumnAction::Add {
+            name: "id".to_string(),
+            data_type: Some("bigint".to_string()),
+            not_null: true,
+            default: None,
+        },
+    );
+    rel.triggers.insert("trg_touch".to_string());
+    cache.insert_baseline(uid, rel);
+    let mut state = AnalysisState::new(cache);
+
+    let v = engine
+        .analyze(
+            "CREATE FUNCTION trg_noop() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NEW; END;';
+             CREATE TRIGGER trg_touch BEFORE UPDATE ON users FOR EACH ROW EXECUTE FUNCTION trg_noop();
+             BEGIN;
+             DROP TRIGGER trg_touch ON users;
+             UPDATE users SET id = 2 WHERE id = 1;
+             COMMIT;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        v.iter()
+            .any(|viol| viol.rule_id == "dml-after-access-exclusive-lock"),
+        "DML in same transaction after DROP TRIGGER on a 250k-row table must trigger dml-after-access-exclusive-lock: {v:?}"
+    );
+}

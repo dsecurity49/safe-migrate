@@ -987,7 +987,13 @@ impl DbCache {
                         id, table_id
                     ));
                 };
-                if !matches!(relation.kind, RelationKind::Table) {
+                if !matches!(
+                    relation.kind,
+                    RelationKind::Table
+                        | RelationKind::View
+                        | RelationKind::MaterializedView
+                        | RelationKind::ForeignTable
+                ) {
                     return Err(format!(
                         "sequence '{}' ownership target '{}' is not a table",
                         id, table_id

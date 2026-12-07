@@ -234,10 +234,30 @@ impl ExprIr {
                     "random",
                     "setseed",
                     "txid_current",
+                    "txid_current_if_assigned",
                     "txid_current_snapshot",
                     "txid_snapshot_xip",
                     "txid_snapshot_xmax",
                     "txid_snapshot_xmin",
+                    "pg_current_xact_id",
+                    "pg_current_xact_id_if_assigned",
+                    "pg_current_snapshot",
+                    "pg_backend_pid",
+                    "pg_conf_load_time",
+                    "pg_postmaster_start_time",
+                    "pg_notification_queue_usage",
+                    "pg_trigger_depth",
+                    "pg_my_temp_schema",
+                    "pg_is_other_temp_schema",
+                    "pg_listening_channels",
+                    "pg_export_snapshot",
+                    "pg_sleep",
+                    "pg_sleep_for",
+                    "pg_sleep_until",
+                    "pg_try_advisory_lock",
+                    "pg_advisory_lock",
+                    "drandom",
+                    "normal_rand",
                     "nextval",
                     "currval",
                     "lastval",
@@ -261,6 +281,55 @@ impl ExprIr {
             ExprIr::Cast { expr, .. } | ExprIr::UnaryOp { expr, .. } => expr.is_volatile(),
             ExprIr::Sentinel(_) | ExprIr::Literal(_) | ExprIr::ColumnRef(_) | ExprIr::Omitted => {
                 false
+            }
+        }
+    }
+
+    /// Returns `true` when this expression calls a built-in `VOLATILE` or `STABLE` function
+    /// (which PostgreSQL forbids in index expressions, partial-index predicates, and generated columns).
+    pub(crate) fn calls_non_immutable_builtin(&self) -> bool {
+        if self.is_volatile() {
+            return true;
+        }
+        match self {
+            Self::ColumnRef(_) | Self::Literal(_) | Self::Sentinel(_) | Self::Omitted => false,
+            Self::Cast { expr, .. } | Self::UnaryOp { expr, .. } => {
+                expr.calls_non_immutable_builtin()
+            }
+            Self::BinaryOp { left, right, .. } => {
+                left.calls_non_immutable_builtin() || right.calls_non_immutable_builtin()
+            }
+            Self::FunctionCall { name, args } => {
+                let bare = name.rsplit('.').next().unwrap_or(name.as_str());
+                matches!(
+                    bare.to_ascii_lowercase().as_str(),
+                    "now"
+                        | "current_timestamp"
+                        | "current_date"
+                        | "current_time"
+                        | "localtime"
+                        | "localtimestamp"
+                        | "statement_timestamp"
+                        | "transaction_timestamp"
+                        | "current_setting"
+                        | "current_user"
+                        | "session_user"
+                        | "user"
+                        | "current_schema"
+                        | "current_schemas"
+                        | "current_database"
+                        | "current_catalog"
+                        | "inet_client_addr"
+                        | "inet_client_port"
+                        | "inet_server_addr"
+                        | "inet_server_port"
+                        | "version"
+                        | "to_char"
+                        | "to_date"
+                        | "to_timestamp"
+                        | "to_number"
+                ) || (bare.eq_ignore_ascii_case("age") && args.len() == 1)
+                    || args.iter().any(Self::calls_non_immutable_builtin)
             }
         }
     }

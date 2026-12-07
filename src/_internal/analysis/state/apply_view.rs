@@ -419,8 +419,16 @@ impl AnalysisState {
         projection_complete: bool,
         too_many_message: &str,
     ) -> Result<Vec<ViewColumn>, MutationResult> {
+        let mut seen_explicit = std::collections::HashSet::new();
+        for name in column_list {
+            if !seen_explicit.insert(name) {
+                return Err(MutationResult::conflict(format!(
+                    "column \"{name}\" specified more than once"
+                )));
+            }
+        }
         let mut columns = columns.to_vec();
-        if column_list.is_empty() || !projection_complete {
+        if !projection_complete {
             return Ok(columns);
         }
         if column_list.len() > columns.len() {
@@ -430,6 +438,15 @@ impl AnalysisState {
         }
         for (column, name) in columns.iter_mut().zip(column_list) {
             column.name = name.clone();
+        }
+        let mut seen = std::collections::HashSet::new();
+        for column in &columns {
+            if !seen.insert(&column.name) {
+                return Err(MutationResult::conflict(format!(
+                    "column \"{}\" specified more than once",
+                    column.name
+                )));
+            }
         }
         Ok(columns)
     }

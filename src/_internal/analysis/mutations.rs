@@ -1255,6 +1255,14 @@ pub(crate) enum AlterTableActionMutation {
         generation: crate::_internal::analysis::facts::ColumnGeneration,
         identity_sequence: IdentitySequenceOptionsMutation,
     },
+    DropIdentity {
+        column: String,
+        if_exists: bool,
+    },
+    SetIdentityGeneration {
+        column: String,
+        generation: crate::_internal::analysis::facts::ColumnGeneration,
+    },
     SetGeneratedExpression {
         column: String,
         expr: ExprIr,

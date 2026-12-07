@@ -1110,6 +1110,15 @@ impl AnalysisState {
                                             id, column
                                         ));
                                     }
+                                    if relation.generated_columns.contains_key(column)
+                                        || relation
+                                            .get_column(column)
+                                            .is_some_and(|c| c.generated == Some(true))
+                                    {
+                                        return Err(format!(
+                                            "cannot use generated column \"{column}\" in publication column list for \"{id}\""
+                                        ));
+                                    }
                                 }
                             }
                         }

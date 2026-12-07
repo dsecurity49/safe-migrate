@@ -233,6 +233,56 @@ impl AnalysisState {
         // baseline is incomplete; the new column is still represented in the
         // post-statement state.  Other column-targeting actions remain
         // conservative until their target list is known.
+        if alter.only && partitioned {
+            match &alter.action {
+                AlterTableActionMutation::AddColumn { .. } => {
+                    return MutationResult::conflict(
+                        "cannot add column to only the partitioned table".to_string(),
+                    );
+                }
+                AlterTableActionMutation::DropColumn { .. } => {
+                    return MutationResult::conflict(
+                        "cannot drop column from only the partitioned table".to_string(),
+                    );
+                }
+                AlterTableActionMutation::SetType { .. } => {
+                    return MutationResult::conflict(
+                        "cannot alter data type of only the partitioned table".to_string(),
+                    );
+                }
+                AlterTableActionMutation::DropNotNull { .. }
+                    if !self.local.graph.partitions_of(&alter.id).is_empty() =>
+                {
+                    return MutationResult::conflict(
+                        "cannot drop NOT NULL from only the partitioned table, when partitions exist"
+                            .to_string(),
+                    );
+                }
+                AlterTableActionMutation::SetNotNull { column } => {
+                    let partitions: Vec<ObjectId> = self
+                        .local
+                        .graph
+                        .partitions_of(&alter.id)
+                        .into_iter()
+                        .cloned()
+                        .collect();
+                    if partitions.iter().any(|pid| {
+                        self.local.relations.get(pid).is_some_and(|ov| match ov {
+                            RelationOverlay::Present(child) => {
+                                child.get_column(column).is_some_and(|c| c.is_nullable)
+                            }
+                            RelationOverlay::Dropped => false,
+                        })
+                    }) {
+                        return MutationResult::conflict(format!(
+                            "cannot set NOT NULL on only partitioned table \"{}\" when partitions lack NOT NULL on column \"{}\"",
+                            alter.id, column
+                        ));
+                    }
+                }
+                _ => {}
+            }
+        }
         if !relation_columns_known
             && matches!(
                 alter.action,
@@ -243,6 +293,8 @@ impl AnalysisState {
                     | AlterTableActionMutation::SetType { .. }
                     | AlterTableActionMutation::SetDefault { .. }
                     | AlterTableActionMutation::AddIdentity { .. }
+                    | AlterTableActionMutation::DropIdentity { .. }
+                    | AlterTableActionMutation::SetIdentityGeneration { .. }
                     | AlterTableActionMutation::SetStorage { .. }
                     | AlterTableActionMutation::SetCompression { .. }
                     | AlterTableActionMutation::SetStatistics { .. }
@@ -319,6 +371,63 @@ impl AnalysisState {
         match &alter.action {
             AlterTableActionMutation::AddColumn {
                 name,
+                default,
+                generation,
+                generated_expr,
+                ..
+            } if !relation.has_column(name)
+                && ((default.is_some()
+                    && matches!(
+                        generation,
+                        crate::_internal::analysis::facts::ColumnGeneration::GeneratedStored
+                            | crate::_internal::analysis::facts::ColumnGeneration::GeneratedVirtual
+                    ))
+                    || generated_expr.as_ref().is_some_and(|expr| {
+                        self.expr_calls_non_immutable_function(expr)
+                            || expr.referenced_columns().is_none_or(|refs| {
+                                refs.iter().any(|r| {
+                                    r == name
+                                        || !relation.has_column(r)
+                                        || relation.generated_columns.contains_key(r)
+                                })
+                            })
+                    })) =>
+            {
+                if default.is_some()
+                    && matches!(
+                        generation,
+                        crate::_internal::analysis::facts::ColumnGeneration::GeneratedStored
+                            | crate::_internal::analysis::facts::ColumnGeneration::GeneratedVirtual
+                    )
+                {
+                    return Some(MutationResult::conflict(format!(
+                        "both default and generation expression specified for column \"{name}\" of table \"{}\"",
+                        alter.id
+                    )));
+                }
+                if let Some(expr) = generated_expr {
+                    if self.expr_calls_non_immutable_function(expr) {
+                        return Some(MutationResult::conflict(format!(
+                            "generation expression for column \"{name}\" is not immutable"
+                        )));
+                    }
+                    let Some(refs) = expr.referenced_columns() else {
+                        return Some(self.unresolved_statement(EvidenceCode::UnsupportedSemantics));
+                    };
+                    if let Some(bad) = refs.iter().find(|r| {
+                        *r == name
+                            || !relation.has_column(r)
+                            || relation.generated_columns.contains_key(*r)
+                    }) {
+                        return Some(MutationResult::conflict(format!(
+                            "generated expression for '{}.{name}' references invalid column '{bad}'",
+                            alter.id
+                        )));
+                    }
+                }
+            }
+            AlterTableActionMutation::AddColumn {
+                name,
                 ty,
                 if_not_exists,
                 ..
@@ -351,11 +460,30 @@ impl AnalysisState {
                     ))
                 });
             }
+            AlterTableActionMutation::DropColumn { name, .. }
+                if relation
+                    .column_inheritance
+                    .get(name)
+                    .is_some_and(|inh| inh.parent_count > 0) =>
+            {
+                return Some(MutationResult::conflict(format!(
+                    "cannot drop inherited column \"{name}\""
+                )));
+            }
             AlterTableActionMutation::RenameColumn { from, to } => {
                 if !relation.has_column(from) {
                     return Some(MutationResult::conflict(format!(
                         "column '{}' does not exist on relation '{}'",
                         from, alter.id
+                    )));
+                }
+                if relation
+                    .column_inheritance
+                    .get(from)
+                    .is_some_and(|inh| inh.parent_count > 0)
+                {
+                    return Some(MutationResult::conflict(format!(
+                        "cannot rename inherited column \"{from}\""
                     )));
                 }
                 if relation.has_column(to) {
@@ -462,6 +590,8 @@ impl AnalysisState {
             | AlterTableActionMutation::DropNotNull { column }
             | AlterTableActionMutation::SetType { column, .. }
             | AlterTableActionMutation::SetDefault { column, .. }
+            | AlterTableActionMutation::DropIdentity { column, .. }
+            | AlterTableActionMutation::SetIdentityGeneration { column, .. }
             | AlterTableActionMutation::SetStorage { column, .. }
             | AlterTableActionMutation::SetCompression { column, .. }
             | AlterTableActionMutation::SetStatistics { column, .. }
@@ -476,6 +606,44 @@ impl AnalysisState {
                     column, alter.id
                 )));
             }
+            AlterTableActionMutation::DropIdentity { column, if_exists }
+                if !relation.identity_columns.contains_key(column) =>
+            {
+                return Some(if *if_exists {
+                    MutationResult::NoOp
+                } else {
+                    MutationResult::conflict(format!(
+                        "column \"{}\" of relation \"{}\" is not an identity column",
+                        column, alter.id
+                    ))
+                });
+            }
+            AlterTableActionMutation::SetIdentityGeneration { column, .. }
+                if !relation.identity_columns.contains_key(column) =>
+            {
+                return Some(MutationResult::conflict(format!(
+                    "column \"{}\" of relation \"{}\" is not an identity column",
+                    column, alter.id
+                )));
+            }
+            AlterTableActionMutation::DropNotNull { column }
+                if self.local.graph.edges().iter().any(|edge| {
+                    self.dependency_edge_is_current(edge)
+                        && self.local.graph.resolve_rename(&edge.dependent) == &alter.id
+                        && matches!(
+                            &edge.kind,
+                            DependencyKind::ConstraintOnRelation {
+                                is_primary: true,
+                                columns,
+                                ..
+                            } if columns.contains(column)
+                        )
+                }) =>
+            {
+                return Some(MutationResult::conflict(format!(
+                    "column \"{column}\" is in a primary key"
+                )));
+            }
             AlterTableActionMutation::SetDefault { column, .. }
             | AlterTableActionMutation::DropNotNull { column }
                 if relation.identity_columns.contains_key(column) =>
@@ -484,6 +652,32 @@ impl AnalysisState {
                     "column \"{}\" of relation \"{}\" is an identity column",
                     column, alter.id
                 )));
+            }
+            AlterTableActionMutation::SetStorage { column, mode }
+                if !mode.eq_ignore_ascii_case("PLAIN") && !mode.eq_ignore_ascii_case("DEFAULT") =>
+            {
+                if let Some(raw_dt) = relation
+                    .get_column(column)
+                    .and_then(|c| c.data_type.as_deref())
+                {
+                    let base_dt = self.unwrap_domain_base_type(raw_dt, false);
+                    let parsed = ParsedDataType::parse(&base_dt, self.builtin_types());
+                    let is_enum = self
+                        .resolve_type_reference(&base_dt)
+                        .and_then(|tid| self.local.types.get(&tid))
+                        .is_some_and(|ov| {
+                            matches!(
+                                ov,
+                                crate::_internal::model::types::TypeOverlay::Present(ts)
+                                    if matches!(ts.kind, crate::_internal::model::types::TypeKind::Enum { .. })
+                            )
+                        });
+                    if parsed.array_dimensions == 0 && (parsed.fixed_bits().is_some() || is_enum) {
+                        return Some(MutationResult::conflict(format!(
+                            "column data type {raw_dt} can only have storage PLAIN"
+                        )));
+                    }
+                }
             }
             AlterTableActionMutation::SetCompression {
                 method: Some(method),
@@ -520,13 +714,19 @@ impl AnalysisState {
                         ));
                     }
                 }
+                if self.expr_calls_non_immutable_function(expr) {
+                    return Some(MutationResult::conflict(format!(
+                        "generation expression for column \"{column}\" is not immutable"
+                    )));
+                }
                 let Some(references) = expr.referenced_columns() else {
                     return Some(self.unresolved_statement(EvidenceCode::UnsupportedSemantics));
                 };
-                if let Some(reference) = references
-                    .iter()
-                    .find(|reference| *reference == column || !relation.has_column(reference))
-                {
+                if let Some(reference) = references.iter().find(|reference| {
+                    *reference == column
+                        || !relation.has_column(reference)
+                        || relation.generated_columns.contains_key(*reference)
+                }) {
                     return Some(MutationResult::conflict(format!(
                         "generated expression for '{}.{}' references invalid column '{}'",
                         alter.id, column, reference
@@ -720,8 +920,15 @@ impl AnalysisState {
             AlterTableActionMutation::AddForeignKey {
                 constraint_name,
                 from_columns,
+                not_valid,
                 ..
             } => {
+                if *not_valid && relation.partition_type.is_some() {
+                    return Some(MutationResult::conflict(format!(
+                        "cannot add NOT VALID foreign key on partitioned table \"{}\"",
+                        alter.id
+                    )));
+                }
                 let name = constraint_name.clone().unwrap_or_else(|| {
                     self.next_generated_constraint_name_avoiding(
                         &alter.id,
@@ -748,6 +955,20 @@ impl AnalysisState {
                 columns_complete,
                 ..
             } => {
+                let has_column_facts =
+                    !self.baseline_relation_is_known(&alter.id) || !relation.columns.is_empty();
+                if has_column_facts
+                    && relation.columns_complete
+                    && *columns_complete
+                    && let Some(missing) = columns
+                        .iter()
+                        .find(|c| *c != &alter.id.name && !relation.has_column(c))
+                {
+                    return Some(MutationResult::conflict(format!(
+                        "column \"{missing}\" referenced in CHECK constraint does not exist on relation \"{}\"",
+                        alter.id
+                    )));
+                }
                 let name = constraint_name.clone().unwrap_or_else(|| {
                     self.next_generated_constraint_name_avoiding(
                         &alter.id,
@@ -773,6 +994,29 @@ impl AnalysisState {
                 columns,
                 columns_complete,
             } => {
+                if relation.partition_type.is_some()
+                    && (self.baseline_relation_is_known(&alter.id)
+                        || self.local.graph.partitions_of(&alter.id).is_empty())
+                {
+                    return Some(MutationResult::conflict(format!(
+                        "exclusion constraints are not supported on partitioned tables (\"{}\")",
+                        alter.id
+                    )));
+                }
+                let has_column_facts =
+                    !self.baseline_relation_is_known(&alter.id) || !relation.columns.is_empty();
+                if has_column_facts
+                    && relation.columns_complete
+                    && *columns_complete
+                    && let Some(missing) = columns
+                        .iter()
+                        .find(|c| *c != &alter.id.name && !relation.has_column(c))
+                {
+                    return Some(MutationResult::conflict(format!(
+                        "column \"{missing}\" referenced in EXCLUDE constraint does not exist on relation \"{}\"",
+                        alter.id
+                    )));
+                }
                 let name = constraint_name.clone().unwrap_or_else(|| {
                     let name2 = (*columns_complete).then(|| columns.join("_"));
                     self.next_generated_relation_name_avoiding(
@@ -825,6 +1069,42 @@ impl AnalysisState {
                                 column, alter.id
                             )));
                         }
+                    }
+                }
+                if relation.partition_type.is_some() {
+                    let effective_key_cols: Option<Vec<String>> = if let Some(idx_id) = using_index
+                    {
+                        self.local.graph.edges().iter().find_map(|edge| {
+                            if edge.dependent == *idx_id
+                                && let DependencyKind::IndexOnRelation { definition, .. } =
+                                    &edge.kind
+                            {
+                                Some(definition.key_column_names())
+                            } else {
+                                None
+                            }
+                        })
+                    } else {
+                        Some(columns.clone())
+                    };
+                    let kind_label = if matches!(
+                        &alter.action,
+                        AlterTableActionMutation::AddPrimaryKeyConstraint { .. }
+                    ) {
+                        "PRIMARY KEY"
+                    } else {
+                        "UNIQUE"
+                    };
+                    if let Some(eff_cols) = effective_key_cols
+                        && let Some(conflict) = Self::validate_partitioned_unique_key(
+                            &alter.id,
+                            relation.partition_by.as_deref(),
+                            &relation.partition_keys,
+                            &eff_cols,
+                            kind_label,
+                        )
+                    {
+                        return Some(conflict);
                     }
                 }
                 if matches!(
@@ -1102,6 +1382,16 @@ impl AnalysisState {
                         else {
                             unreachable!("alter target presence was checked above")
                         };
+                        if child_relation.partition_type.is_some()
+                            || parent_relation.partition_type.is_some()
+                            || self.is_partition_child(&alter.id)
+                            || self.is_partition_child(parent)
+                        {
+                            return Some(MutationResult::conflict(format!(
+                                "cannot use INHERIT with partitioned table or partition (\"{}\" / \"{}\")",
+                                alter.id, parent
+                            )));
+                        }
                         for parent_column in &parent_relation.columns {
                             let Some(child_column) = child_relation.get_column(&parent_column.name)
                             else {
@@ -1601,6 +1891,7 @@ impl AnalysisState {
         }
         let owned_sequences_for_column: Vec<ObjectId> = match &alter.action {
             AlterTableActionMutation::DropColumn { name, .. }
+            | AlterTableActionMutation::DropIdentity { column: name, .. }
             | AlterTableActionMutation::RenameColumn { from: name, .. } => self
                 .local
                 .sequences

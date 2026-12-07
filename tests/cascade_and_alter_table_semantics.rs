@@ -563,7 +563,7 @@ fn test_tablespace_access_method_rewrite() {
         .columns
         .push(safe_migrate::_internal::model::column::Column {
             name: "id".to_string(),
-            data_type: Some("integer".to_string()),
+            data_type: Some("text".to_string()),
             type_id: None,
             is_nullable: true,
             default: None,
@@ -640,7 +640,7 @@ fn set_storage_lock_advisory_is_size_independent() {
         .columns
         .push(safe_migrate::_internal::model::column::Column {
             name: "id".to_string(),
-            data_type: Some("integer".to_string()),
+            data_type: Some("text".to_string()),
             type_id: None,
             is_nullable: true,
             default: None,

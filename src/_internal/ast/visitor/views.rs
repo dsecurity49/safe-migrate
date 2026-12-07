@@ -17,23 +17,131 @@ impl AstVisitor {
                 if target.star_token().is_some() {
                     return Some(crate::_internal::analysis::facts::SelectOutputFact::AllColumns);
                 }
-                let ast::Expr::NameRef(name) = target.expr()? else {
-                    return None;
-                };
-                let source_name =
-                    Self::resolve_identifier_token(name.syntax().first_token()?.text());
-                let output_name = target
+                let explicit_alias = target
                     .as_name()
                     .and_then(|alias| alias.name())
                     .and_then(|name| name.syntax().first_token())
-                    .map(|token| Self::resolve_identifier_token(token.text()))
-                    .unwrap_or_else(|| source_name.clone());
-                Some(
-                    crate::_internal::analysis::facts::SelectOutputFact::Column {
-                        source_name,
-                        output_name,
-                    },
-                )
+                    .map(|token| Self::resolve_identifier_token(token.text()));
+                let mut expr = target.expr()?;
+                while let ast::Expr::ParenExpr(paren) = expr {
+                    expr = paren.expr()?;
+                }
+                match expr {
+                    ast::Expr::NameRef(name) => {
+                        let source_name =
+                            Self::resolve_identifier_token(name.syntax().first_token()?.text());
+                        if !Self::name_ref_is_quoted(&name)
+                            && (source_name.eq_ignore_ascii_case("true")
+                                || source_name.eq_ignore_ascii_case("false"))
+                        {
+                            return Some(
+                                crate::_internal::analysis::facts::SelectOutputFact::Typed {
+                                    output_name: explicit_alias
+                                        .unwrap_or_else(|| "bool".to_string()),
+                                    declared_type: Some("boolean".to_string()),
+                                },
+                            );
+                        }
+                        if !Self::name_ref_is_quoted(&name)
+                            && source_name.eq_ignore_ascii_case("null")
+                        {
+                            return Some(
+                                crate::_internal::analysis::facts::SelectOutputFact::Typed {
+                                    output_name: explicit_alias
+                                        .unwrap_or_else(|| "?column?".to_string()),
+                                    declared_type: Some("text".to_string()),
+                                },
+                            );
+                        }
+                        let output_name = explicit_alias.unwrap_or_else(|| source_name.clone());
+                        Some(
+                            crate::_internal::analysis::facts::SelectOutputFact::Column {
+                                source_name,
+                                output_name,
+                            },
+                        )
+                    }
+                    ast::Expr::CastExpr(cast) => {
+                        let declared_type = cast.ty().map(|t| t.syntax().text().to_string());
+                        let mut inner = cast.expr();
+                        while let Some(ast::Expr::ParenExpr(p)) = inner {
+                            inner = p.expr();
+                        }
+                        let derived_name = match inner {
+                            Some(ast::Expr::NameRef(n)) => {
+                                let raw = n
+                                    .syntax()
+                                    .first_token()
+                                    .map(|t| Self::resolve_identifier_token(t.text()));
+                                match raw.as_deref() {
+                                    Some(s)
+                                        if !Self::name_ref_is_quoted(&n)
+                                            && (s.eq_ignore_ascii_case("null")
+                                                || s.eq_ignore_ascii_case("true")
+                                                || s.eq_ignore_ascii_case("false")) =>
+                                    {
+                                        None
+                                    }
+                                    _ => raw,
+                                }
+                            }
+                            Some(ast::Expr::FieldExpr(fe)) => fe
+                                .field()
+                                .and_then(|f| f.syntax().first_token())
+                                .map(|t| Self::resolve_identifier_token(t.text())),
+                            _ => None,
+                        }
+                        .or_else(|| {
+                            cast.ty()
+                                .and_then(|ty| ty.path_ref())
+                                .and_then(|pr| pr.unqualified_segment())
+                                .map(|seg| Self::resolve_identifier_token(seg.text()))
+                        })
+                        .unwrap_or_else(|| "?column?".to_string());
+                        Some(crate::_internal::analysis::facts::SelectOutputFact::Typed {
+                            output_name: explicit_alias.unwrap_or(derived_name),
+                            declared_type,
+                        })
+                    }
+                    ast::Expr::Literal(lit) => {
+                        let raw = lit.syntax().text().to_string();
+                        let trimmed = raw.trim();
+                        let declared_type = if trimmed.eq_ignore_ascii_case("true")
+                            || trimmed.eq_ignore_ascii_case("false")
+                        {
+                            Some("boolean".to_string())
+                        } else if trimmed.eq_ignore_ascii_case("null")
+                            || trimmed.starts_with('\'')
+                            || trimmed.starts_with("E\'")
+                            || trimmed.starts_with("e\'")
+                            || (trimmed.starts_with('$')
+                                && trimmed.ends_with('$')
+                                && trimmed.len() >= 2)
+                        {
+                            Some("text".to_string())
+                        } else if trimmed.chars().all(|c| c.is_ascii_digit() || c == '_') {
+                            Some("integer".to_string())
+                        } else if trimmed.chars().all(|c| {
+                            c.is_ascii_digit() || matches!(c, '.' | 'e' | 'E' | '+' | '-' | '_')
+                        }) {
+                            Some("numeric".to_string())
+                        } else {
+                            None
+                        };
+                        let default_name = if trimmed.eq_ignore_ascii_case("true")
+                            || trimmed.eq_ignore_ascii_case("false")
+                        {
+                            "bool".to_string()
+                        } else {
+                            "?column?".to_string()
+                        };
+                        Some(crate::_internal::analysis::facts::SelectOutputFact::Typed {
+                            output_name: explicit_alias.unwrap_or(default_name),
+                            declared_type,
+                        })
+                    }
+                    _ => None,
+                }
             })
             .collect::<Option<Vec<_>>>()
     }
@@ -43,9 +151,22 @@ impl AstVisitor {
     pub(super) fn extract_create_view(node: &CreateView) -> Option<StatementFact> {
         let path = node.view()?.path()?;
         let query = node.query();
+        let is_fromless_select = matches!(
+            &query,
+            Some(ast::SelectVariant::Select(select)) if select.from_clause().is_none()
+        );
         let (select_source, select_outputs) = Self::extract_single_source_projection(query.clone());
         let projection_was_complete = select_outputs.is_some();
         let select_outputs = select_outputs.unwrap_or_default();
+        let fromless_complete = is_fromless_select
+            && projection_was_complete
+            && !select_outputs.is_empty()
+            && select_outputs.iter().all(|o| {
+                matches!(
+                    o,
+                    crate::_internal::analysis::facts::SelectOutputFact::Typed { .. }
+                )
+            });
         let mut options = node
             .with_params()
             .and_then(|params| params.attribute_list())
@@ -83,7 +204,8 @@ impl AstVisitor {
             updatability: outcome.with_aggregates,
             updatability_without_aggregates: outcome.without_aggregates,
             aggregate_candidates: outcome.aggregate_candidates,
-            select_projection_complete: select_source.is_some() && projection_was_complete,
+            select_projection_complete: (select_source.is_some() && projection_was_complete)
+                || fromless_complete,
             select_outputs,
             select_source,
             select_source_name: outcome.select_source_name,
@@ -1264,9 +1386,23 @@ impl AstVisitor {
         node: &CreateMaterializedView,
     ) -> Option<StatementFact> {
         let path = node.view()?.path()?;
-        let (select_source, select_outputs) = Self::extract_single_source_projection(node.query());
+        let query = node.query();
+        let is_fromless_select = matches!(
+            &query,
+            Some(ast::SelectVariant::Select(select)) if select.from_clause().is_none()
+        );
+        let (select_source, select_outputs) = Self::extract_single_source_projection(query);
         let projection_was_complete = select_outputs.is_some();
         let select_outputs = select_outputs.unwrap_or_default();
+        let fromless_complete = is_fromless_select
+            && projection_was_complete
+            && !select_outputs.is_empty()
+            && select_outputs.iter().all(|o| {
+                matches!(
+                    o,
+                    crate::_internal::analysis::facts::SelectOutputFact::Typed { .. }
+                )
+            });
         Some(StatementFact::CreateMaterializedView {
             name: Self::path_to_qualified_name(&path)?,
             depends_on: Self::extract_view_dependencies(node.syntax()),
@@ -1299,7 +1435,8 @@ impl AstVisitor {
                 .and_then(|params| params.attribute_list())
                 .map(|attribute_list| Self::extract_attribute_list(Some(attribute_list)))
                 .unwrap_or_default(),
-            select_projection_complete: select_source.is_some() && projection_was_complete,
+            select_projection_complete: (select_source.is_some() && projection_was_complete)
+                || fromless_complete,
             select_outputs,
             select_source,
             routines: Self::extract_view_routines(node.syntax()),

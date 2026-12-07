@@ -533,7 +533,13 @@ impl AstVisitor {
                 }
                 let is_shadowable =
                     cte_names.contains(&col_name) || binding_aliases.contains(&col_name);
-                if !scope.unknown && scope.bindings.len() == 1 {
+                let effective_unqualified_bindings = scope
+                    .bindings
+                    .iter()
+                    .enumerate()
+                    .filter(|(idx, b)| !(*idx > 0 && b.alias == "excluded"))
+                    .count();
+                if !scope.unknown && effective_unqualified_bindings == 1 {
                     let Some(ref b_qname) = scope.bindings[0].relation else {
                         continue;
                     };
@@ -557,6 +563,9 @@ impl AstVisitor {
                         relations.push(rel_fact);
                     }
                 } else {
+                    if is_shadowable {
+                        continue;
+                    }
                     for (idx, binding) in scope.bindings.iter().enumerate() {
                         let Some(ref b_qname) = binding.relation else {
                             let rel_fact = RoutineRelationReferenceFact {
@@ -584,11 +593,11 @@ impl AstVisitor {
                         }
                         let mapped = binding.map_column(&col_name);
                         let col_expr = if let Some(pos) = mapped.strip_prefix("\0@") {
-                            format!("\0?*{col_name}\0@{pos}")
+                            format!("\0?*{idx}:{col_name}\0@{pos}")
                         } else if let Some(offset_rest) = mapped.strip_prefix("\0>") {
-                            format!("\0?*{col_name}\0>{offset_rest}")
+                            format!("\0?*{idx}:{col_name}\0>{offset_rest}")
                         } else {
-                            format!("\0?*{mapped}")
+                            format!("\0?*{idx}:{mapped}")
                         };
                         let rel_fact = RoutineRelationReferenceFact {
                             relation: b_qname.clone(),
@@ -933,6 +942,15 @@ impl AstVisitor {
         }
         let multi_table_scope = scope.bindings.len() > 1 || scope.unknown;
         let mut referenced_relations = Vec::new();
+        let mut seen_aliases = HashSet::new();
+        for b in &scope.bindings {
+            if !b.alias.is_empty() && !seen_aliases.insert(b.alias.clone()) {
+                referenced_relations.push(RoutineRelationReferenceFact {
+                    relation: rel_qname.clone(),
+                    column: Some(format!("\0dup_alias:{}", b.alias)),
+                });
+            }
+        }
         Self::collect_scoped_dml_expr_columns(
             update.syntax(),
             &rel_qname,
@@ -1036,6 +1054,15 @@ impl AstVisitor {
         }
         let multi_table_scope = scope.bindings.len() > 1 || scope.unknown;
         let mut referenced_relations = Vec::new();
+        let mut seen_aliases = HashSet::new();
+        for b in &scope.bindings {
+            if !b.alias.is_empty() && !seen_aliases.insert(b.alias.clone()) {
+                referenced_relations.push(RoutineRelationReferenceFact {
+                    relation: rel_qname.clone(),
+                    column: Some(format!("\0dup_alias:{}", b.alias)),
+                });
+            }
+        }
         Self::collect_scoped_dml_expr_columns(
             delete.syntax(),
             &rel_qname,

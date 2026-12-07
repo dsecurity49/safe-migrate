@@ -539,6 +539,110 @@ impl AnalysisState {
         use crate::_internal::analysis::expr_visitor::ExprVisitor;
         use crate::_internal::model::index::IndexKeyKind;
         let resolved_table = self.local.graph.resolve_rename(table_id).clone();
+        if let Some(RelationOverlay::Present(rel)) = self.local.relations.get(&resolved_table)
+            && rel.partition_type.is_some()
+        {
+            if let Some((part_cols, _)) =
+                Self::parse_partition_key_items(rel.partition_by.as_deref(), &rel.partition_keys)
+                && part_cols.iter().any(|c| c == column)
+            {
+                return Some(MutationResult::conflict(format!(
+                    "cannot alter type of column \"{column}\" because it is part of the partition key of relation \"{resolved_table}\""
+                )));
+            }
+            if let Some(ref pb) = rel.partition_by
+                && let Some(ir) = ExprVisitor::parse_expression_preserving_partials(pb)
+                && Self::expr_ir_references_column(&ir, &resolved_table.name, column)
+            {
+                return Some(MutationResult::conflict(format!(
+                    "cannot alter type of column \"{column}\" because it is part of the partition key of relation \"{resolved_table}\""
+                )));
+            }
+        }
+        let canonical_target_ty =
+            crate::_internal::analysis::resolver::Resolver::normalize_function_arg_type(
+                new_ty,
+                self.builtin_types(),
+            )
+            .render();
+        let base_target_ty = self.unwrap_domain_to_base(canonical_target_ty);
+        let fk_type_family = |raw: &str| -> String {
+            let trimmed = raw
+                .split('(')
+                .next()
+                .unwrap_or(raw)
+                .trim()
+                .to_ascii_lowercase();
+            match trimmed.as_str() {
+                "smallint" | "int2" | "integer" | "int4" | "int" | "bigint" | "int8" => {
+                    "int_family".to_string()
+                }
+                "text" | "varchar" | "character varying" | "bpchar" | "char" | "character"
+                | "name" => "str_family".to_string(),
+                "real" | "float4" | "double precision" | "float8" => "float_family".to_string(),
+                "timestamp"
+                | "timestamp without time zone"
+                | "timestamptz"
+                | "timestamp with time zone" => "ts_family".to_string(),
+                other => other.to_string(),
+            }
+        };
+        let new_fk_family = fk_type_family(&base_target_ty);
+        for edge in self.local.graph.edges() {
+            if !self.dependency_edge_is_current(edge) {
+                continue;
+            }
+            let DependencyKind::ForeignKey {
+                from_columns,
+                to_columns,
+                ..
+            } = &edge.kind
+            else {
+                continue;
+            };
+            let dep_table = self.local.graph.resolve_rename(&edge.dependent);
+            let ref_table = self.local.graph.resolve_rename(&edge.referenced);
+            if dep_table != &resolved_table && ref_table != &resolved_table {
+                continue;
+            }
+            for (from_col, to_col) in from_columns.iter().zip(to_columns.iter()) {
+                let other_lookup = if dep_table == &resolved_table && from_col == column {
+                    if ref_table == &resolved_table && to_col == column {
+                        None
+                    } else {
+                        Some((ref_table, to_col.as_str()))
+                    }
+                } else if ref_table == &resolved_table && to_col == column {
+                    Some((dep_table, from_col.as_str()))
+                } else {
+                    None
+                };
+                if let Some((other_tbl, other_col)) = other_lookup
+                    && let Some(RelationOverlay::Present(other_rel)) =
+                        self.local.relations.get(other_tbl)
+                    && let Some(other_raw_ty) = other_rel
+                        .get_column(other_col)
+                        .and_then(|c| c.data_type.as_deref())
+                {
+                    let other_canonical =
+                        crate::_internal::analysis::resolver::Resolver::normalize_function_arg_type(
+                            other_raw_ty,
+                            self.builtin_types(),
+                        )
+                        .render();
+                    let other_base = self.unwrap_domain_to_base(other_canonical);
+                    let other_family = fk_type_family(&other_base);
+                    if !new_fk_family.is_empty()
+                        && !other_family.is_empty()
+                        && new_fk_family != other_family
+                    {
+                        return Some(MutationResult::conflict(format!(
+                            "foreign key constraint cannot be implemented between \"{new_ty}\" and \"{other_raw_ty}\""
+                        )));
+                    }
+                }
+            }
+        }
         let mut has_unknown_view_dep = false;
         let mut dependent_exprs = Vec::new();
         let mut predicate_exprs = Vec::new();

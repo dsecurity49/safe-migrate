@@ -556,3 +556,184 @@ fn unvalidated_check_does_not_make_set_not_null_fast() {
         "an unvalidated CHECK cannot prove the column has no nulls: {violations:?}"
     );
 }
+
+#[test]
+fn validated_compound_and_check_makes_set_not_null_fast() {
+    let engine = setup_engine();
+    let mut state = AnalysisState::new(cache_with_nullable_note(
+        true,
+        "((note IS NOT NULL) AND (note <> ''::text))",
+    ));
+    let violations = engine
+        .analyze(
+            "ALTER TABLE check_not_null ALTER COLUMN note SET NOT NULL;",
+            &mut state,
+        )
+        .expect("Squawk should parse SET NOT NULL");
+
+    assert!(
+        !violations
+            .iter()
+            .any(|v| v.reason.contains("Synchronous SET NOT NULL")),
+        "a validated compound CHECK (note IS NOT NULL AND ...) makes SET NOT NULL metadata-only: {violations:?}"
+    );
+}
+
+#[test]
+fn foreign_key_on_known_empty_child_table_does_not_halt_for_large_parent() {
+    let engine = setup_engine();
+    let mut cache = synced_cache();
+
+    let parent_id = object_id("public", "users");
+    let mut parent = RelationState::new(
+        parent_id.clone(),
+        ObjectId::new("public", "postgres"),
+        0,
+        Some(250_000),
+        RelationKind::Table,
+        Persistence::Permanent,
+        0,
+    );
+    parent.columns.push(Column::migration_created(
+        "id".to_string(),
+        Some("bigint".to_string()),
+        false,
+        None,
+    ));
+    cache.insert_baseline(parent_id.clone(), parent);
+    cache.constraints.push(ConstraintState {
+        table_id: parent_id,
+        name: "users_pkey".to_string(),
+        kind: ConstraintKind::PrimaryKey,
+        validated: true,
+        definition: None,
+        backing_index: None,
+    });
+
+    let child_id = object_id("public", "audit_logs");
+    let mut child = RelationState::new(
+        child_id.clone(),
+        ObjectId::new("public", "postgres"),
+        0,
+        Some(0),
+        RelationKind::Table,
+        Persistence::Permanent,
+        0,
+    );
+    child.columns.push(Column::migration_created(
+        "user_id".to_string(),
+        Some("bigint".to_string()),
+        false,
+        None,
+    ));
+    cache.insert_baseline(child_id, child);
+
+    let mut state = AnalysisState::new(cache);
+    let violations = engine
+        .analyze(
+            "ALTER TABLE audit_logs ADD CONSTRAINT fk_audit_user FOREIGN KEY (user_id) REFERENCES users(id);",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        !violations.iter().any(|v| v.rule_id == "blocking-constraint"
+            && matches!(
+                v.tier,
+                safe_migrate::_internal::report::violations::ViolationTier::Tier1
+                    | safe_migrate::_internal::report::violations::ViolationTier::Tier2
+            )),
+        "0-row child table FK validation must not inherit 250k parent row count: {violations:?}"
+    );
+}
+
+#[test]
+fn attach_partition_with_prevalidated_bound_check_skips_child_scan() {
+    let engine = setup_engine();
+    let mut cache = synced_cache();
+
+    let parent_id = object_id("public", "events");
+    let mut parent = RelationState::new(
+        parent_id.clone(),
+        ObjectId::new("public", "postgres"),
+        0,
+        Some(0),
+        RelationKind::Table,
+        Persistence::Permanent,
+        0,
+    );
+    parent.partition_type = Some("RANGE".to_string());
+    parent.partition_by = Some("PARTITION BY RANGE (created_at)".to_string());
+    parent.columns.push(Column::migration_created(
+        "created_at".to_string(),
+        Some("date".to_string()),
+        false,
+        None,
+    ));
+    cache.insert_baseline(parent_id, parent);
+
+    let child_id = object_id("public", "events_2027");
+    let mut child = RelationState::new(
+        child_id.clone(),
+        ObjectId::new("public", "postgres"),
+        0,
+        Some(100_000),
+        RelationKind::Table,
+        Persistence::Permanent,
+        0,
+    );
+    child.columns.push(Column::migration_created(
+        "created_at".to_string(),
+        Some("date".to_string()),
+        false,
+        None,
+    ));
+    cache.insert_baseline(child_id.clone(), child);
+    cache.constraints.push(ConstraintState {
+        table_id: child_id,
+        name: "events_2027_bound_ok".to_string(),
+        kind: ConstraintKind::Check,
+        validated: true,
+        definition: Some(
+            "((created_at IS NOT NULL) AND (created_at >= '2027-01-01'::date) AND (created_at < '2028-01-01'::date))".to_string(),
+        ),
+        backing_index: None,
+    });
+
+    let mut state = AnalysisState::new(cache);
+    let violations = engine
+        .analyze(
+            "ALTER TABLE events ATTACH PARTITION events_2027 FOR VALUES FROM ('2027-01-01') TO ('2028-01-01');",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        !violations
+            .iter()
+            .any(|v| v.rule_id == "blocking-partition-mutation" && v.reason.contains("events_2027")),
+        "validated partition-bound CHECK on child must skip child partition scan: {violations:?}"
+    );
+}
+
+#[test]
+fn conflicted_mutations_suppress_secondary_risk_rules() {
+    let engine = setup_engine();
+    let mut state = setup_state();
+    let violations = engine
+        .analyze(
+            "CREATE TABLE t (id bigint PRIMARY KEY);
+             CREATE VIEW v AS SELECT id FROM t;
+             CREATE INDEX idx_on_v ON v (id);",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        violations.iter().any(|v| v.rule_id == "chain-conflict"),
+        "indexing a view must emit chain-conflict: {violations:?}"
+    );
+    assert!(
+        !violations
+            .iter()
+            .any(|v| v.rule_id == "require-concurrent-index" && v.object_name.contains("idx_on_v")),
+        "conflicted CREATE INDEX must not also emit require-concurrent-index: {violations:?}"
+    );
+}

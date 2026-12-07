@@ -370,6 +370,29 @@ impl AnalysisState {
                     column_state.is_nullable = false;
                 }
             }
+            AlterTableActionMutation::DropIdentity { column, .. } => {
+                rel.identity_columns.remove(column);
+                if let Some(column_state) =
+                    rel.columns.iter_mut().find(|state| state.name == *column)
+                {
+                    column_state.default = None;
+                    column_state.default_expr_text = None;
+                }
+            }
+            AlterTableActionMutation::SetIdentityGeneration { column, generation } => {
+                rel.identity_columns.insert(
+                    column.clone(),
+                    match generation {
+                        crate::_internal::analysis::facts::ColumnGeneration::IdentityAlways => {
+                            crate::_internal::model::relation::IdentityGeneration::Always
+                        }
+                        crate::_internal::analysis::facts::ColumnGeneration::IdentityByDefault => {
+                            crate::_internal::model::relation::IdentityGeneration::ByDefault
+                        }
+                        _ => unreachable!("SET GENERATED carries an identity generation"),
+                    },
+                );
+            }
             AlterTableActionMutation::SetStorage { column, mode } => {
                 rel.apply_column_action(&ColumnAction::SetStorage {
                     name: column.clone(),
@@ -1598,7 +1621,41 @@ impl AnalysisState {
                     });
                 }
             }
+            AlterTableActionMutation::DropIdentity { column, .. } => {
+                for descendant in self.partition_descendants(&alter.id) {
+                    self.snapshot_relation(&descendant);
+                    if let Some(RelationOverlay::Present(child)) =
+                        self.local.relations.get_mut(&descendant)
+                    {
+                        child.identity_columns.remove(column);
+                        if let Some(c) = child.columns.iter_mut().find(|c| c.name == *column) {
+                            c.default = None;
+                            c.default_expr_text = None;
+                        }
+                    }
+                }
+                for sequence_id in owned_sequences_for_column {
+                    self.snapshot_sequence(&sequence_id);
+                    self.local
+                        .sequences
+                        .insert(sequence_id.clone(), SequenceOverlay::Dropped);
+                    self.snapshot_graph_full();
+                    self.local.graph.retain_edges(|edge| {
+                        !(matches!(edge.kind, DependencyKind::SequenceOwnedBy { .. })
+                            && edge.dependent == sequence_id)
+                    });
+                }
+            }
             AlterTableActionMutation::RenameColumn { from, to } => {
+                if self.local.relations.get(&alter.id).is_some_and(|ov| {
+                    matches!(
+                        ov,
+                        RelationOverlay::Present(r)
+                            if matches!(r.kind, RelationKind::View | RelationKind::MaterializedView)
+                    )
+                }) {
+                    self.taint(EvidenceCode::UnsupportedSemantics, EvidenceScope::Chain);
+                }
                 self.snapshot_graph_full();
                 let resolved_table = self.local.graph.resolve_rename(&alter.id).clone();
                 self.local

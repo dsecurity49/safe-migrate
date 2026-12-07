@@ -814,6 +814,45 @@ impl AstVisitor {
                     identity_sequence: Box::new(identity_sequence),
                 })
             }
+            AlterColumnOption::DropIdentity(drop_identity) => {
+                Some(AlterTableActionFact::DropIdentity {
+                    column: col_name,
+                    if_exists: drop_identity.if_exists().is_some(),
+                })
+            }
+            AlterColumnOption::SetGenerated(set_generated) => {
+                let generation = match set_generated.generated_when()? {
+                    ast::GeneratedWhen::GeneratedAlways(_) => {
+                        crate::_internal::analysis::facts::ColumnGeneration::IdentityAlways
+                    }
+                    ast::GeneratedWhen::GeneratedByDefault(_) => {
+                        crate::_internal::analysis::facts::ColumnGeneration::IdentityByDefault
+                    }
+                };
+                Some(AlterTableActionFact::SetIdentityGeneration {
+                    column: col_name,
+                    generation,
+                })
+            }
+            AlterColumnOption::SetGeneratedOptions(opts) => {
+                let mut generation = None;
+                for item in opts.set_generated_options() {
+                    if let ast::SetGeneratedOption::SetGenerated(set_generated) = item {
+                        generation = Some(match set_generated.generated_when()? {
+                            ast::GeneratedWhen::GeneratedAlways(_) => {
+                                crate::_internal::analysis::facts::ColumnGeneration::IdentityAlways
+                            }
+                            ast::GeneratedWhen::GeneratedByDefault(_) => {
+                                crate::_internal::analysis::facts::ColumnGeneration::IdentityByDefault
+                            }
+                        });
+                    }
+                }
+                Some(AlterTableActionFact::SetIdentityGeneration {
+                    column: col_name,
+                    generation: generation?,
+                })
+            }
             AlterColumnOption::SetExpression(se) => Some(AlterTableActionFact::SetExpression {
                 column: col_name,
                 expression_sql: se.expr()?.syntax().text().to_string(),

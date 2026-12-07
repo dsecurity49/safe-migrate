@@ -790,6 +790,7 @@ impl AnalysisState {
                 statement_snapshot_ids: HashSet::new(),
                 transaction_aborted: false,
                 pending_validation: HashSet::new(),
+                compound_alter_access_exclusive_targets: HashSet::new(),
                 generation_counter: 0,
             },
         };

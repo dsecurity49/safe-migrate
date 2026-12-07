@@ -784,10 +784,35 @@ impl AnalysisState {
     }
 
     /// Create or replace a function, enforcing replacement identity rules.
+    pub(super) fn validate_input_parameter_default_order(
+        params: &[crate::_internal::analysis::facts::ParamFact],
+    ) -> Option<MutationResult> {
+        let mut seen_input_default = false;
+        for param in params {
+            if matches!(
+                param.mode,
+                ParamModeFact::In | ParamModeFact::InOut | ParamModeFact::Variadic
+            ) {
+                if param.default.is_some() {
+                    seen_input_default = true;
+                } else if seen_input_default {
+                    return Some(MutationResult::conflict(
+                        "input parameters after one with a default value must also have defaults"
+                            .to_string(),
+                    ));
+                }
+            }
+        }
+        None
+    }
+
     pub(super) fn apply_create_function(
         &mut self,
         function: &CreateFunctionMutation,
     ) -> MutationResult {
+        if let Some(conflict) = Self::validate_input_parameter_default_order(&function.params) {
+            return conflict;
+        }
         if let Err(result) = self.ensure_creation_target(&function.id) {
             return result;
         }
@@ -1486,6 +1511,9 @@ impl AnalysisState {
         &mut self,
         procedure: &CreateProcedureMutation,
     ) -> MutationResult {
+        if let Some(conflict) = Self::validate_input_parameter_default_order(&procedure.params) {
+            return conflict;
+        }
         if let Err(result) = self.ensure_creation_target(&procedure.id) {
             return result;
         }

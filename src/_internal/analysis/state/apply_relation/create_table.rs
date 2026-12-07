@@ -214,6 +214,18 @@ impl AnalysisState {
             let Some(RelationOverlay::Present(parent)) = self.local.relations.get(parent_id) else {
                 return Err(self.unresolved(EvidenceCode::UnknownObjectState));
             };
+            if create.partition_strategy.is_some() {
+                return Err(MutationResult::conflict(format!(
+                    "cannot create partitioned table \"{}\" as inheritance child of \"{}\"",
+                    create.id, parent_id
+                )));
+            }
+            if parent.partition_type.is_some() || self.is_partition_child(parent_id) {
+                return Err(MutationResult::conflict(format!(
+                    "cannot inherit from partitioned table or partition \"{}\"",
+                    parent_id
+                )));
+            }
             sources_complete &= parent.columns_complete;
             for column in &parent.columns {
                 // Two parents may contribute the same column; PostgreSQL keeps
@@ -869,17 +881,53 @@ impl AnalysisState {
                 }
             }
         }
+        let declared_generated_names: HashSet<&str> = create
+            .columns
+            .iter()
+            .filter(|c| {
+                matches!(
+                    c.generation,
+                    crate::_internal::analysis::facts::ColumnGeneration::GeneratedStored
+                        | crate::_internal::analysis::facts::ColumnGeneration::GeneratedVirtual
+                )
+            })
+            .map(|c| c.name.as_str())
+            .collect();
         for column in &create.columns {
+            if column.default.is_some()
+                && matches!(
+                    column.generation,
+                    crate::_internal::analysis::facts::ColumnGeneration::GeneratedStored
+                        | crate::_internal::analysis::facts::ColumnGeneration::GeneratedVirtual
+                )
+            {
+                return Err(MutationResult::conflict(format!(
+                    "both default and generation expression specified for column \"{}\" of table \"{}\"",
+                    column.name, create.id
+                )));
+            }
             let Some(expr) = &column.generated_expr else {
                 continue;
             };
+            if self.expr_calls_non_immutable_function(expr) {
+                return Err(MutationResult::conflict(format!(
+                    "generation expression for column \"{}\" is not immutable",
+                    column.name
+                )));
+            }
             let Some(references) = expr.referenced_columns() else {
                 return Err(self.unresolved_statement(EvidenceCode::UnsupportedSemantics));
             };
-            if let Some(reference) = references
-                .iter()
-                .find(|reference| *reference == &column.name || !column_names.contains(*reference))
-            {
+            if let Some(reference) = references.iter().find(|reference| {
+                *reference == &column.name
+                    || !column_names.contains(*reference)
+                    || declared_generated_names.contains(reference.as_str())
+                    || inherited_generated_columns.contains_key(*reference)
+                    || sources
+                        .like_generated_columns
+                        .iter()
+                        .any(|(gcol, _)| gcol == *reference)
+            }) {
                 return Err(MutationResult::conflict(format!(
                     "generated expression for '{}.{}' references invalid column '{}'",
                     create.id, column.name, reference
@@ -901,13 +949,84 @@ impl AnalysisState {
                 "multiple primary keys for table are not allowed".to_string(),
             ));
         }
+        if create.partition_strategy.is_some() {
+            for column in &create.columns {
+                if column.is_primary_key
+                    && let Some(conflict) = Self::validate_partitioned_unique_key(
+                        &create.id,
+                        create.partition_by.as_deref(),
+                        &create.partition_keys,
+                        std::slice::from_ref(&column.name),
+                        "PRIMARY KEY",
+                    )
+                {
+                    return Err(conflict);
+                }
+                if column.is_unique
+                    && let Some(conflict) = Self::validate_partitioned_unique_key(
+                        &create.id,
+                        create.partition_by.as_deref(),
+                        &create.partition_keys,
+                        std::slice::from_ref(&column.name),
+                        "UNIQUE",
+                    )
+                {
+                    return Err(conflict);
+                }
+            }
+        }
         for constraint in &create.table_constraints {
-            let columns = match constraint {
-                TableConstraintFact::PrimaryKey { columns, .. }
-                | TableConstraintFact::Unique { columns, .. } => columns,
-                TableConstraintFact::Check { .. } | TableConstraintFact::Exclude { .. } => {
+            match constraint {
+                TableConstraintFact::Check {
+                    columns,
+                    columns_complete,
+                    ..
+                } => {
+                    if *columns_complete
+                        && sources.sources_complete
+                        && !create.as_select
+                        && let Some(missing) = columns
+                            .iter()
+                            .find(|c| *c != &create.id.name && !column_names.contains(*c))
+                    {
+                        return Err(MutationResult::conflict(format!(
+                            "column \"{missing}\" referenced in CHECK constraint does not exist on relation \"{}\"",
+                            create.id
+                        )));
+                    }
                     continue;
                 }
+                TableConstraintFact::Exclude {
+                    columns,
+                    columns_complete,
+                    ..
+                } => {
+                    if create.partition_strategy.is_some() {
+                        return Err(MutationResult::conflict(format!(
+                            "exclusion constraints are not supported on partitioned tables (\"{}\")",
+                            create.id
+                        )));
+                    }
+                    if *columns_complete
+                        && sources.sources_complete
+                        && !create.as_select
+                        && let Some(missing) = columns
+                            .iter()
+                            .find(|c| *c != &create.id.name && !column_names.contains(*c))
+                    {
+                        return Err(MutationResult::conflict(format!(
+                            "column \"{missing}\" referenced in EXCLUDE constraint does not exist on relation \"{}\"",
+                            create.id
+                        )));
+                    }
+                    continue;
+                }
+                TableConstraintFact::PrimaryKey { .. } | TableConstraintFact::Unique { .. } => {}
+            }
+            let (columns, kind_label) = match constraint {
+                TableConstraintFact::PrimaryKey { columns, .. } => (columns, "PRIMARY KEY"),
+                TableConstraintFact::Unique { columns, .. } => (columns, "UNIQUE"),
+                _ => unreachable!(),
             };
             if columns.is_empty() {
                 return Err(MutationResult::conflict(
@@ -928,6 +1047,17 @@ impl AnalysisState {
                         column, create.id
                     )));
                 }
+            }
+            if create.partition_strategy.is_some()
+                && let Some(conflict) = Self::validate_partitioned_unique_key(
+                    &create.id,
+                    create.partition_by.as_deref(),
+                    &create.partition_keys,
+                    columns,
+                    kind_label,
+                )
+            {
+                return Err(conflict);
             }
         }
 

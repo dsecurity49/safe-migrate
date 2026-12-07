@@ -632,7 +632,9 @@ fn alter_table_action_permits(
             table || partitioned_table || (using_index.is_none() && foreign)
         }
         Action::SetDefault { .. } => table || partitioned_table || view || foreign,
-        Action::AddIdentity { .. } => table || partitioned_table,
+        Action::AddIdentity { .. }
+        | Action::DropIdentity { .. }
+        | Action::SetIdentityGeneration { .. } => table || partitioned_table,
         Action::SetColumnOptions { .. }
         | Action::ResetColumnOptions { .. }
         | Action::SetStorage { .. } => table || partitioned_table || matview || foreign,
@@ -691,6 +693,36 @@ impl AnalysisState {
                 format!("truncated relation '{}' is not a table", target.id),
             ) {
                 return result;
+            }
+        }
+        if !truncate.cascade {
+            let mut truncated_set = HashSet::new();
+            for target in &truncate.targets {
+                let resolved = self.local.graph.resolve_rename(&target.id).clone();
+                truncated_set.insert(resolved.clone());
+                if !target.only {
+                    for desc in self.inherited_descendants(&target.id) {
+                        truncated_set.insert(self.local.graph.resolve_rename(&desc).clone());
+                    }
+                    for desc in self.partition_descendants(&target.id) {
+                        truncated_set.insert(self.local.graph.resolve_rename(&desc).clone());
+                    }
+                }
+            }
+            for edge in self.local.graph.edges() {
+                if !self.dependency_edge_is_current(edge) {
+                    continue;
+                }
+                if matches!(edge.kind, DependencyKind::ForeignKey { .. }) {
+                    let referenced = self.local.graph.resolve_rename(&edge.referenced);
+                    let dependent = self.local.graph.resolve_rename(&edge.dependent);
+                    if truncated_set.contains(referenced) && !truncated_set.contains(dependent) {
+                        return MutationResult::conflict(format!(
+                            "cannot truncate a table referenced in a foreign key constraint: table \"{}\" references \"{}\"",
+                            dependent, referenced
+                        ));
+                    }
+                }
             }
         }
         // Row contents are runtime data rather than schema catalog state. A

@@ -35,6 +35,11 @@ pub(crate) fn for_mutation(
                 }
                 AlterTableActionMutation::AttachPartition { child, .. } => {
                     reads.relations.insert(child.clone());
+                    for (table_id, name) in state.local.constraints.keys() {
+                        if table_id == child {
+                            reads.constraints.insert((table_id.clone(), name.clone()));
+                        }
+                    }
                     for relation in state.partition_scan_relations(child) {
                         reads.relations.insert(relation);
                     }
@@ -42,6 +47,16 @@ pub(crate) fn for_mutation(
                         reads.relations.insert(default.clone());
                         for relation in state.partition_scan_relations(&default) {
                             reads.relations.insert(relation);
+                        }
+                    }
+                }
+                AlterTableActionMutation::AddPrimaryKeyConstraint {
+                    using_index: Some(_),
+                    ..
+                } => {
+                    for (table_id, name) in state.local.constraints.keys() {
+                        if table_id == &alter.id {
+                            reads.constraints.insert((table_id.clone(), name.clone()));
                         }
                     }
                 }
@@ -236,24 +251,42 @@ pub(crate) fn for_mutation(
         Mutation::AlterStatistics(_) | Mutation::DropStatistics(_) => {
             reads.relations.require_all();
         }
+        Mutation::CreatePolicy(p) => {
+            reads.relations.insert(p.table.clone());
+        }
+        Mutation::AlterPolicy(p) => {
+            reads.relations.insert(p.table.clone());
+        }
+        Mutation::DropPolicy(p) => {
+            reads.relations.insert(p.table.clone());
+        }
+        Mutation::CreateRule(r) => {
+            reads.relations.insert(r.table.clone());
+        }
+        Mutation::AlterRule(r) => {
+            reads.relations.insert(r.table.clone());
+        }
+        Mutation::DropRule(r) => {
+            reads.relations.insert(r.table.clone());
+        }
+        Mutation::CreateTrigger(t) => {
+            reads.relations.insert(t.table.clone());
+        }
+        Mutation::DropTrigger(t) => {
+            reads.relations.insert(t.table.clone());
+        }
+        Mutation::RenameTrigger(t) => {
+            reads.relations.insert(t.table.clone());
+        }
         Mutation::CreateSchema(_)
         | Mutation::AlterSchema(_)
         | Mutation::DropSchema(_)
         | Mutation::CreateView(_)
         | Mutation::CreateMaterializedView(_)
         | Mutation::AlterViewFamily(_)
-        | Mutation::CreatePolicy(_)
-        | Mutation::AlterPolicy(_)
-        | Mutation::DropPolicy(_)
-        | Mutation::CreateRule(_)
-        | Mutation::AlterRule(_)
-        | Mutation::DropRule(_)
         | Mutation::AlterDefaultPrivileges(_)
         | Mutation::ReassignOwned(_)
         | Mutation::DropOwned(_)
-        | Mutation::CreateTrigger(_)
-        | Mutation::DropTrigger(_)
-        | Mutation::RenameTrigger(_)
         | Mutation::CreateExtension(_)
         | Mutation::CreateDomain(_)
         | Mutation::CreateSequence(_)

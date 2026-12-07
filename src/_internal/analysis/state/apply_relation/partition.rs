@@ -143,7 +143,7 @@ impl AnalysisState {
     /// collation/opclass/sort annotations return `None`, because PostgreSQL
     /// deparses them in normalized form we cannot replicate byte-for-byte;
     /// those keys keep the conservative `CantResolve` taint.
-    pub(super) fn partition_key_columns(&self, parent: &ObjectId) -> Option<Vec<(String, String)>> {
+    pub(crate) fn partition_key_columns(&self, parent: &ObjectId) -> Option<Vec<(String, String)>> {
         let Some(RelationOverlay::Present(parent)) = self.local.relations.get(parent) else {
             return None;
         };
@@ -179,6 +179,75 @@ impl AnalysisState {
         } else {
             Some(columns)
         }
+    }
+
+    /// Parse a `PARTITION BY` specification into `(column_names, has_expression_key)`.
+    pub(in crate::_internal::analysis::state) fn parse_partition_key_items(
+        partition_by: Option<&str>,
+        pre_resolved: &[(String, String)],
+    ) -> Option<(Vec<String>, bool)> {
+        if !pre_resolved.is_empty() {
+            return Some((pre_resolved.iter().map(|(c, _)| c.clone()).collect(), false));
+        }
+        use squawk_syntax::ast::{SourceFile, Stmt};
+        let partition_by = partition_by?;
+        let parsed = SourceFile::parse(&format!("CREATE TABLE __key () {partition_by}"));
+        if !parsed.errors().is_empty() || parsed.tree().stmts().count() != 1 {
+            return None;
+        }
+        let partition = match parsed.tree().stmts().next() {
+            Some(Stmt::CreateTable(create_table)) => create_table.partition_by(),
+            _ => return None,
+        }?;
+        let mut columns = Vec::new();
+        let mut has_expression = false;
+        for item in partition.partition_item_list()?.partition_items() {
+            let expr = item.expr()?;
+            if let Some((col_name, _)) = Self::resolve_partition_column_name(expr) {
+                columns.push(col_name);
+            } else {
+                has_expression = true;
+            }
+        }
+        Some((columns, has_expression))
+    }
+
+    /// Validates that a `PRIMARY KEY`, `UNIQUE` constraint, or `UNIQUE` index on a partitioned
+    /// table does not sit on an expression-partitioned table and includes every partition key column.
+    pub(in crate::_internal::analysis::state) fn validate_partitioned_unique_key(
+        table_id: &ObjectId,
+        partition_by: Option<&str>,
+        partition_keys: &[(String, String)],
+        key_columns: &[String],
+        kind_label: &str,
+    ) -> Option<MutationResult> {
+        let (part_cols, has_expr) = Self::parse_partition_key_items(partition_by, partition_keys)?;
+        if has_expr {
+            return Some(MutationResult::conflict(format!(
+                "unsupported {kind_label} constraint with partition key definition on \"{table_id}\": cannot use {kind_label} when partition keys include expressions"
+            )));
+        }
+        if let Some(missing) = part_cols
+            .iter()
+            .find(|part_col| !key_columns.iter().any(|k| k == *part_col))
+        {
+            return Some(MutationResult::conflict(format!(
+                "unique constraint on partitioned table must include all partitioning columns ({kind_label} on \"{table_id}\" is missing column \"{missing}\")"
+            )));
+        }
+        None
+    }
+
+    pub(in crate::_internal::analysis::state) fn is_partition_child(&self, id: &ObjectId) -> bool {
+        let resolved = self.local.graph.resolve_rename(id);
+        self.local.graph.edges().iter().any(|edge| {
+            self.dependency_edge_is_current(edge)
+                && self.local.graph.resolve_rename(&edge.dependent) == resolved
+                && matches!(
+                    edge.kind,
+                    DependencyKind::PartitionOf | DependencyKind::PartitionDetachPending
+                )
+        })
     }
 
     /// Unwrap parentheses to a plain column name; return `None` for any
@@ -294,7 +363,7 @@ impl AnalysisState {
     }
 
     /// Rebuild the CHECK predicates PostgreSQL derives for a partition bound.
-    pub(super) fn synthesize_partition_check_clauses(
+    pub(crate) fn synthesize_partition_check_clauses(
         &self,
         strategy: &str,
         bound: &str,

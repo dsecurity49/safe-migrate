@@ -271,6 +271,7 @@ pub(crate) struct LocalState {
     pub statement_snapshot_ids: HashSet<ObjectId>,
     pub transaction_aborted: bool,
     pub pending_validation: HashSet<(ObjectId, String)>,
+    pub compound_alter_access_exclusive_targets: HashSet<ObjectId>,
     pub generation_counter: u64,
 }
 

@@ -385,6 +385,10 @@ impl Resolver {
                     source_name,
                     output_name,
                 } => columns.push(view_column(output_name.clone(), find(source_name))),
+                SelectOutputFact::Typed {
+                    output_name,
+                    declared_type,
+                } => columns.push(view_column(output_name.clone(), declared_type.as_deref())),
             }
         }
         columns
@@ -748,8 +752,16 @@ impl Resolver {
                 id: Self::resolve_relation_lookup_name(name, state),
                 new_owner: new_owner.clone(),
             },
-            AlterViewAction::RenameColumn { .. } => {
-                Mutation::Opaque(OpaqueMutation::UnsupportedStatement)
+            AlterViewAction::RenameColumn { from, to } => {
+                Mutation::AlterTable(crate::_internal::analysis::mutations::AlterTable {
+                    id: Self::resolve_relation_lookup_name(name, state),
+                    only: false,
+                    if_exists,
+                    action: crate::_internal::analysis::mutations::AlterTableActionMutation::RenameColumn {
+                        from: from.resolve(),
+                        to: to.resolve(),
+                    },
+                })
             }
             AlterViewAction::SetDefault { column, default } => Mutation::SetColumnDefault {
                 id: Self::resolve_relation_lookup_name(name, state),
@@ -861,8 +873,18 @@ impl Resolver {
                     new_owner: new_owner.clone(),
                 }
             }
-            AlterMaterializedViewActionFact::RenameColumn { .. }
-            | AlterMaterializedViewActionFact::SetTablespace { .. }
+            AlterMaterializedViewActionFact::RenameColumn { from, to } => {
+                Mutation::AlterTable(crate::_internal::analysis::mutations::AlterTable {
+                    id: Self::resolve_relation_lookup_name(name, state),
+                    only: false,
+                    if_exists: false,
+                    action: crate::_internal::analysis::mutations::AlterTableActionMutation::RenameColumn {
+                        from: from.resolve(),
+                        to: to.resolve(),
+                    },
+                })
+            }
+            AlterMaterializedViewActionFact::SetTablespace { .. }
             | AlterMaterializedViewActionFact::SetAccessMethod { .. }
             | AlterMaterializedViewActionFact::ClusterOn { .. }
             | AlterMaterializedViewActionFact::SetWithoutCluster

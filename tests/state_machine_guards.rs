@@ -610,4 +610,316 @@ mod state_machine_guards_tests {
             before
         );
     }
+
+    #[test]
+    fn partitioned_parent_with_zero_reltuples_aggregates_leaf_rows_for_size_aware_rules() {
+        let engine = setup_engine();
+        let mut cache = crate::common::synced_cache();
+        let parent_id = object_id("public", "events");
+        let mut parent = RelationState::new(
+            parent_id.clone(),
+            object_id("public", "postgres"),
+            0,
+            Some(0),
+            RelationKind::Table,
+            Persistence::Permanent,
+            0,
+        );
+        parent.partition_type = Some("RANGE".to_string());
+        parent.partition_by = Some("PARTITION BY RANGE (created_at)".to_string());
+        parent.apply_column_action(
+            &safe_migrate::_internal::model::relation::ColumnAction::Add {
+                name: "created_at".to_string(),
+                data_type: Some("date".to_string()),
+                not_null: true,
+                default: None,
+            },
+        );
+        parent.apply_column_action(
+            &safe_migrate::_internal::model::relation::ColumnAction::Add {
+                name: "payload".to_string(),
+                data_type: Some("text".to_string()),
+                not_null: false,
+                default: None,
+            },
+        );
+        cache.insert_baseline(parent_id.clone(), parent);
+
+        let leaf_id = object_id("public", "events_2025");
+        let mut leaf = RelationState::new(
+            leaf_id.clone(),
+            object_id("public", "postgres"),
+            0,
+            Some(250_000),
+            RelationKind::Table,
+            Persistence::Permanent,
+            0,
+        );
+        leaf.apply_column_action(
+            &safe_migrate::_internal::model::relation::ColumnAction::Add {
+                name: "created_at".to_string(),
+                data_type: Some("date".to_string()),
+                not_null: true,
+                default: None,
+            },
+        );
+        leaf.apply_column_action(
+            &safe_migrate::_internal::model::relation::ColumnAction::Add {
+                name: "payload".to_string(),
+                data_type: Some("text".to_string()),
+                not_null: false,
+                default: None,
+            },
+        );
+        cache.insert_baseline(leaf_id.clone(), leaf);
+        let mut state = AnalysisState::new(cache);
+        state.local.graph.add_edge(
+            safe_migrate::_internal::analysis::graph::DependencyEdge::new(
+                leaf_id,
+                parent_id,
+                safe_migrate::_internal::analysis::graph::DependencyKind::PartitionOf,
+            ),
+        );
+        let v = engine
+            .analyze(
+                "ALTER TABLE events ADD COLUMN dyn text DEFAULT random()::text;
+                 UPDATE events SET payload = 'x';",
+                &mut state,
+            )
+            .unwrap();
+        assert!(
+            v.iter().any(|viol| viol.rule_id == "size-aware-add-column"
+                && viol.tier == safe_migrate::_internal::report::violations::ViolationTier::Tier1),
+            "partitioned parent with 250k leaf rows must trigger Tier1 size-aware-add-column: {v:?}"
+        );
+        assert!(
+            v.iter().any(|viol| viol.rule_id == "unbounded-dml"
+                && viol.tier == safe_migrate::_internal::report::violations::ViolationTier::Tier1),
+            "partitioned parent with 250k leaf rows must trigger Tier1 unbounded-dml: {v:?}"
+        );
+    }
+
+    #[test]
+    fn array_type_change_and_serial_or_volatile_add_column_and_set_unlogged_flag_rewrites() {
+        let engine = setup_engine();
+        let mut cache = crate::common::synced_cache();
+        let tid = object_id("public", "large_t");
+        let mut rel = RelationState::new(
+            tid.clone(),
+            object_id("public", "postgres"),
+            0,
+            Some(250_000),
+            RelationKind::Table,
+            Persistence::Permanent,
+            0,
+        );
+        rel.apply_column_action(
+            &safe_migrate::_internal::model::relation::ColumnAction::Add {
+                name: "tags".to_string(),
+                data_type: Some("character varying(50)[]".to_string()),
+                not_null: false,
+                default: None,
+            },
+        );
+        cache.insert_baseline(tid, rel);
+        let mut state = AnalysisState::new(cache);
+
+        let v = engine
+            .analyze(
+                "CREATE FUNCTION fn_vol() RETURNS int LANGUAGE plpgsql VOLATILE AS 'BEGIN RETURN 1; END;';
+                 ALTER TABLE large_t ALTER COLUMN tags TYPE text[];
+                 ALTER TABLE large_t ADD COLUMN seq_no bigserial;
+                 ALTER TABLE large_t ADD COLUMN v_col int DEFAULT fn_vol();
+                 ALTER TABLE large_t ADD COLUMN xid_col xid8 DEFAULT pg_current_xact_id();
+                 ALTER TABLE large_t SET UNLOGGED;",
+                &mut state,
+            )
+            .unwrap();
+        assert!(
+            v.iter().any(|viol| viol.rule_id == "type-change-rewrite"
+                && viol.tier == safe_migrate::_internal::report::violations::ViolationTier::Tier1),
+            "varchar(50)[] -> text[] must trigger Tier1 type-change-rewrite: {v:?}"
+        );
+        assert!(
+            v.iter()
+                .any(|viol| viol.rule_id == "size-aware-add-column"
+                    && viol.reason.contains("serial")),
+            "ADD COLUMN bigserial must trigger size-aware-add-column: {v:?}"
+        );
+        assert!(
+            v.iter().any(|viol| viol.rule_id == "size-aware-add-column"
+                && viol.reason.contains("volatile DEFAULT")),
+            "ADD COLUMN with user VOLATILE function must trigger size-aware-add-column: {v:?}"
+        );
+        assert!(
+            v.iter()
+                .any(|viol| viol.rule_id == "table-rewrite-access-method"
+                    && viol.reason.contains("SET UNLOGGED")),
+            "SET UNLOGGED on 250k-row table must trigger table-rewrite-access-method: {v:?}"
+        );
+    }
+
+    #[test]
+    fn dml_or_with_unindexed_branch_and_not_null_tautology_are_flagged() {
+        let engine = setup_engine();
+        let mut cache = crate::common::synced_cache();
+        let tid = object_id("public", "orders");
+        let mut rel = RelationState::new(
+            tid.clone(),
+            object_id("public", "postgres"),
+            0,
+            Some(250_000),
+            RelationKind::Table,
+            Persistence::Permanent,
+            0,
+        );
+        rel.apply_column_action(
+            &safe_migrate::_internal::model::relation::ColumnAction::Add {
+                name: "id".to_string(),
+                data_type: Some("bigint".to_string()),
+                not_null: true,
+                default: None,
+            },
+        );
+        rel.apply_column_action(
+            &safe_migrate::_internal::model::relation::ColumnAction::Add {
+                name: "user_id".to_string(),
+                data_type: Some("bigint".to_string()),
+                not_null: false,
+                default: None,
+            },
+        );
+        rel.apply_column_action(
+            &safe_migrate::_internal::model::relation::ColumnAction::Add {
+                name: "status".to_string(),
+                data_type: Some("text".to_string()),
+                not_null: false,
+                default: None,
+            },
+        );
+        cache.insert_baseline(tid, rel);
+        let mut state = AnalysisState::new(cache);
+
+        let v = engine
+            .analyze(
+                "CREATE INDEX CONCURRENTLY idx_orders_id_user ON orders (id, user_id);
+                 UPDATE orders SET status = 'a' WHERE id = 1 OR status = 'b';
+                 UPDATE orders SET status = 'a' WHERE id IS NOT NULL;
+                 UPDATE orders SET status = 'a' WHERE user_id = 5;",
+                &mut state,
+            )
+            .unwrap();
+        assert!(
+            v.iter().any(|viol| viol.rule_id == "unindexed-dml-scan"),
+            "OR predicate with unindexed branch must trigger unindexed-dml-scan: {v:?}"
+        );
+        assert!(
+            v.iter().any(|viol| viol.rule_id == "unbounded-dml"),
+            "WHERE id IS NOT NULL on NOT NULL column must trigger unbounded-dml: {v:?}"
+        );
+        assert_eq!(
+            v.iter()
+                .filter(|viol| viol.rule_id == "unindexed-dml-scan")
+                .count(),
+            1,
+            "2-column btree second column (WHERE user_id = 5) must not trigger a second unindexed-dml-scan: {v:?}"
+        );
+    }
+
+    #[test]
+    fn domain_base_type_conversion_and_sequence_owned_by_view_avoid_false_positives() {
+        let engine = setup_engine();
+        let mut cache = crate::common::synced_cache();
+        let tid = object_id("public", "users");
+        let mut rel = RelationState::new(
+            tid.clone(),
+            object_id("public", "postgres"),
+            0,
+            Some(250_000),
+            RelationKind::Table,
+            Persistence::Permanent,
+            0,
+        );
+        rel.apply_column_action(
+            &safe_migrate::_internal::model::relation::ColumnAction::Add {
+                name: "id".to_string(),
+                data_type: Some("integer".to_string()),
+                not_null: true,
+                default: None,
+            },
+        );
+        cache.insert_baseline(tid, rel);
+        let mut state = AnalysisState::new(cache);
+
+        let v = engine
+            .analyze(
+                "CREATE DOMAIN int_dom AS integer;
+                 ALTER TABLE users ALTER COLUMN id TYPE int_dom;
+                 ALTER TABLE users ALTER COLUMN id TYPE integer;
+                 CREATE VIEW users_v AS SELECT id FROM users;
+                 CREATE SEQUENCE seq_v OWNED BY users_v.id;",
+                &mut state,
+            )
+            .unwrap();
+        assert!(
+            !v.iter().any(|viol| viol.rule_id == "type-change-rewrite"),
+            "unconstrained domain <-> base type conversion must not trigger type-change-rewrite: {v:?}"
+        );
+        assert!(
+            !v.iter().any(|viol| viol.rule_id == "chain-conflict"),
+            "CREATE SEQUENCE OWNED BY view.col must not trigger chain-conflict: {v:?}"
+        );
+    }
+
+    #[test]
+    fn catalog_preconditions_reject_invalid_ddl_and_dml_matching_postgresql() {
+        let engine = setup_engine();
+        let cases = [
+            "CREATE TABLE p (id int PRIMARY KEY);
+             CREATE TABLE c (pid int REFERENCES p(id));
+             TRUNCATE TABLE p;",
+            "CREATE TABLE ev (id int, dt date) PARTITION BY RANGE (dt);
+             CREATE TABLE u (id int PRIMARY KEY);
+             ALTER TABLE ev ADD CONSTRAINT fk_ev FOREIGN KEY (id) REFERENCES u(id) NOT VALID;",
+            "CREATE TABLE ev (id int, dt date) PARTITION BY RANGE (dt);
+             ALTER TABLE ev ADD PRIMARY KEY (id);",
+            "CREATE TABLE u (id int PRIMARY KEY);
+             ALTER TABLE u ALTER COLUMN id DROP NOT NULL;",
+            "CREATE TABLE u (id bigint);
+             CREATE VIEW v AS SELECT id FROM u;
+             CREATE OR REPLACE VIEW v AS SELECT id::text AS id FROM u;",
+            "CREATE TABLE ev (id int, dt date) PARTITION BY RANGE (dt);
+             ALTER TABLE ONLY ev ADD COLUMN extra text;",
+            "CREATE TABLE ev (id int, dt date, payload text) PARTITION BY RANGE (dt);
+             CREATE TABLE ev_1 PARTITION OF ev FOR VALUES FROM ('2025-01-01') TO ('2026-01-01');
+             ALTER TABLE ev_1 DROP COLUMN payload;",
+            "CREATE TABLE ev (id int, dt date) PARTITION BY RANGE (dt);
+             ALTER TABLE ev ALTER COLUMN dt TYPE timestamp;",
+            "CREATE TABLE u (age int);
+             ALTER TABLE u ALTER COLUMN age SET STORAGE EXTERNAL;",
+            "CREATE VIEW v_dup AS SELECT 1, 1;",
+            "CREATE TABLE u (id int);
+             CREATE VIEW v AS SELECT id FROM u;
+             ALTER VIEW v RENAME COLUMN missing_col TO x;",
+            "CREATE TABLE u (id int);
+             CREATE INDEX idx_vol ON u ((random()));",
+            "CREATE FUNCTION fn_bad(a int DEFAULT 1, b int) RETURNS int LANGUAGE sql AS 'SELECT 1';",
+            "CREATE TABLE u (id int, status text);
+             UPDATE u SET status = 'a' FROM u;",
+            "CREATE TABLE t_chk (a int CHECK (missing_col > 0));",
+            "CREATE TABLE t_excl (a int, EXCLUDE USING btree (missing_col WITH =));",
+            "CREATE TABLE ev (id int, dt date) PARTITION BY RANGE (dt);
+             CREATE TABLE inh () INHERITS (ev);",
+            "CREATE TABLE ev (id int, dt date) PARTITION BY RANGE (dt);
+             ALTER TABLE ev ADD CONSTRAINT c_excl EXCLUDE USING btree (id WITH =);",
+        ];
+        for sql in cases {
+            let mut state = setup_state();
+            let v = engine.analyze(sql, &mut state).unwrap();
+            assert!(
+                v.iter().any(|viol| viol.rule_id == "chain-conflict"),
+                "expected chain-conflict for invalid SQL:\n{sql}\ngot: {v:?}"
+            );
+        }
+    }
 }

@@ -69,7 +69,9 @@ impl PartitionLockRule {
         let mut total = 0u64;
         let mut sources = Vec::new();
         let mut stale_leaves = Vec::new();
-        if accumulate_scan_rows(context, child, &mut total, &mut stale_leaves) {
+        if !Self::child_has_validated_partition_bound_check(context, parent, child)
+            && accumulate_scan_rows(context, child, &mut total, &mut stale_leaves)
+        {
             sources.push(format!("partition {child}"));
         }
         for default in context.state().default_partitions_of(parent) {
@@ -124,6 +126,148 @@ impl PartitionLockRule {
             sql: None,
         });
         violations
+    }
+
+    /// Returns `true` when `child` already carries a validated `CHECK` constraint whose `AND`
+    /// conjuncts cover every predicate synthesized from the `ATTACH PARTITION` bound.
+    fn child_has_validated_partition_bound_check(
+        context: &RuleContext<'_>,
+        parent: &crate::_internal::ast::identifiers::ObjectId,
+        child: &crate::_internal::ast::identifiers::ObjectId,
+    ) -> bool {
+        let crate::_internal::analysis::mutations::Mutation::AlterTable(alter) = context.mutation()
+        else {
+            return false;
+        };
+        let crate::_internal::analysis::mutations::AlterTableActionMutation::AttachPartition {
+            strategy,
+            bound,
+            ..
+        } = &alter.action
+        else {
+            return false;
+        };
+        let Some(parent_rel) = context.pre_state().relations.get(parent) else {
+            return false;
+        };
+        let Some(child_rel) = context.pre_state().relations.get(child) else {
+            return false;
+        };
+        let (Some(strategy), Some(bound)) = (
+            strategy.as_deref().or(parent_rel.partition_type.as_deref()),
+            bound.as_deref(),
+        ) else {
+            return false;
+        };
+        let Some(keys) = context.state().partition_key_columns(parent) else {
+            return false;
+        };
+        let Some(raw_clauses) = context
+            .state()
+            .synthesize_partition_check_clauses(strategy, bound, &keys, child_rel)
+        else {
+            return false;
+        };
+        let required_clauses: Vec<crate::_internal::analysis::expr_ir::ExprIr> = raw_clauses
+            .iter()
+            .filter_map(|sql| {
+                crate::_internal::analysis::expr_visitor::ExprVisitor::parse_expression(sql)
+            })
+            .collect();
+        if required_clauses.is_empty() || required_clauses.len() != raw_clauses.len() {
+            return false;
+        }
+        let mut proven_conjuncts = Vec::new();
+        for ((rel_id, _), constraint) in &context.pre_state().constraints {
+            if rel_id != child
+                || constraint.kind != crate::_internal::model::constraint::ConstraintKind::Check
+                || !constraint.validated
+            {
+                continue;
+            }
+            if let Some(def) = &constraint.definition
+                && let Some(ir) =
+                    crate::_internal::analysis::expr_visitor::ExprVisitor::parse_expression(def)
+            {
+                Self::collect_normalized_conjuncts(&ir, &mut proven_conjuncts);
+            }
+        }
+        if proven_conjuncts.is_empty() {
+            return false;
+        }
+        required_clauses.iter().all(|req| {
+            proven_conjuncts
+                .iter()
+                .any(|prov| Self::expr_ir_implies_bound(prov, req))
+        })
+    }
+
+    fn collect_normalized_conjuncts(
+        expr: &crate::_internal::analysis::expr_ir::ExprIr,
+        out: &mut Vec<crate::_internal::analysis::expr_ir::ExprIr>,
+    ) {
+        use crate::_internal::analysis::expr_ir::ExprIr;
+        let normalized = Self::strip_expr_ir_casts(expr);
+        if let ExprIr::BinaryOp { left, op, right } = &normalized
+            && op.eq_ignore_ascii_case("AND")
+        {
+            Self::collect_normalized_conjuncts(left, out);
+            Self::collect_normalized_conjuncts(right, out);
+        } else {
+            out.push(normalized);
+        }
+    }
+
+    fn strip_expr_ir_casts(
+        expr: &crate::_internal::analysis::expr_ir::ExprIr,
+    ) -> crate::_internal::analysis::expr_ir::ExprIr {
+        use crate::_internal::analysis::expr_ir::ExprIr;
+        match expr {
+            ExprIr::Cast { expr: inner, .. } => Self::strip_expr_ir_casts(inner),
+            ExprIr::UnaryOp { op, expr: inner } => ExprIr::UnaryOp {
+                op: op.to_ascii_uppercase(),
+                expr: Box::new(Self::strip_expr_ir_casts(inner)),
+            },
+            ExprIr::BinaryOp { left, op, right } => ExprIr::BinaryOp {
+                left: Box::new(Self::strip_expr_ir_casts(left)),
+                op: op.to_ascii_uppercase(),
+                right: Box::new(Self::strip_expr_ir_casts(right)),
+            },
+            ExprIr::FunctionCall { name, args } => ExprIr::FunctionCall {
+                name: name.to_ascii_lowercase(),
+                args: args.iter().map(Self::strip_expr_ir_casts).collect(),
+            },
+            other => other.clone(),
+        }
+    }
+
+    fn expr_ir_implies_bound(
+        proven: &crate::_internal::analysis::expr_ir::ExprIr,
+        required: &crate::_internal::analysis::expr_ir::ExprIr,
+    ) -> bool {
+        let req_norm = Self::strip_expr_ir_casts(required);
+        if *proven == req_norm {
+            return true;
+        }
+        if let crate::_internal::analysis::expr_ir::ExprIr::FunctionCall { name, args } = &req_norm
+            && name == "<notnull>"
+            && args.len() == 1
+            && let crate::_internal::analysis::expr_ir::ExprIr::BinaryOp { left, op, right } =
+                proven
+            && matches!(op.as_str(), "=" | "<" | "<=" | ">" | ">=" | "IS NOT")
+        {
+            return (**left == args[0]
+                && matches!(
+                    **right,
+                    crate::_internal::analysis::expr_ir::ExprIr::Literal(_)
+                ))
+                || (**right == args[0]
+                    && matches!(
+                        **left,
+                        crate::_internal::analysis::expr_ir::ExprIr::Literal(_)
+                    ));
+        }
+        false
     }
 
     /// Tiers a partition detach by parent size and hash partitioning;

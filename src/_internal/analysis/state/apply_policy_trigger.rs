@@ -394,6 +394,61 @@ impl AnalysisState {
         ) {
             return result;
         }
+        if (create_trigger.timing_event_mask & TriggerState::MASK_KNOWN) != 0
+            && let Some(RelationOverlay::Present(target_rel)) =
+                self.local.relations.get(&create_trigger.table)
+        {
+            let is_instead_of =
+                (create_trigger.timing_event_mask & TriggerState::MASK_INSTEAD_OF) != 0;
+            let is_before = (create_trigger.timing_event_mask & TriggerState::MASK_BEFORE) != 0;
+            let is_after = !is_instead_of && !is_before;
+            let has_truncate =
+                (create_trigger.timing_event_mask & TriggerState::MASK_TRUNCATE) != 0;
+            if has_truncate && create_trigger.row_level {
+                return MutationResult::conflict(format!(
+                    "cannot create FOR EACH ROW triggers on TRUNCATE on \"{}\"",
+                    create_trigger.table
+                ));
+            }
+            if has_truncate && (is_instead_of || target_rel.kind == RelationKind::View) {
+                return MutationResult::conflict(format!(
+                    "cannot create TRUNCATE trigger on view \"{}\"",
+                    create_trigger.table
+                ));
+            }
+            if is_instead_of {
+                if target_rel.kind != RelationKind::View {
+                    return MutationResult::conflict(format!(
+                        "\"{}\" is not a view (cannot create INSTEAD OF trigger)",
+                        create_trigger.table
+                    ));
+                }
+                if !create_trigger.row_level {
+                    return MutationResult::conflict(
+                        "INSTEAD OF triggers must be FOR EACH ROW".to_string(),
+                    );
+                }
+                if !create_trigger.update_of_columns.is_empty() {
+                    return MutationResult::conflict(
+                        "INSTEAD OF triggers cannot have column lists".to_string(),
+                    );
+                }
+                if !create_trigger.when_columns.is_empty() {
+                    return MutationResult::conflict(
+                        "INSTEAD OF triggers cannot have WHEN conditions".to_string(),
+                    );
+                }
+            }
+            if target_rel.kind == RelationKind::View
+                && create_trigger.row_level
+                && (is_before || is_after)
+            {
+                return MutationResult::conflict(format!(
+                    "\"{}\" is a view (views cannot have row-level BEFORE or AFTER triggers)",
+                    create_trigger.table
+                ));
+            }
+        }
         if let Err(result) = self.ensure_routine_target(
             &create_trigger.function_id,
             crate::_internal::model::function::RoutineKind::Function,

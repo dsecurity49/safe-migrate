@@ -1089,7 +1089,16 @@ impl Resolver {
                         } else {
                             Self::resolve_relation_lookup_name(&r.relation, state)
                         };
-                        if let Some(stripped) = col.strip_prefix("\0?*") {
+                        if let Some(raw_stripped) = col.strip_prefix("\0?*") {
+                            let stripped = match raw_stripped.split_once(':') {
+                                Some((prefix, rest))
+                                    if !prefix.is_empty()
+                                        && prefix.chars().all(|c| c.is_ascii_digit()) =>
+                                {
+                                    rest
+                                }
+                                _ => raw_stripped,
+                            };
                             if stripped.starts_with("\0@") {
                                 continue;
                             }

@@ -26,6 +26,9 @@ impl Rule for MaterializedViewRefreshRule {
 
     /// Evaluates `REFRESH MATERIALIZED VIEW` statements for missing `CONCURRENTLY` or missing unique indexes.
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
+        if context.result().is_noop() {
+            return Vec::new();
+        }
         let mut violations = Vec::new();
 
         if let Mutation::RefreshMaterializedView(refresh) = context.mutation() {

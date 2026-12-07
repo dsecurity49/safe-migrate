@@ -904,6 +904,10 @@ pub(crate) enum SelectOutputFact {
         source_name: String,
         output_name: String,
     },
+    Typed {
+        output_name: String,
+        declared_type: Option<String>,
+    },
 }
 
 /// An argument of an unqualified aggregate-named call, typed as far as the
@@ -1237,6 +1241,14 @@ pub(crate) enum AlterTableActionFact {
         column: String,
         generation: ColumnGeneration,
         identity_sequence: Box<IdentitySequenceOptionsFact>,
+    },
+    DropIdentity {
+        column: String,
+        if_exists: bool,
+    },
+    SetIdentityGeneration {
+        column: String,
+        generation: ColumnGeneration,
     },
     SetExpression {
         column: String,

@@ -159,7 +159,7 @@ impl Rule for SizeAwareAddColumnRule {
     /// volatile defaults, `GENERATED ... STORED` columns, or `NOT NULL` without a default on non-empty tables).
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
         // The statement was skipped, so no column was added and nothing is rewritten.
-        if context.result().is_noop() {
+        if context.result().is_noop() || context.result().is_conflict() {
             return vec![];
         }
         let mutation = context.mutation();
@@ -180,7 +180,9 @@ impl Rule for SizeAwareAddColumnRule {
                 ..
             } = &alter.action
         {
-            let is_volatile = default.as_ref().is_some_and(|def| def.is_volatile());
+            let is_volatile = default
+                .as_ref()
+                .is_some_and(|def| state.expr_calls_volatile_function(def));
             let is_stored_generated = matches!(
                 generation,
                 crate::_internal::analysis::facts::ColumnGeneration::GeneratedStored
@@ -189,6 +191,10 @@ impl Rule for SizeAwareAddColumnRule {
                 generation,
                 crate::_internal::analysis::facts::ColumnGeneration::IdentityAlways
                     | crate::_internal::analysis::facts::ColumnGeneration::IdentityByDefault
+            );
+            let is_serial = matches!(
+                generation,
+                crate::_internal::analysis::facts::ColumnGeneration::Serial
             );
             let default_is_missing_or_null = match default {
                 None => !state.domain_type_has_non_null_default(ty.as_deref()),
@@ -217,6 +223,7 @@ impl Rule for SizeAwareAddColumnRule {
             let requires_rewrite = is_volatile
                 || is_stored_generated
                 || is_identity
+                || is_serial
                 || (default.is_some() && pg_version < 110000);
 
             if is_not_null_without_default {
@@ -310,6 +317,9 @@ impl Rule for SizeAwareAddColumnRule {
                 if has_wide_columns && tier != ViolationTier::Tier1 {
                     tier = ViolationTier::Tier1;
                 }
+                if is_serial && !is_volatile && tier == ViolationTier::Tier3 {
+                    return violations;
+                }
 
                 let mut reason = if is_volatile {
                     format!(
@@ -324,6 +334,11 @@ impl Rule for SizeAwareAddColumnRule {
                 } else if is_identity {
                     format!(
                         "Adding an identity column to {} triggers a table rewrite",
+                        alter.id
+                    )
+                } else if is_serial {
+                    format!(
+                        "Adding a serial column to {} triggers a table rewrite",
                         alter.id
                     )
                 } else {
@@ -1064,7 +1079,9 @@ impl TypeChangeRewriteRule {
         // is blank-padded and its length coercion has no support function, so
         // every `character(n)` change re-encodes each value.
         let fixed_char = |parsed: &ParsedDataType| parsed.is_named("bpchar");
-        if old_dt.is_text_like()
+        if old_dt.array_dimensions == 0
+            && new_dt.array_dimensions == 0
+            && old_dt.is_text_like()
             && new_dt.is_text_like()
             && !fixed_char(&old_dt)
             && !fixed_char(&new_dt)
@@ -1083,7 +1100,12 @@ impl TypeChangeRewriteRule {
         // A numeric keeps its digits when precision rises and the scale is
         // unchanged, or when the constraint is dropped entirely. Changing the
         // scale re-encodes every value.
-        if pg_version >= 120_000 && old_dt.is_exact_numeric() && new_dt.is_exact_numeric() {
+        if pg_version >= 120_000
+            && old_dt.array_dimensions == 0
+            && new_dt.array_dimensions == 0
+            && old_dt.is_exact_numeric()
+            && new_dt.is_exact_numeric()
+        {
             match (old_dt.numeric_params(), new_dt.numeric_params()) {
                 (_, None) => return true,
                 (Some((old_p, old_s)), Some((new_p, new_s)))
@@ -1122,7 +1144,11 @@ impl Rule for TypeChangeRewriteRule {
         let pre_state = context.pre_state();
         let state = context.state();
         let config = context.config();
-        if result.is_conflict() {
+        if result.is_conflict()
+            && !result
+                .conflict_reason()
+                .is_some_and(|r| r.starts_with("foreign key constraint cannot be implemented"))
+        {
             return vec![];
         }
         // A skipped type change against a present relation can mean that the
@@ -1167,7 +1193,14 @@ impl Rule for TypeChangeRewriteRule {
                     let safe = !has_using
                         && old_ty
                             .map(|o| {
-                                Self::is_type_change_safe(o, ty, pg_version, state.builtin_types())
+                                let unwrapped_old = state.unwrap_domain_base_type(o, false);
+                                let unwrapped_new = state.unwrap_domain_base_type(ty, true);
+                                Self::is_type_change_safe(
+                                    &unwrapped_old,
+                                    &unwrapped_new,
+                                    pg_version,
+                                    state.builtin_types(),
+                                )
                             })
                             .unwrap_or(false);
                     (
