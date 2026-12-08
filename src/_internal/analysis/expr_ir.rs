@@ -284,6 +284,8 @@ impl ExprIr {
                     "lastval",
                     "setval",
                     "gen_random_uuid",
+                    "uuidv4",
+                    "uuidv7",
                     "uuid_generate_v1",
                     "uuid_generate_v1mc",
                     "uuid_generate_v4",

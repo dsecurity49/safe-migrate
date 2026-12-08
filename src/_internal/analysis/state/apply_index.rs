@@ -107,11 +107,118 @@ impl AnalysisState {
                 }
                 _ => None,
             };
-        if let Some(columns) = target_columns {
+        // Validate index access method capabilities
+        if let Some(method_raw) = &create.using_method {
+            let method = method_raw.to_ascii_lowercase();
+            let builtin_am = matches!(
+                method.as_str(),
+                "btree" | "hash" | "gist" | "spgist" | "gin" | "brin" | "hnsw" | "ivfflat" | "rum" | "bloom"
+            );
+            if !builtin_am && self.baseline_is_available() {
+                return MutationResult::conflict(format!(
+                    "access method \"{method_raw}\" does not exist"
+                ));
+            }
+            if create.unique && matches!(method.as_str(), "hash" | "brin" | "gin" | "gist" | "spgist") {
+                return MutationResult::conflict(format!(
+                    "access method \"{method_raw}\" does not support unique indexes"
+                ));
+            }
+            if method == "hash" {
+                if create.key_columns.len() + create.key_expressions.iter().filter(|e| e.is_some()).count() > 1 {
+                    return MutationResult::conflict(
+                        "access method \"hash\" does not support multicolumn indexes".to_string(),
+                    );
+                }
+                if !create.included_columns.is_empty() {
+                    return MutationResult::conflict(
+                        "access method \"hash\" does not support included columns".to_string(),
+                    );
+                }
+            }
+            if method == "gin"
+                && create.key_opclasses.iter().all(Option::is_none)
+                && let Some(RelationOverlay::Present(rel)) = self.local.relations.get(&create.table)
+            {
+                for col_name in &create.key_columns {
+                    if let Some(ty) = rel.get_column(col_name).and_then(|c| c.data_type.as_deref()) {
+                        let low = ty.trim().to_ascii_lowercase();
+                        if matches!(
+                            low.as_str(),
+                            "smallint" | "int2" | "integer" | "int4" | "int" | "bigint" | "int8"
+                                | "real" | "float4" | "double precision" | "float8" | "boolean"
+                                | "bool" | "date" | "uuid" | "bytea"
+                        ) {
+                            return MutationResult::conflict(format!(
+                                "data type {ty} has no default operator class for access method \"gin\""
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(columns) = &target_columns {
             for column in create.key_columns.iter().chain(&create.included_columns) {
                 if !columns.contains(column) {
                     return MutationResult::conflict(format!("column \"{column}\" does not exist"));
                 }
+            }
+            if let crate::_internal::model::index::IndexPredicate::Parsed(pred_ir) = &create.predicate
+                && let Some(pred_cols) = pred_ir.referenced_columns()
+            {
+                for col in pred_cols {
+                    if !columns.contains(&col) {
+                        return MutationResult::conflict(format!("column \"{col}\" does not exist"));
+                    }
+                }
+            }
+        }
+        // Reject non-IMMUTABLE temporal-to-text casts in index expressions (depends on DateStyle/TimeZone)
+        if let Some(RelationOverlay::Present(rel)) = self.local.relations.get(&create.table) {
+            fn has_non_immutable_temporal_cast(
+                ir: &crate::_internal::analysis::expr_ir::ExprIr,
+                rel: &crate::_internal::model::relation::RelationState,
+            ) -> bool {
+                match ir {
+                    crate::_internal::analysis::expr_ir::ExprIr::Cast { expr, target_type } => {
+                        let target_low = target_type.trim().to_ascii_lowercase();
+                        if matches!(target_low.as_str(), "text" | "varchar" | "character varying" | "bpchar" | "char")
+                            && let Some(cols) = expr.referenced_columns()
+                            && cols.iter().any(|c| {
+                                rel.get_column(c)
+                                    .and_then(|col| col.data_type.as_deref())
+                                    .is_some_and(|dt| {
+                                        let l = dt.to_ascii_lowercase();
+                                        l.contains("timestamp") || l == "date" || l.starts_with("time")
+                                    })
+                            })
+                        {
+                            return true;
+                        }
+                        has_non_immutable_temporal_cast(expr, rel)
+                    }
+                    crate::_internal::analysis::expr_ir::ExprIr::BinaryOp { left, right, .. } => {
+                        has_non_immutable_temporal_cast(left, rel)
+                            || has_non_immutable_temporal_cast(right, rel)
+                    }
+                    crate::_internal::analysis::expr_ir::ExprIr::UnaryOp { expr, .. } => {
+                        has_non_immutable_temporal_cast(expr, rel)
+                    }
+                    crate::_internal::analysis::expr_ir::ExprIr::FunctionCall { args, .. } => {
+                        args.iter().any(|a| has_non_immutable_temporal_cast(a, rel))
+                    }
+                    _ => false,
+                }
+            }
+            if create
+                .key_expressions
+                .iter()
+                .flatten()
+                .any(|ir| has_non_immutable_temporal_cast(ir, rel))
+            {
+                return MutationResult::conflict(
+                    "functions in index expression must be marked IMMUTABLE".to_string(),
+                );
             }
         }
         if create

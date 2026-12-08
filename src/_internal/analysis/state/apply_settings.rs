@@ -270,6 +270,11 @@ impl AnalysisState {
         &mut self,
         _create_database: &CreateDatabaseMutation,
     ) -> MutationResult {
+        if self.in_transaction() {
+            return MutationResult::conflict(
+                "CREATE DATABASE cannot run inside a transaction block".to_string(),
+            );
+        }
         // Database objects are outside the current-database schema model.
         // Keep the mutation available to database-specific rules, but do not
         // claim an exact catalog state transition.

@@ -1000,6 +1000,11 @@ impl AnalysisState {
         _table_id: &Option<ObjectId>,
         _is_full: bool,
     ) -> MutationResult {
+        if self.in_transaction() {
+            return MutationResult::conflict(
+                "VACUUM cannot run inside a transaction block".to_string(),
+            );
+        }
         // VACUUM changes physical visibility/storage state and may refresh
         // planner statistics, neither of which is represented in the
         // normalized relation model. Keep the statement available to rules,

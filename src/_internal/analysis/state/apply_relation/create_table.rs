@@ -174,6 +174,31 @@ impl AnalysisState {
                 "UNIQUE NULLS NOT DISTINCT requires PostgreSQL 15 or later, but the baseline reports {version}"
             )));
         }
+        // Cluster 7: LIST partitioning only supports a single partition key column/expression.
+        if create
+            .partition_strategy
+            .as_deref()
+            .is_some_and(|s| s.eq_ignore_ascii_case("LIST"))
+            && create.partition_keys.len() > 1
+        {
+            return Err(MutationResult::conflict(
+                "cannot use \"list\" partition strategy with more than one column".to_string(),
+            ));
+        }
+        // Cluster 10: PostgreSQL forbids both DEFAULT and IDENTITY on the same column.
+        if let Some(col) = create.columns.iter().find(|c| {
+            c.default.is_some()
+                && matches!(
+                    c.generation,
+                    crate::_internal::analysis::facts::ColumnGeneration::IdentityAlways
+                        | crate::_internal::analysis::facts::ColumnGeneration::IdentityByDefault
+                )
+        }) {
+            return Err(MutationResult::conflict(format!(
+                "both default and identity specified for column '{}' of table '{}'",
+                col.name, create.id
+            )));
+        }
         // ERR-20: Conflicting NULL and NOT NULL declarations
         if let Some(col) = create.columns.iter().find(|c| c.conflicting_nullability) {
             return Err(MutationResult::conflict(format!(

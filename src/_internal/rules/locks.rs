@@ -594,16 +594,42 @@ fn predict_locks(
         Mutation::Truncate(truncate) => truncate
             .targets
             .iter()
-            .map(|target| LockPrediction {
-                object_kind: ObjectKind::Table,
-                object_name: target.id.to_string(),
-                operation: "Truncating a table",
-                work: LockWork::MetadataOnly,
-                targets: vec![LockTarget {
+            .map(|target| {
+                let mut targets = vec![LockTarget {
                     relation: target.id.clone(),
                     mode: LockModeFact::AccessExclusive,
                     role: LockTargetRole::Subject,
-                }],
+                }];
+                if truncate.cascade {
+                    let resolved = state.local.graph.resolve_rename(&target.id).clone();
+                    for edge in state.local.graph.edges() {
+                        if matches!(
+                            edge.kind,
+                            crate::_internal::analysis::graph::DependencyKind::ForeignKey { .. }
+                        ) && state.local.graph.resolve_rename(&edge.referenced) == &resolved
+                        {
+                            let dep = state.local.graph.resolve_rename(&edge.dependent).clone();
+                            if !targets.iter().any(|t| t.relation == dep) {
+                                targets.push(LockTarget {
+                                    relation: dep,
+                                    mode: LockModeFact::AccessExclusive,
+                                    role: LockTargetRole::Subject,
+                                });
+                            }
+                        }
+                    }
+                }
+                LockPrediction {
+                    object_kind: ObjectKind::Table,
+                    object_name: target.id.to_string(),
+                    operation: if truncate.cascade {
+                        "Truncating a table with CASCADE (also locks and wipes FK-referencing tables)"
+                    } else {
+                        "Truncating a table"
+                    },
+                    work: LockWork::MetadataOnly,
+                    targets,
+                }
             })
             .collect(),
         _ => Vec::new(),

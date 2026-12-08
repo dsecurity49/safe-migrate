@@ -53,7 +53,17 @@ impl AstVisitor {
                     };
                 }
 
-                if setting_name == "application_name" {
+                if matches!(
+                    setting_name.as_str(),
+                    "application_name"
+                        | "work_mem"
+                        | "maintenance_work_mem"
+                        | "synchronous_commit"
+                        | "idle_in_transaction_session_timeout"
+                        | "client_min_messages"
+                        | "extra_float_digits"
+                        | "standard_conforming_strings"
+                ) {
                     return Some(StatementFact::SchemaNeutralNoop);
                 }
 

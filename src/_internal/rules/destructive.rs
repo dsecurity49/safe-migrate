@@ -850,6 +850,50 @@ impl Rule for ReversibilityRule {
                             });
                         }
                     }
+                    AlterTableActionMutation::SetTableOptions { attributes } => {
+                        let disables_autovacuum = attributes.iter().any(|opt| {
+                            opt.name.eq_ignore_ascii_case("autovacuum_enabled")
+                                && opt
+                                    .value
+                                    .as_deref()
+                                    .is_some_and(|v| {
+                                        crate::_internal::analysis::settings::parse_guc_boolean(v.trim())
+                                            == Some(false)
+                                    })
+                        });
+                        if disables_autovacuum {
+                            violations.push(Violation {
+                                source_range: None,
+                                rule_id: "destructive-object-drop",
+                                object_kind: ObjectKind::Table,
+                                object_name: a.id.to_string(),
+                                tier: ViolationTier::Tier1,
+                                reason: format!(
+                                    "Disabling autovacuum (autovacuum_enabled = false) on {} risks severe table bloat and transaction ID wraparound outage",
+                                    a.id
+                                ),
+                                recipe: "Keep autovacuum enabled and tune per-table scale_factor/cost_limit instead of disabling autovacuum.",
+                                dedup_key: None,
+                                sql: None,
+                            });
+                        }
+                    }
+                    AlterTableActionMutation::SetStatistics { column, target } if *target == Some(0) => {
+                        violations.push(Violation {
+                            source_range: None,
+                            rule_id: "destructive-object-drop",
+                            object_kind: ObjectKind::Table,
+                            object_name: a.id.column_name(column),
+                            tier: ViolationTier::Tier2,
+                            reason: format!(
+                                "Setting STATISTICS 0 on {}.{} disables ANALYZE statistics collection and can cause severe query-plan regressions",
+                                a.id, column
+                            ),
+                            recipe: "Use a positive statistics target (default is -1 / 100) unless disabling statistics on this column is explicitly required.",
+                            dedup_key: None,
+                            sql: None,
+                        });
+                    }
                     AlterTableActionMutation::DropNotNull { column } => {
                         if let Some(rel) = pre_state.relations.get(&a.id)
                             && rel.generation == 0
@@ -1293,6 +1337,8 @@ impl TypeChangeRewriteRule {
                     "timetz" | "time with time zone" => "timetz",
                     "interval" => "interval",
                     "varbit" | "bit varying" => "varbit",
+                    "cidr" => "cidr",
+                    "inet" => "inet",
                     _ => "",
                 }
             };
@@ -1316,6 +1362,10 @@ impl TypeChangeRewriteRule {
                 )
                 && temporal_precision_widens()
             {
+                return true;
+            }
+            // cidr -> inet is binary-coercible in PostgreSQL (zero table rewrite).
+            if old_kind == "cidr" && new_kind == "inet" {
                 return true;
             }
             if old_kind == "varbit" && new_kind == "varbit" {

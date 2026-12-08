@@ -207,6 +207,70 @@ impl AnalysisState {
                 "GENERATED ... VIRTUAL columns require PostgreSQL 18 or later, but the baseline reports {version}"
             ));
         }
+        // Cluster 1: PostgreSQL rejects ADD COLUMN directly on a partition.
+        if matches!(alter.action, AlterTableActionMutation::AddColumn { .. }) {
+            let resolved_tbl = self.local.graph.resolve_rename(&alter.id).clone();
+            let is_partition = self.local.graph.edges().iter().any(|e| {
+                self.dependency_edge_is_current(e)
+                    && matches!(e.kind, DependencyKind::PartitionOf)
+                    && self.local.graph.resolve_rename(&e.dependent) == &resolved_tbl
+            });
+            if is_partition {
+                return MutationResult::conflict(format!(
+                    "cannot add column to a partition '{}'",
+                    alter.id
+                ));
+            }
+        }
+        // Cluster 4: Unknown tablespace on ALTER TABLE ... SET TABLESPACE
+        if let AlterTableActionMutation::SetTablespace { tablespace } = &alter.action
+            && self.database_default_tablespace.is_some()
+            && !tablespace.eq_ignore_ascii_case("pg_default")
+            && !tablespace.eq_ignore_ascii_case("pg_global")
+            && self.database_default_tablespace.as_deref() != Some(tablespace.as_str())
+            && !self.local.created_tablespaces.contains(tablespace)
+        {
+            return MutationResult::conflict(format!(
+                "tablespace '{}' does not exist",
+                tablespace
+            ));
+        }
+        // Cluster 8: ADD CONSTRAINT ... USING INDEX is not supported on partitioned tables
+        if partitioned
+            && matches!(
+                alter.action,
+                AlterTableActionMutation::AddUniqueConstraint {
+                    using_index: Some(_),
+                    ..
+                } | AlterTableActionMutation::AddPrimaryKeyConstraint {
+                    using_index: Some(_),
+                    ..
+                }
+            )
+        {
+            return MutationResult::conflict(format!(
+                "ALTER TABLE / ADD CONSTRAINT USING INDEX is not supported on partitioned table '{}'",
+                alter.id
+            ));
+        }
+        // PG 18 built-in uuidv4()/uuidv7() version gate on ADD COLUMN / SET DEFAULT
+        if let Some(version) = self.pg_version().num()
+            && version < 180_000
+        {
+            let def_expr = match &alter.action {
+                AlterTableActionMutation::AddColumn { default, .. }
+                | AlterTableActionMutation::SetDefault { default, .. } => default.as_ref(),
+                _ => None,
+            };
+            if let Some(expr) = def_expr
+                && (expr.calls_function("pg_catalog", "uuidv7")
+                    || expr.calls_function("pg_catalog", "uuidv4"))
+            {
+                return MutationResult::conflict(format!(
+                    "uuidv4()/uuidv7() require PostgreSQL 18 or later, but the baseline reports {version}"
+                ));
+            }
+        }
         // ERR-21: Ownership check when an explicit SET ROLE switched away from session_role.
         if self.local.current_role_known
             && self.local.session_role_known
@@ -290,8 +354,10 @@ impl AnalysisState {
                     | "json"
                     | "jsonb"
                     | "bytea"
+                    | "inet"
+                    | "cidr"
             );
-            let incompatible_non_text = matches!(
+            let incompatible_non_text = (matches!(
                 old_b.as_str(),
                 "json" | "jsonb" | "uuid" | "bool" | "boolean" | "date" | "bytea"
             ) && matches!(
@@ -309,7 +375,13 @@ impl AnalysisState {
                     | "real"
                     | "float8"
                     | "double precision"
-            );
+            )) || (matches!(old_b.as_str(), "int2" | "smallint" | "int4" | "integer" | "int" | "int8" | "bigint")
+                && matches!(new_b.as_str(), "bool" | "boolean"))
+                || (old_b == "interval" && matches!(new_b.as_str(), "timetz" | "time with time zone"))
+                || (matches!(old_b.as_str(), "time" | "time without time zone")
+                    && matches!(new_b.as_str(), "timestamp" | "timestamp without time zone" | "timestamptz" | "timestamp with time zone"))
+                || (matches!(old_b.as_str(), "timetz" | "time with time zone")
+                    && matches!(new_b.as_str(), "interval" | "timestamptz" | "timestamp with time zone"));
             if old_b != new_b && (text_src && non_text_target || incompatible_non_text) {
                 return MutationResult::conflict(format!(
                     "column '{}' cannot be cast automatically to type '{}'; specify a USING expression",
@@ -319,9 +391,18 @@ impl AnalysisState {
         }
         // ERR-9: Reject provably uncastable literal DEFAULT values on ADD COLUMN / SET DEFAULT.
         let check_default_literal = |ty_raw: &str, expr: &crate::_internal::analysis::expr_ir::ExprIr| -> Option<MutationResult> {
-            let crate::_internal::analysis::expr_ir::ExprIr::Literal(lit) = expr else {
-                return None;
+            let (lit, effective_ty) = match expr {
+                crate::_internal::analysis::expr_ir::ExprIr::Literal(lit) => (lit.as_str(), ty_raw),
+                crate::_internal::analysis::expr_ir::ExprIr::Cast { expr: inner, target_type } => {
+                    if let crate::_internal::analysis::expr_ir::ExprIr::Literal(lit) = inner.as_ref() {
+                        (lit.as_str(), target_type.as_str())
+                    } else {
+                        return None;
+                    }
+                }
+                _ => return None,
             };
+            let ty_raw = effective_ty;
             let trimmed = lit.trim();
             if trimmed.eq_ignore_ascii_case("null") {
                 return None;
@@ -358,6 +439,17 @@ impl AnalysisState {
                 "uuid" => {
                     let hex: String = unquoted.chars().filter(|c| *c != '-' && *c != '{' && *c != '}').collect();
                     hex.len() != 32 || !hex.chars().all(|c| c.is_ascii_hexdigit())
+                }
+                "json" | "jsonb" => serde_json::from_str::<serde_json::Value>(unquoted).is_err(),
+                "date" => {
+                    let u = unquoted.trim().to_ascii_lowercase();
+                    !matches!(u.as_str(), "now" | "today" | "tomorrow" | "yesterday" | "epoch" | "infinity" | "-infinity")
+                        && !u.chars().any(|c| c.is_ascii_digit())
+                }
+                "timestamp" | "timestamp without time zone" | "timestamptz" | "timestamp with time zone" => {
+                    let u = unquoted.trim().to_ascii_lowercase();
+                    !matches!(u.as_str(), "now" | "today" | "tomorrow" | "yesterday" | "epoch" | "infinity" | "-infinity")
+                        && !u.chars().any(|c| c.is_ascii_digit())
                 }
                 _ => false,
             };
@@ -1469,8 +1561,15 @@ impl AnalysisState {
     ) -> Option<MutationResult> {
         match &alter.action {
             AlterTableActionMutation::AttachPartition {
-                child, strategy, ..
+                child,
+                strategy,
+                bound,
             } => {
+                if let Some(bound_str) = bound.as_deref()
+                    && let Err(err) = self.validate_partition_bound_for_parent(&alter.id, child, bound_str)
+                {
+                    return Some(err);
+                }
                 if let Err(result) = self.ensure_relation_target(
                     child,
                     |kind| kind.is_table_like(),
@@ -2082,9 +2181,51 @@ impl AnalysisState {
                         }
                     });
             if type_mismatch {
-                // PostgreSQL permits some binary-compatible type pairs, but
-                // the cache model does not carry the catalog cast graph.  A
-                // mismatch therefore cannot be classified safely here.
+                let family_of = |ty: &str| -> &'static str {
+                    let canon = crate::_internal::analysis::resolver::Resolver::normalize_function_arg_type(
+                        ty,
+                        self.builtin_types(),
+                    )
+                    .render();
+                    let base = self.unwrap_domain_to_base(canon);
+                    let short = base
+                        .strip_prefix("pg_catalog.")
+                        .unwrap_or(&base)
+                        .split('(')
+                        .next()
+                        .unwrap_or(&base)
+                        .trim();
+                    match short {
+                        "int2" | "int4" | "int8" | "smallint" | "integer" | "bigint"
+                        | "numeric" | "decimal" | "float4" | "float8" | "real"
+                        | "double precision" => "numeric",
+                        "text" | "varchar" | "bpchar" | "character varying" | "character"
+                        | "char" | "name" => "string",
+                        "bool" | "boolean" => "boolean",
+                        "uuid" => "uuid",
+                        "date" | "timestamp" | "timestamptz" => "datetime",
+                        "time" | "timetz" => "time",
+                        "bytea" => "bytea",
+                        "json" | "jsonb" => "json",
+                        "inet" | "cidr" => "net",
+                        _ => "",
+                    }
+                };
+                let incompatible = source_types.iter().zip(&target_types).any(|(s, t)| {
+                    if let (Some((_, Some(st))), Some((_, Some(tt)))) = (s, t) {
+                        let sf = family_of(st);
+                        let tf = family_of(tt);
+                        !sf.is_empty() && !tf.is_empty() && sf != tf
+                    } else {
+                        false
+                    }
+                });
+                if incompatible {
+                    return Err(MutationResult::conflict(format!(
+                        "foreign key constraint on '{}' cannot be implemented: incompatible column types",
+                        alter.id
+                    )));
+                }
                 return Err(self.unresolved(EvidenceCode::CatalogCoverageIncomplete));
             }
             if type_evidence_unknown {

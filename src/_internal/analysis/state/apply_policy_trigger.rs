@@ -239,6 +239,14 @@ impl AnalysisState {
 
     /// Validates and applies `DROP POLICY`, removing the policy from its target table.
     pub(super) fn apply_drop_policy(&mut self, drop_policy: &DropPolicyMutation) -> MutationResult {
+        if drop_policy.if_exists
+            && matches!(
+                self.relation_lookup(&drop_policy.table, |_| true),
+                ObjectLookup::AuthoritativelyAbsent | ObjectLookup::Tombstone
+            )
+        {
+            return MutationResult::NoOp;
+        }
         if let Err(result) = self.ensure_relation_target(
             &drop_policy.table,
             |kind| *kind == RelationKind::Table,
