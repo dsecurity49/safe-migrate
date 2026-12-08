@@ -117,8 +117,11 @@ fn alter_table_reads_only_its_target_and_foreign_key_parent() {
             from_columns: vec!["customer_id".to_string()],
             to_columns: vec!["id".to_string()],
             not_valid: false,
+            not_enforced: false,
+            has_enforced_clause: false,
             on_delete_cascade: false,
             on_update_cascade: false,
+            inline_with_add_column: false,
         },
     });
 
@@ -168,6 +171,7 @@ fn composite_type_changes_require_the_whole_relation_and_type_family() {
                 new_value: "happy".to_string(),
                 neighbor: None,
                 before: false,
+                if_not_exists: false,
             },
         }),
         None,

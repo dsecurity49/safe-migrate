@@ -111,7 +111,7 @@ impl AnalysisState {
             }
             ObjectLookup::AuthoritativelyAbsent | ObjectLookup::Tombstone => {
                 if alter.if_exists {
-                    return MutationResult::Applied;
+                    return MutationResult::NoOp;
                 }
                 return MutationResult::conflict(format!("relation '{}' does not exist", alter.id));
             }
@@ -167,6 +167,227 @@ impl AnalysisState {
             return MutationResult::conflict(format!(
                 "SET EXPRESSION requires PostgreSQL 17 or later, but the baseline reports {version}"
             ));
+        }
+        if matches!(
+            alter.action,
+            AlterTableActionMutation::AddCheckConstraint {
+                has_enforced_clause: true,
+                ..
+            } | AlterTableActionMutation::AddForeignKey {
+                has_enforced_clause: true,
+                ..
+            }
+        ) && let Some(version) = self.pg_version().num()
+            && version < 180_000
+        {
+            return MutationResult::conflict(format!(
+                "ENFORCED / NOT ENFORCED constraints require PostgreSQL 18 or later, but the baseline reports {version}"
+            ));
+        }
+        if matches!(
+            alter.action,
+            AlterTableActionMutation::AddNotNullConstraint { .. }
+        ) && let Some(version) = self.pg_version().num()
+            && version < 180_000
+        {
+            return MutationResult::conflict(format!(
+                "ADD CONSTRAINT ... NOT NULL requires PostgreSQL 18 or later, but the baseline reports {version}"
+            ));
+        }
+        if matches!(
+            alter.action,
+            AlterTableActionMutation::AddColumn {
+                generation: crate::_internal::analysis::facts::ColumnGeneration::GeneratedVirtual,
+                ..
+            }
+        ) && let Some(version) = self.pg_version().num()
+            && version < 180_000
+        {
+            return MutationResult::conflict(format!(
+                "GENERATED ... VIRTUAL columns require PostgreSQL 18 or later, but the baseline reports {version}"
+            ));
+        }
+        // ERR-21: Ownership check when an explicit SET ROLE switched away from session_role.
+        if self.local.current_role_known
+            && self.local.session_role_known
+            && self.local.current_role != self.local.session_role
+            && let Some(RelationOverlay::Present(rel)) = self.local.relations.get(&alter.id)
+            && !rel.owner.name.is_empty()
+            && rel.owner.name != self.local.current_role
+        {
+            let is_super = self
+                .present_role(&self.local.current_role)
+                .is_some_and(|r| r.is_superuser);
+            let is_member = self
+                .present_role(&self.local.current_role)
+                .is_some_and(|r| {
+                    r.member_of.iter().any(|m| m.name.eq_ignore_ascii_case(&rel.owner.name))
+                });
+            if !is_super && !is_member {
+                return MutationResult::conflict(format!(
+                    "must be owner of table '{}'",
+                    alter.id
+                ));
+            }
+        }
+        // ERR-8: Reject provably non-assignment-castable type changes lacking USING.
+        if let AlterTableActionMutation::SetType {
+            column,
+            ty,
+            has_using: false,
+        } = &alter.action
+            && let Some(RelationOverlay::Present(rel)) = self.local.relations.get(&alter.id)
+            && let Some(old_raw) = rel.get_column(column).and_then(|c| c.data_type.as_deref())
+        {
+            let norm = |raw: &str| -> String {
+                let c = crate::_internal::analysis::resolver::Resolver::normalize_function_arg_type(
+                    raw,
+                    self.builtin_types(),
+                )
+                .render();
+                let base = self.unwrap_domain_to_base(c);
+                base.strip_prefix("pg_catalog.")
+                    .unwrap_or(&base)
+                    .split('(')
+                    .next()
+                    .unwrap_or(&base)
+                    .trim()
+                    .to_ascii_lowercase()
+            };
+            let old_b = norm(old_raw);
+            let new_b = norm(ty);
+            let text_src = matches!(
+                old_b.as_str(),
+                "text" | "varchar" | "bpchar" | "character varying" | "character" | "char"
+            );
+            let non_text_target = matches!(
+                new_b.as_str(),
+                "int2"
+                    | "smallint"
+                    | "int4"
+                    | "integer"
+                    | "int"
+                    | "int8"
+                    | "bigint"
+                    | "numeric"
+                    | "decimal"
+                    | "float4"
+                    | "real"
+                    | "float8"
+                    | "double precision"
+                    | "bool"
+                    | "boolean"
+                    | "date"
+                    | "timestamp"
+                    | "timestamp without time zone"
+                    | "timestamptz"
+                    | "timestamp with time zone"
+                    | "time"
+                    | "time without time zone"
+                    | "timetz"
+                    | "time with time zone"
+                    | "uuid"
+                    | "json"
+                    | "jsonb"
+                    | "bytea"
+            );
+            let incompatible_non_text = matches!(
+                old_b.as_str(),
+                "json" | "jsonb" | "uuid" | "bool" | "boolean" | "date" | "bytea"
+            ) && matches!(
+                new_b.as_str(),
+                "int2"
+                    | "smallint"
+                    | "int4"
+                    | "integer"
+                    | "int"
+                    | "int8"
+                    | "bigint"
+                    | "numeric"
+                    | "decimal"
+                    | "float4"
+                    | "real"
+                    | "float8"
+                    | "double precision"
+            );
+            if old_b != new_b && (text_src && non_text_target || incompatible_non_text) {
+                return MutationResult::conflict(format!(
+                    "column '{}' cannot be cast automatically to type '{}'; specify a USING expression",
+                    column, ty
+                ));
+            }
+        }
+        // ERR-9: Reject provably uncastable literal DEFAULT values on ADD COLUMN / SET DEFAULT.
+        let check_default_literal = |ty_raw: &str, expr: &crate::_internal::analysis::expr_ir::ExprIr| -> Option<MutationResult> {
+            let crate::_internal::analysis::expr_ir::ExprIr::Literal(lit) = expr else {
+                return None;
+            };
+            let trimmed = lit.trim();
+            if trimmed.eq_ignore_ascii_case("null") {
+                return None;
+            }
+            let unquoted = if trimmed.starts_with('\'') && trimmed.ends_with('\'') && trimmed.len() >= 2 {
+                &trimmed[1..trimmed.len() - 1]
+            } else {
+                return None;
+            };
+            let canon = crate::_internal::analysis::resolver::Resolver::normalize_function_arg_type(
+                ty_raw,
+                self.builtin_types(),
+            )
+            .render();
+            let base = self.unwrap_domain_to_base(canon);
+            let short = base
+                .strip_prefix("pg_catalog.")
+                .unwrap_or(&base)
+                .split('(')
+                .next()
+                .unwrap_or(&base)
+                .trim()
+                .to_ascii_lowercase();
+            let invalid = match short.as_str() {
+                "int2" | "smallint" => unquoted.trim().parse::<i16>().is_err(),
+                "int4" | "integer" | "int" => unquoted.trim().parse::<i32>().is_err(),
+                "int8" | "bigint" => unquoted.trim().parse::<i64>().is_err(),
+                "float4" | "real" | "float8" | "double precision" | "numeric" | "decimal" => {
+                    let u = unquoted.trim().to_ascii_lowercase();
+                    !matches!(u.as_str(), "nan" | "infinity" | "-infinity" | "+infinity")
+                        && u.parse::<f64>().is_err()
+                }
+                "bool" | "boolean" => crate::_internal::analysis::settings::parse_guc_boolean(unquoted.trim()).is_none(),
+                "uuid" => {
+                    let hex: String = unquoted.chars().filter(|c| *c != '-' && *c != '{' && *c != '}').collect();
+                    hex.len() != 32 || !hex.chars().all(|c| c.is_ascii_hexdigit())
+                }
+                _ => false,
+            };
+            if invalid {
+                Some(MutationResult::conflict(format!(
+                    "invalid input syntax for type {}: {}",
+                    ty_raw, lit
+                )))
+            } else {
+                None
+            }
+        };
+        if let AlterTableActionMutation::AddColumn {
+            ty: Some(ty_raw),
+            default: Some(expr),
+            ..
+        } = &alter.action
+            && let Some(err) = check_default_literal(ty_raw, expr)
+        {
+            return err;
+        }
+        if let AlterTableActionMutation::SetDefault {
+            column,
+            default: Some(expr),
+        } = &alter.action
+            && let Some(RelationOverlay::Present(rel)) = self.local.relations.get(&alter.id)
+            && let Some(ty_raw) = rel.get_column(column).and_then(|c| c.data_type.as_deref())
+            && let Some(err) = check_default_literal(ty_raw, expr)
+        {
+            return err;
         }
 
         if let AlterTableActionMutation::OwnerTo { new_owner } = &alter.action {
@@ -587,6 +808,7 @@ impl AnalysisState {
                 identity_descendant_evidence_incomplete = descendant_evidence_incomplete;
             }
             AlterTableActionMutation::SetNotNull { column }
+            | AlterTableActionMutation::AddNotNullConstraint { column, .. }
             | AlterTableActionMutation::DropNotNull { column }
             | AlterTableActionMutation::SetType { column, .. }
             | AlterTableActionMutation::SetDefault { column, .. }
@@ -825,7 +1047,9 @@ impl AnalysisState {
         };
         match &alter.action {
             AlterTableActionMutation::DropConstraint {
-                name, if_exists, ..
+                name,
+                if_exists,
+                cascade,
             } => {
                 let member_id = ObjectId::new(
                     alter.id.schema.clone(),
@@ -863,6 +1087,58 @@ impl AnalysisState {
                             self.unresolved(EvidenceCode::CatalogCoverageIncomplete)
                         },
                     );
+                }
+                if !*cascade
+                    && let Some(constraint) =
+                        self.local.constraints.get(&(alter.id.clone(), name.clone()))
+                    && matches!(
+                        constraint.kind,
+                        ConstraintKind::PrimaryKey | ConstraintKind::Unique
+                    )
+                {
+                    let resolved_table = self.local.graph.resolve_rename(&alter.id).clone();
+                    let constraint_cols: HashSet<String> = self
+                        .local
+                        .graph
+                        .edges()
+                        .iter()
+                        .filter_map(|e| match &e.kind {
+                            DependencyKind::ConstraintOnRelation {
+                                constraint_name,
+                                columns,
+                                ..
+                            } if self.dependency_edge_is_current(e)
+                                && self.local.graph.resolve_rename(&e.dependent) == &resolved_table
+                                && constraint_name == name =>
+                            {
+                                Some(columns.iter().cloned())
+                            }
+                            _ => None,
+                        })
+                        .flatten()
+                        .collect();
+                    let referenced_by_fk = self.local.graph.edges().iter().any(|e| {
+                        if !self.dependency_edge_is_current(e) {
+                            return false;
+                        }
+                        if let DependencyKind::ForeignKey { to_columns, .. } = &e.kind
+                            && self.local.graph.resolve_rename(&e.referenced) == &resolved_table
+                        {
+                            if constraint_cols.is_empty() || to_columns.is_empty() {
+                                matches!(constraint.kind, ConstraintKind::PrimaryKey)
+                            } else {
+                                to_columns.iter().all(|c| constraint_cols.contains(c))
+                            }
+                        } else {
+                            false
+                        }
+                    });
+                    if referenced_by_fk {
+                        return Some(MutationResult::conflict(format!(
+                            "cannot drop constraint '{}' on table '{}' because other objects depend on it; use CASCADE",
+                            name, alter.id
+                        )));
+                    }
                 }
             }
             AlterTableActionMutation::ValidateConstraint {

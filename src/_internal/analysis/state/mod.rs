@@ -234,6 +234,9 @@ pub(crate) struct LocalState {
     pub lock_timeout: ScopedSetting<Option<u64>>,
     pub statement_timeout: ScopedSetting<Option<u64>>,
     pub check_function_bodies: ScopedSetting<bool>,
+    pub timezone_is_utc: ScopedSetting<bool>,
+    pub created_tablespaces: HashSet<String>,
+    pub tx_added_enum_values: HashMap<ObjectId, HashSet<String>>,
     /// Role currently active for this session context (updated by SET ROLE /
     /// SET SESSION AUTHORIZATION). Begins equal to `session_role`.
     pub current_role: String,

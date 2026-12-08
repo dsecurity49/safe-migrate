@@ -66,11 +66,17 @@ impl Rule for BlockingConstraintRule {
                 &alter.action,
                 AlterTableActionMutation::AddCheckConstraint {
                     not_valid: false,
+                    not_enforced: false,
                     ..
                 } | AlterTableActionMutation::AddForeignKey {
                     not_valid: false,
+                    not_enforced: false,
                     ..
                 } | AlterTableActionMutation::SetNotNull { .. }
+                    | AlterTableActionMutation::AddNotNullConstraint {
+                        not_valid: false,
+                        ..
+                    }
                     | AlterTableActionMutation::AddUniqueConstraint {
                         using_index: None,
                         ..
@@ -285,7 +291,12 @@ impl Rule for BlockingConstraintRule {
                         sql: None,
                     });
                 }
-                AlterTableActionMutation::SetNotNull { column } => {
+                AlterTableActionMutation::SetNotNull { column }
+                | AlterTableActionMutation::AddNotNullConstraint {
+                    column,
+                    not_valid: false,
+                    ..
+                } => {
                     let has_fast_path = context
                         .pre_state()
                         .relations
@@ -393,7 +404,17 @@ impl Rule for BlockingConstraintRule {
                         sql: None,
                     });
                 }
-                AlterTableActionMutation::SetAccessMethod { .. } => {
+                AlterTableActionMutation::SetAccessMethod { access_method } => {
+                    let existing_rel = context.pre_state().relations.get(&alter.id);
+                    let current_am = existing_rel
+                        .and_then(|rel| rel.access_method.as_deref())
+                        .unwrap_or("heap");
+                    let target_am = access_method.as_deref().unwrap_or("heap");
+                    let is_partitioned =
+                        existing_rel.is_some_and(|rel| rel.partition_type.is_some());
+                    if current_am.eq_ignore_ascii_case(target_am) || is_partitioned {
+                        return violations;
+                    }
                     let mut reason = format!(
                         "Changing access method for {} causes a table rewrite",
                         alter.id

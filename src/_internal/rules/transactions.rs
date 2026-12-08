@@ -190,7 +190,9 @@ impl Rule for LockTableRule {
         };
         let tier = match lock.mode {
             LockModeFact::AccessExclusive => ViolationTier::Tier1,
-            LockModeFact::Exclusive | LockModeFact::ShareRowExclusive => self.default_tier(),
+            LockModeFact::Exclusive | LockModeFact::ShareRowExclusive | LockModeFact::Share => {
+                self.default_tier()
+            }
             _ => return Vec::new(),
         };
         let mode = lock.mode.sql_name();

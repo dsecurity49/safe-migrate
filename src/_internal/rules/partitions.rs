@@ -27,6 +27,12 @@ impl Rule for PartitionLockRule {
     }
 
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
+        if let Mutation::CreateTable(create) = context.mutation() {
+            if let Some(parent) = &create.partition_of {
+                return self.evaluate_create_partition(context, parent, &create.id);
+            }
+            return Vec::new();
+        }
         let Mutation::AlterTable(alter) = context.mutation() else {
             return Vec::new();
         };
@@ -43,6 +49,68 @@ impl Rule for PartitionLockRule {
 }
 
 impl PartitionLockRule {
+    /// Flags `CREATE TABLE child PARTITION OF parent` when `parent` has a `DEFAULT` partition,
+    /// since PostgreSQL acquires `ACCESS EXCLUSIVE` on both parent and default partition and scans
+    /// the default partition.
+    fn evaluate_create_partition(
+        &self,
+        context: &RuleContext<'_>,
+        parent: &crate::_internal::ast::identifiers::ObjectId,
+        child: &crate::_internal::ast::identifiers::ObjectId,
+    ) -> Vec<Violation> {
+        let (is_temp, is_hash_partitioned) = match context.pre_state().relations.get(parent) {
+            Some(relation) => (
+                relation.persistence == Persistence::Temporary,
+                relation
+                    .partition_type
+                    .as_ref()
+                    .is_some_and(|kind| kind.to_uppercase().contains("HASH")),
+            ),
+            None => (false, false),
+        };
+        if is_temp {
+            return Vec::new();
+        }
+        let mut total = 0u64;
+        let mut sources = Vec::new();
+        let mut stale_leaves = Vec::new();
+        for default in context.state().default_partitions_of(parent) {
+            if &default == child {
+                continue;
+            }
+            if accumulate_scan_rows(context, &default, &mut total, &mut stale_leaves) {
+                sources.push(format!("default partition {default}"));
+            }
+        }
+        if sources.is_empty() {
+            return Vec::new();
+        }
+        let mut violations = Vec::new();
+        let tier = self.tier_for(context, total, is_hash_partitioned);
+        if tier == ViolationTier::Tier3 {
+            return violations;
+        }
+        let reason = format!(
+            "Creating partition {} of {} takes ACCESS EXCLUSIVE on parent and {} and scans {} rows",
+            child,
+            parent,
+            sources.join(" and "),
+            total
+        );
+        violations.push(Violation {
+            source_range: None,
+            rule_id: self.id(),
+            object_kind: ObjectKind::Table,
+            object_name: parent.to_string(),
+            tier,
+            reason,
+            recipe: "Avoid creating new partitions while a populated DEFAULT partition exists; detach or drain the DEFAULT partition during a low-traffic window with a bounded lock_timeout.",
+            dedup_key: None,
+            sql: None,
+        });
+        violations
+    }
+
     /// Size an attach by the new partition plus every default partition it
     /// must scan; HASH parents use half the normal thresholds.
     fn evaluate_attach(

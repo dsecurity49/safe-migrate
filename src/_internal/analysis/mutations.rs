@@ -142,6 +142,9 @@ pub(crate) enum Mutation {
     /// Recognized, and provably irrelevant to the state the analyzer models.
     /// This is the only way a statement may change nothing, so silence has to
     /// be written down rather than implied by an absent mutation.
+    CommentOnRelation {
+        target: ObjectId,
+    },
     NoStateChange {
         reason: &'static str,
     },
@@ -641,6 +644,7 @@ pub(crate) enum AlterTypeActionMutation {
         new_value: String,
         neighbor: Option<String>,
         before: bool,
+        if_not_exists: bool,
     },
     RenameValue {
         old_value: String,
@@ -701,6 +705,7 @@ pub(crate) struct CreateTable {
     /// rejected until their complete lifecycles are represented.
     pub like_sources: Vec<LikeSourceMutation>,
     pub of_type: Option<ObjectId>,
+    pub tablespace: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -724,6 +729,9 @@ pub(crate) struct ColumnMutation {
     pub identity_sequence: Option<IdentitySequenceOptionsMutation>,
     pub generated_expr: Option<ExprIr>,
     pub generated_expr_sql: Option<String>,
+    pub collation: Option<String>,
+    pub conflicting_nullability: bool,
+    pub unique_nulls_not_distinct: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -1197,8 +1205,11 @@ pub(crate) enum AlterTableActionMutation {
         from_columns: Vec<String>,
         to_columns: Vec<String>,
         not_valid: bool,
+        not_enforced: bool,
+        has_enforced_clause: bool,
         on_delete_cascade: bool,
         on_update_cascade: bool,
+        inline_with_add_column: bool,
     },
     AlterConstraint {
         name: Option<String>,
@@ -1219,6 +1230,8 @@ pub(crate) enum AlterTableActionMutation {
         columns: Vec<String>,
         columns_complete: bool,
         not_valid: bool,
+        not_enforced: bool,
+        has_enforced_clause: bool,
     },
     AddUniqueConstraint {
         constraint_name: Option<String>,
@@ -1237,6 +1250,11 @@ pub(crate) enum AlterTableActionMutation {
     },
     SetNotNull {
         column: String,
+    },
+    AddNotNullConstraint {
+        constraint_name: Option<String>,
+        column: String,
+        not_valid: bool,
     },
     DropNotNull {
         column: String,

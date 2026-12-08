@@ -155,12 +155,14 @@ impl Resolver {
                     new_value,
                     neighbor,
                     before,
+                    if_not_exists,
                 } => Mutation::AlterType(AlterTypeMutation {
                     id: id.clone(),
                     action: AlterTypeActionMutation::AddValue {
                         new_value: new_value.clone(),
                         neighbor: neighbor.clone(),
                         before: *before,
+                        if_not_exists: *if_not_exists,
                     },
                 }),
                 AlterTypeActionFact::RenameValue {

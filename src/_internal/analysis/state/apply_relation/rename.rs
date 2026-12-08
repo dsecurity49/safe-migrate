@@ -36,10 +36,24 @@ impl AnalysisState {
             }
             match &edge.kind {
                 DependencyKind::ConstraintOnRelation {
+                    constraint_name,
                     columns,
                     is_primary,
                     ..
                 } => {
+                    let is_unique_or_pk = self
+                        .local
+                        .constraints
+                        .get(&(resolved.clone(), constraint_name.clone()))
+                        .is_none_or(|c| {
+                            matches!(
+                                c.kind,
+                                ConstraintKind::PrimaryKey | ConstraintKind::Unique
+                            )
+                        });
+                    if !is_unique_or_pk {
+                        continue;
+                    }
                     if columns.is_empty() {
                         unknown = true;
                     } else {

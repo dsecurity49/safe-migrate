@@ -81,6 +81,44 @@ impl Rule for IdempotencyRule {
                     format!("CREATE EXTENSION {} without IF NOT EXISTS", c.name),
                 );
             }
+            Mutation::CreateMaterializedView(c) if !c.if_not_exists => {
+                add_violation(
+                    ObjectKind::MaterializedView,
+                    c.id.to_string(),
+                    format!("CREATE MATERIALIZED VIEW {} without IF NOT EXISTS", c.id),
+                );
+            }
+            Mutation::CreateFunction(c) if !c.or_replace => {
+                add_violation(
+                    ObjectKind::Function,
+                    c.id.to_string(),
+                    format!("CREATE FUNCTION {} without OR REPLACE", c.id),
+                );
+            }
+            Mutation::CreateTrigger(c) if !c.or_replace => {
+                add_violation(
+                    ObjectKind::Trigger,
+                    format!("{} on {}", c.name, c.table),
+                    format!("CREATE TRIGGER {} on {} without OR REPLACE", c.name, c.table),
+                );
+            }
+            Mutation::AlterType(a) => {
+                if let crate::_internal::analysis::mutations::AlterTypeActionMutation::AddValue {
+                    new_value,
+                    if_not_exists: false,
+                    ..
+                } = &a.action
+                {
+                    add_violation(
+                        ObjectKind::Type,
+                        a.id.to_string(),
+                        format!(
+                            "ALTER TYPE {} ADD VALUE '{}' without IF NOT EXISTS",
+                            a.id, new_value
+                        ),
+                    );
+                }
+            }
             Mutation::CreateStatistics(c) if !c.if_not_exists => {
                 let (name, reason) = match &c.id {
                     Some(id) => (
@@ -178,6 +216,33 @@ impl Rule for IdempotencyRule {
                     );
                 }
             }
+            Mutation::DropFunction(d) if !d.if_exists => {
+                for sig in &d.signatures {
+                    add_violation(
+                        ObjectKind::Function,
+                        sig.name.name.resolve(),
+                        format!("DROP FUNCTION {} without IF EXISTS", sig.name.name.resolve()),
+                    );
+                }
+            }
+            Mutation::DropType(d) if !d.if_exists => {
+                for id in &d.ids {
+                    add_violation(
+                        ObjectKind::Type,
+                        id.to_string(),
+                        format!("DROP TYPE {} without IF EXISTS", id),
+                    );
+                }
+            }
+            Mutation::DropRole(d) if !d.if_exists => {
+                for name in &d.names {
+                    add_violation(
+                        ObjectKind::Role,
+                        name.clone(),
+                        format!("DROP ROLE {} without IF EXISTS", name),
+                    );
+                }
+            }
             Mutation::DropExtension(d) if !d.if_exists => {
                 for name in &d.names {
                     add_violation(
@@ -239,6 +304,17 @@ impl Rule for IdempotencyRule {
 
             // Alter Table Action Guards
             Mutation::AlterTable(a) => match &a.action {
+                crate::_internal::analysis::mutations::AlterTableActionMutation::DropConstraint {
+                    name,
+                    if_exists: false,
+                    ..
+                } => {
+                    add_violation(
+                        ObjectKind::Table,
+                        format!("{}.{}", a.id, name),
+                        format!("DROP CONSTRAINT {} on {} without IF EXISTS", name, a.id),
+                    );
+                }
                 AlterTableActionMutation::AddColumn {
                     name,
                     if_not_exists,

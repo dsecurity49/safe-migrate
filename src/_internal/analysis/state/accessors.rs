@@ -655,6 +655,10 @@ impl AnalysisState {
         self.local.statement_timeout.effective
     }
 
+    pub(crate) fn effective_timezone_is_utc(&self) -> bool {
+        self.local.timezone_is_utc.effective
+    }
+
     pub(crate) fn has_usable_unique_index(&self, relation_id: &ObjectId) -> bool {
         self.local.graph.edges().iter().any(|edge| {
             if let crate::_internal::analysis::graph::DependencyKind::IndexOnRelation {

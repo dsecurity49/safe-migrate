@@ -131,10 +131,13 @@ impl AstVisitor {
                 let roles = to
                     .policy_roles()
                     .map(|pr| Self::extract_policy_roles(Some(pr)));
-                let using_columns = Self::extract_policy_expr_columns(
-                    to.using_expr_clause().and_then(|u| u.expr()),
-                    &table,
-                );
+                let using_expr = to.using_expr_clause().and_then(|u| u.expr());
+                let using_always_false = using_expr.as_ref().is_some_and(|expr| {
+                    let text = expr.syntax().text().to_string();
+                    let trimmed = text.trim().trim_matches(|c| c == '(' || c == ')').trim();
+                    trimmed.eq_ignore_ascii_case("false")
+                });
+                let using_columns = Self::extract_policy_expr_columns(using_expr, &table);
                 let check_columns = Self::extract_policy_expr_columns(
                     to.with_check_expr_clause().and_then(|c| c.expr()),
                     &table,
@@ -143,6 +146,7 @@ impl AstVisitor {
                     roles,
                     using_columns,
                     check_columns,
+                    using_always_false,
                 }
             }
         };

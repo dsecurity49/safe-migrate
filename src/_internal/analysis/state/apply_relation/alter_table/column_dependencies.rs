@@ -99,11 +99,10 @@ impl AnalysisState {
                         columns,
                         ..
                     } if dependent == &resolved_table => {
-                        // A NOT NULL constraint is dropped implicitly with its
-                        // column in PostgreSQL; it is not a dependent object
-                        // that requires CASCADE on DROP COLUMN. The execution
-                        // path removes the constraint state along with the
-                        // column, so it must not gate or conflict here.
+                        // Table-owned constraints (PRIMARY KEY, UNIQUE, CHECK,
+                        // EXCLUDE, NOT NULL) are auto-dropped with the column
+                        // in PostgreSQL without CASCADE; external FKs
+                        // referencing the column are gated by ForeignKey edges.
                         let is_not_null = self
                             .local
                             .constraints
@@ -116,7 +115,6 @@ impl AnalysisState {
                         } else if columns.is_empty() {
                             unknown_dependency = true;
                         } else if columns.iter().any(|column| column == name) {
-                            known_dependency = true;
                             drop_column_constraints
                                 .insert((resolved_table.clone(), constraint_name.clone()));
                         }

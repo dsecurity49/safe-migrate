@@ -226,6 +226,7 @@ fn alter_type_add_value_uses_ast_position_when_label_contains_before() {
             new_value: "not before now".into(),
             neighbor: Some("ready".into()),
             before: false,
+            if_not_exists: false,
         }]
     );
 }
@@ -749,7 +750,7 @@ fn squawk_264_typed_alter_table_children_preserve_facts() {
                     columns,
                     not_valid: true,
                     columns_complete: true,
-                    definition: _,
+                    ..
                 }] if name == "events_id_positive"
                     && columns == &["generated_id".to_string()]
             )

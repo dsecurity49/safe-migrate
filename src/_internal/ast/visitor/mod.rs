@@ -213,6 +213,11 @@ impl AstVisitor {
         match stmt {
             Stmt::CreateTable(node) => return Self::extract_create_table(node),
             Stmt::CreateTableAs(node) => return Self::extract_create_table_as(node),
+            Stmt::Select(node) => {
+                if let Some(fact) = Self::extract_select_set_config(node) {
+                    return Some(fact);
+                }
+            }
             Stmt::SelectInto(node) => return Self::extract_select_into(node),
             Stmt::CreateView(node) => return Self::extract_create_view(node),
             Stmt::CreateMaterializedView(node) => {
@@ -250,7 +255,21 @@ impl AstVisitor {
             Stmt::Do(_) => return Some(StatementFact::OpaqueBlock),
             Stmt::Execute(_) => return Some(StatementFact::Execute),
             Stmt::SetRole(node) => return Self::extract_set_role(node),
+            Stmt::ResetRole(_) => {
+                return Some(StatementFact::SetRole {
+                    role: None,
+                    local: false,
+                    is_session_auth: false,
+                });
+            }
             Stmt::SetSessionAuth(node) => return Self::extract_set_session_auth(node),
+            Stmt::ResetSessionAuth(_) => {
+                return Some(StatementFact::SetRole {
+                    role: None,
+                    local: false,
+                    is_session_auth: true,
+                });
+            }
             Stmt::Vacuum(node) => {
                 let relations = node
                     .table_and_columns_list()
@@ -361,7 +380,32 @@ impl AstVisitor {
         if let Some(node) = AlterTrigger::cast(syntax.clone()) {
             return Self::extract_alter_trigger(&node);
         }
-        if ast::CommentOn::cast(syntax.clone()).is_some() {
+        if let Some(comment) = ast::CommentOn::cast(syntax.clone()) {
+            if let Some(obj) = comment.comment_object() {
+                let target_path = match obj {
+                    ast::CommentObject::ObjectTable(o) => {
+                        o.syntax().descendants().find_map(ast::PathRef::cast)
+                    }
+                    ast::CommentObject::ObjectView(o) => {
+                        o.syntax().descendants().find_map(ast::PathRef::cast)
+                    }
+                    ast::CommentObject::ObjectMaterializedView(o) => {
+                        o.syntax().descendants().find_map(ast::PathRef::cast)
+                    }
+                    ast::CommentObject::ObjectIndex(o) => {
+                        o.syntax().descendants().find_map(ast::PathRef::cast)
+                    }
+                    ast::CommentObject::ObjectSequence(o) => {
+                        o.syntax().descendants().find_map(ast::PathRef::cast)
+                    }
+                    _ => None,
+                };
+                if let Some(path) = target_path
+                    && let Some(target) = Self::path_ref_to_qualified_name(&path)
+                {
+                    return Some(StatementFact::CommentOnRelation { target });
+                }
+            }
             return Some(StatementFact::SchemaNeutralNoop);
         }
 

@@ -776,3 +776,32 @@ fn validate_constraint_after_access_exclusive_or_in_compound_alter_escalates_loc
         "compound ALTER TABLE combining VALIDATE CONSTRAINT and ADD COLUMN must predict ACCESS EXCLUSIVE: {compound_reasons:?}"
     );
 }
+
+#[test]
+fn inline_fk_add_column_predicts_access_exclusive_on_subject() {
+    let reasons = lock_reasons(
+        "CREATE TABLE users (id bigint PRIMARY KEY); CREATE TABLE orders (id bigint PRIMARY KEY);",
+        "ALTER TABLE orders ADD COLUMN ref_user_id bigint REFERENCES users(id);",
+    );
+    assert!(
+        reasons
+            .iter()
+            .any(|r| r.contains("ACCESS EXCLUSIVE") && r.contains("public.orders")),
+        "inline ADD COLUMN ... REFERENCES must predict ACCESS EXCLUSIVE on subject table: {reasons:?}"
+    );
+}
+
+#[test]
+fn create_partition_with_default_partition_predicts_default_scan_lock() {
+    let reasons = lock_reasons(
+        "CREATE TABLE events (id bigint, created_at date) PARTITION BY RANGE (created_at);
+         CREATE TABLE events_default PARTITION OF events DEFAULT;",
+        "CREATE TABLE events_2026 PARTITION OF events FOR VALUES FROM ('2026-01-01') TO ('2027-01-01');",
+    );
+    assert!(
+        reasons
+            .iter()
+            .any(|r| r.contains("ACCESS EXCLUSIVE") && r.contains("events_default")),
+        "CREATE TABLE ... PARTITION OF with existing DEFAULT partition must lock default partition: {reasons:?}"
+    );
+}

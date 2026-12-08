@@ -214,6 +214,66 @@ impl AnalysisState {
         self.domain_id_has_non_null_default(type_id)
     }
 
+    /// Returns `true` if the given type specification resolves to a domain (or chain of domains)
+    /// carrying any CHECK constraint, which forces a full table rewrite on `ADD COLUMN`.
+    pub(crate) fn domain_type_has_check_constraints(&self, raw_type: Option<&str>) -> bool {
+        let Some(mut curr_id) = raw_type.and_then(|dt| self.resolve_type_reference(dt)) else {
+            return false;
+        };
+        let mut visited = HashSet::new();
+        while visited.insert(curr_id.clone()) {
+            let Some(TypeOverlay::Present(ts)) = self.local.types.get(&curr_id) else {
+                break;
+            };
+            let TypeKind::Domain {
+                constraints,
+                base_type_id,
+                ..
+            } = &ts.kind
+            else {
+                break;
+            };
+            if !constraints.is_empty() {
+                return true;
+            }
+            let Some(next) = base_type_id.clone() else {
+                break;
+            };
+            curr_id = next;
+        }
+        false
+    }
+
+    /// Returns `true` if the given type specification resolves to a domain (or chain of domains)
+    /// declared `NOT NULL`.
+    pub(crate) fn domain_type_is_not_null(&self, raw_type: Option<&str>) -> bool {
+        let Some(mut curr_id) = raw_type.and_then(|dt| self.resolve_type_reference(dt)) else {
+            return false;
+        };
+        let mut visited = HashSet::new();
+        while visited.insert(curr_id.clone()) {
+            let Some(TypeOverlay::Present(ts)) = self.local.types.get(&curr_id) else {
+                break;
+            };
+            let TypeKind::Domain {
+                not_null,
+                base_type_id,
+                ..
+            } = &ts.kind
+            else {
+                break;
+            };
+            if *not_null {
+                return true;
+            }
+            let Some(next) = base_type_id.clone() else {
+                break;
+            };
+            curr_id = next;
+        }
+        false
+    }
+
     fn domain_id_has_non_null_default(&self, type_id: Option<ObjectId>) -> bool {
         let Some(mut curr_id) = type_id else {
             return false;
@@ -777,6 +837,14 @@ impl AnalysisState {
     /// Validates and applies an `INSERT`, `UPDATE`, `DELETE`, or `MERGE` statement (including
     /// data-modifying CTEs) and updates table row-presence state (`known_empty`).
     pub(super) fn apply_dml(&mut self, dml: &DmlMutation) -> MutationResult {
+        if dml.kind == DmlKind::Merge
+            && let Some(version) = self.pg_version().num()
+            && version < 150_000
+        {
+            return MutationResult::conflict(format!(
+                "MERGE requires PostgreSQL 15 or later, but the baseline reports {version}"
+            ));
+        }
         if let Some(cols) = &dml.explicit_target_columns
             && let Some(conflict) = Self::check_duplicate_insert_targets(cols)
         {

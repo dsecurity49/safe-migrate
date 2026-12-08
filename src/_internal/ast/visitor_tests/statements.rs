@@ -223,7 +223,10 @@ fn test_execute_stmt() {
 fn comment_on_extracts_as_schema_neutral_noop() {
     let fact = parse_and_extract_statement("COMMENT ON TABLE public.events IS 'audit log';")
         .expect("comment statement fact");
-    assert!(matches!(fact, StatementFact::SchemaNeutralNoop));
+    assert!(matches!(fact, StatementFact::CommentOnRelation { .. }));
+    let schema_fact = parse_and_extract_statement("COMMENT ON SCHEMA public IS 'default schema';")
+        .expect("schema comment statement fact");
+    assert!(matches!(schema_fact, StatementFact::SchemaNeutralNoop));
 }
 
 #[test]

@@ -116,6 +116,26 @@ impl Rule for BrokenComputeRule {
     }
 
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
+        if let Mutation::CreateFunction(func) = context.mutation()
+            && func.or_replace
+            && !context.result().is_conflict()
+            && let Some(idx_id) = context.state().index_depending_on_function(&func.id)
+        {
+            return vec![Violation {
+                source_range: None,
+                rule_id: self.id(),
+                object_kind: ObjectKind::Function,
+                object_name: func.id.to_string(),
+                tier: ViolationTier::Tier1,
+                reason: format!(
+                    "Replacing IMMUTABLE function '{}' used by expression index '{}' can silently corrupt index lookups until REINDEX",
+                    func.id, idx_id
+                ),
+                recipe: "Avoid changing the output semantics of an IMMUTABLE function used by an index, or schedule a REINDEX CONCURRENTLY immediately after.",
+                dedup_key: None,
+                sql: None,
+            }];
+        }
         if !matches!(context.result(), MutationResult::Conflict(_)) {
             return vec![];
         }

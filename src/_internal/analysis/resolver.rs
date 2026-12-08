@@ -454,6 +454,11 @@ impl Resolver {
                     authorization,
                 ));
             }
+            StatementFact::CommentOnRelation { target } => {
+                mutations.push(Mutation::CommentOnRelation {
+                    target: Self::resolve_relation_lookup_name(target, state),
+                });
+            }
             StatementFact::SchemaNeutralNoop => mutations.push(Mutation::NoStateChange {
                 reason: "metadata outside the modeled schema state",
             }),
@@ -497,6 +502,7 @@ impl Resolver {
                 select_source,
                 select_outputs,
                 select_projection_complete,
+                tablespace,
             } => {
                 mutations.push(Self::resolve_create_table(
                     name,
@@ -518,6 +524,7 @@ impl Resolver {
                     select_source,
                     select_outputs,
                     *select_projection_complete,
+                    tablespace,
                     state,
                 ));
             }

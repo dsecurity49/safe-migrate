@@ -94,6 +94,9 @@ impl PrivilegeMatrix {
                     owned.remove(p);
                 }
             }
+            if owned.is_empty() {
+                self.grants.remove(role);
+            }
         }
         // PostgreSQL cannot retain a re-grant capability after the underlying
         // privilege is revoked. Keep the two maps coherent for direct model
@@ -313,11 +316,17 @@ impl PrivilegeMatrix {
             if remove_effective {
                 if let Some(owned) = self.grants.get_mut(role) {
                     owned.remove(privilege);
+                    if owned.is_empty() {
+                        self.grants.remove(role);
+                    }
                 }
                 if !self.grant_option_grantors.contains_key(&key)
                     && let Some(options) = self.grant_options.get_mut(role)
                 {
                     options.remove(privilege);
+                    if options.is_empty() {
+                        self.grant_options.remove(role);
+                    }
                 }
             }
         }

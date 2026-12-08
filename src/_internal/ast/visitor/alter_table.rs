@@ -155,6 +155,13 @@ impl AstVisitor {
                                     let not_valid = rc.constraint_options().any(|option| {
                                         matches!(option, ast::ConstraintOption::NotValid(_))
                                     });
+                                    let not_enforced = rc.constraint_options().any(|option| {
+                                        matches!(option, ast::ConstraintOption::NotEnforced(_))
+                                    });
+                                    let has_enforced_clause = not_enforced
+                                        || rc.constraint_options().any(|option| {
+                                            matches!(option, ast::ConstraintOption::Enforced(_))
+                                        });
                                     let constraint_name = rc
                                         .constraint_name_clause()
                                         .and_then(|cn| cn.constraint_name())
@@ -193,6 +200,8 @@ impl AstVisitor {
                                         from_columns: vec![name.clone()],
                                         to_columns,
                                         not_valid,
+                                        not_enforced,
+                                        has_enforced_clause,
                                         on_delete_cascade,
                                         on_update_cascade,
                                     });
@@ -201,6 +210,13 @@ impl AstVisitor {
                                     let not_valid = cc.constraint_options().any(|option| {
                                         matches!(option, ast::ConstraintOption::NotValid(_))
                                     });
+                                    let not_enforced = cc.constraint_options().any(|option| {
+                                        matches!(option, ast::ConstraintOption::NotEnforced(_))
+                                    });
+                                    let has_enforced_clause = not_enforced
+                                        || cc.constraint_options().any(|option| {
+                                            matches!(option, ast::ConstraintOption::Enforced(_))
+                                        });
                                     let constraint_name = cc
                                         .constraint_name_clause()
                                         .and_then(|cn| cn.constraint_name())
@@ -222,6 +238,8 @@ impl AstVisitor {
                                             columns,
                                             columns_complete,
                                             not_valid,
+                                            not_enforced,
+                                            has_enforced_clause,
                                         },
                                     );
                                 }
@@ -955,6 +973,13 @@ impl AstVisitor {
                 let not_valid = fkc
                     .constraint_options()
                     .any(|option| matches!(option, ast::ConstraintOption::NotValid(_)));
+                let not_enforced = fkc
+                    .constraint_options()
+                    .any(|option| matches!(option, ast::ConstraintOption::NotEnforced(_)));
+                let has_enforced_clause = not_enforced
+                    || fkc
+                        .constraint_options()
+                        .any(|option| matches!(option, ast::ConstraintOption::Enforced(_)));
                 let constraint_name = fkc
                     .constraint_name_clause()
                     .and_then(|cn| cn.constraint_name())
@@ -990,6 +1015,8 @@ impl AstVisitor {
                     from_columns: column_lists.first().cloned().unwrap_or_default(),
                     to_columns: column_lists.get(1).cloned().unwrap_or_default(),
                     not_valid,
+                    not_enforced,
+                    has_enforced_clause,
                     on_delete_cascade,
                     on_update_cascade,
                 })
@@ -998,6 +1025,13 @@ impl AstVisitor {
                 let not_valid = cc
                     .constraint_options()
                     .any(|option| matches!(option, ast::ConstraintOption::NotValid(_)));
+                let not_enforced = cc
+                    .constraint_options()
+                    .any(|option| matches!(option, ast::ConstraintOption::NotEnforced(_)));
+                let has_enforced_clause = not_enforced
+                    || cc
+                        .constraint_options()
+                        .any(|option| matches!(option, ast::ConstraintOption::Enforced(_)));
                 let constraint_name = cc
                     .constraint_name_clause()
                     .and_then(|cn| cn.constraint_name())
@@ -1021,6 +1055,8 @@ impl AstVisitor {
                     columns,
                     columns_complete,
                     not_valid,
+                    not_enforced,
+                    has_enforced_clause,
                 })
             }
             ast::Constraint::UniqueConstraint(unique) => {
@@ -1065,6 +1101,26 @@ impl AstVisitor {
                     constraint_name,
                     columns,
                     using_index,
+                })
+            }
+            ast::Constraint::NotNullConstraint(nn) => {
+                let column = nn
+                    .column_name_ref()?
+                    .syntax()
+                    .first_token()
+                    .map(|t| Self::resolve_identifier_token(t.text()))?;
+                let constraint_name = nn
+                    .constraint_name_clause()
+                    .and_then(|cn| cn.constraint_name())
+                    .and_then(|cn| cn.ident_token())
+                    .map(|t| Self::resolve_identifier_token(t.text()));
+                let not_valid = nn
+                    .constraint_options()
+                    .any(|option| matches!(option, ast::ConstraintOption::NotValid(_)));
+                Some(AlterTableActionFact::AddNotNullConstraint {
+                    constraint_name,
+                    column,
+                    not_valid,
                 })
             }
             ast::Constraint::ExcludeConstraint(exclusion) => {

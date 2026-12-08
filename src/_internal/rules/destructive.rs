@@ -213,7 +213,9 @@ impl Rule for SizeAwareAddColumnRule {
                     is_provably_null(expr)
                 }
             };
-            let is_not_null_without_default = *not_null
+            let is_domain_with_check = state.domain_type_has_check_constraints(ty.as_deref());
+            let effective_not_null = *not_null || state.domain_type_is_not_null(ty.as_deref());
+            let is_not_null_without_default = effective_not_null
                 && default_is_missing_or_null
                 && matches!(
                     generation,
@@ -224,6 +226,7 @@ impl Rule for SizeAwareAddColumnRule {
                 || is_stored_generated
                 || is_identity
                 || is_serial
+                || is_domain_with_check
                 || (default.is_some() && pg_version < 110000);
 
             if is_not_null_without_default {
@@ -340,6 +343,11 @@ impl Rule for SizeAwareAddColumnRule {
                     format!(
                         "Adding a serial column to {} triggers a table rewrite",
                         alter.id
+                    )
+                } else if is_domain_with_check {
+                    format!(
+                        "Adding column '{}' with CHECK-constrained domain type to {} triggers a full table rewrite and index rebuild",
+                        name, alter.id
                     )
                 } else {
                     format!(
@@ -789,6 +797,59 @@ impl Rule for ReversibilityRule {
                             });
                         }
                     }
+                    AlterTableActionMutation::SetReplicaIdentity {
+                        option:
+                            crate::_internal::analysis::mutations::ReplicaIdentityMutation::Nothing,
+                    } => {
+                        let is_published = state.local.publications.values().any(|overlay| {
+                            let crate::_internal::model::replication::PublicationOverlay::Present(
+                                pub_state,
+                            ) = overlay
+                            else {
+                                return false;
+                            };
+                            match &pub_state.scope {
+                                crate::_internal::analysis::facts::PublicationScope::AllTables {
+                                    except,
+                                } => !except.iter().any(|name| name == &a.id.name),
+                                crate::_internal::analysis::facts::PublicationScope::Explicit(
+                                    objs,
+                                ) => objs.iter().any(|obj| match obj {
+                                    crate::_internal::analysis::facts::PublicationObjectFact::Table {
+                                        name,
+                                        ..
+                                    } => {
+                                        name.name.resolve() == a.id.name
+                                            && name
+                                                .schema
+                                                .as_ref()
+                                                .is_none_or(|s| s.resolve() == a.id.schema)
+                                    }
+                                    crate::_internal::analysis::facts::PublicationObjectFact::SchemaTables {
+                                        schema,
+                                        ..
+                                    } => schema == &a.id.schema,
+                                    _ => false,
+                                }),
+                            }
+                        });
+                        if is_published {
+                            violations.push(Violation {
+                                source_range: None,
+                                rule_id: "destructive-object-drop",
+                                object_kind: ObjectKind::Table,
+                                object_name: a.id.to_string(),
+                                tier: ViolationTier::Tier1,
+                                reason: format!(
+                                    "Setting REPLICA IDENTITY NOTHING on published table {} breaks UPDATE and DELETE logical replication",
+                                    a.id
+                                ),
+                                recipe: "Keep REPLICA IDENTITY DEFAULT (with a PRIMARY KEY), USING INDEX, or FULL on tables included in logical replication publications.",
+                                dedup_key: None,
+                                sql: None,
+                            });
+                        }
+                    }
                     AlterTableActionMutation::DropNotNull { column } => {
                         if let Some(rel) = pre_state.relations.get(&a.id)
                             && rel.generation == 0
@@ -813,6 +874,102 @@ impl Rule for ReversibilityRule {
                     }
                     _ => {}
                 },
+                Mutation::AlterSchema(
+                    crate::_internal::analysis::mutations::AlterSchemaMutation::Rename {
+                        old_name,
+                        new_name,
+                    },
+                ) => {
+                    violations.push(Violation {
+                        source_range: None,
+                        rule_id: "backwards-incompatible-rename",
+                        object_kind: ObjectKind::Schema,
+                        object_name: old_name.clone(),
+                        tier: ViolationTier::Tier2,
+                        reason: format!(
+                            "Renaming schema {} to {} breaks running application queries referencing the old schema",
+                            old_name, new_name
+                        ),
+                        recipe: "Coordinate schema renames with search_path and application config updates during a planned cutover.",
+                        dedup_key: None,
+                        sql: None,
+                    });
+                }
+                Mutation::AlterFunction(a) => {
+                    if let crate::_internal::analysis::facts::AlterFunctionAction::Rename {
+                        to, ..
+                    } = &a.action
+                    {
+                        violations.push(Violation {
+                            source_range: None,
+                            rule_id: "backwards-incompatible-rename",
+                            object_kind: ObjectKind::Function,
+                            object_name: a.id.to_string(),
+                            tier: ViolationTier::Tier2,
+                            reason: format!(
+                                "Renaming function {} to {} breaks running callers referencing the old function name",
+                                a.id, to
+                            ),
+                            recipe: "Create a wrapper function under the new name, migrate callers, and drop the old function in a subsequent deployment.",
+                            dedup_key: None,
+                            sql: None,
+                        });
+                    }
+                }
+                Mutation::RenameType(r) => {
+                    violations.push(Violation {
+                        source_range: None,
+                        rule_id: "backwards-incompatible-rename",
+                        object_kind: ObjectKind::Type,
+                        object_name: r.old_id.to_string(),
+                        tier: ViolationTier::Tier2,
+                        reason: format!(
+                            "Renaming type {} to {} breaks queries and casts referencing the old type name",
+                            r.old_id, r.new_id
+                        ),
+                        recipe: "Coordinate type renames with application deployments or use a compatibility alias.",
+                        dedup_key: None,
+                        sql: None,
+                    });
+                }
+                Mutation::RenameDomain(r) => {
+                    violations.push(Violation {
+                        source_range: None,
+                        rule_id: "backwards-incompatible-rename",
+                        object_kind: ObjectKind::Domain,
+                        object_name: r.old_id.to_string(),
+                        tier: ViolationTier::Tier2,
+                        reason: format!(
+                            "Renaming domain {} to {} breaks queries and casts referencing the old domain name",
+                            r.old_id, r.new_id
+                        ),
+                        recipe: "Coordinate domain renames with application deployments.",
+                        dedup_key: None,
+                        sql: None,
+                    });
+                }
+                Mutation::AlterRole(a) => {
+                    if let Some(new_name) = &a.rename_to {
+                        let old_name = match &a.name {
+                            crate::_internal::analysis::facts::RoleFact::Named { name, .. } => name.as_str(),
+                            _ => "role",
+                        };
+                        violations.push(Violation {
+                            source_range: None,
+                            rule_id: "backwards-incompatible-rename",
+                            object_kind: ObjectKind::Role,
+                            object_name: old_name.to_string(),
+                            tier: ViolationTier::Tier2,
+                            reason: format!(
+                                "Renaming role {} to {} breaks connection strings and SET ROLE statements using the old name",
+                                old_name, new_name
+                            ),
+                            recipe: "Create the new role, grant equivalent privileges, migrate application credentials, and drop the old role later.",
+                            dedup_key: None,
+                            sql: None,
+                        });
+                    }
+                }
                 Mutation::AlterType(a) => match &a.action {
                     AlterTypeActionMutation::RenameValue {
                         old_value: from,
@@ -1062,6 +1219,7 @@ impl TypeChangeRewriteRule {
         new_type: &str,
         pg_version: u32,
         catalogue: &BuiltinTypeCatalogue,
+        timezone_is_utc: bool,
     ) -> bool {
         let old_dt = ParsedDataType::parse(old_type, catalogue);
         let new_dt = ParsedDataType::parse(new_type, catalogue);
@@ -1114,6 +1272,75 @@ impl TypeChangeRewriteRule {
                     return true;
                 }
                 _ => {}
+            }
+        }
+
+        // Temporal types (timestamp, timestamptz, time, timetz, interval) and
+        // varbit widen precision without a table rewrite when the new precision
+        // is unbounded or >= the old precision.
+        let parse_single_typmod = |dt: &ParsedDataType| -> Option<i32> {
+            dt.raw_typmods()?.trim().parse::<i32>().ok()
+        };
+        if old_dt.array_dimensions == 0 && new_dt.array_dimensions == 0 {
+            let canon_temporal = |dt: &ParsedDataType| -> &'static str {
+                let raw = TypeIdentity::from_syntax(dt).render();
+                let s = raw.strip_prefix("pg_catalog.").unwrap_or(&raw);
+                let s = s.split('(').next().unwrap_or(s).trim();
+                match s {
+                    "timestamp" | "timestamp without time zone" => "timestamp",
+                    "timestamptz" | "timestamp with time zone" => "timestamptz",
+                    "time" | "time without time zone" => "time",
+                    "timetz" | "time with time zone" => "timetz",
+                    "interval" => "interval",
+                    "varbit" | "bit varying" => "varbit",
+                    _ => "",
+                }
+            };
+            let old_kind = canon_temporal(&old_dt);
+            let new_kind = canon_temporal(&new_dt);
+            let temporal_precision_widens = || -> bool {
+                if new_dt.raw_typmods().is_none() {
+                    return true;
+                }
+                match (parse_single_typmod(&old_dt), parse_single_typmod(&new_dt)) {
+                    (Some(old_p), Some(new_p)) => old_p <= new_p,
+                    (None, Some(new_p)) => new_p >= 6,
+                    _ => false,
+                }
+            };
+            if !old_kind.is_empty()
+                && old_kind == new_kind
+                && matches!(
+                    old_kind,
+                    "timestamp" | "timestamptz" | "time" | "timetz" | "interval"
+                )
+                && temporal_precision_widens()
+            {
+                return true;
+            }
+            if old_kind == "varbit" && new_kind == "varbit" {
+                if new_dt.raw_typmods().is_none() {
+                    return true;
+                }
+                if let (Some(old_n), Some(new_n)) =
+                    (parse_single_typmod(&old_dt), parse_single_typmod(&new_dt))
+                    && old_n <= new_n
+                {
+                    return true;
+                }
+            }
+            // PG 12+ skips the table rewrite when converting between timestamp
+            // and timestamptz if the session TimeZone is UTC and precision does
+            // not narrow.
+            if pg_version >= 120_000
+                && timezone_is_utc
+                && matches!(
+                    (old_kind, new_kind),
+                    ("timestamp", "timestamptz") | ("timestamptz", "timestamp")
+                )
+                && temporal_precision_widens()
+            {
+                return true;
             }
         }
 
@@ -1200,6 +1427,7 @@ impl Rule for TypeChangeRewriteRule {
                                     &unwrapped_new,
                                     pg_version,
                                     state.builtin_types(),
+                                    state.effective_timezone_is_utc(),
                                 )
                             })
                             .unwrap_or(false);
@@ -1291,6 +1519,7 @@ impl Rule for TypeChangeRewriteRule {
                         data_type,
                         state.pg_version().conservative_num(),
                         state.builtin_types(),
+                        state.effective_timezone_is_utc(),
                     )
                 {
                     let rows = rows.unwrap_or(config.default_rows);

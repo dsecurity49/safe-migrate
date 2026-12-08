@@ -919,6 +919,23 @@ impl AnalysisState {
                 _ => None,
             })
             .unwrap_or_else(|| "sql".to_string());
+        if !matches!(
+            language.to_ascii_lowercase().as_str(),
+            "sql"
+                | "plpgsql"
+                | "c"
+                | "internal"
+                | "plpython3u"
+                | "plpythonu"
+                | "plperl"
+                | "plperlu"
+                | "pltcl"
+                | "pltclu"
+                | "plv8"
+                | "plrust"
+        ) {
+            return MutationResult::conflict(format!("language '{}' does not exist", language));
+        }
 
         if function.options.iter().any(Self::function_option_unmodeled) {
             self.taint(EvidenceCode::UnsupportedSemantics, EvidenceScope::Chain);
@@ -1227,6 +1244,36 @@ impl AnalysisState {
             .collect()
     }
 
+    /// Returns the first active index whose expression key or predicate invokes `fn_id`.
+    pub(crate) fn index_depending_on_function(&self, fn_id: &ObjectId) -> Option<ObjectId> {
+        use crate::_internal::model::index::{IndexKeyKind, IndexPredicate};
+        let bare_fn = fn_id.name.split('(').next().unwrap_or(&fn_id.name);
+        self.local.graph.edges().iter().find_map(|e| {
+            if !self.dependency_edge_is_current(e) {
+                return None;
+            }
+            if let DependencyKind::IndexOnRelation { definition, .. } = &e.kind {
+                let in_keys = definition.keys.iter().any(|k| match &k.kind {
+                    IndexKeyKind::Expression(Some(expr))
+                    | IndexKeyKind::CatalogExpression(expr) => {
+                        expr.calls_function(&fn_id.schema, bare_fn)
+                    }
+                    _ => false,
+                });
+                let in_pred = match &definition.predicate {
+                    IndexPredicate::Parsed(expr) | IndexPredicate::Catalog(expr) => {
+                        expr.calls_function(&fn_id.schema, bare_fn)
+                    }
+                    _ => false,
+                };
+                if in_keys || in_pred {
+                    return Some(e.dependent.clone());
+                }
+            }
+            None
+        })
+    }
+
     /// Drop routines by identity, honoring dependencies and CASCADE.
     pub(super) fn apply_drop_function(
         &mut self,
@@ -1307,6 +1354,14 @@ impl AnalysisState {
                     // PostgreSQL created this routine as an internal part of a
                     // type (a range constructor) and refuses to drop it while
                     // that type exists.
+                    if !function.cascade
+                        && let Some(idx_id) = self.index_depending_on_function(&id)
+                    {
+                        return MutationResult::conflict(format!(
+                            "cannot drop function '{}' because index '{}' depends on it; use CASCADE",
+                            id, idx_id
+                        ));
+                    }
                     if let Some(owner) = self.routine_internal_type_owner(&id)
                         && self.type_is_present(owner)
                         && !self.co_dropped_objects.contains(owner)

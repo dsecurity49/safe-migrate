@@ -273,6 +273,15 @@ impl AnalysisState {
                 column,
                 default,
             } => self.apply_set_column_default(id, column, default.as_ref()),
+            Mutation::CommentOnRelation { target } => {
+                match self.relation_lookup(target, |_| true) {
+                    ObjectLookup::Present => MutationResult::Applied,
+                    ObjectLookup::AuthoritativelyAbsent | ObjectLookup::Tombstone => {
+                        MutationResult::conflict(format!("relation '{}' does not exist", target))
+                    }
+                    ObjectLookup::WrongKind | ObjectLookup::Unknown => MutationResult::Applied,
+                }
+            }
             Mutation::NoStateChange { .. } => MutationResult::Applied,
             Mutation::ResetReloptions {
                 id,

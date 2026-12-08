@@ -62,6 +62,9 @@ impl AstVisitor {
                         identity_sequence: None,
                         generated_expr: None,
                         generated_expr_sql: None,
+                        collation: None,
+                        conflicting_nullability: false,
+                        unique_nulls_not_distinct: false,
                     })
                 })
                 .collect();

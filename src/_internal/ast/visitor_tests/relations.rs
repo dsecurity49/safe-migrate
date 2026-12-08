@@ -124,6 +124,7 @@ fn test_create_table_preserves_inline_constraint_names() {
         TableConstraintFact::Unique {
             constraint_name: Some(name),
             columns,
+            ..
         } if name == "users_tenant_unique" && columns == &["tenant_id"]
     ));
 }

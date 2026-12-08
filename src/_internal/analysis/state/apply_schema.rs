@@ -940,6 +940,8 @@ impl AnalysisState {
         self.local
             .check_function_bodies
             .reset_effective_to_session();
+        self.local.timezone_is_utc.reset_effective_to_session();
+        self.local.tx_added_enum_values.clear();
         self.refresh_role_sensitive_search_path();
     }
 }

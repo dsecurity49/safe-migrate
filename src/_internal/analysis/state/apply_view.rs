@@ -741,6 +741,22 @@ impl AnalysisState {
         if let Err(result) = self.validate_view_dependencies(&create.id, &create.depends_on) {
             return result;
         }
+        const PG_SYSTEM_COLUMNS: &[&str] = &["ctid", "xmin", "xmax", "cmin", "cmax", "tableoid"];
+        for col_dep in &create.column_dependencies {
+            if let Some(col_name) = &col_dep.column {
+                let target = self.local.graph.resolve_rename(&col_dep.relation);
+                if let Some(RelationOverlay::Present(rel)) = self.local.relations.get(target)
+                    && !rel.columns.is_empty()
+                    && !PG_SYSTEM_COLUMNS.contains(&col_name.as_str())
+                    && !rel.has_column(col_name)
+                {
+                    return MutationResult::conflict(format!(
+                        "column '{}.{}' does not exist",
+                        target, col_name
+                    ));
+                }
+            }
+        }
         // `WITH [LOCAL] CHECK OPTION` is a `check_option` option and is checked
         // before the column list, as `DefineView` does.
         if Self::has_check_option(&create.options)

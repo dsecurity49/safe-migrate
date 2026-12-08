@@ -60,6 +60,14 @@ impl AnalysisState {
         if create.concurrently && self.in_transaction() {
             return MutationResult::Conflict(ConflictKind::ConcurrentInTransaction);
         }
+        if create.nulls_not_distinct
+            && let Some(version) = self.pg_version().num()
+            && version < 150_000
+        {
+            return MutationResult::conflict(format!(
+                "NULLS NOT DISTINCT requires PostgreSQL 15 or later, but the baseline reports {version}"
+            ));
+        }
         if let Err(result) = self.ensure_creation_target(&create.id) {
             return result;
         }

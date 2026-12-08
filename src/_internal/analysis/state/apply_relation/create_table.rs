@@ -119,6 +119,127 @@ impl AnalysisState {
                 "cannot create temporary relation in non-temporary schema".to_string(),
             ));
         }
+        if matches!(create.persistence, PersistenceMutation::Unlogged)
+            && create.partition_by.is_some()
+            && let Some(version) = self.pg_version().num()
+            && version >= 180_000
+        {
+            return Err(MutationResult::conflict(format!(
+                "cannot create unlogged partitioned table on PostgreSQL 18 or later (baseline reports {version})"
+            )));
+        }
+        if create.columns.iter().any(|col| {
+            matches!(
+                col.generation,
+                crate::_internal::analysis::facts::ColumnGeneration::GeneratedVirtual
+            )
+        }) && let Some(version) = self.pg_version().num()
+            && version < 180_000
+        {
+            return Err(MutationResult::conflict(format!(
+                "GENERATED ... VIRTUAL columns require PostgreSQL 18 or later, but the baseline reports {version}"
+            )));
+        }
+        if create.table_constraints.iter().any(|tc| {
+            matches!(
+                tc,
+                TableConstraintFact::PrimaryKey {
+                    without_overlaps: true,
+                    ..
+                } | TableConstraintFact::Unique {
+                    without_overlaps: true,
+                    ..
+                }
+            )
+        }) && let Some(version) = self.pg_version().num()
+            && version < 180_000
+        {
+            return Err(MutationResult::conflict(format!(
+                "WITHOUT OVERLAPS temporal constraints require PostgreSQL 18 or later, but the baseline reports {version}"
+            )));
+        }
+        if (create.table_constraints.iter().any(|tc| {
+            matches!(
+                tc,
+                TableConstraintFact::Unique {
+                    nulls_not_distinct: true,
+                    ..
+                }
+            )
+        }) || create.columns.iter().any(|c| c.unique_nulls_not_distinct))
+            && let Some(version) = self.pg_version().num()
+            && version < 150_000
+        {
+            return Err(MutationResult::conflict(format!(
+                "UNIQUE NULLS NOT DISTINCT requires PostgreSQL 15 or later, but the baseline reports {version}"
+            )));
+        }
+        // ERR-20: Conflicting NULL and NOT NULL declarations
+        if let Some(col) = create.columns.iter().find(|c| c.conflicting_nullability) {
+            return Err(MutationResult::conflict(format!(
+                "conflicting NULL/NOT NULL declarations for column '{}' of table '{}'",
+                col.name, create.id
+            )));
+        }
+        // ERR-12: Unknown collation when baseline catalog collations are loaded
+        if self.baseline_is_available() {
+            for col in &create.columns {
+                if let Some(coll) = &col.collation {
+                    let is_builtin = matches!(
+                        coll.as_str(),
+                        "default" | "C" | "POSIX" | "C.UTF-8" | "ucs_basic" | "unicode"
+                    );
+                    if !is_builtin {
+                        let written = crate::_internal::model::index::WrittenName {
+                            schema: None,
+                            name: coll.clone(),
+                        };
+                        if self
+                            .local
+                            .collations
+                            .resolve(&written, &self.local.search_path)
+                            .is_none()
+                        {
+                            return Err(MutationResult::conflict(format!(
+                                "collation '{}' does not exist",
+                                coll
+                            )));
+                        }
+                    }
+                }
+            }
+        }
+        // ERR-13: Unknown tablespace
+        if let Some(ts) = &create.tablespace
+            && self.baseline_is_available()
+            && !ts.eq_ignore_ascii_case("pg_default")
+            && !ts.eq_ignore_ascii_case("pg_global")
+            && self.database_default_tablespace.as_deref() != Some(ts.as_str())
+            && !self.local.created_tablespaces.contains(ts)
+        {
+            return Err(MutationResult::conflict(format!(
+                "tablespace '{}' does not exist",
+                ts
+            )));
+        }
+        // ERR-16: Using newly added enum value in same transaction via DEFAULT
+        if !self.local.tx_added_enum_values.is_empty() {
+            for col in &create.columns {
+                if let (Some(ty_raw), Some(crate::_internal::analysis::expr_ir::ExprIr::Literal(lit))) =
+                    (&col.ty, &col.default)
+                    && let Some(type_id) = self.resolve_type_reference(ty_raw)
+                    && let Some(added) = self.local.tx_added_enum_values.get(&type_id)
+                {
+                    let unquoted = lit.trim().trim_matches('\'');
+                    if added.contains(unquoted) {
+                        return Err(MutationResult::conflict(format!(
+                            "unsafe use of new value '{}' of enum type '{}'",
+                            unquoted, type_id
+                        )));
+                    }
+                }
+            }
+        }
         self.ensure_creation_target(&create.id)?;
         if create.if_not_exists && self.relation_namespace_is_taken(&create.id) {
             return Err(MutationResult::NoOp);
@@ -1318,6 +1439,51 @@ impl AnalysisState {
                         }
                     });
             if type_mismatch {
+                let family_of = |ty: &str| -> &'static str {
+                    let canon = crate::_internal::analysis::resolver::Resolver::normalize_function_arg_type(
+                        ty,
+                        self.builtin_types(),
+                    )
+                    .render();
+                    let base = self.unwrap_domain_to_base(canon);
+                    let short = base
+                        .strip_prefix("pg_catalog.")
+                        .unwrap_or(&base)
+                        .split('(')
+                        .next()
+                        .unwrap_or(&base)
+                        .trim();
+                    match short {
+                        "int2" | "int4" | "int8" | "smallint" | "integer" | "bigint"
+                        | "numeric" | "decimal" | "float4" | "float8" | "real"
+                        | "double precision" => "numeric",
+                        "text" | "varchar" | "bpchar" | "character varying" | "character"
+                        | "char" | "name" => "string",
+                        "bool" | "boolean" => "boolean",
+                        "uuid" => "uuid",
+                        "date" | "timestamp" | "timestamptz" => "datetime",
+                        "time" | "timetz" => "time",
+                        "bytea" => "bytea",
+                        "json" | "jsonb" => "json",
+                        "inet" | "cidr" => "net",
+                        _ => "",
+                    }
+                };
+                let incompatible = source_types.iter().zip(&target_types).any(|(s, t)| {
+                    if let (Some((_, Some(st))), Some((_, Some(tt)))) = (s, t) {
+                        let sf = family_of(st);
+                        let tf = family_of(tt);
+                        !sf.is_empty() && !tf.is_empty() && sf != tf
+                    } else {
+                        false
+                    }
+                });
+                if incompatible {
+                    return Err(MutationResult::conflict(format!(
+                        "foreign key constraint on '{}' cannot be implemented: incompatible column types",
+                        create.id
+                    )));
+                }
                 return Err(self.unresolved(EvidenceCode::CatalogCoverageIncomplete));
             }
             if type_evidence_unknown {
@@ -1502,6 +1668,7 @@ impl AnalysisState {
                 if let TableConstraintFact::Unique {
                     constraint_name,
                     columns,
+                    ..
                 } = constraint
                 {
                     Some((constraint_name.clone(), columns.clone()))
@@ -1722,6 +1889,10 @@ impl AnalysisState {
         self.local.generation_counter += 1;
         let generation = self.local.generation_counter;
 
+        if let (Some(parent_id), Some(bound_str)) = (&create.partition_of, &create.partition_bound)
+        {
+            self.validate_partition_bound_for_parent(parent_id, &create.id, bound_str)?;
+        }
         let mut rel_state = RelationState::new(
             create.id.clone(),
             ObjectId::new("", &self.local.current_role),

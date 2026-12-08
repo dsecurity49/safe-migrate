@@ -1250,10 +1250,18 @@ impl AnalysisState {
                     new_value,
                     neighbor,
                     before,
+                    if_not_exists,
                 } => {
                     if let TypeKind::Enum { variants } = &mut existing.kind {
                         if variants.contains(new_value) {
-                            return MutationResult::NoOp;
+                            return if *if_not_exists {
+                                MutationResult::NoOp
+                            } else {
+                                MutationResult::conflict(format!(
+                                    "enum label '{}' already exists on type '{}'",
+                                    new_value, alter.id
+                                ))
+                            };
                         }
                         let insertion_index = if let Some(neighbor) = neighbor {
                             let Some(index) = variants.iter().position(|value| value == neighbor)
@@ -1268,6 +1276,13 @@ impl AnalysisState {
                             variants.len()
                         };
                         variants.insert(insertion_index, new_value.clone());
+                        if self.in_transaction() {
+                            self.local
+                                .tx_added_enum_values
+                                .entry(alter.id.clone())
+                                .or_default()
+                                .insert(new_value.clone());
+                        }
                     }
                 }
                 AlterTypeActionMutation::RenameValue {

@@ -40,19 +40,38 @@ impl AnalysisState {
         if change.local && self.local.transactions.is_empty() {
             return MutationResult::NoOp;
         }
-        if change.setting == TimeoutSetting::CheckFunctionBodies {
+        if matches!(
+            change.setting,
+            TimeoutSetting::CheckFunctionBodies | TimeoutSetting::TimeZone
+        ) {
+            let (default_val, effective_val) = match change.setting {
+                TimeoutSetting::CheckFunctionBodies => (
+                    self.local.check_function_bodies.default,
+                    self.local.check_function_bodies.effective,
+                ),
+                TimeoutSetting::TimeZone => (
+                    self.local.timezone_is_utc.default,
+                    self.local.timezone_is_utc.effective,
+                ),
+                _ => unreachable!(),
+            };
             let next = match &change.value {
-                TimeoutSettingValue::Default => self.local.check_function_bodies.default,
+                TimeoutSettingValue::Default => default_val,
                 TimeoutSettingValue::Milliseconds(v) => *v != 0,
-                TimeoutSettingValue::Current => self.local.check_function_bodies.effective,
+                TimeoutSettingValue::Current => effective_val,
                 TimeoutSettingValue::Invalid(reason) => {
                     return MutationResult::conflict(reason.clone());
                 }
             };
             self.snapshot_timeout_settings();
-            self.local.check_function_bodies.effective = next;
+            let slot = match change.setting {
+                TimeoutSetting::CheckFunctionBodies => &mut self.local.check_function_bodies,
+                TimeoutSetting::TimeZone => &mut self.local.timezone_is_utc,
+                _ => unreachable!(),
+            };
+            slot.effective = next;
             if !change.local {
-                self.local.check_function_bodies.session = next;
+                slot.session = next;
             }
             return MutationResult::Applied;
         }
@@ -60,16 +79,16 @@ impl AnalysisState {
             TimeoutSettingValue::Default => match change.setting {
                 TimeoutSetting::Lock => self.local.lock_timeout.default,
                 TimeoutSetting::Statement => self.local.statement_timeout.default,
-                TimeoutSetting::CheckFunctionBodies => {
-                    unreachable!("CheckFunctionBodies is handled before timeout value resolution")
+                TimeoutSetting::CheckFunctionBodies | TimeoutSetting::TimeZone => {
+                    unreachable!("boolean settings are handled before timeout value resolution")
                 }
             },
             TimeoutSettingValue::Milliseconds(milliseconds) => Some(*milliseconds),
             TimeoutSettingValue::Current => match change.setting {
                 TimeoutSetting::Lock => self.local.lock_timeout.effective,
                 TimeoutSetting::Statement => self.local.statement_timeout.effective,
-                TimeoutSetting::CheckFunctionBodies => {
-                    unreachable!("CheckFunctionBodies is handled before timeout value resolution")
+                TimeoutSetting::CheckFunctionBodies | TimeoutSetting::TimeZone => {
+                    unreachable!("boolean settings are handled before timeout value resolution")
                 }
             },
             TimeoutSettingValue::Invalid(reason) => {
@@ -80,8 +99,8 @@ impl AnalysisState {
         let setting = match change.setting {
             TimeoutSetting::Lock => &mut self.local.lock_timeout,
             TimeoutSetting::Statement => &mut self.local.statement_timeout,
-            TimeoutSetting::CheckFunctionBodies => {
-                unreachable!("CheckFunctionBodies is handled before timeout value resolution")
+            TimeoutSetting::CheckFunctionBodies | TimeoutSetting::TimeZone => {
+                unreachable!("boolean settings are handled before timeout value resolution")
             }
         };
         setting.effective = next;
@@ -109,6 +128,7 @@ impl AnalysisState {
                 | ResetSettingTarget::LockTimeout
                 | ResetSettingTarget::StatementTimeout
                 | ResetSettingTarget::CheckFunctionBodies
+                | ResetSettingTarget::TimeZone
         ) {
             self.snapshot_timeout_settings();
             if matches!(
@@ -132,6 +152,13 @@ impl AnalysisState {
                 self.local.check_function_bodies.session = self.local.check_function_bodies.default;
                 self.local.check_function_bodies.effective =
                     self.local.check_function_bodies.default;
+            }
+            if matches!(
+                target,
+                ResetSettingTarget::All | ResetSettingTarget::TimeZone
+            ) {
+                self.local.timezone_is_utc.session = self.local.timezone_is_utc.default;
+                self.local.timezone_is_utc.effective = self.local.timezone_is_utc.default;
             }
         }
         MutationResult::Applied

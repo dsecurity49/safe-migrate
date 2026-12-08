@@ -429,10 +429,12 @@ impl AstVisitor {
                     add_value.value_position(),
                     Some(ast::ValuePosition::BeforeValue(_))
                 );
+                let if_not_exists = add_value.if_not_exists().is_some();
                 actions.push(AlterTypeActionFact::AddValue {
                     new_value,
                     neighbor,
                     before,
+                    if_not_exists,
                 });
             }
             ast::AlterTypeAction::RenameValue(rename_value) => {

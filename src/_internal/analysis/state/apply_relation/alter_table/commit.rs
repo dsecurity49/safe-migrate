@@ -317,6 +317,16 @@ impl AnalysisState {
                 });
                 deferred_not_null.push((column.clone(), true));
             }
+            AlterTableActionMutation::AddNotNullConstraint {
+                column, not_valid, ..
+            } => {
+                rel.apply_column_action(&ColumnAction::SetNotNull {
+                    name: column.clone(),
+                });
+                if !*not_valid {
+                    deferred_not_null.push((column.clone(), true));
+                }
+            }
             AlterTableActionMutation::DropNotNull { column } => {
                 rel.apply_column_action(&ColumnAction::DropNotNull {
                     name: column.clone(),
@@ -529,6 +539,7 @@ impl AnalysisState {
                 not_valid,
                 on_delete_cascade,
                 on_update_cascade,
+                ..
             } => {
                 let constraint_name = constraint_name.clone().unwrap_or_else(|| {
                     self.next_generated_constraint_name_avoiding(
@@ -764,6 +775,7 @@ impl AnalysisState {
                 columns,
                 columns_complete,
                 not_valid,
+                ..
             } => {
                 let constraint_name = constraint_name.clone().unwrap_or_else(|| {
                     self.next_generated_constraint_name_avoiding(

@@ -278,10 +278,12 @@ impl AnalysisState {
                     lock_timeout,
                     statement_timeout,
                     check_function_bodies,
+                    timezone_is_utc,
                 } => {
                     self.local.lock_timeout = lock_timeout;
                     self.local.statement_timeout = statement_timeout;
                     self.local.check_function_bodies = check_function_bodies;
+                    self.local.timezone_is_utc = timezone_is_utc;
                 }
                 StateChange::GenerationCounterSnapshot { previous } => {
                     self.local.generation_counter = previous;

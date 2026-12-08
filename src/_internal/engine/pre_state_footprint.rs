@@ -299,6 +299,7 @@ pub(crate) fn for_mutation(
         | Mutation::SetReloptions { .. }
         | Mutation::ResetReloptions { .. }
         | Mutation::SetColumnDefault { .. }
+        | Mutation::CommentOnRelation { .. }
         | Mutation::NoStateChange { .. }
         | Mutation::SearchPath(_)
         | Mutation::TimeoutSetting(_)

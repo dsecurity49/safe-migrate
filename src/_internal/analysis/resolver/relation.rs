@@ -48,6 +48,7 @@ impl Resolver {
         select_source: &Option<QualifiedName>,
         select_outputs: &[SelectOutputFact],
         select_projection_complete: bool,
+        tablespace: &Option<String>,
         state: &AnalysisState,
     ) -> Mutation {
         let persistence = match persistence {
@@ -97,6 +98,9 @@ impl Resolver {
                 }),
                 generated_expr: column.generated_expr.clone(),
                 generated_expr_sql: column.generated_expr_sql.clone(),
+                collation: column.collation.clone(),
+                conflicting_nullability: column.conflicting_nullability,
+                unique_nulls_not_distinct: column.unique_nulls_not_distinct,
             })
             .collect();
         let of_type = of_type
@@ -135,6 +139,9 @@ impl Resolver {
                                 identity_sequence: None,
                                 generated_expr: None,
                                 generated_expr_sql: None,
+                                collation: None,
+                                conflicting_nullability: false,
+                                unique_nulls_not_distinct: false,
                             }));
                         }
                         SelectOutputFact::Column {
@@ -160,6 +167,9 @@ impl Resolver {
                                 identity_sequence: None,
                                 generated_expr: None,
                                 generated_expr_sql: None,
+                                collation: None,
+                                conflicting_nullability: false,
+                                unique_nulls_not_distinct: false,
                             });
                         }
                         SelectOutputFact::Typed {
@@ -181,6 +191,9 @@ impl Resolver {
                                 identity_sequence: None,
                                 generated_expr: None,
                                 generated_expr_sql: None,
+                                collation: None,
+                                conflicting_nullability: false,
+                                unique_nulls_not_distinct: false,
                             });
                         }
                     }
@@ -237,6 +250,7 @@ impl Resolver {
                 })
                 .collect(),
             of_type,
+            tablespace: tablespace.clone(),
         })
     }
 
@@ -355,6 +369,8 @@ impl Resolver {
                     from_columns,
                     to_columns,
                     not_valid,
+                    not_enforced,
+                    has_enforced_clause,
                     on_delete_cascade,
                     on_update_cascade,
                 } => {
@@ -365,8 +381,11 @@ impl Resolver {
                         from_columns: from_columns.clone(),
                         to_columns: to_columns.clone(),
                         not_valid: *not_valid,
+                        not_enforced: *not_enforced,
+                        has_enforced_clause: *has_enforced_clause,
                         on_delete_cascade: *on_delete_cascade,
                         on_update_cascade: *on_update_cascade,
+                        inline_with_add_column: false,
                     }
                 }
                 AlterTableActionFact::AlterConstraint { name, deferrable } => {
@@ -396,12 +415,16 @@ impl Resolver {
                     columns,
                     columns_complete,
                     not_valid,
+                    not_enforced,
+                    has_enforced_clause,
                 } => AlterTableActionMutation::AddCheckConstraint {
                     constraint_name: constraint_name.clone(),
                     definition: definition.clone(),
                     columns: columns.clone(),
                     columns_complete: *columns_complete,
                     not_valid: *not_valid,
+                    not_enforced: *not_enforced,
+                    has_enforced_clause: *has_enforced_clause,
                 },
                 AlterTableActionFact::AddUniqueConstraint {
                     constraint_name,
@@ -439,6 +462,15 @@ impl Resolver {
                         column: column.clone(),
                     }
                 }
+                AlterTableActionFact::AddNotNullConstraint {
+                    constraint_name,
+                    column,
+                    not_valid,
+                } => AlterTableActionMutation::AddNotNullConstraint {
+                    constraint_name: constraint_name.clone(),
+                    column: column.clone(),
+                    not_valid: *not_valid,
+                },
                 AlterTableActionFact::DropNotNull { column } => {
                     AlterTableActionMutation::DropNotNull {
                         column: column.clone(),
@@ -687,9 +719,17 @@ impl Resolver {
             }
         }
         if !deferred_inline_fks.is_empty() {
-            for inline in
+            for mut inline in
                 Self::resolve_alter_table(table_name, only, true, &deferred_inline_fks, state)
             {
+                if let Mutation::AlterTable(alter) = &mut inline
+                    && let AlterTableActionMutation::AddForeignKey {
+                        inline_with_add_column,
+                        ..
+                    } = &mut alter.action
+                {
+                    *inline_with_add_column = true;
+                }
                 mutations.push(inline);
             }
         }

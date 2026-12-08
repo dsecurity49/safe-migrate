@@ -297,7 +297,11 @@ impl AnalysisState {
                 overlay,
                 RelationOverlay::Present(rel)
                     if &rel.owner == role_id
-                        || rel.privileges.grants.contains_key(role_id)
+                        || rel
+                            .privileges
+                            .grants
+                            .get(role_id)
+                            .is_some_and(|set| !set.is_empty())
                         || rel
                             .extended_statistics
                             .values()

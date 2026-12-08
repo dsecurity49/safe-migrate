@@ -86,6 +86,25 @@ impl AstVisitor {
             None => (Vec::new(), Vec::new(), Vec::new(), Vec::new()),
         };
 
+        let tablespace = {
+            let mut found = None;
+            let mut saw_kw = false;
+            for elem in node.syntax().descendants_with_tokens() {
+                if let Some(tok) = elem.into_token() {
+                    if tok.kind() == SyntaxKind::WHITESPACE {
+                        continue;
+                    }
+                    if saw_kw {
+                        found = Some(Self::resolve_identifier_token(tok.text()));
+                        break;
+                    }
+                    if tok.kind() == SyntaxKind::TABLESPACE_KW {
+                        saw_kw = true;
+                    }
+                }
+            }
+            found
+        };
         Some(StatementFact::CreateTable {
             name,
             if_not_exists: node.if_not_exists().is_some(),
@@ -106,6 +125,7 @@ impl AstVisitor {
             select_source: None,
             select_outputs: Vec::new(),
             select_projection_complete: false,
+            tablespace,
         })
     }
 
@@ -156,6 +176,7 @@ impl AstVisitor {
             select_source: None,
             select_outputs: Vec::new(),
             select_projection_complete: false,
+            tablespace: None,
         })
     }
 
@@ -210,6 +231,7 @@ impl AstVisitor {
             select_source,
             select_outputs: select_outputs.unwrap_or_default(),
             select_projection_complete,
+            tablespace: None,
         })
     }
 
@@ -244,15 +266,16 @@ impl AstVisitor {
                 })
             })
             .collect::<Option<Vec<_>>>()?;
-        let mode = match node.lock_mode_clause()?.lock_mode()? {
-            ast::LockMode::AccessShare(_) => LockModeFact::AccessShare,
-            ast::LockMode::RowShare(_) => LockModeFact::RowShare,
-            ast::LockMode::RowExclusive(_) => LockModeFact::RowExclusive,
-            ast::LockMode::ShareUpdateExclusive(_) => LockModeFact::ShareUpdateExclusive,
-            ast::LockMode::Share(_) => LockModeFact::Share,
-            ast::LockMode::ShareRowExclusive(_) => LockModeFact::ShareRowExclusive,
-            ast::LockMode::Exclusive(_) => LockModeFact::Exclusive,
-            ast::LockMode::AccessExclusive(_) => LockModeFact::AccessExclusive,
+        // PostgreSQL defaults a bare `LOCK TABLE t;` to ACCESS EXCLUSIVE MODE.
+        let mode = match node.lock_mode_clause().and_then(|c| c.lock_mode()) {
+            Some(ast::LockMode::AccessShare(_)) => LockModeFact::AccessShare,
+            Some(ast::LockMode::RowShare(_)) => LockModeFact::RowShare,
+            Some(ast::LockMode::RowExclusive(_)) => LockModeFact::RowExclusive,
+            Some(ast::LockMode::ShareUpdateExclusive(_)) => LockModeFact::ShareUpdateExclusive,
+            Some(ast::LockMode::Share(_)) => LockModeFact::Share,
+            Some(ast::LockMode::ShareRowExclusive(_)) => LockModeFact::ShareRowExclusive,
+            Some(ast::LockMode::Exclusive(_)) => LockModeFact::Exclusive,
+            Some(ast::LockMode::AccessExclusive(_)) | None => LockModeFact::AccessExclusive,
         };
         (!targets.is_empty()).then_some(StatementFact::Lock {
             targets,
@@ -484,9 +507,36 @@ impl AstVisitor {
         let is_identity = matches!(generated_as, Some(ast::GeneratedAs::GeneratedIdentity(_)));
         let is_stored_generated =
             matches!(generated_as, Some(ast::GeneratedAs::GeneratedStored(_)));
-        let not_null = is_identity
-            || Self::column_constraints(col)
-                .any(|c| matches!(c, ColumnConstraint::NotNullConstraint(_)));
+        let explicit_not_null = Self::column_constraints(col)
+            .any(|c| matches!(c, ColumnConstraint::NotNullConstraint(_)));
+        let explicit_null = Self::column_constraints(col)
+            .any(|c| matches!(c, ColumnConstraint::NullConstraint(_)));
+        let conflicting_nullability = explicit_not_null && explicit_null;
+        let not_null = is_identity || explicit_not_null;
+        let unique_nulls_not_distinct = Self::column_constraints(col).any(|c| {
+            matches!(
+                c,
+                ColumnConstraint::UniqueConstraint(u)
+                    if u.syntax()
+                        .descendants()
+                        .any(|n| n.kind() == SyntaxKind::NULLS_NOT_DISTINCT)
+            )
+        });
+        let collation = col.clauses().find_map(|clause| {
+            if let ast::ColumnClause::Collate(collate) = clause {
+                let text = collate.syntax().text().to_string();
+                let rest = text
+                    .trim()
+                    .strip_prefix("COLLATE")
+                    .or_else(|| text.trim().strip_prefix("collate"))
+                    .unwrap_or(text.trim())
+                    .trim();
+                let cleaned = rest.trim_matches('"').to_string();
+                (!cleaned.is_empty()).then_some(cleaned)
+            } else {
+                None
+            }
+        });
         let primary_key_constraint_name = Self::column_constraints(col).find_map(|constraint| {
             let ColumnConstraint::PrimaryKeyConstraint(primary_key) = constraint else {
                 return None;
@@ -579,6 +629,9 @@ impl AstVisitor {
                     .map(crate::_internal::analysis::expr_visitor::ExprVisitor::convert),
                 _ => None,
             },
+            collation,
+            conflicting_nullability,
+            unique_nulls_not_distinct,
         })
     }
 
@@ -614,6 +667,10 @@ impl AstVisitor {
                     .and_then(|params| params.column_list())
                     .map(Self::extract_constraint_column_list_names)
                     .or_else(|| pkc.using_index().map(|_| Vec::new()))?,
+                without_overlaps: pkc
+                    .syntax()
+                    .descendants()
+                    .any(|n| n.kind() == squawk_syntax::SyntaxKind::WITHOUT_OVERLAPS),
             }),
             TableConstraint::UniqueConstraint(uc) => Some(TableConstraintFact::Unique {
                 constraint_name: uc
@@ -626,6 +683,14 @@ impl AstVisitor {
                     .and_then(|params| params.column_list())
                     .map(Self::extract_constraint_column_list_names)
                     .or_else(|| uc.using_index().map(|_| Vec::new()))?,
+                without_overlaps: uc
+                    .syntax()
+                    .descendants()
+                    .any(|n| n.kind() == squawk_syntax::SyntaxKind::WITHOUT_OVERLAPS),
+                nulls_not_distinct: uc
+                    .syntax()
+                    .descendants()
+                    .any(|n| n.kind() == squawk_syntax::SyntaxKind::NULLS_NOT_DISTINCT),
             }),
             TableConstraint::CheckConstraint(check) => {
                 let (columns, columns_complete) = check

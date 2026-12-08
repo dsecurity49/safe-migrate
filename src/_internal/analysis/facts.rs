@@ -83,6 +83,7 @@ pub(crate) enum TimeoutSetting {
     Lock,
     Statement,
     CheckFunctionBodies,
+    TimeZone,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -100,6 +101,7 @@ pub(crate) enum ResetSettingTarget {
     LockTimeout,
     StatementTimeout,
     CheckFunctionBodies,
+    TimeZone,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -246,6 +248,7 @@ pub(crate) enum StatementFact {
         select_source: Option<QualifiedName>,
         select_outputs: Vec<SelectOutputFact>,
         select_projection_complete: bool,
+        tablespace: Option<String>,
     },
     CreateView {
         name: QualifiedName,
@@ -489,6 +492,9 @@ pub(crate) enum StatementFact {
     Execute,
     /// Parsed SQL that changes PostgreSQL metadata but no schema state modeled
     /// by safe-migrate, such as `COMMENT ON`.
+    CommentOnRelation {
+        target: QualifiedName,
+    },
     SchemaNeutralNoop,
     Reindex {
         target_kind: ReindexTargetKindFact,
@@ -739,6 +745,7 @@ pub(crate) enum AlterTypeActionFact {
         new_value: String,
         neighbor: Option<String>,
         before: bool,
+        if_not_exists: bool,
     },
     RenameValue {
         old_value: String,
@@ -895,6 +902,12 @@ pub(crate) struct ColumnFact {
     pub generated_expr: Option<ExprIr>,
     #[serde(default)]
     pub generated_expr_sql: Option<String>,
+    #[serde(default)]
+    pub collation: Option<String>,
+    #[serde(default)]
+    pub conflicting_nullability: bool,
+    #[serde(default)]
+    pub unique_nulls_not_distinct: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1071,10 +1084,13 @@ pub(crate) enum TableConstraintFact {
     PrimaryKey {
         constraint_name: Option<String>,
         columns: Vec<String>,
+        without_overlaps: bool,
     },
     Unique {
         constraint_name: Option<String>,
         columns: Vec<String>,
+        without_overlaps: bool,
+        nulls_not_distinct: bool,
     },
     Check {
         constraint_name: Option<String>,
@@ -1184,6 +1200,8 @@ pub(crate) enum AlterTableActionFact {
         from_columns: Vec<String>,
         to_columns: Vec<String>,
         not_valid: bool,
+        not_enforced: bool,
+        has_enforced_clause: bool,
         on_delete_cascade: bool,
         on_update_cascade: bool,
     },
@@ -1206,6 +1224,8 @@ pub(crate) enum AlterTableActionFact {
         columns: Vec<String>,
         columns_complete: bool,
         not_valid: bool,
+        not_enforced: bool,
+        has_enforced_clause: bool,
     },
     AddUniqueConstraint {
         constraint_name: Option<String>,
@@ -1224,6 +1244,11 @@ pub(crate) enum AlterTableActionFact {
     },
     SetNotNull {
         column: String,
+    },
+    AddNotNullConstraint {
+        constraint_name: Option<String>,
+        column: String,
+        not_valid: bool,
     },
     DropNotNull {
         column: String,

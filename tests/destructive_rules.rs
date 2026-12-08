@@ -1642,3 +1642,221 @@ mod destructive_rule_tests {
         );
     }
 }
+
+#[test]
+fn pg14_18_audit_false_positives_and_version_gates() {
+    use crate::_internal::analysis::state::AnalysisState;
+    use crate::_internal::engine::engine::SafeMigrateEngine;
+    use crate::api::Config;
+
+    let engine = SafeMigrateEngine::new(Config::default());
+
+    let state_for_version = |ver: u32| {
+        let mut cache = crate::common::synced_cache();
+        cache.pg_version_num = Some(ver);
+        AnalysisState::with_baseline(cache, true)
+    };
+
+    // FP-1: DROP TABLE on partitioned parent auto-drops attached partitions without CASCADE
+    let mut s = state_for_version(180_000);
+    let v = engine
+        .analyze(
+            "CREATE TABLE ev (id int) PARTITION BY RANGE (id);
+             CREATE TABLE ev_1 PARTITION OF ev FOR VALUES FROM (0) TO (10);
+             DROP TABLE ev;",
+            &mut s,
+        )
+        .unwrap();
+    assert!(!v.iter().any(|x| x.rule_id == "chain-conflict"), "FP-1: {v:?}");
+
+    // FP-2: DROP COLUMN on unreferenced PK column auto-drops PK without CASCADE
+    let mut s = state_for_version(180_000);
+    let v = engine
+        .analyze(
+            "CREATE TABLE ord (id bigint PRIMARY KEY, note text);
+             ALTER TABLE ord DROP COLUMN id;",
+            &mut s,
+        )
+        .unwrap();
+    assert!(!v.iter().any(|x| x.rule_id == "chain-conflict"), "FP-2: {v:?}");
+
+    // FP-4: LOCK TABLE on a view is valid
+    let mut s = state_for_version(180_000);
+    let v = engine
+        .analyze(
+            "CREATE TABLE t_v (id int);
+             CREATE VIEW v_t AS SELECT id FROM t_v;
+             LOCK TABLE v_t IN ACCESS SHARE MODE;",
+            &mut s,
+        )
+        .unwrap();
+    assert!(!v.iter().any(|x| x.rule_id == "chain-conflict"), "FP-4: {v:?}");
+
+    // FP-5 & FP-6: DROP TRIGGER IF EXISTS and ALTER TABLE IF EXISTS on absent table are NoOp
+    let mut s = state_for_version(180_000);
+    let v = engine
+        .analyze(
+            "DROP TRIGGER IF EXISTS trg_missing ON no_such_tbl;
+             ALTER TABLE IF EXISTS no_such_tbl ADD CONSTRAINT c_x CHECK (a > 0);",
+            &mut s,
+        )
+        .unwrap();
+    assert!(
+        !v.iter().any(|x| matches!(x.rule_id, "chain-conflict" | "blocking-constraint" | "lock-risk")),
+        "FP-5/FP-6: {v:?}"
+    );
+
+    // FP-7 & FP-9: UTC timestamp<->timestamptz and timestamp(3)->timestamp(6) are zero-rewrite
+    let mut s = state_for_version(180_000);
+    let v = engine
+        .analyze(
+            "SET TIME ZONE 'UTC';
+             CREATE TABLE ts_t (a timestamp(3), b timestamp);
+             ALTER TABLE ts_t ALTER COLUMN a TYPE timestamp(6);
+             ALTER TABLE ts_t ALTER COLUMN b TYPE timestamptz;",
+            &mut s,
+        )
+        .unwrap();
+    assert!(
+        !v.iter().any(|x| matches!(x.rule_id, "type-change-rewrite" | "opaque-dynamic-sql")),
+        "FP-7/FP-9: {v:?}"
+    );
+
+    // FP-8: SET ACCESS METHOD heap on heap table does not emit table-rewrite-access-method
+    let mut s = state_for_version(180_000);
+    let v = engine
+        .analyze(
+            "CREATE TABLE heap_t (id int);
+             ALTER TABLE heap_t SET ACCESS METHOD heap;",
+            &mut s,
+        )
+        .unwrap();
+    assert!(
+        !v.iter().any(|x| x.rule_id == "table-rewrite-access-method"),
+        "FP-8: {v:?}"
+    );
+
+    // FP-10 & FP-11: PG 18 NOT ENFORCED and ADD CONSTRAINT ... NOT NULL NOT VALID
+    let mut s18 = state_for_version(180_000);
+    let v18 = engine
+        .analyze(
+            "CREATE TABLE c_t (id int, bio text, amount int);
+             ALTER TABLE c_t ADD CONSTRAINT chk_ne CHECK (amount > 0) NOT ENFORCED;
+             ALTER TABLE c_t ADD CONSTRAINT c_t_bio_nn NOT NULL bio NOT VALID;",
+            &mut s18,
+        )
+        .unwrap();
+    assert!(
+        !v18.iter().any(|x| matches!(x.rule_id, "chain-conflict" | "blocking-constraint" | "opaque-dynamic-sql")),
+        "FP-10/FP-11 PG18: {v18:?}"
+    );
+    let mut s17 = state_for_version(170_000);
+    let v17 = engine
+        .analyze(
+            "CREATE TABLE c_t (id int, amount int);
+             ALTER TABLE c_t ADD CONSTRAINT chk_ne CHECK (amount > 0) NOT ENFORCED;",
+            &mut s17,
+        )
+        .unwrap();
+    assert!(v17.iter().any(|x| x.rule_id == "chain-conflict"), "FP-10 PG17 gate: {v17:?}");
+
+    // FP-13: set_config('lock_timeout', ...) satisfies require-lock-timeout
+    let mut s = state_for_version(180_000);
+    let v = engine
+        .analyze(
+            "CREATE TABLE t_cfg (id int);
+             SELECT set_config('lock_timeout', '2s', false);
+             SELECT set_config('statement_timeout', '10s', false);
+             ALTER TABLE t_cfg ADD COLUMN x text;",
+            &mut s,
+        )
+        .unwrap();
+    assert!(
+        !v.iter().any(|x| matches!(x.rule_id, "require-lock-timeout" | "opaque-dynamic-sql")),
+        "FP-13: {v:?}"
+    );
+
+    // VER-1..VER-5 version gates
+    let mut s14 = state_for_version(140_000);
+    let v14 = engine
+        .analyze("CREATE TABLE t_nnd (id int, code text UNIQUE NULLS NOT DISTINCT);", &mut s14)
+        .unwrap();
+    assert!(v14.iter().any(|x| x.rule_id == "chain-conflict"), "VER-1 PG14: {v14:?}");
+
+    let mut s17v = state_for_version(170_000);
+    let v17v = engine
+        .analyze("CREATE TABLE vg_t (a int, b int GENERATED ALWAYS AS (a + 1) VIRTUAL);", &mut s17v)
+        .unwrap();
+    assert!(v17v.iter().any(|x| x.rule_id == "chain-conflict"), "VER-3 PG17: {v17v:?}");
+
+    let mut s18u = state_for_version(180_000);
+    let v18u = engine
+        .analyze("CREATE UNLOGGED TABLE up_t (id int) PARTITION BY RANGE (id);", &mut s18u)
+        .unwrap();
+    assert!(v18u.iter().any(|x| x.rule_id == "chain-conflict"), "VER-4 PG18: {v18u:?}");
+
+    // FN-H1: CHECK-constrained domain triggers size-aware-add-column rewrite
+    let mut s = state_for_version(180_000);
+    let v = engine
+        .analyze(
+            "CREATE DOMAIN pos_int AS integer CHECK (VALUE > 0);
+             CREATE TABLE dom_t (id int);
+             ALTER TABLE dom_t ADD COLUMN score pos_int;",
+            &mut s,
+        )
+        .unwrap();
+    assert!(
+        v.iter().any(|x| x.rule_id == "size-aware-add-column" && x.reason.contains("CHECK-constrained domain")),
+        "FN-H1: {v:?}"
+    );
+
+    // FN-H3 & FN-H4: RLS policy safety and REPLICA IDENTITY NOTHING on published table
+    let mut s = state_for_version(180_000);
+    let v = engine
+        .analyze(
+            "CREATE TABLE rls_t (id int);
+             ALTER TABLE rls_t ENABLE ROW LEVEL SECURITY;
+             CREATE PUBLICATION pub_rls FOR TABLE rls_t;
+             ALTER TABLE rls_t REPLICA IDENTITY NOTHING;",
+            &mut s,
+        )
+        .unwrap();
+    assert!(v.iter().any(|x| x.rule_id == "overbroad-grant"), "FN-H3: {v:?}");
+    assert!(
+        v.iter().any(|x| x.rule_id == "destructive-object-drop" && x.reason.contains("REPLICA IDENTITY NOTHING")),
+        "FN-H4: {v:?}"
+    );
+
+    // ERR-1..5, ERR-8, ERR-9, ERR-15, ERR-20
+    for (label, sql) in [
+        ("ERR-1", "CREATE TABLE p (id int) PARTITION BY RANGE (id); CREATE TABLE p1 PARTITION OF p FOR VALUES FROM (0) TO (10); CREATE TABLE p2 PARTITION OF p FOR VALUES FROM (5) TO (15);"),
+        ("ERR-2", "CREATE TABLE p (id int) PARTITION BY RANGE (id); CREATE TABLE p1 PARTITION OF p FOR VALUES IN (1);"),
+        ("ERR-3", "CREATE TABLE p (id int) PARTITION BY RANGE (id); CREATE TABLE p1 PARTITION OF p FOR VALUES FROM (10) TO (5);"),
+        ("ERR-4", "CREATE TABLE p (id int) PARTITION BY RANGE (id); CREATE TABLE pd1 PARTITION OF p DEFAULT; CREATE TABLE pd2 PARTITION OF p DEFAULT;"),
+        ("ERR-5", "CREATE TABLE p (id int) PARTITION BY HASH (id); CREATE TABLE p1 PARTITION OF p FOR VALUES WITH (MODULUS 0, REMAINDER 0);"),
+        ("ERR-8", "CREATE TABLE t (bio text); ALTER TABLE t ALTER COLUMN bio TYPE integer;"),
+        ("ERR-9", "CREATE TABLE t (id int); ALTER TABLE t ADD COLUMN bad integer DEFAULT 'not_an_int';"),
+        ("ERR-15", "CREATE TYPE st AS ENUM ('paid'); ALTER TYPE st ADD VALUE 'paid';"),
+        ("ERR-20", "CREATE TABLE t (a int NULL NOT NULL);"),
+    ] {
+        let mut s = state_for_version(180_000);
+        let v = engine.analyze(sql, &mut s).unwrap();
+        assert!(v.iter().any(|x| x.rule_id == "chain-conflict"), "{label} must conflict: {v:?}");
+    }
+
+    // FN-M4 & FN-M7: Bare LOCK TABLE, IN SHARE MODE, SUPERUSER/BYPASSRLS, ALTER DEFAULT PRIVILEGES TO PUBLIC
+    let mut s = state_for_version(180_000);
+    let v = engine
+        .analyze(
+            "CREATE TABLE l_t (id int);
+             LOCK TABLE l_t;
+             LOCK TABLE l_t IN SHARE MODE;
+             CREATE ROLE bad_super SUPERUSER BYPASSRLS;
+             ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON TABLES TO PUBLIC;",
+            &mut s,
+        )
+        .unwrap();
+    assert_eq!(v.iter().filter(|x| x.rule_id == "table-lock").count(), 2, "FN-M4: {v:?}");
+    assert!(!v.iter().any(|x| x.rule_id == "opaque-dynamic-sql"), "FN-M4 no opaque: {v:?}");
+    assert!(v.iter().filter(|x| x.rule_id == "overbroad-grant").count() >= 2, "FN-M7: {v:?}");
+}

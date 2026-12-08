@@ -184,6 +184,7 @@ impl AnalysisState {
                 roles,
                 using_columns,
                 check_columns,
+                ..
             } => {
                 let (exists, existing_cmd) = match self.local.relations.get(&alter_policy.table) {
                     Some(RelationOverlay::Present(rel))
@@ -536,6 +537,14 @@ impl AnalysisState {
         &mut self,
         drop_trigger: &DropTriggerMutation,
     ) -> MutationResult {
+        if drop_trigger.if_exists
+            && matches!(
+                self.relation_lookup(&drop_trigger.table, |_| true),
+                ObjectLookup::AuthoritativelyAbsent | ObjectLookup::Tombstone
+            )
+        {
+            return MutationResult::NoOp;
+        }
         if let Err(result) = self.ensure_relation_target(
             &drop_trigger.table,
             |kind| matches!(kind, RelationKind::Table | RelationKind::View),
@@ -876,6 +885,7 @@ impl AnalysisState {
         {
             return result;
         }
+        self.local.created_tablespaces.insert(cts.name.clone());
         self.taint(EvidenceCode::UnmodeledState, EvidenceScope::Chain);
         MutationResult::Applied
     }

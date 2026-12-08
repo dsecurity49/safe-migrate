@@ -393,12 +393,27 @@ impl Rule for UnindexedDmlScanRule {
             {
                 supported_index_cols.insert(key_names[1].clone());
             }
-            if definition.has_expression_keys()
-                || definition
-                    .method
-                    .as_deref()
-                    .is_some_and(|m| !m.eq_ignore_ascii_case("btree"))
-            {
+            let is_non_btree = definition
+                .method
+                .as_deref()
+                .is_some_and(|m| !m.eq_ignore_ascii_case("btree"));
+            let where_calls_fn = dml.where_expr_ir.as_ref().is_some_and(|expr| {
+                fn has_fn_call(e: &crate::_internal::analysis::expr_ir::ExprIr) -> bool {
+                    match e {
+                        crate::_internal::analysis::expr_ir::ExprIr::FunctionCall { .. } => true,
+                        crate::_internal::analysis::expr_ir::ExprIr::BinaryOp { left, right, .. } => {
+                            has_fn_call(left) || has_fn_call(right)
+                        }
+                        crate::_internal::analysis::expr_ir::ExprIr::UnaryOp { expr, .. }
+                        | crate::_internal::analysis::expr_ir::ExprIr::Cast { expr, .. } => {
+                            has_fn_call(expr)
+                        }
+                        _ => false,
+                    }
+                }
+                has_fn_call(expr)
+            });
+            if is_non_btree || (definition.has_expression_keys() && where_calls_fn) {
                 for c in dependency_columns {
                     if pred_set.contains(c.as_str()) {
                         supported_index_cols.insert(c.clone());

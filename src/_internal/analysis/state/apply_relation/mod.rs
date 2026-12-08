@@ -594,6 +594,234 @@ fn parse_typed_bound(bound: &str) -> Option<TypedBound> {
     }
 }
 
+fn compare_bound_datum(a: &BoundDatum, b: &BoundDatum) -> Option<std::cmp::Ordering> {
+    use std::cmp::Ordering;
+    match (&a.kind, &b.kind) {
+        (DatumKind::UnboundedMin, DatumKind::UnboundedMin) => Some(Ordering::Equal),
+        (DatumKind::UnboundedMin, _) => Some(Ordering::Less),
+        (_, DatumKind::UnboundedMin) => Some(Ordering::Greater),
+        (DatumKind::UnboundedMax, DatumKind::UnboundedMax) => Some(Ordering::Equal),
+        (DatumKind::UnboundedMax, _) => Some(Ordering::Greater),
+        (_, DatumKind::UnboundedMax) => Some(Ordering::Less),
+        (DatumKind::Null, DatumKind::Null) => Some(Ordering::Equal),
+        (DatumKind::Null, _) | (_, DatumKind::Null) => None,
+        (DatumKind::Const, DatumKind::Const) => {
+            let strip_cast = |s: &str| -> String {
+                let s = s.trim();
+                let s = s.split("::").next().unwrap_or(s).trim();
+                s.trim_matches('\'').to_string()
+            };
+            let sa = strip_cast(&a.text);
+            let sb = strip_cast(&b.text);
+            if let (Ok(na), Ok(nb)) = (sa.parse::<i128>(), sb.parse::<i128>()) {
+                return Some(na.cmp(&nb));
+            }
+            if let (Ok(fa), Ok(fb)) = (sa.parse::<f64>(), sb.parse::<f64>()) {
+                return fa.partial_cmp(&fb);
+            }
+            // ISO-8601 dates/timestamps and quoted strings compare lexicographically.
+            Some(sa.cmp(&sb))
+        }
+    }
+}
+
+fn compare_bound_tuples(a: &[BoundDatum], b: &[BoundDatum]) -> Option<std::cmp::Ordering> {
+    if a.len() != b.len() || a.is_empty() {
+        return None;
+    }
+    for (x, y) in a.iter().zip(b.iter()) {
+        let ord = compare_bound_datum(x, y)?;
+        if ord != std::cmp::Ordering::Equal {
+            return Some(ord);
+        }
+    }
+    Some(std::cmp::Ordering::Equal)
+}
+
+fn parse_hash_param(s: &str) -> Option<i64> {
+    s.split_whitespace().last()?.parse::<i64>().ok()
+}
+
+fn gcd_i64(mut a: i64, mut b: i64) -> i64 {
+    while b != 0 {
+        let t = b;
+        b = a % b;
+        a = t;
+    }
+    a.abs()
+}
+
+impl AnalysisState {
+    /// Validates a partition bound specification against the parent's partitioning strategy
+    /// and existing sibling partitions (`ERR-1` .. `ERR-5`).
+    pub(super) fn validate_partition_bound_for_parent(
+        &self,
+        parent_id: &ObjectId,
+        child_id: &ObjectId,
+        bound_str: &str,
+    ) -> Result<(), MutationResult> {
+        let Some(RelationOverlay::Present(parent)) = self.local.relations.get(parent_id) else {
+            return Ok(());
+        };
+        let Some(strategy) = parent.partition_type.as_deref() else {
+            return Ok(());
+        };
+        let strategy_upper = strategy.to_ascii_uppercase();
+        let Some(parsed) = parse_typed_bound(bound_str) else {
+            return Ok(());
+        };
+
+        // ERR-2: Strategy mismatch
+        match (&parsed, strategy_upper.as_str()) {
+            (TypedBound::Default, "HASH") => {
+                return Err(MutationResult::conflict(format!(
+                    "a hash-partitioned table '{}' may not have a default partition",
+                    parent_id
+                )));
+            }
+            (TypedBound::Default, _) => {}
+            (TypedBound::FromTo { .. }, s) if s.contains("RANGE") => {}
+            (TypedBound::In(_), s) if s.contains("LIST") => {}
+            (TypedBound::With { .. }, s) if s.contains("HASH") => {}
+            _ => {
+                return Err(MutationResult::conflict(format!(
+                    "invalid bound specification '{}' for {} partitioned table '{}'",
+                    bound_str, strategy_upper, parent_id
+                )));
+            }
+        }
+
+        // ERR-4: Second DEFAULT partition
+        if matches!(parsed, TypedBound::Default) {
+            let existing_defaults: Vec<_> = self
+                .default_partitions_of(parent_id)
+                .into_iter()
+                .filter(|d| d != child_id)
+                .collect();
+            if let Some(existing) = existing_defaults.first() {
+                return Err(MutationResult::conflict(format!(
+                    "partition '{}' conflicts with existing default partition '{}'",
+                    child_id, existing
+                )));
+            }
+        }
+
+        // ERR-3: Reversed or empty RANGE bound
+        if let TypedBound::FromTo { from, to } = &parsed
+            && let Some(ord) = compare_bound_tuples(from, to)
+            && ord != std::cmp::Ordering::Less
+        {
+            return Err(MutationResult::conflict(format!(
+                "empty range bound specified for partition '{}'",
+                child_id
+            )));
+        }
+
+        // ERR-5: Invalid HASH modulus / remainder
+        if let TypedBound::With { modulus, remainder } = &parsed {
+            if let Some(m) = parse_hash_param(modulus)
+                && m <= 0
+            {
+                return Err(MutationResult::conflict(
+                    "modulus for hash partition must be an integer value greater than zero"
+                        .to_string(),
+                ));
+            }
+            if let (Some(m), Some(r)) = (parse_hash_param(modulus), parse_hash_param(remainder))
+                && (r < 0 || r >= m)
+            {
+                return Err(MutationResult::conflict(
+                    "remainder for hash partition must be non-negative and less than modulus"
+                        .to_string(),
+                ));
+            }
+        }
+
+        // ERR-1: Overlap with existing sibling partitions
+        let siblings: Vec<(ObjectId, String)> = self
+            .local
+            .graph
+            .edges()
+            .iter()
+            .filter(|e| {
+                self.dependency_edge_is_current(e)
+                    && matches!(e.kind, DependencyKind::PartitionOf)
+                    && e.referenced == *parent_id
+                    && e.dependent != *child_id
+            })
+            .filter_map(|e| {
+                let RelationOverlay::Present(rel) = self.local.relations.get(&e.dependent)? else {
+                    return None;
+                };
+                Some((e.dependent.clone(), rel.partition_bound.clone()?))
+            })
+            .collect();
+
+        for (sib_id, sib_bound_str) in siblings {
+            let Some(sib_parsed) = parse_typed_bound(&sib_bound_str) else {
+                continue;
+            };
+            match (&parsed, &sib_parsed) {
+                (
+                    TypedBound::FromTo { from: f1, to: t1 },
+                    TypedBound::FromTo { from: f2, to: t2 },
+                ) => {
+                    if let (Some(o1), Some(o2)) =
+                        (compare_bound_tuples(f1, t2), compare_bound_tuples(f2, t1))
+                        && o1 == std::cmp::Ordering::Less
+                        && o2 == std::cmp::Ordering::Less
+                    {
+                        return Err(MutationResult::conflict(format!(
+                            "partition '{}' would overlap partition '{}'",
+                            child_id, sib_id
+                        )));
+                    }
+                }
+                (TypedBound::In(vals1), TypedBound::In(vals2)) => {
+                    let overlaps = vals1.iter().any(|v1| {
+                        vals2.iter().any(|v2| {
+                            compare_bound_datum(v1, v2) == Some(std::cmp::Ordering::Equal)
+                        })
+                    });
+                    if overlaps {
+                        return Err(MutationResult::conflict(format!(
+                            "partition '{}' would overlap partition '{}'",
+                            child_id, sib_id
+                        )));
+                    }
+                }
+                (
+                    TypedBound::With {
+                        modulus: m1s,
+                        remainder: r1s,
+                    },
+                    TypedBound::With {
+                        modulus: m2s,
+                        remainder: r2s,
+                    },
+                ) => {
+                    if let (Some(m1), Some(r1), Some(m2), Some(r2)) = (
+                        parse_hash_param(m1s),
+                        parse_hash_param(r1s),
+                        parse_hash_param(m2s),
+                        parse_hash_param(r2s),
+                    ) {
+                        let g = gcd_i64(m1, m2);
+                        if g > 0 && r1.rem_euclid(g) == r2.rem_euclid(g) {
+                            return Err(MutationResult::conflict(format!(
+                                "partition '{}' would overlap partition '{}'",
+                                child_id, sib_id
+                            )));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+}
+
 /// The relation kinds PostgreSQL's `ATSimplePermissions` admits for each
 /// `ALTER TABLE` action.  A partitioned table is tracked separately because
 /// some actions accept only plain tables and some only partitioned ones.
@@ -621,6 +849,7 @@ fn alter_table_action_permits(
         | Action::NoInheritTable { .. }
         | Action::AlterColumnInheritance
         | Action::SetNotNull { .. }
+        | Action::AddNotNullConstraint { .. }
         | Action::DropNotNull { .. }
         | Action::SetGeneratedExpression { .. }
         | Action::DropGeneratedExpression { .. }
@@ -668,9 +897,9 @@ impl AnalysisState {
         for target in &lock.targets {
             if let Err(result) = self.ensure_relation_target(
                 &target.id,
-                |kind| *kind == RelationKind::Table,
+                |kind| matches!(kind, RelationKind::Table | RelationKind::View),
                 format!("locked relation '{}' does not exist", target.id),
-                format!("locked relation '{}' is not a table", target.id),
+                format!("locked relation '{}' is not a table or view", target.id),
             ) {
                 return result;
             }

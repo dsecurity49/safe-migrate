@@ -34,6 +34,27 @@ pub(crate) enum ExprIr {
 }
 
 impl ExprIr {
+    /// Returns `true` if this expression tree invokes `bare_name` (unqualified or qualified with `schema`).
+    pub(crate) fn calls_function(&self, schema: &str, bare_name: &str) -> bool {
+        let qual = format!("{}.{}", schema.to_ascii_lowercase(), bare_name.to_ascii_lowercase());
+        let bare = bare_name.to_ascii_lowercase();
+        match self {
+            ExprIr::FunctionCall { name, args } => {
+                let low = name.to_ascii_lowercase();
+                if low == bare || low == qual {
+                    return true;
+                }
+                args.iter().any(|a| a.calls_function(schema, bare_name))
+            }
+            ExprIr::BinaryOp { left, right, .. } => {
+                left.calls_function(schema, bare_name) || right.calls_function(schema, bare_name)
+            }
+            ExprIr::UnaryOp { expr, .. }
+            | ExprIr::Cast { expr, .. } => expr.calls_function(schema, bare_name),
+            _ => false,
+        }
+    }
+
     /// Returns referenced unqualified columns when the expression conversion is
     /// complete. Callers must retain conservative evidence for `None`.
     pub(crate) fn known_referenced_columns_for_table(

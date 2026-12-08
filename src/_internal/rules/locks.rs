@@ -274,6 +274,7 @@ fn lock_prediction_expected(mutation: &Mutation) -> bool {
         | Mutation::DropSequence(_)
         | Mutation::LockTable(_)
         | Mutation::Truncate(_)
+        | Mutation::CommentOnRelation { .. }
         | Mutation::NoStateChange { .. }
         | Mutation::SetColumnDefault { .. }
         | Mutation::SearchPath(_)
@@ -429,6 +430,44 @@ fn predict_locks(
     state: &AnalysisState,
 ) -> Vec<LockPrediction> {
     match mutation {
+        Mutation::CreateTable(create) => {
+            let Some(parent) = &create.partition_of else {
+                return Vec::new();
+            };
+            let mut targets = vec![LockTarget {
+                relation: parent.clone(),
+                mode: LockModeFact::AccessExclusive,
+                role: LockTargetRole::Parent,
+            }];
+            let defaults: Vec<_> = state
+                .default_partitions_of(parent)
+                .into_iter()
+                .filter(|d| d != &create.id)
+                .collect();
+            let has_default = !defaults.is_empty();
+            for default in defaults {
+                targets.push(LockTarget {
+                    relation: default,
+                    mode: LockModeFact::AccessExclusive,
+                    role: LockTargetRole::Subject,
+                });
+            }
+            vec![LockPrediction {
+                object_kind: ObjectKind::Table,
+                object_name: parent.to_string(),
+                operation: if has_default {
+                    "Creating a partition on a parent with a DEFAULT partition (scans default partition)"
+                } else {
+                    "Creating a partition attached to a partitioned table"
+                },
+                work: if has_default {
+                    LockWork::TableScan
+                } else {
+                    LockWork::MetadataOnly
+                },
+                targets,
+            }]
+        }
         Mutation::AlterTable(alter) => {
             predict_alter_table(&alter.id, &alter.action, pre_state, state)
         }
@@ -585,8 +624,17 @@ fn predict_alter_table(
     };
 
     match action {
-        AlterTableActionMutation::AddCheckConstraint { not_valid, .. } => {
-            let (operation, work) = if *not_valid {
+        AlterTableActionMutation::AddCheckConstraint {
+            not_valid,
+            not_enforced,
+            ..
+        } => {
+            let (operation, work) = if *not_enforced {
+                (
+                    "Adding a CHECK constraint as NOT ENFORCED",
+                    LockWork::MetadataOnly,
+                )
+            } else if *not_valid {
                 (
                     "Adding a CHECK constraint as NOT VALID",
                     LockWork::MetadataOnly,
@@ -604,10 +652,17 @@ fn predict_alter_table(
         }
         AlterTableActionMutation::AddForeignKey {
             not_valid,
+            not_enforced,
             to_table,
+            inline_with_add_column,
             ..
         } => {
-            let (operation, work) = if *not_valid {
+            let (operation, work) = if *not_enforced {
+                (
+                    "Adding a FOREIGN KEY constraint as NOT ENFORCED",
+                    LockWork::MetadataOnly,
+                )
+            } else if *not_valid {
                 (
                     "Adding a FOREIGN KEY constraint as NOT VALID",
                     LockWork::MetadataOnly,
@@ -621,7 +676,11 @@ fn predict_alter_table(
                 operation,
                 work,
                 targets: vec![
-                    subject_target(LockModeFact::ShareRowExclusive),
+                    subject_target(if *inline_with_add_column {
+                        LockModeFact::AccessExclusive
+                    } else {
+                        LockModeFact::ShareRowExclusive
+                    }),
                     LockTarget {
                         relation: to_table.clone(),
                         mode: LockModeFact::ShareRowExclusive,
@@ -630,6 +689,21 @@ fn predict_alter_table(
                 ],
             }]
         }
+        AlterTableActionMutation::AddNotNullConstraint { not_valid, .. } => vec![LockPrediction {
+            object_kind: ObjectKind::Table,
+            object_name: subject.to_string(),
+            operation: if *not_valid {
+                "Adding a NOT NULL constraint as NOT VALID"
+            } else {
+                "Adding a valid NOT NULL constraint"
+            },
+            work: if *not_valid {
+                LockWork::MetadataOnly
+            } else {
+                LockWork::TableScan
+            },
+            targets: vec![subject_target(LockModeFact::AccessExclusive)],
+        }],
         AlterTableActionMutation::SetNotNull { .. } => vec![LockPrediction {
             object_kind: ObjectKind::Table,
             object_name: subject.to_string(),

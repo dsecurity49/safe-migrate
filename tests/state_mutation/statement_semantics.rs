@@ -2289,7 +2289,7 @@ fn routine_keyword_gucs_temp_buffers_rounding_and_atomic_dml_column_edges() {
         .unwrap();
     let idem = v_m4
         .iter()
-        .find(|v| v.rule_id == "missing-idempotency")
+        .find(|v| v.rule_id == "missing-idempotency" && v.reason.contains("DROP ROUTINE"))
         .expect("missing-idempotency violation");
     assert_eq!(idem.object_name, "public.ov");
     assert_eq!(idem.reason, "DROP ROUTINE public.ov without IF EXISTS");
