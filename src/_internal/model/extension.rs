@@ -1,3 +1,5 @@
+//! Extension catalog model ([`ExtensionState`], [`ExtensionOverlay`], [`ExtensionMember`], [`ExtensionMemberKind`]).
+
 use crate::_internal::ast::identifiers::ObjectId;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;

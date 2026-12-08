@@ -1,3 +1,6 @@
+//! State transitions for aggregates (`CREATE/ALTER/DROP AGGREGATE`), generic `ALTER/DROP ROUTINE`,
+//! and routine body validation / cascade drop helpers.
+
 use super::super::{AnalysisState, MutationResult, RelationOverlay};
 use crate::_internal::analysis::evidence::{EvidenceCode, EvidenceScope};
 use crate::_internal::analysis::facts::{
@@ -122,6 +125,9 @@ impl AnalysisState {
         None
     }
 
+    /// Validates and applies `CREATE [OR REPLACE] AGGREGATE`, checking `SFUNC`, `STYPE`, `FINALFUNC`,
+    /// `COMBINEFUNC`, `SERIALFUNC`/`DESERIALFUNC`, moving-aggregate callbacks (`MSFUNC`/`MINVFUNC`/`MFINALFUNC`),
+    /// and recording dependency edges on all referenced types and functions.
     pub(in crate::_internal::analysis::state) fn apply_create_aggregate(
         &mut self,
         aggregate: &CreateAggregateMutation,
@@ -352,6 +358,18 @@ impl AnalysisState {
             self.taint(EvidenceCode::UnmodeledState, EvidenceScope::Chain);
         }
         self.snapshot_function(&aggregate.id);
+        if !matches!(
+            self.local.functions.get(&aggregate.id),
+            Some(FunctionOverlay::Present(_))
+        ) && self.baseline_functions.contains(&aggregate.id)
+        {
+            self.snapshot_baseline_set_rename(
+                crate::_internal::analysis::transaction::BaselineSet::Functions,
+                &aggregate.id,
+                &aggregate.id,
+            );
+            self.baseline_functions.remove(&aggregate.id);
+        }
         let aggregate_parameters = Self::routine_parameters(&aggregate.params, None);
         self.local.functions.insert(
             aggregate.id.clone(),
@@ -404,6 +422,7 @@ impl AnalysisState {
         MutationResult::Applied
     }
 
+    /// Validates and applies `ALTER AGGREGATE` (`RENAME TO`, `OWNER TO`, or `SET SCHEMA`).
     pub(in crate::_internal::analysis::state) fn apply_alter_aggregate(
         &mut self,
         aggregate: &AlterAggregateMutation,
@@ -498,6 +517,8 @@ impl AnalysisState {
             || self.builtin_types().resolve(bare).is_some()
     }
 
+    /// Executes `DROP FUNCTION/PROCEDURE/AGGREGATE/ROUTINE ... CASCADE`, recursively dropping
+    /// dependent triggers, views, routines, extended statistics, and casts.
     pub(in crate::_internal::analysis::state) fn apply_routine_cascade_drop(
         &mut self,
         id: &ObjectId,
@@ -889,6 +910,8 @@ impl AnalysisState {
         self.canonical_cast_type(&current)
     }
 
+    /// Infers the concrete data type of a routine's `RETURN` expression from literals, casts,
+    /// referenced table columns, parameters, or called functions.
     fn resolve_routine_return_expr_type(
         &self,
         expr: &crate::_internal::analysis::mutations::RoutineReturnExprMutation,
@@ -934,6 +957,8 @@ impl AnalysisState {
         }
     }
 
+    /// Validates a SQL routine body (`BEGIN ATOMIC` or `LANGUAGE sql AS $$...$$` when `check_function_bodies` is on)
+    /// against current relations, columns, routines, cast types, and declared return type.
     pub(in crate::_internal::analysis::state) fn validate_routine_body(
         &mut self,
         is_procedure: bool,
@@ -963,8 +988,9 @@ impl AnalysisState {
                             "ctid" | "xmin" | "xmax" | "cmin" | "cmax" | "tableoid"
                         )
                     {
+                        let display_col = col.strip_prefix("\0>hidden:").unwrap_or(col.as_str());
                         return Err(MutationResult::conflict(format!(
-                            "column \"{col}\" does not exist"
+                            "column \"{display_col}\" does not exist"
                         )));
                     }
                 }
@@ -1101,6 +1127,8 @@ impl AnalysisState {
         Ok(())
     }
 
+    /// Records `RoutineUsesRelation`, `RoutineUsesRoutine`, and `RoutineUsesType` edges for a SQL-standard
+    /// `BEGIN ATOMIC` routine body (string `AS $$...$$` bodies are validated at creation but do not create `pg_depend` edges).
     pub(in crate::_internal::analysis::state) fn record_routine_body_dependencies(
         &mut self,
         routine_id: &ObjectId,
@@ -1156,6 +1184,8 @@ impl AnalysisState {
         }
     }
 
+    /// Records `RoutineUsesType` and `RoutineUsesRoutine` dependency edges from an aggregate to its
+    /// parameter types, state types (`STYPE`/`MSTYPE`), and callback functions (`SFUNC`, `FINALFUNC`, etc.).
     fn record_aggregate_dependencies(
         &mut self,
         aggregate: &CreateAggregateMutation,
@@ -1225,6 +1255,7 @@ impl AnalysisState {
         }
     }
 
+    /// Validates and applies `ALTER ROUTINE`, dispatching across functions, procedures, and aggregates.
     pub(in crate::_internal::analysis::state) fn apply_alter_routine(
         &mut self,
         routine: &AlterRoutineMutation,
@@ -1297,6 +1328,7 @@ impl AnalysisState {
         }
     }
 
+    /// Validates and applies `DROP ROUTINE`, dispatching across functions, procedures, and aggregates.
     pub(in crate::_internal::analysis::state) fn apply_drop_routine(
         &mut self,
         routine: &DropRoutineMutation,

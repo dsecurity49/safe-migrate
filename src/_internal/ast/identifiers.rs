@@ -1,3 +1,8 @@
+//! PostgreSQL identifier types ([`Ident`], [`QualifiedName`], and resolved [`ObjectId`]).
+//!
+//! Enforces PostgreSQL case-folding (unquoted identifiers fold to ASCII lowercase; quoted
+//! identifiers preserve exact case) and `NAMEDATALEN - 1` (63-byte) UTF-8-safe truncation.
+
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -136,7 +141,13 @@ impl ObjectId {
     /// reference (relation plus optional column) and let the renderers format
     /// it, which removes this whole class of mis-rendered identifier.
     pub(crate) fn column_name(&self, column: &str) -> String {
-        if self.inferred_schema {
+        if self.schema.is_empty() {
+            if self.inferred_schema {
+                format!("{}.{} (inferred)", self.name, column)
+            } else {
+                format!("{}.{}", self.name, column)
+            }
+        } else if self.inferred_schema {
             format!("{}.{}.{} (inferred)", self.schema, self.name, column)
         } else {
             format!("{}.{}.{}", self.schema, self.name, column)
@@ -152,7 +163,13 @@ impl std::fmt::Display for ObjectId {
             Some((table, trigger)) => format!("{table}.{trigger}"),
             None => self.name.clone(),
         };
-        if self.inferred_schema {
+        if self.schema.is_empty() {
+            if self.inferred_schema {
+                write!(f, "{} (inferred)", name_display)
+            } else {
+                write!(f, "{}", name_display)
+            }
+        } else if self.inferred_schema {
             write!(f, "{}.{} (inferred)", self.schema, name_display)
         } else {
             write!(f, "{}.{}", self.schema, name_display)

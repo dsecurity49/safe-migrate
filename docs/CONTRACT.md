@@ -1,7 +1,7 @@
 # CLI and Report Contract
 
-This document is the technical specification for safe-migrate v0.14.0's CLI,
-exit codes, JSON schemas, Cache V12 (`12.0` / `12.1`) format, precision
+This document is the technical specification for safe-migrate v0.15.0's CLI,
+exit codes, JSON schemas, Cache V12 (`12.0` / `12.1` / `12.2`) format, precision
 boundaries, and GitHub Action guarantees.
 
 ## 1. CLI commands and flags
@@ -127,7 +127,7 @@ Independent `schema_version: 3` document listing every configurable primary
 rule's `id`, `title`, `tier`, `summary`, `recipe`, and `settings` (supported
 TOML keys and effective values).
 
-## 4. Cache V12 (`12.0` / `12.1`) architecture and encryption
+## 4. Cache V12 (`12.0` / `12.1` / `12.2`) architecture and encryption
 
 ### Wire layout
 
@@ -144,8 +144,10 @@ TOML keys and effective values).
      - `DbCacheVersioned::V12_1(Box<DbCache>, CacheExtensionV12_1)` (**Cache
        V12.1**, discriminant 12): unchanged `Box<DbCache>` plus typed minor
        extensions (`CacheExtensionV12_1 { casts: Vec<CastEntry>, routine_dependencies: Vec<RoutineDependencyCache>, routine_metadata: BTreeMap<ObjectId, RoutineMetadataCache>, statistics_owners: BTreeMap<ObjectId, ObjectId>, statistics_routines: BTreeMap<ObjectId, Vec<ObjectId>> }`).
+     - `DbCacheVersioned::V12_2(Box<DbCache>, CacheExtensionV12_1, CacheExtensionV12_2)` (**Cache
+       V12.2**, discriminant 13): adds `CacheExtensionV12_2 { on_delete_cascade_fks, on_update_cascade_fks, trigger_timing_events, database_default_tablespace, policy_commands }`.
      - `V1`–`V11` and trailing bytes are rejected before semantic validation.
-       `sync` writes `V12_1`, while the reader accepts both `V12.0` and `V12.1`
+       `sync` writes `V12_2`, while the reader accepts `V12.0`, `V12.1`, and `V12.2`
        under major version `12`.
 
 ### Synchronized catalog evidence

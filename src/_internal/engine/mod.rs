@@ -1,3 +1,5 @@
+//! Migration analysis engine orchestrating SQL parsing, resolution, state simulation, and rule evaluation.
+
 #![allow(clippy::module_inception)]
 
 pub(crate) mod engine;

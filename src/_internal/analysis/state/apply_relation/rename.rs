@@ -1,3 +1,8 @@
+//! Relation rename, schema move (`SET SCHEMA`), and ownership change (`OWNER TO`) transitions.
+//!
+//! Co-moves owned sequences, indexes, and triggers when a relation changes schema, and updates
+//! stored expressions and dependency graph edges when a relation is renamed.
+
 use super::*;
 use crate::_internal::analysis::graph::GraphRenamePlan;
 use crate::_internal::analysis::transaction::BaselineSet;
@@ -31,10 +36,21 @@ impl AnalysisState {
             }
             match &edge.kind {
                 DependencyKind::ConstraintOnRelation {
+                    constraint_name,
                     columns,
                     is_primary,
                     ..
                 } => {
+                    let is_unique_or_pk = self
+                        .local
+                        .constraints
+                        .get(&(resolved.clone(), constraint_name.clone()))
+                        .is_none_or(|c| {
+                            matches!(c.kind, ConstraintKind::PrimaryKey | ConstraintKind::Unique)
+                        });
+                    if !is_unique_or_pk {
+                        continue;
+                    }
                     if columns.is_empty() {
                         unknown = true;
                     } else {
@@ -242,6 +258,10 @@ impl AnalysisState {
             .any(|(table, _)| table == &rename.old_id);
         let baseline_foreign_keys_move = self
             .baseline_foreign_keys
+            .iter()
+            .any(|(table, _)| table == &rename.old_id);
+        let baseline_constraints_move = self
+            .baseline_constraints
             .iter()
             .any(|(table, _)| table == &rename.old_id);
 
@@ -481,6 +501,19 @@ impl AnalysisState {
                     })
                     .collect();
             }
+            if baseline_constraints_move {
+                self.snapshot_baseline_constraints();
+                self.baseline_constraints = std::mem::take(&mut self.baseline_constraints)
+                    .into_iter()
+                    .map(|(table, name)| {
+                        if table == rename.old_id {
+                            (rename.new_id.clone(), name)
+                        } else {
+                            (table, name)
+                        }
+                    })
+                    .collect();
+            }
         }
         if renames_index {
             self.snapshot_baseline_set_rename(BaselineSet::Indexes, &rename.old_id, &rename.new_id);
@@ -555,13 +588,24 @@ impl AnalysisState {
                 .remove(&(table_id.clone(), old_name.clone()));
             constraint.name = new_name.clone();
             constraint.backing_index = Some(new.clone());
-            if old_name != new_name
-                && let Some(delta) = self
+            if old_name != new_name {
+                if self
+                    .baseline_constraints
+                    .contains(&(table_id.clone(), old_name.clone()))
+                {
+                    self.snapshot_baseline_constraints();
+                    self.baseline_constraints
+                        .remove(&(table_id.clone(), old_name.clone()));
+                    self.baseline_constraints
+                        .insert((table_id.clone(), new_name.clone()));
+                }
+                if let Some(delta) = self
                     .local
                     .graph
                     .rename_constraint_recorded(&table_id, &old_name, &new_name)
-            {
-                self.record_graph_delta(delta);
+                {
+                    self.record_graph_delta(delta);
+                }
             }
             self.local
                 .constraints
@@ -604,6 +648,8 @@ impl AnalysisState {
         }
     }
 
+    /// Validates and applies `ALTER TABLE/VIEW/MATERIALIZED VIEW/SEQUENCE ... OWNER TO`,
+    /// rejecting ownership changes on partition children or when the new owner role does not exist.
     pub(in crate::_internal::analysis::state) fn apply_change_relation_owner(
         &mut self,
         id: &ObjectId,

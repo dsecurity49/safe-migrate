@@ -1,3 +1,5 @@
+//! Resolution for custom data types and domains (`CREATE/ALTER/DROP TYPE` and `DOMAIN`).
+
 use super::Resolver;
 use crate::_internal::analysis::facts::{
     AlterDomainActionFact, AlterTypeActionFact, AlterTypeFact, CreateTypeFact, TypeCreationKind,
@@ -153,12 +155,14 @@ impl Resolver {
                     new_value,
                     neighbor,
                     before,
+                    if_not_exists,
                 } => Mutation::AlterType(AlterTypeMutation {
                     id: id.clone(),
                     action: AlterTypeActionMutation::AddValue {
                         new_value: new_value.clone(),
                         neighbor: neighbor.clone(),
                         before: *before,
+                        if_not_exists: *if_not_exists,
                     },
                 }),
                 AlterTypeActionFact::RenameValue {
@@ -243,6 +247,7 @@ impl Resolver {
             .collect()
     }
 
+    /// Resolves a `CREATE DOMAIN` fact.
     pub(super) fn resolve_create_domain(
         create: &crate::_internal::analysis::facts::CreateDomainFact,
         state: &AnalysisState,
@@ -256,6 +261,7 @@ impl Resolver {
         })
     }
 
+    /// Resolves an `ALTER DOMAIN` fact, splitting renames and `SET SCHEMA` into [`Mutation::RenameDomain`].
     pub(super) fn resolve_alter_domain(
         name: &QualifiedName,
         action: &Option<AlterDomainActionFact>,
@@ -282,6 +288,7 @@ impl Resolver {
         }
     }
 
+    /// Resolves a `DROP DOMAIN` fact.
     pub(super) fn resolve_drop_domain(
         names: &[QualifiedName],
         if_exists: bool,
@@ -298,6 +305,7 @@ impl Resolver {
         })
     }
 
+    /// Resolves a `DROP TYPE` fact.
     pub(super) fn resolve_drop_type(
         names: &[QualifiedName],
         if_exists: bool,

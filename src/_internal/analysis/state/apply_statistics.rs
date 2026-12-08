@@ -1,3 +1,6 @@
+//! State transitions for extended statistics (`CREATE/ALTER/DROP STATISTICS`) and `ANALYZE`,
+//! plus PostgreSQL memory/numeric GUC value parsers (`work_mem`, `maintenance_work_mem`, etc.).
+
 use super::{AnalysisState, MutationResult};
 use crate::_internal::analysis::evidence::{EvidenceCode, EvidenceScope};
 use crate::_internal::analysis::facts::{AlterStatisticsActionFact, StatisticsTarget};
@@ -19,6 +22,7 @@ impl AnalysisState {
         matches!(col, "ctid" | "xmin" | "xmax" | "cmin" | "cmax" | "tableoid")
     }
 
+    /// Returns `true` for built-in types (`json`, `xml`, geometric types, `pg_lsn`, `txid_snapshot`, etc.) that have no default B-tree opclass.
     fn builtin_type_lacks_default_btree(type_name: &str) -> bool {
         let base = type_name.trim().trim_end_matches("[]").trim();
         matches!(
@@ -46,6 +50,8 @@ impl AnalysisState {
         )
     }
 
+    /// Returns `true` if a column or expression data type lacks a default B-tree operator class
+    /// (such as `json`, `xml`, `point`, or a composite type containing one), which PostgreSQL rejects in `CREATE STATISTICS`.
     fn type_lacks_default_btree_for_statistics(
         &self,
         data_type: Option<&str>,
@@ -116,6 +122,9 @@ impl AnalysisState {
             || Self::builtin_type_lacks_default_btree(raw)
     }
 
+    /// Validates and applies `CREATE STATISTICS`, checking statistics kinds (`ndistinct`, `dependencies`, `mcv`),
+    /// target table kind, column count (`>= 2` columns/expressions), B-tree operator class support,
+    /// and recording dependency edges on referenced routines and cast types.
     pub(super) fn apply_create_statistics(
         &mut self,
         create: &CreateStatisticsMutation,
@@ -413,6 +422,7 @@ impl AnalysisState {
         MutationResult::Applied
     }
 
+    /// Validates and applies `ALTER STATISTICS` (`RENAME TO`, `OWNER TO`, `SET SCHEMA`, or `SET STATISTICS`).
     pub(super) fn apply_alter_statistics(
         &mut self,
         alter: &AlterStatisticsMutation,
@@ -554,6 +564,7 @@ impl AnalysisState {
         MutationResult::Applied
     }
 
+    /// Validates and applies `DROP STATISTICS`.
     pub(super) fn apply_drop_statistics(
         &mut self,
         drop: &DropStatisticsMutation,
@@ -615,6 +626,7 @@ impl AnalysisState {
         MutationResult::Applied
     }
 
+    /// Rewrites `StatisticsUsesRoutine` and `StatisticsUsesType` dependent IDs when an extended statistics object is renamed or moved across schemas.
     fn remap_statistics_graph_edges(&mut self, old_id: &ObjectId, new_id: &ObjectId) {
         if old_id == new_id {
             return;
@@ -660,6 +672,8 @@ impl AnalysisState {
         }
     }
 
+    /// Parses a PostgreSQL memory GUC setting (`B`, `kB`, `MB`, `GB`, `TB`) into kilobytes,
+    /// reproducing PostgreSQL's intermediate unit-conversion rounding.
     fn parse_memory_value_with_default_unit_kb(
         raw: &str,
         default_factor_kb: f64,
@@ -769,6 +783,7 @@ impl AnalysisState {
         }
     }
 
+    /// Validates memory/size GUC values (`work_mem`, `maintenance_work_mem`, `temp_buffers`, `effective_cache_size`, etc.) in routine `SET` clauses.
     pub(in crate::_internal::analysis::state) fn validate_routine_memory_guc(
         &self,
         key: &str,
@@ -801,6 +816,7 @@ impl AnalysisState {
         }
     }
 
+    /// Validates `ANALYZE (...)` option names and values (`VERBOSE`, `SKIP_LOCKED`, `BUFFER_USAGE_LIMIT`).
     fn validate_analyze_options(
         &self,
         options: &[crate::_internal::analysis::facts::AttributeFact],
@@ -845,6 +861,8 @@ impl AnalysisState {
         Ok(())
     }
 
+    /// Validates and applies `ANALYZE`, checking option names/values (`VERBOSE`, `SKIP_LOCKED`,
+    /// `BUFFER_USAGE_LIMIT`), `ONLY` version support (PostgreSQL 18+), and target tables/columns.
     pub(super) fn apply_analyze(&mut self, analyze: &AnalyzeMutation) -> MutationResult {
         if analyze.targets.iter().any(|t| t.only)
             && self.pg_version().num().unwrap_or(180_000) < 180_000

@@ -1,6 +1,13 @@
+//! Lightweight intermediate representation ([`ExprIr`]) for SQL expressions.
+//!
+//! Used across column defaults, `CHECK` constraints, index keys/predicates, generated columns,
+//! row filters, and `WHERE` clauses to extract referenced columns, propagate column renames,
+//! and detect volatile default functions (`random()`, `clock_timestamp()`, `gen_random_uuid()`, etc.).
+
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
+/// Normalized tree representation of a SQL expression.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub(crate) enum ExprIr {
     Literal(String),
@@ -27,6 +34,32 @@ pub(crate) enum ExprIr {
 }
 
 impl ExprIr {
+    /// Returns `true` if this expression tree invokes `bare_name` (unqualified or qualified with `schema`).
+    pub(crate) fn calls_function(&self, schema: &str, bare_name: &str) -> bool {
+        let qual = format!(
+            "{}.{}",
+            schema.to_ascii_lowercase(),
+            bare_name.to_ascii_lowercase()
+        );
+        let bare = bare_name.to_ascii_lowercase();
+        match self {
+            ExprIr::FunctionCall { name, args } => {
+                let low = name.to_ascii_lowercase();
+                if low == bare || low == qual {
+                    return true;
+                }
+                args.iter().any(|a| a.calls_function(schema, bare_name))
+            }
+            ExprIr::BinaryOp { left, right, .. } => {
+                left.calls_function(schema, bare_name) || right.calls_function(schema, bare_name)
+            }
+            ExprIr::UnaryOp { expr, .. } | ExprIr::Cast { expr, .. } => {
+                expr.calls_function(schema, bare_name)
+            }
+            _ => false,
+        }
+    }
+
     /// Returns referenced unqualified columns when the expression conversion is
     /// complete. Callers must retain conservative evidence for `None`.
     pub(crate) fn known_referenced_columns_for_table(
@@ -71,6 +104,8 @@ impl ExprIr {
         columns
     }
 
+    /// Returns all unqualified column names referenced by the expression, or `None` if any part
+    /// of the expression was converted to an opaque sentinel or omitted node.
     pub(crate) fn referenced_columns(&self) -> Option<BTreeSet<String>> {
         fn collect(expression: &ExprIr, columns: &mut BTreeSet<String>) -> Option<()> {
             match expression {
@@ -120,7 +155,12 @@ impl ExprIr {
             "<slice>",
             "<type>",
         ];
-        let is_sentinel = |value: &str| SENTINELS.contains(&value);
+        let is_sentinel = |value: &str| {
+            SENTINELS.contains(&value)
+                || value == "<isnull>"
+                || value == "<notnull>"
+                || value.starts_with("<postfix:")
+        };
         match self {
             Self::Sentinel(_) => true,
             Self::Literal(_) | Self::ColumnRef(_) => false,
@@ -138,6 +178,49 @@ impl ExprIr {
         }
     }
 
+    /// Rewrites target-qualified `<field>(ColumnRef(target_alias), Literal(col))` nodes into
+    /// `ColumnRef(col)` while keeping `<field>` nodes qualified by other range-table aliases intact.
+    pub(crate) fn normalize_target_qualifier(&self, target_alias: &str) -> ExprIr {
+        match self {
+            Self::FunctionCall { name, args } if name == "<field>" => {
+                if let [Self::ColumnRef(tbl), Self::Literal(col)] = args.as_slice()
+                    && tbl == target_alias
+                {
+                    return Self::ColumnRef(col.clone());
+                }
+                Self::FunctionCall {
+                    name: name.clone(),
+                    args: args
+                        .iter()
+                        .map(|a| a.normalize_target_qualifier(target_alias))
+                        .collect(),
+                }
+            }
+            Self::FunctionCall { name, args } => Self::FunctionCall {
+                name: name.clone(),
+                args: args
+                    .iter()
+                    .map(|a| a.normalize_target_qualifier(target_alias))
+                    .collect(),
+            },
+            Self::BinaryOp { left, op, right } => Self::BinaryOp {
+                left: Box::new(left.normalize_target_qualifier(target_alias)),
+                op: op.clone(),
+                right: Box::new(right.normalize_target_qualifier(target_alias)),
+            },
+            Self::Cast { expr, target_type } => Self::Cast {
+                expr: Box::new(expr.normalize_target_qualifier(target_alias)),
+                target_type: target_type.clone(),
+            },
+            Self::UnaryOp { op, expr } => Self::UnaryOp {
+                op: op.clone(),
+                expr: Box::new(expr.normalize_target_qualifier(target_alias)),
+            },
+            other => other.clone(),
+        }
+    }
+
+    /// Renames every occurrence of column `from` to `to` in place, returning `true` if any node changed.
     pub(crate) fn rename_column(&mut self, from: &str, to: &str) -> bool {
         match self {
             Self::ColumnRef(name) => {
@@ -165,6 +248,9 @@ impl ExprIr {
         }
     }
 
+    /// Returns `true` when the expression calls a known PostgreSQL `VOLATILE` function (such as
+    /// `random()`, `clock_timestamp()`, `nextval()`, or `gen_random_uuid()`) that forces a table rewrite
+    /// when used as an `ADD COLUMN ... DEFAULT`.
     pub(crate) fn is_volatile(&self) -> bool {
         match self {
             ExprIr::FunctionCall { name, args } => {
@@ -174,15 +260,34 @@ impl ExprIr {
                     "random",
                     "setseed",
                     "txid_current",
+                    "txid_current_if_assigned",
                     "txid_current_snapshot",
                     "txid_snapshot_xip",
                     "txid_snapshot_xmax",
                     "txid_snapshot_xmin",
+                    "pg_current_snapshot",
+                    "pg_conf_load_time",
+                    "pg_postmaster_start_time",
+                    "pg_notification_queue_usage",
+                    "pg_trigger_depth",
+                    "pg_my_temp_schema",
+                    "pg_is_other_temp_schema",
+                    "pg_listening_channels",
+                    "pg_export_snapshot",
+                    "pg_sleep",
+                    "pg_sleep_for",
+                    "pg_sleep_until",
+                    "pg_try_advisory_lock",
+                    "pg_advisory_lock",
+                    "drandom",
+                    "normal_rand",
                     "nextval",
                     "currval",
                     "lastval",
                     "setval",
                     "gen_random_uuid",
+                    "uuidv4",
+                    "uuidv7",
                     "uuid_generate_v1",
                     "uuid_generate_v1mc",
                     "uuid_generate_v4",
@@ -201,6 +306,55 @@ impl ExprIr {
             ExprIr::Cast { expr, .. } | ExprIr::UnaryOp { expr, .. } => expr.is_volatile(),
             ExprIr::Sentinel(_) | ExprIr::Literal(_) | ExprIr::ColumnRef(_) | ExprIr::Omitted => {
                 false
+            }
+        }
+    }
+
+    /// Returns `true` when this expression calls a built-in `VOLATILE` or `STABLE` function
+    /// (which PostgreSQL forbids in index expressions, partial-index predicates, and generated columns).
+    pub(crate) fn calls_non_immutable_builtin(&self) -> bool {
+        if self.is_volatile() {
+            return true;
+        }
+        match self {
+            Self::ColumnRef(_) | Self::Literal(_) | Self::Sentinel(_) | Self::Omitted => false,
+            Self::Cast { expr, .. } | Self::UnaryOp { expr, .. } => {
+                expr.calls_non_immutable_builtin()
+            }
+            Self::BinaryOp { left, right, .. } => {
+                left.calls_non_immutable_builtin() || right.calls_non_immutable_builtin()
+            }
+            Self::FunctionCall { name, args } => {
+                let bare = name.rsplit('.').next().unwrap_or(name.as_str());
+                matches!(
+                    bare.to_ascii_lowercase().as_str(),
+                    "now"
+                        | "current_timestamp"
+                        | "current_date"
+                        | "current_time"
+                        | "localtime"
+                        | "localtimestamp"
+                        | "statement_timestamp"
+                        | "transaction_timestamp"
+                        | "current_setting"
+                        | "current_user"
+                        | "session_user"
+                        | "user"
+                        | "current_schema"
+                        | "current_schemas"
+                        | "current_database"
+                        | "current_catalog"
+                        | "inet_client_addr"
+                        | "inet_client_port"
+                        | "inet_server_addr"
+                        | "inet_server_port"
+                        | "version"
+                        | "to_char"
+                        | "to_date"
+                        | "to_timestamp"
+                        | "to_number"
+                ) || (bare.eq_ignore_ascii_case("age") && args.len() == 1)
+                    || args.iter().any(Self::calls_non_immutable_builtin)
             }
         }
     }

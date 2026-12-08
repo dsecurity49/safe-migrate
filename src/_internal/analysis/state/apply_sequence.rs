@@ -1,3 +1,8 @@
+//! State transitions for sequences (`CREATE/ALTER/DROP SEQUENCE`).
+//!
+//! Validates sequence integer bounds (`AS smallint|integer|bigint`, `MINVALUE`, `MAXVALUE`,
+//! `START`, `RESTART`, `INCREMENT`, `CACHE`), `OWNED BY` table/column links, and dependent defaults.
+
 use super::{AnalysisState, MutationResult, ObjectLookup, RelationOverlay};
 use crate::_internal::analysis::evidence::{EvidenceCode, EvidenceScope};
 use crate::_internal::analysis::expr_ir::ExprIr;
@@ -493,7 +498,7 @@ impl AnalysisState {
         }
     }
 
-    fn sequence_lookup(&self, id: &ObjectId) -> SequenceLookup {
+    pub(super) fn sequence_lookup(&self, id: &ObjectId) -> SequenceLookup {
         if self.lookup_shadowed(id) {
             return SequenceLookup::Unknown;
         }
@@ -533,7 +538,15 @@ impl AnalysisState {
             }
             if let Err(result) = self.ensure_relation_target(
                 table_id,
-                |kind| *kind == crate::_internal::model::relation::RelationKind::Table,
+                |kind| {
+                    matches!(
+                        kind,
+                        crate::_internal::model::relation::RelationKind::Table
+                            | crate::_internal::model::relation::RelationKind::View
+                            | crate::_internal::model::relation::RelationKind::MaterializedView
+                            | crate::_internal::model::relation::RelationKind::ForeignTable
+                    )
+                },
                 format!("relation '{}' does not exist", table_id),
                 format!("sequence owner '{}' is not a table", table_id),
             ) {
@@ -734,7 +747,15 @@ impl AnalysisState {
                 if let Some((table_id, _)) = &current.owned_by {
                     if let Err(result) = self.ensure_relation_target(
                         table_id,
-                        |kind| *kind == crate::_internal::model::relation::RelationKind::Table,
+                        |kind| {
+                            matches!(
+                    kind,
+                    crate::_internal::model::relation::RelationKind::Table
+                        | crate::_internal::model::relation::RelationKind::View
+                        | crate::_internal::model::relation::RelationKind::MaterializedView
+                        | crate::_internal::model::relation::RelationKind::ForeignTable
+                )
+                        },
                         format!("relation '{}' does not exist", table_id),
                         format!("sequence owner '{}' is not a table", table_id),
                     ) {
@@ -833,7 +854,15 @@ impl AnalysisState {
             }
             if let Err(result) = self.ensure_relation_target(
                 table_id,
-                |kind| *kind == crate::_internal::model::relation::RelationKind::Table,
+                |kind| {
+                    matches!(
+                        kind,
+                        crate::_internal::model::relation::RelationKind::Table
+                            | crate::_internal::model::relation::RelationKind::View
+                            | crate::_internal::model::relation::RelationKind::MaterializedView
+                            | crate::_internal::model::relation::RelationKind::ForeignTable
+                    )
+                },
                 format!("relation '{}' does not exist", table_id),
                 format!("sequence owner '{}' is not a table", table_id),
             ) {

@@ -1,3 +1,9 @@
+//! Top-level SQL AST visitor that converts `squawk_syntax` parse trees into typed [`StatementFact`]s.
+//!
+//! [`AstVisitor::extract`] dispatches each parsed SQL statement to domain-specific extractors
+//! (`tables`, `alter_table`, `views`, `indexes`, `routines`, `dml`, `roles`, `grants`, etc.)
+//! without consulting catalog state or `search_path`.
+
 use crate::_internal::analysis::expr_ir::ExprIr;
 use crate::_internal::analysis::facts::IndexStatisticsColumn;
 use crate::_internal::analysis::facts::{
@@ -25,6 +31,7 @@ use squawk_syntax::{SyntaxKind, ast};
 
 mod alter_table;
 mod databases;
+mod dml;
 mod extensions;
 mod grants;
 mod indexes;
@@ -131,6 +138,7 @@ impl ViewUpdatabilityOutcome {
     }
 }
 
+/// Stateless AST visitor that extracts typed [`StatementFact`]s from parsed SQL statements.
 pub(crate) struct AstVisitor;
 
 impl AstVisitor {
@@ -205,6 +213,11 @@ impl AstVisitor {
         match stmt {
             Stmt::CreateTable(node) => return Self::extract_create_table(node),
             Stmt::CreateTableAs(node) => return Self::extract_create_table_as(node),
+            Stmt::Select(node) => {
+                if let Some(fact) = Self::extract_select_set_config(node) {
+                    return Some(fact);
+                }
+            }
             Stmt::SelectInto(node) => return Self::extract_select_into(node),
             Stmt::CreateView(node) => return Self::extract_create_view(node),
             Stmt::CreateMaterializedView(node) => {
@@ -242,24 +255,45 @@ impl AstVisitor {
             Stmt::Do(_) => return Some(StatementFact::OpaqueBlock),
             Stmt::Execute(_) => return Some(StatementFact::Execute),
             Stmt::SetRole(node) => return Self::extract_set_role(node),
+            Stmt::ResetRole(_) => {
+                return Some(StatementFact::SetRole {
+                    role: None,
+                    local: false,
+                    is_session_auth: false,
+                });
+            }
             Stmt::SetSessionAuth(node) => return Self::extract_set_session_auth(node),
+            Stmt::ResetSessionAuth(_) => {
+                return Some(StatementFact::SetRole {
+                    role: None,
+                    local: false,
+                    is_session_auth: true,
+                });
+            }
             Stmt::Vacuum(node) => {
-                let relation = if let Some(list) = node.table_and_columns_list() {
-                    list.table_and_columnss()
-                        .next()
-                        .and_then(|tc| tc.table_relation_name())
-                        .and_then(|rn| rn.table_name_ref())
-                        .and_then(|tr| tr.path_ref())
-                        .and_then(|path| Self::path_ref_to_qualified_name(&path))
-                } else {
-                    None
-                };
+                let relations = node
+                    .table_and_columns_list()
+                    .map(|list| {
+                        list.table_and_columnss()
+                            .filter_map(|tc| {
+                                tc.table_relation_name()
+                                    .and_then(|rn| rn.table_name_ref())
+                                    .and_then(|tr| tr.path_ref())
+                                    .and_then(|path| Self::path_ref_to_qualified_name(&path))
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
                 return Some(StatementFact::Vacuum {
-                    relation,
+                    relations,
                     is_full: node.is_full(),
                 });
             }
             Stmt::Reindex(node) => return Self::extract_reindex_fact(node),
+            Stmt::Insert(node) => return Self::extract_insert_dml(node),
+            Stmt::Update(node) => return Self::extract_update_dml(node),
+            Stmt::Delete(node) => return Self::extract_delete_dml(node),
+            Stmt::Merge(node) => return Self::extract_merge_dml(node),
             _ => {}
         }
 
@@ -322,8 +356,20 @@ impl AstVisitor {
         if let Some(node) = CreatePolicy::cast(syntax.clone()) {
             return Self::extract_create_policy(&node);
         }
+        if let Some(node) = ast::AlterPolicy::cast(syntax.clone()) {
+            return Self::extract_alter_policy(&node);
+        }
         if let Some(node) = DropPolicy::cast(syntax.clone()) {
             return Self::extract_drop_policy(&node);
+        }
+        if let Some(node) = ast::CreateRule::cast(syntax.clone()) {
+            return Self::extract_create_rule(&node);
+        }
+        if let Some(node) = ast::AlterRule::cast(syntax.clone()) {
+            return Self::extract_alter_rule(&node);
+        }
+        if let Some(node) = ast::DropRule::cast(syntax.clone()) {
+            return Self::extract_drop_rule(&node);
         }
         if let Some(node) = CreateTrigger::cast(syntax.clone()) {
             return Self::extract_create_trigger(&node);
@@ -334,7 +380,96 @@ impl AstVisitor {
         if let Some(node) = AlterTrigger::cast(syntax.clone()) {
             return Self::extract_alter_trigger(&node);
         }
-        if ast::CommentOn::cast(syntax.clone()).is_some() {
+        if let Some(comment) = ast::CommentOn::cast(syntax.clone()) {
+            if let Some(obj) = comment.comment_object() {
+                let target_path = match obj {
+                    ast::CommentObject::ObjectTable(o) => {
+                        o.syntax().descendants().find_map(ast::PathRef::cast)
+                    }
+                    ast::CommentObject::ObjectView(o) => {
+                        o.syntax().descendants().find_map(ast::PathRef::cast)
+                    }
+                    ast::CommentObject::ObjectMaterializedView(o) => {
+                        o.syntax().descendants().find_map(ast::PathRef::cast)
+                    }
+                    ast::CommentObject::ObjectIndex(o) => {
+                        o.syntax().descendants().find_map(ast::PathRef::cast)
+                    }
+                    ast::CommentObject::ObjectSequence(o) => {
+                        o.syntax().descendants().find_map(ast::PathRef::cast)
+                    }
+                    ast::CommentObject::ObjectColumn(o) => {
+                        let mut parts: Vec<Ident> = Vec::new();
+                        let mut past_kw = false;
+                        for elem in o.syntax().descendants_with_tokens() {
+                            if let Some(tok) = elem.into_token() {
+                                if tok.kind() == SyntaxKind::COLUMN_KW {
+                                    past_kw = true;
+                                    continue;
+                                }
+                                if !past_kw
+                                    || tok.kind() == SyntaxKind::WHITESPACE
+                                    || tok.kind() == SyntaxKind::DOT
+                                {
+                                    continue;
+                                }
+                                if tok.kind() == SyntaxKind::IDENT || tok.kind().is_keyword() {
+                                    parts.push(Self::identifier_from_token(tok.text()));
+                                }
+                            }
+                        }
+                        if parts.len() == 2 {
+                            let column = parts[1].resolve();
+                            let relation = QualifiedName::new(None, parts[0].clone());
+                            return Some(StatementFact::CommentOnColumn { relation, column });
+                        } else if parts.len() >= 3 {
+                            let column = parts[parts.len() - 1].resolve();
+                            let table = parts[parts.len() - 2].clone();
+                            let schema = parts[parts.len() - 3].clone();
+                            let relation = QualifiedName::new(Some(schema), table);
+                            return Some(StatementFact::CommentOnColumn { relation, column });
+                        }
+                        None
+                    }
+                    ast::CommentObject::ObjectSchema(o) => {
+                        let mut past_kw = false;
+                        for elem in o.syntax().descendants_with_tokens() {
+                            if let Some(tok) = elem.into_token() {
+                                if tok.kind() == SyntaxKind::SCHEMA_KW {
+                                    past_kw = true;
+                                    continue;
+                                }
+                                if !past_kw || tok.kind() == SyntaxKind::WHITESPACE {
+                                    continue;
+                                }
+                                let schema = Self::resolve_identifier_token(tok.text());
+                                return Some(StatementFact::CommentOnSchema { schema });
+                            }
+                        }
+                        None
+                    }
+                    ast::CommentObject::ObjectType(o) => {
+                        let raw = o.syntax().text().to_string();
+                        let trimmed = raw.trim();
+                        let ty = trimmed
+                            .strip_prefix("TYPE")
+                            .or_else(|| trimmed.strip_prefix("type"))
+                            .unwrap_or(trimmed)
+                            .trim()
+                            .to_string();
+                        if !ty.is_empty() {
+                            return Some(StatementFact::CommentOnType { ty });
+                        }
+                        None
+                    }
+                    _ => None,
+                };
+                if let Some(path) = target_path
+                    && let Some(target) = Self::path_ref_to_qualified_name(&path)
+                {
+                    return Some(StatementFact::CommentOnRelation { target });
+                }
+            }
             return Some(StatementFact::SchemaNeutralNoop);
         }
 
@@ -406,11 +541,35 @@ impl AstVisitor {
         if let Some(node) = ast::CreateRole::cast(syntax.clone()) {
             return Self::extract_create_role(&node);
         }
+        if let Some(node) = ast::CreateGroup::cast(syntax.clone()) {
+            return Self::extract_create_group(&node);
+        }
         if let Some(node) = ast::AlterRole::cast(syntax.clone()) {
             return Self::extract_alter_role(&node);
         }
+        if let Some(node) = ast::AlterUser::cast(syntax.clone()) {
+            return Self::extract_alter_user(&node);
+        }
+        if let Some(node) = ast::AlterGroup::cast(syntax.clone()) {
+            return Self::extract_alter_group(&node);
+        }
         if let Some(node) = ast::DropRole::cast(syntax.clone()) {
             return Self::extract_drop_role(&node);
+        }
+        if let Some(node) = ast::DropUser::cast(syntax.clone()) {
+            return Self::extract_drop_user(&node);
+        }
+        if let Some(node) = ast::DropGroup::cast(syntax.clone()) {
+            return Self::extract_drop_group(&node);
+        }
+        if let Some(node) = ast::AlterDefaultPrivileges::cast(syntax.clone()) {
+            return Self::extract_alter_default_privileges(&node);
+        }
+        if let Some(node) = ast::Reassign::cast(syntax.clone()) {
+            return Self::extract_reassign(&node);
+        }
+        if let Some(node) = ast::DropOwned::cast(syntax.clone()) {
+            return Self::extract_drop_owned(&node);
         }
         if let Some(node) = CreateDatabase::cast(syntax.clone()) {
             return Self::extract_create_database(&node);
@@ -438,6 +597,36 @@ impl AstVisitor {
         }
         if let Some(node) = ast::Analyze::cast(syntax.clone()) {
             return Self::extract_analyze(&node);
+        }
+        if let Some(node) = ast::CreateEventTrigger::cast(syntax.clone()) {
+            return Self::extract_create_event_trigger(&node);
+        }
+        if let Some(node) = ast::AlterEventTrigger::cast(syntax.clone()) {
+            return Self::extract_alter_event_trigger(&node);
+        }
+        if let Some(node) = ast::DropEventTrigger::cast(syntax.clone()) {
+            return Self::extract_drop_event_trigger(&node);
+        }
+        if let Some(node) = ast::CreateAccessMethod::cast(syntax.clone()) {
+            return Self::extract_create_access_method(&node);
+        }
+        if let Some(node) = ast::DropAccessMethod::cast(syntax.clone()) {
+            return Self::extract_drop_access_method(&node);
+        }
+        if let Some(node) = ast::CreateTablespace::cast(syntax.clone()) {
+            return Self::extract_create_tablespace(&node);
+        }
+        if let Some(node) = ast::AlterTablespace::cast(syntax.clone()) {
+            return Self::extract_alter_tablespace(&node);
+        }
+        if let Some(node) = ast::DropTablespace::cast(syntax.clone()) {
+            return Self::extract_drop_tablespace(&node);
+        }
+        if let Some(node) = ast::Cluster::cast(syntax.clone()) {
+            return Self::extract_cluster(&node);
+        }
+        if let Some(node) = ast::AlterSystem::cast(syntax.clone()) {
+            return Self::extract_alter_system(&node);
         }
 
         None

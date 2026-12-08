@@ -1,6 +1,9 @@
+//! AST extraction for sequence DDL (`CREATE/ALTER/DROP SEQUENCE`).
+
 use super::*;
 
 impl AstVisitor {
+    /// Extracts a `CREATE SEQUENCE` statement, its persistence mode, `OWNED BY` target, and generator options.
     pub(super) fn extract_create_sequence(node: &CreateSequence) -> Option<StatementFact> {
         let path = node.sequence()?.path()?;
         let name = Self::path_to_qualified_name(&path)?;
@@ -129,6 +132,7 @@ impl AstVisitor {
         })
     }
 
+    /// Extracts a `DROP SEQUENCE` statement.
     pub(super) fn extract_drop_sequence(node: &DropSequence) -> Option<StatementFact> {
         let names: Vec<QualifiedName> = node
             .sequence_refs()
@@ -143,6 +147,7 @@ impl AstVisitor {
         })
     }
 
+    /// Parses an `OWNED BY table.column` sequence option into `([schema.]table, column)`.
     pub(super) fn extract_owned_by(opt: &ast::OptionOwnedBy) -> Option<(QualifiedName, String)> {
         let ast::OwnedByTarget::QualifiedColumnNameRef(name) = opt.owned_by_target()? else {
             return None;

@@ -1,3 +1,6 @@
+//! Rule `blocking-constraint`: flags `ADD CONSTRAINT` (`FOREIGN KEY`, `CHECK`, `UNIQUE`, `PRIMARY KEY`, `EXCLUDE`)
+//! and `SET NOT NULL` operations that scan existing rows while holding an `ACCESS EXCLUSIVE` or `SHARE ROW EXCLUSIVE` lock.
+
 use crate::_internal::analysis::facts::{AlterDomainActionFact, DomainConstraintFact};
 use crate::_internal::analysis::mutations::{
     AlterDomainMutation, AlterTableActionMutation, Mutation,
@@ -29,6 +32,8 @@ impl Rule for BlockingConstraintRule {
         BASELINE_STATS_CAPABILITIES
     }
 
+    /// Evaluates `ALTER TABLE` and `ALTER DOMAIN` constraint additions and `SET NOT NULL` transitions,
+    /// recommending `NOT VALID` + `VALIDATE CONSTRAINT` or `USING INDEX` on pre-built unique indexes.
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
         let mut violations = Vec::new();
 
@@ -61,11 +66,17 @@ impl Rule for BlockingConstraintRule {
                 &alter.action,
                 AlterTableActionMutation::AddCheckConstraint {
                     not_valid: false,
+                    not_enforced: false,
                     ..
                 } | AlterTableActionMutation::AddForeignKey {
                     not_valid: false,
+                    not_enforced: false,
                     ..
                 } | AlterTableActionMutation::SetNotNull { .. }
+                    | AlterTableActionMutation::AddNotNullConstraint {
+                        not_valid: false,
+                        ..
+                    }
                     | AlterTableActionMutation::AddUniqueConstraint {
                         using_index: None,
                         ..
@@ -76,10 +87,48 @@ impl Rule for BlockingConstraintRule {
                     }
                     | AlterTableActionMutation::AddExcludeConstraint { .. }
                     | AlterTableActionMutation::SetAccessMethod { .. }
+                    | AlterTableActionMutation::SetTablespace { .. }
+                    | AlterTableActionMutation::SetPersistence { .. }
+                    | AlterTableActionMutation::SetGeneratedExpression { .. }
                     | AlterTableActionMutation::ValidateConstraint { .. }
             );
-            if !action_is_relevant || context.result().is_noop() {
+            let known_rel_conflict = context.result().is_conflict()
+                && (context.pre_state().relations.contains_key(&alter.id)
+                    || context.state().relation_is_present(&alter.id));
+            if !action_is_relevant || context.result().is_noop() || known_rel_conflict {
                 return violations;
+            }
+            if let AlterTableActionMutation::SetGeneratedExpression { column, .. } = &alter.action
+                && context
+                    .pre_state()
+                    .relations
+                    .get(&alter.id)
+                    .and_then(|rel| rel.generated_columns.get(column))
+                    .is_some_and(|g| {
+                        g.kind == crate::_internal::model::relation::GeneratedColumnKind::Virtual
+                    })
+            {
+                return violations;
+            }
+            if let AlterTableActionMutation::SetTablespace { tablespace } = &alter.action {
+                let is_partitioned = context
+                    .pre_state()
+                    .relations
+                    .get(&alter.id)
+                    .is_some_and(|r| r.partition_type.is_some());
+                let default_ts = context
+                    .state()
+                    .database_default_tablespace
+                    .as_deref()
+                    .unwrap_or("pg_default");
+                let same_ts = context
+                    .pre_state()
+                    .relations
+                    .get(&alter.id)
+                    .is_some_and(|r| r.tablespace.as_deref().unwrap_or(default_ts) == tablespace);
+                if is_partitioned || same_ts {
+                    return violations;
+                }
             }
 
             let max_locked_rows = match &alter.action {
@@ -104,7 +153,16 @@ impl Rule for BlockingConstraintRule {
                             context.config().default_rows
                         }
                     };
-                    std::cmp::max(child_rows, parent_rows)
+                    let child_known_empty = context
+                        .pre_state()
+                        .relations
+                        .get(&alter.id)
+                        .is_some_and(|r| r.estimated_rows == Some(0));
+                    if child_known_empty {
+                        0
+                    } else {
+                        std::cmp::max(child_rows, parent_rows)
+                    }
                 }
                 _ => child_rows,
             };
@@ -233,7 +291,12 @@ impl Rule for BlockingConstraintRule {
                         sql: None,
                     });
                 }
-                AlterTableActionMutation::SetNotNull { column } => {
+                AlterTableActionMutation::SetNotNull { column }
+                | AlterTableActionMutation::AddNotNullConstraint {
+                    column,
+                    not_valid: false,
+                    ..
+                } => {
                     let has_fast_path = context
                         .pre_state()
                         .relations
@@ -341,7 +404,17 @@ impl Rule for BlockingConstraintRule {
                         sql: None,
                     });
                 }
-                AlterTableActionMutation::SetAccessMethod { .. } => {
+                AlterTableActionMutation::SetAccessMethod { access_method } => {
+                    let existing_rel = context.pre_state().relations.get(&alter.id);
+                    let current_am = existing_rel
+                        .and_then(|rel| rel.access_method.as_deref())
+                        .unwrap_or("heap");
+                    let target_am = access_method.as_deref().unwrap_or("heap");
+                    let is_partitioned =
+                        existing_rel.is_some_and(|rel| rel.partition_type.is_some());
+                    if current_am.eq_ignore_ascii_case(target_am) || is_partitioned {
+                        return violations;
+                    }
                     let mut reason = format!(
                         "Changing access method for {} causes a table rewrite",
                         alter.id
@@ -350,17 +423,80 @@ impl Rule for BlockingConstraintRule {
                         reason.push_str(" [WARNING: Based on offline/stale statistics]");
                     }
 
-                    violations.push(Violation { source_range: None,
+                    violations.push(Violation {
+                        source_range: None,
                         rule_id: "table-rewrite-access-method",
-
                         object_kind: ObjectKind::Table,
                         object_name: alter.id.to_string(),
                         tier,
                         reason,
                         recipe: "Changing table access method rewrites the table. Execute during a planned maintenance window.",
                         dedup_key: None,
-                                    sql: None,
-
+                        sql: None,
+                    });
+                }
+                AlterTableActionMutation::SetTablespace { tablespace } => {
+                    let mut reason = format!(
+                        "Moving {} to tablespace {} copies the entire table under an ACCESS EXCLUSIVE lock",
+                        alter.id, tablespace
+                    );
+                    if is_stale {
+                        reason.push_str(" [WARNING: Based on offline/stale statistics]");
+                    }
+                    violations.push(Violation {
+                        source_range: None,
+                        rule_id: "table-rewrite-access-method",
+                        object_kind: ObjectKind::Table,
+                        object_name: alter.id.to_string(),
+                        tier,
+                        reason,
+                        recipe: "SET TABLESPACE copies every block of a non-partitioned table while holding an ACCESS EXCLUSIVE lock. Schedule during a maintenance window.",
+                        dedup_key: None,
+                        sql: None,
+                    });
+                }
+                AlterTableActionMutation::SetPersistence { persistence } => {
+                    let mode_str = match persistence {
+                        Persistence::Unlogged => "UNLOGGED",
+                        _ => "LOGGED",
+                    };
+                    let mut reason = format!(
+                        "ALTER TABLE {} SET {} rewrites the entire table under an ACCESS EXCLUSIVE lock",
+                        alter.id, mode_str
+                    );
+                    if is_stale {
+                        reason.push_str(" [WARNING: Based on offline/stale statistics]");
+                    }
+                    violations.push(Violation {
+                        source_range: None,
+                        rule_id: "table-rewrite-access-method",
+                        object_kind: ObjectKind::Table,
+                        object_name: alter.id.to_string(),
+                        tier,
+                        reason,
+                        recipe: "Changing table persistence (SET LOGGED / SET UNLOGGED) rewrites the entire heap under an ACCESS EXCLUSIVE lock. Schedule during a maintenance window.",
+                        dedup_key: None,
+                        sql: None,
+                    });
+                }
+                AlterTableActionMutation::SetGeneratedExpression { column, .. } => {
+                    let mut reason = format!(
+                        "Changing stored generated expression on {}.{} rewrites the entire table under an ACCESS EXCLUSIVE lock",
+                        alter.id, column
+                    );
+                    if is_stale {
+                        reason.push_str(" [WARNING: Based on offline/stale statistics]");
+                    }
+                    violations.push(Violation {
+                        source_range: None,
+                        rule_id: "table-rewrite-access-method",
+                        object_kind: ObjectKind::Table,
+                        object_name: alter.id.to_string(),
+                        tier,
+                        reason,
+                        recipe: "Updating the expression of a STORED generated column rewrites the entire table under an ACCESS EXCLUSIVE lock.",
+                        dedup_key: None,
+                        sql: None,
                     });
                 }
                 _ => {}
@@ -517,14 +653,91 @@ impl BlockingConstraintRule {
     }
 }
 
+pub(crate) fn table_has_validated_not_null_check(
+    pre_state: &crate::_internal::analysis::state::PreState,
+    table_id: &crate::_internal::ast::identifiers::ObjectId,
+    column: &str,
+) -> bool {
+    pre_state
+        .constraints
+        .iter()
+        .any(|((rel_id, _), constraint)| {
+            rel_id == table_id
+                && constraint.kind == ConstraintKind::Check
+                && constraint.validated
+                && constraint
+                    .definition
+                    .as_deref()
+                    .is_some_and(|def| check_definition_proves_not_null(def, column))
+        })
+}
+
 fn check_definition_proves_not_null(definition: &str, column: &str) -> bool {
-    let definition = strip_outer_parentheses(definition.trim());
-    let Some(lhs) = strip_keyword_suffix(definition, "IS NOT NULL") else {
-        return false;
+    let trimmed = strip_outer_parentheses(definition.trim());
+    if let Some(lhs) = strip_keyword_suffix(trimmed, "IS NOT NULL") {
+        let lhs = strip_outer_parentheses(lhs.trim());
+        let quoted = format!("\"{}\"", column.replace('"', "\"\""));
+        if lhs == column || lhs == quoted {
+            return true;
+        }
+    }
+    crate::_internal::analysis::expr_visitor::ExprVisitor::parse_expression(definition)
+        .is_some_and(|ir| expr_ir_proves_not_null(&ir, column))
+}
+
+fn strip_expr_casts(
+    mut e: &crate::_internal::analysis::expr_ir::ExprIr,
+) -> &crate::_internal::analysis::expr_ir::ExprIr {
+    while let crate::_internal::analysis::expr_ir::ExprIr::Cast { expr: inner, .. } = e {
+        e = inner;
+    }
+    e
+}
+
+fn expr_ir_proves_not_null(
+    expr: &crate::_internal::analysis::expr_ir::ExprIr,
+    column: &str,
+) -> bool {
+    use crate::_internal::analysis::expr_ir::ExprIr;
+    let is_target_col = |e: &ExprIr| -> bool {
+        match strip_expr_casts(e) {
+            ExprIr::ColumnRef(c) => {
+                let bare = c.rsplit('.').next().unwrap_or(c.as_str()).trim_matches('"');
+                bare == column
+            }
+            _ => false,
+        }
     };
-    let lhs = strip_outer_parentheses(lhs.trim());
-    let quoted = format!("\"{}\"", column.replace('"', "\"\""));
-    lhs == column || lhs == quoted
+    let is_non_null_literal = |e: &ExprIr| -> bool {
+        match strip_expr_casts(e) {
+            ExprIr::Literal(lit) => !lit.trim().eq_ignore_ascii_case("null"),
+            _ => false,
+        }
+    };
+    match strip_expr_casts(expr) {
+        ExprIr::BinaryOp { left, op, right } => {
+            if op.eq_ignore_ascii_case("AND") {
+                expr_ir_proves_not_null(left, column) || expr_ir_proves_not_null(right, column)
+            } else if op.eq_ignore_ascii_case("OR") {
+                expr_ir_proves_not_null(left, column) && expr_ir_proves_not_null(right, column)
+            } else if op.eq_ignore_ascii_case("IS NOT") {
+                is_target_col(left)
+                    && matches!(
+                        strip_expr_casts(right),
+                        ExprIr::Literal(lit) if lit.trim().eq_ignore_ascii_case("null")
+                    )
+            } else if matches!(op.as_str(), "=" | "<>" | "!=" | "<" | "<=" | ">" | ">=") {
+                (is_target_col(left) && is_non_null_literal(right))
+                    || (is_target_col(right) && is_non_null_literal(left))
+            } else {
+                false
+            }
+        }
+        ExprIr::FunctionCall { name, args } if name == "<notnull>" && args.len() == 1 => {
+            is_target_col(&args[0])
+        }
+        _ => false,
+    }
 }
 
 fn strip_keyword_suffix<'a>(value: &'a str, suffix: &str) -> Option<&'a str> {

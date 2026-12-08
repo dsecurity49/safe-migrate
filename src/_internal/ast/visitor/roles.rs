@@ -1,6 +1,28 @@
+//! AST extraction for role, user, and group DDL (`CREATE/ALTER/DROP ROLE`, `USER`, `GROUP`)
+//! and shared privilege/target helpers used by `GRANT` and `REVOKE`.
+
 use super::*;
 
+#[derive(Default)]
+/// Normalized role attributes parsed from a `CREATE` or `ALTER` role option list.
+struct ExtractedRoleOptions {
+    inherits: Option<bool>,
+    can_login: Option<bool>,
+    is_superuser: Option<bool>,
+    can_create_db: Option<bool>,
+    can_create_role: Option<bool>,
+    can_replicate: Option<bool>,
+    can_bypass_rls: Option<bool>,
+    connection_limit: Option<i32>,
+    valid_until: Option<String>,
+    in_roles: Vec<crate::_internal::analysis::facts::RoleFact>,
+    role_members: Vec<crate::_internal::analysis::facts::RoleFact>,
+    admin_members: Vec<crate::_internal::analysis::facts::RoleFact>,
+    unsupported: bool,
+}
+
 impl AstVisitor {
+    /// Extract a role identifier or special role keyword (`CURRENT_USER`, `SESSION_USER`, `PUBLIC`).
     pub(super) fn extract_role(
         role_ref: &squawk_syntax::ast::RoleRef,
     ) -> crate::_internal::analysis::facts::RoleFact {
@@ -66,140 +88,409 @@ impl AstVisitor {
         crate::_internal::analysis::facts::RoleFact::Unknown
     }
 
+    /// Extract `CREATE ROLE` (defaults to `NOLOGIN` unless `LOGIN` is specified).
     pub(super) fn extract_create_role(
         node: &squawk_syntax::ast::CreateRole,
     ) -> Option<StatementFact> {
         let name = Self::resolve_identifier_token(node.role()?.ident_token()?.text());
-        let (inherits, can_login, unsupported) =
-            Self::extract_create_role_options(node.role_option_list(), false);
-        if unsupported {
-            return None;
-        }
-        Some(StatementFact::CreateRole(
-            crate::_internal::analysis::facts::CreateRoleFact {
-                name,
-                inherits,
-                can_login,
-            },
-        ))
+        Self::build_create_role_fact(name, node.role_option_list(), false)
     }
 
+    /// Extract `CREATE USER` (identical to `CREATE ROLE` except it defaults to `LOGIN`).
     pub(super) fn extract_create_user(
         node: &squawk_syntax::ast::CreateUser,
     ) -> Option<StatementFact> {
         let name = Self::resolve_identifier_token(node.role()?.ident_token()?.text());
-        let (inherits, can_login, unsupported) =
-            Self::extract_create_role_options(node.role_option_list(), true);
-        if unsupported {
+        Self::build_create_role_fact(name, node.role_option_list(), true)
+    }
+
+    /// Extract `CREATE GROUP` (alias for `CREATE ROLE`, defaulting to `NOLOGIN`).
+    pub(super) fn extract_create_group(
+        node: &squawk_syntax::ast::CreateGroup,
+    ) -> Option<StatementFact> {
+        let name = Self::resolve_identifier_token(node.role()?.ident_token()?.text());
+        Self::build_create_role_fact(name, node.role_option_list(), false)
+    }
+
+    fn build_create_role_fact(
+        name: String,
+        options: Option<squawk_syntax::ast::RoleOptionList>,
+        default_login: bool,
+    ) -> Option<StatementFact> {
+        let parsed = Self::parse_role_option_list(options, true);
+        if parsed.unsupported {
             return None;
         }
         Some(StatementFact::CreateRole(
             crate::_internal::analysis::facts::CreateRoleFact {
                 name,
-                inherits,
-                can_login,
+                inherits: parsed.inherits.unwrap_or(true),
+                can_login: parsed.can_login.unwrap_or(default_login),
+                is_superuser: parsed.is_superuser.unwrap_or(false),
+                can_create_db: parsed.can_create_db.unwrap_or(false),
+                can_create_role: parsed.can_create_role.unwrap_or(false),
+                can_replicate: parsed.can_replicate.unwrap_or(false),
+                can_bypass_rls: parsed.can_bypass_rls.unwrap_or(false),
+                connection_limit: parsed.connection_limit,
+                valid_until: parsed.valid_until,
+                in_roles: parsed.in_roles,
+                role_members: parsed.role_members,
+                admin_members: parsed.admin_members,
             },
         ))
     }
 
-    pub(super) fn extract_create_role_options(
+    /// Parse all PostgreSQL role attribute keywords (`SUPERUSER`, `CREATEDB`, `CREATEROLE`,
+    /// `INHERIT`, `LOGIN`, `REPLICATION`, `BYPASSRLS`, `CONNECTION LIMIT`, `VALID UNTIL`,
+    /// `IN ROLE`, `ROLE`, `ADMIN`). Returns `None` if an unrecognized option is present.
+    fn parse_role_option_list(
         options: Option<squawk_syntax::ast::RoleOptionList>,
-        default_login: bool,
-    ) -> (bool, bool, bool) {
-        let mut inherits = true;
-        let mut can_login = default_login;
-        let mut unsupported = false;
-        if let Some(options) = options {
-            for option in options.role_options() {
-                match option {
-                    ast::RoleOption::RoleOptionInherit(_) => inherits = true,
-                    ast::RoleOption::RoleOptionGeneric(option) => {
-                        let option = option.syntax().text().to_string().to_ascii_lowercase();
-                        match option.trim() {
-                            "inherit" => inherits = true,
-                            "noinherit" => inherits = false,
-                            "login" => can_login = true,
-                            "nologin" => can_login = false,
-                            _ => unsupported = true,
-                        }
+        allow_membership_clauses: bool,
+    ) -> ExtractedRoleOptions {
+        let mut out = ExtractedRoleOptions::default();
+        let Some(options) = options else {
+            return out;
+        };
+        for option in options.role_options() {
+            match option {
+                ast::RoleOption::RoleOptionInherit(_) => out.inherits = Some(true),
+                ast::RoleOption::RoleOptionGeneric(option) => {
+                    let text = option.syntax().text().to_string().to_ascii_lowercase();
+                    match text.trim() {
+                        "inherit" => out.inherits = Some(true),
+                        "noinherit" => out.inherits = Some(false),
+                        "login" => out.can_login = Some(true),
+                        "nologin" => out.can_login = Some(false),
+                        "superuser" | "createuser" => out.is_superuser = Some(true),
+                        "nosuperuser" | "nocreateuser" => out.is_superuser = Some(false),
+                        "createdb" => out.can_create_db = Some(true),
+                        "nocreatedb" => out.can_create_db = Some(false),
+                        "createrole" => out.can_create_role = Some(true),
+                        "nocreaterole" => out.can_create_role = Some(false),
+                        "replication" => out.can_replicate = Some(true),
+                        "noreplication" => out.can_replicate = Some(false),
+                        "bypassrls" => out.can_bypass_rls = Some(true),
+                        "nobypassrls" => out.can_bypass_rls = Some(false),
+                        "encrypted" | "unencrypted" => {}
+                        _ => out.unsupported = true,
                     }
-                    _ => unsupported = true,
                 }
+                ast::RoleOption::RoleOptionConnectionLimit(cl) => {
+                    let raw = cl
+                        .expr()
+                        .map(|e| e.syntax().text().to_string())
+                        .unwrap_or_default();
+                    if let Ok(limit) = raw.trim().parse::<i32>() {
+                        out.connection_limit = Some(limit);
+                    } else {
+                        out.unsupported = true;
+                    }
+                }
+                ast::RoleOption::RoleOptionPassword(_)
+                | ast::RoleOption::RoleOptionEncryptedPassword(_)
+                | ast::RoleOption::RoleOptionSysid(_) => {}
+                ast::RoleOption::RoleOptionValidUntil(vu) => {
+                    out.valid_until = vu
+                        .literal()
+                        .and_then(|l| Self::resolve_string_literal(&l))
+                        .or_else(|| vu.literal().map(|l| l.syntax().text().to_string()));
+                }
+                ast::RoleOption::RoleOptionInRole(ir) if allow_membership_clauses => {
+                    if let Some(list) = ir.role_ref_list() {
+                        out.in_roles
+                            .extend(list.role_refs().map(|r| Self::extract_role(&r)));
+                    }
+                }
+                ast::RoleOption::RoleOptionInGroup(ig) if allow_membership_clauses => {
+                    if let Some(list) = ig.role_ref_list() {
+                        out.in_roles
+                            .extend(list.role_refs().map(|r| Self::extract_role(&r)));
+                    }
+                }
+                ast::RoleOption::RoleOptionRole(rr) if allow_membership_clauses => {
+                    if let Some(list) = rr.role_ref_list() {
+                        out.role_members
+                            .extend(list.role_refs().map(|r| Self::extract_role(&r)));
+                    }
+                }
+                ast::RoleOption::RoleOptionUser(ru) if allow_membership_clauses => {
+                    if let Some(list) = ru.role_ref_list() {
+                        out.role_members
+                            .extend(list.role_refs().map(|r| Self::extract_role(&r)));
+                    }
+                }
+                ast::RoleOption::RoleOptionAdmin(ra) if allow_membership_clauses => {
+                    if let Some(list) = ra.role_ref_list() {
+                        out.admin_members
+                            .extend(list.role_refs().map(|r| Self::extract_role(&r)));
+                    }
+                }
+                _ => out.unsupported = true,
             }
         }
-        (inherits, can_login, unsupported)
+        out
     }
 
+    /// Extract `ALTER ROLE`, covering attribute changes, `RENAME TO`, and `SET`/`RESET` config parameters.
     pub(super) fn extract_alter_role(
         node: &squawk_syntax::ast::AlterRole,
     ) -> Option<StatementFact> {
-        let name = Self::extract_role(&node.role_ref()?);
-        let inherits = node.action().and_then(|a| match a {
-            ast::AlterRoleAction::RoleOptionList(ol) => {
-                let mut found = None;
-                for o in ol.role_options() {
-                    match o {
-                        ast::RoleOption::RoleOptionInherit(_) => found = Some(true),
-                        ast::RoleOption::RoleOptionGeneric(option) => {
-                            match option
-                                .ident_token()
-                                .map(|token| token.text().to_ascii_lowercase())
-                                .as_deref()
-                            {
-                                Some("inherit") => found = Some(true),
-                                Some("noinherit") => found = Some(false),
-                                _ => {}
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-                found
-            }
-            _ => None,
-        });
-        let rename_to = match node.action() {
-            Some(ast::AlterRoleAction::RoleRenameTo(rename)) => rename
-                .role()
-                .and_then(|role| role.ident_token())
-                .map(|token| Self::resolve_identifier_token(token.text())),
-            _ => None,
+        let is_all_roles = node.all_token().is_some();
+        let name = if is_all_roles {
+            crate::_internal::analysis::facts::RoleFact::Unknown
+        } else {
+            Self::extract_role(&node.role_ref()?)
         };
-        Some(StatementFact::AlterRole(
-            crate::_internal::analysis::facts::AlterRoleFact {
-                name,
-                inherits,
-                rename_to,
-            },
-        ))
+        let in_database = node
+            .in_database()
+            .and_then(|db| db.database_ref())
+            .and_then(|dr| dr.ident_token())
+            .map(|t| Self::resolve_identifier_token(t.text()));
+
+        let mut fact = crate::_internal::analysis::facts::AlterRoleFact {
+            name,
+            is_all_roles,
+            in_database,
+            ..Default::default()
+        };
+
+        if let Some(action) = node.action() {
+            match action {
+                ast::AlterRoleAction::RoleOptionList(ol) => {
+                    let parsed = Self::parse_role_option_list(Some(ol), false);
+                    if parsed.unsupported {
+                        return None;
+                    }
+                    fact.inherits = parsed.inherits;
+                    fact.can_login = parsed.can_login;
+                    fact.is_superuser = parsed.is_superuser;
+                    fact.can_create_db = parsed.can_create_db;
+                    fact.can_create_role = parsed.can_create_role;
+                    fact.can_replicate = parsed.can_replicate;
+                    fact.can_bypass_rls = parsed.can_bypass_rls;
+                    fact.connection_limit = parsed.connection_limit;
+                    fact.valid_until = parsed.valid_until;
+                }
+                ast::AlterRoleAction::RoleRenameTo(rename) => {
+                    fact.rename_to = rename
+                        .role()
+                        .and_then(|role| role.ident_token())
+                        .map(|token| Self::resolve_identifier_token(token.text()));
+                }
+                ast::AlterRoleAction::SetConfigParam(scp) => {
+                    fact.config_action = Some(Self::extract_set_config_param(&scp));
+                }
+                ast::AlterRoleAction::ResetConfigParam(rcp) => {
+                    fact.config_action = Some(Self::extract_reset_config_param(&rcp));
+                }
+            }
+        }
+        Some(StatementFact::AlterRole(fact))
+    }
+
+    /// Extract `ALTER USER` (shares `ALTER ROLE` semantics).
+    pub(super) fn extract_alter_user(
+        node: &squawk_syntax::ast::AlterUser,
+    ) -> Option<StatementFact> {
+        let is_all_roles = node.all_token().is_some();
+        let name = if is_all_roles {
+            crate::_internal::analysis::facts::RoleFact::Unknown
+        } else {
+            Self::extract_role(&node.role_ref()?)
+        };
+        let in_database = node
+            .in_database()
+            .and_then(|db| db.database_ref())
+            .and_then(|dr| dr.ident_token())
+            .map(|t| Self::resolve_identifier_token(t.text()));
+
+        let mut fact = crate::_internal::analysis::facts::AlterRoleFact {
+            name,
+            is_all_roles,
+            in_database,
+            ..Default::default()
+        };
+
+        if let Some(action) = node.action() {
+            match action {
+                ast::AlterUserAction::RoleOptionList(ol) => {
+                    let parsed = Self::parse_role_option_list(Some(ol), false);
+                    if parsed.unsupported {
+                        return None;
+                    }
+                    fact.inherits = parsed.inherits;
+                    fact.can_login = parsed.can_login;
+                    fact.is_superuser = parsed.is_superuser;
+                    fact.can_create_db = parsed.can_create_db;
+                    fact.can_create_role = parsed.can_create_role;
+                    fact.can_replicate = parsed.can_replicate;
+                    fact.can_bypass_rls = parsed.can_bypass_rls;
+                    fact.connection_limit = parsed.connection_limit;
+                    fact.valid_until = parsed.valid_until;
+                }
+                ast::AlterUserAction::RoleRenameTo(rename) => {
+                    fact.rename_to = rename
+                        .role()
+                        .and_then(|role| role.ident_token())
+                        .map(|token| Self::resolve_identifier_token(token.text()));
+                }
+                ast::AlterUserAction::SetConfigParam(scp) => {
+                    fact.config_action = Some(Self::extract_set_config_param(&scp));
+                }
+                ast::AlterUserAction::ResetConfigParam(rcp) => {
+                    fact.config_action = Some(Self::extract_reset_config_param(&rcp));
+                }
+            }
+        }
+        Some(StatementFact::AlterRole(fact))
+    }
+
+    /// Extract `ALTER GROUP ... ADD/DROP USER` and `ALTER GROUP ... RENAME TO`.
+    pub(super) fn extract_alter_group(
+        node: &squawk_syntax::ast::AlterGroup,
+    ) -> Option<StatementFact> {
+        let name = Self::extract_role(&node.role_ref()?);
+        let mut fact = crate::_internal::analysis::facts::AlterRoleFact {
+            name,
+            ..Default::default()
+        };
+        match node.action()? {
+            ast::AlterGroupAction::AddUsers(add) => {
+                let users = add.role_refs().map(|r| Self::extract_role(&r)).collect();
+                fact.group_membership = Some(
+                    crate::_internal::analysis::facts::AlterGroupMembershipActionFact::AddUsers(
+                        users,
+                    ),
+                );
+            }
+            ast::AlterGroupAction::DropUsers(drop) => {
+                let users = drop.role_refs().map(|r| Self::extract_role(&r)).collect();
+                fact.group_membership = Some(
+                    crate::_internal::analysis::facts::AlterGroupMembershipActionFact::DropUsers(
+                        users,
+                    ),
+                );
+            }
+            ast::AlterGroupAction::RoleRenameTo(rename) => {
+                fact.rename_to = rename
+                    .role()
+                    .and_then(|role| role.ident_token())
+                    .map(|token| Self::resolve_identifier_token(token.text()));
+            }
+        }
+        Some(StatementFact::AlterRole(fact))
+    }
+
+    /// Extract a `SET param = value` or `SET param FROM CURRENT` configuration action.
+    fn extract_set_config_param(
+        scp: &ast::SetConfigParam,
+    ) -> crate::_internal::analysis::facts::AlterRoleConfigActionFact {
+        let param = scp
+            .config_parameter_ref()
+            .and_then(|cpr| cpr.path_ref())
+            .and_then(|pr| Self::path_ref_to_qualified_name(&pr))
+            .map(|qn| {
+                if let Some(schema) = qn.schema {
+                    format!("{}.{}", schema.resolve(), qn.name.resolve())
+                } else {
+                    qn.name.resolve()
+                }
+            })
+            .unwrap_or_default();
+        let (value, from_current) = match scp.config_assignment() {
+            Some(ast::ConfigAssignment::FromCurrent(_)) => (None, true),
+            Some(ast::ConfigAssignment::ToConfigValue(assignment))
+                if assignment.default_token().is_some() =>
+            {
+                (None, false)
+            }
+            Some(ast::ConfigAssignment::ToConfigValue(assignment)) => {
+                let joined = assignment
+                    .config_values()
+                    .map(|v| match v {
+                        ast::ConfigValue::Literal(lit) => Self::resolve_string_literal(&lit)
+                            .unwrap_or_else(|| lit.syntax().text().to_string()),
+                        _ => v.syntax().text().to_string(),
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                (Some(joined), false)
+            }
+            None => (None, false),
+        };
+        crate::_internal::analysis::facts::AlterRoleConfigActionFact::Set {
+            param,
+            value,
+            from_current,
+        }
+    }
+
+    /// Extract a `RESET param` or `RESET ALL` configuration action.
+    fn extract_reset_config_param(
+        rcp: &ast::ResetConfigParam,
+    ) -> crate::_internal::analysis::facts::AlterRoleConfigActionFact {
+        let param = if rcp.all_token().is_some() {
+            None
+        } else {
+            rcp.config_parameter_ref()
+                .and_then(|cpr| cpr.path_ref())
+                .and_then(|pr| Self::path_ref_to_qualified_name(&pr))
+                .map(|qn| {
+                    if let Some(schema) = qn.schema {
+                        format!("{}.{}", schema.resolve(), qn.name.resolve())
+                    } else {
+                        qn.name.resolve()
+                    }
+                })
+        };
+        crate::_internal::analysis::facts::AlterRoleConfigActionFact::Reset { param }
     }
 
     pub(super) fn extract_drop_role(node: &squawk_syntax::ast::DropRole) -> Option<StatementFact> {
-        let names = node
-            .role_refs()
-            .map(|r| {
-                let ident = if let Some(squawk_syntax::ast::RoleRefValue::RoleNameRef(name)) =
-                    r.role_ref_value()
-                {
-                    name.ident_token()
-                } else {
-                    None
-                };
-                ident
-                    .map(|t| Self::resolve_identifier_token(t.text()))
-                    .unwrap_or_default()
-            })
-            .collect();
         Some(StatementFact::DropRole(
             crate::_internal::analysis::facts::DropRoleFact {
-                names,
+                names: Self::extract_drop_role_names(node.role_refs()),
                 if_exists: node.if_exists().is_some(),
             },
         ))
     }
 
+    pub(super) fn extract_drop_user(node: &squawk_syntax::ast::DropUser) -> Option<StatementFact> {
+        Some(StatementFact::DropRole(
+            crate::_internal::analysis::facts::DropRoleFact {
+                names: Self::extract_drop_role_names(node.role_refs()),
+                if_exists: node.if_exists().is_some(),
+            },
+        ))
+    }
+
+    pub(super) fn extract_drop_group(
+        node: &squawk_syntax::ast::DropGroup,
+    ) -> Option<StatementFact> {
+        Some(StatementFact::DropRole(
+            crate::_internal::analysis::facts::DropRoleFact {
+                names: Self::extract_drop_role_names(node.role_refs()),
+                if_exists: node.if_exists().is_some(),
+            },
+        ))
+    }
+
+    fn extract_drop_role_names(
+        role_refs: squawk_syntax::ast::AstChildren<squawk_syntax::ast::RoleRef>,
+    ) -> Vec<String> {
+        role_refs
+            .map(|r| match Self::extract_role(&r) {
+                crate::_internal::analysis::facts::RoleFact::Named { name, .. } => name,
+                _ => String::new(),
+            })
+            .collect()
+    }
+
+    /// Map a parsed privilege node (`SELECT`, `INSERT(col)`, `UPDATE(col)`, `ALL PRIVILEGES`,
+    /// or role-membership name) into a `PrivilegeFact` and optional column list.
     pub(super) fn extract_privilege_from_revoke_command(
         cmd: &RevokeCommand,
+        has_on_target: bool,
     ) -> crate::_internal::analysis::facts::PrivilegeFact {
         if cmd.select_token().is_some() {
             crate::_internal::analysis::facts::PrivilegeFact::Select
@@ -228,21 +519,27 @@ impl AstVisitor {
         } else if let Some(ident) = cmd.ident_token() {
             let raw = ident.text().to_string();
             let name = Self::resolve_identifier_token(&raw);
-            if !Self::identifier_from_token(&raw).quoted && name == "maintain" {
-                crate::_internal::analysis::facts::PrivilegeFact::Maintain
-            } else {
-                crate::_internal::analysis::facts::PrivilegeFact::RoleMembership(name)
+            if has_on_target && !Self::identifier_from_token(&raw).quoted {
+                match name.as_str() {
+                    "maintain" => {
+                        return crate::_internal::analysis::facts::PrivilegeFact::Maintain;
+                    }
+                    "usage" => return crate::_internal::analysis::facts::PrivilegeFact::Usage,
+                    "connect" => return crate::_internal::analysis::facts::PrivilegeFact::Connect,
+                    "set" => return crate::_internal::analysis::facts::PrivilegeFact::Set,
+                    _ => {}
+                }
             }
+            crate::_internal::analysis::facts::PrivilegeFact::RoleMembership(name)
         } else if let Some(role_ref) = cmd.role_ref() {
+            if !has_on_target {
+                let raw = role_ref.syntax().text().to_string();
+                let name = Self::resolve_identifier_token(raw.trim());
+                return crate::_internal::analysis::facts::PrivilegeFact::RoleMembership(name);
+            }
             if let Some(squawk_syntax::ast::RoleRefValue::RoleNameRef(r)) =
                 role_ref.role_ref_value()
             {
-                // Squawk 2.65.0 models each DML/session privilege that is also
-                // an SQL keyword (INSERT, UPDATE, DELETE, TRUNCATE, TRIGGER,
-                // EXECUTE, TEMP, TEMPORARY) as a keyword token inside the
-                // grammar's generic name slot rather than as a direct child of
-                // the command, so match on the token kind first. PostgreSQL 17
-                // MAINTAIN and legacy role-membership names arrive as IDENT.
                 match r
                     .syntax()
                     .descendants_with_tokens()
@@ -272,6 +569,9 @@ impl AstVisitor {
                             TEMP_KW | TEMPORARY_KW => {
                                 return crate::_internal::analysis::facts::PrivilegeFact::Temporary;
                             }
+                            SET_KW => {
+                                return crate::_internal::analysis::facts::PrivilegeFact::Set;
+                            }
                             _ => {}
                         }
                     }
@@ -294,6 +594,15 @@ impl AstVisitor {
                             "maintain" => {
                                 return crate::_internal::analysis::facts::PrivilegeFact::Maintain;
                             }
+                            "usage" => {
+                                return crate::_internal::analysis::facts::PrivilegeFact::Usage;
+                            }
+                            "connect" => {
+                                return crate::_internal::analysis::facts::PrivilegeFact::Connect;
+                            }
+                            "set" => {
+                                return crate::_internal::analysis::facts::PrivilegeFact::Set;
+                            }
                             _ => {}
                         }
                     }
@@ -308,6 +617,9 @@ impl AstVisitor {
                     "update" => crate::_internal::analysis::facts::PrivilegeFact::Update,
                     "delete" => crate::_internal::analysis::facts::PrivilegeFact::Delete,
                     "maintain" => crate::_internal::analysis::facts::PrivilegeFact::Maintain,
+                    "usage" => crate::_internal::analysis::facts::PrivilegeFact::Usage,
+                    "connect" => crate::_internal::analysis::facts::PrivilegeFact::Connect,
+                    "set" => crate::_internal::analysis::facts::PrivilegeFact::Set,
                     _ => crate::_internal::analysis::facts::PrivilegeFact::Unknown,
                 }
             }
@@ -318,51 +630,233 @@ impl AstVisitor {
         }
     }
 
+    pub(super) fn extract_column_ref_list(
+        list: Option<squawk_syntax::ast::ColumnRefList>,
+    ) -> Vec<String> {
+        let Some(list) = list else {
+            return Vec::new();
+        };
+        list.column_name_refs()
+            .map(|c| Self::resolve_ast_identifier(&c))
+            .collect()
+    }
+
+    /// Classify the object target of a `GRANT` or `REVOKE` statement across all 22 PostgreSQL
+    /// privilege-bearing object families (`TABLE`, `SEQUENCE`, `FUNCTION`, `SCHEMA`, `TYPE`, etc.).
     pub(super) fn extract_grant_target_from_privilege_objects(
         po: Option<squawk_syntax::ast::PrivilegeObjects>,
         _syntax: &squawk_syntax::SyntaxNode,
     ) -> Option<crate::_internal::analysis::facts::GrantTarget> {
+        use crate::_internal::analysis::facts::{FunctionSigFact, GrantTarget};
         use squawk_syntax::ast::PrivilegeObjects;
-        let names: Vec<_> = match po? {
-            PrivilegeObjects::PrivilegeTable(obj) => obj
-                .relation_name_refs()
-                .filter_map(|rn| {
-                    rn.path_ref()
-                        .and_then(|pr| Self::path_ref_to_qualified_name(&pr))
-                })
-                .collect(),
-            PrivilegeObjects::PrivilegeDefault(obj) => obj
-                .relation_name_refs()
-                .filter_map(|rn| {
-                    rn.path_ref()
-                        .and_then(|pr| Self::path_ref_to_qualified_name(&pr))
-                })
-                .collect(),
-            PrivilegeObjects::PrivilegeAllTablesInSchema(pais) => {
-                let schemas: Vec<_> = pais
-                    .schema_refs()
+        let collect_schemas =
+            |refs: squawk_syntax::ast::AstChildren<ast::SchemaRef>| -> Option<Vec<String>> {
+                let schemas: Vec<_> = refs
                     .filter_map(|sr| {
                         sr.ident_token()
                             .map(|t| Self::resolve_identifier_token(t.text()))
                     })
                     .collect();
-                return if schemas.is_empty() {
-                    None
-                } else {
-                    Some(crate::_internal::analysis::facts::GrantTarget::AllTablesInSchema(schemas))
-                };
+                (!schemas.is_empty()).then_some(schemas)
+            };
+        match po? {
+            PrivilegeObjects::PrivilegeTable(obj) => {
+                let names: Vec<_> = obj
+                    .relation_name_refs()
+                    .filter_map(|rn| {
+                        rn.path_ref()
+                            .and_then(|pr| Self::path_ref_to_qualified_name(&pr))
+                    })
+                    .collect();
+                (!names.is_empty()).then_some(GrantTarget::Tables(names))
             }
-            _ => return None,
-        };
-        if names.is_empty() {
-            None
-        } else {
-            Some(crate::_internal::analysis::facts::GrantTarget::Tables(
-                names,
-            ))
+            PrivilegeObjects::PrivilegeDefault(obj) => {
+                let names: Vec<_> = obj
+                    .relation_name_refs()
+                    .filter_map(|rn| {
+                        rn.path_ref()
+                            .and_then(|pr| Self::path_ref_to_qualified_name(&pr))
+                    })
+                    .collect();
+                (!names.is_empty()).then_some(GrantTarget::Tables(names))
+            }
+            PrivilegeObjects::PrivilegeAllTablesInSchema(pais) => {
+                collect_schemas(pais.schema_refs()).map(GrantTarget::AllTablesInSchema)
+            }
+            PrivilegeObjects::PrivilegeSequence(seq) => {
+                let names: Vec<_> = seq
+                    .sequence_refs()
+                    .filter_map(|sr| {
+                        sr.path_ref()
+                            .and_then(|pr| Self::path_ref_to_qualified_name(&pr))
+                    })
+                    .collect();
+                (!names.is_empty()).then_some(GrantTarget::Sequences(names))
+            }
+            PrivilegeObjects::PrivilegeAllSequencesInSchema(asis) => {
+                collect_schemas(asis.schema_refs()).map(GrantTarget::AllSequencesInSchema)
+            }
+            PrivilegeObjects::PrivilegeFunction(func) => {
+                let sigs: Vec<_> = func
+                    .function_sig_list()?
+                    .function_sigs()
+                    .filter_map(|sig| {
+                        let path = sig.function_name_ref()?.path_ref()?;
+                        Some(FunctionSigFact {
+                            name: Self::path_ref_to_qualified_name(&path)?,
+                            params: Self::extract_procedure_signature_params(sig.param_list()),
+                        })
+                    })
+                    .collect();
+                (!sigs.is_empty()).then_some(GrantTarget::Functions(sigs))
+            }
+            PrivilegeObjects::PrivilegeProcedure(proc_obj) => {
+                let sigs: Vec<_> = proc_obj
+                    .procedure_sig_list()?
+                    .procedure_sigs()
+                    .filter_map(|sig| {
+                        let path = sig.procedure_name_ref()?.path_ref()?;
+                        Some(FunctionSigFact {
+                            name: Self::path_ref_to_qualified_name(&path)?,
+                            params: Self::extract_procedure_signature_params(sig.param_list()),
+                        })
+                    })
+                    .collect();
+                (!sigs.is_empty()).then_some(GrantTarget::Procedures(sigs))
+            }
+            PrivilegeObjects::PrivilegeRoutine(rout_obj) => {
+                let sigs: Vec<_> = rout_obj
+                    .routine_sig_list()?
+                    .routine_sigs()
+                    .filter_map(|sig| {
+                        let path = sig.routine_name_ref()?.path_ref()?;
+                        Some(FunctionSigFact {
+                            name: Self::path_ref_to_qualified_name(&path)?,
+                            params: Self::extract_procedure_signature_params(sig.param_list()),
+                        })
+                    })
+                    .collect();
+                (!sigs.is_empty()).then_some(GrantTarget::Routines(sigs))
+            }
+            PrivilegeObjects::PrivilegeAllFunctionsInSchema(afis) => {
+                collect_schemas(afis.schema_refs()).map(GrantTarget::AllFunctionsInSchema)
+            }
+            PrivilegeObjects::PrivilegeAllProceduresInSchema(apis) => {
+                collect_schemas(apis.schema_refs()).map(GrantTarget::AllProceduresInSchema)
+            }
+            PrivilegeObjects::PrivilegeAllRoutinesInSchema(aris) => {
+                collect_schemas(aris.schema_refs()).map(GrantTarget::AllRoutinesInSchema)
+            }
+            PrivilegeObjects::PrivilegeSchema(sch) => {
+                collect_schemas(sch.schema_refs()).map(GrantTarget::Schemas)
+            }
+            PrivilegeObjects::PrivilegeDatabase(db) => {
+                let names: Vec<_> = db
+                    .database_refs()
+                    .filter_map(|dr| {
+                        dr.ident_token()
+                            .map(|t| Self::resolve_identifier_token(t.text()))
+                    })
+                    .collect();
+                (!names.is_empty()).then_some(GrantTarget::Databases(names))
+            }
+            PrivilegeObjects::PrivilegeDomain(dom) => {
+                let names: Vec<_> = dom
+                    .domain_refs()
+                    .filter_map(|dr| {
+                        dr.path_ref()
+                            .and_then(|pr| Self::path_ref_to_qualified_name(&pr))
+                    })
+                    .collect();
+                (!names.is_empty()).then_some(GrantTarget::Domains(names))
+            }
+            PrivilegeObjects::PrivilegeType(ty) => {
+                let names: Vec<_> = ty
+                    .type_name_refs()
+                    .filter_map(|tr| {
+                        tr.path_ref()
+                            .and_then(|pr| Self::path_ref_to_qualified_name(&pr))
+                    })
+                    .collect();
+                (!names.is_empty()).then_some(GrantTarget::Types(names))
+            }
+            PrivilegeObjects::PrivilegeTablespace(ts) => {
+                let names: Vec<_> = ts
+                    .tablespace_refs()
+                    .filter_map(|tr| {
+                        tr.ident_token()
+                            .map(|t| Self::resolve_identifier_token(t.text()))
+                    })
+                    .collect();
+                (!names.is_empty()).then_some(GrantTarget::Tablespaces(names))
+            }
+            PrivilegeObjects::PrivilegeForeignDataWrapper(fdw) => {
+                let names: Vec<_> = fdw
+                    .foreign_data_wrapper_refs()
+                    .filter_map(|r| {
+                        r.ident_token()
+                            .map(|t| Self::resolve_identifier_token(t.text()))
+                    })
+                    .collect();
+                (!names.is_empty()).then_some(GrantTarget::ForeignDataWrappers(names))
+            }
+            PrivilegeObjects::PrivilegeForeignServer(srv) => {
+                let names: Vec<_> = srv
+                    .server_refs()
+                    .filter_map(|r| {
+                        r.ident_token()
+                            .map(|t| Self::resolve_identifier_token(t.text()))
+                    })
+                    .collect();
+                (!names.is_empty()).then_some(GrantTarget::ForeignServers(names))
+            }
+            PrivilegeObjects::PrivilegeLanguage(lang) => {
+                let names: Vec<_> = lang
+                    .language_refs()
+                    .filter_map(|r| {
+                        r.ident_token()
+                            .map(|t| Self::resolve_identifier_token(t.text()))
+                    })
+                    .collect();
+                (!names.is_empty()).then_some(GrantTarget::Languages(names))
+            }
+            PrivilegeObjects::PrivilegeLargeObject(lo) => {
+                let oids: Vec<_> = lo
+                    .literals()
+                    .map(|l| l.syntax().text().to_string().trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                (!oids.is_empty()).then_some(GrantTarget::LargeObjects(oids))
+            }
+            PrivilegeObjects::PrivilegeParameter(param) => {
+                let names: Vec<_> = param
+                    .config_parameter_refs()
+                    .filter_map(|cpr| cpr.path_ref())
+                    .filter_map(|pr| Self::path_ref_to_qualified_name(&pr))
+                    .map(|qn| {
+                        if let Some(schema) = qn.schema {
+                            format!("{}.{}", schema.resolve(), qn.name.resolve())
+                        } else {
+                            qn.name.resolve()
+                        }
+                    })
+                    .collect();
+                (!names.is_empty()).then_some(GrantTarget::Parameters(names))
+            }
+            PrivilegeObjects::PrivilegePropertyGraph(pg) => {
+                let names: Vec<_> = pg
+                    .property_graph_refs()
+                    .filter_map(|r| {
+                        r.path_ref()
+                            .and_then(|pr| Self::path_ref_to_qualified_name(&pr))
+                    })
+                    .collect();
+                (!names.is_empty()).then_some(GrantTarget::PropertyGraphs(names))
+            }
         }
     }
 
+    /// Extract PostgreSQL 16+ role membership options (`WITH ADMIN/INHERIT/SET OPTION`).
     pub(super) fn extract_role_membership_option(
         option: &squawk_syntax::ast::GrantRoleOption,
     ) -> Option<crate::_internal::analysis::facts::RoleMembershipOptionFact> {

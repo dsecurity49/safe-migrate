@@ -1,3 +1,6 @@
+//! Rule `opaque-dynamic-sql`: warns when a migration executes `DO $$...$$`, `EXECUTE`, or unmodeled SQL
+//! whose schema effects cannot be statically proven.
+
 use crate::_internal::analysis::mutations::{Mutation, OpaqueMutation};
 use crate::_internal::report::violations::{ObjectKind, Violation, ViolationTier};
 use crate::_internal::rules::{Rule, RuleContext, TransitionRecord};

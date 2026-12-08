@@ -1,6 +1,12 @@
+//! AST extraction for logical replication publications and subscriptions.
+//!
+//! Converts `CREATE/ALTER/DROP PUBLICATION` and `CREATE/ALTER/DROP SUBSCRIPTION` syntax nodes,
+//! including table column lists, row filters, and `FOR ALL TABLES EXCEPT` clauses, into typed facts.
+
 use super::*;
 
 impl AstVisitor {
+    /// Extracts a parenthesized `WITH (key = value, ...)` attribute list; bare option names default to `"true"`.
     pub(super) fn extract_attribute_list(
         list: Option<ast::AttributeList>,
     ) -> Vec<crate::_internal::analysis::facts::AttributeFact> {
@@ -33,6 +39,8 @@ impl AstVisitor {
         .unwrap_or_default()
     }
 
+    /// Extracts a single `TABLE` or `TABLES IN SCHEMA` item from a publication clause, including
+    /// optional column lists and `WHERE` row filters.
     pub(super) fn extract_publication_object(
         object: ast::PublicationObject,
     ) -> Option<crate::_internal::analysis::facts::PublicationObjectFact> {
@@ -86,6 +94,7 @@ impl AstVisitor {
         }
     }
 
+    /// Extracts a `CREATE PUBLICATION` statement.
     pub(super) fn extract_create_publication(
         node: &squawk_syntax::ast::CreatePublication,
     ) -> Option<StatementFact> {
@@ -133,6 +142,7 @@ impl AstVisitor {
         ))
     }
 
+    /// Extracts an `ALTER PUBLICATION` statement (`ADD`/`SET`/`DROP` objects, options, owner, or rename).
     pub(super) fn extract_alter_publication(
         node: &squawk_syntax::ast::AlterPublication,
     ) -> Option<StatementFact> {
@@ -203,6 +213,7 @@ impl AstVisitor {
         ))
     }
 
+    /// Extracts a `DROP PUBLICATION` statement.
     pub(super) fn extract_drop_publication(
         node: &squawk_syntax::ast::DropPublication,
     ) -> Option<StatementFact> {
@@ -219,6 +230,7 @@ impl AstVisitor {
         ))
     }
 
+    /// Extracts a `CREATE SUBSCRIPTION` statement.
     pub(super) fn extract_create_subscription(
         node: &squawk_syntax::ast::CreateSubscription,
     ) -> Option<StatementFact> {
@@ -260,6 +272,7 @@ impl AstVisitor {
         ))
     }
 
+    /// Extracts an `ALTER SUBSCRIPTION` statement.
     pub(super) fn extract_alter_subscription(
         node: &squawk_syntax::ast::AlterSubscription,
     ) -> Option<StatementFact> {
@@ -364,6 +377,7 @@ impl AstVisitor {
         ))
     }
 
+    /// Extracts a `DROP SUBSCRIPTION` statement.
     pub(super) fn extract_drop_subscription(
         node: &squawk_syntax::ast::DropSubscription,
     ) -> Option<StatementFact> {

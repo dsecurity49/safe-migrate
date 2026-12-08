@@ -1,3 +1,7 @@
+//! Index concurrency rules (`concurrent-index` and `require-concurrent-reindex`).
+//!
+//! Flags `CREATE INDEX`, `DROP INDEX`, and `REINDEX` operations on existing tables that omit `CONCURRENTLY`.
+
 use crate::_internal::analysis::mutations::{Mutation, ReindexTargetMutation};
 
 use crate::_internal::model::relation::Persistence;
@@ -31,6 +35,8 @@ impl Rule for ConcurrentIndexRule {
             if drop.ids.iter().any(|id| transition.pre_state().indexes.iter().any(|edge| edge.dependent == *id)))
     }
 
+    /// Flags `CREATE INDEX` and `DROP INDEX` statements without `CONCURRENTLY` on tables that were not
+    /// newly created in the current migration.
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
         // The statement was skipped, so no index was built or dropped.
         if context.result().is_noop() {
@@ -40,6 +46,21 @@ impl Rule for ConcurrentIndexRule {
 
         match context.mutation() {
             Mutation::CreateIndex(create) if !create.concurrently => {
+                if context.result().is_conflict()
+                    && (context.pre_state().relations.contains_key(&create.table)
+                        || context.state().relation_is_present(&create.table))
+                {
+                    return violations;
+                }
+                if create.only
+                    && context
+                        .pre_state()
+                        .relations
+                        .get(&create.table)
+                        .is_some_and(|r| r.partition_type.is_some())
+                {
+                    return violations;
+                }
                 let (is_temp, is_stale, rows, tx_depth) =
                     match context.pre_state().relations.get(&create.table) {
                         Some(rel) => {
@@ -145,6 +166,9 @@ impl Rule for ConcurrentIndexRule {
                                     .flatten()
                             })
                             .collect::<Vec<_>>();
+                        if context.result().is_conflict() && !target_relations.is_empty() {
+                            continue;
+                        }
                         if target_relations.is_empty() {
                             let rows = context.config().default_rows;
                             let tier = if rows >= tier1_threshold {
@@ -168,7 +192,11 @@ impl Rule for ConcurrentIndexRule {
                             });
                         }
                         for rel in target_relations {
-                            if rel.persistence == Persistence::Temporary {
+                            if rel.persistence == Persistence::Temporary
+                                || (rel.created_at_tx_depth > 0
+                                    && rel.created_at_tx_depth
+                                        <= context.state().transaction_depth())
+                            {
                                 continue;
                             }
 

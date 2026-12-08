@@ -1,3 +1,6 @@
+//! Rule `restrictive-policy`: warns when a `CREATE POLICY ... AS RESTRICTIVE` policy is added to a table
+//! that has no permissive policies, which causes PostgreSQL RLS to deny all rows.
+
 use crate::_internal::analysis::mutations::Mutation;
 
 use crate::_internal::report::violations::{ObjectKind, Violation, ViolationTier};

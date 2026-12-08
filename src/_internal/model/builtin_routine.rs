@@ -36,6 +36,8 @@ pub(crate) fn is_builtin_pg_catalog_routine(name: &str) -> bool {
     BUILTIN_PG_CATALOG_ROUTINES.binary_search(&name).is_ok()
 }
 
+/// Returns `true` if `name` is a built-in `pg_catalog` routine available in `pg_version_num`
+/// (gating PostgreSQL 15–18 additions such as `any_value`, `uuidv7`, `regexp_count`, etc.).
 pub(crate) fn is_builtin_pg_catalog_routine_for_version(
     name: &str,
     pg_version_num: Option<u32>,
@@ -256,6 +258,7 @@ pub(crate) fn is_builtin_pg_catalog_routine_for_version(
     version >= min_version
 }
 
+/// Returns `true` if built-in `pg_catalog` routine `name` has an overload accepting `arity` arguments.
 pub(crate) fn builtin_pg_catalog_routine_has_arity(
     name: &str,
     arity: usize,
@@ -386,6 +389,8 @@ pub(crate) fn is_builtin_pg_catalog_srf_routine(name: &str) -> bool {
     )
 }
 
+/// Resolves a built-in `pg_catalog` cast implementation function by name and input argument types,
+/// returning its `(arg_types, return_type)` signature when matched.
 pub(crate) fn resolve_builtin_pg_catalog_cast_routine(
     name: &str,
     args: &[&str],

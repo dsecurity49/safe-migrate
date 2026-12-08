@@ -1,4 +1,62 @@
+//! State transitions and validation for `CREATE TABLE`, `CREATE TABLE AS`, and `SELECT INTO`.
+//!
+//! Handles `LIKE` source expansion, `INHERITS` and `PARTITION OF` column merging, `OF type` typed tables,
+//! serial/identity sequence creation, generated columns, inline/table constraints, and partition keys.
+
 use super::*;
+
+type LikeIndexEntry = (DependencyKind, Option<(ConstraintKind, Vec<String>)>);
+type InlineConstraintReservation = (
+    ConstraintKind,
+    String,
+    Option<String>,
+    Vec<String>,
+    bool,
+    Option<ObjectId>,
+);
+type LikeIndexPlan = (
+    ObjectId,
+    DependencyKind,
+    Option<(ConstraintKind, Vec<String>)>,
+);
+
+struct CreateTableSources {
+    inherited_columns: Vec<crate::_internal::model::column::Column>,
+    sources_complete: bool,
+    inherited_names: HashSet<String>,
+    inherited_generated_columns:
+        std::collections::HashMap<String, crate::_internal::model::relation::GeneratedColumnState>,
+    inherited_check_constraints: std::collections::HashMap<String, (Vec<String>, String)>,
+    like_dependency_edges: Vec<DependencyEdge>,
+    like_identity_columns: Vec<(
+        String,
+        crate::_internal::model::relation::IdentityGeneration,
+        crate::_internal::model::sequence::SequenceParameters,
+    )>,
+    like_generated_columns: Vec<(
+        String,
+        crate::_internal::model::relation::GeneratedColumnState,
+    )>,
+    like_check_constraints: Vec<(String, Vec<String>, String)>,
+    like_indexes: Vec<LikeIndexEntry>,
+    like_extended_statistics: Vec<crate::_internal::model::relation::ExtendedStatisticsState>,
+    partition_foreign_keys: Vec<(String, DependencyEdge)>,
+}
+
+struct CreateTableReservations {
+    resolved_persistence: crate::_internal::model::relation::Persistence,
+    implicit_sequences: Vec<(
+        ObjectId,
+        String,
+        SequenceKind,
+        crate::_internal::model::sequence::SequenceParameters,
+    )>,
+    primary_key_constraint_name: Option<String>,
+    unique_constraint_names: Vec<(String, Vec<String>)>,
+    foreign_key_constraint_names: Vec<String>,
+    inline_constraint_names: Vec<InlineConstraintReservation>,
+    like_index_plans: Vec<LikeIndexPlan>,
+}
 
 impl AnalysisState {
     /// Apply CREATE TABLE, expanding inheritance, LIKE, and partition sources.
@@ -6,30 +64,239 @@ impl AnalysisState {
         &mut self,
         create: &CreateTable,
     ) -> MutationResult {
+        let mut sources = match self.collect_create_table_inherited_sources(create) {
+            Ok(sources) => sources,
+            Err(early) => return early,
+        };
+        if let Err(early) =
+            self.expand_create_table_like_and_partition_sources(create, &mut sources)
+        {
+            return early;
+        }
+        let effective_fk_target_columns =
+            match self.validate_create_table_columns_and_fks(create, &sources) {
+                Ok(columns) => columns,
+                Err(early) => return early,
+            };
+        let reservations =
+            match self.reserve_create_table_sequences_and_constraint_names(create, &mut sources) {
+                Ok(reservations) => reservations,
+                Err(early) => return early,
+            };
+        let (generation, not_null_columns) =
+            match self.materialize_create_table_relation(create, &mut sources, &reservations) {
+                Ok(pair) => pair,
+                Err(early) => return early,
+            };
+        self.commit_create_table_constraints_indexes_and_edges(
+            create,
+            sources,
+            reservations,
+            effective_fk_target_columns,
+            not_null_columns,
+            generation,
+        )
+    }
+
+    /// Phase 1: Validates target relation, `OF type` composite layout, and `INHERITS` parent columns/constraints.
+    fn collect_create_table_inherited_sources(
+        &mut self,
+        create: &CreateTable,
+    ) -> Result<CreateTableSources, MutationResult> {
         if let Some(strategy) = &create.partition_strategy
             && !["range", "list", "hash"]
                 .iter()
                 .any(|valid| strategy.eq_ignore_ascii_case(valid))
         {
-            return MutationResult::conflict(format!(
+            return Err(MutationResult::conflict(format!(
                 "unrecognized partitioning strategy '{strategy}'"
-            ));
+            )));
         }
         if matches!(create.persistence, PersistenceMutation::Temporary)
             && !is_session_temp_schema(&create.id.schema)
         {
-            return MutationResult::conflict(
+            return Err(MutationResult::conflict(
                 "cannot create temporary relation in non-temporary schema".to_string(),
-            );
+            ));
         }
-        if let Err(result) = self.ensure_creation_target(&create.id) {
-            return result;
+        if matches!(create.persistence, PersistenceMutation::Temporary)
+            && let Some(parent_id) = &create.partition_of
+            && let Some(RelationOverlay::Present(parent_rel)) = self.local.relations.get(parent_id)
+            && parent_rel.persistence != crate::_internal::model::relation::Persistence::Temporary
+        {
+            return Err(MutationResult::conflict(format!(
+                "cannot create a temporary relation as partition of permanent relation \"{parent_id}\""
+            )));
         }
+        if matches!(create.persistence, PersistenceMutation::Unlogged)
+            && create.partition_by.is_some()
+            && let Some(version) = self.pg_version().num()
+            && version >= 180_000
+        {
+            return Err(MutationResult::conflict(format!(
+                "cannot create unlogged partitioned table on PostgreSQL 18 or later (baseline reports {version})"
+            )));
+        }
+        if create.columns.iter().any(|col| {
+            matches!(
+                col.generation,
+                crate::_internal::analysis::facts::ColumnGeneration::GeneratedVirtual
+            )
+        }) && let Some(version) = self.pg_version().num()
+            && version < 180_000
+        {
+            return Err(MutationResult::conflict(format!(
+                "GENERATED ... VIRTUAL columns require PostgreSQL 18 or later, but the baseline reports {version}"
+            )));
+        }
+        if create.table_constraints.iter().any(|tc| {
+            matches!(
+                tc,
+                TableConstraintFact::PrimaryKey {
+                    without_overlaps: true,
+                    ..
+                } | TableConstraintFact::Unique {
+                    without_overlaps: true,
+                    ..
+                }
+            )
+        }) && let Some(version) = self.pg_version().num()
+            && version < 180_000
+        {
+            return Err(MutationResult::conflict(format!(
+                "WITHOUT OVERLAPS temporal constraints require PostgreSQL 18 or later, but the baseline reports {version}"
+            )));
+        }
+        if (create.table_constraints.iter().any(|tc| {
+            matches!(
+                tc,
+                TableConstraintFact::Unique {
+                    nulls_not_distinct: true,
+                    ..
+                }
+            )
+        }) || create.columns.iter().any(|c| c.unique_nulls_not_distinct))
+            && let Some(version) = self.pg_version().num()
+            && version < 150_000
+        {
+            return Err(MutationResult::conflict(format!(
+                "UNIQUE NULLS NOT DISTINCT requires PostgreSQL 15 or later, but the baseline reports {version}"
+            )));
+        }
+        // Cluster 7: LIST partitioning only supports a single partition key column/expression.
+        if create
+            .partition_strategy
+            .as_deref()
+            .is_some_and(|s| s.eq_ignore_ascii_case("LIST"))
+            && create.partition_keys.len() > 1
+        {
+            return Err(MutationResult::conflict(
+                "cannot use \"list\" partition strategy with more than one column".to_string(),
+            ));
+        }
+        // Cluster 10: PostgreSQL forbids both DEFAULT and IDENTITY on the same column.
+        if let Some(col) = create.columns.iter().find(|c| {
+            c.default.is_some()
+                && matches!(
+                    c.generation,
+                    crate::_internal::analysis::facts::ColumnGeneration::IdentityAlways
+                        | crate::_internal::analysis::facts::ColumnGeneration::IdentityByDefault
+                )
+        }) {
+            return Err(MutationResult::conflict(format!(
+                "both default and identity specified for column '{}' of table '{}'",
+                col.name, create.id
+            )));
+        }
+        // ERR-20: Conflicting NULL and NOT NULL declarations
+        if let Some(col) = create.columns.iter().find(|c| c.conflicting_nullability) {
+            return Err(MutationResult::conflict(format!(
+                "conflicting NULL/NOT NULL declarations for column '{}' of table '{}'",
+                col.name, create.id
+            )));
+        }
+        // ERR-12: Unknown collation when baseline catalog collations are loaded
+        if self.baseline_is_available() {
+            for col in &create.columns {
+                if let Some(coll) = &col.collation {
+                    let is_builtin = matches!(
+                        coll.as_str(),
+                        "default" | "C" | "POSIX" | "C.UTF-8" | "ucs_basic" | "unicode"
+                    );
+                    if !is_builtin {
+                        let written = crate::_internal::model::index::WrittenName {
+                            schema: None,
+                            name: coll.clone(),
+                        };
+                        if self
+                            .local
+                            .collations
+                            .resolve(&written, &self.local.search_path)
+                            .is_none()
+                        {
+                            return Err(MutationResult::conflict(format!(
+                                "collation '{}' does not exist",
+                                coll
+                            )));
+                        }
+                    }
+                }
+            }
+        }
+        if !create.options.is_empty() {
+            let target = if create.partition_by.is_some() {
+                crate::_internal::analysis::mutations::ReloptionTarget::PartitionedTable
+            } else {
+                crate::_internal::analysis::mutations::ReloptionTarget::Table
+            };
+            self.validate_reloptions(
+                &create.options,
+                target,
+                crate::_internal::model::reloption::ToastOptions::Unknown,
+            )?;
+        }
+        // ERR-13: Unknown tablespace
+        if let Some(ts) = &create.tablespace
+            && self.baseline_is_available()
+            && !ts.eq_ignore_ascii_case("pg_default")
+            && !ts.eq_ignore_ascii_case("pg_global")
+            && self.database_default_tablespace.as_deref() != Some(ts.as_str())
+            && !self.local.created_tablespaces.contains(ts)
+        {
+            return Err(MutationResult::conflict(format!(
+                "tablespace '{}' does not exist",
+                ts
+            )));
+        }
+        // ERR-16: Using newly added enum value in same transaction via DEFAULT
+        if !self.local.tx_added_enum_values.is_empty() {
+            for col in &create.columns {
+                if let (
+                    Some(ty_raw),
+                    Some(crate::_internal::analysis::expr_ir::ExprIr::Literal(lit)),
+                ) = (&col.ty, &col.default)
+                    && let Some(type_id) = self.resolve_type_reference(ty_raw)
+                    && let Some(added) = self.local.tx_added_enum_values.get(&type_id)
+                {
+                    let unquoted = lit.trim().trim_matches('\'');
+                    if added.contains(unquoted) {
+                        return Err(MutationResult::conflict(format!(
+                            "unsafe use of new value '{}' of enum type '{}'",
+                            unquoted, type_id
+                        )));
+                    }
+                }
+            }
+        }
+        self.ensure_creation_target(&create.id)?;
         if create.if_not_exists && self.relation_namespace_is_taken(&create.id) {
-            return MutationResult::NoOp;
+            return Err(MutationResult::NoOp);
         }
         if self.relation_namespace_is_taken(&create.id) {
-            return MutationResult::conflict(format!("relation '{}' already exists", create.id));
+            return Err(MutationResult::conflict(format!(
+                "relation '{}' already exists",
+                create.id
+            )));
         }
         if let Some(type_id) = &create.of_type {
             match self.local.types.get(type_id) {
@@ -40,19 +307,19 @@ impl AnalysisState {
                     },
                 )) => {}
                 Some(crate::_internal::model::types::TypeOverlay::Present(_)) => {
-                    return MutationResult::conflict(format!(
+                    return Err(MutationResult::conflict(format!(
                         "type '{}' is not composite",
                         type_id
-                    ));
+                    )));
                 }
                 Some(crate::_internal::model::types::TypeOverlay::Dropped) => {
-                    return MutationResult::conflict(format!(
+                    return Err(MutationResult::conflict(format!(
                         "composite type '{}' does not exist",
                         type_id
-                    ));
+                    )));
                 }
                 None => {
-                    return self.unresolved(EvidenceCode::UnknownObjectState);
+                    return Err(self.unresolved(EvidenceCode::UnknownObjectState));
                 }
             }
         }
@@ -89,36 +356,45 @@ impl AnalysisState {
             String,
             (Vec<String>, String),
         > = std::collections::HashMap::new();
-        let mut like_dependency_edges = Vec::new();
-        let mut like_identity_columns = Vec::new();
-        let mut like_generated_columns = Vec::new();
+        let like_dependency_edges = Vec::new();
+        let like_identity_columns = Vec::new();
+        let like_generated_columns = Vec::new();
         let mut like_check_constraints = Vec::new();
-        let mut like_indexes = Vec::new();
-        let mut like_extended_statistics = Vec::new();
-        let mut reserved_statistics_ids = HashSet::new();
-        let mut partition_foreign_keys = Vec::new();
+        let like_indexes = Vec::new();
+        let like_extended_statistics = Vec::new();
+        let partition_foreign_keys = Vec::new();
         for parent_id in &create.inherits {
-            if let Err(result) = self.ensure_relation_target(
+            self.ensure_relation_target(
                 parent_id,
                 |kind| kind.is_table_like(),
                 format!("inheritance parent relation '{}' does not exist", parent_id),
                 format!("inheritance parent '{}' is not a table", parent_id),
-            ) {
-                return result;
-            }
+            )?;
             if self
                 .local
                 .graph
                 .check_inheritance_cycle(parent_id, &create.id)
             {
-                return MutationResult::conflict(format!(
+                return Err(MutationResult::conflict(format!(
                     "inheriting '{}' into '{}' would create an inheritance cycle",
                     parent_id, create.id
-                ));
+                )));
             }
             let Some(RelationOverlay::Present(parent)) = self.local.relations.get(parent_id) else {
-                return self.unresolved(EvidenceCode::UnknownObjectState);
+                return Err(self.unresolved(EvidenceCode::UnknownObjectState));
             };
+            if create.partition_strategy.is_some() {
+                return Err(MutationResult::conflict(format!(
+                    "cannot create partitioned table \"{}\" as inheritance child of \"{}\"",
+                    create.id, parent_id
+                )));
+            }
+            if parent.partition_type.is_some() || self.is_partition_child(parent_id) {
+                return Err(MutationResult::conflict(format!(
+                    "cannot inherit from partitioned table or partition \"{}\"",
+                    parent_id
+                )));
+            }
             sources_complete &= parent.columns_complete;
             for column in &parent.columns {
                 // Two parents may contribute the same column; PostgreSQL keeps
@@ -148,10 +424,10 @@ impl AnalysisState {
                             && column.default.is_some()
                             && existing.default != column.default)
                     {
-                        return MutationResult::conflict(format!(
+                        return Err(MutationResult::conflict(format!(
                             "inherited column '{}' has incompatible parent definitions",
                             column.name
-                        ));
+                        )));
                     }
                     existing.is_nullable &= column.is_nullable;
                     if existing.default.is_none() {
@@ -166,10 +442,10 @@ impl AnalysisState {
                 if let Some(existing) = inherited_generated_columns.get(column)
                     && existing != generated
                 {
-                    return MutationResult::conflict(format!(
+                    return Err(MutationResult::conflict(format!(
                         "inherited generated column '{}' has incompatible parent definitions",
                         column
-                    ));
+                    )));
                 }
                 inherited_generated_columns.insert(column.clone(), generated.clone());
             }
@@ -178,7 +454,7 @@ impl AnalysisState {
                     && matches!(constraint.kind, ConstraintKind::Check)
             }) {
                 let Some(definition) = constraint.definition.as_deref() else {
-                    return self.unresolved(EvidenceCode::CatalogCoverageIncomplete);
+                    return Err(self.unresolved(EvidenceCode::CatalogCoverageIncomplete));
                 };
                 let Some(columns) =
                     self.local
@@ -198,16 +474,16 @@ impl AnalysisState {
                             _ => None,
                         })
                 else {
-                    return self.unresolved(EvidenceCode::CatalogCoverageIncomplete);
+                    return Err(self.unresolved(EvidenceCode::CatalogCoverageIncomplete));
                 };
                 if let Some((_, existing)) = inherited_check_constraints.get(&constraint.name)
                     && Self::normalized_constraint_expression(existing)
                         != Self::normalized_constraint_expression(definition)
                 {
-                    return MutationResult::conflict(format!(
+                    return Err(MutationResult::conflict(format!(
                         "inherited CHECK constraint '{}' has incompatible parent definitions",
                         constraint.name
-                    ));
+                    )));
                 }
                 inherited_check_constraints
                     .insert(constraint.name.clone(), (columns, definition.to_string()));
@@ -216,7 +492,43 @@ impl AnalysisState {
         like_check_constraints.extend(inherited_check_constraints.iter().map(
             |(name, (columns, definition))| (name.clone(), columns.clone(), definition.clone()),
         ));
+        Ok(CreateTableSources {
+            inherited_columns,
+            sources_complete,
+            inherited_names,
+            inherited_generated_columns,
+            inherited_check_constraints,
+            like_dependency_edges,
+            like_identity_columns,
+            like_generated_columns,
+            like_check_constraints,
+            like_indexes,
+            like_extended_statistics,
+            partition_foreign_keys,
+        })
+    }
 
+    /// Phase 2: Expands `LIKE` clauses and `PARTITION OF` parent columns, constraints, indexes, and foreign keys.
+    fn expand_create_table_like_and_partition_sources(
+        &mut self,
+        create: &CreateTable,
+        sources: &mut CreateTableSources,
+    ) -> Result<(), MutationResult> {
+        let CreateTableSources {
+            inherited_columns,
+            sources_complete,
+            inherited_names,
+            inherited_generated_columns,
+            like_dependency_edges,
+            like_identity_columns,
+            like_generated_columns,
+            like_check_constraints,
+            like_indexes,
+            like_extended_statistics,
+            partition_foreign_keys,
+            ..
+        } = sources;
+        let mut reserved_statistics_ids = HashSet::new();
         // An unadorned LIKE copies only names, types, and NOT NULL markers.
         // Each selected property is copied independently, matching PostgreSQL's
         // `INCLUDING` contract without inventing unrelated catalog objects.
@@ -234,10 +546,10 @@ impl AnalysisState {
             {
                 for field in fields {
                     if !inherited_names.insert(field.name.clone()) {
-                        return MutationResult::conflict(format!(
+                        return Err(MutationResult::conflict(format!(
                             "column '{}' is copied from more than one source",
                             field.name
-                        ));
+                        )));
                     }
                     inherited_columns.push(
                         crate::_internal::model::column::Column::migration_created(
@@ -250,7 +562,7 @@ impl AnalysisState {
                 }
                 continue;
             }
-            if let Err(result) = self.ensure_relation_target(
+            self.ensure_relation_target(
                 source_id,
                 |kind| {
                     matches!(
@@ -263,14 +575,12 @@ impl AnalysisState {
                     "LIKE source '{}' cannot provide a table row type",
                     source_id
                 ),
-            ) {
-                return result;
-            }
+            )?;
             let Some(RelationOverlay::Present(source)) = self.local.relations.get(source_id) else {
-                return self.unresolved(EvidenceCode::UnknownObjectState);
+                return Err(self.unresolved(EvidenceCode::UnknownObjectState));
             };
             let source = source.clone();
-            sources_complete &= source.columns_complete;
+            *sources_complete &= source.columns_complete;
             if like_source.properties.statistics {
                 for statistics in source.extended_statistics.values() {
                     let id = self.next_generated_statistics_name_avoiding(
@@ -331,7 +641,7 @@ impl AnalysisState {
                                 == Some(&(source_id.clone(), column.clone())))
                         .then(|| sequence.parameters.clone())
                     }) else {
-                        return self.unresolved(EvidenceCode::CatalogCoverageIncomplete);
+                        return Err(self.unresolved(EvidenceCode::CatalogCoverageIncomplete));
                     };
                     like_identity_columns.push((column.clone(), *generation, parameters));
                 }
@@ -368,10 +678,10 @@ impl AnalysisState {
                             _ => None,
                         }
                     }) else {
-                        return self.unresolved(EvidenceCode::CatalogCoverageIncomplete);
+                        return Err(self.unresolved(EvidenceCode::CatalogCoverageIncomplete));
                     };
                     let Some(definition) = constraint.definition.clone() else {
-                        return self.unresolved(EvidenceCode::CatalogCoverageIncomplete);
+                        return Err(self.unresolved(EvidenceCode::CatalogCoverageIncomplete));
                     };
                     like_check_constraints.push((constraint.name.clone(), columns, definition));
                 }
@@ -452,7 +762,7 @@ impl AnalysisState {
                             }
                         })
                     else {
-                        return self.unresolved(EvidenceCode::CatalogCoverageIncomplete);
+                        return Err(self.unresolved(EvidenceCode::CatalogCoverageIncomplete));
                     };
                     let is_unique = matches!(
                         constraint.kind,
@@ -488,10 +798,10 @@ impl AnalysisState {
             }
             for source_column in &source.columns {
                 if !inherited_names.insert(source_column.name.clone()) {
-                    return MutationResult::conflict(format!(
+                    return Err(MutationResult::conflict(format!(
                         "column '{}' is copied from more than one source relation",
                         source_column.name
-                    ));
+                    )));
                 }
                 let mut column = source_column.clone();
                 if !like_source.properties.defaults {
@@ -514,32 +824,30 @@ impl AnalysisState {
         }
 
         if let Some(parent_id) = &create.partition_of {
-            if let Err(result) = self.ensure_relation_target(
+            self.ensure_relation_target(
                 parent_id,
                 |kind| *kind == RelationKind::Table,
                 format!("partition parent relation '{}' does not exist", parent_id),
                 format!("partition parent '{}' is not a table", parent_id),
-            ) {
-                return result;
-            }
+            )?;
             let Some(RelationOverlay::Present(parent)) = self.local.relations.get(parent_id) else {
                 unreachable!("partition parent presence was checked above")
             };
-            sources_complete &= parent.columns_complete;
+            *sources_complete &= parent.columns_complete;
             if parent.partition_type.is_none() {
-                return MutationResult::conflict(format!(
+                return Err(MutationResult::conflict(format!(
                     "partition parent '{}' is not partitioned",
                     parent_id
-                ));
+                )));
             }
             // A partition takes the parent's columns and CHECK constraints;
             // parent indexes become templates for the child's attached indexes.
             for column in &parent.columns {
                 if !inherited_names.insert(column.name.clone()) {
-                    return MutationResult::conflict(format!(
+                    return Err(MutationResult::conflict(format!(
                         "partition column '{}' conflicts with another table source",
                         column.name
-                    ));
+                    )));
                 }
                 inherited_columns.push(column.clone());
             }
@@ -557,7 +865,7 @@ impl AnalysisState {
                 .filter(|constraint| matches!(constraint.kind, ConstraintKind::Check))
             {
                 let Some(definition) = constraint.definition.clone() else {
-                    return self.unresolved(EvidenceCode::CatalogCoverageIncomplete);
+                    return Err(self.unresolved(EvidenceCode::CatalogCoverageIncomplete));
                 };
                 let Some(columns) =
                     self.local
@@ -577,7 +885,7 @@ impl AnalysisState {
                             _ => None,
                         })
                 else {
-                    return self.unresolved(EvidenceCode::CatalogCoverageIncomplete);
+                    return Err(self.unresolved(EvidenceCode::CatalogCoverageIncomplete));
                 };
                 like_check_constraints.push((constraint.name.clone(), columns, definition));
             }
@@ -628,15 +936,25 @@ impl AnalysisState {
                 (edge.dependent == *parent_id).then(|| (name.clone(), edge.clone()))
             }));
         }
+        Ok(())
+    }
 
-        let mut column_names = inherited_names;
+    /// Phase 3: Validates declared columns, generated expressions, table key constraints, and foreign-key targets.
+    fn validate_create_table_columns_and_fks(
+        &mut self,
+        create: &CreateTable,
+        sources: &CreateTableSources,
+    ) -> Result<Vec<Vec<String>>, MutationResult> {
+        let inherited_columns = &sources.inherited_columns;
+        let inherited_generated_columns = &sources.inherited_generated_columns;
+        let mut column_names = sources.inherited_names.clone();
         let mut explicit_names = HashSet::new();
         for column in &create.columns {
             if !explicit_names.insert(column.name.clone()) {
-                return MutationResult::conflict(format!(
+                return Err(MutationResult::conflict(format!(
                     "column \"{}\" specified more than once",
                     column.name
-                ));
+                )));
             }
             if create.of_type.is_some() {
                 if matches!(
@@ -644,18 +962,18 @@ impl AnalysisState {
                     crate::_internal::analysis::facts::ColumnGeneration::GeneratedStored
                         | crate::_internal::analysis::facts::ColumnGeneration::GeneratedVirtual
                 ) {
-                    return MutationResult::conflict(
+                    return Err(MutationResult::conflict(
                         "generated columns are not supported on typed tables".to_string(),
-                    );
+                    ));
                 }
                 if matches!(
                     column.generation,
                     crate::_internal::analysis::facts::ColumnGeneration::IdentityAlways
                         | crate::_internal::analysis::facts::ColumnGeneration::IdentityByDefault
                 ) {
-                    return MutationResult::conflict(
+                    return Err(MutationResult::conflict(
                         "identity columns are not supported on typed tables".to_string(),
-                    );
+                    ));
                 }
             }
             if (create.of_type.is_some() || create.partition_of.is_some() || column.ty.is_none())
@@ -663,20 +981,20 @@ impl AnalysisState {
                     .iter()
                     .any(|candidate| candidate.name == column.name)
             {
-                return MutationResult::conflict(format!(
+                return Err(MutationResult::conflict(format!(
                     "column \"{}\" does not exist",
                     column.name
-                ));
+                )));
             }
             if !column_names.insert(column.name.clone()) {
                 let Some(inherited) = inherited_columns
                     .iter()
                     .find(|candidate| candidate.name == column.name)
                 else {
-                    return MutationResult::conflict(format!(
+                    return Err(MutationResult::conflict(format!(
                         "column \"{}\" specified more than once",
                         column.name
-                    ));
+                    )));
                 };
                 let compatible = match (inherited.data_type.as_deref(), column.ty.as_deref()) {
                     (_, None) => create.of_type.is_some() || create.partition_of.is_some(),
@@ -684,10 +1002,10 @@ impl AnalysisState {
                     _ => false,
                 };
                 if !compatible {
-                    return MutationResult::conflict(format!(
+                    return Err(MutationResult::conflict(format!(
                         "column '{}' conflicts with an inherited column type",
                         column.name
-                    ));
+                    )));
                 }
                 let parent_generated = inherited_generated_columns.get(&column.name);
                 let child_generated = match column.generation {
@@ -701,52 +1019,88 @@ impl AnalysisState {
                 };
                 if let Some(parent_gen) = parent_generated {
                     if column.default.is_some() && child_generated.is_none() {
-                        return MutationResult::conflict(format!(
+                        return Err(MutationResult::conflict(format!(
                             "column \"{}\" inherits from generated column but specifies default",
                             column.name
-                        ));
+                        )));
                     }
                     if matches!(
                         column.generation,
                         crate::_internal::analysis::facts::ColumnGeneration::IdentityAlways
                             | crate::_internal::analysis::facts::ColumnGeneration::IdentityByDefault
                     ) {
-                        return MutationResult::conflict(format!(
+                        return Err(MutationResult::conflict(format!(
                             "column \"{}\" inherits from generated column but specifies identity",
                             column.name
-                        ));
+                        )));
                     }
                     if let Some(child_kind) = child_generated
                         && child_kind != parent_gen.kind
                     {
-                        return MutationResult::conflict(format!(
+                        return Err(MutationResult::conflict(format!(
                             "column \"{}\" inherits from generated column of different kind",
                             column.name
-                        ));
+                        )));
                     }
                 } else if child_generated.is_some() {
-                    return MutationResult::conflict(format!(
+                    return Err(MutationResult::conflict(format!(
                         "child column \"{}\" specifies generation expression",
                         column.name
-                    ));
+                    )));
                 }
             }
         }
+        let declared_generated_names: HashSet<&str> = create
+            .columns
+            .iter()
+            .filter(|c| {
+                matches!(
+                    c.generation,
+                    crate::_internal::analysis::facts::ColumnGeneration::GeneratedStored
+                        | crate::_internal::analysis::facts::ColumnGeneration::GeneratedVirtual
+                )
+            })
+            .map(|c| c.name.as_str())
+            .collect();
         for column in &create.columns {
+            if column.default.is_some()
+                && matches!(
+                    column.generation,
+                    crate::_internal::analysis::facts::ColumnGeneration::GeneratedStored
+                        | crate::_internal::analysis::facts::ColumnGeneration::GeneratedVirtual
+                )
+            {
+                return Err(MutationResult::conflict(format!(
+                    "both default and generation expression specified for column \"{}\" of table \"{}\"",
+                    column.name, create.id
+                )));
+            }
             let Some(expr) = &column.generated_expr else {
                 continue;
             };
+            if self.expr_calls_non_immutable_function(expr) {
+                return Err(MutationResult::conflict(format!(
+                    "generation expression for column \"{}\" is not immutable",
+                    column.name
+                )));
+            }
             let Some(references) = expr.referenced_columns() else {
-                return self.unresolved_statement(EvidenceCode::UnsupportedSemantics);
+                return Err(self.unresolved_statement(EvidenceCode::UnsupportedSemantics));
             };
-            if let Some(reference) = references
-                .iter()
-                .find(|reference| *reference == &column.name || !column_names.contains(*reference))
-            {
-                return MutationResult::conflict(format!(
+            if let Some(reference) = references.iter().find(|reference| {
+                *reference == &column.name
+                    || !column_names.contains(*reference)
+                    || declared_generated_names.contains(reference.as_str())
+                    || inherited_generated_columns.contains_key(*reference)
+                    || sources
+                        .like_generated_columns
+                        .iter()
+                        .any(|(gcol, _)| gcol == *reference)
+            }) {
+                return Err(MutationResult::conflict(format!(
                     "generated expression for '{}.{}' references invalid column '{}'",
                     create.id, column.name, reference
-                ));
+                )));
             }
         }
         let primary_declarations = create
@@ -760,55 +1114,137 @@ impl AnalysisState {
                 .filter(|constraint| matches!(constraint, TableConstraintFact::PrimaryKey { .. }))
                 .count();
         if primary_declarations > 1 {
-            return MutationResult::conflict(
+            return Err(MutationResult::conflict(
                 "multiple primary keys for table are not allowed".to_string(),
-            );
+            ));
+        }
+        if create.partition_strategy.is_some() {
+            for column in &create.columns {
+                if column.is_primary_key
+                    && let Some(conflict) = Self::validate_partitioned_unique_key(
+                        &create.id,
+                        create.partition_by.as_deref(),
+                        &create.partition_keys,
+                        std::slice::from_ref(&column.name),
+                        "PRIMARY KEY",
+                    )
+                {
+                    return Err(conflict);
+                }
+                if column.is_unique
+                    && let Some(conflict) = Self::validate_partitioned_unique_key(
+                        &create.id,
+                        create.partition_by.as_deref(),
+                        &create.partition_keys,
+                        std::slice::from_ref(&column.name),
+                        "UNIQUE",
+                    )
+                {
+                    return Err(conflict);
+                }
+            }
         }
         for constraint in &create.table_constraints {
-            let columns = match constraint {
-                TableConstraintFact::PrimaryKey { columns, .. }
-                | TableConstraintFact::Unique { columns, .. } => columns,
-                TableConstraintFact::Check { .. } | TableConstraintFact::Exclude { .. } => {
+            match constraint {
+                TableConstraintFact::Check {
+                    columns,
+                    columns_complete,
+                    ..
+                } => {
+                    if *columns_complete
+                        && sources.sources_complete
+                        && !create.as_select
+                        && let Some(missing) = columns
+                            .iter()
+                            .find(|c| *c != &create.id.name && !column_names.contains(*c))
+                    {
+                        return Err(MutationResult::conflict(format!(
+                            "column \"{missing}\" referenced in CHECK constraint does not exist on relation \"{}\"",
+                            create.id
+                        )));
+                    }
                     continue;
                 }
+                TableConstraintFact::Exclude {
+                    columns,
+                    columns_complete,
+                    ..
+                } => {
+                    if create.partition_strategy.is_some() {
+                        return Err(MutationResult::conflict(format!(
+                            "exclusion constraints are not supported on partitioned tables (\"{}\")",
+                            create.id
+                        )));
+                    }
+                    if *columns_complete
+                        && sources.sources_complete
+                        && !create.as_select
+                        && let Some(missing) = columns
+                            .iter()
+                            .find(|c| *c != &create.id.name && !column_names.contains(*c))
+                    {
+                        return Err(MutationResult::conflict(format!(
+                            "column \"{missing}\" referenced in EXCLUDE constraint does not exist on relation \"{}\"",
+                            create.id
+                        )));
+                    }
+                    continue;
+                }
+                TableConstraintFact::PrimaryKey { .. } | TableConstraintFact::Unique { .. } => {}
+            }
+            let (columns, kind_label) = match constraint {
+                TableConstraintFact::PrimaryKey { columns, .. } => (columns, "PRIMARY KEY"),
+                TableConstraintFact::Unique { columns, .. } => (columns, "UNIQUE"),
+                _ => unreachable!(),
             };
             if columns.is_empty() {
-                return MutationResult::conflict(
+                return Err(MutationResult::conflict(
                     "key constraint must name at least one column".to_string(),
-                );
+                ));
             }
             let mut key_columns = HashSet::new();
             for column in columns {
                 if !key_columns.insert(column) {
-                    return MutationResult::conflict(format!(
+                    return Err(MutationResult::conflict(format!(
                         "column '{}' appears more than once in a key constraint",
                         column
-                    ));
+                    )));
                 }
                 if !column_names.contains(column) {
-                    return MutationResult::conflict(format!(
+                    return Err(MutationResult::conflict(format!(
                         "constraint references column '{}' which does not exist on relation '{}'",
                         column, create.id
-                    ));
+                    )));
                 }
+            }
+            if create.partition_strategy.is_some()
+                && let Some(conflict) = Self::validate_partitioned_unique_key(
+                    &create.id,
+                    create.partition_by.as_deref(),
+                    &create.partition_keys,
+                    columns,
+                    kind_label,
+                )
+            {
+                return Err(conflict);
             }
         }
 
         let mut effective_fk_target_columns = Vec::with_capacity(create.foreign_keys.len());
         for fk in &create.foreign_keys {
             if fk.from_columns.is_empty() {
-                return MutationResult::conflict(format!(
+                return Err(MutationResult::conflict(format!(
                     "foreign key on relation '{}' has no source columns",
                     create.id
-                ));
+                )));
             }
             if !fk.to_columns.is_empty() && fk.from_columns.len() != fk.to_columns.len() {
-                return MutationResult::conflict(format!(
+                return Err(MutationResult::conflict(format!(
                     "foreign key on '{}' has {} source columns but {} referenced columns",
                     create.id,
                     fk.from_columns.len(),
                     fk.to_columns.len()
-                ));
+                )));
             }
             let mut source_columns = HashSet::new();
             if let Some(column) = fk
@@ -816,10 +1252,10 @@ impl AnalysisState {
                 .iter()
                 .find(|column| !source_columns.insert(column.as_str()))
             {
-                return MutationResult::conflict(format!(
+                return Err(MutationResult::conflict(format!(
                     "foreign key on '{}' repeats source column '{}'",
                     create.id, column
-                ));
+                )));
             }
             let mut target_columns = HashSet::new();
             if let Some(column) = fk
@@ -827,25 +1263,25 @@ impl AnalysisState {
                 .iter()
                 .find(|column| !target_columns.insert(column.as_str()))
             {
-                return MutationResult::conflict(format!(
+                return Err(MutationResult::conflict(format!(
                     "foreign key on '{}' repeats referenced column '{}'",
                     create.id, column
-                ));
+                )));
             }
             if let Some(column) = fk
                 .from_columns
                 .iter()
                 .find(|name| !column_names.contains(*name))
             {
-                return MutationResult::conflict(format!(
+                return Err(MutationResult::conflict(format!(
                     "foreign key column '{}' does not exist on relation '{}'",
                     column, create.id
-                ));
+                )));
             }
             let target_columns: HashSet<String> = if fk.to_table == create.id {
                 column_names.iter().cloned().collect()
             } else {
-                if let Err(result) = self.ensure_relation_target(
+                self.ensure_relation_target(
                     &fk.to_table,
                     |kind| *kind == RelationKind::Table,
                     format!(
@@ -856,12 +1292,10 @@ impl AnalysisState {
                         "foreign key references '{}' which is not a table",
                         fk.to_table
                     ),
-                ) {
-                    return result;
-                }
+                )?;
                 let Some(RelationOverlay::Present(parent)) = self.local.relations.get(&fk.to_table)
                 else {
-                    return self.unresolved(EvidenceCode::UnknownObjectState);
+                    return Err(self.unresolved(EvidenceCode::UnknownObjectState));
                 };
                 parent
                     .columns
@@ -881,10 +1315,10 @@ impl AnalysisState {
                     .iter()
                     .find(|name| !target_columns.contains(*name))
             {
-                return MutationResult::conflict(format!(
+                return Err(MutationResult::conflict(format!(
                     "foreign key references column '{}.{}' which does not exist",
                     fk.to_table, column
-                ));
+                )));
             }
             let target_keys = if fk.to_table == create.id {
                 let mut keys = Vec::new();
@@ -937,10 +1371,10 @@ impl AnalysisState {
                     })
                     .unwrap_or_default();
                 if target_keys.is_some() && primary_keys.len() != 1 {
-                    return MutationResult::conflict(format!(
+                    return Err(MutationResult::conflict(format!(
                         "foreign key on '{}' omits referenced columns but target '{}' has no single primary key",
                         create.id, fk.to_table
-                    ));
+                    )));
                 }
                 primary_keys.first().cloned().cloned().unwrap_or_default()
             } else {
@@ -952,10 +1386,10 @@ impl AnalysisState {
                     .iter()
                     .any(|(columns, _)| columns == &referenced_columns)
             {
-                return MutationResult::conflict(format!(
+                return Err(MutationResult::conflict(format!(
                     "foreign key on '{}' references columns on '{}' that are not backed by a primary key or unique key",
                     create.id, fk.to_table
-                ));
+                )));
             } else if target_keys.is_none() {
                 self.taint(
                     EvidenceCode::CatalogCoverageIncomplete,
@@ -1053,7 +1487,52 @@ impl AnalysisState {
                         }
                     });
             if type_mismatch {
-                return self.unresolved(EvidenceCode::CatalogCoverageIncomplete);
+                let family_of = |ty: &str| -> &'static str {
+                    let canon = crate::_internal::analysis::resolver::Resolver::normalize_function_arg_type(
+                        ty,
+                        self.builtin_types(),
+                    )
+                    .render();
+                    let base = self.unwrap_domain_to_base(canon);
+                    let short = base
+                        .strip_prefix("pg_catalog.")
+                        .unwrap_or(&base)
+                        .split('(')
+                        .next()
+                        .unwrap_or(&base)
+                        .trim();
+                    match short {
+                        "int2" | "int4" | "int8" | "smallint" | "integer" | "bigint"
+                        | "numeric" | "decimal" | "float4" | "float8" | "real"
+                        | "double precision" => "numeric",
+                        "text" | "varchar" | "bpchar" | "character varying" | "character"
+                        | "char" | "name" => "string",
+                        "bool" | "boolean" => "boolean",
+                        "uuid" => "uuid",
+                        "date" | "timestamp" | "timestamptz" => "datetime",
+                        "time" | "timetz" => "time",
+                        "bytea" => "bytea",
+                        "json" | "jsonb" => "json",
+                        "inet" | "cidr" => "net",
+                        _ => "",
+                    }
+                };
+                let incompatible = source_types.iter().zip(&target_types).any(|(s, t)| {
+                    if let (Some((_, Some(st))), Some((_, Some(tt)))) = (s, t) {
+                        let sf = family_of(st);
+                        let tf = family_of(tt);
+                        !sf.is_empty() && !tf.is_empty() && sf != tf
+                    } else {
+                        false
+                    }
+                });
+                if incompatible {
+                    return Err(MutationResult::conflict(format!(
+                        "foreign key constraint on '{}' cannot be implemented: incompatible column types",
+                        create.id
+                    )));
+                }
+                return Err(self.unresolved(EvidenceCode::CatalogCoverageIncomplete));
             }
             if type_evidence_unknown {
                 self.taint(
@@ -1062,7 +1541,20 @@ impl AnalysisState {
                 );
             }
         }
+        Ok(effective_fk_target_columns)
+    }
 
+    /// Phase 4: Reserves implicit sequence names, constraint names, and `LIKE` index identifiers before mutating state.
+    fn reserve_create_table_sequences_and_constraint_names(
+        &mut self,
+        create: &CreateTable,
+        sources: &mut CreateTableSources,
+    ) -> Result<CreateTableReservations, MutationResult> {
+        let like_identity_columns = &sources.like_identity_columns;
+        let like_check_constraints = &sources.like_check_constraints;
+        let partition_foreign_keys = &sources.partition_foreign_keys;
+        let inherited_check_constraints = &sources.inherited_check_constraints;
+        let like_indexes = std::mem::take(&mut sources.like_indexes);
         let resolved_persistence = match create.persistence {
             PersistenceMutation::Permanent => {
                 crate::_internal::model::relation::Persistence::Permanent
@@ -1108,10 +1600,10 @@ impl AnalysisState {
                 if self.relation_namespace_is_taken(&sequence_id)
                     || reserved_sequences.contains(&sequence_id)
                 {
-                    return MutationResult::conflict(format!(
+                    return Err(MutationResult::conflict(format!(
                         "relation '{}' already exists",
                         sequence_id
-                    ));
+                    )));
                 }
                 let parameters = if kind == SequenceKind::SerialLike {
                     Self::default_column_sequence_parameters(
@@ -1119,20 +1611,17 @@ impl AnalysisState {
                         &resolved_persistence,
                     )
                 } else {
-                    match Self::identity_sequence_parameters(
+                    Self::identity_sequence_parameters(
                         column.ty.as_deref(),
                         &resolved_persistence,
                         column.identity_sequence.as_ref(),
-                    ) {
-                        Ok(parameters) => parameters,
-                        Err(result) => return result,
-                    }
+                    )?
                 };
                 reserved_sequences.insert(sequence_id.clone());
                 implicit_sequences.push((sequence_id, column.name.clone(), kind, parameters));
             }
         }
-        for (column, _, parameters) in &like_identity_columns {
+        for (column, _, parameters) in like_identity_columns {
             let sequence_id =
                 self.next_implicit_sequence_id(&create.id, column, &reserved_sequences);
             reserved_sequences.insert(sequence_id.clone());
@@ -1149,20 +1638,20 @@ impl AnalysisState {
         // silently overwrite the earlier inline constraint.
         let mut reserved_constraint_names = HashSet::new();
         let mut reserved_index_ids = HashSet::new();
-        for (name, _, _) in &like_check_constraints {
+        for (name, _, _) in like_check_constraints {
             if !reserved_constraint_names.insert(name.clone()) {
-                return MutationResult::conflict(format!(
+                return Err(MutationResult::conflict(format!(
                     "constraint '{}' is copied more than once",
                     name
-                ));
+                )));
             }
         }
-        for (name, _) in &partition_foreign_keys {
+        for (name, _) in partition_foreign_keys {
             if !reserved_constraint_names.insert(name.clone()) {
-                return MutationResult::conflict(format!(
+                return Err(MutationResult::conflict(format!(
                     "constraint '{}' is inherited more than once",
                     name
-                ));
+                )));
             }
         }
         let primary_key_name = create
@@ -1197,15 +1686,18 @@ impl AnalysisState {
         if let Some(name) = &primary_key_constraint_name
             && !reserved_constraint_names.insert(name.clone())
         {
-            return MutationResult::conflict(format!(
+            return Err(MutationResult::conflict(format!(
                 "constraint '{}' is specified more than once",
                 name
-            ));
+            )));
         }
         if let Some(name) = &primary_key_constraint_name {
             let index_id = ObjectId::new(&create.id.schema, name);
             if self.relation_namespace_is_taken(&index_id) {
-                return MutationResult::conflict(format!("relation '{}' already exists", index_id));
+                return Err(MutationResult::conflict(format!(
+                    "relation '{}' already exists",
+                    index_id
+                )));
             }
             reserved_index_ids.insert(index_id);
         }
@@ -1224,6 +1716,7 @@ impl AnalysisState {
                 if let TableConstraintFact::Unique {
                     constraint_name,
                     columns,
+                    ..
                 } = constraint
                 {
                     Some((constraint_name.clone(), columns.clone()))
@@ -1245,14 +1738,17 @@ impl AnalysisState {
                 .name
             });
             if !reserved_constraint_names.insert(name.clone()) {
-                return MutationResult::conflict(format!(
+                return Err(MutationResult::conflict(format!(
                     "constraint '{}' is specified more than once",
                     name
-                ));
+                )));
             }
             let index_id = ObjectId::new(&create.id.schema, &name);
             if self.relation_namespace_is_taken(&index_id) {
-                return MutationResult::conflict(format!("relation '{}' already exists", index_id));
+                return Err(MutationResult::conflict(format!(
+                    "relation '{}' already exists",
+                    index_id
+                )));
             }
             reserved_index_ids.insert(index_id);
             unique_constraint_names.push((name, columns.clone()));
@@ -1270,10 +1766,10 @@ impl AnalysisState {
                 )
             });
             if !reserved_constraint_names.insert(name.clone()) {
-                return MutationResult::conflict(format!(
+                return Err(MutationResult::conflict(format!(
                     "constraint '{}' is specified more than once",
                     name
-                ));
+                )));
             }
             foreign_key_constraint_names.push(name);
         }
@@ -1345,18 +1841,18 @@ impl AnalysisState {
                 {
                     continue;
                 }
-                return MutationResult::conflict(format!(
+                return Err(MutationResult::conflict(format!(
                     "constraint '{}' is specified more than once",
                     name
-                ));
+                )));
             }
             let backing_index = if matches!(&kind, ConstraintKind::Exclusion) {
                 let index_id = ObjectId::new(&create.id.schema, &name);
                 if self.relation_namespace_is_taken(&index_id) {
-                    return MutationResult::conflict(format!(
+                    return Err(MutationResult::conflict(format!(
                         "relation '{}' already exists",
                         index_id
-                    ));
+                    )));
                 }
                 reserved_index_ids.insert(index_id.clone());
                 Some(index_id)
@@ -1409,13 +1905,42 @@ impl AnalysisState {
             }
             like_index_plans.push((index_id, index_kind, constraint));
         }
+        Ok(CreateTableReservations {
+            resolved_persistence,
+            implicit_sequences,
+            primary_key_constraint_name,
+            unique_constraint_names,
+            foreign_key_constraint_names,
+            inline_constraint_names,
+            like_index_plans,
+        })
+    }
 
+    /// Phase 5: Materializes and inserts the new `RelationState` into the local relation overlay.
+    fn materialize_create_table_relation(
+        &mut self,
+        create: &CreateTable,
+        sources: &mut CreateTableSources,
+        reservations: &CreateTableReservations,
+    ) -> Result<(u64, Vec<String>), MutationResult> {
+        let inherited_columns = std::mem::take(&mut sources.inherited_columns);
+        let sources_complete = sources.sources_complete;
+        let like_identity_columns = &sources.like_identity_columns;
+        let inherited_generated_columns = std::mem::take(&mut sources.inherited_generated_columns);
+        let like_generated_columns = std::mem::take(&mut sources.like_generated_columns);
+        let like_extended_statistics = std::mem::take(&mut sources.like_extended_statistics);
+        let resolved_persistence = reservations.resolved_persistence.clone();
+        let implicit_sequences = &reservations.implicit_sequences;
         self.snapshot_relation(&create.id);
 
         self.snapshot_generation_counter();
         self.local.generation_counter += 1;
         let generation = self.local.generation_counter;
 
+        if let (Some(parent_id), Some(bound_str)) = (&create.partition_of, &create.partition_bound)
+        {
+            self.validate_partition_bound_for_parent(parent_id, &create.id, bound_str)?;
+        }
         let mut rel_state = RelationState::new(
             create.id.clone(),
             ObjectId::new("", &self.local.current_role),
@@ -1510,7 +2035,7 @@ impl AnalysisState {
             if let Some(ty) = &col.ty
                 && let Some(conflict) = self.check_declared_type(ty)
             {
-                return conflict;
+                return Err(conflict);
             }
             let is_pk = col.is_primary_key || pk_columns.contains(col.name.as_str());
             if (col.not_null || is_pk) && !not_null_columns.contains(&col.name) {
@@ -1620,7 +2145,7 @@ impl AnalysisState {
             );
         }
 
-        for (sequence_id, column_name, _, _) in &implicit_sequences {
+        for (sequence_id, column_name, _, _) in implicit_sequences {
             if let Some(column) = rel_state
                 .columns
                 .iter_mut()
@@ -1638,24 +2163,480 @@ impl AnalysisState {
         self.local
             .relations
             .insert(create.id.clone(), RelationOverlay::Present(rel_state));
+        Ok((generation, not_null_columns))
+    }
 
-        self.finish_create_table(
-            create,
-            generation,
-            not_null_columns,
+    /// Phase 6: Commits `LIKE` edges/constraints/indexes, implicit sequences, table constraints, and partition clones.
+    fn commit_create_table_constraints_indexes_and_edges(
+        &mut self,
+        create: &CreateTable,
+        sources: CreateTableSources,
+        reservations: CreateTableReservations,
+        effective_fk_target_columns: Vec<Vec<String>>,
+        not_null_columns: Vec<String>,
+        generation: u64,
+    ) -> MutationResult {
+        let CreateTableSources {
             like_dependency_edges,
             like_check_constraints,
-            like_index_plans,
+            partition_foreign_keys,
+            ..
+        } = sources;
+        let CreateTableReservations {
             implicit_sequences,
             primary_key_constraint_name,
             unique_constraint_names,
             foreign_key_constraint_names,
-            effective_fk_target_columns,
-            partition_foreign_keys,
             inline_constraint_names,
-        )
+            like_index_plans,
+            ..
+        } = reservations;
+        if !like_dependency_edges.is_empty() {
+            self.snapshot_graph();
+            for edge in like_dependency_edges {
+                self.local.graph.add_edge(edge);
+            }
+        }
+
+        for column in &create.columns {
+            let Some(expr) = &column.generated_expr else {
+                continue;
+            };
+            let Some(references) = expr.referenced_columns() else {
+                self.taint(EvidenceCode::UnsupportedSemantics, EvidenceScope::Statement);
+                continue;
+            };
+            self.snapshot_graph();
+            for depends_on_column in references {
+                self.local.graph.add_edge(DependencyEdge::new(
+                    create.id.clone(),
+                    create.id.clone(),
+                    DependencyKind::ColumnGeneratedFrom {
+                        column: column.name.clone(),
+                        depends_on_column,
+                    },
+                ));
+            }
+        }
+
+        for column in &not_null_columns {
+            self.register_not_null_constraint(&create.id, column);
+        }
+
+        for (name, columns, definition) in like_check_constraints {
+            self.snapshot_constraint(&create.id, &name);
+            self.local.constraints.insert(
+                (create.id.clone(), name.clone()),
+                ConstraintState {
+                    table_id: create.id.clone(),
+                    name: name.clone(),
+                    kind: ConstraintKind::Check,
+                    validated: true,
+                    definition: Some(definition),
+                    backing_index: None,
+                },
+            );
+            self.snapshot_graph();
+            self.local.graph.add_edge(DependencyEdge::new(
+                create.id.clone(),
+                create.id.clone(),
+                DependencyKind::ConstraintDependency {
+                    constraint_name: name,
+                    columns,
+                },
+            ));
+        }
+
+        for (index_id, index_kind, constraint) in like_index_plans {
+            self.snapshot_graph();
+            self.local.graph.add_edge(DependencyEdge::new(
+                index_id.clone(),
+                create.id.clone(),
+                index_kind,
+            ));
+            if let Some((kind, columns)) = constraint {
+                let constraint_name = index_id.name.clone();
+                self.snapshot_constraint(&create.id, &constraint_name);
+                self.local.constraints.insert(
+                    (create.id.clone(), constraint_name.clone()),
+                    ConstraintState {
+                        table_id: create.id.clone(),
+                        name: constraint_name.clone(),
+                        kind,
+                        validated: true,
+                        definition: None,
+                        backing_index: Some(index_id),
+                    },
+                );
+                self.snapshot_graph();
+                self.local.graph.add_edge(DependencyEdge::new(
+                    create.id.clone(),
+                    create.id.clone(),
+                    match kind {
+                        ConstraintKind::PrimaryKey | ConstraintKind::Unique => {
+                            DependencyKind::ConstraintOnRelation {
+                                constraint_name,
+                                columns,
+                                is_primary: matches!(kind, ConstraintKind::PrimaryKey),
+                            }
+                        }
+                        ConstraintKind::Exclusion => DependencyKind::ConstraintDependency {
+                            constraint_name,
+                            columns,
+                        },
+                        _ => unreachable!("LIKE INDEXES clones only index-backed constraints"),
+                    },
+                ));
+            }
+        }
+
+        for (sequence_id, column_name, kind, parameters) in implicit_sequences {
+            self.snapshot_sequence(&sequence_id);
+            self.snapshot_generation_counter();
+            self.local.generation_counter += 1;
+            let runtime =
+                crate::_internal::model::sequence::SequenceRuntime::fresh(parameters.start_value);
+            self.local.sequences.insert(
+                sequence_id.clone(),
+                SequenceOverlay::Present(SequenceState {
+                    id: sequence_id.clone(),
+                    owner: ObjectId::new("", &self.local.current_role),
+                    owned_by: Some((create.id.clone(), column_name.clone())),
+                    kind,
+                    parameters,
+                    runtime,
+                    runtime_exact: true,
+                    generation: self.local.generation_counter,
+                }),
+            );
+            self.snapshot_graph();
+            self.local.graph.add_edge(DependencyEdge::new(
+                sequence_id,
+                create.id.clone(),
+                DependencyKind::SequenceOwnedBy {
+                    column: column_name,
+                },
+            ));
+        }
+
+        if let Some(name) = primary_key_constraint_name.clone() {
+            let index_id = ObjectId::new(&create.id.schema, &name);
+            self.snapshot_constraint(&create.id, &name);
+            self.local.constraints.insert(
+                (create.id.clone(), name.clone()),
+                ConstraintState {
+                    table_id: create.id.clone(),
+                    name: name.clone(),
+                    kind: ConstraintKind::PrimaryKey,
+                    validated: true,
+                    definition: None,
+                    backing_index: Some(index_id.clone()),
+                },
+            );
+            let columns = create
+                .table_constraints
+                .iter()
+                .find_map(|constraint| match constraint {
+                    TableConstraintFact::PrimaryKey { columns, .. } => Some(columns.clone()),
+                    _ => None,
+                })
+                .unwrap_or_else(|| {
+                    create
+                        .columns
+                        .iter()
+                        .filter(|column| column.is_primary_key)
+                        .map(|column| column.name.clone())
+                        .collect()
+                });
+            self.snapshot_graph();
+            self.local.graph.add_edge(DependencyEdge::new(
+                index_id,
+                create.id.clone(),
+                Self::constraint_index_dependency(columns, true),
+            ));
+        }
+
+        for (name, columns) in unique_constraint_names {
+            let index_id = ObjectId::new(&create.id.schema, &name);
+            self.snapshot_constraint(&create.id, &name);
+            self.local.constraints.insert(
+                (create.id.clone(), name.clone()),
+                ConstraintState {
+                    table_id: create.id.clone(),
+                    name: name.clone(),
+                    kind: ConstraintKind::Unique,
+                    validated: true,
+                    definition: None,
+                    backing_index: Some(index_id.clone()),
+                },
+            );
+            self.snapshot_graph();
+            self.local.graph.add_edge(DependencyEdge::new(
+                index_id,
+                create.id.clone(),
+                Self::constraint_index_dependency(columns.clone(), true),
+            ));
+            self.local.graph.add_edge(DependencyEdge::new(
+                create.id.clone(),
+                create.id.clone(),
+                DependencyKind::ConstraintOnRelation {
+                    constraint_name: name,
+                    columns,
+                    is_primary: false,
+                },
+            ));
+        }
+
+        if let Some(parent_id) = &create.partition_of {
+            self.snapshot_graph();
+            self.local.graph.add_edge(DependencyEdge::new(
+                create.id.clone(),
+                parent_id.clone(),
+                DependencyKind::PartitionOf,
+            ));
+        }
+        for parent_id in &create.inherits {
+            self.snapshot_graph();
+            self.local.graph.add_edge(DependencyEdge::new(
+                create.id.clone(),
+                parent_id.clone(),
+                DependencyKind::InheritanceOf,
+            ));
+        }
+
+        if !create.foreign_keys.is_empty() {
+            self.snapshot_graph();
+        }
+
+        for ((fk, constraint_name), referenced_columns) in create
+            .foreign_keys
+            .iter()
+            .zip(foreign_key_constraint_names)
+            .zip(effective_fk_target_columns)
+        {
+            self.snapshot_constraint(&create.id, &constraint_name);
+            self.local.constraints.insert(
+                (create.id.clone(), constraint_name.clone()),
+                ConstraintState {
+                    table_id: create.id.clone(),
+                    name: constraint_name.clone(),
+                    kind: ConstraintKind::ForeignKey,
+                    validated: true,
+                    definition: None,
+                    backing_index: None,
+                },
+            );
+            if (fk.on_delete_cascade || fk.on_update_cascade)
+                && let Some(RelationOverlay::Present(rel)) =
+                    self.local.relations.get_mut(&create.id)
+            {
+                if fk.on_delete_cascade {
+                    rel.on_delete_cascade_fks.insert(constraint_name.clone());
+                }
+                if fk.on_update_cascade {
+                    rel.on_update_cascade_fks.insert(constraint_name.clone());
+                }
+            }
+            self.local.graph.add_edge(DependencyEdge::new(
+                create.id.clone(),
+                fk.to_table.clone(),
+                DependencyKind::ForeignKey {
+                    constraint_name: Some(constraint_name),
+                    from_columns: fk.from_columns.clone(),
+                    to_columns: referenced_columns,
+                    operator_evidence: None,
+                    from_generation: generation,
+                },
+            ));
+        }
+        for (constraint_name, edge) in partition_foreign_keys {
+            let (parent_is_cascade, parent_is_update_cascade) = match &edge.kind {
+                DependencyKind::ForeignKey {
+                    constraint_name: Some(parent_name),
+                    ..
+                } => match self.local.relations.get(&edge.dependent) {
+                    Some(RelationOverlay::Present(parent_rel)) => (
+                        parent_rel.on_delete_cascade_fks.contains(parent_name),
+                        parent_rel.on_update_cascade_fks.contains(parent_name),
+                    ),
+                    _ => (false, false),
+                },
+                _ => (false, false),
+            };
+            let DependencyKind::ForeignKey {
+                from_columns,
+                to_columns,
+                operator_evidence,
+                ..
+            } = edge.kind
+            else {
+                unreachable!("partition foreign-key plans contain only foreign keys")
+            };
+            self.snapshot_constraint(&create.id, &constraint_name);
+            self.local.constraints.insert(
+                (create.id.clone(), constraint_name.clone()),
+                ConstraintState {
+                    table_id: create.id.clone(),
+                    name: constraint_name.clone(),
+                    kind: ConstraintKind::ForeignKey,
+                    validated: true,
+                    definition: None,
+                    backing_index: None,
+                },
+            );
+            if (parent_is_cascade || parent_is_update_cascade)
+                && let Some(RelationOverlay::Present(rel)) =
+                    self.local.relations.get_mut(&create.id)
+            {
+                if parent_is_cascade {
+                    rel.on_delete_cascade_fks.insert(constraint_name.clone());
+                }
+                if parent_is_update_cascade {
+                    rel.on_update_cascade_fks.insert(constraint_name.clone());
+                }
+            }
+            self.snapshot_graph();
+            self.local.graph.add_edge(DependencyEdge::new(
+                create.id.clone(),
+                edge.referenced,
+                DependencyKind::ForeignKey {
+                    constraint_name: Some(constraint_name),
+                    from_columns,
+                    to_columns,
+                    operator_evidence,
+                    from_generation: generation,
+                },
+            ));
+        }
+        for (kind, name, definition, columns, columns_complete, backing_index) in
+            inline_constraint_names
+        {
+            self.snapshot_constraint(&create.id, &name);
+            self.local.constraints.insert(
+                (create.id.clone(), name.clone()),
+                ConstraintState {
+                    table_id: create.id.clone(),
+                    name: name.clone(),
+                    kind,
+                    validated: true,
+                    definition,
+                    backing_index: backing_index.clone(),
+                },
+            );
+            if let Some(index_id) = backing_index {
+                self.snapshot_graph();
+                self.local.graph.add_edge(DependencyEdge::new(
+                    index_id,
+                    create.id.clone(),
+                    DependencyKind::IndexOnRelation {
+                        definition: IndexDefinition {
+                            method: None,
+                            keys: index_keys(columns.clone()),
+                            included: index_keys(Vec::new()),
+                            expression_keys: 0,
+                            unique: false,
+                            nulls_not_distinct: Some(false),
+                            predicate: IndexPredicate::None,
+                            // An exclusion constraint's backing index shape is
+                            // not established from the constraint columns alone.
+                            unestablished: true,
+                            valid: true,
+                            ready: true,
+                            live: true,
+                        },
+                        dependency_columns: columns.clone(),
+                        dependency_columns_known: columns_complete,
+                        is_concurrent: false,
+                        is_immediate: true,
+                        eligibility_known: false,
+                    },
+                ));
+            }
+            if columns_complete {
+                self.snapshot_graph();
+                self.local.graph.add_edge(DependencyEdge::new(
+                    create.id.clone(),
+                    create.id.clone(),
+                    DependencyKind::ConstraintDependency {
+                        constraint_name: name,
+                        columns,
+                    },
+                ));
+            } else {
+                self.taint(
+                    EvidenceCode::CatalogCoverageIncomplete,
+                    EvidenceScope::Chain,
+                );
+            }
+        }
+        if let Some(name) = primary_key_constraint_name {
+            let columns = create
+                .table_constraints
+                .iter()
+                .find_map(|constraint| match constraint {
+                    TableConstraintFact::PrimaryKey { columns, .. } => Some(columns.clone()),
+                    _ => None,
+                })
+                .unwrap_or_else(|| {
+                    create
+                        .columns
+                        .iter()
+                        .filter(|column| column.is_primary_key)
+                        .map(|column| column.name.clone())
+                        .collect()
+                });
+            self.snapshot_graph();
+            self.local.graph.add_edge(DependencyEdge::new(
+                create.id.clone(),
+                create.id.clone(),
+                DependencyKind::ConstraintOnRelation {
+                    constraint_name: name,
+                    columns,
+                    is_primary: true,
+                },
+            ));
+        }
+        if let Some(parent) = &create.partition_of {
+            let generated_partition_constraint =
+                self.local
+                    .relations
+                    .get(&create.id)
+                    .and_then(|overlay| match overlay {
+                        RelationOverlay::Present(relation) => Some(relation),
+                        RelationOverlay::Dropped => None,
+                    })
+                    .and_then(|relation| {
+                        let bound = relation.partition_bound.as_deref()?;
+                        if bound.eq_ignore_ascii_case("DEFAULT") {
+                            self.synthesize_default_partition_constraint(parent)
+                        } else {
+                            let strategy = self.local.relations.get(parent).and_then(
+                                |overlay| match overlay {
+                                    RelationOverlay::Present(parent) => {
+                                        parent.partition_type.as_deref()
+                                    }
+                                    RelationOverlay::Dropped => None,
+                                },
+                            )?;
+                            let keys = self.partition_key_columns(parent)?;
+                            self.synthesize_partition_check(strategy, bound, &keys, relation)
+                        }
+                    });
+            if generated_partition_constraint.is_some()
+                && let Some(RelationOverlay::Present(relation)) =
+                    self.local.relations.get_mut(&create.id)
+            {
+                relation.partition_constraint = generated_partition_constraint;
+            }
+            let result = self.clone_row_triggers_to_partition(parent, &create.id);
+            debug_assert!(matches!(result, MutationResult::Applied));
+            if !matches!(result, MutationResult::Applied) {
+                return result;
+            }
+            // PostgreSQL creates and attaches the partition's indexes as part
+            // of creating the partition, not as a separate step.
+            self.ensure_partition_indexes_and_constraints(parent, &create.id);
+        }
+        MutationResult::Applied
     }
 }
-
-#[path = "create_table/finish.rs"]
-mod finish;

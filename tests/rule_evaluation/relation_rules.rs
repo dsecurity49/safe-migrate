@@ -475,18 +475,22 @@ fn test_rule_blocking_constraint_pk_and_unique() {
 
     let mut cache = crate::common::synced_cache();
 
-    cache.insert_baseline(
+    let mut rel = RelationState::new(
         object_id("public", "t"),
-        RelationState::new(
-            object_id("public", "t"),
-            ObjectId::new("public", "postgres"),
-            0,
-            Some(500_000),
-            RelationKind::Table,
-            Persistence::Permanent,
-            0,
-        ),
+        ObjectId::new("public", "postgres"),
+        0,
+        Some(500_000),
+        RelationKind::Table,
+        Persistence::Permanent,
+        0,
     );
+    rel.columns.push(Column::migration_created(
+        "id".into(),
+        Some("integer".into()),
+        false,
+        None,
+    ));
+    cache.insert_baseline(object_id("public", "t"), rel);
 
     let mut state = AnalysisState::new(cache);
 
@@ -967,7 +971,21 @@ fn reindex_of_an_exclusion_backing_index_is_not_flagged() {
 #[test]
 fn exclude_constraint_recipe_does_not_recommend_using_index() {
     let engine = setup_engine();
-    let cache = cache_with_table("public", "bookings", Some(500_000));
+    let mut cache = cache_with_table("public", "bookings", Some(500_000));
+    if let Some(rel) = cache.relations.get_mut(&object_id("public", "bookings")) {
+        rel.columns.push(Column::migration_created(
+            "room".into(),
+            Some("integer".into()),
+            true,
+            None,
+        ));
+        rel.columns.push(Column::migration_created(
+            "during".into(),
+            Some("tsrange".into()),
+            true,
+            None,
+        ));
+    }
     let mut state = AnalysisState::new(cache);
     let v = engine
         .analyze(
@@ -990,7 +1008,15 @@ fn exclude_constraint_recipe_does_not_recommend_using_index() {
 #[test]
 fn unique_constraint_recipe_still_recommends_using_index() {
     let engine = setup_engine();
-    let cache = cache_with_table("public", "bookings", Some(500_000));
+    let mut cache = cache_with_table("public", "bookings", Some(500_000));
+    if let Some(rel) = cache.relations.get_mut(&object_id("public", "bookings")) {
+        rel.columns.push(Column::migration_created(
+            "room".into(),
+            Some("integer".into()),
+            true,
+            None,
+        ));
+    }
     let mut state = AnalysisState::new(cache);
     let v = engine
         .analyze("ALTER TABLE bookings ADD UNIQUE (room);", &mut state)
@@ -2126,5 +2152,317 @@ fn set_persistence_and_stored_set_expression_predict_table_rewrite() {
         rewrites.len(),
         2,
         "both SET UNLOGGED and stored SET EXPRESSION on large table must emit lock-risk table rewrite findings: {violations:?}"
+    );
+}
+
+#[test]
+fn static_validation_rejects_invalid_reloptions_tablespaces_constraints_comments_and_defaults() {
+    let engine = setup_engine();
+    let mut cache = crate::common::synced_cache();
+    cache.pg_version_num = Some(180_000);
+    cache.database_default_tablespace = Some("pg_default".to_string());
+
+    let setup_sql = "
+        CREATE TABLE users (id bigint PRIMARY KEY, email text);
+        CREATE TABLE orders (id bigint PRIMARY KEY, user_id bigint, amount numeric);
+        CREATE INDEX idx_users_email ON users (email);
+    ";
+
+    let assert_conflicts = |sql: &str, needle: &str| {
+        let mut state = AnalysisState::new(cache.clone());
+        state.baseline_available = true;
+        let full = format!("{setup_sql}\n{sql}");
+        let violations = engine.analyze(&full, &mut state).unwrap();
+        assert!(
+            violations
+                .iter()
+                .any(|v| v.rule_id == "chain-conflict" && v.reason.contains(needle)),
+            "expected chain-conflict containing {needle:?} for `{sql}`, got: {violations:?}"
+        );
+    };
+
+    // Reloptions on CREATE TABLE, CREATE INDEX, CREATE VIEW (PG 18)
+    assert_conflicts(
+        "CREATE TABLE bad_relopt (a int) WITH (fillfactor = 5);",
+        "invalid value for parameter",
+    );
+    assert_conflicts(
+        "CREATE INDEX bad_idx_ff ON users (id) WITH (fillfactor = 5);",
+        "invalid value for parameter",
+    );
+    assert_conflicts(
+        "CREATE INDEX bad_idx_opt ON users (id) WITH (no_such_opt = 1);",
+        "unrecognized parameter",
+    );
+    assert_conflicts(
+        "CREATE VIEW bad_view_opt WITH (no_such_opt = true) AS SELECT id FROM users;",
+        "unrecognized parameter",
+    );
+
+    // Unknown tablespace on CREATE INDEX and ALTER INDEX
+    assert_conflicts(
+        "CREATE INDEX bad_idx_ts ON users (id) TABLESPACE no_such_ts;",
+        "tablespace 'no_such_ts' does not exist",
+    );
+    assert_conflicts(
+        "ALTER INDEX idx_users_email SET TABLESPACE no_such_ts;",
+        "tablespace 'no_such_ts' does not exist",
+    );
+
+    // CHECK constraint subquery, DEFERRABLE, and ALTER CONSTRAINT ... ENFORCED on CHECK
+    assert_conflicts(
+        "ALTER TABLE orders ADD CONSTRAINT ck_sub CHECK (user_id IN (SELECT id FROM users));",
+        "cannot use subquery in check constraint",
+    );
+    assert_conflicts(
+        "ALTER TABLE orders ADD CONSTRAINT ck_def CHECK (amount >= 0) DEFERRABLE;",
+        "CHECK constraints cannot be marked DEFERRABLE",
+    );
+    assert_conflicts(
+        "ALTER TABLE orders ADD CONSTRAINT ck_ne CHECK (amount > 0) NOT ENFORCED;
+         ALTER TABLE orders ALTER CONSTRAINT ck_ne ENFORCED;",
+        "cannot alter enforceability of constraint",
+    );
+
+    // ADD COLUMN DEFAULT nextval() missing sequence and unknown function
+    assert_conflicts(
+        "ALTER TABLE users ADD COLUMN seq_col bigint DEFAULT nextval('no_such_seq');",
+        "does not exist",
+    );
+    assert_conflicts(
+        "ALTER TABLE users ADD COLUMN fn_col int DEFAULT no_such_func_xyz();",
+        "function no_such_func_xyz() does not exist",
+    );
+
+    // COMMENT ON missing column and missing schema
+    assert_conflicts(
+        "COMMENT ON COLUMN users.no_such_col IS 'bad';",
+        "column \"no_such_col\"",
+    );
+    assert_conflicts(
+        "COMMENT ON SCHEMA no_such_schema IS 'bad';",
+        "schema \"no_such_schema\" does not exist",
+    );
+
+    // Composite type duplicate attribute and CREATE FUNCTION unknown parameter type
+    assert_conflicts(
+        "CREATE TYPE dup_comp AS (a int, a text);",
+        "specified more than once",
+    );
+    assert_conflicts(
+        "CREATE FUNCTION bad_fn(no_such_type) RETURNS int LANGUAGE sql AS 'SELECT 1';",
+        "type \"no_such_type\" does not exist",
+    );
+
+    // ARRAY[...] default must not false-positive as an unknown function
+    let mut state = AnalysisState::new(cache.clone());
+    state.baseline_available = true;
+    let ok_violations = engine
+        .analyze(
+            &format!("{setup_sql}\nALTER TABLE users ADD COLUMN tags int[] DEFAULT ARRAY[1,2,3];"),
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        !ok_violations.iter().any(|v| v.rule_id == "chain-conflict"),
+        "ARRAY[...] default must not trigger chain-conflict: {ok_violations:?}"
+    );
+}
+
+#[test]
+fn adversarial_qa_wave1_to_wave4_regressions() {
+    let engine = setup_engine();
+    let mut cache = crate::common::synced_cache();
+    cache.pg_version_num = Some(180_000);
+    cache.database_default_tablespace = Some("pg_default".to_string());
+
+    let setup = "
+        CREATE DOMAIN nn_dom AS text NOT NULL;
+        CREATE TABLE users (id bigint PRIMARY KEY, email text, bio text DEFAULT 'hi', meta jsonb);
+        CREATE INDEX idx_users_meta_gin ON users USING gin (meta);
+        CREATE TABLE orders (id bigint PRIMARY KEY, amount numeric, CONSTRAINT orders_amt_ck CHECK (amount >= 0));
+        CREATE TABLE part_list (id int NOT NULL, region text NOT NULL) PARTITION BY LIST (region);
+        CREATE TABLE part_list_us PARTITION OF part_list FOR VALUES IN ('us');
+        ALTER TABLE users ENABLE ROW LEVEL SECURITY;
+        CREATE POLICY p_perm ON users FOR SELECT USING (true);
+        CREATE POLICY p_rest ON users AS RESTRICTIVE FOR SELECT USING (id > 0);
+    ";
+
+    // QA-01: NOT NULL domain ADD COLUMN triggers rewrite warning
+    {
+        let mut state = AnalysisState::new(cache.clone());
+        state.baseline_available = true;
+        let v = engine
+            .analyze(
+                &format!("{setup}\nALTER TABLE users ADD COLUMN c nn_dom DEFAULT 'ok';"),
+                &mut state,
+            )
+            .unwrap();
+        assert!(
+            v.iter().any(|x| x.rule_id == "size-aware-add-column"),
+            "NOT NULL domain ADD COLUMN must flag rewrite: {v:?}"
+        );
+    }
+
+    // QA-02: DROP POLICY on RLS-enabled table with multiple policies still warns (may leave only RESTRICTIVE)
+    {
+        let mut state = AnalysisState::new(cache.clone());
+        state.baseline_available = true;
+        let v = engine
+            .analyze(
+                &format!("{setup}\nDROP POLICY p_perm ON users;"),
+                &mut state,
+            )
+            .unwrap();
+        assert!(
+            v.iter().any(|x| x.rule_id == "overbroad-grant"),
+            "DROP POLICY on RLS-enabled table must warn: {v:?}"
+        );
+    }
+
+    // QA-03, QA-04, QA-06, QA-13, QA-14, QA-15 conflicts
+    let assert_conflict = |sql: &str, needle: &str| {
+        let mut state = AnalysisState::new(cache.clone());
+        state.baseline_available = true;
+        let v = engine
+            .analyze(&format!("{setup}\n{sql}"), &mut state)
+            .unwrap();
+        assert!(
+            v.iter()
+                .any(|x| x.rule_id == "chain-conflict" && x.reason.contains(needle)),
+            "expected chain-conflict containing {needle:?} for `{sql}`, got: {v:?}"
+        );
+    };
+    assert_conflict(
+        "ALTER TABLE users ALTER COLUMN bio TYPE int USING 1;",
+        "cannot be cast automatically",
+    );
+    assert_conflict(
+        "ALTER TABLE users ADD COLUMN bad no_such_type_xyz;",
+        "does not exist",
+    );
+    assert_conflict(
+        "ALTER TABLE users ALTER COLUMN meta TYPE json;",
+        "no default operator class",
+    );
+    assert_conflict(
+        "ALTER TABLE users ADD COLUMN c int DEFAULT id;",
+        "column reference",
+    );
+    assert_conflict(
+        "ALTER TABLE users ADD COLUMN c int DEFAULT (SELECT max(id) FROM orders);",
+        "subquery",
+    );
+    assert_conflict(
+        "ALTER TABLE part_list_us ALTER COLUMN region TYPE varchar(10);",
+        "cannot alter inherited column",
+    );
+    assert_conflict(
+        "ALTER TABLE part_list ADD CONSTRAINT ck CHECK (id > 0) NO INHERIT;",
+        "NO INHERIT",
+    );
+    assert_conflict(
+        "CREATE TEMP TABLE tp PARTITION OF part_list FOR VALUES IN ('eu');",
+        "temporary relation as partition",
+    );
+    assert_conflict(
+        "ALTER TABLE orders ALTER CONSTRAINT orders_amt_ck DEFERRABLE;",
+        "not a foreign key constraint",
+    );
+    assert_conflict(
+        "CREATE MATERIALIZED VIEW mv USING no_such_am AS SELECT 1;",
+        "access method",
+    );
+    assert_conflict(
+        "CREATE MATERIALIZED VIEW mv TABLESPACE no_such_ts AS SELECT 1;",
+        "tablespace",
+    );
+    assert_conflict(
+        "COMMENT ON TYPE no_such_type_xyz IS 'bad';",
+        "does not exist",
+    );
+
+    // QA-10: interval day is valid built-in type (no false conflict)
+    {
+        let mut state = AnalysisState::new(cache.clone());
+        state.baseline_available = true;
+        let v = engine
+            .analyze(
+                "CREATE TABLE iv (c interval); ALTER TABLE iv ALTER COLUMN c TYPE interval day;",
+                &mut state,
+            )
+            .unwrap();
+        assert!(
+            !v.iter().any(|x| x.rule_id == "chain-conflict"),
+            "interval day must not conflict: {v:?}"
+        );
+    }
+
+    // QA-11: STABLE pg_backend_pid() must not trigger volatile-default rewrite
+    {
+        let mut state = AnalysisState::new(cache.clone());
+        state.baseline_available = true;
+        let v = engine
+            .analyze(
+                &format!("{setup}\nALTER TABLE users ADD COLUMN pid int DEFAULT pg_backend_pid();"),
+                &mut state,
+            )
+            .unwrap();
+        assert!(
+            !v.iter().any(|x| x.rule_id == "volatile-default"),
+            "pg_backend_pid() is STABLE and must not trigger volatile-default: {v:?}"
+        );
+    }
+
+    // Wave 4: PG 14 version gates for UNIQUE NULLS NOT DISTINCT and PUBLICATION col list
+    {
+        let mut cache14 = cache.clone();
+        cache14.pg_version_num = Some(140_000);
+        let mut state = AnalysisState::new(cache14.clone());
+        state.baseline_available = true;
+        let v = engine
+            .analyze(&format!("{setup}\nALTER TABLE users ADD CONSTRAINT uq UNIQUE NULLS NOT DISTINCT (email);"), &mut state)
+            .unwrap();
+        assert!(
+            v.iter()
+                .any(|x| x.rule_id == "chain-conflict" && x.reason.contains("PostgreSQL 15")),
+            "PG 14 must reject ADD CONSTRAINT UNIQUE NULLS NOT DISTINCT: {v:?}"
+        );
+
+        let mut state2 = AnalysisState::new(cache14);
+        state2.baseline_available = true;
+        let v2 = engine
+            .analyze(
+                &format!("{setup}\nCREATE PUBLICATION p1 FOR TABLE users (id, email);"),
+                &mut state2,
+            )
+            .unwrap();
+        assert!(
+            v2.iter()
+                .any(|x| x.rule_id == "chain-conflict" && x.reason.contains("PostgreSQL 15")),
+            "PG 14 must reject publication column list: {v2:?}"
+        );
+    }
+}
+
+#[test]
+fn merge_returning_requires_pg17() {
+    let engine = setup_engine();
+    let mut cache = crate::common::synced_cache();
+    cache.pg_version_num = Some(160_000);
+    let mut state = AnalysisState::new(cache);
+    state.baseline_available = true;
+    let v = engine
+        .analyze(
+            "CREATE TABLE t_m (id int PRIMARY KEY, val text);
+             MERGE INTO t_m AS d USING (SELECT 1 AS id) AS s ON d.id = s.id
+             WHEN MATCHED THEN UPDATE SET val = 'x' RETURNING d.id;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        v.iter()
+            .any(|x| x.rule_id == "chain-conflict" && x.reason.contains("PostgreSQL 17")),
+        "PG 16 must reject MERGE ... RETURNING: {v:?}"
     );
 }

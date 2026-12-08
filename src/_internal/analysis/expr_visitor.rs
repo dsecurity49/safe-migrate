@@ -1,6 +1,12 @@
+//! SQL expression parser and AST-to-[`ExprIr`] converter.
+//!
+//! Converts `squawk_syntax` expression nodes and deparsed catalog expression strings (`pg_get_expr`)
+//! into [`ExprIr`] trees, and rewrites column references inside stored expressions when columns are renamed.
+
 use crate::_internal::analysis::expr_ir::ExprIr;
 use squawk_syntax::ast::{AstNode, Expr};
 
+/// Converts parsed SQL expressions into [`ExprIr`] and rewrites column names in deparsed SQL strings.
 pub(crate) struct ExprVisitor;
 
 impl ExprVisitor {
@@ -151,6 +157,8 @@ impl ExprVisitor {
         Self::parse_expression_list_inner(source, true)
     }
 
+    /// Parses `source` as the target list of a synthetic `SELECT` statement and converts each
+    /// target expression into [`ExprIr`], optionally rejecting expressions with opaque sentinels.
     fn parse_expression_list_inner(source: &str, reject_opaque: bool) -> Option<Vec<ExprIr>> {
         use squawk_syntax::ast::{SourceFile, Stmt};
         let parsed = SourceFile::parse(&format!("SELECT {source}"));
@@ -219,6 +227,8 @@ impl ExprVisitor {
             }
     }
 
+    /// Converts a `squawk_syntax` [`Expr`] node into an [`ExprIr`], using sentinel placeholders
+    /// for syntax shapes not yet modeled in detail.
     pub(crate) fn convert(expr: Expr) -> ExprIr {
         match expr {
             Expr::Literal(lit) => Self::convert_literal(lit),
@@ -309,6 +319,7 @@ impl ExprVisitor {
         ExprIr::FunctionCall { name, args }
     }
 
+    /// Converts a binary operator expression (`+`, `=`, `AND`, `IS DISTINCT FROM`, `::`, etc.) into [`ExprIr::BinaryOp`].
     fn convert_bin_expr(be: squawk_syntax::ast::BinExpr) -> ExprIr {
         let left = be
             .lhs()
@@ -469,11 +480,37 @@ impl ExprVisitor {
     }
 
     fn convert_postfix_expr(pe: squawk_syntax::ast::PostfixExpr) -> ExprIr {
-        let args = pe.expr().map(Self::convert).into_iter().collect();
-        ExprIr::FunctionCall {
-            name: "<postfix>".into(),
-            args,
+        use squawk_syntax::SyntaxKind;
+        let expr_node = pe.expr();
+        let expr_range = expr_node.as_ref().map(|e| e.syntax().text_range());
+        let mut has_isnull = false;
+        let mut has_notnull = false;
+        let mut op_tokens = String::new();
+        for elem in pe.syntax().children_with_tokens() {
+            if let Some(tok) = elem.into_token() {
+                if expr_range.is_some_and(|r| r.contains_range(tok.text_range()))
+                    || tok.kind().is_trivia()
+                {
+                    continue;
+                }
+                match tok.kind() {
+                    SyntaxKind::ISNULL_KW => has_isnull = true,
+                    SyntaxKind::NOTNULL_KW => has_notnull = true,
+                    _ => op_tokens.push_str(tok.text()),
+                }
+            }
         }
+        let name = if has_isnull {
+            "<isnull>".to_string()
+        } else if has_notnull {
+            "<notnull>".to_string()
+        } else if !op_tokens.trim().is_empty() {
+            format!("<postfix:{}>", op_tokens.trim().to_ascii_lowercase())
+        } else {
+            "<postfix>".to_string()
+        };
+        let args = expr_node.map(Self::convert).into_iter().collect();
+        ExprIr::FunctionCall { name, args }
     }
 }
 

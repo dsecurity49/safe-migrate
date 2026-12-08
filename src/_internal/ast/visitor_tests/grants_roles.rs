@@ -196,19 +196,38 @@ fn create_role_and_user_apply_postgresql_defaults() {
 }
 
 #[test]
-fn unsupported_create_role_options_are_not_silent_noops() {
-    for sql in [
-        "CREATE ROLE privileged SUPERUSER;",
-        "CREATE USER app CREATEDB;",
-        "CREATE ROLE member IN ROLE admins;",
-    ] {
-        let parsed = SourceFile::parse(sql);
-        let statement = parsed.tree().stmts().next().expect("statement");
-        assert!(
-            AstVisitor::extract(&statement).is_none(),
-            "unmodeled role option must use the opaque engine path: {sql}"
-        );
-    }
+fn create_role_user_and_group_extract_all_postgresql_options_and_reject_unknown_options() {
+    let Some(StatementFact::CreateRole(role)) = parse_and_extract_statement(
+        "CREATE ROLE privileged SUPERUSER CREATEDB CREATEROLE REPLICATION BYPASSRLS CONNECTION LIMIT 10 VALID UNTIL '2030-01-01' IN ROLE admins ROLE viewers ADMIN managers;",
+    ) else {
+        panic!("expected create role fact");
+    };
+    assert!(role.is_superuser);
+    assert!(role.can_create_db);
+    assert!(role.can_create_role);
+    assert!(role.can_replicate);
+    assert!(role.can_bypass_rls);
+    assert_eq!(role.connection_limit, Some(10));
+    assert_eq!(role.valid_until.as_deref(), Some("2030-01-01"));
+    assert_eq!(role.in_roles.len(), 1);
+    assert_eq!(role.role_members.len(), 1);
+    assert_eq!(role.admin_members.len(), 1);
+
+    let Some(StatementFact::CreateRole(group)) =
+        parse_and_extract_statement("CREATE GROUP backend_team;")
+    else {
+        panic!("expected create group fact");
+    };
+    assert_eq!(group.name, "backend_team");
+    assert!(!group.can_login);
+    assert!(group.inherits);
+
+    let parsed = SourceFile::parse("CREATE ROLE bad_opt NONSENSE_OPTION;");
+    let statement = parsed.tree().stmts().next().expect("statement");
+    assert!(
+        AstVisitor::extract(&statement).is_none(),
+        "unrecognized role option must still take the opaque engine path"
+    );
 }
 
 #[test]

@@ -124,6 +124,7 @@ fn test_create_table_preserves_inline_constraint_names() {
         TableConstraintFact::Unique {
             constraint_name: Some(name),
             columns,
+            ..
         } if name == "users_tenant_unique" && columns == &["tenant_id"]
     ));
 }
@@ -637,10 +638,10 @@ fn test_vacuum_with_table() {
     let facts = parse_and_extract_statement(sql);
     assert!(facts.is_some());
     match facts.unwrap() {
-        StatementFact::Vacuum { relation, is_full } => {
+        StatementFact::Vacuum { relations, is_full } => {
             assert!(is_full);
-            assert!(relation.is_some());
-            let rel = relation.unwrap();
+            assert_eq!(relations.len(), 1);
+            let rel = &relations[0];
             assert_eq!(rel.name.resolve(), "accounts");
             assert!(rel.schema.is_none());
         }
@@ -1106,6 +1107,7 @@ fn squawk_264_alter_constraint_and_using_wrappers_preserve_facts() {
                 [AlterTableActionFact::AlterConstraint {
                     name: Some(name),
                     deferrable: true,
+                    ..
                 }] if name == "events_parent_fk"
             )
     ));
@@ -1117,6 +1119,7 @@ fn squawk_264_alter_constraint_and_using_wrappers_preserve_facts() {
                 [AlterTableActionFact::AlterConstraint {
                     name: Some(name),
                     deferrable: false,
+                    ..
                 }] if name == "events_parent_fk"
             )
     ));

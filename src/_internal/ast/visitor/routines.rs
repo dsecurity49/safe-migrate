@@ -1,6 +1,14 @@
+//! AST extraction for functions and procedures (`CREATE/ALTER/DROP FUNCTION` and `PROCEDURE`).
+//!
+//! Parses parameter signatures, return types, routine options (`IMMUTABLE`/`STABLE`/`VOLATILE`,
+//! `SECURITY DEFINER`, `SET search_path`), and walks both SQL-standard `BEGIN ATOMIC` bodies
+//! and `LANGUAGE sql AS $$...$$` string bodies to record table, column, routine, and type dependencies.
+
 use super::*;
 
 impl AstVisitor {
+    /// Extracts a single function or procedure parameter's mode (`IN`, `OUT`, `INOUT`, `VARIADIC`),
+    /// name, data type, and default expression.
     pub(super) fn extract_param(
         param: &squawk_syntax::ast::Param,
     ) -> crate::_internal::analysis::facts::ParamFact {
@@ -32,6 +40,8 @@ impl AstVisitor {
         }
     }
 
+    /// Extracts a function's `RETURNS` clause, distinguishing `RETURNS TABLE (...)` from scalar
+    /// and `SETOF` return types.
     pub(super) fn extract_ret_type(
         ret: &squawk_syntax::ast::RetType,
     ) -> crate::_internal::analysis::facts::RetTypeFact {
@@ -52,6 +62,9 @@ impl AstVisitor {
                         identity_sequence: None,
                         generated_expr: None,
                         generated_expr_sql: None,
+                        collation: None,
+                        conflicting_nullability: false,
+                        unique_nulls_not_distinct: false,
                     })
                 })
                 .collect();
@@ -87,6 +100,8 @@ impl AstVisitor {
         }
     }
 
+    /// Parses a single `CREATE/ALTER FUNCTION` or `PROCEDURE` option clause (`LANGUAGE`, volatility,
+    /// `SECURITY DEFINER`, `STRICT`, `PARALLEL`, `COST`, `ROWS`, `SET`/`RESET`, `AS`, `SUPPORT`).
     pub(super) fn extract_func_option(
         opt: &squawk_syntax::ast::FuncOption,
     ) -> crate::_internal::analysis::facts::FuncOptionFact {
@@ -327,7 +342,13 @@ impl AstVisitor {
             if &ancestor == root {
                 break;
             }
+            if ast::OnClause::can_cast(ancestor.kind()) {
+                return false;
+            }
             if ast::FromClause::can_cast(ancestor.kind())
+                || ast::UsingClause::can_cast(ancestor.kind())
+                || ast::FromAlias::can_cast(ancestor.kind())
+                || ast::ConflictTarget::can_cast(ancestor.kind())
                 || ast::Type::can_cast(ancestor.kind())
                 || ast::FuncType::can_cast(ancestor.kind())
                 || ast::TableArgList::can_cast(ancestor.kind())
@@ -342,6 +363,8 @@ impl AstVisitor {
         false
     }
 
+    /// Infers the result type source of a routine's `RETURN` expression (literal, cast, table column,
+    /// parameter, or routine call) so return-type mismatches and column-type changes can be checked.
     fn infer_return_expr_fact(
         expr: ast::Expr,
         param_types: &std::collections::HashMap<String, String>,
@@ -462,6 +485,7 @@ impl AstVisitor {
         }
     }
 
+    /// Extracts table, column, routine, and type dependencies from a SQL-standard `BEGIN ATOMIC` routine body.
     pub(super) fn extract_routine_body_dependencies(
         body: Option<squawk_syntax::ast::RoutineBody>,
         params: &[crate::_internal::analysis::facts::ParamFact],
@@ -472,6 +496,8 @@ impl AstVisitor {
         Self::extract_routine_body_dependencies_from_syntax(body.syntax(), params, false)
     }
 
+    /// Walks a parsed routine body syntax tree to collect relation, column, routine, and cast-type
+    /// dependencies along with the final return expression.
     pub(super) fn extract_routine_body_dependencies_from_syntax(
         syntax: &squawk_syntax::SyntaxNode,
         params: &[crate::_internal::analysis::facts::ParamFact],
@@ -1443,6 +1469,8 @@ impl AstVisitor {
         }
     }
 
+    /// Parses a `LANGUAGE sql AS $$...$$` string body so PostgreSQL's creation-time SQL body
+    /// validation and dependency checks can be simulated when `check_function_bodies` is enabled.
     fn extract_sql_string_validation_dependencies(
         options: &[crate::_internal::analysis::facts::FuncOptionFact],
         params: &[crate::_internal::analysis::facts::ParamFact],
@@ -1482,6 +1510,7 @@ impl AstVisitor {
         )
     }
 
+    /// Extracts a `CREATE [OR REPLACE] FUNCTION` statement along with its body and validation dependencies.
     pub(super) fn extract_create_function(
         node: &squawk_syntax::ast::CreateFunction,
     ) -> Option<StatementFact> {
@@ -1521,6 +1550,7 @@ impl AstVisitor {
         ))
     }
 
+    /// Extracts an `ALTER FUNCTION` statement (rename, owner, schema, extension dependency, or option changes).
     pub(super) fn extract_alter_function(node: &ast::AlterFunction) -> Option<StatementFact> {
         let path = node.function_sig()?.function_name_ref()?.path_ref()?;
         let name = Self::path_ref_to_qualified_name(&path)?;
@@ -1575,6 +1605,7 @@ impl AstVisitor {
         ))
     }
 
+    /// Extracts a `DROP FUNCTION` statement and its target signatures.
     pub(super) fn extract_drop_function(
         node: &squawk_syntax::ast::DropFunction,
     ) -> Option<StatementFact> {
@@ -1604,6 +1635,7 @@ impl AstVisitor {
         ))
     }
 
+    /// Extracts a `CREATE [OR REPLACE] PROCEDURE` statement along with its body and validation dependencies.
     pub(super) fn extract_create_procedure(
         node: &squawk_syntax::ast::CreateProcedure,
     ) -> Option<StatementFact> {
@@ -1641,6 +1673,7 @@ impl AstVisitor {
         ))
     }
 
+    /// Extracts an `ALTER PROCEDURE` statement.
     pub(super) fn extract_alter_procedure(node: &ast::AlterProcedure) -> Option<StatementFact> {
         let path = node.procedure_sig()?.procedure_name_ref()?.path_ref()?;
         let name = Self::path_ref_to_qualified_name(&path)?;
@@ -1699,6 +1732,7 @@ impl AstVisitor {
         ))
     }
 
+    /// Extracts a `DROP PROCEDURE` statement and its target signatures.
     pub(super) fn extract_drop_procedure(
         node: &squawk_syntax::ast::DropProcedure,
     ) -> Option<StatementFact> {
@@ -1728,6 +1762,10 @@ impl AstVisitor {
         ))
     }
 
+    /// Extracts parameter types for `ALTER/DROP PROCEDURE` and `DROP FUNCTION`.
+    ///
+    /// When no parameter modes are written, marks parameters with `\0unmarked:` because PostgreSQL
+    /// matches unannotated procedure signatures against `OUT` parameters as well as `IN` parameters.
     pub(super) fn extract_procedure_signature_params(
         params: Option<ast::ParamList>,
     ) -> Vec<String> {
@@ -1751,6 +1789,8 @@ impl AstVisitor {
             .collect()
     }
 
+    /// Extracts the input parameter type list for a routine or aggregate signature (`OUT` parameters
+    /// are excluded because PostgreSQL routine identity depends only on input argument types).
     pub(super) fn extract_signature_params(params: Option<ast::ParamList>) -> Vec<String> {
         let Some(params) = params else {
             return vec!["\0omitted".to_string()];
@@ -1787,6 +1827,8 @@ impl AstVisitor {
             .unwrap_or_default()
     }
 
+    /// Returns `true` when an ordered-set aggregate writes `VARIADIC` on both sides of `ORDER BY`
+    /// with identical types, which PostgreSQL folds into a single variadic parameter in `pg_proc`.
     pub(super) fn folds_ordered_variadic(
         direct: &[squawk_syntax::ast::Param],
         ordered: &[squawk_syntax::ast::Param],

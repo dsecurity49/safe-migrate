@@ -1,3 +1,9 @@
+//! State transitions for functions and procedures (`CREATE/ALTER/DROP FUNCTION` and `PROCEDURE`).
+//!
+//! Validates parameter types and defaults, return-type compatibility on `CREATE OR REPLACE`,
+//! routine option combinations (`IMMUTABLE`/`STABLE`, `PARALLEL`, `COST`/`ROWS`, `SET` GUCs, `SUPPORT`),
+//! and SQL body dependencies.
+
 use super::{AnalysisState, MutationResult, ObjectLookup};
 use crate::_internal::analysis::evidence::{EvidenceCode, EvidenceScope};
 use crate::_internal::analysis::facts::{
@@ -54,6 +60,7 @@ pub(super) fn drop_command_for(kind: RoutineKind) -> &'static str {
 }
 
 impl AnalysisState {
+    /// Looks up a routine by its signature [`ObjectId`] and checks whether its [`RoutineKind`] satisfies `expected`.
     pub(super) fn routine_lookup(
         &self,
         id: &ObjectId,
@@ -479,6 +486,8 @@ impl AnalysisState {
         MutationResult::Applied
     }
 
+    /// Validates `CREATE/ALTER FUNCTION` and `PROCEDURE` option clauses, rejecting conflicting duplicate
+    /// options, invalid `COST`/`ROWS` values, and invalid `SET` GUC parameters.
     pub(super) fn validate_routine_options(
         &mut self,
         is_procedure: bool,
@@ -775,10 +784,109 @@ impl AnalysisState {
     }
 
     /// Create or replace a function, enforcing replacement identity rules.
+    pub(super) fn validate_input_parameter_default_order(
+        params: &[crate::_internal::analysis::facts::ParamFact],
+    ) -> Option<MutationResult> {
+        let mut seen_input_default = false;
+        for param in params {
+            if matches!(
+                param.mode,
+                ParamModeFact::In | ParamModeFact::InOut | ParamModeFact::Variadic
+            ) {
+                if param.default.is_some() {
+                    seen_input_default = true;
+                } else if seen_input_default {
+                    return Some(MutationResult::conflict(
+                        "input parameters after one with a default value must also have defaults"
+                            .to_string(),
+                    ));
+                }
+            }
+        }
+        None
+    }
+
     pub(super) fn apply_create_function(
         &mut self,
         function: &CreateFunctionMutation,
     ) -> MutationResult {
+        if let Some(conflict) = Self::validate_input_parameter_default_order(&function.params) {
+            return conflict;
+        }
+        if self.database_default_tablespace.is_some() {
+            for param in &function.params {
+                let raw = param.ty.trim();
+                let bare = raw.trim_end_matches("[]").trim();
+                let low = bare.to_ascii_lowercase();
+                let is_pseudo = matches!(
+                    low.as_str(),
+                    "any"
+                        | "anyelement"
+                        | "anyarray"
+                        | "anynonarray"
+                        | "anyenum"
+                        | "anyrange"
+                        | "anymultirange"
+                        | "anycompatible"
+                        | "anycompatiblearray"
+                        | "anycompatiblenonarray"
+                        | "anycompatiblerange"
+                        | "anycompatiblemultirange"
+                        | "cstring"
+                        | "internal"
+                        | "language_handler"
+                        | "fdw_handler"
+                        | "table_am_handler"
+                        | "index_am_handler"
+                        | "tsm_handler"
+                        | "record"
+                        | "trigger"
+                        | "event_trigger"
+                        | "pg_ddl_command"
+                        | "void"
+                        | "unknown"
+                        | "opaque"
+                        | "regclass"
+                        | "regtype"
+                        | "regproc"
+                        | "regprocedure"
+                        | "regoper"
+                        | "regoperator"
+                        | "regconfig"
+                        | "regdictionary"
+                        | "regnamespace"
+                        | "regrole"
+                        | "regcollation"
+                );
+                let is_row_type = {
+                    let (sch_opt, rel_name) = match bare.rsplit_once('.') {
+                        Some((s, n)) => {
+                            (Some(s.trim().trim_matches('"')), n.trim().trim_matches('"'))
+                        }
+                        None => (None, bare.trim_matches('"')),
+                    };
+                    if let Some(s) = sch_opt {
+                        self.local
+                            .relations
+                            .contains_key(&ObjectId::new(s, rel_name))
+                    } else {
+                        self.local.search_path.iter().any(|e| {
+                            e.name().is_some_and(|s| {
+                                self.local
+                                    .relations
+                                    .contains_key(&ObjectId::new(s, rel_name))
+                            })
+                        })
+                    }
+                };
+                if !is_pseudo && !is_row_type && !self.declared_type_resolves(raw) {
+                    return MutationResult::conflict(format!(
+                        "type \"{}\" does not exist",
+                        param.ty
+                    ));
+                }
+            }
+        }
         if let Err(result) = self.ensure_creation_target(&function.id) {
             return result;
         }
@@ -885,6 +993,23 @@ impl AnalysisState {
                 _ => None,
             })
             .unwrap_or_else(|| "sql".to_string());
+        if !matches!(
+            language.to_ascii_lowercase().as_str(),
+            "sql"
+                | "plpgsql"
+                | "c"
+                | "internal"
+                | "plpython3u"
+                | "plpythonu"
+                | "plperl"
+                | "plperlu"
+                | "pltcl"
+                | "pltclu"
+                | "plv8"
+                | "plrust"
+        ) {
+            return MutationResult::conflict(format!("language '{}' does not exist", language));
+        }
 
         if function.options.iter().any(Self::function_option_unmodeled) {
             self.taint(EvidenceCode::UnsupportedSemantics, EvidenceScope::Chain);
@@ -897,7 +1022,17 @@ impl AnalysisState {
                 existing.internal_type_owner.clone(),
                 Some(existing.owner.clone()),
             ),
-            _ => (None, None),
+            _ => {
+                if self.baseline_functions.contains(&function.id) {
+                    self.snapshot_baseline_set_rename(
+                        crate::_internal::analysis::transaction::BaselineSet::Functions,
+                        &function.id,
+                        &function.id,
+                    );
+                    self.baseline_functions.remove(&function.id);
+                }
+                (None, None)
+            }
         };
         let parameters = Self::routine_parameters(&function.params, function.return_type.as_ref());
         self.local.functions.insert(
@@ -1183,6 +1318,36 @@ impl AnalysisState {
             .collect()
     }
 
+    /// Returns the first active index whose expression key or predicate invokes `fn_id`.
+    pub(crate) fn index_depending_on_function(&self, fn_id: &ObjectId) -> Option<ObjectId> {
+        use crate::_internal::model::index::{IndexKeyKind, IndexPredicate};
+        let bare_fn = fn_id.name.split('(').next().unwrap_or(&fn_id.name);
+        self.local.graph.edges().iter().find_map(|e| {
+            if !self.dependency_edge_is_current(e) {
+                return None;
+            }
+            if let DependencyKind::IndexOnRelation { definition, .. } = &e.kind {
+                let in_keys = definition.keys.iter().any(|k| match &k.kind {
+                    IndexKeyKind::Expression(Some(expr))
+                    | IndexKeyKind::CatalogExpression(expr) => {
+                        expr.calls_function(&fn_id.schema, bare_fn)
+                    }
+                    _ => false,
+                });
+                let in_pred = match &definition.predicate {
+                    IndexPredicate::Parsed(expr) | IndexPredicate::Catalog(expr) => {
+                        expr.calls_function(&fn_id.schema, bare_fn)
+                    }
+                    _ => false,
+                };
+                if in_keys || in_pred {
+                    return Some(e.dependent.clone());
+                }
+            }
+            None
+        })
+    }
+
     /// Drop routines by identity, honoring dependencies and CASCADE.
     pub(super) fn apply_drop_function(
         &mut self,
@@ -1263,6 +1428,14 @@ impl AnalysisState {
                     // PostgreSQL created this routine as an internal part of a
                     // type (a range constructor) and refuses to drop it while
                     // that type exists.
+                    if !function.cascade
+                        && let Some(idx_id) = self.index_depending_on_function(&id)
+                    {
+                        return MutationResult::conflict(format!(
+                            "cannot drop function '{}' because index '{}' depends on it; use CASCADE",
+                            id, idx_id
+                        ));
+                    }
                     if let Some(owner) = self.routine_internal_type_owner(&id)
                         && self.type_is_present(owner)
                         && !self.co_dropped_objects.contains(owner)
@@ -1467,6 +1640,9 @@ impl AnalysisState {
         &mut self,
         procedure: &CreateProcedureMutation,
     ) -> MutationResult {
+        if let Some(conflict) = Self::validate_input_parameter_default_order(&procedure.params) {
+            return conflict;
+        }
         if let Err(result) = self.ensure_creation_target(&procedure.id) {
             return result;
         }
@@ -1555,6 +1731,18 @@ impl AnalysisState {
             self.taint(EvidenceCode::UnsupportedSemantics, EvidenceScope::Chain);
         }
 
+        if !matches!(
+            self.local.functions.get(&procedure.id),
+            Some(FunctionOverlay::Present(_))
+        ) && self.baseline_functions.contains(&procedure.id)
+        {
+            self.snapshot_baseline_set_rename(
+                crate::_internal::analysis::transaction::BaselineSet::Functions,
+                &procedure.id,
+                &procedure.id,
+            );
+            self.baseline_functions.remove(&procedure.id);
+        }
         let procedure_parameters = Self::routine_parameters(&procedure.params, None);
         let procedure_declares_outputs = procedure_parameters
             .iter()
@@ -1614,6 +1802,7 @@ impl AnalysisState {
         MutationResult::Applied
     }
 
+    /// Validates and applies `ALTER PROCEDURE` (rename, owner, schema, extension dependency, or option changes).
     pub(super) fn apply_alter_procedure(
         &mut self,
         procedure: &AlterProcedureMutation,
@@ -1713,6 +1902,7 @@ impl AnalysisState {
         MutationResult::Applied
     }
 
+    /// Validates and applies `DROP PROCEDURE`, enforcing `RESTRICT` vs. `CASCADE` across dependent routines.
     pub(super) fn apply_drop_procedure(
         &mut self,
         procedure: &DropProcedureMutation,

@@ -1652,8 +1652,18 @@ fn v12_0_and_v12_1_caches_coexist_under_major_v12_while_older_versions_fail() {
         "V12.0 cache must report partial (implicit-only) cast coverage"
     );
 
-    // 2. V12.1 cache (written by DbCacheVersioned::current) preserves full typed CastEntry records!
-    let v12_1 = DbCacheVersioned::current(cache);
+    // 2. V12.1 cache (5-field CacheExtensionV12_1) decodes cleanly!
+    let v12_1 = DbCacheVersioned::V12_1(
+        Box::new(cache.clone()),
+        CacheExtensionV12_1 {
+            casts: cache
+                .casts
+                .as_ref()
+                .map(|c| c.entries())
+                .unwrap_or_default(),
+            ..Default::default()
+        },
+    );
     assert_eq!(v12_1.format_version(), 12);
     assert_eq!(v12_1.minor_version(), 1);
     let bytes_12_1 = bincode::serde::encode_to_vec(&v12_1, config).unwrap();
@@ -1662,6 +1672,18 @@ fn v12_0_and_v12_1_caches_coexist_under_major_v12_while_older_versions_fail() {
         .0;
     assert_eq!(decoded_12_1.format_version(), 12);
     assert_eq!(decoded_12_1.minor_version(), 1);
+    assert!(decoded_12_1.into_cache().is_ok());
+
+    // 3. V12.2 cache (written by DbCacheVersioned::current) preserves full typed CastEntry records and V12.2 extensions!
+    let v12_1 = DbCacheVersioned::current(cache);
+    assert_eq!(v12_1.format_version(), 12);
+    assert_eq!(v12_1.minor_version(), 2);
+    let bytes_12_1 = bincode::serde::encode_to_vec(&v12_1, config).unwrap();
+    let decoded_12_1: DbCacheVersioned = bincode::serde::decode_from_slice(&bytes_12_1, config)
+        .unwrap()
+        .0;
+    assert_eq!(decoded_12_1.format_version(), 12);
+    assert_eq!(decoded_12_1.minor_version(), 2);
     let hydrated_12_1 = decoded_12_1
         .into_cache()
         .expect("V12.1 must decode cleanly");

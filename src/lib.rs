@@ -31,8 +31,6 @@ pub(crate) mod _internal {
     pub(crate) mod sync;
 
     #[cfg(test)]
-    pub(crate) mod sync_tests;
-    #[cfg(test)]
     pub(crate) mod test_support;
 }
 

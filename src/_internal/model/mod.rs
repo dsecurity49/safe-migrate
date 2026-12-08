@@ -1,3 +1,6 @@
+//! In-memory PostgreSQL catalog domain models (relations, columns, constraints, indexes, types,
+//! routines, sequences, roles, triggers, publications, extensions, collations, casts, and opclasses).
+
 pub(crate) mod aggregate;
 pub(crate) mod aggregate_fallback;
 pub(crate) mod builtin_routine;

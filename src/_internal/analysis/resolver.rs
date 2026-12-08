@@ -1,3 +1,9 @@
+//! Schema and overload resolution pass that converts syntax-level [`StatementFact`]s into [`Mutation`]s.
+//!
+//! Binds unqualified table, view, index, type, sequence, statistics, and routine names against
+//! the active PostgreSQL `search_path` (including `pg_temp` and implicit `pg_catalog`) and
+//! normalizes routine parameter signatures before the state machine applies each mutation.
+
 use crate::_internal::analysis::facts::StatementFact;
 use crate::_internal::analysis::mutations::{Mutation, OpaqueMutation};
 use crate::_internal::analysis::namespace::{SearchPathEntry, temp_object_id};
@@ -9,18 +15,22 @@ use crate::_internal::report::violations::ObjectKind;
 
 mod extension;
 mod relation;
-mod relation_aux;
 mod replication;
 mod routine;
 mod schema;
 mod security;
 mod sequence;
 mod session;
+mod triggers_policies;
 mod types;
+mod views;
 
+/// Resolves syntax-level [`StatementFact`]s into state-machine [`Mutation`]s using the current catalog state and `search_path`.
 pub(crate) struct Resolver;
 
 impl Resolver {
+    /// Resolves the target schema for a newly created object: uses an explicit schema if written,
+    /// otherwise selects the first existing schema on the active `search_path`.
     fn resolve_creation_name(name: &QualifiedName, state: &AnalysisState) -> ObjectId {
         if let Some(schema) = &name.schema {
             return ObjectId::new(schema.resolve(), name.name.resolve());
@@ -60,6 +70,8 @@ impl Resolver {
         }
     }
 
+    /// Resolves an existing object name by walking the namespace's effective search path and
+    /// returning the first schema where `present` holds, or falling back to the first search-path entry.
     fn resolve_in_namespace(
         name: &QualifiedName,
         object_name: String,
@@ -94,6 +106,7 @@ impl Resolver {
         id
     }
 
+    /// Resolves an extended statistics object name across the active search path.
     pub(super) fn resolve_statistics_lookup_name(
         name: &QualifiedName,
         state: &AnalysisState,
@@ -107,6 +120,7 @@ impl Resolver {
         )
     }
 
+    /// Normalizes a cast source or target type to its canonical `schema.type` identity.
     pub(super) fn resolve_cast_type_identity(raw: &str, state: &AnalysisState) -> String {
         if let Some(id) = state.resolve_type_reference(raw) {
             return id.to_string();
@@ -114,6 +128,7 @@ impl Resolver {
         Self::normalize_function_arg_type(raw, state.builtin_types()).render()
     }
 
+    /// Resolves a table, view, materialized view, sequence, or index lookup name across `relation_search_path`.
     fn resolve_relation_lookup_name(name: &QualifiedName, state: &AnalysisState) -> ObjectId {
         Self::resolve_in_namespace(
             name,
@@ -142,6 +157,8 @@ impl Resolver {
         })
     }
 
+    /// Resolves a data type or domain lookup name across `relation_search_path`, routing array types (`T[]`)
+    /// through their element type.
     fn resolve_type_lookup_name(name: &QualifiedName, state: &AnalysisState) -> ObjectId {
         if name.schema.is_none() {
             // An array type is never independently addressable: it resolves
@@ -179,6 +196,7 @@ impl Resolver {
         )
     }
 
+    /// Resolves a routine signature (`name(arg_types)`) across `routine_search_path` without filtering by routine kind.
     pub(super) fn resolve_routine_lookup_name(
         name: &QualifiedName,
         params: &[String],
@@ -187,6 +205,11 @@ impl Resolver {
         Self::resolve_routine_lookup_name_filtered(name, params, state, |_| true)
     }
 
+    /// Resolves a routine lookup signature filtered by expected `RoutineKind` (for example,
+    /// excluding procedures in `ALTER/DROP FUNCTION` or requiring procedures in `ALTER/DROP PROCEDURE`).
+    ///
+    /// Also handles omitted argument lists (`DROP FUNCTION foo`) and unmarked procedure parameter lists
+    /// that may match `OUT` parameters in PostgreSQL.
     pub(super) fn resolve_routine_lookup_name_filtered(
         name: &QualifiedName,
         params: &[String],
@@ -338,6 +361,7 @@ impl Resolver {
         input_resolved
     }
 
+    /// Resolves an index referenced by `ADD CONSTRAINT ... USING INDEX` or `CLUSTER ON` into the table's schema.
     fn resolve_constraint_index_name(name: &QualifiedName, table: &ObjectId) -> ObjectId {
         let schema = name
             .schema
@@ -347,6 +371,8 @@ impl Resolver {
         ObjectId::new(schema, name.name.resolve())
     }
 
+    /// Builds the canonical `schema.name(arg_types)` [`ObjectId`] for a routine being created,
+    /// excluding `OUT` parameters from the identity signature.
     fn resolve_function_id(
         name: &QualifiedName,
         params: &[crate::_internal::analysis::facts::ParamFact],
@@ -367,6 +393,7 @@ impl Resolver {
         Self::resolve_function_id_by_sig(&base_id, &sig, state)
     }
 
+    /// Normalizes each comma-separated argument type in `sig` and appends `({normalized_sig})` to `base_id`.
     fn resolve_function_id_by_sig(
         base_id: &ObjectId,
         sig: &str,
@@ -402,6 +429,7 @@ impl Resolver {
         identity.render()
     }
 
+    /// Parses a SQL parameter type string into its canonical [`TypeIdentity`] (for example, `int` -> `integer`).
     pub(crate) fn normalize_function_arg_type(
         raw: &str,
         catalogue: &BuiltinTypeCatalogue,
@@ -425,6 +453,25 @@ impl Resolver {
                     *if_not_exists,
                     authorization,
                 ));
+            }
+            StatementFact::CommentOnRelation { target } => {
+                mutations.push(Mutation::CommentOnRelation {
+                    target: Self::resolve_relation_lookup_name(target, state),
+                });
+            }
+            StatementFact::CommentOnColumn { relation, column } => {
+                mutations.push(Mutation::CommentOnColumn {
+                    target: Self::resolve_relation_lookup_name(relation, state),
+                    column: column.clone(),
+                });
+            }
+            StatementFact::CommentOnSchema { schema } => {
+                mutations.push(Mutation::CommentOnSchema {
+                    schema: schema.clone(),
+                });
+            }
+            StatementFact::CommentOnType { ty } => {
+                mutations.push(Mutation::CommentOnType { ty: ty.clone() });
             }
             StatementFact::SchemaNeutralNoop => mutations.push(Mutation::NoStateChange {
                 reason: "metadata outside the modeled schema state",
@@ -469,6 +516,8 @@ impl Resolver {
                 select_source,
                 select_outputs,
                 select_projection_complete,
+                tablespace,
+                options,
             } => {
                 mutations.push(Self::resolve_create_table(
                     name,
@@ -490,6 +539,8 @@ impl Resolver {
                     select_source,
                     select_outputs,
                     *select_projection_complete,
+                    tablespace,
+                    options,
                     state,
                 ));
             }
@@ -607,6 +658,8 @@ impl Resolver {
                 key_opclasses,
                 key_collations,
                 included_columns,
+                tablespace,
+                options,
             } => {
                 mutations.push(Self::resolve_create_index(
                     name,
@@ -624,6 +677,8 @@ impl Resolver {
                     key_opclasses,
                     key_collations,
                     included_columns,
+                    tablespace,
+                    options,
                     state,
                 ));
             }
@@ -632,6 +687,9 @@ impl Resolver {
                 table,
                 permissive,
                 command,
+                roles,
+                using_columns,
+                check_columns,
                 semantics_complete,
             } => {
                 mutations.push(Self::resolve_create_policy(
@@ -639,25 +697,55 @@ impl Resolver {
                     table,
                     *permissive,
                     command,
+                    roles,
+                    using_columns,
+                    check_columns,
                     *semantics_complete,
                     state,
                 ));
+            }
+            StatementFact::AlterPolicy(fact) => {
+                mutations.push(Self::resolve_alter_policy(fact, state));
             }
             StatementFact::DropPolicy {
                 name,
                 table,
                 if_exists,
+                cascade,
             } => {
-                mutations.push(Self::resolve_drop_policy(name, table, *if_exists, state));
+                mutations.push(Self::resolve_drop_policy(
+                    name, table, *if_exists, *cascade, state,
+                ));
+            }
+            StatementFact::CreateRule(fact) => {
+                mutations.push(Self::resolve_create_rule(fact, state));
+            }
+            StatementFact::AlterRule(fact) => {
+                mutations.push(Self::resolve_alter_rule(fact, state));
+            }
+            StatementFact::DropRule(fact) => {
+                mutations.push(Self::resolve_drop_rule(fact, state));
             }
             StatementFact::CreateTrigger {
                 name,
                 table,
                 function,
                 row_level,
+                timing_event_mask,
+                or_replace,
+                update_of_columns,
+                when_columns,
             } => {
                 mutations.push(Self::resolve_create_trigger(
-                    name, table, function, *row_level, state,
+                    name,
+                    table,
+                    function,
+                    *row_level,
+                    *timing_event_mask,
+                    *or_replace,
+                    update_of_columns,
+                    when_columns,
+                    state,
                 ));
             }
             StatementFact::DropTrigger {
@@ -670,8 +758,8 @@ impl Resolver {
             StatementFact::AlterTrigger {
                 name,
                 table,
-                new_name,
-            } => mutations.push(Self::resolve_alter_trigger(name, table, new_name, state)),
+                action,
+            } => mutations.push(Self::resolve_alter_trigger(name, table, action, state)),
             StatementFact::AlterIndex {
                 name,
                 if_exists,
@@ -864,8 +952,14 @@ impl Resolver {
             }
             StatementFact::OpaqueBlock => mutations.push(Mutation::Opaque(OpaqueMutation::DoBlock)),
             StatementFact::Execute => mutations.push(Mutation::Opaque(OpaqueMutation::Execute)),
-            StatementFact::Vacuum { relation, is_full } => {
-                mutations.push(Self::resolve_vacuum(relation.as_ref(), *is_full, state))
+            StatementFact::Vacuum { relations, is_full } => {
+                if relations.is_empty() {
+                    mutations.push(Self::resolve_vacuum(None, *is_full, state));
+                } else {
+                    for rel in relations {
+                        mutations.push(Self::resolve_vacuum(Some(rel), *is_full, state));
+                    }
+                }
             }
             StatementFact::CreateFunction(f) => {
                 mutations.push(Self::resolve_create_function(f, state));
@@ -966,6 +1060,278 @@ impl Resolver {
                 is_session_auth,
             } => {
                 mutations.push(Self::resolve_set_role(role, *local, *is_session_auth));
+            }
+            StatementFact::AlterDefaultPrivileges(fact) => {
+                mutations.push(Self::resolve_alter_default_privileges(fact));
+            }
+            StatementFact::ReassignOwned(fact) => {
+                mutations.push(Self::resolve_reassign_owned(fact));
+            }
+            StatementFact::DropOwned(fact) => {
+                mutations.push(Self::resolve_drop_owned(fact));
+            }
+            StatementFact::CreateAccessMethod(fact) => {
+                mutations.push(Self::resolve_create_access_method(fact, state));
+            }
+            StatementFact::DropAccessMethod(fact) => {
+                mutations.push(Self::resolve_drop_access_method(fact));
+            }
+            StatementFact::CreateTablespace(fact) => {
+                mutations.push(Self::resolve_create_tablespace(fact));
+            }
+            StatementFact::AlterTablespace(fact) => {
+                mutations.push(Self::resolve_alter_tablespace(fact));
+            }
+            StatementFact::DropTablespace(fact) => {
+                mutations.push(Self::resolve_drop_tablespace(fact));
+            }
+            StatementFact::Cluster(fact) => {
+                mutations.push(Self::resolve_cluster(fact, state));
+            }
+            StatementFact::CreateEventTrigger(fact) => {
+                mutations.push(Self::resolve_create_event_trigger(fact, state));
+            }
+            StatementFact::AlterEventTrigger(fact) => {
+                mutations.push(Self::resolve_alter_event_trigger(fact));
+            }
+            StatementFact::DropEventTrigger(fact) => {
+                mutations.push(Self::resolve_drop_event_trigger(fact));
+            }
+            StatementFact::AlterSystem(fact) => {
+                mutations.push(Self::resolve_alter_system(fact));
+            }
+            StatementFact::Dml(dml) => {
+                for single in dml.cte_dml_facts.iter().chain(std::iter::once(dml)) {
+                    let target_id = Self::resolve_relation_lookup_name(&single.target, state);
+                    let mut referenced_columns = Vec::new();
+                    for (idx, r) in single.referenced_relations.iter().enumerate() {
+                        let Some(col) = &r.column else {
+                            continue;
+                        };
+                        if col == "\0*" {
+                            continue;
+                        }
+                        let rel_id = if r.relation.name.resolve() == "\0unknown_source" {
+                            ObjectId::new("", "\0unknown_source")
+                        } else {
+                            Self::resolve_relation_lookup_name(&r.relation, state)
+                        };
+                        if let Some(raw_stripped) = col.strip_prefix("\0?*") {
+                            let stripped = match raw_stripped.split_once(':') {
+                                Some((prefix, rest))
+                                    if !prefix.is_empty()
+                                        && prefix.chars().all(|c| c.is_ascii_digit()) =>
+                                {
+                                    rest
+                                }
+                                _ => raw_stripped,
+                            };
+                            if stripped.starts_with("\0@") {
+                                continue;
+                            }
+                            if let Some((written, offset_rest)) = stripped.split_once("\0>") {
+                                if let Some((offset_str, target_col)) = offset_rest.split_once(':')
+                                    && let Ok(offset) = offset_str.parse::<usize>()
+                                {
+                                    let rel_out = if state.relation_columns_complete(&rel_id) {
+                                        let visible =
+                                            state.relation_columns(&rel_id).is_some_and(|cols| {
+                                                cols.iter()
+                                                    .skip(offset)
+                                                    .any(|c| c.name == target_col)
+                                            });
+                                        if visible {
+                                            ObjectId::new("", "\0alias_matched")
+                                        } else {
+                                            ObjectId::new("", "\0alias_hidden")
+                                        }
+                                    } else {
+                                        rel_id
+                                    };
+                                    referenced_columns.push(
+                                        crate::_internal::analysis::mutations::DmlReferencedColumnMutation {
+                                            relation: rel_out,
+                                            column: written.to_string(),
+                                            candidate_group: Some(idx),
+                                            shadowable: false,
+                                        },
+                                    );
+                                }
+                                continue;
+                            }
+                            let (written_col, resolved_ok) =
+                                if let Some((written, pos_str)) = stripped.split_once("\0@") {
+                                    let ok = pos_str.parse::<usize>().ok().is_some_and(|pos| {
+                                        if state.relation_columns_complete(&rel_id) {
+                                            state
+                                                .relation_columns(&rel_id)
+                                                .is_some_and(|cols| pos < cols.len())
+                                        } else {
+                                            true
+                                        }
+                                    });
+                                    (written, ok)
+                                } else {
+                                    (stripped, true)
+                                };
+                            if resolved_ok {
+                                referenced_columns.push(
+                                    crate::_internal::analysis::mutations::DmlReferencedColumnMutation {
+                                        relation: if stripped.contains("\0@")
+                                            && state.relation_columns_complete(&rel_id)
+                                        {
+                                            ObjectId::new("", "\0alias_matched")
+                                        } else {
+                                            rel_id
+                                        },
+                                        column: written_col.to_string(),
+                                        candidate_group: Some(idx),
+                                        shadowable: false,
+                                    },
+                                );
+                            }
+                        } else if let Some(stripped) = col.strip_prefix("\0?~") {
+                            let resolved_col = if let Some(pos_str) = stripped.strip_prefix("\0@") {
+                                pos_str
+                                    .parse::<usize>()
+                                    .ok()
+                                    .and_then(|pos| {
+                                        state
+                                            .relation_columns(&rel_id)
+                                            .and_then(|cols| cols.get(pos))
+                                            .map(|c| c.name.clone())
+                                    })
+                                    .unwrap_or_else(|| stripped.to_string())
+                            } else if let Some(offset_rest) = stripped.strip_prefix("\0>") {
+                                offset_rest
+                                    .split_once(':')
+                                    .map(|(_, c)| c.to_string())
+                                    .unwrap_or_else(|| stripped.to_string())
+                            } else {
+                                stripped.to_string()
+                            };
+                            referenced_columns.push(
+                                crate::_internal::analysis::mutations::DmlReferencedColumnMutation {
+                                    relation: rel_id,
+                                    column: resolved_col,
+                                    candidate_group: None,
+                                    shadowable: true,
+                                },
+                            );
+                        } else if let Some(pos_str) = col.strip_prefix("\0@") {
+                            if let Ok(pos) = pos_str.parse::<usize>()
+                                && state.relation_columns_complete(&rel_id)
+                                && let Some(cols) = state.relation_columns(&rel_id)
+                            {
+                                let mapped = cols
+                                    .get(pos)
+                                    .map(|c| c.name.clone())
+                                    .unwrap_or_else(|| format!("__out_of_range_alias_{pos}__"));
+                                referenced_columns.push(
+                                    crate::_internal::analysis::mutations::DmlReferencedColumnMutation {
+                                        relation: rel_id,
+                                        column: mapped,
+                                        candidate_group: None,
+                                        shadowable: false,
+                                    },
+                                );
+                            }
+                        } else if let Some(offset_rest) = col.strip_prefix("\0>") {
+                            if let Some((offset_str, target_col)) = offset_rest.split_once(':')
+                                && let Ok(offset) = offset_str.parse::<usize>()
+                                && state.relation_columns_complete(&rel_id)
+                                && let Some(cols) = state.relation_columns(&rel_id)
+                            {
+                                let mapped =
+                                    if cols.iter().skip(offset).any(|c| c.name == target_col)
+                                        || matches!(
+                                            target_col,
+                                            "ctid" | "xmin" | "xmax" | "cmin" | "cmax" | "tableoid"
+                                        )
+                                    {
+                                        target_col.to_string()
+                                    } else {
+                                        format!("__hidden_by_alias_{target_col}__")
+                                    };
+                                referenced_columns.push(
+                                    crate::_internal::analysis::mutations::DmlReferencedColumnMutation {
+                                        relation: rel_id,
+                                        column: mapped,
+                                        candidate_group: None,
+                                        shadowable: false,
+                                    },
+                                );
+                            }
+                        } else {
+                            referenced_columns.push(
+                                crate::_internal::analysis::mutations::DmlReferencedColumnMutation {
+                                    relation: rel_id,
+                                    column: col.clone(),
+                                    candidate_group: None,
+                                    shadowable: false,
+                                },
+                            );
+                        }
+                    }
+                    let non_target_from_rels: Vec<ObjectId> = single
+                        .referenced_relations
+                        .iter()
+                        .filter_map(|r| {
+                            if r.relation.name.resolve() == "\0unknown_source" {
+                                None
+                            } else {
+                                let rid = Self::resolve_relation_lookup_name(&r.relation, state);
+                                (rid != target_id).then_some(rid)
+                            }
+                        })
+                        .collect();
+                    let mut predicate_target_columns = Vec::new();
+                    for raw_col in &single.predicate_target_columns {
+                        if let Some(unqual_col) = raw_col.strip_prefix("\0?u:") {
+                            let from_has_col = non_target_from_rels.iter().any(|rid| {
+                                state
+                                    .relation_columns(rid)
+                                    .is_some_and(|cols| cols.iter().any(|c| c.name == unqual_col))
+                            });
+                            let include = if state.relation_columns_complete(&target_id) {
+                                let target_has_col = state
+                                    .relation_columns(&target_id)
+                                    .is_some_and(|cols| cols.iter().any(|c| c.name == unqual_col));
+                                target_has_col && !from_has_col
+                            } else {
+                                !from_has_col
+                            };
+                            if include
+                                && !predicate_target_columns.contains(&unqual_col.to_string())
+                            {
+                                predicate_target_columns.push(unqual_col.to_string());
+                            }
+                        } else if !predicate_target_columns.contains(raw_col) {
+                            predicate_target_columns.push(raw_col.clone());
+                        }
+                    }
+                    mutations.push(Mutation::Dml(
+                        crate::_internal::analysis::mutations::DmlMutation {
+                            kind: single.kind,
+                            target_id,
+                            only: single.only,
+                            target_is_cte: single.target_is_cte,
+                            explicit_target_columns: single.explicit_target_columns.clone(),
+                            insert_source: single.insert_source.clone(),
+                            overriding: single.overriding,
+                            on_conflict: single.on_conflict.clone(),
+                            assignments: single.assignments.clone(),
+                            merge_actions: single.merge_actions.clone(),
+                            has_where: single.has_where,
+                            where_is_const_false: single.where_is_const_false,
+                            where_expr_ir: single.where_expr_ir.clone(),
+                            has_from_or_using: single.has_from_or_using,
+                            predicate_target_columns,
+                            referenced_columns,
+                            has_returning: dml.has_returning,
+                        },
+                    ));
+                }
             }
         }
         debug_assert!(

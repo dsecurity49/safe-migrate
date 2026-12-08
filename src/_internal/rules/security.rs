@@ -1,3 +1,5 @@
+//! Rule `overbroad-grant`: warns on `GRANT ALL`, grants to `PUBLIC`, or `SUPERUSER`/`BYPASSRLS` role grants.
+
 use crate::_internal::analysis::mutations::Mutation;
 
 use crate::_internal::report::violations::{ObjectKind, Violation, ViolationTier};
@@ -23,6 +25,7 @@ impl Rule for OverbroadGrantRule {
         matches!(transition.mutation(), Mutation::Grant(_))
     }
 
+    /// Checks `GRANT` mutations for `PUBLIC` grantees and overly broad `ALL PRIVILEGES` grants.
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
         // Nothing was granted, so there is no privilege to report.
         if context.result().is_noop() {
@@ -30,7 +33,269 @@ impl Rule for OverbroadGrantRule {
         }
         let mut violations = Vec::new();
 
+        // RLS and policy safety checks (FN-H3)
+        match context.mutation() {
+            Mutation::DropPolicy(drop_pol) => {
+                if let Some(rel) = context.pre_state().relations.get(&drop_pol.table)
+                    && rel.row_security == Some(true)
+                {
+                    if rel.policies.len() <= 1 {
+                        violations.push(Violation {
+                            source_range: None,
+                            rule_id: self.id(),
+                            object_kind: ObjectKind::Table,
+                            object_name: drop_pol.table.to_string(),
+                            tier: ViolationTier::Tier1,
+                            reason: format!(
+                                "Dropping the last RLS policy '{}' on {} blocks all rows for non-owner roles while ROW LEVEL SECURITY remains enabled",
+                                drop_pol.name, drop_pol.table
+                            ),
+                            recipe: "Create the replacement policy before dropping the existing one, or disable ROW LEVEL SECURITY if access control is no longer intended.",
+                            dedup_key: None,
+                            sql: None,
+                        });
+                    } else {
+                        violations.push(Violation {
+                            source_range: None,
+                            rule_id: self.id(),
+                            object_kind: ObjectKind::Table,
+                            object_name: drop_pol.table.to_string(),
+                            tier: ViolationTier::Tier2,
+                            reason: format!(
+                                "Dropping RLS policy '{}' on {} while ROW LEVEL SECURITY is enabled can block all rows if remaining policies are RESTRICTIVE or cover different commands/roles",
+                                drop_pol.name, drop_pol.table
+                            ),
+                            recipe: "Verify that at least one PERMISSIVE policy still covers the affected commands and roles before dropping this policy.",
+                            dedup_key: None,
+                            sql: None,
+                        });
+                    }
+                }
+            }
+            Mutation::AlterPolicy(alter_pol) => {
+                if let crate::_internal::analysis::facts::AlterPolicyActionFact::AlterOptions {
+                    using_always_false: true,
+                    ..
+                } = &alter_pol.action
+                {
+                    violations.push(Violation {
+                        source_range: None,
+                        rule_id: self.id(),
+                        object_kind: ObjectKind::Table,
+                        object_name: alter_pol.table.to_string(),
+                        tier: ViolationTier::Tier1,
+                        reason: format!(
+                            "Altering RLS policy '{}' on {} to USING (false) denies all row visibility to affected roles",
+                            alter_pol.name, alter_pol.table
+                        ),
+                        recipe: "Verify this lockout is intentional; USING (false) causes SELECT/UPDATE/DELETE queries from non-BYPASSRLS roles to see zero rows.",
+                        dedup_key: None,
+                        sql: None,
+                    });
+                }
+            }
+            Mutation::AlterTable(alter) => match &alter.action {
+                crate::_internal::analysis::mutations::AlterTableActionMutation::SetRowSecurity {
+                    enabled: false,
+                } => {
+                    if let Some(rel) = context.pre_state().relations.get(&alter.id)
+                        && rel.row_security == Some(true)
+                    {
+                        violations.push(Violation {
+                            source_range: None,
+                            rule_id: self.id(),
+                            object_kind: ObjectKind::Table,
+                            object_name: alter.id.to_string(),
+                            tier: ViolationTier::Tier1,
+                            reason: format!(
+                                "Disabling ROW LEVEL SECURITY on {} exposes all rows to every role with table privileges",
+                                alter.id
+                            ),
+                            recipe: "Confirm that removing row-level isolation on this table is intentional and will not leak cross-tenant data.",
+                            dedup_key: None,
+                            sql: None,
+                        });
+                    }
+                }
+                crate::_internal::analysis::mutations::AlterTableActionMutation::SetRowSecurity {
+                    enabled: true,
+                } => {
+                    if let Some(rel) = context.pre_state().relations.get(&alter.id)
+                        && rel.policies.is_empty()
+                    {
+                        violations.push(Violation {
+                            source_range: None,
+                            rule_id: self.id(),
+                            object_kind: ObjectKind::Table,
+                            object_name: alter.id.to_string(),
+                            tier: ViolationTier::Tier1,
+                            reason: format!(
+                                "Enabling ROW LEVEL SECURITY on {} with no policies blocks all rows for non-owner roles",
+                                alter.id
+                            ),
+                            recipe: "Create appropriate RLS policies before or in the same transaction as ENABLE ROW LEVEL SECURITY.",
+                            dedup_key: None,
+                            sql: None,
+                        });
+                    }
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+
+        // FN-M7: Security scope checks (default privileges to PUBLIC, SUPERUSER/BYPASSRLS, REVOKE ALL ON SCHEMA public)
+        match context.mutation() {
+            Mutation::AlterDefaultPrivileges(adp) => {
+                if let crate::_internal::analysis::facts::AlterDefaultPrivilegesActionFact::Grant {
+                    grantees,
+                    ..
+                } = &adp.action
+                {
+                    let to_public = grantees.iter().any(|g| {
+                        matches!(
+                            g,
+                            crate::_internal::analysis::facts::RoleFact::Named { name, .. }
+                                if name.eq_ignore_ascii_case("public")
+                        )
+                    });
+                    if to_public {
+                        violations.push(Violation {
+                            source_range: None,
+                            rule_id: self.id(),
+                            object_kind: ObjectKind::Schema,
+                            object_name: if adp.in_schemas.is_empty() {
+                                "default".to_string()
+                            } else {
+                                adp.in_schemas.join(", ")
+                            },
+                            tier: ViolationTier::Tier1,
+                            reason: "ALTER DEFAULT PRIVILEGES grants future object privileges to PUBLIC".to_string(),
+                            recipe: "Grant default privileges to a specific least-privilege role instead of PUBLIC.",
+                            dedup_key: None,
+                            sql: None,
+                        });
+                    }
+                }
+            }
+            Mutation::CreateRole(role) if role.is_superuser || role.can_bypass_rls => {
+                let mut attrs = Vec::new();
+                if role.is_superuser {
+                    attrs.push("SUPERUSER");
+                }
+                if role.can_bypass_rls {
+                    attrs.push("BYPASSRLS");
+                }
+                violations.push(Violation {
+                    source_range: None,
+                    rule_id: self.id(),
+                    object_kind: ObjectKind::Role,
+                    object_name: role.name.clone(),
+                    tier: ViolationTier::Tier1,
+                    reason: format!(
+                        "Creating role '{}' with {} bypasses access controls",
+                        role.name,
+                        attrs.join(" and ")
+                    ),
+                    recipe: "Avoid granting SUPERUSER or BYPASSRLS to application or migration roles; use granular privileges and explicit RLS policies.",
+                    dedup_key: None,
+                    sql: None,
+                });
+            }
+            Mutation::AlterRole(role)
+                if role.is_superuser == Some(true) || role.can_bypass_rls == Some(true) =>
+            {
+                let role_name = match &role.name {
+                    crate::_internal::analysis::facts::RoleFact::Named { name, .. } => name.clone(),
+                    _ => "role".to_string(),
+                };
+                violations.push(Violation {
+                    source_range: None,
+                    rule_id: self.id(),
+                    object_kind: ObjectKind::Role,
+                    object_name: role_name.clone(),
+                    tier: ViolationTier::Tier1,
+                    reason: format!(
+                        "Altering role '{}' to enable SUPERUSER or BYPASSRLS bypasses access controls",
+                        role_name
+                    ),
+                    recipe: "Avoid granting SUPERUSER or BYPASSRLS; use least-privilege role grants instead.",
+                    dedup_key: None,
+                    sql: None,
+                });
+            }
+            Mutation::Revoke(revoke) => {
+                let is_public_schema = matches!(
+                    &revoke.target,
+                    crate::_internal::analysis::mutations::ResolvedGrantTarget::Schemas(schemas)
+                        if schemas.iter().any(|s| s.eq_ignore_ascii_case("public"))
+                );
+                let from_public = revoke.revokees.iter().any(|r| {
+                    matches!(
+                        r,
+                        crate::_internal::analysis::facts::RoleFact::Named { name, .. }
+                            if name.eq_ignore_ascii_case("public")
+                    )
+                });
+                let is_all = matches!(
+                    &revoke.privileges,
+                    crate::_internal::analysis::facts::PrivilegeSpec::All
+                ) || matches!(
+                    &revoke.privileges,
+                    crate::_internal::analysis::facts::PrivilegeSpec::List(list)
+                        if list.iter().any(|p| matches!(p, crate::_internal::analysis::facts::PrivilegeFact::All))
+                );
+                if is_public_schema && from_public && is_all {
+                    violations.push(Violation {
+                        source_range: None,
+                        rule_id: self.id(),
+                        object_kind: ObjectKind::Schema,
+                        object_name: "public".to_string(),
+                        tier: ViolationTier::Tier2,
+                        reason: "REVOKE ALL ON SCHEMA public FROM PUBLIC revokes USAGE as well as CREATE and can break application roles that lack explicit schema USAGE grants".to_string(),
+                        recipe: "Prefer REVOKE CREATE ON SCHEMA public FROM PUBLIC, or grant USAGE ON SCHEMA public to application roles first.",
+                        dedup_key: None,
+                        sql: None,
+                    });
+                }
+            }
+            _ => {}
+        }
+
         if let Mutation::Grant(grant) = context.mutation() {
+            // Flag grants of dangerous predefined server-access roles
+            if let crate::_internal::analysis::mutations::ResolvedGrantTarget::Roles(roles) =
+                &grant.target
+            {
+                const DANGEROUS_PREDEFINED_ROLES: &[&str] = &[
+                    "pg_execute_server_program",
+                    "pg_write_server_files",
+                    "pg_read_server_files",
+                    "pg_read_all_data",
+                    "pg_write_all_data",
+                ];
+                for role_id in roles {
+                    if DANGEROUS_PREDEFINED_ROLES
+                        .iter()
+                        .any(|r| r.eq_ignore_ascii_case(&role_id.name))
+                    {
+                        violations.push(Violation {
+                            source_range: None,
+                            rule_id: self.id(),
+                            object_kind: ObjectKind::Role,
+                            object_name: role_id.name.clone(),
+                            tier: ViolationTier::Tier1,
+                            reason: format!(
+                                "Granting predefined high-privilege role '{}' allows server filesystem, command, or cross-table access",
+                                role_id.name
+                            ),
+                            recipe: "Avoid granting predefined server-access roles in application migrations.",
+                            dedup_key: None,
+                            sql: None,
+                        });
+                    }
+                }
+            }
             let (obj_kind, obj_name) = match &grant.target {
                 crate::_internal::analysis::mutations::ResolvedGrantTarget::Tables(tables) => (
                     ObjectKind::Table,
@@ -50,6 +315,52 @@ impl Rule for OverbroadGrantRule {
                         .map(|role| role.to_string())
                         .collect::<Vec<_>>()
                         .join(", "),
+                ),
+                crate::_internal::analysis::mutations::ResolvedGrantTarget::Sequences(ids) => (
+                    ObjectKind::Sequence,
+                    ids.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(", "),
+                ),
+                crate::_internal::analysis::mutations::ResolvedGrantTarget::Functions(ids)
+                | crate::_internal::analysis::mutations::ResolvedGrantTarget::Routines(ids) => (
+                    ObjectKind::Function,
+                    ids.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(", "),
+                ),
+                crate::_internal::analysis::mutations::ResolvedGrantTarget::Procedures(ids) => (
+                    ObjectKind::Procedure,
+                    ids.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(", "),
+                ),
+                crate::_internal::analysis::mutations::ResolvedGrantTarget::Domains(ids) => (
+                    ObjectKind::Domain,
+                    ids.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(", "),
+                ),
+                crate::_internal::analysis::mutations::ResolvedGrantTarget::Types(ids) => (
+                    ObjectKind::Type,
+                    ids.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(", "),
+                ),
+                crate::_internal::analysis::mutations::ResolvedGrantTarget::Schemas(names)
+                | crate::_internal::analysis::mutations::ResolvedGrantTarget::AllSequencesInSchema(names)
+                | crate::_internal::analysis::mutations::ResolvedGrantTarget::AllFunctionsInSchema(names)
+                | crate::_internal::analysis::mutations::ResolvedGrantTarget::AllProceduresInSchema(names)
+                | crate::_internal::analysis::mutations::ResolvedGrantTarget::AllRoutinesInSchema(names) => (
+                    ObjectKind::Schema,
+                    names.join(", "),
+                ),
+                crate::_internal::analysis::mutations::ResolvedGrantTarget::Databases(names) => (
+                    ObjectKind::Database,
+                    names.join(", "),
+                ),
+                crate::_internal::analysis::mutations::ResolvedGrantTarget::Tablespaces(names)
+                | crate::_internal::analysis::mutations::ResolvedGrantTarget::ForeignDataWrappers(names)
+                | crate::_internal::analysis::mutations::ResolvedGrantTarget::ForeignServers(names)
+                | crate::_internal::analysis::mutations::ResolvedGrantTarget::Languages(names)
+                | crate::_internal::analysis::mutations::ResolvedGrantTarget::LargeObjects(names)
+                | crate::_internal::analysis::mutations::ResolvedGrantTarget::Parameters(names) => (
+                    ObjectKind::Unknown,
+                    names.join(", "),
+                ),
+                crate::_internal::analysis::mutations::ResolvedGrantTarget::PropertyGraphs(ids) => (
+                    ObjectKind::Unknown,
+                    ids.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(", "),
                 ),
             };
 

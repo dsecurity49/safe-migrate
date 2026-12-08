@@ -1,3 +1,8 @@
+//! Transaction and savepoint lifecycle transitions (`BEGIN`, `COMMIT`, `ROLLBACK`, `SAVEPOINT`, `RELEASE SAVEPOINT`).
+//!
+//! Manages the transaction frame stack, `AND CHAIN` continuation, transaction-local `SET LOCAL`
+//! resets, and `ON COMMIT DELETE ROWS` / `ON COMMIT DROP` temporary table actions.
+
 use super::{AnalysisState, MutationResult};
 use crate::_internal::analysis::evidence::{EvidenceCode, EvidenceScope};
 use crate::_internal::analysis::mutations::{

@@ -1,3 +1,8 @@
+//! AST extraction for table creation, table drops, `LOCK TABLE`, and `TRUNCATE`.
+//!
+//! Handles `CREATE TABLE`, `CREATE TABLE AS`, `SELECT INTO`, `LIKE` clauses, identity/serial
+//! sequences, generated columns, inline/table-level constraints, and partition key clauses.
+
 use super::*;
 
 impl AstVisitor {
@@ -81,6 +86,32 @@ impl AstVisitor {
             None => (Vec::new(), Vec::new(), Vec::new(), Vec::new()),
         };
 
+        let tablespace = {
+            let mut found = None;
+            let mut saw_kw = false;
+            for elem in node.syntax().descendants_with_tokens() {
+                if let Some(tok) = elem.into_token() {
+                    if tok.kind() == SyntaxKind::WHITESPACE {
+                        continue;
+                    }
+                    if saw_kw {
+                        found = Some(Self::resolve_identifier_token(tok.text()));
+                        break;
+                    }
+                    if tok.kind() == SyntaxKind::TABLESPACE_KW {
+                        saw_kw = true;
+                    }
+                }
+            }
+            found
+        };
+        let options = node
+            .syntax()
+            .children()
+            .find_map(ast::WithParams::cast)
+            .and_then(|params| params.attribute_list())
+            .map(|list| Self::extract_attribute_list(Some(list)))
+            .unwrap_or_default();
         Some(StatementFact::CreateTable {
             name,
             if_not_exists: node.if_not_exists().is_some(),
@@ -101,9 +132,12 @@ impl AstVisitor {
             select_source: None,
             select_outputs: Vec::new(),
             select_projection_complete: false,
+            tablespace,
+            options,
         })
     }
 
+    /// Extracts a `CREATE TABLE ... AS SELECT` statement.
     pub(super) fn extract_create_table_as(node: &CreateTableAs) -> Option<StatementFact> {
         let path = node.table_name()?.path()?;
         let persistence = match node.persistence() {
@@ -150,9 +184,12 @@ impl AstVisitor {
             select_source: None,
             select_outputs: Vec::new(),
             select_projection_complete: false,
+            tablespace: None,
+            options: Vec::new(),
         })
     }
 
+    /// Extracts a `SELECT ... INTO` table-creation statement, preserving single-table projection columns when resolvable.
     pub(super) fn extract_select_into(node: &SelectInto) -> Option<StatementFact> {
         let into = node.into_clause()?;
         let name = into.table_name()?.path()?;
@@ -203,9 +240,12 @@ impl AstVisitor {
             select_source,
             select_outputs: select_outputs.unwrap_or_default(),
             select_projection_complete,
+            tablespace: None,
+            options: Vec::new(),
         })
     }
 
+    /// Extracts a `DROP TABLE` statement.
     pub(super) fn extract_drop_table(node: &DropTable) -> Option<StatementFact> {
         let names: Vec<QualifiedName> = node
             .table_name_refs()
@@ -222,6 +262,7 @@ impl AstVisitor {
         })
     }
 
+    /// Extracts a `LOCK [TABLE]` statement, its target tables, lock mode, and `NOWAIT` flag.
     pub(super) fn extract_lock(node: &Lock) -> Option<StatementFact> {
         let targets = node
             .relation_list()?
@@ -235,15 +276,16 @@ impl AstVisitor {
                 })
             })
             .collect::<Option<Vec<_>>>()?;
-        let mode = match node.lock_mode_clause()?.lock_mode()? {
-            ast::LockMode::AccessShare(_) => LockModeFact::AccessShare,
-            ast::LockMode::RowShare(_) => LockModeFact::RowShare,
-            ast::LockMode::RowExclusive(_) => LockModeFact::RowExclusive,
-            ast::LockMode::ShareUpdateExclusive(_) => LockModeFact::ShareUpdateExclusive,
-            ast::LockMode::Share(_) => LockModeFact::Share,
-            ast::LockMode::ShareRowExclusive(_) => LockModeFact::ShareRowExclusive,
-            ast::LockMode::Exclusive(_) => LockModeFact::Exclusive,
-            ast::LockMode::AccessExclusive(_) => LockModeFact::AccessExclusive,
+        // PostgreSQL defaults a bare `LOCK TABLE t;` to ACCESS EXCLUSIVE MODE.
+        let mode = match node.lock_mode_clause().and_then(|c| c.lock_mode()) {
+            Some(ast::LockMode::AccessShare(_)) => LockModeFact::AccessShare,
+            Some(ast::LockMode::RowShare(_)) => LockModeFact::RowShare,
+            Some(ast::LockMode::RowExclusive(_)) => LockModeFact::RowExclusive,
+            Some(ast::LockMode::ShareUpdateExclusive(_)) => LockModeFact::ShareUpdateExclusive,
+            Some(ast::LockMode::Share(_)) => LockModeFact::Share,
+            Some(ast::LockMode::ShareRowExclusive(_)) => LockModeFact::ShareRowExclusive,
+            Some(ast::LockMode::Exclusive(_)) => LockModeFact::Exclusive,
+            Some(ast::LockMode::AccessExclusive(_)) | None => LockModeFact::AccessExclusive,
         };
         (!targets.is_empty()).then_some(StatementFact::Lock {
             targets,
@@ -252,6 +294,7 @@ impl AstVisitor {
         })
     }
 
+    /// Extracts a `TRUNCATE` statement, its target tables, `RESTART IDENTITY`, and `CASCADE` options.
     pub(super) fn extract_truncate(node: &Truncate) -> Option<StatementFact> {
         let targets = node
             .table_list()?
@@ -275,6 +318,7 @@ impl AstVisitor {
         })
     }
 
+    /// Parses `INCLUDING` and `EXCLUDING` options on a `CREATE TABLE ... (LIKE ...)` clause.
     pub(super) fn extract_like_properties(like: &ast::LikeClause) -> Option<LikePropertiesFact> {
         let mut properties = LikePropertiesFact::default();
         for option in like.like_options() {
@@ -310,6 +354,7 @@ impl AstVisitor {
         Some(properties)
     }
 
+    /// Extracts columns, foreign keys, table constraints, and `LIKE` sources from a `CREATE TABLE` element list.
     #[allow(clippy::type_complexity)]
     pub(super) fn extract_table_body(
         args: impl Iterator<Item = TableArg>,
@@ -404,6 +449,8 @@ impl AstVisitor {
         Self::extract_sequence_options(options.sequence_options())
     }
 
+    /// Parses sequence generator options (`AS`, `INCREMENT`, `MINVALUE`, `MAXVALUE`, `START`, `CACHE`, `CYCLE`)
+    /// used by `CREATE SEQUENCE` and identity column clauses.
     pub(super) fn extract_sequence_options(
         options: impl Iterator<Item = ast::SequenceOption>,
     ) -> Option<crate::_internal::analysis::facts::IdentitySequenceOptionsFact> {
@@ -449,6 +496,8 @@ impl AstVisitor {
         Some(result)
     }
 
+    /// Extracts a single column definition from `CREATE TABLE`, including serial/identity/generated
+    /// metadata and inline `NOT NULL`, `DEFAULT`, `PRIMARY KEY`, and `UNIQUE` constraints.
     pub(super) fn extract_column_fact(col: &Column) -> Option<ColumnFact> {
         let name_token = col.name().and_then(|n| n.ident_token()).or_else(|| {
             col.syntax()
@@ -468,9 +517,36 @@ impl AstVisitor {
         let is_identity = matches!(generated_as, Some(ast::GeneratedAs::GeneratedIdentity(_)));
         let is_stored_generated =
             matches!(generated_as, Some(ast::GeneratedAs::GeneratedStored(_)));
-        let not_null = is_identity
-            || Self::column_constraints(col)
-                .any(|c| matches!(c, ColumnConstraint::NotNullConstraint(_)));
+        let explicit_not_null = Self::column_constraints(col)
+            .any(|c| matches!(c, ColumnConstraint::NotNullConstraint(_)));
+        let explicit_null =
+            Self::column_constraints(col).any(|c| matches!(c, ColumnConstraint::NullConstraint(_)));
+        let conflicting_nullability = explicit_not_null && explicit_null;
+        let not_null = is_identity || explicit_not_null;
+        let unique_nulls_not_distinct = Self::column_constraints(col).any(|c| {
+            matches!(
+                c,
+                ColumnConstraint::UniqueConstraint(u)
+                    if u.syntax()
+                        .descendants()
+                        .any(|n| n.kind() == SyntaxKind::NULLS_NOT_DISTINCT)
+            )
+        });
+        let collation = col.clauses().find_map(|clause| {
+            if let ast::ColumnClause::Collate(collate) = clause {
+                let text = collate.syntax().text().to_string();
+                let rest = text
+                    .trim()
+                    .strip_prefix("COLLATE")
+                    .or_else(|| text.trim().strip_prefix("collate"))
+                    .unwrap_or(text.trim())
+                    .trim();
+                let cleaned = rest.trim_matches('"').to_string();
+                (!cleaned.is_empty()).then_some(cleaned)
+            } else {
+                None
+            }
+        });
         let primary_key_constraint_name = Self::column_constraints(col).find_map(|constraint| {
             let ColumnConstraint::PrimaryKeyConstraint(primary_key) = constraint else {
                 return None;
@@ -563,6 +639,9 @@ impl AstVisitor {
                     .map(crate::_internal::analysis::expr_visitor::ExprVisitor::convert),
                 _ => None,
             },
+            collation,
+            conflicting_nullability,
+            unique_nulls_not_distinct,
         })
     }
 
@@ -582,6 +661,7 @@ impl AstVisitor {
             )
     }
 
+    /// Extracts a table-level `PRIMARY KEY`, `UNIQUE`, `CHECK`, or `EXCLUDE` constraint from `CREATE TABLE`.
     pub(super) fn extract_table_constraint_fact(
         tc: &TableConstraint,
     ) -> Option<TableConstraintFact> {
@@ -597,6 +677,10 @@ impl AstVisitor {
                     .and_then(|params| params.column_list())
                     .map(Self::extract_constraint_column_list_names)
                     .or_else(|| pkc.using_index().map(|_| Vec::new()))?,
+                without_overlaps: pkc
+                    .syntax()
+                    .descendants()
+                    .any(|n| n.kind() == squawk_syntax::SyntaxKind::WITHOUT_OVERLAPS),
             }),
             TableConstraint::UniqueConstraint(uc) => Some(TableConstraintFact::Unique {
                 constraint_name: uc
@@ -609,6 +693,14 @@ impl AstVisitor {
                     .and_then(|params| params.column_list())
                     .map(Self::extract_constraint_column_list_names)
                     .or_else(|| uc.using_index().map(|_| Vec::new()))?,
+                without_overlaps: uc
+                    .syntax()
+                    .descendants()
+                    .any(|n| n.kind() == squawk_syntax::SyntaxKind::WITHOUT_OVERLAPS),
+                nulls_not_distinct: uc
+                    .syntax()
+                    .descendants()
+                    .any(|n| n.kind() == squawk_syntax::SyntaxKind::NULLS_NOT_DISTINCT),
             }),
             TableConstraint::CheckConstraint(check) => {
                 let (columns, columns_complete) = check
@@ -659,6 +751,7 @@ impl AstVisitor {
         }
     }
 
+    /// Extracts inline `REFERENCES` foreign key constraints attached to a single column.
     pub(super) fn extract_column_fk_facts(col: &Column) -> Vec<FkFact> {
         let col_name = col
             .name()
@@ -685,11 +778,35 @@ impl AstVisitor {
                                 .find_map(Path::cast)
                                 .and_then(|p| Self::path_to_qualified_name(&p))
                         })?;
+                    let on_delete_cascade = rc.referential_actions().any(|a| {
+                        matches!(
+                            a,
+                            ast::ReferentialAction::OnDeleteAction(od)
+                                if matches!(od.ref_action(), Some(ast::RefAction::Cascade(_)))
+                        )
+                    });
+                    let on_update_cascade = rc.referential_actions().any(|a| {
+                        matches!(
+                            a,
+                            ast::ReferentialAction::OnUpdateAction(ou)
+                                if matches!(ou.ref_action(), Some(ast::RefAction::Cascade(_)))
+                        )
+                    });
                     Some(FkFact {
-                        constraint_name: None,
+                        constraint_name: rc
+                            .constraint_name_clause()
+                            .and_then(|cn| cn.constraint_name())
+                            .and_then(|cn| cn.ident_token())
+                            .map(|t| Self::resolve_identifier_token(t.text())),
                         references: ref_path,
                         from_columns: col_name.iter().cloned().collect(),
-                        to_columns: Vec::new(),
+                        to_columns: rc
+                            .column()
+                            .and_then(|c| c.syntax().first_token())
+                            .map(|t| vec![Self::resolve_identifier_token(t.text())])
+                            .unwrap_or_default(),
+                        on_delete_cascade,
+                        on_update_cascade,
                     })
                 } else {
                     None
@@ -698,6 +815,7 @@ impl AstVisitor {
             .collect()
     }
 
+    /// Extracts a table-level `FOREIGN KEY (...) REFERENCES ...` constraint.
     pub(super) fn extract_table_fk_fact(tc: &TableConstraint) -> Option<FkFact> {
         if let TableConstraint::ForeignKeyConstraint(fkc) = tc {
             let constraint_name = fkc
@@ -714,11 +832,27 @@ impl AstVisitor {
             let from_columns = column_lists.first().cloned().unwrap_or_default();
             let to_columns = column_lists.get(1).cloned().unwrap_or_default();
 
+            let on_delete_cascade = fkc.referential_actions().any(|a| {
+                matches!(
+                    a,
+                    ast::ReferentialAction::OnDeleteAction(od)
+                        if matches!(od.ref_action(), Some(ast::RefAction::Cascade(_)))
+                )
+            });
+            let on_update_cascade = fkc.referential_actions().any(|a| {
+                matches!(
+                    a,
+                    ast::ReferentialAction::OnUpdateAction(ou)
+                        if matches!(ou.ref_action(), Some(ast::RefAction::Cascade(_)))
+                )
+            });
             return Some(FkFact {
                 constraint_name,
                 references,
                 from_columns,
                 to_columns,
+                on_delete_cascade,
+                on_update_cascade,
             });
         }
         None

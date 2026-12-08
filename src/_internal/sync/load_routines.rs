@@ -1,3 +1,5 @@
+//! Catalog queries for `pg_proc` and `pg_aggregate` (functions, procedures, aggregates, argument signatures, and return types).
+
 use super::*;
 
 /// Load routines with their argument identities and aggregate metadata.

@@ -1,4 +1,5 @@
 use super::*;
+use crate::_internal::analysis::facts::AlterSchemaActionFact;
 
 #[test]
 fn test_create_table_temporary() {
@@ -25,9 +26,9 @@ fn test_vacuum_full() {
     let facts = parse_and_extract_statement(sql);
     assert!(facts.is_some());
     match facts.unwrap() {
-        StatementFact::Vacuum { relation, is_full } => {
+        StatementFact::Vacuum { relations, is_full } => {
             assert!(is_full);
-            assert!(relation.is_none());
+            assert!(relations.is_empty());
         }
         _ => panic!("Expected Vacuum fact"),
     }
@@ -39,9 +40,9 @@ fn test_vacuum() {
     let facts = parse_and_extract_statement(sql);
     assert!(facts.is_some());
     match facts.unwrap() {
-        StatementFact::Vacuum { relation, is_full } => {
+        StatementFact::Vacuum { relations, is_full } => {
             assert!(!is_full);
-            assert!(relation.is_none());
+            assert!(relations.is_empty());
         }
         _ => panic!("Expected Vacuum fact"),
     }
@@ -222,7 +223,13 @@ fn test_execute_stmt() {
 fn comment_on_extracts_as_schema_neutral_noop() {
     let fact = parse_and_extract_statement("COMMENT ON TABLE public.events IS 'audit log';")
         .expect("comment statement fact");
-    assert!(matches!(fact, StatementFact::SchemaNeutralNoop));
+    assert!(matches!(fact, StatementFact::CommentOnRelation { .. }));
+    let schema_fact = parse_and_extract_statement("COMMENT ON SCHEMA public IS 'default schema';")
+        .expect("schema comment statement fact");
+    assert!(matches!(schema_fact, StatementFact::CommentOnSchema { .. }));
+    let col_fact = parse_and_extract_statement("COMMENT ON COLUMN public.events.id IS 'pk';")
+        .expect("column comment statement fact");
+    assert!(matches!(col_fact, StatementFact::CommentOnColumn { .. }));
 }
 
 #[test]
@@ -329,5 +336,19 @@ fn squawk_264_validation_matrix_rejects_invalid_expression_shapes() {
     ] {
         let parsed = SourceFile::parse(sql);
         assert!(parsed.errors().is_empty(), "expected valid SQL: {sql}");
+    }
+}
+
+#[test]
+fn test_alter_schema_pipeline() {
+    let fact = parse_and_extract_statement("ALTER SCHEMA old_name RENAME TO new_name");
+    match &fact {
+        Some(StatementFact::AlterSchema { name, action }) => {
+            assert_eq!(name.name.text, "old_name");
+            assert!(
+                matches!(action, AlterSchemaActionFact::RenameTo { new_name } if new_name.text == "new_name")
+            );
+        }
+        other => panic!("Expected AlterSchema, got {:?}", other),
     }
 }

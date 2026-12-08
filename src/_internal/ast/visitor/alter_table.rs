@@ -1,3 +1,8 @@
+//! AST extraction for `ALTER TABLE` statements and their subcommands.
+//!
+//! Preserves subcommand execution order so multi-action `ALTER TABLE` statements can be
+//! validated and applied with PostgreSQL's subcommand-ordering rules.
+
 use super::*;
 
 impl AstVisitor {
@@ -56,12 +61,22 @@ impl AstVisitor {
                 let deferrable = ac.constraint_options().any(|option| {
                     matches!(option, ast::ConstraintOption::DeferrableConstraintOption(_))
                 });
+                let enforced_change = ac.constraint_options().any(|option| {
+                    matches!(
+                        option,
+                        ast::ConstraintOption::Enforced(_) | ast::ConstraintOption::NotEnforced(_)
+                    )
+                });
                 let name = ac
                     .constraint_name_ref()
                     .and_then(|name| name.path_ref())
                     .and_then(|path| Self::path_ref_to_qualified_name(&path))
                     .map(|name| name.name.resolve());
-                actions.push(AlterTableActionFact::AlterConstraint { name, deferrable });
+                actions.push(AlterTableActionFact::AlterConstraint {
+                    name,
+                    deferrable,
+                    enforced_change,
+                });
                 continue;
             }
             if let Some(rc) = ast::RenameConstraint::cast(action.syntax().clone()) {
@@ -102,13 +117,182 @@ impl AstVisitor {
                         let mut identity_sequence = None;
                         let mut generated_expr = None;
                         let mut generated_expr_sql = None;
+                        let mut inline_constraints = Vec::new();
                         for c in add.constraints() {
                             match c {
                                 Constraint::NotNullConstraint(_) => not_null = true,
-                                Constraint::PrimaryKeyConstraint(_) => not_null = true,
-                                Constraint::DefaultConstraint(dc) => default = dc.expr().map(
-                                    crate::_internal::analysis::expr_visitor::ExprVisitor::convert,
-                                ),
+                                Constraint::NullConstraint(_) => {}
+                                Constraint::PrimaryKeyConstraint(primary_key) => {
+                                    not_null = true;
+                                    let constraint_name = primary_key
+                                        .constraint_name_clause()
+                                        .and_then(|clause| clause.constraint_name())
+                                        .and_then(|cn| cn.ident_token())
+                                        .map(|token| Self::resolve_identifier_token(token.text()));
+                                    let using_index = primary_key
+                                        .using_index()
+                                        .and_then(|using_index| using_index.index_ref())
+                                        .and_then(|index_ref| index_ref.path_ref())
+                                        .and_then(|path| Self::path_ref_to_qualified_name(&path));
+                                    inline_constraints.push(
+                                        AlterTableActionFact::AddPrimaryKeyConstraint {
+                                            constraint_name,
+                                            columns: vec![name.clone()],
+                                            using_index,
+                                        },
+                                    );
+                                }
+                                Constraint::UniqueConstraint(unique) => {
+                                    let constraint_name = unique
+                                        .constraint_name_clause()
+                                        .and_then(|clause| clause.constraint_name())
+                                        .and_then(|cn| cn.ident_token())
+                                        .map(|token| Self::resolve_identifier_token(token.text()));
+                                    let using_index = unique
+                                        .using_index()
+                                        .and_then(|using_index| using_index.index_ref())
+                                        .and_then(|index_ref| index_ref.path_ref())
+                                        .and_then(|path| Self::path_ref_to_qualified_name(&path));
+                                    let nulls_not_distinct = unique
+                                        .syntax()
+                                        .descendants()
+                                        .any(|n| ast::NullsNotDistinct::cast(n).is_some());
+                                    inline_constraints.push(
+                                        AlterTableActionFact::AddUniqueConstraint {
+                                            constraint_name,
+                                            columns: vec![name.clone()],
+                                            using_index,
+                                            nulls_not_distinct,
+                                        },
+                                    );
+                                }
+                                Constraint::ReferencesConstraint(rc) => {
+                                    let not_valid = rc.constraint_options().any(|option| {
+                                        matches!(option, ast::ConstraintOption::NotValid(_))
+                                    });
+                                    let not_enforced = rc.constraint_options().any(|option| {
+                                        matches!(option, ast::ConstraintOption::NotEnforced(_))
+                                    });
+                                    let has_enforced_clause = not_enforced
+                                        || rc.constraint_options().any(|option| {
+                                            matches!(option, ast::ConstraintOption::Enforced(_))
+                                        });
+                                    let constraint_name = rc
+                                        .constraint_name_clause()
+                                        .and_then(|cn| cn.constraint_name())
+                                        .and_then(|cn| cn.ident_token())
+                                        .map(|t| Self::resolve_identifier_token(t.text()));
+                                    let Some(references) = rc
+                                        .table()
+                                        .and_then(|t| t.path_ref())
+                                        .and_then(|path| Self::path_ref_to_qualified_name(&path))
+                                    else {
+                                        unsupported_action = true;
+                                        continue;
+                                    };
+                                    let to_columns = rc
+                                        .column()
+                                        .and_then(|c| c.syntax().first_token())
+                                        .map(|t| vec![Self::resolve_identifier_token(t.text())])
+                                        .unwrap_or_default();
+                                    let on_delete_cascade = rc.referential_actions().any(|a| {
+                                        matches!(
+                                            a,
+                                            ast::ReferentialAction::OnDeleteAction(od)
+                                                if matches!(od.ref_action(), Some(ast::RefAction::Cascade(_)))
+                                        )
+                                    });
+                                    let on_update_cascade = rc.referential_actions().any(|a| {
+                                        matches!(
+                                            a,
+                                            ast::ReferentialAction::OnUpdateAction(ou)
+                                                if matches!(ou.ref_action(), Some(ast::RefAction::Cascade(_)))
+                                        )
+                                    });
+                                    inline_constraints.push(AlterTableActionFact::AddForeignKey {
+                                        constraint_name,
+                                        references,
+                                        from_columns: vec![name.clone()],
+                                        to_columns,
+                                        not_valid,
+                                        not_enforced,
+                                        has_enforced_clause,
+                                        on_delete_cascade,
+                                        on_update_cascade,
+                                    });
+                                }
+                                Constraint::CheckConstraint(cc) => {
+                                    let not_valid = cc.constraint_options().any(|option| {
+                                        matches!(option, ast::ConstraintOption::NotValid(_))
+                                    });
+                                    let not_enforced = cc.constraint_options().any(|option| {
+                                        matches!(option, ast::ConstraintOption::NotEnforced(_))
+                                    });
+                                    let has_enforced_clause = not_enforced
+                                        || cc.constraint_options().any(|option| {
+                                            matches!(option, ast::ConstraintOption::Enforced(_))
+                                        });
+                                    let constraint_name = cc
+                                        .constraint_name_clause()
+                                        .and_then(|cn| cn.constraint_name())
+                                        .and_then(|cn| cn.ident_token())
+                                        .map(|t| Self::resolve_identifier_token(t.text()));
+                                    let has_subquery = cc.expr().is_some_and(|e| {
+                                        e.syntax()
+                                            .descendants()
+                                            .any(|n| n.kind() == SyntaxKind::SELECT)
+                                    });
+                                    let is_deferrable = cc.constraint_options().any(|option| {
+                                        matches!(
+                                            option,
+                                            ast::ConstraintOption::DeferrableConstraintOption(_)
+                                                | ast::ConstraintOption::NotDeferrableConstraintOption(_)
+                                                | ast::ConstraintOption::InitiallyDeferredConstraintOption(_)
+                                                | ast::ConstraintOption::InitiallyImmediateConstraintOption(_)
+                                        )
+                                    });
+                                    let Some(expr_node) = cc.expr() else {
+                                        unsupported_action = true;
+                                        continue;
+                                    };
+                                    let definition = expr_node.syntax().text().to_string();
+                                    let (columns, columns_complete) =
+                                        Self::expr_columns_with_completeness(
+                                            crate::_internal::analysis::expr_visitor::ExprVisitor::convert(expr_node),
+                                        );
+                                    inline_constraints.push(
+                                        AlterTableActionFact::AddCheckConstraint {
+                                            constraint_name,
+                                            definition,
+                                            columns,
+                                            columns_complete,
+                                            not_valid,
+                                            not_enforced,
+                                            has_enforced_clause,
+                                            has_subquery,
+                                            is_deferrable,
+                                            no_inherit: cc
+                                                .syntax()
+                                                .descendants_with_tokens()
+                                                .filter_map(|e| e.into_token())
+                                                .any(|t| t.kind() == SyntaxKind::INHERIT_KW),
+                                        },
+                                    );
+                                }
+                                Constraint::DefaultConstraint(dc) => {
+                                    default = dc.expr().map(|e| {
+                                        if e.syntax()
+                                            .descendants()
+                                            .any(|n| n.kind() == SyntaxKind::SELECT)
+                                        {
+                                            crate::_internal::analysis::expr_ir::ExprIr::Sentinel(
+                                                "subquery".to_string(),
+                                            )
+                                        } else {
+                                            crate::_internal::analysis::expr_visitor::ExprVisitor::convert(e)
+                                        }
+                                    });
+                                }
                                 Constraint::GeneratedConstraint(generated)
                                     if matches!(
                                         generated.generated_as(),
@@ -154,7 +338,9 @@ impl AstVisitor {
                                         _ => None,
                                     };
                                 }
-                                _ => {}
+                                _ => {
+                                    unsupported_action = true;
+                                }
                             }
                         }
                         actions.push(AlterTableActionFact::AddColumn {
@@ -171,6 +357,7 @@ impl AstVisitor {
                             identity_sequence,
                             generated_expr,
                             generated_expr_sql,
+                            inline_constraints,
                         });
                     }
                 }
@@ -598,6 +785,9 @@ impl AstVisitor {
         })
     }
 
+    /// Extracts a single `ALTER COLUMN` subcommand (`SET DATA TYPE`, `SET/DROP DEFAULT`,
+    /// `SET/DROP NOT NULL`, `ADD GENERATED`, `SET/DROP EXPRESSION`, `SET STORAGE`, `SET COMPRESSION`,
+    /// `SET STATISTICS`, or `SET/RESET` attribute options).
     pub(super) fn extract_alter_column_option(
         col_name: String,
         opt: AlterColumnOption,
@@ -687,6 +877,45 @@ impl AstVisitor {
                     column: col_name,
                     generation,
                     identity_sequence: Box::new(identity_sequence),
+                })
+            }
+            AlterColumnOption::DropIdentity(drop_identity) => {
+                Some(AlterTableActionFact::DropIdentity {
+                    column: col_name,
+                    if_exists: drop_identity.if_exists().is_some(),
+                })
+            }
+            AlterColumnOption::SetGenerated(set_generated) => {
+                let generation = match set_generated.generated_when()? {
+                    ast::GeneratedWhen::GeneratedAlways(_) => {
+                        crate::_internal::analysis::facts::ColumnGeneration::IdentityAlways
+                    }
+                    ast::GeneratedWhen::GeneratedByDefault(_) => {
+                        crate::_internal::analysis::facts::ColumnGeneration::IdentityByDefault
+                    }
+                };
+                Some(AlterTableActionFact::SetIdentityGeneration {
+                    column: col_name,
+                    generation,
+                })
+            }
+            AlterColumnOption::SetGeneratedOptions(opts) => {
+                let mut generation = None;
+                for item in opts.set_generated_options() {
+                    if let ast::SetGeneratedOption::SetGenerated(set_generated) = item {
+                        generation = Some(match set_generated.generated_when()? {
+                            ast::GeneratedWhen::GeneratedAlways(_) => {
+                                crate::_internal::analysis::facts::ColumnGeneration::IdentityAlways
+                            }
+                            ast::GeneratedWhen::GeneratedByDefault(_) => {
+                                crate::_internal::analysis::facts::ColumnGeneration::IdentityByDefault
+                            }
+                        });
+                    }
+                }
+                Some(AlterTableActionFact::SetIdentityGeneration {
+                    column: col_name,
+                    generation: generation?,
                 })
             }
             AlterColumnOption::SetExpression(se) => Some(AlterTableActionFact::SetExpression {
@@ -791,6 +1020,13 @@ impl AstVisitor {
                 let not_valid = fkc
                     .constraint_options()
                     .any(|option| matches!(option, ast::ConstraintOption::NotValid(_)));
+                let not_enforced = fkc
+                    .constraint_options()
+                    .any(|option| matches!(option, ast::ConstraintOption::NotEnforced(_)));
+                let has_enforced_clause = not_enforced
+                    || fkc
+                        .constraint_options()
+                        .any(|option| matches!(option, ast::ConstraintOption::Enforced(_)));
                 let constraint_name = fkc
                     .constraint_name_clause()
                     .and_then(|cn| cn.constraint_name())
@@ -806,18 +1042,57 @@ impl AstVisitor {
                 let path = fkc.table_name_ref()?.path_ref()?;
                 let references = Self::path_ref_to_qualified_name(&path)?;
                 let column_lists = Self::extract_foreign_key_column_lists(&fkc);
+                let on_delete_cascade = fkc.referential_actions().any(|a| {
+                    matches!(
+                        a,
+                        ast::ReferentialAction::OnDeleteAction(od)
+                            if matches!(od.ref_action(), Some(ast::RefAction::Cascade(_)))
+                    )
+                });
+                let on_update_cascade = fkc.referential_actions().any(|a| {
+                    matches!(
+                        a,
+                        ast::ReferentialAction::OnUpdateAction(ou)
+                            if matches!(ou.ref_action(), Some(ast::RefAction::Cascade(_)))
+                    )
+                });
                 Some(AlterTableActionFact::AddForeignKey {
                     constraint_name,
                     references,
                     from_columns: column_lists.first().cloned().unwrap_or_default(),
                     to_columns: column_lists.get(1).cloned().unwrap_or_default(),
                     not_valid,
+                    not_enforced,
+                    has_enforced_clause,
+                    on_delete_cascade,
+                    on_update_cascade,
                 })
             }
             ast::Constraint::CheckConstraint(cc) => {
                 let not_valid = cc
                     .constraint_options()
                     .any(|option| matches!(option, ast::ConstraintOption::NotValid(_)));
+                let not_enforced = cc
+                    .constraint_options()
+                    .any(|option| matches!(option, ast::ConstraintOption::NotEnforced(_)));
+                let has_enforced_clause = not_enforced
+                    || cc
+                        .constraint_options()
+                        .any(|option| matches!(option, ast::ConstraintOption::Enforced(_)));
+                let has_subquery = cc.expr().is_some_and(|e| {
+                    e.syntax()
+                        .descendants()
+                        .any(|n| n.kind() == SyntaxKind::SELECT)
+                });
+                let is_deferrable = cc.constraint_options().any(|option| {
+                    matches!(
+                        option,
+                        ast::ConstraintOption::DeferrableConstraintOption(_)
+                            | ast::ConstraintOption::NotDeferrableConstraintOption(_)
+                            | ast::ConstraintOption::InitiallyDeferredConstraintOption(_)
+                            | ast::ConstraintOption::InitiallyImmediateConstraintOption(_)
+                    )
+                });
                 let constraint_name = cc
                     .constraint_name_clause()
                     .and_then(|cn| cn.constraint_name())
@@ -841,6 +1116,15 @@ impl AstVisitor {
                     columns,
                     columns_complete,
                     not_valid,
+                    not_enforced,
+                    has_enforced_clause,
+                    has_subquery,
+                    is_deferrable,
+                    no_inherit: cc
+                        .syntax()
+                        .descendants_with_tokens()
+                        .filter_map(|e| e.into_token())
+                        .any(|t| t.kind() == SyntaxKind::INHERIT_KW),
                 })
             }
             ast::Constraint::UniqueConstraint(unique) => {
@@ -859,10 +1143,15 @@ impl AstVisitor {
                     .and_then(|params| params.column_list())
                     .map(Self::extract_constraint_column_list_names)
                     .unwrap_or_default();
+                let nulls_not_distinct = unique
+                    .syntax()
+                    .descendants()
+                    .any(|n| ast::NullsNotDistinct::cast(n).is_some());
                 Some(AlterTableActionFact::AddUniqueConstraint {
                     constraint_name,
                     columns,
                     using_index,
+                    nulls_not_distinct,
                 })
             }
             ast::Constraint::PrimaryKeyConstraint(primary_key) => {
@@ -885,6 +1174,26 @@ impl AstVisitor {
                     constraint_name,
                     columns,
                     using_index,
+                })
+            }
+            ast::Constraint::NotNullConstraint(nn) => {
+                let column = nn
+                    .column_name_ref()?
+                    .syntax()
+                    .first_token()
+                    .map(|t| Self::resolve_identifier_token(t.text()))?;
+                let constraint_name = nn
+                    .constraint_name_clause()
+                    .and_then(|cn| cn.constraint_name())
+                    .and_then(|cn| cn.ident_token())
+                    .map(|t| Self::resolve_identifier_token(t.text()));
+                let not_valid = nn
+                    .constraint_options()
+                    .any(|option| matches!(option, ast::ConstraintOption::NotValid(_)));
+                Some(AlterTableActionFact::AddNotNullConstraint {
+                    constraint_name,
+                    column,
+                    not_valid,
                 })
             }
             ast::Constraint::ExcludeConstraint(exclusion) => {

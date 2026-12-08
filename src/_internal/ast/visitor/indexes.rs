@@ -1,6 +1,9 @@
+//! AST extraction for index DDL (`CREATE/ALTER/DROP INDEX` and `REINDEX`).
+
 use super::*;
 
 impl AstVisitor {
+    /// Extracts a `REINDEX` statement (`INDEX`, `TABLE`, `SCHEMA`, `DATABASE`, or `SYSTEM`).
     pub(super) fn extract_reindex_fact(node: &ast::Reindex) -> Option<StatementFact> {
         let target = node.reindex_target()?;
         let concurrently = node.is_concurrently();
@@ -190,6 +193,32 @@ impl AstVisitor {
             ));
         }
 
+        let tablespace = {
+            let mut found = None;
+            let mut saw_kw = false;
+            for elem in node.syntax().descendants_with_tokens() {
+                if let Some(tok) = elem.into_token() {
+                    if tok.kind() == SyntaxKind::WHITESPACE {
+                        continue;
+                    }
+                    if saw_kw {
+                        found = Some(Self::resolve_identifier_token(tok.text()));
+                        break;
+                    }
+                    if tok.kind() == SyntaxKind::TABLESPACE_KW {
+                        saw_kw = true;
+                    }
+                }
+            }
+            found
+        };
+        let options = node
+            .syntax()
+            .descendants()
+            .find_map(ast::WithParams::cast)
+            .and_then(|params| params.attribute_list())
+            .map(|list| Self::extract_attribute_list(Some(list)))
+            .unwrap_or_default();
         Some(StatementFact::CreateIndex {
             name: QualifiedName::new(None, index_ident),
             relation,
@@ -206,6 +235,8 @@ impl AstVisitor {
             key_opclasses,
             key_collations,
             included_columns,
+            tablespace,
+            options,
         })
     }
 
@@ -316,6 +347,7 @@ impl AstVisitor {
         })
     }
 
+    /// Extracts a `DROP INDEX` statement, including `CONCURRENTLY`, `IF EXISTS`, and `CASCADE`.
     pub(super) fn extract_drop_index(node: &DropIndex) -> Option<StatementFact> {
         let names: Vec<QualifiedName> = node
             .index_refs()

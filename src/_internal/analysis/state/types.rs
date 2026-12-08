@@ -1,3 +1,8 @@
+//! Type and domain resolution helpers on [`AnalysisState`].
+//!
+//! Resolves SQL type spellings across built-in aliases, `search_path`, array element types,
+//! range/multirange pairs, and composite field types.
+
 use super::*;
 use crate::_internal::model::relation::RelationState;
 

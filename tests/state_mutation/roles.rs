@@ -1730,3 +1730,126 @@ fn role_membership_grantor_is_unresolved_without_a_server_version() {
     assert_eq!(state.local.confidence, Confidence::Tainted);
     assert!(state.local.role_membership_grantors.is_empty());
 }
+
+#[test]
+fn roles_groups_users_default_privileges_and_owned_objects_lifecycle() {
+    let engine = setup_engine();
+    let mut state = setup_state();
+    state.local.roles_known = true;
+    state.local.roles.insert(
+        ObjectId::new("", "postgres"),
+        safe_migrate::_internal::model::role::RoleOverlay::Present(
+            safe_migrate::_internal::model::role::RoleState {
+                id: ObjectId::new("", "postgres"),
+                can_login: true,
+                is_superuser: true,
+                inherits: true,
+                member_of: Vec::new(),
+                can_administer_membership: Vec::new(),
+                can_inherit_from: Vec::new(),
+                can_set_role_to: Vec::new(),
+            },
+        ),
+    );
+
+    let violations = engine
+        .analyze(
+            "CREATE GROUP engineering;
+             CREATE USER alice SUPERUSER CREATEDB IN ROLE engineering;
+             CREATE USER bob;
+             ALTER GROUP engineering ADD USER bob;
+             ALTER USER bob WITH NOLOGIN;
+             ALTER ROLE bob SET work_mem = '64MB';
+             ALTER ROLE bob RESET work_mem;
+             CREATE TABLE owned_t (id int, name text);
+             ALTER TABLE owned_t OWNER TO alice;
+             REASSIGN OWNED BY alice TO bob;
+             ALTER DEFAULT PRIVILEGES FOR ROLE bob IN SCHEMA public GRANT SELECT ON TABLES TO engineering;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        !violations.iter().any(|v| v.rule_id == "chain-conflict"),
+        "unexpected conflict: {violations:?}"
+    );
+    let Some(safe_migrate::_internal::model::role::RoleOverlay::Present(alice)) =
+        state.local.roles.get(&ObjectId::new("", "alice"))
+    else {
+        panic!("alice missing");
+    };
+    assert!(alice.is_superuser);
+    assert!(alice.member_of.contains(&ObjectId::new("", "engineering")));
+
+    let Some(safe_migrate::_internal::model::role::RoleOverlay::Present(bob)) =
+        state.local.roles.get(&ObjectId::new("", "bob"))
+    else {
+        panic!("bob missing");
+    };
+    assert!(!bob.can_login);
+    assert!(bob.member_of.contains(&ObjectId::new("", "engineering")));
+
+    let Some(RelationOverlay::Present(owned_t)) = state
+        .local
+        .relations
+        .get(&ObjectId::new("public", "owned_t"))
+    else {
+        panic!("owned_t missing");
+    };
+    assert_eq!(owned_t.owner, ObjectId::new("", "bob"));
+
+    // Grant column-level privilege on existing column, and reject non-existent column
+    let col_ok = engine
+        .analyze(
+            "GRANT SELECT (id, name), UPDATE (name) ON owned_t TO engineering;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        !col_ok.iter().any(|v| v.rule_id == "chain-conflict"),
+        "expected column grant to succeed: {col_ok:?}"
+    );
+    let col_err = engine
+        .analyze(
+            "GRANT SELECT (missing_col) ON owned_t TO engineering;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        col_err.iter().any(|v| v.rule_id == "chain-conflict"),
+        "expected missing column grant to conflict: {col_err:?}"
+    );
+
+    // Grant on sequence & function, and reject invalid privilege for sequence
+    let seq_ok = engine
+        .analyze(
+            "CREATE SEQUENCE s1;
+             GRANT USAGE, SELECT ON SEQUENCE s1 TO engineering;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        !seq_ok.iter().any(|v| v.rule_id == "chain-conflict"),
+        "expected sequence grant to succeed: {seq_ok:?}"
+    );
+    let seq_err = engine
+        .analyze("GRANT EXECUTE ON SEQUENCE s1 TO engineering;", &mut state)
+        .unwrap();
+    assert!(
+        seq_err.iter().any(|v| v.rule_id == "chain-conflict"),
+        "expected invalid privilege on sequence to conflict: {seq_err:?}"
+    );
+
+    // DROP OWNED BY bob drops owned_t
+    let drop_owned = engine.analyze("DROP OWNED BY bob;", &mut state).unwrap();
+    assert!(
+        !drop_owned.iter().any(|v| v.rule_id == "chain-conflict"),
+        "expected drop owned to succeed: {drop_owned:?}"
+    );
+    assert!(matches!(
+        state
+            .local
+            .relations
+            .get(&ObjectId::new("public", "owned_t")),
+        Some(RelationOverlay::Dropped)
+    ));
+}

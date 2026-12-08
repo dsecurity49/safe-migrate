@@ -1,6 +1,12 @@
+//! AST extraction for custom data types and domains (`CREATE/ALTER/DROP TYPE` and `DOMAIN`).
+//!
+//! Handles enum, composite, range, and base types along with domain defaults, nullability,
+//! collations, and `CHECK` constraints.
+
 use super::*;
 
 impl AstVisitor {
+    /// Extracts a `CREATE DOMAIN` statement, its base type, collation, default, and domain constraints.
     pub(super) fn extract_create_domain(node: &CreateDomain) -> Option<StatementFact> {
         let path = node.domain()?.path()?;
         let base_type = node
@@ -128,6 +134,7 @@ impl AstVisitor {
         }
     }
 
+    /// Extracts an `ALTER DOMAIN` statement (defaults, `NOT NULL`, constraints, owner, rename, or schema change).
     pub(super) fn extract_alter_domain(node: &AlterDomain) -> Option<StatementFact> {
         let path = node.domain_ref()?.path_ref()?;
         let action = match node.action()? {
@@ -208,6 +215,7 @@ impl AstVisitor {
         })
     }
 
+    /// Extracts a `DROP TYPE` statement.
     pub(super) fn extract_drop_type(node: &DropType) -> Option<StatementFact> {
         let names: Vec<QualifiedName> = node
             .type_name_refs()
@@ -222,6 +230,7 @@ impl AstVisitor {
         })
     }
 
+    /// Extracts a `DROP DOMAIN` statement.
     pub(super) fn extract_drop_domain(node: &DropDomain) -> Option<StatementFact> {
         let names: Vec<QualifiedName> = node
             .domain_refs()
@@ -236,6 +245,7 @@ impl AstVisitor {
         })
     }
 
+    /// Extracts a `CREATE TYPE` statement (shell, enum, composite, range, or base type).
     pub(super) fn extract_create_type(node: &CreateType) -> Option<StatementFact> {
         let path = node.type_name()?.path()?;
         let name = Self::path_to_qualified_name(&path)?;
@@ -319,6 +329,7 @@ impl AstVisitor {
         Some(StatementFact::CreateType(CreateTypeFact { name, kind }))
     }
 
+    /// Extracts `CREATE TYPE ... (INPUT = ..., OUTPUT = ..., ...)` attributes for a base type.
     pub(super) fn extract_base_type_options(
         attributes: &[crate::_internal::analysis::facts::AttributeFact],
     ) -> crate::_internal::model::types::BaseTypeOptions {
@@ -418,10 +429,12 @@ impl AstVisitor {
                     add_value.value_position(),
                     Some(ast::ValuePosition::BeforeValue(_))
                 );
+                let if_not_exists = add_value.if_not_exists().is_some();
                 actions.push(AlterTypeActionFact::AddValue {
                     new_value,
                     neighbor,
                     before,
+                    if_not_exists,
                 });
             }
             ast::AlterTypeAction::RenameValue(rename_value) => {

@@ -1,3 +1,5 @@
+//! CLI entry point (`safe-migrate`) implementing `analyze`, `sync`, `inspect-cache`, `rules`, and `init` commands.
+
 use anyhow::{Context, Result, anyhow};
 use clap::{Parser, Subcommand};
 use safe_migrate::api::{
@@ -214,6 +216,7 @@ fn main() {
     }
 }
 
+/// Parses CLI arguments and dispatches to the requested subcommand (`analyze`, `sync`, `inspect-cache`, `rules`, or `init`).
 fn run() -> Result<()> {
     let cli = Cli::parse();
 
@@ -303,6 +306,7 @@ fn rules_separator() -> String {
     "-".repeat((width as f32 * 0.82) as usize)
 }
 
+/// Implements `safe-migrate rules`, printing either the full rule table or detailed documentation for one rule.
 fn run_rules(rule_id: Option<&str>, json: bool, config_path: Option<&Path>) -> Result<()> {
     let config = load_config(config_path)?;
     let all_rules = api::rules(&config).map_err(anyhow::Error::new)?;
@@ -327,36 +331,51 @@ fn run_rules(rule_id: Option<&str>, json: bool, config_path: Option<&Path>) -> R
         None => all_rules,
     };
 
+    use std::io::Write;
+    let mut out = std::io::stdout().lock();
+    let ignore_broken_pipe = |res: std::io::Result<()>| -> Result<bool> {
+        match res {
+            Ok(()) => Ok(false),
+            Err(err) if err.kind() == std::io::ErrorKind::BrokenPipe => Ok(true),
+            Err(err) => Err(err.into()),
+        }
+    };
     if json {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&serde_json::json!({
-                "schema_version": RULES_JSON_SCHEMA_VERSION,
-                "rules": rules.iter().map(rule_descriptor_json).collect::<Vec<_>>(),
-            }))?
-        );
+        let payload = serde_json::to_string_pretty(&serde_json::json!({
+            "schema_version": RULES_JSON_SCHEMA_VERSION,
+            "rules": rules.iter().map(rule_descriptor_json).collect::<Vec<_>>(),
+        }))?;
+        let _ = ignore_broken_pipe(writeln!(out, "{payload}"))?;
         return Ok(());
     }
 
     for (index, rule) in rules.iter().enumerate() {
-        if index > 0 {
-            println!();
-            println!("{}", rules_separator());
-            println!();
+        if index > 0
+            && (ignore_broken_pipe(writeln!(out))?
+                || ignore_broken_pipe(writeln!(out, "{}", rules_separator()))?
+                || ignore_broken_pipe(writeln!(out))?)
+        {
+            return Ok(());
         }
-        println!("{} ({})", rule.title, rule.id);
-        println!("  Summary: {}", rule.summary);
-        println!("  Impact: {}", rule.impact);
-        println!("  Default tier: {:?}", rule.default_tier);
-        println!("  Recipe: {}", rule.recipe);
-        println!(
+        if ignore_broken_pipe(writeln!(out, "{} ({})", rule.title, rule.id))?
+            || ignore_broken_pipe(writeln!(out, "  Summary: {}", rule.summary))?
+            || ignore_broken_pipe(writeln!(out, "  Impact: {}", rule.impact))?
+            || ignore_broken_pipe(writeln!(out, "  Default tier: {:?}", rule.default_tier))?
+            || ignore_broken_pipe(writeln!(out, "  Recipe: {}", rule.recipe))?
+        {
+            return Ok(());
+        }
+        if ignore_broken_pipe(writeln!(
+            out,
             "  Configuration: {}",
             rule.supported_configuration_fields
                 .iter()
                 .map(|field| field.as_str())
                 .collect::<Vec<_>>()
                 .join(", ")
-        );
+        ))? {
+            return Ok(());
+        }
         let mut effective = vec![format!("enabled={}", rule.enabled)];
         if let Some(value) = rule.tier1_threshold_rows {
             effective.push(format!("tier1_threshold_rows={value}"));
@@ -364,7 +383,9 @@ fn run_rules(rule_id: Option<&str>, json: bool, config_path: Option<&Path>) -> R
         if let Some(value) = rule.tier2_threshold_rows {
             effective.push(format!("tier2_threshold_rows={value}"));
         }
-        println!("  Effective: {}", effective.join(", "));
+        if ignore_broken_pipe(writeln!(out, "  Effective: {}", effective.join(", ")))? {
+            return Ok(());
+        }
     }
     Ok(())
 }
@@ -394,6 +415,7 @@ fn run_lint(
     finish_analysis(outcome, auto_sync, output_mode, no_color)
 }
 
+/// Implements `safe-migrate analyze --chain`, evaluating an entire migration directory sequentially from an empty state.
 fn run_lint_chain(
     dir: &Path,
     config_path: Option<&Path>,
@@ -484,6 +506,7 @@ fn run_cache_inspect(cache_path: &Path, config_path: Option<&Path>, json: bool) 
     }
     Ok(())
 }
+/// Prints a human-readable summary of a `.safe-migrate.cache` snapshot for `safe-migrate inspect-cache`.
 fn print_cache_inspection(cache_path: &Path, inspection: &BaselineInspection) {
     println!("Cache: {}", display_path(cache_path));
     println!(
@@ -703,6 +726,8 @@ fn maybe_auto_sync(
     }
 }
 
+/// Formats and prints the final [`AnalysisOutcome`] (human, compact, JSON, SARIF, or interactive TUI)
+/// and exits with code 1 when blocking violations or `--strict-confidence` failures occur.
 fn finish_analysis(
     outcome: AnalysisOutcome,
     auto_sync: AutoSyncStatus,

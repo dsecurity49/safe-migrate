@@ -1,3 +1,8 @@
+//! Versioned baseline catalog cache (`DbCache` and `DbCacheVersioned`) and baseline cache structures.
+//!
+//! Decodes bincode/JSON cache payloads, migrates supported format versions, and validates semantic
+//! catalog invariants before hydrating [`crate::_internal::analysis::state::AnalysisState`].
+
 use crate::_internal::ast::identifiers::ObjectId;
 use crate::_internal::model::builtin_type::BuiltinTypeCatalogue;
 use crate::_internal::model::constraint::{ConstraintKind, ConstraintState};
@@ -139,6 +144,10 @@ pub(crate) struct DbCache {
     pub routine_dependencies_complete: bool,
     #[serde(skip)]
     pub statistics_routines: std::collections::BTreeMap<ObjectId, Vec<ObjectId>>,
+    #[serde(skip)]
+    pub trigger_timing_events: std::collections::BTreeMap<ObjectId, u8>,
+    #[serde(skip)]
+    pub database_default_tablespace: Option<String>,
 }
 
 // Durable cache layout version.
@@ -175,6 +184,25 @@ pub(crate) struct CacheExtensionV12_1 {
     pub statistics_routines: std::collections::BTreeMap<ObjectId, Vec<ObjectId>>,
 }
 
+/// Typed extension payload appended in Cache V12.2 (`SMCACHE12` minor version 2)
+/// while keeping `V12` and `V12_1` bincode layouts decodable.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct CacheExtensionV12_2 {
+    #[serde(default)]
+    pub on_delete_cascade_fks: std::collections::BTreeMap<ObjectId, BTreeSet<String>>,
+    #[serde(default)]
+    pub on_update_cascade_fks: std::collections::BTreeMap<ObjectId, BTreeSet<String>>,
+    #[serde(default)]
+    pub trigger_timing_events: std::collections::BTreeMap<ObjectId, u8>,
+    #[serde(default)]
+    pub database_default_tablespace: Option<String>,
+    #[serde(default)]
+    pub policy_commands: std::collections::BTreeMap<
+        ObjectId,
+        std::collections::BTreeMap<String, crate::_internal::analysis::facts::PolicyCommand>,
+    >,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) enum DbCacheVersioned {
     // Unit variants reserve the historic bincode discriminants. The reader
@@ -193,6 +221,7 @@ pub(crate) enum DbCacheVersioned {
     V11(Box<DbCache>),
     V12(Box<DbCache>),
     V12_1(Box<DbCache>, CacheExtensionV12_1),
+    V12_2(Box<DbCache>, CacheExtensionV12_1, CacheExtensionV12_2),
 }
 
 impl DbCacheVersioned {
@@ -229,7 +258,52 @@ impl DbCacheVersioned {
                     .map(|owner| (stat.id.clone(), owner.clone()))
             })
             .collect();
-        let ext = CacheExtensionV12_1 {
+        let on_delete_cascade_fks = cache
+            .relations
+            .iter()
+            .filter_map(|(id, rel)| {
+                if rel.on_delete_cascade_fks.is_empty() {
+                    None
+                } else {
+                    Some((
+                        id.clone(),
+                        rel.on_delete_cascade_fks.iter().cloned().collect(),
+                    ))
+                }
+            })
+            .collect();
+        let on_update_cascade_fks = cache
+            .relations
+            .iter()
+            .filter_map(|(id, rel)| {
+                if rel.on_update_cascade_fks.is_empty() {
+                    None
+                } else {
+                    Some((
+                        id.clone(),
+                        rel.on_update_cascade_fks.iter().cloned().collect(),
+                    ))
+                }
+            })
+            .collect();
+        let policy_commands = cache
+            .relations
+            .iter()
+            .filter_map(|(id, rel)| {
+                if rel.policy_commands.is_empty() {
+                    None
+                } else {
+                    Some((
+                        id.clone(),
+                        rel.policy_commands
+                            .iter()
+                            .map(|(k, v)| (k.clone(), *v))
+                            .collect(),
+                    ))
+                }
+            })
+            .collect();
+        let ext_12_1 = CacheExtensionV12_1 {
             casts: cache
                 .casts
                 .as_ref()
@@ -240,9 +314,17 @@ impl DbCacheVersioned {
             statistics_owners,
             statistics_routines: cache.statistics_routines.clone(),
         };
-        DbCacheVersioned::V12_1(Box::new(cache), ext)
+        let ext_12_2 = CacheExtensionV12_2 {
+            on_delete_cascade_fks,
+            on_update_cascade_fks,
+            trigger_timing_events: cache.trigger_timing_events.clone(),
+            database_default_tablespace: cache.database_default_tablespace.clone(),
+            policy_commands,
+        };
+        DbCacheVersioned::V12_2(Box::new(cache), ext_12_1, ext_12_2)
     }
 
+    /// Returns the numeric schema-cache format version tag for this serialized payload.
     pub(crate) fn format_version(&self) -> u32 {
         match self {
             DbCacheVersioned::V1 => 1,
@@ -256,17 +338,105 @@ impl DbCacheVersioned {
             DbCacheVersioned::V9(_) => 9,
             DbCacheVersioned::V10(_) => 10,
             DbCacheVersioned::V11(_) => 11,
-            DbCacheVersioned::V12(_) | DbCacheVersioned::V12_1(_, _) => 12,
+            DbCacheVersioned::V12(_)
+            | DbCacheVersioned::V12_1(_, _)
+            | DbCacheVersioned::V12_2(_, _, _) => 12,
         }
     }
 
     pub(crate) fn minor_version(&self) -> u32 {
         match self {
             DbCacheVersioned::V12_1(_, _) => 1,
+            DbCacheVersioned::V12_2(_, _, _) => 2,
             _ => 0,
         }
     }
 
+    fn apply_ext_12_1(c: &mut DbCache, ext: CacheExtensionV12_1) -> Result<(), String> {
+        if let Some(casts) = c.casts.as_mut() {
+            casts.validate_and_hydrate_extension_entries(ext.casts)?;
+        } else if !ext.casts.is_empty() {
+            return Err(
+                "cache extension carries cast entries without a base cast catalogue".to_string(),
+            );
+        }
+        c.routine_dependencies = ext.routine_dependencies;
+        c.routine_dependencies_complete = true;
+        for (id, meta) in ext.routine_metadata {
+            let Some(func) = c.functions.get_mut(&id) else {
+                return Err(format!(
+                    "cache routine metadata references missing routine '{id}'"
+                ));
+            };
+            if let Some(ref owner) = meta.owner
+                && (!owner.schema.is_empty() || owner.name.trim().is_empty())
+            {
+                return Err(format!(
+                    "cache routine metadata for '{id}' has invalid owner identity"
+                ));
+            }
+            if meta
+                .dependent_extensions
+                .iter()
+                .any(|ext_name| ext_name.trim().is_empty())
+            {
+                return Err(format!(
+                    "cache routine metadata for '{id}' has an empty extension name"
+                ));
+            }
+            if let Some(ref support) = meta.support_function
+                && (support.schema.trim().is_empty()
+                    || support.name.trim().is_empty()
+                    || support.inferred_schema)
+            {
+                return Err(format!(
+                    "cache routine metadata for '{id}' has invalid support function identity"
+                ));
+            }
+            func.owner = meta.owner;
+            func.dependent_extensions = meta.dependent_extensions;
+            func.support_function = meta.support_function;
+        }
+        for (stats_id, owner) in ext.statistics_owners {
+            if !owner.schema.is_empty() || owner.name.trim().is_empty() {
+                return Err(format!(
+                    "cache statistics owner for '{stats_id}' has invalid owner identity"
+                ));
+            }
+            let Some(stat) = c
+                .relations
+                .values_mut()
+                .find_map(|rel| rel.extended_statistics.get_mut(&stats_id))
+            else {
+                return Err(format!(
+                    "cache statistics owner references missing statistics object '{stats_id}'"
+                ));
+            };
+            stat.owner = Some(owner);
+        }
+        for (stats_id, routines) in &ext.statistics_routines {
+            if !c
+                .relations
+                .values()
+                .any(|rel| rel.extended_statistics.contains_key(stats_id))
+            {
+                return Err(format!(
+                    "cache statistics routine dependency references missing statistics object '{stats_id}'"
+                ));
+            }
+            if routines.iter().any(|r| {
+                r.schema.trim().is_empty() || r.name.trim().is_empty() || r.inferred_schema
+            }) {
+                return Err(format!(
+                    "cache statistics routine dependency for '{stats_id}' has invalid routine identity"
+                ));
+            }
+        }
+        c.statistics_routines = ext.statistics_routines;
+        Ok(())
+    }
+
+    /// Upgrades a versioned cache payload into the current [`DbCache`] structure or rejects retired cache versions.
     pub(crate) fn into_cache(self) -> Result<DbCache, String> {
         match self {
             DbCacheVersioned::V1
@@ -292,87 +462,29 @@ impl DbCacheVersioned {
                 Ok(*c)
             }
             DbCacheVersioned::V12_1(mut c, ext) => {
-                if let Some(casts) = c.casts.as_mut() {
-                    casts.validate_and_hydrate_extension_entries(ext.casts)?;
-                } else if !ext.casts.is_empty() {
-                    return Err(
-                        "cache extension carries cast entries without a base cast catalogue"
-                            .to_string(),
-                    );
-                }
-                c.routine_dependencies = ext.routine_dependencies;
-                c.routine_dependencies_complete = true;
-                for (id, meta) in ext.routine_metadata {
-                    let Some(func) = c.functions.get_mut(&id) else {
-                        return Err(format!(
-                            "cache routine metadata references missing routine '{id}'"
-                        ));
-                    };
-                    if let Some(ref owner) = meta.owner
-                        && (!owner.schema.is_empty() || owner.name.trim().is_empty())
-                    {
-                        return Err(format!(
-                            "cache routine metadata for '{id}' has invalid owner identity"
-                        ));
-                    }
-                    if meta
-                        .dependent_extensions
-                        .iter()
-                        .any(|ext_name| ext_name.trim().is_empty())
-                    {
-                        return Err(format!(
-                            "cache routine metadata for '{id}' has an empty extension name"
-                        ));
-                    }
-                    if let Some(ref support) = meta.support_function
-                        && (support.schema.trim().is_empty()
-                            || support.name.trim().is_empty()
-                            || support.inferred_schema)
-                    {
-                        return Err(format!(
-                            "cache routine metadata for '{id}' has invalid support function identity"
-                        ));
-                    }
-                    func.owner = meta.owner;
-                    func.dependent_extensions = meta.dependent_extensions;
-                    func.support_function = meta.support_function;
-                }
-                for (stats_id, owner) in ext.statistics_owners {
-                    if !owner.schema.is_empty() || owner.name.trim().is_empty() {
-                        return Err(format!(
-                            "cache statistics owner for '{stats_id}' has invalid owner identity"
-                        ));
-                    }
-                    let Some(stat) = c
-                        .relations
-                        .values_mut()
-                        .find_map(|rel| rel.extended_statistics.get_mut(&stats_id))
-                    else {
-                        return Err(format!(
-                            "cache statistics owner references missing statistics object '{stats_id}'"
-                        ));
-                    };
-                    stat.owner = Some(owner);
-                }
-                for (stats_id, routines) in &ext.statistics_routines {
-                    if !c
-                        .relations
-                        .values()
-                        .any(|rel| rel.extended_statistics.contains_key(stats_id))
-                    {
-                        return Err(format!(
-                            "cache statistics routine dependency references missing statistics object '{stats_id}'"
-                        ));
-                    }
-                    if routines.iter().any(|r| {
-                        r.schema.trim().is_empty() || r.name.trim().is_empty() || r.inferred_schema
-                    }) {
-                        return Err(format!(
-                            "cache statistics routine dependency for '{stats_id}' has invalid routine identity"
-                        ));
+                Self::apply_ext_12_1(&mut c, ext)?;
+                c.validate_semantics()?;
+                Ok(*c)
+            }
+            DbCacheVersioned::V12_2(mut c, ext_12_1, ext_12_2) => {
+                Self::apply_ext_12_1(&mut c, ext_12_1)?;
+                for (table_id, fks) in ext_12_2.on_delete_cascade_fks {
+                    if let Some(rel) = c.relations.get_mut(&table_id) {
+                        rel.on_delete_cascade_fks.extend(fks);
                     }
                 }
-                c.statistics_routines = ext.statistics_routines;
+                for (table_id, fks) in ext_12_2.on_update_cascade_fks {
+                    if let Some(rel) = c.relations.get_mut(&table_id) {
+                        rel.on_update_cascade_fks.extend(fks);
+                    }
+                }
+                for (table_id, commands) in ext_12_2.policy_commands {
+                    if let Some(rel) = c.relations.get_mut(&table_id) {
+                        rel.policy_commands.extend(commands);
+                    }
+                }
+                c.trigger_timing_events = ext_12_2.trigger_timing_events;
+                c.database_default_tablespace = ext_12_2.database_default_tablespace;
                 c.validate_semantics()?;
                 Ok(*c)
             }
@@ -427,6 +539,8 @@ impl DbCache {
             routine_dependencies: Vec::new(),
             routine_dependencies_complete: true,
             statistics_routines: std::collections::BTreeMap::new(),
+            trigger_timing_events: std::collections::BTreeMap::new(),
+            database_default_tablespace: None,
         }
     }
 

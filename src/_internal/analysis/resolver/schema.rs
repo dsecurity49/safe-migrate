@@ -1,3 +1,5 @@
+//! Resolution for schema DDL (`CREATE/ALTER/DROP SCHEMA`).
+
 use super::Resolver;
 use crate::_internal::analysis::facts::{AlterSchemaActionFact, RoleFact};
 use crate::_internal::analysis::mutations::{
@@ -6,6 +8,7 @@ use crate::_internal::analysis::mutations::{
 use crate::_internal::ast::identifiers::QualifiedName;
 
 impl Resolver {
+    /// Resolves a `CREATE SCHEMA` fact into a [`Mutation::CreateSchema`].
     pub(super) fn resolve_create_schema(
         name: &QualifiedName,
         if_not_exists: bool,
@@ -18,6 +21,7 @@ impl Resolver {
         })
     }
 
+    /// Resolves an `ALTER SCHEMA` fact (`RENAME TO` or `OWNER TO`).
     pub(super) fn resolve_alter_schema(
         name: &QualifiedName,
         action: &AlterSchemaActionFact,
@@ -36,6 +40,7 @@ impl Resolver {
         Mutation::AlterSchema(action)
     }
 
+    /// Resolves a `DROP SCHEMA` fact.
     pub(super) fn resolve_drop_schema(
         names: &[QualifiedName],
         if_exists: bool,

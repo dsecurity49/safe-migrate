@@ -1,3 +1,8 @@
+//! Shared helper routines for relation state transitions.
+//!
+//! Includes backing-index adoption for `PRIMARY KEY`/`UNIQUE` constraints, inheritance column
+//! merging, and expression type-inference checks when a column's type changes (`SET DATA TYPE`).
+
 use super::*;
 
 impl AnalysisState {
@@ -52,10 +57,7 @@ impl AnalysisState {
         None
     }
 
-    pub(in crate::_internal::analysis::state) fn inherited_descendants(
-        &self,
-        root: &ObjectId,
-    ) -> Vec<ObjectId> {
+    pub(crate) fn inherited_descendants(&self, root: &ObjectId) -> Vec<ObjectId> {
         let mut pending = vec![root.clone()];
         let mut visited = HashSet::from([root.clone()]);
         let mut descendants = Vec::new();
@@ -353,6 +355,8 @@ impl AnalysisState {
         }
     }
 
+    /// Infers the result type of an `ExprIr` after `altered_column` on `table_id` changes type to `new_ty`,
+    /// returning `Err` with a conflict message if an operator or function call becomes invalid.
     pub(in crate::_internal::analysis::state) fn infer_expr_ir_type_after_set_type(
         &self,
         table_id: &ObjectId,
@@ -430,6 +434,7 @@ impl AnalysisState {
         }
     }
 
+    /// Returns `true` if an argument of type `call_arg_ty` can implicitly coerce to a routine parameter of type `param_ty`.
     pub(in crate::_internal::analysis::state) fn arg_type_coerces_to_param(
         &self,
         call_arg_ty: &str,
@@ -504,6 +509,8 @@ impl AnalysisState {
             || self.local.casts.coerces_implicitly(&call_base, &param_base)
     }
 
+    /// Returns `true` if `fn_state` accepts `call_arg_types` by arity (including default parameters and `VARIADIC`)
+    /// and implicit argument-type coercion.
     pub(in crate::_internal::analysis::state) fn routine_overload_accepts_arg_types(
         &self,
         fn_state: &crate::_internal::model::function::FunctionState,
@@ -550,6 +557,8 @@ impl AnalysisState {
         true
     }
 
+    /// Validates that a `CHECK` constraint, generated column, index expression, or statistics expression
+    /// referencing `column` remains type-valid after `ALTER COLUMN ... TYPE new_ty`.
     pub(in crate::_internal::analysis::state) fn validate_dependent_expr_ir_on_set_type(
         &mut self,
         table_id: &ObjectId,
@@ -660,5 +669,45 @@ impl AnalysisState {
                 None
             }
         }
+    }
+
+    /// of the index to the constraint. PostgreSQL renames the index when an
+    /// explicit constraint name differs, so keep the modeled index identity
+    /// in sync with the catalog-visible name.
+    pub(in crate::_internal::analysis::state) fn adopt_index_for_constraint(
+        &mut self,
+        index: &ObjectId,
+        table: &ObjectId,
+        constraint_name: &str,
+    ) {
+        let adopted = ObjectId::new(index.schema.clone(), constraint_name);
+        if adopted == *index {
+            return;
+        }
+        let Some(edge) = self
+            .local
+            .graph
+            .edges()
+            .iter()
+            .find(|edge| {
+                matches!(edge.kind, DependencyKind::IndexOnRelation { .. })
+                    && edge.dependent == *index
+                    && edge.referenced == *table
+            })
+            .cloned()
+        else {
+            return;
+        };
+        let DependencyKind::IndexOnRelation { .. } = edge.kind else {
+            return;
+        };
+        self.snapshot_graph_full();
+        self.local.graph.retain_edges(|existing| {
+            !(matches!(existing.kind, DependencyKind::IndexOnRelation { .. })
+                && existing.dependent == *index)
+        });
+        self.local
+            .graph
+            .add_edge(DependencyEdge::new(adopted, table.clone(), edge.kind));
     }
 }

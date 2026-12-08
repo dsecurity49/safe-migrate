@@ -1,3 +1,6 @@
+//! Role identity resolution, membership graph traversal, privilege validation, and ownership
+//! bulk operations (`ALTER DEFAULT PRIVILEGES`, `REASSIGN OWNED`, `DROP OWNED`).
+
 use super::*;
 
 impl AnalysisState {
@@ -412,5 +415,652 @@ impl AnalysisState {
             self.present_role(&self.local.authenticated_role)
                 .is_some_and(|role| role.is_superuser),
         )
+    }
+
+    /// Validates that each privilege in `spec` is valid for a non-table `GRANT`/`REVOKE` target
+    /// (for example, `USAGE`/`SELECT`/`UPDATE` on sequences, `EXECUTE` on routines, `CREATE`/`USAGE` on schemas).
+    pub(super) fn validate_non_table_grant_privileges(
+        spec: &crate::_internal::analysis::facts::PrivilegeSpec,
+        target: &crate::_internal::analysis::mutations::ResolvedGrantTarget,
+    ) -> Result<(), MutationResult> {
+        use crate::_internal::analysis::facts::{PrivilegeFact, PrivilegeSpec};
+        use crate::_internal::analysis::mutations::ResolvedGrantTarget;
+        let PrivilegeSpec::List(list) = spec else {
+            return Ok(());
+        };
+        let is_valid = |p: &PrivilegeFact| -> bool {
+            if matches!(p, PrivilegeFact::All | PrivilegeFact::Unknown) {
+                return true;
+            }
+            match target {
+                ResolvedGrantTarget::Tables(_)
+                | ResolvedGrantTarget::AllTablesInSchema(_)
+                | ResolvedGrantTarget::Roles(_) => true,
+                ResolvedGrantTarget::Sequences(_)
+                | ResolvedGrantTarget::AllSequencesInSchema(_) => matches!(
+                    p,
+                    PrivilegeFact::Usage | PrivilegeFact::Select | PrivilegeFact::Update
+                ),
+                ResolvedGrantTarget::Functions(_)
+                | ResolvedGrantTarget::Procedures(_)
+                | ResolvedGrantTarget::Routines(_)
+                | ResolvedGrantTarget::AllFunctionsInSchema(_)
+                | ResolvedGrantTarget::AllProceduresInSchema(_)
+                | ResolvedGrantTarget::AllRoutinesInSchema(_) => {
+                    matches!(p, PrivilegeFact::Execute)
+                }
+                ResolvedGrantTarget::Schemas(_) => {
+                    matches!(p, PrivilegeFact::Usage | PrivilegeFact::Create)
+                }
+                ResolvedGrantTarget::Databases(_) => matches!(
+                    p,
+                    PrivilegeFact::Create | PrivilegeFact::Connect | PrivilegeFact::Temporary
+                ),
+                ResolvedGrantTarget::Domains(_)
+                | ResolvedGrantTarget::Types(_)
+                | ResolvedGrantTarget::ForeignDataWrappers(_)
+                | ResolvedGrantTarget::ForeignServers(_)
+                | ResolvedGrantTarget::Languages(_) => matches!(p, PrivilegeFact::Usage),
+                ResolvedGrantTarget::Tablespaces(_) => matches!(p, PrivilegeFact::Create),
+                ResolvedGrantTarget::LargeObjects(_) => {
+                    matches!(p, PrivilegeFact::Select | PrivilegeFact::Update)
+                }
+                ResolvedGrantTarget::Parameters(_) => {
+                    matches!(p, PrivilegeFact::Set | PrivilegeFact::AlterSystem)
+                }
+                ResolvedGrantTarget::PropertyGraphs(_) => matches!(p, PrivilegeFact::Select),
+            }
+        };
+        for priv_fact in list {
+            if !is_valid(priv_fact) {
+                return Err(MutationResult::conflict(format!(
+                    "invalid privilege type {:?} for grant target",
+                    priv_fact
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// Validates column-level `GRANT`/`REVOKE` clauses (`SELECT (col)`, `INSERT (col)`, `UPDATE (col)`, `REFERENCES (col)`),
+    /// ensuring the target is a relation and every named column exists.
+    pub(super) fn validate_column_privileges(
+        &mut self,
+        column_privileges: &[(
+            crate::_internal::analysis::facts::PrivilegeFact,
+            Vec<String>,
+        )],
+        target: &crate::_internal::analysis::mutations::ResolvedGrantTarget,
+    ) -> Result<(), MutationResult> {
+        use crate::_internal::analysis::facts::PrivilegeFact;
+        use crate::_internal::analysis::mutations::ResolvedGrantTarget;
+        if column_privileges.is_empty() {
+            return Ok(());
+        }
+        let ResolvedGrantTarget::Tables(ids) = target else {
+            return Err(MutationResult::conflict(
+                "column privileges are only valid on relations".to_string(),
+            ));
+        };
+        for (priv_fact, cols) in column_privileges {
+            if !matches!(
+                priv_fact,
+                PrivilegeFact::Select
+                    | PrivilegeFact::Insert
+                    | PrivilegeFact::Update
+                    | PrivilegeFact::References
+                    | PrivilegeFact::All
+            ) {
+                return Err(MutationResult::conflict(format!(
+                    "invalid privilege type {:?} for column",
+                    priv_fact
+                )));
+            }
+            for id in ids {
+                if let Some(RelationOverlay::Present(rel)) = self.local.relations.get(id) {
+                    let columns_known = rel.columns_complete
+                        && (!self.baseline_relation_is_known(id)
+                            || !rel.columns.is_empty()
+                            || rel.estimated_rows.is_some());
+                    if columns_known {
+                        for col in cols {
+                            if !rel.has_column(col) {
+                                return Err(MutationResult::conflict(format!(
+                                    "column \"{}\" of relation \"{}\" does not exist",
+                                    col, id
+                                )));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Validates and applies `ALTER DEFAULT PRIVILEGES`, checking target roles, schemas, and object-kind privilege sets.
+    pub(super) fn apply_alter_default_privileges(
+        &mut self,
+        adp: &crate::_internal::analysis::mutations::AlterDefaultPrivilegesMutation,
+    ) -> MutationResult {
+        use crate::_internal::analysis::facts::{
+            AlterDefaultPrivilegesActionFact, DefaultPrivilegeTargetFact, PrivilegeFact,
+            PrivilegeSpec,
+        };
+        if !adp.for_roles.is_empty()
+            && let Err(result) = self.validate_role_facts(&adp.for_roles)
+        {
+            return result;
+        }
+        for schema in &adp.in_schemas {
+            if let Err(result) = self.ensure_schema_target(schema) {
+                return result;
+            }
+        }
+        let (privileges, column_privileges, target, roles) = match &adp.action {
+            AlterDefaultPrivilegesActionFact::Grant {
+                privileges,
+                column_privileges,
+                target,
+                grantees,
+                ..
+            } => (privileges, column_privileges, target, grantees),
+            AlterDefaultPrivilegesActionFact::Revoke {
+                privileges,
+                column_privileges,
+                target,
+                revokees,
+                ..
+            } => (privileges, column_privileges, target, revokees),
+        };
+        if !column_privileges.is_empty() {
+            return MutationResult::conflict(
+                "column privileges cannot be set in ALTER DEFAULT PRIVILEGES".to_string(),
+            );
+        }
+        if let Err(result) = self.validate_role_facts(roles) {
+            return result;
+        }
+        if let PrivilegeSpec::List(list) = privileges {
+            for p in list {
+                if matches!(p, PrivilegeFact::All | PrivilegeFact::Unknown) {
+                    continue;
+                }
+                let valid = match target {
+                    DefaultPrivilegeTargetFact::Tables => matches!(
+                        p,
+                        PrivilegeFact::Select
+                            | PrivilegeFact::Insert
+                            | PrivilegeFact::Update
+                            | PrivilegeFact::Delete
+                            | PrivilegeFact::Truncate
+                            | PrivilegeFact::References
+                            | PrivilegeFact::Trigger
+                            | PrivilegeFact::Maintain
+                    ),
+                    DefaultPrivilegeTargetFact::Sequences => matches!(
+                        p,
+                        PrivilegeFact::Usage | PrivilegeFact::Select | PrivilegeFact::Update
+                    ),
+                    DefaultPrivilegeTargetFact::Functions
+                    | DefaultPrivilegeTargetFact::Routines => matches!(p, PrivilegeFact::Execute),
+                    DefaultPrivilegeTargetFact::Types => matches!(p, PrivilegeFact::Usage),
+                    DefaultPrivilegeTargetFact::Schemas => {
+                        matches!(p, PrivilegeFact::Usage | PrivilegeFact::Create)
+                    }
+                    DefaultPrivilegeTargetFact::LargeObjects => {
+                        matches!(p, PrivilegeFact::Select | PrivilegeFact::Update)
+                    }
+                };
+                if !valid {
+                    return MutationResult::conflict(format!(
+                        "invalid privilege type {:?} for default privileges target",
+                        p
+                    ));
+                }
+            }
+        }
+        self.taint(
+            EvidenceCode::CatalogCoverageIncomplete,
+            EvidenceScope::Chain,
+        );
+        MutationResult::Applied
+    }
+
+    /// Validates and applies `REASSIGN OWNED BY ... TO ...`, transferring ownership of all objects
+    /// and default privileges owned by the source roles to the target role.
+    pub(super) fn apply_reassign_owned(
+        &mut self,
+        reassign: &crate::_internal::analysis::mutations::ReassignOwnedMutation,
+    ) -> MutationResult {
+        let old_ids = match self.require_strict_roles(&reassign.old_roles) {
+            Ok(ids) => ids,
+            Err(result) => return result,
+        };
+        let new_ids = match self.require_strict_roles(std::slice::from_ref(&reassign.new_role)) {
+            Ok(ids) => ids,
+            Err(result) => return result,
+        };
+        let Some(new_owner) = new_ids.into_iter().next() else {
+            return self.unresolved(EvidenceCode::UnresolvedReference);
+        };
+        let old_set: HashSet<ObjectId> = old_ids.into_iter().collect();
+
+        let rel_ids: Vec<ObjectId> = self.local.relations.keys().cloned().collect();
+        for id in rel_ids {
+            let needs_update = matches!(
+                self.local.relations.get(&id),
+                Some(RelationOverlay::Present(rel))
+                    if old_set.contains(&rel.owner)
+                        || rel.extended_statistics.values().any(|s| s.owner.as_ref().is_some_and(|o| old_set.contains(o)))
+            );
+            if needs_update {
+                self.snapshot_relation(&id);
+                if let Some(RelationOverlay::Present(rel)) = self.local.relations.get_mut(&id) {
+                    if old_set.contains(&rel.owner) {
+                        rel.owner = new_owner.clone();
+                    }
+                    for stat in rel.extended_statistics.values_mut() {
+                        if stat.owner.as_ref().is_some_and(|o| old_set.contains(o)) {
+                            stat.owner = Some(new_owner.clone());
+                        }
+                    }
+                }
+            }
+        }
+
+        let seq_ids: Vec<ObjectId> = self.local.sequences.keys().cloned().collect();
+        for id in seq_ids {
+            if matches!(
+                self.local.sequences.get(&id),
+                Some(SequenceOverlay::Present(seq)) if old_set.contains(&seq.owner)
+            ) {
+                self.snapshot_sequence(&id);
+                if let Some(SequenceOverlay::Present(seq)) = self.local.sequences.get_mut(&id) {
+                    seq.owner = new_owner.clone();
+                }
+            }
+        }
+
+        let func_ids: Vec<ObjectId> = self.local.functions.keys().cloned().collect();
+        for id in func_ids {
+            if matches!(
+                self.local.functions.get(&id),
+                Some(FunctionOverlay::Present(f)) if f.owner.as_ref().is_some_and(|o| old_set.contains(o))
+            ) {
+                self.snapshot_function(&id);
+                if let Some(FunctionOverlay::Present(f)) = self.local.functions.get_mut(&id) {
+                    f.owner = Some(new_owner.clone());
+                }
+            }
+        }
+
+        let type_ids: Vec<ObjectId> = self.local.types.keys().cloned().collect();
+        for id in type_ids {
+            if matches!(
+                self.local.types.get(&id),
+                Some(TypeOverlay::Present(t)) if old_set.contains(&t.owner)
+            ) {
+                self.snapshot_type(&id);
+                if let Some(TypeOverlay::Present(t)) = self.local.types.get_mut(&id) {
+                    t.owner = new_owner.clone();
+                }
+            }
+        }
+
+        let schema_names: Vec<String> = self.local.schemas.keys().cloned().collect();
+        for name in schema_names {
+            if matches!(
+                self.local.schemas.get(&name),
+                Some(SchemaOverlay::Present(s)) if old_set.contains(&s.owner)
+            ) {
+                self.snapshot_schema(&name);
+                if let Some(SchemaOverlay::Present(s)) = self.local.schemas.get_mut(&name) {
+                    s.owner = new_owner.clone();
+                }
+            }
+        }
+
+        let ext_names: Vec<String> = self.local.extensions.keys().cloned().collect();
+        for name in ext_names {
+            if matches!(
+                self.local.extensions.get(&name),
+                Some(crate::_internal::model::extension::ExtensionOverlay::Present(e)) if old_set.contains(&e.owner)
+            ) {
+                self.snapshot_extension(&name);
+                if let Some(crate::_internal::model::extension::ExtensionOverlay::Present(e)) =
+                    self.local.extensions.get_mut(&name)
+                {
+                    e.owner = new_owner.clone();
+                }
+            }
+        }
+
+        let pub_names: Vec<String> = self.local.publications.keys().cloned().collect();
+        for name in pub_names {
+            if matches!(
+                self.local.publications.get(&name),
+                Some(crate::_internal::model::replication::PublicationOverlay::Present(p))
+                    if p.owner.as_deref().is_some_and(|o| old_set.contains(&ObjectId::new("", o)))
+            ) {
+                self.snapshot_publication(&name);
+                if let Some(crate::_internal::model::replication::PublicationOverlay::Present(p)) =
+                    self.local.publications.get_mut(&name)
+                {
+                    p.owner = Some(new_owner.name.clone());
+                }
+            }
+        }
+
+        let sub_names: Vec<String> = self.local.subscriptions.keys().cloned().collect();
+        for name in sub_names {
+            if matches!(
+                self.local.subscriptions.get(&name),
+                Some(crate::_internal::model::replication::SubscriptionOverlay::Present(s))
+                    if s.owner.as_deref().is_some_and(|o| old_set.contains(&ObjectId::new("", o)))
+            ) {
+                self.snapshot_subscription(&name);
+                if let Some(crate::_internal::model::replication::SubscriptionOverlay::Present(s)) =
+                    self.local.subscriptions.get_mut(&name)
+                {
+                    s.owner = Some(new_owner.name.clone());
+                }
+            }
+        }
+
+        MutationResult::Applied
+    }
+
+    /// Validates and applies `DROP OWNED BY ... [CASCADE | RESTRICT]`, revoking privileges and dropping
+    /// objects owned by the specified roles.
+    pub(super) fn apply_drop_owned(
+        &mut self,
+        drop_owned: &crate::_internal::analysis::mutations::DropOwnedMutation,
+    ) -> MutationResult {
+        let role_ids = match self.require_strict_roles(&drop_owned.roles) {
+            Ok(ids) => ids,
+            Err(result) => return result,
+        };
+        let target_set: HashSet<ObjectId> = role_ids.into_iter().collect();
+
+        let rel_ids: Vec<ObjectId> = self.local.relations.keys().cloned().collect();
+        for id in rel_ids {
+            let has_grants = matches!(
+                self.local.relations.get(&id),
+                Some(RelationOverlay::Present(rel))
+                    if target_set.iter().any(|r| {
+                        rel.privileges.grants.contains_key(r)
+                            || rel.privileges.grant_options.contains_key(r)
+                    }) || rel.privileges.grantors.iter().any(|((g, _), s)| {
+                        target_set.contains(g) || s.iter().any(|src| target_set.contains(src))
+                    }) || rel.privileges.grant_option_grantors.iter().any(|((g, _), s)| {
+                        target_set.contains(g) || s.iter().any(|src| target_set.contains(src))
+                    })
+            );
+            if has_grants {
+                self.snapshot_relation(&id);
+                if let Some(RelationOverlay::Present(rel)) = self.local.relations.get_mut(&id) {
+                    for role_id in &target_set {
+                        rel.privileges.grants.remove(role_id);
+                        rel.privileges.grant_options.remove(role_id);
+                    }
+                    rel.privileges
+                        .grantors
+                        .retain(|(grantee, _), _| !target_set.contains(grantee));
+                    rel.privileges
+                        .grant_option_grantors
+                        .retain(|(grantee, _), _| !target_set.contains(grantee));
+
+                    let grantor_keys: Vec<_> = rel.privileges.grantors.keys().cloned().collect();
+                    for key in grantor_keys {
+                        let empty_after =
+                            if let Some(sources) = rel.privileges.grantors.get_mut(&key) {
+                                let had_target = sources.iter().any(|s| target_set.contains(s));
+                                if had_target {
+                                    sources.retain(|s| !target_set.contains(s));
+                                    sources.is_empty()
+                                } else {
+                                    false
+                                }
+                            } else {
+                                false
+                            };
+                        if empty_after {
+                            rel.privileges.grantors.remove(&key);
+                            if let Some(granted) = rel.privileges.grants.get_mut(&key.0) {
+                                granted.remove(&key.1);
+                            }
+                            if let Some(opts) = rel.privileges.grant_options.get_mut(&key.0) {
+                                opts.remove(&key.1);
+                            }
+                            rel.privileges.grant_option_grantors.remove(&key);
+                        }
+                    }
+
+                    let option_keys: Vec<_> = rel
+                        .privileges
+                        .grant_option_grantors
+                        .keys()
+                        .cloned()
+                        .collect();
+                    for key in option_keys {
+                        let empty_after = if let Some(sources) =
+                            rel.privileges.grant_option_grantors.get_mut(&key)
+                        {
+                            let had_target = sources.iter().any(|s| target_set.contains(s));
+                            if had_target {
+                                sources.retain(|s| !target_set.contains(s));
+                                sources.is_empty()
+                            } else {
+                                false
+                            }
+                        } else {
+                            false
+                        };
+                        if empty_after {
+                            rel.privileges.grant_option_grantors.remove(&key);
+                            if let Some(opts) = rel.privileges.grant_options.get_mut(&key.0) {
+                                opts.remove(&key.1);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let owned_rels: Vec<ObjectId> = self
+            .local
+            .relations
+            .iter()
+            .filter_map(|(id, overlay)| match overlay {
+                RelationOverlay::Present(rel) if target_set.contains(&rel.owner) => {
+                    Some(id.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        if !owned_rels.is_empty() {
+            let res = self.apply_drop_relation_family(&owned_rels, drop_owned.cascade, "table");
+            if !matches!(res, MutationResult::Applied | MutationResult::NoOp) {
+                return res;
+            }
+        }
+
+        let owned_seqs: Vec<ObjectId> = self
+            .local
+            .sequences
+            .iter()
+            .filter_map(|(id, overlay)| match overlay {
+                SequenceOverlay::Present(seq) if target_set.contains(&seq.owner) => {
+                    Some(id.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        for id in owned_seqs {
+            self.snapshot_sequence(&id);
+            self.local.sequences.insert(id, SequenceOverlay::Dropped);
+        }
+
+        let owned_funcs: Vec<ObjectId> = self
+            .local
+            .functions
+            .iter()
+            .filter_map(|(id, overlay)| match overlay {
+                FunctionOverlay::Present(f)
+                    if f.owner.as_ref().is_some_and(|o| target_set.contains(o)) =>
+                {
+                    Some(id.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        for id in owned_funcs {
+            self.snapshot_function(&id);
+            self.local.functions.insert(id, FunctionOverlay::Dropped);
+        }
+
+        let owned_types: Vec<ObjectId> = self
+            .local
+            .types
+            .iter()
+            .filter_map(|(id, overlay)| match overlay {
+                TypeOverlay::Present(t) if target_set.contains(&t.owner) => Some(id.clone()),
+                _ => None,
+            })
+            .collect();
+        for id in owned_types {
+            self.snapshot_type(&id);
+            self.local.types.insert(id, TypeOverlay::Dropped);
+        }
+
+        let mut unknown_pub_owner = false;
+        let owned_pubs: Vec<String> = self
+            .local
+            .publications
+            .iter()
+            .filter_map(|(name, overlay)| match overlay {
+                crate::_internal::model::replication::PublicationOverlay::Present(p) => {
+                    match &p.owner {
+                        Some(owner) if target_set.contains(&ObjectId::new("", owner)) => {
+                            Some(name.clone())
+                        }
+                        Some(_) => None,
+                        None => {
+                            unknown_pub_owner = true;
+                            None
+                        }
+                    }
+                }
+                _ => None,
+            })
+            .collect();
+        if !owned_pubs.is_empty() {
+            for name in &owned_pubs {
+                self.snapshot_publication(name);
+                self.local.publications.insert(
+                    name.clone(),
+                    crate::_internal::model::replication::PublicationOverlay::Dropped,
+                );
+            }
+            self.snapshot_graph_full();
+            self.local.graph.retain_edges(|edge| {
+                !matches!(
+                    &edge.kind,
+                    DependencyKind::PublicationIncludes { publication_name }
+                        if owned_pubs.contains(publication_name)
+                )
+            });
+        }
+        if unknown_pub_owner
+            || (self.baseline_is_available()
+                && !self.baseline_has_coverage(
+                    crate::_internal::db::cache::CatalogFamily::Publications,
+                ))
+        {
+            self.taint(
+                EvidenceCode::CatalogCoverageIncomplete,
+                EvidenceScope::Chain,
+            );
+        }
+
+        let owned_schemas: Vec<String> = self
+            .local
+            .schemas
+            .iter()
+            .filter_map(|(name, overlay)| match overlay {
+                SchemaOverlay::Present(s) if target_set.contains(&s.owner) => Some(name.clone()),
+                _ => None,
+            })
+            .collect();
+        if !owned_schemas.is_empty() {
+            let res = self.apply_drop_schema(
+                &crate::_internal::analysis::mutations::DropSchemaMutation {
+                    names: owned_schemas,
+                    if_exists: false,
+                    cascade: drop_owned.cascade,
+                },
+            );
+            if !matches!(res, MutationResult::Applied | MutationResult::NoOp) {
+                return res;
+            }
+        }
+
+        MutationResult::Applied
+    }
+}
+
+impl AnalysisState {
+    pub(super) fn apply_grant_to_relation(
+        &mut self,
+        id: &ObjectId,
+        privileges: &HashSet<Privilege>,
+        grantees: &[ObjectId],
+        with_grant_option: bool,
+        grantor: Option<ObjectId>,
+    ) {
+        self.snapshot_relation(id);
+        if let Some(RelationOverlay::Present(rel)) = self.local.relations.get_mut(id) {
+            for grantee in grantees {
+                if with_grant_option {
+                    rel.privileges.grant_from(
+                        grantee.clone(),
+                        privileges.clone(),
+                        grantor.clone(),
+                        true,
+                    );
+                } else {
+                    rel.privileges.grant_from(
+                        grantee.clone(),
+                        privileges.clone(),
+                        grantor.clone(),
+                        false,
+                    );
+                }
+            }
+        }
+    }
+
+    pub(super) fn apply_revoke_to_relation(
+        &mut self,
+        id: &ObjectId,
+        privileges: &HashSet<Privilege>,
+        revokees: &[ObjectId],
+        grant_option_only: bool,
+        grantor: Option<&ObjectId>,
+        cascade: bool,
+    ) {
+        self.snapshot_relation(id);
+        if let Some(RelationOverlay::Present(rel)) = self.local.relations.get_mut(id) {
+            for revokee in revokees {
+                if grant_option_only {
+                    rel.privileges
+                        .revoke_grant_option_from(revokee, privileges, grantor);
+                } else {
+                    rel.privileges
+                        .revoke_from_cascade(revokee, privileges, grantor, cascade);
+                }
+            }
+        }
     }
 }

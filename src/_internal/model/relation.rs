@@ -1,3 +1,8 @@
+//! Relation catalog model ([`RelationState`], [`RelationOverlay`], [`RelationKind`], [`Persistence`]).
+//!
+//! Represents tables, partitioned tables, views, and materialized views along with their columns,
+//! row-security flags, policies, rewrite rules, extended statistics, and table privileges.
+
 use crate::_internal::analysis::expr_ir::ExprIr;
 use crate::_internal::ast::identifiers::ObjectId;
 use crate::_internal::model::column::Column;
@@ -88,6 +93,9 @@ impl PrivilegeMatrix {
                 for p in privileges {
                     owned.remove(p);
                 }
+            }
+            if owned.is_empty() {
+                self.grants.remove(role);
             }
         }
         // PostgreSQL cannot retain a re-grant capability after the underlying
@@ -308,11 +316,17 @@ impl PrivilegeMatrix {
             if remove_effective {
                 if let Some(owned) = self.grants.get_mut(role) {
                     owned.remove(privilege);
+                    if owned.is_empty() {
+                        self.grants.remove(role);
+                    }
                 }
                 if !self.grant_option_grantors.contains_key(&key)
                     && let Some(options) = self.grant_options.get_mut(role)
                 {
                     options.remove(privilege);
+                    if options.is_empty() {
+                        self.grant_options.remove(role);
+                    }
                 }
             }
         }
@@ -652,6 +666,14 @@ pub(crate) struct RelationState {
     /// TOAST presence depends on its column types).
     #[serde(default)]
     pub has_toast_table: Option<bool>,
+    #[serde(skip)]
+    pub migration_added_columns: HashSet<String>,
+    #[serde(skip)]
+    pub on_delete_cascade_fks: HashSet<String>,
+    #[serde(skip)]
+    pub on_update_cascade_fks: HashSet<String>,
+    #[serde(skip)]
+    pub policy_commands: HashMap<String, crate::_internal::analysis::facts::PolicyCommand>,
 }
 
 fn columns_are_complete() -> bool {
@@ -699,6 +721,10 @@ impl Default for RelationState {
             of_type: None,
             columns_complete: true,
             has_toast_table: None,
+            migration_added_columns: HashSet::new(),
+            on_delete_cascade_fks: HashSet::new(),
+            on_update_cascade_fks: HashSet::new(),
+            policy_commands: HashMap::new(),
         }
     }
 }
@@ -715,6 +741,7 @@ impl RelationState {
         }
     }
 
+    /// Constructs a new [`RelationState`] with default table options, empty policy/rule/statistics maps, and default owner privileges.
     pub(crate) fn new(
         id: ObjectId,
         owner: ObjectId,
@@ -763,6 +790,10 @@ impl RelationState {
             of_type: None,
             columns_complete: true,
             has_toast_table: None,
+            migration_added_columns: HashSet::new(),
+            on_delete_cascade_fks: HashSet::new(),
+            on_update_cascade_fks: HashSet::new(),
+            policy_commands: HashMap::new(),
         }
     }
 
@@ -819,6 +850,7 @@ impl RelationState {
                         !(*not_null || is_serial),
                         normalized_default,
                     ));
+                    self.migration_added_columns.insert(name.clone());
                     self.column_inheritance.insert(
                         name.clone(),
                         ColumnInheritance {
@@ -830,6 +862,7 @@ impl RelationState {
             }
             ColumnAction::Drop { name } => {
                 self.columns.retain(|c| c.name != *name);
+                self.migration_added_columns.remove(name);
                 self.column_inheritance.remove(name);
                 self.identity_columns.remove(name);
                 self.generated_columns.remove(name);
@@ -841,6 +874,9 @@ impl RelationState {
                     && !self.columns.iter().any(|c| c.name == *to)
                 {
                     self.columns[pos].name = to.clone();
+                    if self.migration_added_columns.remove(from) {
+                        self.migration_added_columns.insert(to.clone());
+                    }
                     if let Some(provenance) = self.column_inheritance.remove(from) {
                         self.column_inheritance.insert(to.clone(), provenance);
                     }

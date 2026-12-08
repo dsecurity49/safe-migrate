@@ -1,3 +1,8 @@
+//! Undo-log replay engine on [`AnalysisState`].
+//!
+//! Applies recorded [`StateChange`] entries in reverse order to roll back failed statements,
+//! `ROLLBACK TO SAVEPOINT`, or full `ROLLBACK` transactions.
+
 use super::*;
 
 impl AnalysisState {
@@ -28,6 +33,7 @@ impl AnalysisState {
         self.local.push_undo(StateChange::GraphEdgeDelta { delta });
     }
 
+    /// Replays all [`StateChange`] entries recorded in `frame` in reverse order to restore prior state.
     pub(super) fn rollback_frame(&mut self, mut frame: TransactionFrame) {
         self.rollback_undo_log(std::mem::take(&mut frame.undo_log));
     }
@@ -61,8 +67,10 @@ impl AnalysisState {
                     self.baseline_relations = snapshot.baseline_relations;
                     self.baseline_indexes = snapshot.baseline_indexes;
                     self.baseline_foreign_keys = snapshot.baseline_foreign_keys;
+                    self.baseline_constraints = snapshot.baseline_constraints;
                     self.baseline_fk_dependencies = snapshot.baseline_fk_dependencies;
                     self.baseline_sequences = snapshot.baseline_sequences;
+                    self.baseline_functions = snapshot.baseline_functions;
                     self.scoped_external_dependencies = snapshot.scoped_external_dependencies;
                     self.baseline_schemas = snapshot.baseline_schemas;
                     self.local.search_path = snapshot.search_path;
@@ -194,6 +202,9 @@ impl AnalysisState {
                 StateChange::BaselineForeignKeysSnapshot { previous } => {
                     self.baseline_foreign_keys = previous;
                 }
+                StateChange::BaselineConstraintsSnapshot { previous } => {
+                    self.baseline_constraints = previous;
+                }
                 StateChange::BaselineSetRenameSnapshot {
                     set,
                     old,
@@ -206,6 +217,7 @@ impl AnalysisState {
                         BaselineSet::Indexes => &mut self.baseline_indexes,
                         BaselineSet::FkDependencies => &mut self.baseline_fk_dependencies,
                         BaselineSet::Sequences => &mut self.baseline_sequences,
+                        BaselineSet::Functions => &mut self.baseline_functions,
                     };
                     if !new_present {
                         target.remove(&new);
@@ -266,10 +278,12 @@ impl AnalysisState {
                     lock_timeout,
                     statement_timeout,
                     check_function_bodies,
+                    timezone_is_utc,
                 } => {
                     self.local.lock_timeout = lock_timeout;
                     self.local.statement_timeout = statement_timeout;
                     self.local.check_function_bodies = check_function_bodies;
+                    self.local.timezone_is_utc = timezone_is_utc;
                 }
                 StateChange::GenerationCounterSnapshot { previous } => {
                     self.local.generation_counter = previous;
@@ -305,6 +319,7 @@ impl AnalysisState {
                 StateChange::CastsSnapshot { previous } => {
                     self.local.casts = previous;
                 }
+                StateChange::TransactionTableActivity { .. } => {}
             }
         }
         if self.not_evaluated.iter().any(|entry| {
@@ -315,12 +330,14 @@ impl AnalysisState {
         debug_assert!(self.local.graph.indexes_are_valid());
     }
 
+    /// Starts a temporary per-statement undo frame so a failed statement can roll back its partial changes cleanly.
     pub(crate) fn begin_statement_undo(&mut self) {
         debug_assert!(self.local.statement_undo_log.is_none());
         self.local.statement_undo_log = Some(Vec::new());
         self.local.statement_snapshot_ids.clear();
     }
 
+    /// Merges the per-statement undo frame into the enclosing transaction frame (or discards it in autocommit mode).
     pub(crate) fn commit_statement_undo(&mut self) {
         self.local.statement_undo_log = None;
         self.local.statement_snapshot_ids.clear();
@@ -334,6 +351,7 @@ impl AnalysisState {
             .collect()
     }
 
+    /// Rolls back and pops the active per-statement undo frame after a statement conflict.
     pub(crate) fn rollback_statement_undo(&mut self) -> Result<(), &'static str> {
         let Some(undo_log) = self.local.statement_undo_log.take() else {
             return Err("statement undo journal was already closed");

@@ -1,3 +1,5 @@
+//! Violation reporting, terminal/JSON/SARIF formatters, and interactive TUI inspector.
+
 pub(crate) mod interactive;
 pub(crate) mod reporter;
 #[cfg(test)]

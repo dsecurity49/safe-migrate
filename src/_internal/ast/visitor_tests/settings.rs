@@ -78,7 +78,14 @@ fn reset_extracts_only_modeled_settings() {
 
 #[test]
 fn test_set_time_zone_does_not_produce_a_search_path_fact() {
-    assert!(parse_and_extract_statement("SET TIME ZONE DEFAULT;").is_none());
+    assert_eq!(
+        parse_and_extract_statement("SET TIME ZONE DEFAULT;"),
+        Some(StatementFact::SetTimeout {
+            setting: TimeoutSetting::TimeZone,
+            value: TimeoutSettingValue::Default,
+            local: false,
+        })
+    );
 }
 
 #[test]

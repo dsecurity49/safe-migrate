@@ -1,3 +1,4 @@
+use safe_migrate::_internal::report::violations::ObjectKind;
 use std::collections::BTreeMap;
 
 use safe_migrate::_internal::analysis::state::{AnalysisState, Confidence};
@@ -27,10 +28,7 @@ fn timeout_findings(violations: &[Violation]) -> Vec<&Violation> {
 
 fn analyze_slow_statement(state: &mut AnalysisState) -> Vec<Violation> {
     SafeMigrateEngine::new(Config::default())
-        .analyze(
-            "COMMENT ON TABLE future_table IS 'timeout rule probe';",
-            state,
-        )
+        .analyze("COMMENT ON SCHEMA public IS 'timeout rule probe';", state)
         .expect("Squawk should parse COMMENT ON")
 }
 
@@ -90,7 +88,7 @@ fn sql_set_and_reset_update_effective_timeout_rules_in_order() {
         .analyze(
             "SET lock_timeout = '1s';
              SET statement_timeout = '5s';
-             COMMENT ON TABLE future_table IS 'safe timeout pair';",
+             COMMENT ON SCHEMA public IS 'safe timeout pair';",
             &mut state,
         )
         .unwrap();
@@ -101,7 +99,7 @@ fn sql_set_and_reset_update_effective_timeout_rules_in_order() {
     let statement_reset = engine
         .analyze(
             "RESET statement_timeout;
-             COMMENT ON TABLE future_table IS 'statement timeout reset';",
+             COMMENT ON SCHEMA public IS 'statement timeout reset';",
             &mut state,
         )
         .unwrap();
@@ -255,8 +253,8 @@ fn timeout_findings_deduplicate_once_per_file_and_can_be_disabled() {
     let mut state = AnalysisState::new(cache_with_timeouts(0, 0));
     let violations = engine
         .analyze(
-            "COMMENT ON TABLE first_table IS 'first';
-             COMMENT ON TABLE second_table IS 'second';",
+            "COMMENT ON SCHEMA public IS 'first';
+             COMMENT ON SCHEMA public IS 'second';",
             &mut state,
         )
         .unwrap();
@@ -284,7 +282,7 @@ fn timeout_findings_deduplicate_once_per_file_and_can_be_disabled() {
     let mut state = AnalysisState::new(cache_with_timeouts(0, 0));
     let disabled = SafeMigrateEngine::new(config)
         .analyze(
-            "COMMENT ON TABLE future_table IS 'disabled timeout rules';",
+            "COMMENT ON SCHEMA public IS 'disabled timeout rules';",
             &mut state,
         )
         .unwrap();
@@ -305,4 +303,63 @@ fn invalid_timeout_value_is_an_exact_chain_conflict() {
     }));
     assert_eq!(state.local.lock_timeout.effective, Some(500));
     assert_eq!(state.local.confidence, Confidence::Exact);
+}
+
+#[test]
+fn timeout_findings_name_the_object_the_statement_acts_on() {
+    let engine = SafeMigrateEngine::new(Config::default());
+    let mut state = AnalysisState::new(crate::common::synced_cache());
+    let violations = engine
+        .analyze(
+            "CREATE TABLE victims (id int);
+             CREATE INDEX slow_idx ON victims (id);",
+            &mut state,
+        )
+        .unwrap();
+
+    let timeout = violations
+        .iter()
+        .find(|violation| violation.rule_id == "require-lock-timeout")
+        .unwrap_or_else(|| {
+            panic!(
+                "a CREATE INDEX without a lock_timeout must be reported, got: {:?}",
+                violations
+                    .iter()
+                    .map(|violation| (&violation.rule_id, &violation.object_name))
+                    .collect::<Vec<_>>()
+            )
+        });
+    assert_eq!(timeout.object_kind, ObjectKind::Index);
+    assert_eq!(timeout.object_name, "public.slow_idx");
+}
+
+#[test]
+fn timeout_finding_reports_an_unknown_subject_when_there_is_none() {
+    // LOCK names two relations, so there is no single subject.
+    let engine = SafeMigrateEngine::new(Config::default());
+    let mut cache = crate::common::synced_cache();
+    for name in ["a", "b"] {
+        let id = safe_migrate::_internal::ast::identifiers::ObjectId::new("public", name);
+        cache.relations.insert(
+            id.clone(),
+            safe_migrate::_internal::model::relation::RelationState::new(
+                id,
+                safe_migrate::_internal::ast::identifiers::ObjectId::new("", "postgres"),
+                0,
+                Some(100),
+                safe_migrate::_internal::model::relation::RelationKind::Table,
+                safe_migrate::_internal::model::relation::Persistence::Permanent,
+                0,
+            ),
+        );
+    }
+    let mut state = AnalysisState::with_baseline(cache, true);
+    let violations = engine.analyze("LOCK TABLE a, b;", &mut state).unwrap();
+
+    let timeout = violations
+        .iter()
+        .find(|violation| violation.rule_id == "require-lock-timeout")
+        .expect("LOCK without a lock_timeout must be reported");
+    assert_eq!(timeout.object_kind, ObjectKind::Unknown);
+    assert_eq!(timeout.object_name, "unknown statement");
 }

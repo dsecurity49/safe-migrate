@@ -1,3 +1,8 @@
+//! On-disk `.safe-migrate.cache` reader and writer with optional XChaCha20-Poly1305 AEAD encryption.
+//!
+//! Handles framing, magic header verification, key resolution (`SAFE_MIGRATE_CACHE_KEY` or `.env`),
+//! and legacy format detection.
+
 use anyhow::{Context, Result, anyhow, bail};
 use chacha20poly1305::{
     XChaCha20Poly1305, XNonce,

@@ -1,3 +1,8 @@
+//! Computes the minimal `PreStateFootprint` needed by lint rules before a [`Mutation`] is applied.
+//!
+//! Avoids full-catalog clones per statement by identifying only the relations, types, sequences,
+//! routines, and index edges that rules inspecting `mutation` can read.
+
 use crate::_internal::analysis::mutations::{
     AlterTableActionMutation, AlterTypeActionMutation, Mutation, ReindexTargetMutation,
 };
@@ -30,6 +35,11 @@ pub(crate) fn for_mutation(
                 }
                 AlterTableActionMutation::AttachPartition { child, .. } => {
                     reads.relations.insert(child.clone());
+                    for (table_id, name) in state.local.constraints.keys() {
+                        if table_id == child {
+                            reads.constraints.insert((table_id.clone(), name.clone()));
+                        }
+                    }
                     for relation in state.partition_scan_relations(child) {
                         reads.relations.insert(relation);
                     }
@@ -37,6 +47,16 @@ pub(crate) fn for_mutation(
                         reads.relations.insert(default.clone());
                         for relation in state.partition_scan_relations(&default) {
                             reads.relations.insert(relation);
+                        }
+                    }
+                }
+                AlterTableActionMutation::AddPrimaryKeyConstraint {
+                    using_index: Some(_),
+                    ..
+                } => {
+                    for (table_id, name) in state.local.constraints.keys() {
+                        if table_id == &alter.id {
+                            reads.constraints.insert((table_id.clone(), name.clone()));
                         }
                     }
                 }
@@ -49,6 +69,9 @@ pub(crate) fn for_mutation(
                             reads.constraints.insert((table_id.clone(), name.clone()));
                         }
                     }
+                }
+                AlterTableActionMutation::DropConstraint { name, .. } => {
+                    reads.constraints.insert((alter.id.clone(), name.clone()));
                 }
                 _ => {}
             }
@@ -222,11 +245,38 @@ pub(crate) fn for_mutation(
         Mutation::AlterRoutine(alter) => {
             reads.functions.insert(alter.id.clone());
         }
-        Mutation::DropRoutine(_) => {
+        Mutation::DropRoutine(_) | Mutation::DropAggregate(_) => {
             reads.functions.require_all();
         }
         Mutation::AlterStatistics(_) | Mutation::DropStatistics(_) => {
             reads.relations.require_all();
+        }
+        Mutation::CreatePolicy(p) => {
+            reads.relations.insert(p.table.clone());
+        }
+        Mutation::AlterPolicy(p) => {
+            reads.relations.insert(p.table.clone());
+        }
+        Mutation::DropPolicy(p) => {
+            reads.relations.insert(p.table.clone());
+        }
+        Mutation::CreateRule(r) => {
+            reads.relations.insert(r.table.clone());
+        }
+        Mutation::AlterRule(r) => {
+            reads.relations.insert(r.table.clone());
+        }
+        Mutation::DropRule(r) => {
+            reads.relations.insert(r.table.clone());
+        }
+        Mutation::CreateTrigger(t) => {
+            reads.relations.insert(t.table.clone());
+        }
+        Mutation::DropTrigger(t) => {
+            reads.relations.insert(t.table.clone());
+        }
+        Mutation::RenameTrigger(t) => {
+            reads.relations.insert(t.table.clone());
         }
         Mutation::CreateSchema(_)
         | Mutation::AlterSchema(_)
@@ -234,11 +284,9 @@ pub(crate) fn for_mutation(
         | Mutation::CreateView(_)
         | Mutation::CreateMaterializedView(_)
         | Mutation::AlterViewFamily(_)
-        | Mutation::CreatePolicy(_)
-        | Mutation::DropPolicy(_)
-        | Mutation::CreateTrigger(_)
-        | Mutation::DropTrigger(_)
-        | Mutation::RenameTrigger(_)
+        | Mutation::AlterDefaultPrivileges(_)
+        | Mutation::ReassignOwned(_)
+        | Mutation::DropOwned(_)
         | Mutation::CreateExtension(_)
         | Mutation::CreateDomain(_)
         | Mutation::CreateSequence(_)
@@ -247,11 +295,14 @@ pub(crate) fn for_mutation(
         | Mutation::RenameDomain(_)
         | Mutation::AlterIndex(_)
         | Mutation::AlterIndexAllInTablespace(_)
-        | Mutation::LockTable(_)
         | Mutation::ChangeRelationOwner { .. }
         | Mutation::SetReloptions { .. }
         | Mutation::ResetReloptions { .. }
         | Mutation::SetColumnDefault { .. }
+        | Mutation::CommentOnRelation { .. }
+        | Mutation::CommentOnColumn { .. }
+        | Mutation::CommentOnSchema { .. }
+        | Mutation::CommentOnType { .. }
         | Mutation::NoStateChange { .. }
         | Mutation::SearchPath(_)
         | Mutation::TimeoutSetting(_)
@@ -268,7 +319,6 @@ pub(crate) fn for_mutation(
         | Mutation::CreateProcedure(_)
         | Mutation::CreateAggregate(_)
         | Mutation::AlterAggregate(_)
-        | Mutation::DropAggregate(_)
         | Mutation::CreatePublication(_)
         | Mutation::AlterPublication(_)
         | Mutation::DropPublication(_)
@@ -289,8 +339,119 @@ pub(crate) fn for_mutation(
         | Mutation::CreateCast(_)
         | Mutation::DropCast(_)
         | Mutation::CreateStatistics(_)
-        | Mutation::Analyze(_)
-        | Mutation::Vacuum { .. } => {}
+        | Mutation::Analyze(_) => {}
+        Mutation::Vacuum {
+            is_full: true,
+            table_id: Some(id),
+        }
+        | Mutation::Cluster(crate::_internal::analysis::mutations::ClusterMutation {
+            table: Some(id),
+            ..
+        }) => {
+            reads.relations.insert(id.clone());
+            for child in state.local.graph.partition_descendants(id) {
+                reads.relations.insert(child);
+            }
+        }
+        Mutation::Cluster(_)
+        | Mutation::AlterTriggerExtensionDependency(_)
+        | Mutation::CreateAccessMethod(_)
+        | Mutation::DropAccessMethod(_)
+        | Mutation::CreateTablespace(_)
+        | Mutation::AlterTablespace(_)
+        | Mutation::DropTablespace(_)
+        | Mutation::CreateEventTrigger(_)
+        | Mutation::AlterEventTrigger(_)
+        | Mutation::DropEventTrigger(_)
+        | Mutation::AlterSystem(_) => {}
+        Mutation::LockTable(lt) if lt.mode.blocks_writes() => {
+            for target in &lt.targets {
+                reads.relations.insert(target.id.clone());
+                if !target.only {
+                    for child in state.inherited_descendants(&target.id) {
+                        reads.relations.insert(child);
+                    }
+                    for child in state.local.graph.partition_descendants(&target.id) {
+                        reads.relations.insert(child);
+                    }
+                }
+            }
+        }
+        Mutation::LockTable(_) | Mutation::Vacuum { .. } => {}
+        Mutation::Dml(dml) => {
+            reads.relations.insert(dml.target_id.clone());
+            let can_cascade_or_check_parent_fk = matches!(
+                dml.kind,
+                crate::_internal::analysis::facts::DmlKind::Delete
+                    | crate::_internal::analysis::facts::DmlKind::Update
+                    | crate::_internal::analysis::facts::DmlKind::Merge
+            ) || dml.on_conflict.as_ref().is_some_and(|oc| {
+                matches!(
+                    oc.action,
+                    crate::_internal::analysis::facts::DmlConflictActionFact::DoUpdate { .. }
+                )
+            });
+
+            if !can_cascade_or_check_parent_fk {
+                for edge in state.local.graph.edges() {
+                    if edge.referenced == dml.target_id
+                        && matches!(
+                            edge.kind,
+                            crate::_internal::analysis::graph::DependencyKind::IndexOnRelation { .. }
+                        )
+                    {
+                        reads.indexes.insert(edge.dependent.clone());
+                    }
+                }
+            } else {
+                let mut indexes_by_rel = std::collections::HashMap::<
+                    crate::_internal::ast::identifiers::ObjectId,
+                    Vec<crate::_internal::ast::identifiers::ObjectId>,
+                >::new();
+                let mut fk_children_by_parent = std::collections::HashMap::<
+                    crate::_internal::ast::identifiers::ObjectId,
+                    Vec<crate::_internal::ast::identifiers::ObjectId>,
+                >::new();
+                for edge in state.local.graph.edges() {
+                    match &edge.kind {
+                        crate::_internal::analysis::graph::DependencyKind::IndexOnRelation {
+                            ..
+                        } => {
+                            indexes_by_rel
+                                .entry(edge.referenced.clone())
+                                .or_default()
+                                .push(edge.dependent.clone());
+                        }
+                        crate::_internal::analysis::graph::DependencyKind::ForeignKey {
+                            ..
+                        } => {
+                            fk_children_by_parent
+                                .entry(edge.referenced.clone())
+                                .or_default()
+                                .push(edge.dependent.clone());
+                        }
+                        _ => {}
+                    }
+                }
+                let mut visited = HashSet::from([dml.target_id.clone()]);
+                let mut queue = std::collections::VecDeque::from([dml.target_id.clone()]);
+                while let Some(curr) = queue.pop_front() {
+                    if let Some(idxs) = indexes_by_rel.get(&curr) {
+                        for idx_id in idxs {
+                            reads.indexes.insert(idx_id.clone());
+                        }
+                    }
+                    if let Some(children) = fk_children_by_parent.get(&curr) {
+                        for child_id in children {
+                            reads.relations.insert(child_id.clone());
+                            if visited.insert(child_id.clone()) {
+                                queue.push_back(child_id.clone());
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     reads

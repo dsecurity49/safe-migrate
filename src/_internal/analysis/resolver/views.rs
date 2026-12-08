@@ -1,22 +1,22 @@
+//! Resolution for views and materialized views (`CREATE/ALTER/REFRESH [MATERIALIZED] VIEW`).
+//!
+//! Infers view output column types from single-source projections, settles view auto-updatability
+//! by checking whether unqualified aggregate-named calls resolve to aggregates or scalar functions,
+//! and resolves table, column, routine, and cast-type dependencies.
+
 use super::Resolver;
-use crate::_internal::analysis::expr_ir::ExprIr;
 use crate::_internal::analysis::facts::ViewUpdatabilityFact;
 use crate::_internal::analysis::facts::{
     AggregateArgumentFact, AggregateCandidateFact, AggregateReferenceFact, AggregateScopeFact,
-    AlterIndexActionFact, AlterMaterializedViewActionFact, AlterViewAction, PolicyCommand,
-    ReindexTargetKindFact, SelectOutputFact, StatisticsTarget,
+    AlterMaterializedViewActionFact, AlterViewAction, SelectOutputFact,
 };
 use crate::_internal::analysis::mutations::{
-    AlterIndexActionMutation, AlterIndexMutation, AlterViewFamily, CreateIndex,
-    CreateMaterializedView, CreatePolicyMutation, CreateTriggerMutation, CreateView,
-    DropPolicyMutation, DropTriggerMutation, Mutation, OpaqueMutation,
-    RefreshMaterializedViewMutation, ReindexTargetMutation, ReloptionTarget, Rename,
-    RenameTriggerMutation, ViewColumn, ViewRoutine,
+    AlterViewFamily, CreateMaterializedView, CreateView, Mutation, OpaqueMutation,
+    RefreshMaterializedViewMutation, ReloptionTarget, Rename, ViewColumn, ViewRoutine,
 };
 use crate::_internal::analysis::state::{AggregateCallArgument, AnalysisState, RelationOverlay};
 use crate::_internal::ast::identifiers::{ObjectId, QualifiedName};
 use crate::_internal::model::data_type::ParsedDataType;
-use crate::_internal::model::index::{IndexOrder, IndexPredicate, WrittenName};
 use crate::_internal::model::relation::RelationKind;
 
 enum AggregateCorrelation {
@@ -27,42 +27,8 @@ enum AggregateCorrelation {
 use crate::_internal::model::relation::ViewUpdatabilityReason;
 
 impl Resolver {
-    pub(super) fn resolve_reindex(
-        target_kind: &ReindexTargetKindFact,
-        target_name: Option<&QualifiedName>,
-        concurrently: bool,
-        state: &AnalysisState,
-    ) -> Mutation {
-        let target = match (target_kind, target_name) {
-            // The grammar makes the database name optional for `DATABASE` and
-            // `SYSTEM` alike, so both forms carry the same identity.
-            (ReindexTargetKindFact::Database, name_opt) => Some(ReindexTargetMutation::Database(
-                name_opt.map(|name| name.name.resolve()).unwrap_or_default(),
-            )),
-            (ReindexTargetKindFact::Schema, Some(name)) => {
-                Some(ReindexTargetMutation::Schema(name.name.resolve()))
-            }
-            (ReindexTargetKindFact::System, name_opt) => Some(ReindexTargetMutation::System(
-                name_opt.map(|n| n.name.resolve()),
-            )),
-            (ReindexTargetKindFact::Table, Some(name)) => Some(ReindexTargetMutation::Table(
-                Self::resolve_relation_lookup_name(name, state),
-            )),
-            (ReindexTargetKindFact::Index, Some(name)) => Some(ReindexTargetMutation::Index(
-                Self::resolve_relation_lookup_name(name, state),
-            )),
-            _ => None, // Syntax error recovery states (missing required names)
-        };
-
-        Mutation::Reindex {
-            target,
-            concurrently,
-        }
-    }
-
-    /// Resolve a view's columns, updatability, routines, and cast dependencies
-    /// against the current state. Materialized-view sources disable automatic
-    /// updatability even when the SELECT shape qualifies.
+    /// Resolves a `CREATE [OR REPLACE] VIEW` fact, including output column types, simple-updatability
+    /// verdict, and dependencies on tables, columns, routines, and cast types.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn resolve_create_view(
         name: &QualifiedName,
@@ -419,6 +385,10 @@ impl Resolver {
                     source_name,
                     output_name,
                 } => columns.push(view_column(output_name.clone(), find(source_name))),
+                SelectOutputFact::Typed {
+                    output_name,
+                    declared_type,
+                } => columns.push(view_column(output_name.clone(), declared_type.as_deref())),
             }
         }
         columns
@@ -497,7 +467,8 @@ impl Resolver {
             .collect()
     }
 
-    /// The types a view body casts to, as identities the drop path can match.
+    /// Resolves relation and column references collected from a view or routine query against the active
+    /// `search_path`, expanding `SELECT *` and positional/guarded column markers against known table columns.
     pub(super) fn resolve_view_column_dependencies(
         deps: &[crate::_internal::analysis::facts::RoutineRelationReferenceFact],
         state: &AnalysisState,
@@ -564,11 +535,26 @@ impl Resolver {
                     && state.relation_columns_complete(&rel_id)
                     && let Some(cols) = state.relation_columns(&rel_id)
                 {
-                    if let Some(col_name) = cols
-                        .iter()
-                        .find(|c| c.name == candidate_raw)
-                        .map(|c| c.name.clone())
-                    {
+                    let matched = if let Some(pos_str) = candidate_raw.strip_prefix("\0@") {
+                        pos_str
+                            .parse::<usize>()
+                            .ok()
+                            .and_then(|pos| cols.get(pos))
+                            .map(|c| c.name.clone())
+                    } else if let Some(offset_rest) = candidate_raw.strip_prefix("\0>") {
+                        offset_rest.split_once(':').and_then(|(off_s, name)| {
+                            let off = off_s.parse::<usize>().ok()?;
+                            cols.iter()
+                                .skip(off)
+                                .find(|c| c.name == name)
+                                .map(|c| c.name.clone())
+                        })
+                    } else {
+                        cols.iter()
+                            .find(|c| c.name == candidate_raw)
+                            .map(|c| c.name.clone())
+                    };
+                    if let Some(col_name) = matched {
                         let item =
                             crate::_internal::analysis::mutations::RoutineRelationDependency {
                                 relation: rel_id,
@@ -600,6 +586,14 @@ impl Resolver {
                             .ok()
                             .and_then(|pos| cols.get(pos))
                             .map(|c| c.name.clone())
+                    } else if let Some(offset_rest) = candidate_raw.strip_prefix("\0>") {
+                        offset_rest.split_once(':').and_then(|(off_s, name)| {
+                            let off = off_s.parse::<usize>().ok()?;
+                            cols.iter()
+                                .skip(off)
+                                .find(|c| c.name == name)
+                                .map(|c| c.name.clone())
+                        })
                     } else {
                         cols.iter()
                             .find(|c| c.name == candidate_raw)
@@ -637,6 +631,14 @@ impl Resolver {
                             .ok()
                             .and_then(|pos| cols.get(pos))
                             .map(|c| c.name.clone())
+                    } else if let Some(offset_rest) = candidate_raw.strip_prefix("\0>") {
+                        offset_rest.split_once(':').and_then(|(off_s, name)| {
+                            let off = off_s.parse::<usize>().ok()?;
+                            cols.iter()
+                                .skip(off)
+                                .find(|c| c.name == name)
+                                .map(|c| c.name.clone())
+                        })
                     } else {
                         cols.iter()
                             .find(|c| c.name == candidate_raw)
@@ -652,7 +654,7 @@ impl Resolver {
                             resolved.push(item);
                         }
                     }
-                } else if !candidate_raw.starts_with("\0@") {
+                } else if !candidate_raw.starts_with("\0@") && !candidate_raw.starts_with("\0>") {
                     let item = crate::_internal::analysis::mutations::RoutineRelationDependency {
                         relation: rel_id,
                         column: Some(candidate_raw.to_string()),
@@ -663,8 +665,8 @@ impl Resolver {
                 }
                 continue;
             }
-            let mapped_col = match dep.column.as_deref().and_then(|c| c.strip_prefix("\0@")) {
-                Some(pos_str) => {
+            let mapped_col =
+                if let Some(pos_str) = dep.column.as_deref().and_then(|c| c.strip_prefix("\0@")) {
                     if let Ok(pos) = pos_str.parse::<usize>() {
                         if let Some(cols) = state.relation_columns(&rel_id)
                             && !cols.is_empty()
@@ -678,9 +680,29 @@ impl Resolver {
                     } else {
                         dep.column.clone()
                     }
-                }
-                None => dep.column.clone(),
-            };
+                } else if let Some(offset_rest) =
+                    dep.column.as_deref().and_then(|c| c.strip_prefix("\0>"))
+                {
+                    if let Some((off_s, name)) = offset_rest.split_once(':')
+                        && let Ok(off) = off_s.parse::<usize>()
+                    {
+                        if let Some(cols) = state.relation_columns(&rel_id)
+                            && !cols.is_empty()
+                        {
+                            cols.iter()
+                                .skip(off)
+                                .find(|c| c.name == name)
+                                .map(|c| c.name.clone())
+                                .or_else(|| Some(format!("\0>hidden:{name}")))
+                        } else {
+                            None
+                        }
+                    } else {
+                        dep.column.clone()
+                    }
+                } else {
+                    dep.column.clone()
+                };
             let item = crate::_internal::analysis::mutations::RoutineRelationDependency {
                 relation: rel_id,
                 column: mapped_col,
@@ -692,6 +714,7 @@ impl Resolver {
         resolved
     }
 
+    /// Resolves the target types of `CAST` / `::` expressions in a view, routine, or statistics expression.
     pub(crate) fn resolve_cast_types(
         cast_types: &[crate::_internal::analysis::facts::CastTypeReferenceFact],
         state: &AnalysisState,
@@ -706,6 +729,7 @@ impl Resolver {
         resolved
     }
 
+    /// Resolves an `ALTER VIEW` fact (`RENAME TO`, `SET SCHEMA`, `OWNER TO`, `ALTER COLUMN ... SET/DROP DEFAULT`, `SET/RESET` reloptions).
     pub(super) fn resolve_alter_view(
         name: &QualifiedName,
         action: &AlterViewAction,
@@ -728,8 +752,16 @@ impl Resolver {
                 id: Self::resolve_relation_lookup_name(name, state),
                 new_owner: new_owner.clone(),
             },
-            AlterViewAction::RenameColumn { .. } => {
-                Mutation::Opaque(OpaqueMutation::UnsupportedStatement)
+            AlterViewAction::RenameColumn { from, to } => {
+                Mutation::AlterTable(crate::_internal::analysis::mutations::AlterTable {
+                    id: Self::resolve_relation_lookup_name(name, state),
+                    only: false,
+                    if_exists,
+                    action: crate::_internal::analysis::mutations::AlterTableActionMutation::RenameColumn {
+                        from: from.resolve(),
+                        to: to.resolve(),
+                    },
+                })
             }
             AlterViewAction::SetDefault { column, default } => Mutation::SetColumnDefault {
                 id: Self::resolve_relation_lookup_name(name, state),
@@ -841,8 +873,18 @@ impl Resolver {
                     new_owner: new_owner.clone(),
                 }
             }
-            AlterMaterializedViewActionFact::RenameColumn { .. }
-            | AlterMaterializedViewActionFact::SetTablespace { .. }
+            AlterMaterializedViewActionFact::RenameColumn { from, to } => {
+                Mutation::AlterTable(crate::_internal::analysis::mutations::AlterTable {
+                    id: Self::resolve_relation_lookup_name(name, state),
+                    only: false,
+                    if_exists: false,
+                    action: crate::_internal::analysis::mutations::AlterTableActionMutation::RenameColumn {
+                        from: from.resolve(),
+                        to: to.resolve(),
+                    },
+                })
+            }
+            AlterMaterializedViewActionFact::SetTablespace { .. }
             | AlterMaterializedViewActionFact::SetAccessMethod { .. }
             | AlterMaterializedViewActionFact::ClusterOn { .. }
             | AlterMaterializedViewActionFact::SetWithoutCluster
@@ -877,190 +919,6 @@ impl Resolver {
             id: Self::resolve_relation_lookup_name(name, state),
             concurrently,
             with_no_data,
-        })
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn resolve_create_index(
-        name: &QualifiedName,
-        relation: &QualifiedName,
-        if_not_exists: bool,
-        concurrently: bool,
-        only: bool,
-        using_method: &Option<String>,
-        predicate: &IndexPredicate,
-        unique: bool,
-        nulls_not_distinct: bool,
-        key_columns: &[String],
-        key_expressions: &[Option<ExprIr>],
-        key_orders: &[IndexOrder],
-        key_opclasses: &[Option<WrittenName>],
-        key_collations: &[Option<WrittenName>],
-        included_columns: &[String],
-        state: &AnalysisState,
-    ) -> Mutation {
-        let table = Self::resolve_relation_lookup_name(relation, state);
-        // PostgreSQL places an unqualified index in the indexed relation's
-        // schema, not the first schema in search_path.
-        let id = if name.schema.is_some() {
-            Self::resolve_creation_name(name, state)
-        } else {
-            ObjectId::new(table.schema.clone(), name.name.resolve())
-        };
-        Mutation::CreateIndex(CreateIndex {
-            id,
-            table,
-            if_not_exists,
-            concurrently,
-            only,
-            using_method: using_method.clone(),
-            predicate: predicate.clone(),
-            unique,
-            nulls_not_distinct,
-            key_columns: key_columns.to_vec(),
-            key_expressions: key_expressions.to_vec(),
-            key_orders: key_orders.to_vec(),
-            key_opclasses: key_opclasses.to_vec(),
-            key_collations: key_collations.to_vec(),
-            included_columns: included_columns.to_vec(),
-        })
-    }
-
-    pub(super) fn resolve_create_policy(
-        name: &str,
-        table: &QualifiedName,
-        permissive: bool,
-        command: &PolicyCommand,
-        semantics_complete: bool,
-        state: &AnalysisState,
-    ) -> Mutation {
-        Mutation::CreatePolicy(CreatePolicyMutation {
-            name: name.to_string(),
-            table: Self::resolve_relation_lookup_name(table, state),
-            permissive,
-            command: command.clone(),
-            semantics_complete,
-        })
-    }
-
-    pub(super) fn resolve_drop_policy(
-        name: &str,
-        table: &QualifiedName,
-        if_exists: bool,
-        state: &AnalysisState,
-    ) -> Mutation {
-        Mutation::DropPolicy(DropPolicyMutation {
-            name: name.to_string(),
-            table: Self::resolve_relation_lookup_name(table, state),
-            if_exists,
-        })
-    }
-
-    pub(super) fn resolve_create_trigger(
-        name: &str,
-        table: &QualifiedName,
-        function: &Option<QualifiedName>,
-        row_level: bool,
-        state: &AnalysisState,
-    ) -> Mutation {
-        let Some(function) = function else {
-            return Mutation::Opaque(OpaqueMutation::UnsupportedStatement);
-        };
-        let function_id = Self::resolve_routine_lookup_name(function, &[], state);
-        Mutation::CreateTrigger(CreateTriggerMutation {
-            name: name.to_string(),
-            table: Self::resolve_relation_lookup_name(table, state),
-            function_id,
-            row_level,
-        })
-    }
-
-    pub(super) fn resolve_drop_trigger(
-        name: &str,
-        table: &QualifiedName,
-        if_exists: bool,
-        state: &AnalysisState,
-    ) -> Mutation {
-        Mutation::DropTrigger(DropTriggerMutation {
-            name: name.to_string(),
-            table: Self::resolve_relation_lookup_name(table, state),
-            if_exists,
-        })
-    }
-
-    pub(super) fn resolve_alter_trigger(
-        name: &str,
-        table: &QualifiedName,
-        new_name: &str,
-        state: &AnalysisState,
-    ) -> Mutation {
-        Mutation::RenameTrigger(RenameTriggerMutation {
-            name: name.to_string(),
-            table: Self::resolve_relation_lookup_name(table, state),
-            new_name: new_name.to_string(),
-        })
-    }
-
-    pub(super) fn resolve_alter_index(
-        name: &QualifiedName,
-        if_exists: bool,
-        actions: &[AlterIndexActionFact],
-        state: &AnalysisState,
-    ) -> Mutation {
-        let index_id = Self::resolve_relation_lookup_name(name, state);
-        let resolved_actions = actions
-            .iter()
-            .map(|action| match action {
-                AlterIndexActionFact::RenameTo { new_name } => {
-                    let mut new_id = ObjectId::new(index_id.schema.clone(), new_name.resolve());
-                    new_id.inferred_schema = index_id.inferred_schema;
-                    AlterIndexActionMutation::RenameTo { new_id }
-                }
-                AlterIndexActionFact::SetTablespace { new_tablespace } => {
-                    AlterIndexActionMutation::SetTablespace {
-                        tablespace_name: new_tablespace.resolve(),
-                    }
-                }
-                AlterIndexActionFact::AttachPartition { partition_name } => {
-                    let partition_id = Self::resolve_relation_lookup_name(partition_name, state);
-                    AlterIndexActionMutation::AttachPartition { partition_id }
-                }
-                AlterIndexActionFact::DependsOnExtension { extension_name } => {
-                    AlterIndexActionMutation::DependsOnExtension {
-                        extension_name: extension_name.resolve(),
-                    }
-                }
-                AlterIndexActionFact::NoDependsOnExtension { extension_name } => {
-                    AlterIndexActionMutation::NoDependsOnExtension {
-                        extension_name: extension_name.resolve(),
-                    }
-                }
-                AlterIndexActionFact::SetStatistics { column, target } => {
-                    AlterIndexActionMutation::SetStatistics {
-                        column: column.clone(),
-                        target: match target {
-                            StatisticsTarget::Default => StatisticsTarget::Default,
-                            StatisticsTarget::Value(n) => StatisticsTarget::Value(*n),
-                        },
-                    }
-                }
-                AlterIndexActionFact::SetOptions { options } => {
-                    AlterIndexActionMutation::SetOptions {
-                        options: options.clone(),
-                    }
-                }
-                AlterIndexActionFact::ResetOptions { options } => {
-                    AlterIndexActionMutation::ResetOptions {
-                        options: options.clone(),
-                    }
-                }
-            })
-            .collect();
-
-        Mutation::AlterIndex(AlterIndexMutation {
-            index_id,
-            if_exists,
-            actions: resolved_actions,
         })
     }
 }

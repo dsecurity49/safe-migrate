@@ -5,6 +5,35 @@ commits and pull requests. Published binaries, checksums, and generated release
 notes are available on the
 [GitHub Releases page](https://github.com/dsecurity49/safe-migrate/releases).
 
+## v0.15.0 — 2026-12-08
+
+- Modeled `INSERT`, `UPDATE`, `DELETE`, and `MERGE` statements (including CTEs)
+  with catalog precondition checks and DML risk rules (`unbounded-dml`,
+  `unindexed-dml-scan`, and `unindexed-fk-cascade-scan`), catching full-table
+  scans hidden behind expression indexes, casts, or function wrappers.
+- Modeled `USER`/`GROUP` role aliases, all 22 `GRANT`/`REVOKE` privilege
+  families, `ALTER DEFAULT PRIVILEGES`, `REASSIGN OWNED` and `DROP OWNED`,
+  `ALTER POLICY`, and `CREATE`/`ALTER`/`DROP RULE`, along with RLS lockout and
+  exposure checks (`ENABLE`/`DISABLE ROW LEVEL SECURITY`, `DROP POLICY`,
+  `ALTER POLICY ... USING (false)`) and high-privilege role/grant guards.
+- Added `CREATE`/`DROP ACCESS METHOD`, `CREATE`/`ALTER`/`DROP TABLESPACE`,
+  `CLUSTER`, `CREATE`/`ALTER`/`DROP EVENT TRIGGER`, trigger dependency tracking,
+  and `ALTER SYSTEM`, plus operational rules for `autovacuum_enabled = false`,
+  `SET STATISTICS 0`, `IMMUTABLE` function body replacement, and
+  `TRUNCATE ... CASCADE` child locks.
+- Expanded PostgreSQL 14–18 differential validation across table rewrites
+  (domain `CHECK`/`NOT NULL` defaults, binary-coercible `text`/`citext` and
+  `cidr`/`inet` casts, UTC `timestamp`/`timestamptz`, `STABLE` built-in
+  defaults), default-partition locks, `WITH (...)` reloptions, `DEFAULT` and
+  `ALTER COLUMN TYPE` checks, and version gates (`NULLS NOT DISTINCT`,
+  publication column lists and row filters, `MERGE ... RETURNING`, partitioned
+  `SET ACCESS METHOD`, `uuidv4()`/`uuidv7()`, `NOT ENFORCED`, virtual generated
+  columns, and `WITHOUT OVERLAPS`).
+- Extended Cache V12 to `V12.2` with FK cascade maps, trigger timing/events,
+  default tablespace, and policy commands while remaining compatible with
+  `V12.0` and `V12.1` caches, fixed broken-pipe handling in `safe-migrate rules`,
+  and updated `serde_json` and workspace dependencies to clear `cargo audit`.
+
 ## v0.14.0 — 2026-11-26
 
 - Added `ALTER ROUTINE` and `DROP ROUTINE` across functions, procedures, and

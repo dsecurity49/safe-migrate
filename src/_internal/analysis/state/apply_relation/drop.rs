@@ -1,3 +1,6 @@
+//! State transitions for `DROP TABLE`, including `RESTRICT` vs. `CASCADE` dependency checks
+//! and cleanup of owned sequences, indexes, constraints, triggers, policies, and publication memberships.
+
 use super::*;
 
 impl AnalysisState {
@@ -110,7 +113,7 @@ impl AnalysisState {
         });
 
         let roots: HashSet<ObjectId> = present_targets.iter().map(&resolve).collect();
-        let mut dropped_relations = roots.clone();
+        let dropped_relations;
         let mut dropped_indexes = HashSet::new();
         let mut dropped_constraints = HashSet::new();
 
@@ -234,34 +237,59 @@ impl AnalysisState {
                 _ => true,
             });
         } else {
+            // PostgreSQL auto-drops attached partitions when dropping a
+            // partitioned parent without CASCADE; only classic INHERITS
+            // children block a non-cascade DROP TABLE.
+            let mut effective_roots = roots.clone();
+            loop {
+                let added: Vec<ObjectId> = self
+                    .local
+                    .graph
+                    .edges()
+                    .iter()
+                    .filter(|e| {
+                        self.dependency_edge_is_current(e)
+                            && matches!(
+                                e.kind,
+                                DependencyKind::PartitionOf
+                                    | DependencyKind::PartitionDetachPending
+                            )
+                            && effective_roots.contains(&resolve(&e.referenced))
+                            && !effective_roots.contains(&resolve(&e.dependent))
+                    })
+                    .map(|e| resolve(&e.dependent))
+                    .collect();
+                if added.is_empty() {
+                    break;
+                }
+                effective_roots.extend(added);
+            }
+
             let has_view_deps = self.local.graph.edges().iter().any(|e| {
                 self.dependency_edge_is_current(e)
                     && matches!(e.kind, DependencyKind::ViewDependency { .. })
-                    && roots.contains(&resolve(&e.referenced))
-                    && !roots.contains(&resolve(&e.dependent))
+                    && effective_roots.contains(&resolve(&e.referenced))
+                    && !effective_roots.contains(&resolve(&e.dependent))
                     && !self.co_dropped_objects.contains(&resolve(&e.dependent))
             });
             let has_fk_deps = self.local.graph.edges().iter().any(|e| {
                 self.dependency_edge_is_current(e)
                     && matches!(e.kind, DependencyKind::ForeignKey { .. })
-                    && roots.contains(&resolve(&e.referenced))
-                    && !roots.contains(&resolve(&e.dependent))
+                    && effective_roots.contains(&resolve(&e.referenced))
+                    && !effective_roots.contains(&resolve(&e.dependent))
                     && !self.co_dropped_objects.contains(&resolve(&e.dependent))
             });
             let has_inheritance_deps = self.local.graph.edges().iter().any(|e| {
-                matches!(
-                    e.kind,
-                    DependencyKind::InheritanceOf
-                        | DependencyKind::PartitionOf
-                        | DependencyKind::PartitionDetachPending
-                ) && roots.contains(&resolve(&e.referenced))
-                    && !roots.contains(&resolve(&e.dependent))
+                self.dependency_edge_is_current(e)
+                    && matches!(e.kind, DependencyKind::InheritanceOf)
+                    && effective_roots.contains(&resolve(&e.referenced))
+                    && !effective_roots.contains(&resolve(&e.dependent))
                     && !self.co_dropped_objects.contains(&resolve(&e.dependent))
             });
 
             let has_routine_deps = self.local.graph.edges().iter().any(|e| {
                 matches!(e.kind, DependencyKind::RoutineUsesRelation { .. })
-                    && roots.contains(&resolve(&e.referenced))
+                    && effective_roots.contains(&resolve(&e.referenced))
                     && !self.co_dropped_objects.contains(&e.dependent)
                     && matches!(
                         self.local.functions.get(&e.dependent),
@@ -288,7 +316,8 @@ impl AnalysisState {
                 ));
             }
 
-            for id in &roots {
+            dropped_relations = effective_roots.clone();
+            for id in &effective_roots {
                 self.snapshot_relation(id);
                 self.local
                     .relations
@@ -297,25 +326,29 @@ impl AnalysisState {
 
             self.snapshot_graph_full();
             self.local.graph.retain_edges(|e| {
-                if roots.contains(&resolve(&e.dependent)) {
+                if effective_roots.contains(&resolve(&e.dependent)) {
                     return !matches!(
                         e.kind,
                         DependencyKind::ForeignKey { .. }
                             | DependencyKind::ColumnGeneratedFrom { .. }
                             | DependencyKind::ColumnDefaultOnSequence { .. }
+                            | DependencyKind::PartitionOf
+                            | DependencyKind::PartitionDetachPending
                     );
                 }
-                if roots.contains(&resolve(&e.referenced)) {
+                if effective_roots.contains(&resolve(&e.referenced)) {
                     return !matches!(
                         e.kind,
                         DependencyKind::IndexOnRelation { .. }
                             | DependencyKind::SequenceOwnedBy { .. }
                             | DependencyKind::ColumnGeneratedFrom { .. }
+                            | DependencyKind::PartitionOf
+                            | DependencyKind::PartitionDetachPending
                     );
                 }
                 if let DependencyKind::StatisticsUsesRoutine { table_id, .. }
                 | DependencyKind::StatisticsUsesType { table_id } = &e.kind
-                    && roots.contains(&resolve(table_id))
+                    && effective_roots.contains(&resolve(table_id))
                 {
                     return false;
                 }

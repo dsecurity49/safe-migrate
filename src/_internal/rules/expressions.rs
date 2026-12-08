@@ -1,3 +1,5 @@
+//! Rule `volatile-default`: warns when a column default uses a volatile function (`random()`, `gen_random_uuid()`, etc.).
+
 use crate::_internal::analysis::mutations::Mutation;
 
 use crate::_internal::report::violations::{ObjectKind, Violation, ViolationTier};
@@ -16,6 +18,7 @@ impl Rule for VolatileDefaultRule {
         "Using volatile functions such as random() or gen_random_uuid() as defaults can cause unexpected behavior in logical replication or caching."
     }
 
+    /// Inspects `CREATE TABLE` and `ALTER TABLE ... ADD COLUMN / SET DEFAULT` expressions for volatile functions.
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
         // The statement was skipped, so no default was created.
         if context.result().is_noop() {
@@ -26,7 +29,7 @@ impl Rule for VolatileDefaultRule {
         if let Mutation::CreateTable(c) = context.mutation() {
             for col in &c.columns {
                 if let Some(def) = &col.default
-                    && def.is_volatile()
+                    && context.state().expr_calls_volatile_function(def)
                 {
                     violations.push(Violation {
                         source_range: None,
@@ -50,7 +53,7 @@ impl Rule for VolatileDefaultRule {
                     name,
                     default: Some(def),
                     ..
-                } if def.is_volatile() => {
+                } if context.state().expr_calls_volatile_function(def) => {
                     violations.push(Violation {
                         source_range: None,
                         rule_id: self.id(),
@@ -67,7 +70,7 @@ impl Rule for VolatileDefaultRule {
                 crate::_internal::analysis::mutations::AlterTableActionMutation::SetDefault {
                     column,
                     default: Some(def),
-                } if def.is_volatile() => {
+                } if context.state().expr_calls_volatile_function(def) => {
                     violations.push(Violation {
                         source_range: None,
                         rule_id: self.id(),

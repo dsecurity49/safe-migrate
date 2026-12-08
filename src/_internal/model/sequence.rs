@@ -1,3 +1,5 @@
+//! Sequence generator catalog model ([`SequenceState`], [`SequenceParameters`], [`SequenceRuntime`], [`SequenceKind`]).
+
 use crate::_internal::ast::identifiers::ObjectId;
 use serde::{Deserialize, Serialize};
 

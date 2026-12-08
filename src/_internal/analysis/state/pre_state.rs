@@ -1,3 +1,8 @@
+//! Selective pre-statement state snapshot ([`PreState`]) captured for rule evaluation.
+//!
+//! Copies only the catalog slices that a statement's `PreStateFootprint` can inspect so lint
+//! rules see exact pre-mutation state without cloning the entire catalog on every statement.
+
 use super::*;
 
 /// Which entries of one catalog family the current transition can read.
@@ -219,6 +224,7 @@ impl AnalysisState {
             indexes,
             constraints,
             baseline_foreign_keys,
+            baseline_constraints,
         } = pre_state;
 
         sync_selected_map(
@@ -230,6 +236,35 @@ impl AnalysisState {
                 RelationOverlay::Dropped => None,
             },
         );
+        // PostgreSQL stores reltuples = 0 on partitioned parent tables in pg_class;
+        // aggregate known leaf partition row counts when the parent has 0 rows.
+        let partitioned_adjustments: Vec<(ObjectId, u64)> = relations
+            .iter()
+            .filter_map(|(id, rel)| {
+                if rel.partition_type.is_some()
+                    && rel.estimated_rows == Some(0)
+                    && !self.local.graph.partitions_of(id).is_empty()
+                {
+                    let sum: u64 = self
+                        .partition_scan_relations(id)
+                        .into_iter()
+                        .filter(|leaf_id| leaf_id != id)
+                        .filter_map(|leaf_id| match self.local.relations.get(&leaf_id) {
+                            Some(RelationOverlay::Present(leaf)) => leaf.estimated_rows,
+                            _ => None,
+                        })
+                        .sum();
+                    (sum > 0).then_some((id.clone(), sum))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        for (id, sum) in partitioned_adjustments {
+            if let Some(rel) = relations.get_mut(&id) {
+                rel.estimated_rows = Some(sum);
+            }
+        }
         sync_selected_map(
             functions,
             &self.local.functions,
@@ -351,6 +386,20 @@ impl AnalysisState {
                 );
             }
             ReadScope::All => baseline_foreign_keys.clone_from(&self.baseline_foreign_keys),
+        }
+
+        match &reads.constraints {
+            ReadScope::None => baseline_constraints.clear(),
+            ReadScope::Selected(pairs) => {
+                baseline_constraints.clear();
+                baseline_constraints.extend(
+                    pairs
+                        .iter()
+                        .filter(|pair| self.baseline_constraints.contains(*pair))
+                        .cloned(),
+                );
+            }
+            ReadScope::All => baseline_constraints.clone_from(&self.baseline_constraints),
         }
     }
 }

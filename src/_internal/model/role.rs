@@ -1,3 +1,5 @@
+//! Database role and membership grantor models ([`RoleState`], [`RoleOverlay`], [`RoleMembershipGrantor`]).
+
 use crate::_internal::ast::identifiers::ObjectId;
 use serde::{Deserialize, Serialize};
 

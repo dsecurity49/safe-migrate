@@ -1,3 +1,8 @@
+//! State transitions for custom data types (`CREATE/ALTER/DROP TYPE`, `RENAME TYPE`).
+//!
+//! Handles shell, base, enum, composite, and range types (including auto-generated multirange
+//! companion types), enum value additions/renames, composite attribute mutations, and `DROP TYPE ... CASCADE`.
+
 use self::domain::{
     base_type_option_conflict, base_type_storage_conflict, immutable_base_type_option,
 };
@@ -280,6 +285,17 @@ impl AnalysisState {
             }
         }
 
+        if let TypeKind::Composite { fields } = &kind {
+            let mut seen = std::collections::HashSet::new();
+            for field in fields {
+                if !seen.insert(field.name.as_str()) {
+                    return MutationResult::conflict(format!(
+                        "column \"{}\" specified more than once",
+                        field.name
+                    ));
+                }
+            }
+        }
         if let TypeKind::Composite { fields } = &mut kind {
             for field in fields {
                 let (collation, collation_id) = match self
@@ -1245,10 +1261,18 @@ impl AnalysisState {
                     new_value,
                     neighbor,
                     before,
+                    if_not_exists,
                 } => {
                     if let TypeKind::Enum { variants } = &mut existing.kind {
                         if variants.contains(new_value) {
-                            return MutationResult::NoOp;
+                            return if *if_not_exists {
+                                MutationResult::NoOp
+                            } else {
+                                MutationResult::conflict(format!(
+                                    "enum label '{}' already exists on type '{}'",
+                                    new_value, alter.id
+                                ))
+                            };
                         }
                         let insertion_index = if let Some(neighbor) = neighbor {
                             let Some(index) = variants.iter().position(|value| value == neighbor)
@@ -1263,6 +1287,13 @@ impl AnalysisState {
                             variants.len()
                         };
                         variants.insert(insertion_index, new_value.clone());
+                        if self.in_transaction() {
+                            self.local
+                                .tx_added_enum_values
+                                .entry(alter.id.clone())
+                                .or_default()
+                                .insert(new_value.clone());
+                        }
                     }
                 }
                 AlterTypeActionMutation::RenameValue {

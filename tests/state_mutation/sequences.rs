@@ -19,7 +19,7 @@ fn missing_alter_table_does_not_leave_an_implicit_sequence() {
 }
 
 #[test]
-fn sequence_ownership_requires_a_table_target() {
+fn sequence_ownership_requires_a_table_or_view_target() {
     let engine = setup_engine();
     let mut state = setup_state();
 
@@ -30,11 +30,14 @@ fn sequence_ownership_requires_a_table_target() {
         .analyze("CREATE SEQUENCE owned OWNED BY occupied.id;", &mut state)
         .unwrap();
 
-    assert!(violations.iter().any(|violation| {
-        violation.rule_id == "chain-conflict" && violation.reason.contains("not a table")
-    }));
     assert!(
-        !state
+        !violations
+            .iter()
+            .any(|violation| violation.rule_id == "chain-conflict"),
+        "PostgreSQL allows sequence OWNED BY on views: {violations:?}"
+    );
+    assert!(
+        state
             .local
             .sequences
             .contains_key(&object_id("public", "owned"))

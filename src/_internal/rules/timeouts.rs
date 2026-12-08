@@ -1,3 +1,7 @@
+//! Timeout guard rules (`require-lock-timeout` and `require-statement-timeout`).
+//!
+//! Warns when high-lock DDL runs without an active `SET lock_timeout` or `SET statement_timeout`.
+
 use crate::_internal::analysis::mutations::Mutation;
 use crate::_internal::analysis::state::MutationResult;
 use crate::_internal::report::violations::{ObjectKind, Violation, ViolationTier};

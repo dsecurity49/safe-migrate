@@ -1666,7 +1666,7 @@ fn alter_column_type_is_rejected_when_used_by_synced_in_chain_or_materialized_vi
 }
 
 #[test]
-fn evidence_audit_f01_to_f23_and_coderabbit_regressions() {
+fn partitioned_statistics_routine_gucs_and_cast_dependency_cascades() {
     let engine = setup_engine();
 
     // F-01 & F-02: CREATE STATISTICS on partitioned table and ANALYZE vs ANALYZE ONLY recursion
@@ -1886,8 +1886,11 @@ fn evidence_audit_f01_to_f23_and_coderabbit_regressions() {
             "expected missing keyword column abort to conflict: {v_bad_an:?}"
         );
     }
+}
 
-    // F-15, F-17, F-18, F-19, F-20, F-21, CR-18, 258-13, 258-16: Routine/view dependency scoping
+#[test]
+fn atomic_routine_and_view_cte_order_by_and_merge_column_scoping() {
+    let engine = setup_engine();
     {
         for (sql, should_conflict) in [
             (
@@ -1973,7 +1976,7 @@ fn evidence_audit_f01_to_f23_and_coderabbit_regressions() {
 }
 
 #[test]
-fn coderabbit_pr33_round3_postgres_ground_truth_regressions() {
+fn quoted_type_signatures_procedure_out_args_and_builtin_cast_gates() {
     let engine = setup_engine();
 
     // Thread 1 & 2: Quoted type names containing '(' or '.' in routine signatures and cast endpoints

@@ -1,3 +1,9 @@
+//! Reversible state-change undo log and transaction/savepoint frame types.
+//!
+//! Every catalog mutation records fine-grained [`StateChange`] snapshots on the active
+//! [`TransactionFrame`] so `ROLLBACK`, `ROLLBACK TO SAVEPOINT`, and aborted-transaction
+//! recovery can restore exact prior state in reverse order.
+
 use crate::_internal::analysis::graph::{DependencyEdge, GraphEdgeDelta};
 use crate::_internal::analysis::namespace::SearchPathEntry;
 use crate::_internal::ast::identifiers::ObjectId;
@@ -29,8 +35,10 @@ pub(crate) struct NamespaceSnapshot {
     pub baseline_relations: HashSet<ObjectId>,
     pub baseline_indexes: HashSet<ObjectId>,
     pub baseline_foreign_keys: HashSet<(ObjectId, String)>,
+    pub baseline_constraints: HashSet<(ObjectId, String)>,
     pub baseline_fk_dependencies: HashSet<ObjectId>,
     pub baseline_sequences: HashSet<ObjectId>,
+    pub baseline_functions: HashSet<ObjectId>,
     pub scoped_external_dependencies: HashSet<crate::_internal::db::cache::ScopedDependencyEdge>,
     pub baseline_schemas: Option<HashSet<String>>,
     pub search_path: Vec<SearchPathEntry>,
@@ -44,6 +52,7 @@ pub(crate) enum BaselineSet {
     Indexes,
     FkDependencies,
     Sequences,
+    Functions,
 }
 
 /// One reversible edit, replayed in reverse to undo a statement, savepoint, or
@@ -96,6 +105,7 @@ pub(crate) enum StateChange {
         lock_timeout: crate::_internal::analysis::settings::ScopedSetting<Option<u64>>,
         statement_timeout: crate::_internal::analysis::settings::ScopedSetting<Option<u64>>,
         check_function_bodies: crate::_internal::analysis::settings::ScopedSetting<bool>,
+        timezone_is_utc: crate::_internal::analysis::settings::ScopedSetting<bool>,
     },
     GenerationCounterSnapshot {
         previous: u64,
@@ -144,6 +154,9 @@ pub(crate) enum StateChange {
     BaselineForeignKeysSnapshot {
         previous: HashSet<(ObjectId, String)>,
     },
+    BaselineConstraintsSnapshot {
+        previous: HashSet<(ObjectId, String)>,
+    },
     BaselineSetRenameSnapshot {
         set: BaselineSet,
         old: ObjectId,
@@ -177,6 +190,10 @@ pub(crate) enum StateChange {
     },
     CastsSnapshot {
         previous: crate::_internal::model::cast::CastCatalogue,
+    },
+    TransactionTableActivity {
+        id: ObjectId,
+        is_dml: bool,
     },
 }
 

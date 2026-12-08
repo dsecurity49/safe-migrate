@@ -1,6 +1,10 @@
+//! AST extraction for session configuration and role switching (`SET`, `RESET`, `SET ROLE`, `SET SESSION AUTHORIZATION`).
+
 use super::*;
 
 impl AstVisitor {
+    /// Extracts `SET [LOCAL]` statements for `search_path`, `lock_timeout`, `statement_timeout`,
+    /// `check_function_bodies`, and `application_name`.
     pub(super) fn extract_set(node: &Set) -> Option<StatementFact> {
         use squawk_syntax::ast::SetTarget;
         let target = node.set_target()?;
@@ -49,7 +53,17 @@ impl AstVisitor {
                     };
                 }
 
-                if setting_name == "application_name" {
+                if matches!(
+                    setting_name.as_str(),
+                    "application_name"
+                        | "work_mem"
+                        | "maintenance_work_mem"
+                        | "synchronous_commit"
+                        | "idle_in_transaction_session_timeout"
+                        | "client_min_messages"
+                        | "extra_float_digits"
+                        | "standard_conforming_strings"
+                ) {
                     return Some(StatementFact::SchemaNeutralNoop);
                 }
 
@@ -57,6 +71,7 @@ impl AstVisitor {
                     "lock_timeout" => TimeoutSetting::Lock,
                     "statement_timeout" => TimeoutSetting::Statement,
                     "check_function_bodies" => TimeoutSetting::CheckFunctionBodies,
+                    "timezone" | "time zone" => TimeoutSetting::TimeZone,
                     _ => return None,
                 };
                 let value = match sc.config_assignment() {
@@ -95,6 +110,10 @@ impl AstVisitor {
                                         .to_string(),
                                 ),
                             }
+                        } else if timeout_setting == TimeoutSetting::TimeZone {
+                            TimeoutSettingValue::Milliseconds(u64::from(Self::is_utc_timezone(
+                                &values[0],
+                            )))
                         } else {
                             match crate::_internal::analysis::settings::parse_timeout_ms(&values[0])
                             {
@@ -111,10 +130,165 @@ impl AstVisitor {
                     local,
                 })
             }
+            SetTarget::SetTimeZone(stz) => {
+                let local = Self::is_local(node.set_scope());
+                let value = if stz.default_token().is_some() || stz.local_token().is_some() {
+                    TimeoutSettingValue::Default
+                } else if let Some(cv) = stz.config_value() {
+                    let raw = match cv {
+                        ast::ConfigValue::ConfigValueName(name) => name
+                            .syntax()
+                            .first_token()
+                            .map(|token| token.text().to_string())
+                            .unwrap_or_default(),
+                        ast::ConfigValue::Literal(literal) => {
+                            Self::resolve_string_literal(&literal)
+                                .unwrap_or_else(|| literal.syntax().text().to_string())
+                        }
+                        ast::ConfigValue::PrefixExpr(expr) => expr.syntax().text().to_string(),
+                    };
+                    TimeoutSettingValue::Milliseconds(u64::from(Self::is_utc_timezone(&raw)))
+                } else {
+                    TimeoutSettingValue::Milliseconds(0)
+                };
+                Some(StatementFact::SetTimeout {
+                    setting: TimeoutSetting::TimeZone,
+                    value,
+                    local,
+                })
+            }
             _ => None,
         }
     }
 
+    fn is_utc_timezone(raw: &str) -> bool {
+        let s = raw.trim().trim_matches('\'').trim().to_ascii_lowercase();
+        matches!(
+            s.as_str(),
+            "utc"
+                | "etc/utc"
+                | "gmt"
+                | "etc/gmt"
+                | "gmt0"
+                | "gmt+0"
+                | "gmt-0"
+                | "utc+0"
+                | "utc-0"
+                | "universal"
+                | "uct"
+                | "zulu"
+                | "z"
+                | "0"
+                | "+0"
+                | "-0"
+                | "00:00"
+                | "+00:00"
+                | "-00:00"
+                | "+00"
+                | "-00"
+        )
+    }
+
+    /// Extracts `SELECT [pg_catalog.]set_config(name, value, is_local)` when it sets a tracked GUC.
+    pub(super) fn extract_select_set_config(node: &ast::Select) -> Option<StatementFact> {
+        if node.from_clause().is_some() || node.filter_clause().is_some() {
+            return None;
+        }
+        let targets: Vec<_> = node.select_clause()?.target_list()?.targets().collect();
+        if targets.len() != 1 {
+            return None;
+        }
+        let ast::Expr::CallExpr(call) = targets[0].expr()? else {
+            return None;
+        };
+        let fn_name = call
+            .expr()?
+            .syntax()
+            .text()
+            .to_string()
+            .trim()
+            .to_ascii_lowercase();
+        if fn_name != "set_config" && fn_name != "pg_catalog.set_config" {
+            return None;
+        }
+        let args: Vec<_> = call.arg_list()?.args().collect();
+        if args.len() != 3 {
+            return None;
+        }
+        let extract_str = |arg: &ast::Arg| -> Option<String> {
+            let text = arg.syntax().text().to_string();
+            let trimmed = text.trim();
+            if trimmed.starts_with('\'') && trimmed.ends_with('\'') && trimmed.len() >= 2 {
+                Some(trimmed[1..trimmed.len() - 1].replace("''", "'"))
+            } else {
+                None
+            }
+        };
+        let setting_name = extract_str(&args[0])?.trim().to_ascii_lowercase();
+        let val_str = extract_str(&args[1])?;
+        let local_raw = args[2].syntax().text().to_string();
+        let local = crate::_internal::analysis::settings::parse_guc_boolean(local_raw.trim())?;
+
+        match setting_name.as_str() {
+            "search_path" => {
+                let schemas: Vec<String> = val_str
+                    .split(',')
+                    .map(|s| s.trim().trim_matches('"').to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                Some(StatementFact::SetSearchPath {
+                    target: SearchPathTarget::Schemas(schemas),
+                    local,
+                })
+            }
+            "lock_timeout" => {
+                let value = match crate::_internal::analysis::settings::parse_timeout_ms(&val_str) {
+                    Ok(ms) => TimeoutSettingValue::Milliseconds(ms),
+                    Err(err) => TimeoutSettingValue::Invalid(err),
+                };
+                Some(StatementFact::SetTimeout {
+                    setting: TimeoutSetting::Lock,
+                    value,
+                    local,
+                })
+            }
+            "statement_timeout" => {
+                let value = match crate::_internal::analysis::settings::parse_timeout_ms(&val_str) {
+                    Ok(ms) => TimeoutSettingValue::Milliseconds(ms),
+                    Err(err) => TimeoutSettingValue::Invalid(err),
+                };
+                Some(StatementFact::SetTimeout {
+                    setting: TimeoutSetting::Statement,
+                    value,
+                    local,
+                })
+            }
+            "check_function_bodies" => {
+                let value = match crate::_internal::analysis::settings::parse_guc_boolean(&val_str)
+                {
+                    Some(b) => TimeoutSettingValue::Milliseconds(u64::from(b)),
+                    None => TimeoutSettingValue::Invalid(
+                        "parameter \"check_function_bodies\" requires a Boolean value".to_string(),
+                    ),
+                };
+                Some(StatementFact::SetTimeout {
+                    setting: TimeoutSetting::CheckFunctionBodies,
+                    value,
+                    local,
+                })
+            }
+            "timezone" | "time zone" => Some(StatementFact::SetTimeout {
+                setting: TimeoutSetting::TimeZone,
+                value: TimeoutSettingValue::Milliseconds(u64::from(Self::is_utc_timezone(
+                    &val_str,
+                ))),
+                local,
+            }),
+            _ => None,
+        }
+    }
+
+    /// Extracts `RESET` statements (`RESET ALL` or a specific configuration parameter).
     pub(super) fn extract_reset(node: &ast::Reset) -> Option<StatementFact> {
         use squawk_syntax::ast::ResetTarget;
 
@@ -133,6 +307,21 @@ impl AstVisitor {
                     "lock_timeout" => ResetSettingTarget::LockTimeout,
                     "statement_timeout" => ResetSettingTarget::StatementTimeout,
                     "check_function_bodies" => ResetSettingTarget::CheckFunctionBodies,
+                    "timezone" | "time zone" => ResetSettingTarget::TimeZone,
+                    "role" => {
+                        return Some(StatementFact::SetRole {
+                            role: None,
+                            local: false,
+                            is_session_auth: false,
+                        });
+                    }
+                    "session_authorization" => {
+                        return Some(StatementFact::SetRole {
+                            role: None,
+                            local: false,
+                            is_session_auth: true,
+                        });
+                    }
                     "application_name" => return Some(StatementFact::SchemaNeutralNoop),
                     // An unknown GUC may affect DDL behavior (for example
                     // replication or constraint enforcement). Keep it on the
@@ -141,7 +330,8 @@ impl AstVisitor {
                     _ => return None,
                 }
             }
-            ResetTarget::ResetTimeZone(_) | ResetTarget::ResetTransactionIsolation(_) => {
+            ResetTarget::ResetTimeZone(_) => ResetSettingTarget::TimeZone,
+            ResetTarget::ResetTransactionIsolation(_) => {
                 return Some(StatementFact::SchemaNeutralNoop);
             }
         };

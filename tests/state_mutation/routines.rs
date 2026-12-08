@@ -1937,13 +1937,7 @@ fn drop_aggregate_enforces_and_cascades_dependent_atomic_routines() {
 }
 
 #[test]
-fn differential_audit_f1_to_f10_regression_suite() {
-    use safe_migrate::_internal::analysis::facts::CastContextFact;
-    use safe_migrate::_internal::db::cache::{
-        DbCacheVersioned, RoutineDependencyCache, RoutineDependencyTarget,
-    };
-    use safe_migrate::_internal::model::cast::{CastCatalogue, CastEntry, CastEntryMethod};
-
+fn routine_options_sql_body_dependencies_and_builtin_pg_catalog_guards() {
     let engine = setup_engine();
     let mut cache = synced_cache();
     cache.roles.insert(
@@ -2064,8 +2058,17 @@ fn differential_audit_f1_to_f10_regression_suite() {
             "expected chain-conflict for `{bad_sql}`, got: {v:?}"
         );
     }
+}
 
-    // F4: synced SQL-standard function dependencies hydrated from Cache V12.1
+#[test]
+fn hydrated_sql_routine_dependencies_and_v12_0_cast_coverage_taint() {
+    use safe_migrate::_internal::analysis::facts::CastContextFact;
+    use safe_migrate::_internal::db::cache::{
+        DbCacheVersioned, RoutineDependencyCache, RoutineDependencyTarget,
+    };
+    use safe_migrate::_internal::model::cast::{CastCatalogue, CastEntry, CastEntryMethod};
+    let engine = setup_engine();
+    let state = AnalysisState::new(synced_cache());
     let mut f4_cache = cache_with_table("public", "t", None);
     let tbl_id = object_id("public", "t");
     if let Some(rel) = f4_cache.relations.get_mut(&tbl_id) {

@@ -1,3 +1,5 @@
+//! Name and signature resolution for functions, procedures, aggregates, casts, extended statistics, and `ANALYZE`.
+
 use super::Resolver;
 use crate::_internal::analysis::facts::{
     AlterAggregateFact, AlterFunctionFact, AlterProcedureFact, AlterRoutineFact,
@@ -17,6 +19,10 @@ use crate::_internal::analysis::mutations::{
 use crate::_internal::analysis::state::AnalysisState;
 
 impl Resolver {
+    /// Clones `state` with any routine-level `SET search_path` or `RESET search_path` options applied.
+    ///
+    /// PostgreSQL validates `LANGUAGE sql AS $$...$$` string bodies under the function's own
+    /// proconfig `search_path` rather than the caller's session `search_path`.
     fn state_with_routine_options_search_path(
         options: &[crate::_internal::analysis::facts::FuncOptionFact],
         state: &AnalysisState,
@@ -74,6 +80,7 @@ impl Resolver {
         modified
     }
 
+    /// Resolves a `CREATE [OR REPLACE] FUNCTION` fact and its body/validation dependencies.
     pub(super) fn resolve_create_function(
         fact: &CreateFunctionFact,
         state: &AnalysisState,
@@ -96,6 +103,7 @@ impl Resolver {
         })
     }
 
+    /// Resolves an `ALTER FUNCTION` fact, filtering out procedures when matching overloads.
     pub(super) fn resolve_alter_function(
         fact: &AlterFunctionFact,
         state: &AnalysisState,
@@ -116,6 +124,7 @@ impl Resolver {
         })
     }
 
+    /// Resolves a `DROP FUNCTION` fact and normalizes its target signatures.
     pub(super) fn resolve_drop_function(
         fact: &DropFunctionFact,
         state: &AnalysisState,
@@ -132,6 +141,7 @@ impl Resolver {
         })
     }
 
+    /// Resolves a `CREATE [OR REPLACE] PROCEDURE` fact and its body/validation dependencies.
     pub(super) fn resolve_create_procedure(
         fact: &CreateProcedureFact,
         state: &AnalysisState,
@@ -153,6 +163,7 @@ impl Resolver {
         })
     }
 
+    /// Resolves an `ALTER PROCEDURE` fact, matching only procedure overloads.
     pub(super) fn resolve_alter_procedure(
         fact: &AlterProcedureFact,
         state: &AnalysisState,
@@ -173,6 +184,7 @@ impl Resolver {
         })
     }
 
+    /// Resolves a `DROP PROCEDURE` fact and normalizes its target signatures.
     pub(super) fn resolve_drop_procedure(
         fact: &DropProcedureFact,
         state: &AnalysisState,
@@ -189,6 +201,7 @@ impl Resolver {
         })
     }
 
+    /// Resolves a `CREATE [OR REPLACE] AGGREGATE` fact.
     pub(super) fn resolve_create_aggregate(
         fact: &CreateAggregateFact,
         state: &AnalysisState,
@@ -203,6 +216,7 @@ impl Resolver {
         })
     }
 
+    /// Resolves an `ALTER AGGREGATE` fact.
     pub(super) fn resolve_alter_aggregate(
         fact: &AlterAggregateFact,
         state: &AnalysisState,
@@ -213,6 +227,7 @@ impl Resolver {
         })
     }
 
+    /// Resolves a `DROP AGGREGATE` fact.
     pub(super) fn resolve_drop_aggregate(
         fact: &DropAggregateFact,
         state: &AnalysisState,
@@ -224,6 +239,7 @@ impl Resolver {
         })
     }
 
+    /// Resolves an `ALTER ROUTINE` fact across aggregates, functions, and procedures.
     pub(super) fn resolve_alter_routine(
         fact: &AlterRoutineFact,
         state: &AnalysisState,
@@ -234,6 +250,7 @@ impl Resolver {
         })
     }
 
+    /// Resolves a `DROP ROUTINE` fact across aggregates, functions, and procedures.
     pub(super) fn resolve_drop_routine(fact: &DropRoutineFact, state: &AnalysisState) -> Mutation {
         Mutation::DropRoutine(DropRoutineMutation {
             signatures: Self::normalize_signatures(&fact.signatures, state),
@@ -242,6 +259,8 @@ impl Resolver {
         })
     }
 
+    /// Resolves table, column, routine, cast-type, and return-expression references inside a routine body
+    /// against `state`'s active `search_path`.
     fn resolve_routine_body_dependencies(
         deps: &RoutineBodyDependenciesFact,
         state: &AnalysisState,
@@ -268,17 +287,26 @@ impl Resolver {
                     .as_ref()
                     .map(|r| Self::resolve_relation_lookup_name(r, state))
                     .or_else(|| single_source.clone());
-                let resolved_col = match (
-                    resolved_rel.as_ref(),
-                    column
-                        .strip_prefix("\0@")
-                        .and_then(|s| s.parse::<usize>().ok()),
-                ) {
-                    (Some(rel_id), Some(pos)) => state
-                        .relation_columns(rel_id)
+                let resolved_col = if let Some(pos) = column
+                    .strip_prefix("\0@")
+                    .and_then(|s| s.parse::<usize>().ok())
+                {
+                    resolved_rel
+                        .as_ref()
+                        .and_then(|rel_id| state.relation_columns(rel_id))
                         .and_then(|cols| cols.get(pos))
-                        .map_or_else(|| column.clone(), |c| c.name.clone()),
-                    _ => column.clone(),
+                        .map_or_else(|| column.clone(), |c| c.name.clone())
+                } else if let Some((off_s, name)) =
+                    column.strip_prefix("\0>").and_then(|s| s.split_once(':'))
+                    && let Ok(off) = off_s.parse::<usize>()
+                {
+                    resolved_rel
+                        .as_ref()
+                        .and_then(|rel_id| state.relation_columns(rel_id))
+                        .and_then(|cols| cols.iter().skip(off).find(|c| c.name == name))
+                        .map_or_else(|| format!("\0>hidden:{name}"), |c| c.name.clone())
+                } else {
+                    column.clone()
                 };
                 RoutineReturnExprMutation::Column {
                     relation: resolved_rel,
@@ -303,6 +331,7 @@ impl Resolver {
         }
     }
 
+    /// Normalizes a list of routine signatures without filtering by routine kind.
     fn normalize_signatures(
         signatures: &[FunctionSigFact],
         state: &AnalysisState,
@@ -310,6 +339,8 @@ impl Resolver {
         Self::normalize_signatures_filtered(signatures, state, |_| true)
     }
 
+    /// Normalizes a list of routine signatures, resolving omitted or unmarked parameter lists against
+    /// visible overloads that satisfy `expected`.
     fn normalize_signatures_filtered(
         signatures: &[FunctionSigFact],
         state: &AnalysisState,
@@ -367,6 +398,7 @@ impl Resolver {
             })
             .collect()
     }
+    /// Resolves a `CREATE CAST` fact, normalizing its source/target type identities and implementation function.
     pub(super) fn resolve_create_cast(fact: &CreateCastFact, state: &AnalysisState) -> Mutation {
         let method = match &fact.method {
             CastMethodFact::WithoutFunction => CastMethodMutation::WithoutFunction,
@@ -383,6 +415,7 @@ impl Resolver {
         })
     }
 
+    /// Resolves a `DROP CAST` fact.
     pub(super) fn resolve_drop_cast(fact: &DropCastFact, state: &AnalysisState) -> Mutation {
         Mutation::DropCast(DropCastMutation {
             source_type: Self::resolve_cast_type_identity(&fact.source_type, state),
@@ -392,6 +425,7 @@ impl Resolver {
         })
     }
 
+    /// Resolves a `CREATE STATISTICS` fact, binding its target table and any routines or types used in expressions.
     pub(super) fn resolve_create_statistics(
         fact: &CreateStatisticsFact,
         state: &AnalysisState,
@@ -420,6 +454,7 @@ impl Resolver {
         })
     }
 
+    /// Resolves an `ALTER STATISTICS` fact.
     pub(super) fn resolve_alter_statistics(
         fact: &AlterStatisticsFact,
         state: &AnalysisState,
@@ -431,6 +466,7 @@ impl Resolver {
         })
     }
 
+    /// Resolves a `DROP STATISTICS` fact.
     pub(super) fn resolve_drop_statistics(
         fact: &DropStatisticsFact,
         state: &AnalysisState,
@@ -446,6 +482,7 @@ impl Resolver {
         })
     }
 
+    /// Resolves an `ANALYZE` fact and its target relations.
     pub(super) fn resolve_analyze(fact: &AnalyzeFact, state: &AnalysisState) -> Mutation {
         Mutation::Analyze(AnalyzeMutation {
             options: fact.options.clone(),

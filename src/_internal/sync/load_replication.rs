@@ -1,3 +1,6 @@
+//! Catalog queries for logical replication publications (`pg_publication`, `pg_publication_rel`, `pg_publication_namespace`)
+//! and subscriptions (`pg_subscription`).
+
 use super::*;
 
 /// Load publications, including the PG18 generated-columns setting.

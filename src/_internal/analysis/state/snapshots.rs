@@ -1,3 +1,8 @@
+//! Snapshot recording and object-removal helpers on [`AnalysisState`] and [`LocalState`].
+//!
+//! Pushes pre-image [`StateChange`] entries onto the active transaction frame's undo log before
+//! mutating catalog overlays or dependency graph edges.
+
 use super::*;
 
 impl LocalState {
@@ -88,8 +93,10 @@ impl AnalysisState {
             baseline_relations: self.baseline_relations.clone(),
             baseline_indexes: self.baseline_indexes.clone(),
             baseline_foreign_keys: self.baseline_foreign_keys.clone(),
+            baseline_constraints: self.baseline_constraints.clone(),
             baseline_fk_dependencies: self.baseline_fk_dependencies.clone(),
             baseline_sequences: self.baseline_sequences.clone(),
+            baseline_functions: self.baseline_functions.clone(),
             scoped_external_dependencies: self.scoped_external_dependencies.clone(),
             baseline_schemas: self.baseline_schemas.clone(),
             search_path: self.local.search_path.clone(),
@@ -164,6 +171,12 @@ impl AnalysisState {
     pub(super) fn move_function(&mut self, old_id: &ObjectId, new_id: &ObjectId) {
         self.snapshot_function(old_id);
         self.snapshot_function(new_id);
+        self.snapshot_baseline_set_rename(BaselineSet::Functions, old_id, new_id);
+        if self.baseline_functions.remove(old_id) {
+            self.baseline_functions.insert(new_id.clone());
+        } else if old_id != new_id {
+            self.baseline_functions.remove(new_id);
+        }
         if let Some(crate::_internal::model::function::FunctionOverlay::Present(mut function)) =
             self.local.functions.remove(old_id)
         {
@@ -229,6 +242,8 @@ impl AnalysisState {
         }
     }
 
+    /// Marks routine `id` as dropped, removes any custom casts implemented by `id`,
+    /// and deletes all dependency edges referencing or owned by `id`.
     pub(super) fn drop_routine_with_edges(&mut self, id: &ObjectId) {
         if !self.local.casts.casts_using_function(id).is_empty() {
             self.snapshot_casts();
@@ -450,10 +465,12 @@ impl AnalysisState {
         let lock_timeout = self.local.lock_timeout.clone();
         let statement_timeout = self.local.statement_timeout.clone();
         let check_function_bodies = self.local.check_function_bodies.clone();
+        let timezone_is_utc = self.local.timezone_is_utc.clone();
         self.local.push_undo(StateChange::TimeoutSettingsSnapshot {
             lock_timeout,
             statement_timeout,
             check_function_bodies,
+            timezone_is_utc,
         });
     }
 
@@ -500,6 +517,10 @@ impl AnalysisState {
             BaselineSet::Sequences => (
                 self.baseline_sequences.contains(old),
                 self.baseline_sequences.contains(new),
+            ),
+            BaselineSet::Functions => (
+                self.baseline_functions.contains(old),
+                self.baseline_functions.contains(new),
             ),
         };
         self.local
