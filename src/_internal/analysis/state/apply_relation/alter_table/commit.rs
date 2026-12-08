@@ -857,6 +857,7 @@ impl AnalysisState {
                 constraint_name,
                 columns,
                 using_index,
+                ..
             } => {
                 let constraint_name = constraint_name
                     .clone()

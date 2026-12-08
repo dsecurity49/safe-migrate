@@ -445,6 +445,20 @@ impl AstVisitor {
                         }
                         None
                     }
+                    ast::CommentObject::ObjectType(o) => {
+                        let raw = o.syntax().text().to_string();
+                        let trimmed = raw.trim();
+                        let ty = trimmed
+                            .strip_prefix("TYPE")
+                            .or_else(|| trimmed.strip_prefix("type"))
+                            .unwrap_or(trimmed)
+                            .trim()
+                            .to_string();
+                        if !ty.is_empty() {
+                            return Some(StatementFact::CommentOnType { ty });
+                        }
+                        None
+                    }
                     _ => None,
                 };
                 if let Some(path) = target_path

@@ -119,6 +119,15 @@ impl AnalysisState {
                 "cannot create temporary relation in non-temporary schema".to_string(),
             ));
         }
+        if matches!(create.persistence, PersistenceMutation::Temporary)
+            && let Some(parent_id) = &create.partition_of
+            && let Some(RelationOverlay::Present(parent_rel)) = self.local.relations.get(parent_id)
+            && parent_rel.persistence != crate::_internal::model::relation::Persistence::Temporary
+        {
+            return Err(MutationResult::conflict(format!(
+                "cannot create a temporary relation as partition of permanent relation \"{parent_id}\""
+            )));
+        }
         if matches!(create.persistence, PersistenceMutation::Unlogged)
             && create.partition_by.is_some()
             && let Some(version) = self.pg_version().num()

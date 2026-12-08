@@ -470,6 +470,9 @@ impl Resolver {
                     schema: schema.clone(),
                 });
             }
+            StatementFact::CommentOnType { ty } => {
+                mutations.push(Mutation::CommentOnType { ty: ty.clone() });
+            }
             StatementFact::SchemaNeutralNoop => mutations.push(Mutation::NoStateChange {
                 reason: "metadata outside the modeled schema state",
             }),

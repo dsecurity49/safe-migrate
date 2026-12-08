@@ -354,6 +354,41 @@ impl Rule for UnindexedDmlScanRule {
             .iter()
             .map(String::as_str)
             .collect();
+        // A column wrapped in a cast (e.g. `id::text = '42'`) or function call (`abs(id) = 42`)
+        // cannot use a plain column B-tree index; only bare column references are sargable.
+        fn collect_bare_sargable_cols(
+            expr: &crate::_internal::analysis::expr_ir::ExprIr,
+            out: &mut HashSet<String>,
+        ) {
+            use crate::_internal::analysis::expr_ir::ExprIr;
+            match expr {
+                ExprIr::ColumnRef(c) => {
+                    out.insert(c.clone());
+                }
+                ExprIr::BinaryOp { left, right, .. } => {
+                    collect_bare_sargable_cols(left, out);
+                    collect_bare_sargable_cols(right, out);
+                }
+                ExprIr::UnaryOp { expr, .. } => collect_bare_sargable_cols(expr, out),
+                // Stop descending into Cast or FunctionCall: inner columns are not sargable on plain indexes.
+                ExprIr::Cast { .. }
+                | ExprIr::FunctionCall { .. }
+                | ExprIr::Literal(_)
+                | ExprIr::Sentinel(_)
+                | ExprIr::Omitted => {}
+            }
+        }
+        let sargable_cols: Option<HashSet<String>> = dml.where_expr_ir.as_ref().map(|ir| {
+            let mut s = HashSet::new();
+            collect_bare_sargable_cols(ir, &mut s);
+            s
+        });
+        let col_is_sargable = |col: &str| -> bool {
+            pred_set.contains(col)
+                && sargable_cols
+                    .as_ref()
+                    .is_none_or(|s| s.contains(col))
+        };
 
         let mut supported_index_cols: HashSet<String> = HashSet::new();
         for edge in &context.pre_state().indexes {
@@ -379,7 +414,7 @@ impl Rule for UnindexedDmlScanRule {
             }
             let key_names = definition.key_column_names();
             if let Some(first_key) = key_names.first()
-                && pred_set.contains(first_key.as_str())
+                && col_is_sargable(first_key.as_str())
             {
                 supported_index_cols.insert(first_key.clone());
             }
@@ -389,7 +424,7 @@ impl Rule for UnindexedDmlScanRule {
                     .as_deref()
                     .unwrap_or("btree")
                     .eq_ignore_ascii_case("btree")
-                && pred_set.contains(key_names[1].as_str())
+                && col_is_sargable(key_names[1].as_str())
             {
                 supported_index_cols.insert(key_names[1].clone());
             }

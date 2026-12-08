@@ -213,7 +213,8 @@ impl Rule for SizeAwareAddColumnRule {
                     is_provably_null(expr)
                 }
             };
-            let is_domain_with_check = state.domain_type_has_check_constraints(ty.as_deref());
+            let is_domain_with_check = state.domain_type_has_check_constraints(ty.as_deref())
+                || state.domain_type_is_not_null(ty.as_deref());
             let effective_not_null = *not_null || state.domain_type_is_not_null(ty.as_deref());
             let is_not_null_without_default = effective_not_null
                 && default_is_missing_or_null
@@ -1366,6 +1367,19 @@ impl TypeChangeRewriteRule {
             }
             // cidr -> inet is binary-coercible in PostgreSQL (zero table rewrite).
             if old_kind == "cidr" && new_kind == "inet" {
+                return true;
+            }
+            // text/varchar <-> citext is binary-coercible (WITHOUT FUNCTION cast in citext extension).
+            let strip_schema = |raw: &str| -> String {
+                let s = raw.trim().to_ascii_lowercase();
+                let s = s.rsplit('.').next().unwrap_or(&s).trim().trim_matches('"');
+                s.split('(').next().unwrap_or(s).trim().to_string()
+            };
+            let old_bare = strip_schema(old_type);
+            let new_bare = strip_schema(new_type);
+            if (old_bare == "citext" && matches!(new_bare.as_str(), "text" | "varchar" | "character varying") && new_dt.raw_typmods().is_none())
+                || (new_bare == "citext" && matches!(old_bare.as_str(), "text" | "varchar" | "character varying"))
+            {
                 return true;
             }
             if old_kind == "varbit" && new_kind == "varbit" {

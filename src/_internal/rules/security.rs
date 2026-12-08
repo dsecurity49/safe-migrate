@@ -38,22 +38,38 @@ impl Rule for OverbroadGrantRule {
             Mutation::DropPolicy(drop_pol) => {
                 if let Some(rel) = context.pre_state().relations.get(&drop_pol.table)
                     && rel.row_security == Some(true)
-                    && rel.policies.len() <= 1
                 {
-                    violations.push(Violation {
-                        source_range: None,
-                        rule_id: self.id(),
-                        object_kind: ObjectKind::Table,
-                        object_name: drop_pol.table.to_string(),
-                        tier: ViolationTier::Tier1,
-                        reason: format!(
-                            "Dropping the last RLS policy '{}' on {} blocks all rows for non-owner roles while ROW LEVEL SECURITY remains enabled",
-                            drop_pol.name, drop_pol.table
-                        ),
-                        recipe: "Create the replacement policy before dropping the existing one, or disable ROW LEVEL SECURITY if access control is no longer intended.",
-                        dedup_key: None,
-                        sql: None,
-                    });
+                    if rel.policies.len() <= 1 {
+                        violations.push(Violation {
+                            source_range: None,
+                            rule_id: self.id(),
+                            object_kind: ObjectKind::Table,
+                            object_name: drop_pol.table.to_string(),
+                            tier: ViolationTier::Tier1,
+                            reason: format!(
+                                "Dropping the last RLS policy '{}' on {} blocks all rows for non-owner roles while ROW LEVEL SECURITY remains enabled",
+                                drop_pol.name, drop_pol.table
+                            ),
+                            recipe: "Create the replacement policy before dropping the existing one, or disable ROW LEVEL SECURITY if access control is no longer intended.",
+                            dedup_key: None,
+                            sql: None,
+                        });
+                    } else {
+                        violations.push(Violation {
+                            source_range: None,
+                            rule_id: self.id(),
+                            object_kind: ObjectKind::Table,
+                            object_name: drop_pol.table.to_string(),
+                            tier: ViolationTier::Tier2,
+                            reason: format!(
+                                "Dropping RLS policy '{}' on {} while ROW LEVEL SECURITY is enabled can block all rows if remaining policies are RESTRICTIVE or cover different commands/roles",
+                                drop_pol.name, drop_pol.table
+                            ),
+                            recipe: "Verify that at least one PERMISSIVE policy still covers the affected commands and roles before dropping this policy.",
+                            dedup_key: None,
+                            sql: None,
+                        });
+                    }
                 }
             }
             Mutation::AlterPolicy(alter_pol) => {

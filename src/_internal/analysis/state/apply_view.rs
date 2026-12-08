@@ -922,6 +922,21 @@ impl AnalysisState {
                 }
             }
         }
+        if let Some(am) = &create.access_method
+            && self.database_default_tablespace.is_some()
+            && !am.eq_ignore_ascii_case("heap")
+        {
+            return MutationResult::conflict(format!("access method \"{am}\" does not exist"));
+        }
+        if let Some(ts) = &create.tablespace
+            && self.database_default_tablespace.is_some()
+            && !ts.eq_ignore_ascii_case("pg_default")
+            && !ts.eq_ignore_ascii_case("pg_global")
+            && self.database_default_tablespace.as_deref() != Some(ts.as_str())
+            && !self.local.created_tablespaces.contains(ts)
+        {
+            return MutationResult::conflict(format!("tablespace \"{ts}\" does not exist"));
+        }
         if let Err(result) = self.validate_reloptions(
             &create.options,
             ReloptionTarget::MaterializedView,

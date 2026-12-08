@@ -225,6 +225,22 @@ impl Rule for IdempotencyRule {
                     );
                 }
             }
+            Mutation::CreateProcedure(p) if !p.or_replace => {
+                add_violation(
+                    ObjectKind::Function,
+                    p.id.to_string(),
+                    format!("CREATE PROCEDURE {} without OR REPLACE", p.id),
+                );
+            }
+            Mutation::DropPublication(d) if !d.if_exists => {
+                for name in &d.names {
+                    add_violation(
+                        ObjectKind::Publication,
+                        name.clone(),
+                        format!("DROP PUBLICATION {} without IF EXISTS", name),
+                    );
+                }
+            }
             Mutation::DropType(d) if !d.if_exists => {
                 for id in &d.ids {
                     add_violation(

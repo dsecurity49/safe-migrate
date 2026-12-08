@@ -302,6 +302,7 @@ pub(crate) fn for_mutation(
         | Mutation::CommentOnRelation { .. }
         | Mutation::CommentOnColumn { .. }
         | Mutation::CommentOnSchema { .. }
+        | Mutation::CommentOnType { .. }
         | Mutation::NoStateChange { .. }
         | Mutation::SearchPath(_)
         | Mutation::TimeoutSetting(_)

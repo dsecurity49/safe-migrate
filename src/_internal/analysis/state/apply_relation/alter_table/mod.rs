@@ -235,6 +235,29 @@ impl AnalysisState {
                 tablespace
             ));
         }
+        // Wave 4: ADD CONSTRAINT ... UNIQUE NULLS NOT DISTINCT requires PostgreSQL 15+
+        if let AlterTableActionMutation::AddUniqueConstraint {
+            nulls_not_distinct: true,
+            ..
+        } = &alter.action
+            && let Some(version) = self.pg_version().num()
+            && version < 150_000
+        {
+            return MutationResult::conflict(format!(
+                "UNIQUE NULLS NOT DISTINCT requires PostgreSQL 15 or later, but the baseline reports {version}"
+            ));
+        }
+        // Wave 4: ALTER TABLE <partitioned> SET ACCESS METHOD requires PostgreSQL 17+
+        if partitioned
+            && matches!(alter.action, AlterTableActionMutation::SetAccessMethod { .. })
+            && let Some(version) = self.pg_version().num()
+            && version < 170_000
+        {
+            return MutationResult::conflict(format!(
+                "ALTER TABLE SET ACCESS METHOD on partitioned table '{}' requires PostgreSQL 17 or later, but the baseline reports {version}",
+                alter.id
+            ));
+        }
         // Cluster 8: ADD CONSTRAINT ... USING INDEX is not supported on partitioned tables
         if partitioned
             && matches!(
@@ -299,14 +322,55 @@ impl AnalysisState {
                 ));
             }
         }
-        // ERR-8: Reject provably non-assignment-castable type changes lacking USING.
+        // QA-04: Validate unknown data type on ADD COLUMN when baseline is available.
+        if let AlterTableActionMutation::AddColumn {
+            ty: Some(ty_raw), ..
+        } = &alter.action
+            && self.database_default_tablespace.is_some()
+        {
+            let trimmed = ty_raw.trim();
+            let bare = trimmed.trim_end_matches("[]").trim();
+            let (sch_opt, rel_name) = match bare.rsplit_once('.') {
+                Some((s, n)) => (Some(s.trim().trim_matches('"')), n.trim().trim_matches('"')),
+                None => (None, bare.trim_matches('"')),
+            };
+            let is_row_type = if let Some(s) = sch_opt {
+                self.local.relations.contains_key(&ObjectId::new(s, rel_name))
+            } else {
+                self.local.search_path.iter().any(|e| {
+                    e.name().is_some_and(|s| {
+                        self.local.relations.contains_key(&ObjectId::new(s, rel_name))
+                    })
+                })
+            };
+            if !is_row_type && !self.declared_type_resolves(trimmed) {
+                return MutationResult::conflict(format!("type \"{ty_raw}\" does not exist"));
+            }
+        }
+        // QA-14a: Reject ALTER COLUMN TYPE directly on a partition child (inherited from parent).
+        if let AlterTableActionMutation::SetType { column, .. } = &alter.action {
+            let resolved_tbl = self.local.graph.resolve_rename(&alter.id).clone();
+            let is_partition = self.local.graph.edges().iter().any(|e| {
+                self.dependency_edge_is_current(e)
+                    && matches!(e.kind, DependencyKind::PartitionOf)
+                    && self.local.graph.resolve_rename(&e.dependent) == &resolved_tbl
+            });
+            if is_partition {
+                return MutationResult::conflict(format!(
+                    "cannot alter inherited column \"{column}\""
+                ));
+            }
+        }
+        // ERR-8 + QA-03: Reject provably non-assignment-castable type changes lacking USING,
+        // AND reject SetType WITH USING when the column still has a DEFAULT that cannot auto-cast.
         if let AlterTableActionMutation::SetType {
             column,
             ty,
-            has_using: false,
+            has_using,
         } = &alter.action
             && let Some(RelationOverlay::Present(rel)) = self.local.relations.get(&alter.id)
-            && let Some(old_raw) = rel.get_column(column).and_then(|c| c.data_type.as_deref())
+            && let Some(col_state) = rel.get_column(column)
+            && let Some(old_raw) = col_state.data_type.as_deref()
         {
             let norm = |raw: &str| -> String {
                 let c = crate::_internal::analysis::resolver::Resolver::normalize_function_arg_type(
@@ -387,11 +451,77 @@ impl AnalysisState {
                     && matches!(new_b.as_str(), "timestamp" | "timestamp without time zone" | "timestamptz" | "timestamp with time zone"))
                 || (matches!(old_b.as_str(), "timetz" | "time with time zone")
                     && matches!(new_b.as_str(), "interval" | "timestamptz" | "timestamp with time zone"));
-            if old_b != new_b && (text_src && non_text_target || incompatible_non_text) {
+            let target_is_enum = self
+                .resolve_type_reference(ty)
+                .and_then(|tid| self.local.types.get(&tid))
+                .is_some_and(|ov| {
+                    matches!(
+                        ov,
+                        crate::_internal::model::types::TypeOverlay::Present(ts)
+                            if matches!(ts.kind, crate::_internal::model::types::TypeKind::Enum { .. })
+                    )
+                });
+            let non_auto_castable =
+                old_b != new_b && (text_src && (non_text_target || target_is_enum) || incompatible_non_text);
+            if !*has_using && non_auto_castable {
                 return MutationResult::conflict(format!(
                     "column '{}' cannot be cast automatically to type '{}'; specify a USING expression",
                     column, ty
                 ));
+            }
+            let has_default = col_state.default.is_some() || col_state.default_expr_text.is_some();
+            if *has_using && has_default && non_auto_castable {
+                return MutationResult::conflict(format!(
+                    "default for column \"{}\" cannot be cast automatically to type {}",
+                    column, ty
+                ));
+            }
+            // QA-06: Reject ALTER COLUMN TYPE when a dependent index has no default opclass for the new type.
+            let new_base = new_b.as_str();
+            for edge in self.local.graph.edges() {
+                if !self.dependency_edge_is_current(edge)
+                    || self.local.graph.resolve_rename(&edge.referenced) != &alter.id
+                {
+                    continue;
+                }
+                let DependencyKind::IndexOnRelation { definition, .. } = &edge.kind else {
+                    continue;
+                };
+                if !definition.key_column_names().iter().any(|k| k == column) {
+                    continue;
+                }
+                let has_explicit_opclass = definition.keys.iter().any(|k| {
+                    matches!(
+                        k.opclass,
+                        crate::_internal::model::index::KeyOpclass::Explicit(_)
+                    )
+                });
+                if has_explicit_opclass {
+                    continue;
+                }
+                let am = definition
+                    .method
+                    .as_deref()
+                    .unwrap_or("btree")
+                    .to_ascii_lowercase();
+                if am == "btree" && matches!(new_base, "json" | "point" | "box" | "circle" | "polygon" | "path" | "line" | "lseg") {
+                    return MutationResult::conflict(format!(
+                        "data type {ty} has no default operator class for access method \"btree\""
+                    ));
+                }
+                if am == "gin"
+                    && matches!(
+                        new_base,
+                        "json" | "text" | "varchar" | "character varying" | "bpchar" | "char"
+                            | "smallint" | "int2" | "integer" | "int4" | "int" | "bigint" | "int8"
+                            | "real" | "float4" | "double precision" | "float8" | "boolean"
+                            | "bool" | "date" | "uuid" | "bytea"
+                    )
+                {
+                    return MutationResult::conflict(format!(
+                        "data type {ty} has no default operator class for access method \"gin\""
+                    ));
+                }
             }
         }
         // ERR-9: Reject provably uncastable literal DEFAULT values on ADD COLUMN / SET DEFAULT.
@@ -677,7 +807,7 @@ impl AnalysisState {
     fn preflight_alter_table_column_action(
         &mut self,
         alter: &AlterTable,
-        partitioned: bool,
+        _partitioned: bool,
     ) -> Option<MutationResult> {
         let Some(RelationOverlay::Present(relation)) = self.local.relations.get(&alter.id) else {
             return Some(MutationResult::conflict(format!(
@@ -1059,9 +1189,7 @@ impl AnalysisState {
                         alter.id
                     )));
                 }
-                if relation.persistence == *persistence
-                    || (partitioned && self.pg_version().num().unwrap_or(180_000) < 180_000)
-                {
+                if relation.persistence == *persistence {
                     return Some(MutationResult::NoOp);
                 }
                 if *persistence == Persistence::Unlogged
@@ -1328,6 +1456,7 @@ impl AnalysisState {
                 columns_complete,
                 has_subquery,
                 is_deferrable,
+                no_inherit,
                 ..
             } => {
                 if *has_subquery {
@@ -1339,6 +1468,12 @@ impl AnalysisState {
                     return Some(MutationResult::conflict(
                         "CHECK constraints cannot be marked DEFERRABLE".to_string(),
                     ));
+                }
+                if *no_inherit && relation.partition_type.is_some() {
+                    return Some(MutationResult::conflict(format!(
+                        "cannot add NO INHERIT constraint to partitioned table \"{}\"",
+                        alter.id
+                    )));
                 }
                 let has_column_facts =
                     !self.baseline_relation_is_known(&alter.id) || !relation.columns.is_empty();
@@ -1428,6 +1563,7 @@ impl AnalysisState {
                 constraint_name,
                 columns,
                 using_index,
+                ..
             }
             | AlterTableActionMutation::AddPrimaryKeyConstraint {
                 constraint_name,
@@ -1550,8 +1686,8 @@ impl AnalysisState {
             }
             AlterTableActionMutation::AlterConstraint {
                 name,
+                deferrable,
                 enforced_change,
-                ..
             } => {
                 let Some(name) = name else {
                     self.taint(EvidenceCode::UnsupportedSemantics, EvidenceScope::Chain);
@@ -1573,6 +1709,12 @@ impl AnalysisState {
                         name, alter.id
                     )));
                 }
+                if *deferrable && existing.kind != ConstraintKind::ForeignKey {
+                    return Some(MutationResult::conflict(format!(
+                        "constraint \"{}\" of relation \"{}\" is not a foreign key constraint",
+                        name, alter.id
+                    )));
+                }
                 self.taint(EvidenceCode::UnsupportedSemantics, EvidenceScope::Chain);
                 return Some(MutationResult::Applied);
             }
@@ -1588,9 +1730,13 @@ impl AnalysisState {
     ) -> Result<(), MutationResult> {
         use crate::_internal::analysis::expr_ir::ExprIr;
         match expr {
-            ExprIr::ColumnRef(_) | ExprIr::Literal(_) | ExprIr::Sentinel(_) | ExprIr::Omitted => {
-                Ok(())
-            }
+            ExprIr::ColumnRef(col) => Err(MutationResult::conflict(format!(
+                "cannot use column reference \"{col}\" in DEFAULT expression"
+            ))),
+            ExprIr::Sentinel(s) if s.contains("subquery") => Err(MutationResult::conflict(
+                "cannot use subquery in DEFAULT expression".to_string(),
+            )),
+            ExprIr::Literal(_) | ExprIr::Sentinel(_) | ExprIr::Omitted => Ok(()),
             ExprIr::Cast { expr, .. } | ExprIr::UnaryOp { expr, .. } => {
                 self.validate_default_expr_calls(expr)
             }

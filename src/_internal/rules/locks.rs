@@ -277,6 +277,7 @@ fn lock_prediction_expected(mutation: &Mutation) -> bool {
         | Mutation::CommentOnRelation { .. }
         | Mutation::CommentOnColumn { .. }
         | Mutation::CommentOnSchema { .. }
+        | Mutation::CommentOnType { .. }
         | Mutation::NoStateChange { .. }
         | Mutation::SetColumnDefault { .. }
         | Mutation::SearchPath(_)

@@ -505,6 +505,9 @@ pub(crate) enum StatementFact {
     CommentOnSchema {
         schema: String,
     },
+    CommentOnType {
+        ty: String,
+    },
     SchemaNeutralNoop,
     Reindex {
         target_kind: ReindexTargetKindFact,
@@ -1239,11 +1242,13 @@ pub(crate) enum AlterTableActionFact {
         has_enforced_clause: bool,
         has_subquery: bool,
         is_deferrable: bool,
+        no_inherit: bool,
     },
     AddUniqueConstraint {
         constraint_name: Option<String>,
         columns: Vec<String>,
         using_index: Option<QualifiedName>,
+        nulls_not_distinct: bool,
     },
     AddPrimaryKeyConstraint {
         constraint_name: Option<String>,

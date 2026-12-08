@@ -331,36 +331,51 @@ fn run_rules(rule_id: Option<&str>, json: bool, config_path: Option<&Path>) -> R
         None => all_rules,
     };
 
+    use std::io::Write;
+    let mut out = std::io::stdout().lock();
+    let ignore_broken_pipe = |res: std::io::Result<()>| -> Result<bool> {
+        match res {
+            Ok(()) => Ok(false),
+            Err(err) if err.kind() == std::io::ErrorKind::BrokenPipe => Ok(true),
+            Err(err) => Err(err.into()),
+        }
+    };
     if json {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&serde_json::json!({
-                "schema_version": RULES_JSON_SCHEMA_VERSION,
-                "rules": rules.iter().map(rule_descriptor_json).collect::<Vec<_>>(),
-            }))?
-        );
+        let payload = serde_json::to_string_pretty(&serde_json::json!({
+            "schema_version": RULES_JSON_SCHEMA_VERSION,
+            "rules": rules.iter().map(rule_descriptor_json).collect::<Vec<_>>(),
+        }))?;
+        let _ = ignore_broken_pipe(writeln!(out, "{payload}"))?;
         return Ok(());
     }
 
     for (index, rule) in rules.iter().enumerate() {
-        if index > 0 {
-            println!();
-            println!("{}", rules_separator());
-            println!();
+        if index > 0
+            && (ignore_broken_pipe(writeln!(out))?
+                || ignore_broken_pipe(writeln!(out, "{}", rules_separator()))?
+                || ignore_broken_pipe(writeln!(out))?)
+        {
+            return Ok(());
         }
-        println!("{} ({})", rule.title, rule.id);
-        println!("  Summary: {}", rule.summary);
-        println!("  Impact: {}", rule.impact);
-        println!("  Default tier: {:?}", rule.default_tier);
-        println!("  Recipe: {}", rule.recipe);
-        println!(
+        if ignore_broken_pipe(writeln!(out, "{} ({})", rule.title, rule.id))?
+            || ignore_broken_pipe(writeln!(out, "  Summary: {}", rule.summary))?
+            || ignore_broken_pipe(writeln!(out, "  Impact: {}", rule.impact))?
+            || ignore_broken_pipe(writeln!(out, "  Default tier: {:?}", rule.default_tier))?
+            || ignore_broken_pipe(writeln!(out, "  Recipe: {}", rule.recipe))?
+        {
+            return Ok(());
+        }
+        if ignore_broken_pipe(writeln!(
+            out,
             "  Configuration: {}",
             rule.supported_configuration_fields
                 .iter()
                 .map(|field| field.as_str())
                 .collect::<Vec<_>>()
                 .join(", ")
-        );
+        ))? {
+            return Ok(());
+        }
         let mut effective = vec![format!("enabled={}", rule.enabled)];
         if let Some(value) = rule.tier1_threshold_rows {
             effective.push(format!("tier1_threshold_rows={value}"));
@@ -368,7 +383,9 @@ fn run_rules(rule_id: Option<&str>, json: bool, config_path: Option<&Path>) -> R
         if let Some(value) = rule.tier2_threshold_rows {
             effective.push(format!("tier2_threshold_rows={value}"));
         }
-        println!("  Effective: {}", effective.join(", "));
+        if ignore_broken_pipe(writeln!(out, "  Effective: {}", effective.join(", ")))? {
+            return Ok(());
+        }
     }
     Ok(())
 }

@@ -424,6 +424,7 @@ impl Resolver {
                     has_enforced_clause,
                     has_subquery,
                     is_deferrable,
+                    no_inherit,
                 } => AlterTableActionMutation::AddCheckConstraint {
                     constraint_name: constraint_name.clone(),
                     definition: definition.clone(),
@@ -434,17 +435,20 @@ impl Resolver {
                     has_enforced_clause: *has_enforced_clause,
                     has_subquery: *has_subquery,
                     is_deferrable: *is_deferrable,
+                    no_inherit: *no_inherit,
                 },
                 AlterTableActionFact::AddUniqueConstraint {
                     constraint_name,
                     columns,
                     using_index,
+                    nulls_not_distinct,
                 } => AlterTableActionMutation::AddUniqueConstraint {
                     constraint_name: constraint_name.clone(),
                     columns: columns.clone(),
                     using_index: using_index
                         .as_ref()
                         .map(|name| Self::resolve_constraint_index_name(name, &id)),
+                    nulls_not_distinct: *nulls_not_distinct,
                 },
                 AlterTableActionFact::AddPrimaryKeyConstraint {
                     constraint_name,

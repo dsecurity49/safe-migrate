@@ -96,6 +96,22 @@ impl AnalysisState {
         {
             return MutationResult::conflict(format!("tablespace '{}' does not exist", ts));
         }
+        if self.database_default_tablespace.is_some() {
+            for coll in create.key_collations.iter().flatten() {
+                if !matches!(coll.name.as_str(), "default" | "C" | "POSIX" | "ucs_basic")
+                    && self
+                        .local
+                        .collations
+                        .resolve(coll, &self.local.search_path)
+                        .is_none()
+                {
+                    return MutationResult::conflict(format!(
+                        "collation \"{}\" does not exist",
+                        coll.name
+                    ));
+                }
+            }
+        }
         if !create.options.is_empty() {
             let method_name = create.using_method.as_deref().unwrap_or("btree");
             if let Some(method) = crate::_internal::model::reloption::IndexMethod::from_name(method_name)

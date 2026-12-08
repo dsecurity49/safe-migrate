@@ -288,6 +288,34 @@ impl ParsedDataType {
             _ => original_base,
         };
 
+        // SQL interval field qualifiers (`interval day`, `interval year to month`, etc.)
+        // all resolve to the built-in `interval` type with an interval typmod.
+        let (text, typmods) = if let Some(rest) = text.strip_prefix("interval ") {
+            let rest_trim = rest.trim();
+            let valid_fields = matches!(
+                rest_trim,
+                "year"
+                    | "month"
+                    | "day"
+                    | "hour"
+                    | "minute"
+                    | "second"
+                    | "year to month"
+                    | "day to hour"
+                    | "day to minute"
+                    | "day to second"
+                    | "hour to minute"
+                    | "hour to second"
+                    | "minute to second"
+            );
+            if valid_fields {
+                ("interval".to_string(), Some(rest_trim.to_string()))
+            } else {
+                (text, typmods)
+            }
+        } else {
+            (text, typmods)
+        };
         let builtin = catalogue.resolve(&text).map(ResolvedBuiltinType::from);
         let typmod = Self::classify_typmod(builtin.as_ref(), &text, typmods.as_deref());
         Self {

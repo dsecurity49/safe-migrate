@@ -92,7 +92,7 @@ fn rename_type_updates_columns_added_or_retyped_later_in_the_chain() {
         .analyze(
             "CREATE TYPE mood AS ENUM ('sad');
                  CREATE TABLE entries (status text);
-                 ALTER TABLE entries ALTER COLUMN status TYPE mood;
+                 ALTER TABLE entries ALTER COLUMN status TYPE mood USING status::mood;
                  ALTER TABLE entries ADD COLUMN secondary mood[];
                  ALTER TYPE mood RENAME TO emotion;",
             &mut state,

@@ -152,6 +152,9 @@ pub(crate) enum Mutation {
     CommentOnSchema {
         schema: String,
     },
+    CommentOnType {
+        ty: String,
+    },
     NoStateChange {
         reason: &'static str,
     },
@@ -1245,11 +1248,13 @@ pub(crate) enum AlterTableActionMutation {
         has_enforced_clause: bool,
         has_subquery: bool,
         is_deferrable: bool,
+        no_inherit: bool,
     },
     AddUniqueConstraint {
         constraint_name: Option<String>,
         columns: Vec<String>,
         using_index: Option<ObjectId>,
+        nulls_not_distinct: bool,
     },
     AddPrimaryKeyConstraint {
         constraint_name: Option<String>,

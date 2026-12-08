@@ -1245,50 +1245,67 @@ impl AnalysisState {
         aggregates: &[ObjectId],
         cascade: bool,
     ) -> MutationResult {
-        if !functions.is_empty() {
-            let signatures = functions
+        // Drop aggregates before functions because extension aggregates (such as
+        // citext's max/min) depend on extension transition functions.
+        let present_aggregates: Vec<&ObjectId> = aggregates
+            .iter()
+            .filter(|id| matches!(self.local.functions.get(*id), Some(FunctionOverlay::Present(_))))
+            .collect();
+        if !present_aggregates.is_empty() {
+            let signatures = present_aggregates
                 .iter()
+                .copied()
                 .filter_map(Self::routine_signature_fact)
                 .collect::<Vec<_>>();
-            if signatures.len() != functions.len() {
-                self.taint(EvidenceCode::UnmodeledState, EvidenceScope::Chain);
-            }
-            if !signatures.is_empty() {
-                extension_try!(self.apply_drop_function(&DropFunctionMutation {
-                    signatures,
-                    if_exists: false,
-                    cascade,
-                }));
-            }
-        }
-        if !procedures.is_empty() {
-            let signatures = procedures
-                .iter()
-                .filter_map(Self::routine_signature_fact)
-                .collect::<Vec<_>>();
-            if signatures.len() != procedures.len() {
-                self.taint(EvidenceCode::UnmodeledState, EvidenceScope::Chain);
-            }
-            if !signatures.is_empty() {
-                extension_try!(self.apply_drop_procedure(&DropProcedureMutation {
-                    signatures,
-                    if_exists: false,
-                    cascade,
-                }));
-            }
-        }
-        if !aggregates.is_empty() {
-            let signatures = aggregates
-                .iter()
-                .filter_map(Self::routine_signature_fact)
-                .collect::<Vec<_>>();
-            if signatures.len() != aggregates.len() {
+            if signatures.len() != present_aggregates.len() {
                 self.taint(EvidenceCode::UnmodeledState, EvidenceScope::Chain);
             }
             if !signatures.is_empty() {
                 extension_try!(self.apply_drop_aggregate(&DropAggregateMutation {
                     signatures,
-                    if_exists: false,
+                    if_exists: cascade,
+                    cascade,
+                }));
+            }
+        }
+        let present_procedures: Vec<&ObjectId> = procedures
+            .iter()
+            .filter(|id| matches!(self.local.functions.get(*id), Some(FunctionOverlay::Present(_))))
+            .collect();
+        if !present_procedures.is_empty() {
+            let signatures = present_procedures
+                .iter()
+                .copied()
+                .filter_map(Self::routine_signature_fact)
+                .collect::<Vec<_>>();
+            if signatures.len() != present_procedures.len() {
+                self.taint(EvidenceCode::UnmodeledState, EvidenceScope::Chain);
+            }
+            if !signatures.is_empty() {
+                extension_try!(self.apply_drop_procedure(&DropProcedureMutation {
+                    signatures,
+                    if_exists: cascade,
+                    cascade,
+                }));
+            }
+        }
+        let present_functions: Vec<&ObjectId> = functions
+            .iter()
+            .filter(|id| matches!(self.local.functions.get(*id), Some(FunctionOverlay::Present(_))))
+            .collect();
+        if !present_functions.is_empty() {
+            let signatures = present_functions
+                .iter()
+                .copied()
+                .filter_map(Self::routine_signature_fact)
+                .collect::<Vec<_>>();
+            if signatures.len() != present_functions.len() {
+                self.taint(EvidenceCode::UnmodeledState, EvidenceScope::Chain);
+            }
+            if !signatures.is_empty() {
+                extension_try!(self.apply_drop_function(&DropFunctionMutation {
+                    signatures,
+                    if_exists: cascade,
                     cascade,
                 }));
             }

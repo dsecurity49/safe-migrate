@@ -2269,3 +2269,124 @@ fn static_validation_rejects_invalid_reloptions_tablespaces_constraints_comments
         "ARRAY[...] default must not trigger chain-conflict: {ok_violations:?}"
     );
 }
+
+
+#[test]
+fn adversarial_qa_wave1_to_wave4_regressions() {
+    let engine = setup_engine();
+    let mut cache = crate::common::synced_cache();
+    cache.pg_version_num = Some(180_000);
+    cache.database_default_tablespace = Some("pg_default".to_string());
+
+    let setup = "
+        CREATE DOMAIN nn_dom AS text NOT NULL;
+        CREATE TABLE users (id bigint PRIMARY KEY, email text, bio text DEFAULT 'hi', meta jsonb);
+        CREATE INDEX idx_users_meta_gin ON users USING gin (meta);
+        CREATE TABLE orders (id bigint PRIMARY KEY, amount numeric, CONSTRAINT orders_amt_ck CHECK (amount >= 0));
+        CREATE TABLE part_list (id int NOT NULL, region text NOT NULL) PARTITION BY LIST (region);
+        CREATE TABLE part_list_us PARTITION OF part_list FOR VALUES IN ('us');
+        ALTER TABLE users ENABLE ROW LEVEL SECURITY;
+        CREATE POLICY p_perm ON users FOR SELECT USING (true);
+        CREATE POLICY p_rest ON users AS RESTRICTIVE FOR SELECT USING (id > 0);
+    ";
+
+    // QA-01: NOT NULL domain ADD COLUMN triggers rewrite warning
+    {
+        let mut state = AnalysisState::new(cache.clone());
+        state.baseline_available = true;
+        let v = engine
+            .analyze(&format!("{setup}\nALTER TABLE users ADD COLUMN c nn_dom DEFAULT 'ok';"), &mut state)
+            .unwrap();
+        assert!(
+            v.iter().any(|x| x.rule_id == "size-aware-add-column"),
+            "NOT NULL domain ADD COLUMN must flag rewrite: {v:?}"
+        );
+    }
+
+    // QA-02: DROP POLICY on RLS-enabled table with multiple policies still warns (may leave only RESTRICTIVE)
+    {
+        let mut state = AnalysisState::new(cache.clone());
+        state.baseline_available = true;
+        let v = engine
+            .analyze(&format!("{setup}\nDROP POLICY p_perm ON users;"), &mut state)
+            .unwrap();
+        assert!(
+            v.iter().any(|x| x.rule_id == "overbroad-grant"),
+            "DROP POLICY on RLS-enabled table must warn: {v:?}"
+        );
+    }
+
+    // QA-03, QA-04, QA-06, QA-13, QA-14, QA-15 conflicts
+    let assert_conflict = |sql: &str, needle: &str| {
+        let mut state = AnalysisState::new(cache.clone());
+        state.baseline_available = true;
+        let v = engine.analyze(&format!("{setup}\n{sql}"), &mut state).unwrap();
+        assert!(
+            v.iter().any(|x| x.rule_id == "chain-conflict" && x.reason.contains(needle)),
+            "expected chain-conflict containing {needle:?} for `{sql}`, got: {v:?}"
+        );
+    };
+    assert_conflict("ALTER TABLE users ALTER COLUMN bio TYPE int USING 1;", "cannot be cast automatically");
+    assert_conflict("ALTER TABLE users ADD COLUMN bad no_such_type_xyz;", "does not exist");
+    assert_conflict("ALTER TABLE users ALTER COLUMN meta TYPE json;", "no default operator class");
+    assert_conflict("ALTER TABLE users ADD COLUMN c int DEFAULT id;", "column reference");
+    assert_conflict("ALTER TABLE users ADD COLUMN c int DEFAULT (SELECT max(id) FROM orders);", "subquery");
+    assert_conflict("ALTER TABLE part_list_us ALTER COLUMN region TYPE varchar(10);", "cannot alter inherited column");
+    assert_conflict("ALTER TABLE part_list ADD CONSTRAINT ck CHECK (id > 0) NO INHERIT;", "NO INHERIT");
+    assert_conflict("CREATE TEMP TABLE tp PARTITION OF part_list FOR VALUES IN ('eu');", "temporary relation as partition");
+    assert_conflict("ALTER TABLE orders ALTER CONSTRAINT orders_amt_ck DEFERRABLE;", "not a foreign key constraint");
+    assert_conflict("CREATE MATERIALIZED VIEW mv USING no_such_am AS SELECT 1;", "access method");
+    assert_conflict("CREATE MATERIALIZED VIEW mv TABLESPACE no_such_ts AS SELECT 1;", "tablespace");
+    assert_conflict("COMMENT ON TYPE no_such_type_xyz IS 'bad';", "does not exist");
+
+    // QA-10: interval day is valid built-in type (no false conflict)
+    {
+        let mut state = AnalysisState::new(cache.clone());
+        state.baseline_available = true;
+        let v = engine
+            .analyze("CREATE TABLE iv (c interval); ALTER TABLE iv ALTER COLUMN c TYPE interval day;", &mut state)
+            .unwrap();
+        assert!(
+            !v.iter().any(|x| x.rule_id == "chain-conflict"),
+            "interval day must not conflict: {v:?}"
+        );
+    }
+
+    // QA-11: STABLE pg_backend_pid() must not trigger volatile-default rewrite
+    {
+        let mut state = AnalysisState::new(cache.clone());
+        state.baseline_available = true;
+        let v = engine
+            .analyze(&format!("{setup}\nALTER TABLE users ADD COLUMN pid int DEFAULT pg_backend_pid();"), &mut state)
+            .unwrap();
+        assert!(
+            !v.iter().any(|x| x.rule_id == "volatile-default"),
+            "pg_backend_pid() is STABLE and must not trigger volatile-default: {v:?}"
+        );
+    }
+
+    // Wave 4: PG 14 version gates for UNIQUE NULLS NOT DISTINCT and PUBLICATION col list
+    {
+        let mut cache14 = cache.clone();
+        cache14.pg_version_num = Some(140_000);
+        let mut state = AnalysisState::new(cache14.clone());
+        state.baseline_available = true;
+        let v = engine
+            .analyze(&format!("{setup}\nALTER TABLE users ADD CONSTRAINT uq UNIQUE NULLS NOT DISTINCT (email);"), &mut state)
+            .unwrap();
+        assert!(
+            v.iter().any(|x| x.rule_id == "chain-conflict" && x.reason.contains("PostgreSQL 15")),
+            "PG 14 must reject ADD CONSTRAINT UNIQUE NULLS NOT DISTINCT: {v:?}"
+        );
+
+        let mut state2 = AnalysisState::new(cache14);
+        state2.baseline_available = true;
+        let v2 = engine
+            .analyze(&format!("{setup}\nCREATE PUBLICATION p1 FOR TABLE users (id, email);"), &mut state2)
+            .unwrap();
+        assert!(
+            v2.iter().any(|x| x.rule_id == "chain-conflict" && x.reason.contains("PostgreSQL 15")),
+            "PG 14 must reject publication column list: {v2:?}"
+        );
+    }
+}

@@ -58,6 +58,26 @@ impl AnalysisState {
             }
         }
         let scope = self.normalize_publication_scope(&p.scope);
+        if let Some(version) = self.pg_version().num()
+            && version < 150_000
+            && let crate::_internal::analysis::facts::PublicationScope::Explicit(objects) = &scope
+            && objects.iter().any(|obj| {
+                matches!(
+                    obj,
+                    crate::_internal::analysis::facts::PublicationObjectFact::Table {
+                        columns: Some(_),
+                        ..
+                    } | crate::_internal::analysis::facts::PublicationObjectFact::Table {
+                        row_filter: Some(_),
+                        ..
+                    }
+                )
+            })
+        {
+            return MutationResult::conflict(format!(
+                "publication column lists and row filters require PostgreSQL 15 or later, but the baseline reports {version}"
+            ));
+        }
         if let Err(reason) = self.validate_publication_scope(&scope) {
             return MutationResult::conflict(reason);
         }
