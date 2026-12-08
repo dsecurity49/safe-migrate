@@ -300,6 +300,8 @@ pub(crate) fn for_mutation(
         | Mutation::ResetReloptions { .. }
         | Mutation::SetColumnDefault { .. }
         | Mutation::CommentOnRelation { .. }
+        | Mutation::CommentOnColumn { .. }
+        | Mutation::CommentOnSchema { .. }
         | Mutation::NoStateChange { .. }
         | Mutation::SearchPath(_)
         | Mutation::TimeoutSetting(_)

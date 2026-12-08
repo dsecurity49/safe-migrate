@@ -753,6 +753,8 @@ fn concurrent_index_drop_rejects_transaction_and_cascade_forms() {
             key_opclasses: vec![None],
             key_collations: vec![None],
             included_columns: Vec::new(),
+            tablespace: None,
+            options: Vec::new(),
         });
     assert!(matches!(
         state.apply(&concurrent_create, None),
@@ -801,6 +803,8 @@ fn concurrent_index_drop_rejects_transaction_and_cascade_forms() {
             key_opclasses: vec![None],
             key_collations: vec![None],
             included_columns: Vec::new(),
+            tablespace: None,
+            options: Vec::new(),
         });
     assert!(matches!(
         partition_state.apply(&concurrent_partition_index, None),
@@ -834,6 +838,8 @@ fn concurrent_index_drop_rejects_transaction_and_cascade_forms() {
                 key_opclasses: vec![None],
                 key_collations: vec![None],
                 included_columns: Vec::new(),
+                tablespace: None,
+                options: Vec::new(),
             }),
             None,
         ),

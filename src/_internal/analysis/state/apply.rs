@@ -282,6 +282,33 @@ impl AnalysisState {
                     ObjectLookup::WrongKind | ObjectLookup::Unknown => MutationResult::Applied,
                 }
             }
+            Mutation::CommentOnColumn { target, column } => {
+                match self.relation_lookup(target, |_| true) {
+                    ObjectLookup::Present => {
+                        if let Some(RelationOverlay::Present(rel)) = self.local.relations.get(target)
+                            && rel.columns_complete
+                            && !rel.columns.is_empty()
+                            && !rel.has_column(column)
+                        {
+                            return MutationResult::conflict(format!(
+                                "column \"{}\" of relation \"{}\" does not exist",
+                                column, target
+                            ));
+                        }
+                        MutationResult::Applied
+                    }
+                    ObjectLookup::AuthoritativelyAbsent | ObjectLookup::Tombstone => {
+                        MutationResult::conflict(format!("relation '{}' does not exist", target))
+                    }
+                    ObjectLookup::WrongKind | ObjectLookup::Unknown => MutationResult::Applied,
+                }
+            }
+            Mutation::CommentOnSchema { schema } => match self.schema_lookup(schema) {
+                ObjectLookup::AuthoritativelyAbsent | ObjectLookup::Tombstone => {
+                    MutationResult::conflict(format!("schema \"{}\" does not exist", schema))
+                }
+                _ => MutationResult::Applied,
+            },
             Mutation::NoStateChange { .. } => MutationResult::Applied,
             Mutation::ResetReloptions {
                 id,

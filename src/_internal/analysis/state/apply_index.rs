@@ -87,6 +87,27 @@ impl AnalysisState {
         ) {
             return result;
         }
+        if let Some(ts) = &create.tablespace
+            && self.database_default_tablespace.is_some()
+            && !ts.eq_ignore_ascii_case("pg_default")
+            && !ts.eq_ignore_ascii_case("pg_global")
+            && self.database_default_tablespace.as_deref() != Some(ts.as_str())
+            && !self.local.created_tablespaces.contains(ts)
+        {
+            return MutationResult::conflict(format!("tablespace '{}' does not exist", ts));
+        }
+        if !create.options.is_empty() {
+            let method_name = create.using_method.as_deref().unwrap_or("btree");
+            if let Some(method) = crate::_internal::model::reloption::IndexMethod::from_name(method_name)
+                && let Err(result) = self.validate_reloptions(
+                    &create.options,
+                    crate::_internal::analysis::mutations::ReloptionTarget::Index(method),
+                    crate::_internal::model::reloption::ToastOptions::Ignored,
+                )
+            {
+                return result;
+            }
+        }
         // PostgreSQL looks every named key and INCLUDE column up by name and
         // rejects an unknown one. An expression key is typed, not looked up,
         // and an incomplete column list cannot prove absence.
@@ -705,7 +726,19 @@ impl AnalysisState {
                 // Tablespace and reloptions are physical or advisory metadata
                 // not tracked in the schema model, but SET options are still
                 // validated against the access method's option table.
-                AlterIndexActionMutation::SetTablespace { .. } => {}
+                AlterIndexActionMutation::SetTablespace { tablespace_name: tablespace } => {
+                    if self.database_default_tablespace.is_some()
+                        && !tablespace.eq_ignore_ascii_case("pg_default")
+                        && !tablespace.eq_ignore_ascii_case("pg_global")
+                        && self.database_default_tablespace.as_deref() != Some(tablespace.as_str())
+                        && !self.local.created_tablespaces.contains(tablespace)
+                    {
+                        return MutationResult::conflict(format!(
+                            "tablespace '{}' does not exist",
+                            tablespace
+                        ));
+                    }
+                }
                 AlterIndexActionMutation::SetOptions { options } => {
                     if let Err(result) = self.validate_index_set_options(&alter.index_id, options) {
                         return result;

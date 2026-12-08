@@ -2154,3 +2154,118 @@ fn set_persistence_and_stored_set_expression_predict_table_rewrite() {
         "both SET UNLOGGED and stored SET EXPRESSION on large table must emit lock-risk table rewrite findings: {violations:?}"
     );
 }
+
+
+#[test]
+fn static_validation_rejects_invalid_reloptions_tablespaces_constraints_comments_and_defaults() {
+    let engine = setup_engine();
+    let mut cache = crate::common::synced_cache();
+    cache.pg_version_num = Some(180_000);
+    cache.database_default_tablespace = Some("pg_default".to_string());
+
+    let setup_sql = "
+        CREATE TABLE users (id bigint PRIMARY KEY, email text);
+        CREATE TABLE orders (id bigint PRIMARY KEY, user_id bigint, amount numeric);
+        CREATE INDEX idx_users_email ON users (email);
+    ";
+
+    let assert_conflicts = |sql: &str, needle: &str| {
+        let mut state = AnalysisState::new(cache.clone());
+        state.baseline_available = true;
+        let full = format!("{setup_sql}\n{sql}");
+        let violations = engine.analyze(&full, &mut state).unwrap();
+        assert!(
+            violations
+                .iter()
+                .any(|v| v.rule_id == "chain-conflict" && v.reason.contains(needle)),
+            "expected chain-conflict containing {needle:?} for `{sql}`, got: {violations:?}"
+        );
+    };
+
+    // Reloptions on CREATE TABLE, CREATE INDEX, CREATE VIEW (PG 18)
+    assert_conflicts(
+        "CREATE TABLE bad_relopt (a int) WITH (fillfactor = 5);",
+        "invalid value for parameter",
+    );
+    assert_conflicts(
+        "CREATE INDEX bad_idx_ff ON users (id) WITH (fillfactor = 5);",
+        "invalid value for parameter",
+    );
+    assert_conflicts(
+        "CREATE INDEX bad_idx_opt ON users (id) WITH (no_such_opt = 1);",
+        "unrecognized parameter",
+    );
+    assert_conflicts(
+        "CREATE VIEW bad_view_opt WITH (no_such_opt = true) AS SELECT id FROM users;",
+        "unrecognized parameter",
+    );
+
+    // Unknown tablespace on CREATE INDEX and ALTER INDEX
+    assert_conflicts(
+        "CREATE INDEX bad_idx_ts ON users (id) TABLESPACE no_such_ts;",
+        "tablespace 'no_such_ts' does not exist",
+    );
+    assert_conflicts(
+        "ALTER INDEX idx_users_email SET TABLESPACE no_such_ts;",
+        "tablespace 'no_such_ts' does not exist",
+    );
+
+    // CHECK constraint subquery, DEFERRABLE, and ALTER CONSTRAINT ... ENFORCED on CHECK
+    assert_conflicts(
+        "ALTER TABLE orders ADD CONSTRAINT ck_sub CHECK (user_id IN (SELECT id FROM users));",
+        "cannot use subquery in check constraint",
+    );
+    assert_conflicts(
+        "ALTER TABLE orders ADD CONSTRAINT ck_def CHECK (amount >= 0) DEFERRABLE;",
+        "CHECK constraints cannot be marked DEFERRABLE",
+    );
+    assert_conflicts(
+        "ALTER TABLE orders ADD CONSTRAINT ck_ne CHECK (amount > 0) NOT ENFORCED;
+         ALTER TABLE orders ALTER CONSTRAINT ck_ne ENFORCED;",
+        "cannot alter enforceability of constraint",
+    );
+
+    // ADD COLUMN DEFAULT nextval() missing sequence and unknown function
+    assert_conflicts(
+        "ALTER TABLE users ADD COLUMN seq_col bigint DEFAULT nextval('no_such_seq');",
+        "does not exist",
+    );
+    assert_conflicts(
+        "ALTER TABLE users ADD COLUMN fn_col int DEFAULT no_such_func_xyz();",
+        "function no_such_func_xyz() does not exist",
+    );
+
+    // COMMENT ON missing column and missing schema
+    assert_conflicts(
+        "COMMENT ON COLUMN users.no_such_col IS 'bad';",
+        "column \"no_such_col\"",
+    );
+    assert_conflicts(
+        "COMMENT ON SCHEMA no_such_schema IS 'bad';",
+        "schema \"no_such_schema\" does not exist",
+    );
+
+    // Composite type duplicate attribute and CREATE FUNCTION unknown parameter type
+    assert_conflicts(
+        "CREATE TYPE dup_comp AS (a int, a text);",
+        "specified more than once",
+    );
+    assert_conflicts(
+        "CREATE FUNCTION bad_fn(no_such_type) RETURNS int LANGUAGE sql AS 'SELECT 1';",
+        "type \"no_such_type\" does not exist",
+    );
+
+    // ARRAY[...] default must not false-positive as an unknown function
+    let mut state = AnalysisState::new(cache.clone());
+    state.baseline_available = true;
+    let ok_violations = engine
+        .analyze(
+            &format!("{setup_sql}\nALTER TABLE users ADD COLUMN tags int[] DEFAULT ARRAY[1,2,3];"),
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        !ok_violations.iter().any(|v| v.rule_id == "chain-conflict"),
+        "ARRAY[...] default must not trigger chain-conflict: {ok_violations:?}"
+    );
+}

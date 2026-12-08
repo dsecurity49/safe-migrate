@@ -1107,6 +1107,7 @@ fn squawk_264_alter_constraint_and_using_wrappers_preserve_facts() {
                 [AlterTableActionFact::AlterConstraint {
                     name: Some(name),
                     deferrable: true,
+                    ..
                 }] if name == "events_parent_fk"
             )
     ));
@@ -1118,6 +1119,7 @@ fn squawk_264_alter_constraint_and_using_wrappers_preserve_facts() {
                 [AlterTableActionFact::AlterConstraint {
                     name: Some(name),
                     deferrable: false,
+                    ..
                 }] if name == "events_parent_fk"
             )
     ));

@@ -498,7 +498,7 @@ impl AnalysisState {
         }
     }
 
-    fn sequence_lookup(&self, id: &ObjectId) -> SequenceLookup {
+    pub(super) fn sequence_lookup(&self, id: &ObjectId) -> SequenceLookup {
         if self.lookup_shadowed(id) {
             return SequenceLookup::Unknown;
         }

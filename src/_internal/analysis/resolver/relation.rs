@@ -49,6 +49,7 @@ impl Resolver {
         select_outputs: &[SelectOutputFact],
         select_projection_complete: bool,
         tablespace: &Option<String>,
+        options: &[crate::_internal::analysis::facts::AttributeFact],
         state: &AnalysisState,
     ) -> Mutation {
         let persistence = match persistence {
@@ -251,6 +252,7 @@ impl Resolver {
                 .collect(),
             of_type,
             tablespace: tablespace.clone(),
+            options: options.to_vec(),
         })
     }
 
@@ -388,12 +390,15 @@ impl Resolver {
                         inline_with_add_column: false,
                     }
                 }
-                AlterTableActionFact::AlterConstraint { name, deferrable } => {
-                    AlterTableActionMutation::AlterConstraint {
-                        name: name.clone(),
-                        deferrable: *deferrable,
-                    }
-                }
+                AlterTableActionFact::AlterConstraint {
+                    name,
+                    deferrable,
+                    enforced_change,
+                } => AlterTableActionMutation::AlterConstraint {
+                    name: name.clone(),
+                    deferrable: *deferrable,
+                    enforced_change: *enforced_change,
+                },
                 AlterTableActionFact::RenameConstraint { old_name, new_name } => {
                     AlterTableActionMutation::RenameConstraint {
                         old_name: old_name.clone(),
@@ -417,6 +422,8 @@ impl Resolver {
                     not_valid,
                     not_enforced,
                     has_enforced_clause,
+                    has_subquery,
+                    is_deferrable,
                 } => AlterTableActionMutation::AddCheckConstraint {
                     constraint_name: constraint_name.clone(),
                     definition: definition.clone(),
@@ -425,6 +432,8 @@ impl Resolver {
                     not_valid: *not_valid,
                     not_enforced: *not_enforced,
                     has_enforced_clause: *has_enforced_clause,
+                    has_subquery: *has_subquery,
+                    is_deferrable: *is_deferrable,
                 },
                 AlterTableActionFact::AddUniqueConstraint {
                     constraint_name,
@@ -874,6 +883,8 @@ impl Resolver {
         key_opclasses: &[Option<WrittenName>],
         key_collations: &[Option<WrittenName>],
         included_columns: &[String],
+        tablespace: &Option<String>,
+        options: &[crate::_internal::analysis::facts::AttributeFact],
         state: &AnalysisState,
     ) -> Mutation {
         let table = Self::resolve_relation_lookup_name(relation, state);
@@ -900,6 +911,8 @@ impl Resolver {
             key_opclasses: key_opclasses.to_vec(),
             key_collations: key_collations.to_vec(),
             included_columns: included_columns.to_vec(),
+            tablespace: tablespace.clone(),
+            options: options.to_vec(),
         })
     }
 

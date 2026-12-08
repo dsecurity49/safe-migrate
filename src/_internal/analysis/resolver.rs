@@ -459,6 +459,17 @@ impl Resolver {
                     target: Self::resolve_relation_lookup_name(target, state),
                 });
             }
+            StatementFact::CommentOnColumn { relation, column } => {
+                mutations.push(Mutation::CommentOnColumn {
+                    target: Self::resolve_relation_lookup_name(relation, state),
+                    column: column.clone(),
+                });
+            }
+            StatementFact::CommentOnSchema { schema } => {
+                mutations.push(Mutation::CommentOnSchema {
+                    schema: schema.clone(),
+                });
+            }
             StatementFact::SchemaNeutralNoop => mutations.push(Mutation::NoStateChange {
                 reason: "metadata outside the modeled schema state",
             }),
@@ -503,6 +514,7 @@ impl Resolver {
                 select_outputs,
                 select_projection_complete,
                 tablespace,
+                options,
             } => {
                 mutations.push(Self::resolve_create_table(
                     name,
@@ -525,6 +537,7 @@ impl Resolver {
                     select_outputs,
                     *select_projection_complete,
                     tablespace,
+                    options,
                     state,
                 ));
             }
@@ -642,6 +655,8 @@ impl Resolver {
                 key_opclasses,
                 key_collations,
                 included_columns,
+                tablespace,
+                options,
             } => {
                 mutations.push(Self::resolve_create_index(
                     name,
@@ -659,6 +674,8 @@ impl Resolver {
                     key_opclasses,
                     key_collations,
                     included_columns,
+                    tablespace,
+                    options,
                     state,
                 ));
             }

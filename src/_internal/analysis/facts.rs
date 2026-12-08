@@ -249,6 +249,7 @@ pub(crate) enum StatementFact {
         select_outputs: Vec<SelectOutputFact>,
         select_projection_complete: bool,
         tablespace: Option<String>,
+        options: Vec<AttributeFact>,
     },
     CreateView {
         name: QualifiedName,
@@ -329,6 +330,8 @@ pub(crate) enum StatementFact {
         /// Aligned with key positions; `None` means the derived collation.
         key_collations: Vec<Option<WrittenName>>,
         included_columns: Vec<String>,
+        tablespace: Option<String>,
+        options: Vec<AttributeFact>,
     },
     CreatePolicy {
         name: String,
@@ -494,6 +497,13 @@ pub(crate) enum StatementFact {
     /// by safe-migrate, such as `COMMENT ON`.
     CommentOnRelation {
         target: QualifiedName,
+    },
+    CommentOnColumn {
+        relation: QualifiedName,
+        column: String,
+    },
+    CommentOnSchema {
+        schema: String,
     },
     SchemaNeutralNoop,
     Reindex {
@@ -1208,6 +1218,7 @@ pub(crate) enum AlterTableActionFact {
     AlterConstraint {
         name: Option<String>,
         deferrable: bool,
+        enforced_change: bool,
     },
     RenameConstraint {
         old_name: String,
@@ -1226,6 +1237,8 @@ pub(crate) enum AlterTableActionFact {
         not_valid: bool,
         not_enforced: bool,
         has_enforced_clause: bool,
+        has_subquery: bool,
+        is_deferrable: bool,
     },
     AddUniqueConstraint {
         constraint_name: Option<String>,

@@ -145,6 +145,13 @@ pub(crate) enum Mutation {
     CommentOnRelation {
         target: ObjectId,
     },
+    CommentOnColumn {
+        target: ObjectId,
+        column: String,
+    },
+    CommentOnSchema {
+        schema: String,
+    },
     NoStateChange {
         reason: &'static str,
     },
@@ -706,6 +713,7 @@ pub(crate) struct CreateTable {
     pub like_sources: Vec<LikeSourceMutation>,
     pub of_type: Option<ObjectId>,
     pub tablespace: Option<String>,
+    pub options: Vec<crate::_internal::analysis::facts::AttributeFact>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -810,6 +818,8 @@ pub(crate) struct CreateIndex {
     pub key_opclasses: Vec<Option<WrittenName>>,
     pub key_collations: Vec<Option<WrittenName>>,
     pub included_columns: Vec<String>,
+    pub tablespace: Option<String>,
+    pub options: Vec<crate::_internal::analysis::facts::AttributeFact>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1214,6 +1224,7 @@ pub(crate) enum AlterTableActionMutation {
     AlterConstraint {
         name: Option<String>,
         deferrable: bool,
+        enforced_change: bool,
     },
     RenameConstraint {
         old_name: String,
@@ -1232,6 +1243,8 @@ pub(crate) enum AlterTableActionMutation {
         not_valid: bool,
         not_enforced: bool,
         has_enforced_clause: bool,
+        has_subquery: bool,
+        is_deferrable: bool,
     },
     AddUniqueConstraint {
         constraint_name: Option<String>,

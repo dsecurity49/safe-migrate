@@ -63,7 +63,7 @@ fn view_reloption_rejected_by_version_is_a_conflict() {
 fn unknown_view_reloption_taints_without_claiming_an_error() {
     let engine = setup_engine();
     let mut cache = crate::common::synced_cache();
-    cache.pg_version_num = Some(180_000);
+    cache.pg_version_num = Some(190_000);
     let mut state = AnalysisState::new(cache);
     state.baseline_available = true;
 

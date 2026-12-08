@@ -193,6 +193,32 @@ impl AstVisitor {
             ));
         }
 
+        let tablespace = {
+            let mut found = None;
+            let mut saw_kw = false;
+            for elem in node.syntax().descendants_with_tokens() {
+                if let Some(tok) = elem.into_token() {
+                    if tok.kind() == SyntaxKind::WHITESPACE {
+                        continue;
+                    }
+                    if saw_kw {
+                        found = Some(Self::resolve_identifier_token(tok.text()));
+                        break;
+                    }
+                    if tok.kind() == SyntaxKind::TABLESPACE_KW {
+                        saw_kw = true;
+                    }
+                }
+            }
+            found
+        };
+        let options = node
+            .syntax()
+            .descendants()
+            .find_map(ast::WithParams::cast)
+            .and_then(|params| params.attribute_list())
+            .map(|list| Self::extract_attribute_list(Some(list)))
+            .unwrap_or_default();
         Some(StatementFact::CreateIndex {
             name: QualifiedName::new(None, index_ident),
             relation,
@@ -209,6 +235,8 @@ impl AstVisitor {
             key_opclasses,
             key_collations,
             included_columns,
+            tablespace,
+            options,
         })
     }
 

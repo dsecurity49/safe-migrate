@@ -398,6 +398,53 @@ impl AstVisitor {
                     ast::CommentObject::ObjectSequence(o) => {
                         o.syntax().descendants().find_map(ast::PathRef::cast)
                     }
+                    ast::CommentObject::ObjectColumn(o) => {
+                        let mut parts: Vec<Ident> = Vec::new();
+                        let mut past_kw = false;
+                        for elem in o.syntax().descendants_with_tokens() {
+                            if let Some(tok) = elem.into_token() {
+                                if tok.kind() == SyntaxKind::COLUMN_KW {
+                                    past_kw = true;
+                                    continue;
+                                }
+                                if !past_kw || tok.kind() == SyntaxKind::WHITESPACE || tok.kind() == SyntaxKind::DOT {
+                                    continue;
+                                }
+                                if tok.kind() == SyntaxKind::IDENT || tok.kind().is_keyword() {
+                                    parts.push(Self::identifier_from_token(tok.text()));
+                                }
+                            }
+                        }
+                        if parts.len() == 2 {
+                            let column = parts[1].resolve();
+                            let relation = QualifiedName::new(None, parts[0].clone());
+                            return Some(StatementFact::CommentOnColumn { relation, column });
+                        } else if parts.len() >= 3 {
+                            let column = parts[parts.len() - 1].resolve();
+                            let table = parts[parts.len() - 2].clone();
+                            let schema = parts[parts.len() - 3].clone();
+                            let relation = QualifiedName::new(Some(schema), table);
+                            return Some(StatementFact::CommentOnColumn { relation, column });
+                        }
+                        None
+                    }
+                    ast::CommentObject::ObjectSchema(o) => {
+                        let mut past_kw = false;
+                        for elem in o.syntax().descendants_with_tokens() {
+                            if let Some(tok) = elem.into_token() {
+                                if tok.kind() == SyntaxKind::SCHEMA_KW {
+                                    past_kw = true;
+                                    continue;
+                                }
+                                if !past_kw || tok.kind() == SyntaxKind::WHITESPACE {
+                                    continue;
+                                }
+                                let schema = Self::resolve_identifier_token(tok.text());
+                                return Some(StatementFact::CommentOnSchema { schema });
+                            }
+                        }
+                        None
+                    }
                     _ => None,
                 };
                 if let Some(path) = target_path

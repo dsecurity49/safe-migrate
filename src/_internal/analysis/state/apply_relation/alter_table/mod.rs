@@ -253,22 +253,27 @@ impl AnalysisState {
                 alter.id
             ));
         }
-        // PG 18 built-in uuidv4()/uuidv7() version gate on ADD COLUMN / SET DEFAULT
-        if let Some(version) = self.pg_version().num()
-            && version < 180_000
+        // Default expression validation on ADD COLUMN / SET DEFAULT:
+        // PG 18 uuidv4()/uuidv7() version gate, nextval() sequence existence, and unknown function calls.
         {
             let def_expr = match &alter.action {
                 AlterTableActionMutation::AddColumn { default, .. }
                 | AlterTableActionMutation::SetDefault { default, .. } => default.as_ref(),
                 _ => None,
             };
-            if let Some(expr) = def_expr
-                && (expr.calls_function("pg_catalog", "uuidv7")
-                    || expr.calls_function("pg_catalog", "uuidv4"))
-            {
-                return MutationResult::conflict(format!(
-                    "uuidv4()/uuidv7() require PostgreSQL 18 or later, but the baseline reports {version}"
-                ));
+            if let Some(expr) = def_expr {
+                if let Some(version) = self.pg_version().num()
+                    && version < 180_000
+                    && (expr.calls_function("pg_catalog", "uuidv7")
+                        || expr.calls_function("pg_catalog", "uuidv4"))
+                {
+                    return MutationResult::conflict(format!(
+                        "uuidv4()/uuidv7() require PostgreSQL 18 or later, but the baseline reports {version}"
+                    ));
+                }
+                if let Err(conflict) = self.validate_default_expr_calls(expr) {
+                    return conflict;
+                }
             }
         }
         // ERR-21: Ownership check when an explicit SET ROLE switched away from session_role.
@@ -1321,8 +1326,20 @@ impl AnalysisState {
                 constraint_name,
                 columns,
                 columns_complete,
+                has_subquery,
+                is_deferrable,
                 ..
             } => {
+                if *has_subquery {
+                    return Some(MutationResult::conflict(
+                        "cannot use subquery in check constraint".to_string(),
+                    ));
+                }
+                if *is_deferrable {
+                    return Some(MutationResult::conflict(
+                        "CHECK constraints cannot be marked DEFERRABLE".to_string(),
+                    ));
+                }
                 let has_column_facts =
                     !self.baseline_relation_is_known(&alter.id) || !relation.columns.is_empty();
                 if has_column_facts
@@ -1531,18 +1548,28 @@ impl AnalysisState {
                     )));
                 }
             }
-            AlterTableActionMutation::AlterConstraint { name, .. } => {
+            AlterTableActionMutation::AlterConstraint {
+                name,
+                enforced_change,
+                ..
+            } => {
                 let Some(name) = name else {
                     self.taint(EvidenceCode::UnsupportedSemantics, EvidenceScope::Chain);
                     return Some(MutationResult::Applied);
                 };
-                if !self
+                let Some(existing) = self
                     .local
                     .constraints
-                    .contains_key(&(alter.id.clone(), name.clone()))
-                {
+                    .get(&(alter.id.clone(), name.clone()))
+                else {
                     return Some(MutationResult::conflict(format!(
                         "constraint '{}' does not exist on relation '{}'",
+                        name, alter.id
+                    )));
+                };
+                if *enforced_change && existing.kind != ConstraintKind::ForeignKey {
+                    return Some(MutationResult::conflict(format!(
+                        "cannot alter enforceability of constraint \"{}\" of relation \"{}\"",
                         name, alter.id
                     )));
                 }
@@ -1552,6 +1579,124 @@ impl AnalysisState {
             _ => {}
         }
         None
+    }
+
+    /// Validates `nextval('seq')` sequence references and unknown function calls in `DEFAULT` expressions.
+    fn validate_default_expr_calls(
+        &self,
+        expr: &crate::_internal::analysis::expr_ir::ExprIr,
+    ) -> Result<(), MutationResult> {
+        use crate::_internal::analysis::expr_ir::ExprIr;
+        match expr {
+            ExprIr::ColumnRef(_) | ExprIr::Literal(_) | ExprIr::Sentinel(_) | ExprIr::Omitted => {
+                Ok(())
+            }
+            ExprIr::Cast { expr, .. } | ExprIr::UnaryOp { expr, .. } => {
+                self.validate_default_expr_calls(expr)
+            }
+            ExprIr::BinaryOp { left, right, .. } => {
+                self.validate_default_expr_calls(left)?;
+                self.validate_default_expr_calls(right)
+            }
+            ExprIr::FunctionCall { name, args } => {
+                for arg in args {
+                    self.validate_default_expr_calls(arg)?;
+                }
+                let (schema_opt, bare_raw) = match name.rsplit_once('.') {
+                    Some((s, n)) => (Some(s.trim().trim_matches('"')), n.trim().trim_matches('"')),
+                    None => (None, name.trim().trim_matches('"')),
+                };
+                let bare = bare_raw.to_ascii_lowercase();
+                if bare == "nextval" && schema_opt.is_none_or(|s| s.eq_ignore_ascii_case("pg_catalog")) {
+                    let seq_lit = args.first().and_then(|arg| match arg {
+                        ExprIr::Literal(lit) => Some(lit.as_str()),
+                        ExprIr::Cast { expr, .. } => match expr.as_ref() {
+                            ExprIr::Literal(lit) => Some(lit.as_str()),
+                            _ => None,
+                        },
+                        _ => None,
+                    });
+                    if let Some(lit) = seq_lit {
+                        let raw_seq = lit.trim().trim_matches('\'').trim();
+                        if !raw_seq.is_empty() {
+                            let (seq_sch, seq_name) = match raw_seq.rsplit_once('.') {
+                                Some((s, n)) => (Some(s.trim().trim_matches('"')), n.trim().trim_matches('"')),
+                                None => (None, raw_seq.trim_matches('"')),
+                            };
+                            let resolved_id = if let Some(s) = seq_sch {
+                                ObjectId::new(s, seq_name)
+                            } else {
+                                self.local
+                                    .search_path
+                                    .iter()
+                                    .filter_map(|e| e.name())
+                                    .map(|s| ObjectId::new(s, seq_name))
+                                    .find(|id| self.local.sequences.contains_key(id))
+                                    .unwrap_or_else(|| {
+                                        let fallback = self
+                                            .local
+                                            .search_path
+                                            .iter()
+                                            .filter_map(|e| e.name())
+                                            .next()
+                                            .unwrap_or("public");
+                                        ObjectId::new(fallback, seq_name)
+                                    })
+                            };
+                            if matches!(
+                                self.sequence_lookup(&resolved_id),
+                                ObjectLookup::AuthoritativelyAbsent | ObjectLookup::Tombstone
+                            ) {
+                                return Err(MutationResult::conflict(format!(
+                                    "relation \"{raw_seq}\" does not exist"
+                                )));
+                            }
+                        }
+                    }
+                }
+                if self.database_default_tablespace.is_some() && !bare.starts_with('<') {
+                    let is_sql_special = matches!(
+                        bare.as_str(),
+                        "coalesce" | "nullif" | "greatest" | "least"
+                            | "current_timestamp" | "current_date" | "current_time"
+                            | "localtime" | "localtimestamp" | "current_user"
+                            | "session_user" | "user" | "current_role"
+                            | "current_catalog" | "current_schema"
+                            | "extract" | "overlay" | "position" | "substring" | "trim"
+                            | "array" | "row" | "cast"
+                            | "json" | "json_object" | "json_array" | "json_scalar"
+                            | "json_serialize" | "json_value" | "json_query" | "json_exists"
+                            | "xmlconcat" | "xmlelement" | "xmlforest" | "xmlpi"
+                            | "xmlroot" | "xmlexists" | "xmlparse" | "xmlserialize"
+                            | "gen_random_uuid" | "uuidv4" | "uuidv7"
+                    );
+                    let is_builtin = crate::_internal::model::builtin_routine::is_builtin_pg_catalog_routine_for_version(
+                        &bare,
+                        self.pg_version().num(),
+                    );
+                    let is_user_fn = self.local.functions.values().any(|overlay| {
+                        let crate::_internal::model::function::FunctionOverlay::Present(func) =
+                            overlay
+                        else {
+                            return false;
+                        };
+                        func.id
+                            .name
+                            .split('(')
+                            .next()
+                            .unwrap_or(func.id.name.as_str())
+                            .eq_ignore_ascii_case(&bare)
+                            && schema_opt.is_none_or(|s| func.id.schema.eq_ignore_ascii_case(s))
+                    });
+                    if !is_sql_special && !is_builtin && !is_user_fn {
+                        return Err(MutationResult::conflict(format!(
+                            "function {name}() does not exist"
+                        )));
+                    }
+                }
+                Ok(())
+            }
+        }
     }
 
     /// Validates partition attach/detach, inheritance edges, clustering, replica identity, and typed-table bindings.

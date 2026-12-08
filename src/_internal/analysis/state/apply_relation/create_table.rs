@@ -234,6 +234,18 @@ impl AnalysisState {
                 }
             }
         }
+        if !create.options.is_empty() {
+            let target = if create.partition_by.is_some() {
+                crate::_internal::analysis::mutations::ReloptionTarget::PartitionedTable
+            } else {
+                crate::_internal::analysis::mutations::ReloptionTarget::Table
+            };
+            self.validate_reloptions(
+                &create.options,
+                target,
+                crate::_internal::model::reloption::ToastOptions::Unknown,
+            )?;
+        }
         // ERR-13: Unknown tablespace
         if let Some(ts) = &create.tablespace
             && self.baseline_is_available()

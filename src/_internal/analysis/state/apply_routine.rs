@@ -813,6 +813,48 @@ impl AnalysisState {
         if let Some(conflict) = Self::validate_input_parameter_default_order(&function.params) {
             return conflict;
         }
+        if self.database_default_tablespace.is_some() {
+            for param in &function.params {
+                let raw = param.ty.trim();
+                let bare = raw.trim_end_matches("[]").trim();
+                let low = bare.to_ascii_lowercase();
+                let is_pseudo = matches!(
+                    low.as_str(),
+                    "any" | "anyelement" | "anyarray" | "anynonarray" | "anyenum"
+                        | "anyrange" | "anymultirange" | "anycompatible"
+                        | "anycompatiblearray" | "anycompatiblenonarray"
+                        | "anycompatiblerange" | "anycompatiblemultirange"
+                        | "cstring" | "internal" | "language_handler" | "fdw_handler"
+                        | "table_am_handler" | "index_am_handler" | "tsm_handler"
+                        | "record" | "trigger" | "event_trigger" | "pg_ddl_command"
+                        | "void" | "unknown" | "opaque"
+                        | "regclass" | "regtype" | "regproc" | "regprocedure"
+                        | "regoper" | "regoperator" | "regconfig" | "regdictionary"
+                        | "regnamespace" | "regrole" | "regcollation"
+                );
+                let is_row_type = {
+                    let (sch_opt, rel_name) = match bare.rsplit_once('.') {
+                        Some((s, n)) => (Some(s.trim().trim_matches('"')), n.trim().trim_matches('"')),
+                        None => (None, bare.trim_matches('"')),
+                    };
+                    if let Some(s) = sch_opt {
+                        self.local.relations.contains_key(&ObjectId::new(s, rel_name))
+                    } else {
+                        self.local.search_path.iter().any(|e| {
+                            e.name().is_some_and(|s| {
+                                self.local.relations.contains_key(&ObjectId::new(s, rel_name))
+                            })
+                        })
+                    }
+                };
+                if !is_pseudo && !is_row_type && !self.declared_type_resolves(raw) {
+                    return MutationResult::conflict(format!(
+                        "type \"{}\" does not exist",
+                        param.ty
+                    ));
+                }
+            }
+        }
         if let Err(result) = self.ensure_creation_target(&function.id) {
             return result;
         }

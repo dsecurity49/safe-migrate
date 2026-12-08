@@ -105,6 +105,13 @@ impl AstVisitor {
             }
             found
         };
+        let options = node
+            .syntax()
+            .children()
+            .find_map(ast::WithParams::cast)
+            .and_then(|params| params.attribute_list())
+            .map(|list| Self::extract_attribute_list(Some(list)))
+            .unwrap_or_default();
         Some(StatementFact::CreateTable {
             name,
             if_not_exists: node.if_not_exists().is_some(),
@@ -126,6 +133,7 @@ impl AstVisitor {
             select_outputs: Vec::new(),
             select_projection_complete: false,
             tablespace,
+            options,
         })
     }
 
@@ -177,6 +185,7 @@ impl AstVisitor {
             select_outputs: Vec::new(),
             select_projection_complete: false,
             tablespace: None,
+            options: Vec::new(),
         })
     }
 
@@ -232,6 +241,7 @@ impl AstVisitor {
             select_outputs: select_outputs.unwrap_or_default(),
             select_projection_complete,
             tablespace: None,
+            options: Vec::new(),
         })
     }
 

@@ -61,12 +61,23 @@ impl AstVisitor {
                 let deferrable = ac.constraint_options().any(|option| {
                     matches!(option, ast::ConstraintOption::DeferrableConstraintOption(_))
                 });
+                let enforced_change = ac.constraint_options().any(|option| {
+                    matches!(
+                        option,
+                        ast::ConstraintOption::Enforced(_)
+                            | ast::ConstraintOption::NotEnforced(_)
+                    )
+                });
                 let name = ac
                     .constraint_name_ref()
                     .and_then(|name| name.path_ref())
                     .and_then(|path| Self::path_ref_to_qualified_name(&path))
                     .map(|name| name.name.resolve());
-                actions.push(AlterTableActionFact::AlterConstraint { name, deferrable });
+                actions.push(AlterTableActionFact::AlterConstraint {
+                    name,
+                    deferrable,
+                    enforced_change,
+                });
                 continue;
             }
             if let Some(rc) = ast::RenameConstraint::cast(action.syntax().clone()) {
@@ -222,6 +233,20 @@ impl AstVisitor {
                                         .and_then(|cn| cn.constraint_name())
                                         .and_then(|cn| cn.ident_token())
                                         .map(|t| Self::resolve_identifier_token(t.text()));
+                                    let has_subquery = cc.expr().is_some_and(|e| {
+                                        e.syntax()
+                                            .descendants()
+                                            .any(|n| n.kind() == SyntaxKind::SELECT)
+                                    });
+                                    let is_deferrable = cc.constraint_options().any(|option| {
+                                        matches!(
+                                            option,
+                                            ast::ConstraintOption::DeferrableConstraintOption(_)
+                                                | ast::ConstraintOption::NotDeferrableConstraintOption(_)
+                                                | ast::ConstraintOption::InitiallyDeferredConstraintOption(_)
+                                                | ast::ConstraintOption::InitiallyImmediateConstraintOption(_)
+                                        )
+                                    });
                                     let Some(expr_node) = cc.expr() else {
                                         unsupported_action = true;
                                         continue;
@@ -240,6 +265,8 @@ impl AstVisitor {
                                             not_valid,
                                             not_enforced,
                                             has_enforced_clause,
+                                            has_subquery,
+                                            is_deferrable,
                                         },
                                     );
                                 }
@@ -1032,6 +1059,20 @@ impl AstVisitor {
                     || cc
                         .constraint_options()
                         .any(|option| matches!(option, ast::ConstraintOption::Enforced(_)));
+                let has_subquery = cc.expr().is_some_and(|e| {
+                    e.syntax()
+                        .descendants()
+                        .any(|n| n.kind() == SyntaxKind::SELECT)
+                });
+                let is_deferrable = cc.constraint_options().any(|option| {
+                    matches!(
+                        option,
+                        ast::ConstraintOption::DeferrableConstraintOption(_)
+                            | ast::ConstraintOption::NotDeferrableConstraintOption(_)
+                            | ast::ConstraintOption::InitiallyDeferredConstraintOption(_)
+                            | ast::ConstraintOption::InitiallyImmediateConstraintOption(_)
+                    )
+                });
                 let constraint_name = cc
                     .constraint_name_clause()
                     .and_then(|cn| cn.constraint_name())
@@ -1057,6 +1098,8 @@ impl AstVisitor {
                     not_valid,
                     not_enforced,
                     has_enforced_clause,
+                    has_subquery,
+                    is_deferrable,
                 })
             }
             ast::Constraint::UniqueConstraint(unique) => {

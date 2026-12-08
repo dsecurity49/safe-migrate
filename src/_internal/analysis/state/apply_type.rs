@@ -285,6 +285,17 @@ impl AnalysisState {
             }
         }
 
+        if let TypeKind::Composite { fields } = &kind {
+            let mut seen = std::collections::HashSet::new();
+            for field in fields {
+                if !seen.insert(field.name.as_str()) {
+                    return MutationResult::conflict(format!(
+                        "column \"{}\" specified more than once",
+                        field.name
+                    ));
+                }
+            }
+        }
         if let TypeKind::Composite { fields } = &mut kind {
             for field in fields {
                 let (collation, collation_id) = match self

@@ -304,7 +304,7 @@ impl AnalysisState {
     /// name the running version predates are conflicts; a name the option
     /// table cannot place taints, because the accepted surface grows between
     /// releases and a false conflict would be worse.
-    fn validate_reloptions(
+    pub(super) fn validate_reloptions(
         &mut self,
         attributes: &[crate::_internal::analysis::facts::AttributeFact],
         kind: ReloptionTarget,
@@ -387,7 +387,7 @@ impl AnalysisState {
                 version,
             ) {
                 ReloptionOutcome::Unrecognized { name } => {
-                    if is_known_option_name(&name) {
+                    if is_known_option_name(&name) || version.num().is_some_and(|v| v < 190_000) {
                         return Err(MutationResult::conflict(format!(
                             "unrecognized parameter \"{name}\""
                         )));
