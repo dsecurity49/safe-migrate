@@ -64,8 +64,7 @@ impl AstVisitor {
                 let enforced_change = ac.constraint_options().any(|option| {
                     matches!(
                         option,
-                        ast::ConstraintOption::Enforced(_)
-                            | ast::ConstraintOption::NotEnforced(_)
+                        ast::ConstraintOption::Enforced(_) | ast::ConstraintOption::NotEnforced(_)
                     )
                 });
                 let name = ac
@@ -154,7 +153,10 @@ impl AstVisitor {
                                         .and_then(|using_index| using_index.index_ref())
                                         .and_then(|index_ref| index_ref.path_ref())
                                         .and_then(|path| Self::path_ref_to_qualified_name(&path));
-                                    let nulls_not_distinct = unique.syntax().descendants().any(|n| ast::NullsNotDistinct::cast(n).is_some());
+                                    let nulls_not_distinct = unique
+                                        .syntax()
+                                        .descendants()
+                                        .any(|n| ast::NullsNotDistinct::cast(n).is_some());
                                     inline_constraints.push(
                                         AlterTableActionFact::AddUniqueConstraint {
                                             constraint_name,
@@ -269,7 +271,11 @@ impl AstVisitor {
                                             has_enforced_clause,
                                             has_subquery,
                                             is_deferrable,
-                                            no_inherit: cc.syntax().descendants_with_tokens().filter_map(|e| e.into_token()).any(|t| t.kind() == SyntaxKind::INHERIT_KW),
+                                            no_inherit: cc
+                                                .syntax()
+                                                .descendants_with_tokens()
+                                                .filter_map(|e| e.into_token())
+                                                .any(|t| t.kind() == SyntaxKind::INHERIT_KW),
                                         },
                                     );
                                 }
@@ -1114,7 +1120,11 @@ impl AstVisitor {
                     has_enforced_clause,
                     has_subquery,
                     is_deferrable,
-                    no_inherit: cc.syntax().descendants_with_tokens().filter_map(|e| e.into_token()).any(|t| t.kind() == SyntaxKind::INHERIT_KW),
+                    no_inherit: cc
+                        .syntax()
+                        .descendants_with_tokens()
+                        .filter_map(|e| e.into_token())
+                        .any(|t| t.kind() == SyntaxKind::INHERIT_KW),
                 })
             }
             ast::Constraint::UniqueConstraint(unique) => {
@@ -1133,7 +1143,10 @@ impl AstVisitor {
                     .and_then(|params| params.column_list())
                     .map(Self::extract_constraint_column_list_names)
                     .unwrap_or_default();
-                let nulls_not_distinct = unique.syntax().descendants().any(|n| ast::NullsNotDistinct::cast(n).is_some());
+                let nulls_not_distinct = unique
+                    .syntax()
+                    .descendants()
+                    .any(|n| ast::NullsNotDistinct::cast(n).is_some());
                 Some(AlterTableActionFact::AddUniqueConstraint {
                     constraint_name,
                     columns,

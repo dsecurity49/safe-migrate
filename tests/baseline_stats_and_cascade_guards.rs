@@ -38,10 +38,7 @@ fn comment_on_is_schema_neutral_and_preserves_confidence() {
     let mut state = setup_state();
 
     let violations = engine
-        .analyze(
-            "COMMENT ON SCHEMA public IS 'schema comment';",
-            &mut state,
-        )
+        .analyze("COMMENT ON SCHEMA public IS 'schema comment';", &mut state)
         .expect("Squawk should parse COMMENT ON statements");
 
     assert!(violations.is_empty());

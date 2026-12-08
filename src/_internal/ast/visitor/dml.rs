@@ -902,6 +902,7 @@ impl AstVisitor {
             predicate_target_columns: Vec::new(),
             referenced_relations,
             multi_table_scope: false,
+            has_returning: false,
             cte_dml_facts,
         }))
     }
@@ -1015,6 +1016,7 @@ impl AstVisitor {
             predicate_target_columns,
             referenced_relations,
             multi_table_scope,
+            has_returning: false,
             cte_dml_facts,
         }))
     }
@@ -1127,6 +1129,7 @@ impl AstVisitor {
             predicate_target_columns,
             referenced_relations,
             multi_table_scope,
+            has_returning: false,
             cte_dml_facts,
         }))
     }
@@ -1276,6 +1279,7 @@ impl AstVisitor {
             predicate_target_columns,
             referenced_relations,
             multi_table_scope: true,
+            has_returning: merge.returning_clause().is_some(),
             cte_dml_facts,
         }))
     }

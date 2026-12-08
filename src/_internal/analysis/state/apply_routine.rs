@@ -820,29 +820,61 @@ impl AnalysisState {
                 let low = bare.to_ascii_lowercase();
                 let is_pseudo = matches!(
                     low.as_str(),
-                    "any" | "anyelement" | "anyarray" | "anynonarray" | "anyenum"
-                        | "anyrange" | "anymultirange" | "anycompatible"
-                        | "anycompatiblearray" | "anycompatiblenonarray"
-                        | "anycompatiblerange" | "anycompatiblemultirange"
-                        | "cstring" | "internal" | "language_handler" | "fdw_handler"
-                        | "table_am_handler" | "index_am_handler" | "tsm_handler"
-                        | "record" | "trigger" | "event_trigger" | "pg_ddl_command"
-                        | "void" | "unknown" | "opaque"
-                        | "regclass" | "regtype" | "regproc" | "regprocedure"
-                        | "regoper" | "regoperator" | "regconfig" | "regdictionary"
-                        | "regnamespace" | "regrole" | "regcollation"
+                    "any"
+                        | "anyelement"
+                        | "anyarray"
+                        | "anynonarray"
+                        | "anyenum"
+                        | "anyrange"
+                        | "anymultirange"
+                        | "anycompatible"
+                        | "anycompatiblearray"
+                        | "anycompatiblenonarray"
+                        | "anycompatiblerange"
+                        | "anycompatiblemultirange"
+                        | "cstring"
+                        | "internal"
+                        | "language_handler"
+                        | "fdw_handler"
+                        | "table_am_handler"
+                        | "index_am_handler"
+                        | "tsm_handler"
+                        | "record"
+                        | "trigger"
+                        | "event_trigger"
+                        | "pg_ddl_command"
+                        | "void"
+                        | "unknown"
+                        | "opaque"
+                        | "regclass"
+                        | "regtype"
+                        | "regproc"
+                        | "regprocedure"
+                        | "regoper"
+                        | "regoperator"
+                        | "regconfig"
+                        | "regdictionary"
+                        | "regnamespace"
+                        | "regrole"
+                        | "regcollation"
                 );
                 let is_row_type = {
                     let (sch_opt, rel_name) = match bare.rsplit_once('.') {
-                        Some((s, n)) => (Some(s.trim().trim_matches('"')), n.trim().trim_matches('"')),
+                        Some((s, n)) => {
+                            (Some(s.trim().trim_matches('"')), n.trim().trim_matches('"'))
+                        }
                         None => (None, bare.trim_matches('"')),
                     };
                     if let Some(s) = sch_opt {
-                        self.local.relations.contains_key(&ObjectId::new(s, rel_name))
+                        self.local
+                            .relations
+                            .contains_key(&ObjectId::new(s, rel_name))
                     } else {
                         self.local.search_path.iter().any(|e| {
                             e.name().is_some_and(|s| {
-                                self.local.relations.contains_key(&ObjectId::new(s, rel_name))
+                                self.local
+                                    .relations
+                                    .contains_key(&ObjectId::new(s, rel_name))
                             })
                         })
                     }

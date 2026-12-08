@@ -28,10 +28,7 @@ fn timeout_findings(violations: &[Violation]) -> Vec<&Violation> {
 
 fn analyze_slow_statement(state: &mut AnalysisState) -> Vec<Violation> {
     SafeMigrateEngine::new(Config::default())
-        .analyze(
-            "COMMENT ON SCHEMA public IS 'timeout rule probe';",
-            state,
-        )
+        .analyze("COMMENT ON SCHEMA public IS 'timeout rule probe';", state)
         .expect("Squawk should parse COMMENT ON")
 }
 

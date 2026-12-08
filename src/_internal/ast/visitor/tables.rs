@@ -519,8 +519,8 @@ impl AstVisitor {
             matches!(generated_as, Some(ast::GeneratedAs::GeneratedStored(_)));
         let explicit_not_null = Self::column_constraints(col)
             .any(|c| matches!(c, ColumnConstraint::NotNullConstraint(_)));
-        let explicit_null = Self::column_constraints(col)
-            .any(|c| matches!(c, ColumnConstraint::NullConstraint(_)));
+        let explicit_null =
+            Self::column_constraints(col).any(|c| matches!(c, ColumnConstraint::NullConstraint(_)));
         let conflicting_nullability = explicit_not_null && explicit_null;
         let not_null = is_identity || explicit_not_null;
         let unique_nulls_not_distinct = Self::column_constraints(col).any(|c| {

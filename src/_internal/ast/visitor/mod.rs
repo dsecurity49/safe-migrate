@@ -407,7 +407,10 @@ impl AstVisitor {
                                     past_kw = true;
                                     continue;
                                 }
-                                if !past_kw || tok.kind() == SyntaxKind::WHITESPACE || tok.kind() == SyntaxKind::DOT {
+                                if !past_kw
+                                    || tok.kind() == SyntaxKind::WHITESPACE
+                                    || tok.kind() == SyntaxKind::DOT
+                                {
                                     continue;
                                 }
                                 if tok.kind() == SyntaxKind::IDENT || tok.kind().is_keyword() {

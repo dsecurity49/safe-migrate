@@ -1667,7 +1667,10 @@ fn pg14_18_audit_false_positives_and_version_gates() {
             &mut s,
         )
         .unwrap();
-    assert!(!v.iter().any(|x| x.rule_id == "chain-conflict"), "FP-1: {v:?}");
+    assert!(
+        !v.iter().any(|x| x.rule_id == "chain-conflict"),
+        "FP-1: {v:?}"
+    );
 
     // FP-2: DROP COLUMN on unreferenced PK column auto-drops PK without CASCADE
     let mut s = state_for_version(180_000);
@@ -1678,7 +1681,10 @@ fn pg14_18_audit_false_positives_and_version_gates() {
             &mut s,
         )
         .unwrap();
-    assert!(!v.iter().any(|x| x.rule_id == "chain-conflict"), "FP-2: {v:?}");
+    assert!(
+        !v.iter().any(|x| x.rule_id == "chain-conflict"),
+        "FP-2: {v:?}"
+    );
 
     // FP-4: LOCK TABLE on a view is valid
     let mut s = state_for_version(180_000);
@@ -1690,7 +1696,10 @@ fn pg14_18_audit_false_positives_and_version_gates() {
             &mut s,
         )
         .unwrap();
-    assert!(!v.iter().any(|x| x.rule_id == "chain-conflict"), "FP-4: {v:?}");
+    assert!(
+        !v.iter().any(|x| x.rule_id == "chain-conflict"),
+        "FP-4: {v:?}"
+    );
 
     // FP-5 & FP-6: DROP TRIGGER IF EXISTS and ALTER TABLE IF EXISTS on absent table are NoOp
     let mut s = state_for_version(180_000);
@@ -1702,7 +1711,10 @@ fn pg14_18_audit_false_positives_and_version_gates() {
         )
         .unwrap();
     assert!(
-        !v.iter().any(|x| matches!(x.rule_id, "chain-conflict" | "blocking-constraint" | "lock-risk")),
+        !v.iter().any(|x| matches!(
+            x.rule_id,
+            "chain-conflict" | "blocking-constraint" | "lock-risk"
+        )),
         "FP-5/FP-6: {v:?}"
     );
 
@@ -1718,7 +1730,8 @@ fn pg14_18_audit_false_positives_and_version_gates() {
         )
         .unwrap();
     assert!(
-        !v.iter().any(|x| matches!(x.rule_id, "type-change-rewrite" | "opaque-dynamic-sql")),
+        !v.iter()
+            .any(|x| matches!(x.rule_id, "type-change-rewrite" | "opaque-dynamic-sql")),
         "FP-7/FP-9: {v:?}"
     );
 
@@ -1747,7 +1760,10 @@ fn pg14_18_audit_false_positives_and_version_gates() {
         )
         .unwrap();
     assert!(
-        !v18.iter().any(|x| matches!(x.rule_id, "chain-conflict" | "blocking-constraint" | "opaque-dynamic-sql")),
+        !v18.iter().any(|x| matches!(
+            x.rule_id,
+            "chain-conflict" | "blocking-constraint" | "opaque-dynamic-sql"
+        )),
         "FP-10/FP-11 PG18: {v18:?}"
     );
     let mut s17 = state_for_version(170_000);
@@ -1758,7 +1774,10 @@ fn pg14_18_audit_false_positives_and_version_gates() {
             &mut s17,
         )
         .unwrap();
-    assert!(v17.iter().any(|x| x.rule_id == "chain-conflict"), "FP-10 PG17 gate: {v17:?}");
+    assert!(
+        v17.iter().any(|x| x.rule_id == "chain-conflict"),
+        "FP-10 PG17 gate: {v17:?}"
+    );
 
     // FP-13: set_config('lock_timeout', ...) satisfies require-lock-timeout
     let mut s = state_for_version(180_000);
@@ -1772,28 +1791,47 @@ fn pg14_18_audit_false_positives_and_version_gates() {
         )
         .unwrap();
     assert!(
-        !v.iter().any(|x| matches!(x.rule_id, "require-lock-timeout" | "opaque-dynamic-sql")),
+        !v.iter()
+            .any(|x| matches!(x.rule_id, "require-lock-timeout" | "opaque-dynamic-sql")),
         "FP-13: {v:?}"
     );
 
     // VER-1..VER-5 version gates
     let mut s14 = state_for_version(140_000);
     let v14 = engine
-        .analyze("CREATE TABLE t_nnd (id int, code text UNIQUE NULLS NOT DISTINCT);", &mut s14)
+        .analyze(
+            "CREATE TABLE t_nnd (id int, code text UNIQUE NULLS NOT DISTINCT);",
+            &mut s14,
+        )
         .unwrap();
-    assert!(v14.iter().any(|x| x.rule_id == "chain-conflict"), "VER-1 PG14: {v14:?}");
+    assert!(
+        v14.iter().any(|x| x.rule_id == "chain-conflict"),
+        "VER-1 PG14: {v14:?}"
+    );
 
     let mut s17v = state_for_version(170_000);
     let v17v = engine
-        .analyze("CREATE TABLE vg_t (a int, b int GENERATED ALWAYS AS (a + 1) VIRTUAL);", &mut s17v)
+        .analyze(
+            "CREATE TABLE vg_t (a int, b int GENERATED ALWAYS AS (a + 1) VIRTUAL);",
+            &mut s17v,
+        )
         .unwrap();
-    assert!(v17v.iter().any(|x| x.rule_id == "chain-conflict"), "VER-3 PG17: {v17v:?}");
+    assert!(
+        v17v.iter().any(|x| x.rule_id == "chain-conflict"),
+        "VER-3 PG17: {v17v:?}"
+    );
 
     let mut s18u = state_for_version(180_000);
     let v18u = engine
-        .analyze("CREATE UNLOGGED TABLE up_t (id int) PARTITION BY RANGE (id);", &mut s18u)
+        .analyze(
+            "CREATE UNLOGGED TABLE up_t (id int) PARTITION BY RANGE (id);",
+            &mut s18u,
+        )
         .unwrap();
-    assert!(v18u.iter().any(|x| x.rule_id == "chain-conflict"), "VER-4 PG18: {v18u:?}");
+    assert!(
+        v18u.iter().any(|x| x.rule_id == "chain-conflict"),
+        "VER-4 PG18: {v18u:?}"
+    );
 
     // FN-H1: CHECK-constrained domain triggers size-aware-add-column rewrite
     let mut s = state_for_version(180_000);
@@ -1806,7 +1844,8 @@ fn pg14_18_audit_false_positives_and_version_gates() {
         )
         .unwrap();
     assert!(
-        v.iter().any(|x| x.rule_id == "size-aware-add-column" && x.reason.contains("CHECK-constrained domain")),
+        v.iter().any(|x| x.rule_id == "size-aware-add-column"
+            && x.reason.contains("CHECK-constrained domain")),
         "FN-H1: {v:?}"
     );
 
@@ -1821,27 +1860,58 @@ fn pg14_18_audit_false_positives_and_version_gates() {
             &mut s,
         )
         .unwrap();
-    assert!(v.iter().any(|x| x.rule_id == "overbroad-grant"), "FN-H3: {v:?}");
     assert!(
-        v.iter().any(|x| x.rule_id == "destructive-object-drop" && x.reason.contains("REPLICA IDENTITY NOTHING")),
+        v.iter().any(|x| x.rule_id == "overbroad-grant"),
+        "FN-H3: {v:?}"
+    );
+    assert!(
+        v.iter().any(|x| x.rule_id == "destructive-object-drop"
+            && x.reason.contains("REPLICA IDENTITY NOTHING")),
         "FN-H4: {v:?}"
     );
 
     // ERR-1..5, ERR-8, ERR-9, ERR-15, ERR-20
     for (label, sql) in [
-        ("ERR-1", "CREATE TABLE p (id int) PARTITION BY RANGE (id); CREATE TABLE p1 PARTITION OF p FOR VALUES FROM (0) TO (10); CREATE TABLE p2 PARTITION OF p FOR VALUES FROM (5) TO (15);"),
-        ("ERR-2", "CREATE TABLE p (id int) PARTITION BY RANGE (id); CREATE TABLE p1 PARTITION OF p FOR VALUES IN (1);"),
-        ("ERR-3", "CREATE TABLE p (id int) PARTITION BY RANGE (id); CREATE TABLE p1 PARTITION OF p FOR VALUES FROM (10) TO (5);"),
-        ("ERR-4", "CREATE TABLE p (id int) PARTITION BY RANGE (id); CREATE TABLE pd1 PARTITION OF p DEFAULT; CREATE TABLE pd2 PARTITION OF p DEFAULT;"),
-        ("ERR-5", "CREATE TABLE p (id int) PARTITION BY HASH (id); CREATE TABLE p1 PARTITION OF p FOR VALUES WITH (MODULUS 0, REMAINDER 0);"),
-        ("ERR-8", "CREATE TABLE t (bio text); ALTER TABLE t ALTER COLUMN bio TYPE integer;"),
-        ("ERR-9", "CREATE TABLE t (id int); ALTER TABLE t ADD COLUMN bad integer DEFAULT 'not_an_int';"),
-        ("ERR-15", "CREATE TYPE st AS ENUM ('paid'); ALTER TYPE st ADD VALUE 'paid';"),
+        (
+            "ERR-1",
+            "CREATE TABLE p (id int) PARTITION BY RANGE (id); CREATE TABLE p1 PARTITION OF p FOR VALUES FROM (0) TO (10); CREATE TABLE p2 PARTITION OF p FOR VALUES FROM (5) TO (15);",
+        ),
+        (
+            "ERR-2",
+            "CREATE TABLE p (id int) PARTITION BY RANGE (id); CREATE TABLE p1 PARTITION OF p FOR VALUES IN (1);",
+        ),
+        (
+            "ERR-3",
+            "CREATE TABLE p (id int) PARTITION BY RANGE (id); CREATE TABLE p1 PARTITION OF p FOR VALUES FROM (10) TO (5);",
+        ),
+        (
+            "ERR-4",
+            "CREATE TABLE p (id int) PARTITION BY RANGE (id); CREATE TABLE pd1 PARTITION OF p DEFAULT; CREATE TABLE pd2 PARTITION OF p DEFAULT;",
+        ),
+        (
+            "ERR-5",
+            "CREATE TABLE p (id int) PARTITION BY HASH (id); CREATE TABLE p1 PARTITION OF p FOR VALUES WITH (MODULUS 0, REMAINDER 0);",
+        ),
+        (
+            "ERR-8",
+            "CREATE TABLE t (bio text); ALTER TABLE t ALTER COLUMN bio TYPE integer;",
+        ),
+        (
+            "ERR-9",
+            "CREATE TABLE t (id int); ALTER TABLE t ADD COLUMN bad integer DEFAULT 'not_an_int';",
+        ),
+        (
+            "ERR-15",
+            "CREATE TYPE st AS ENUM ('paid'); ALTER TYPE st ADD VALUE 'paid';",
+        ),
         ("ERR-20", "CREATE TABLE t (a int NULL NOT NULL);"),
     ] {
         let mut s = state_for_version(180_000);
         let v = engine.analyze(sql, &mut s).unwrap();
-        assert!(v.iter().any(|x| x.rule_id == "chain-conflict"), "{label} must conflict: {v:?}");
+        assert!(
+            v.iter().any(|x| x.rule_id == "chain-conflict"),
+            "{label} must conflict: {v:?}"
+        );
     }
 
     // FN-M4 & FN-M7: Bare LOCK TABLE, IN SHARE MODE, SUPERUSER/BYPASSRLS, ALTER DEFAULT PRIVILEGES TO PUBLIC
@@ -1856,7 +1926,17 @@ fn pg14_18_audit_false_positives_and_version_gates() {
             &mut s,
         )
         .unwrap();
-    assert_eq!(v.iter().filter(|x| x.rule_id == "table-lock").count(), 2, "FN-M4: {v:?}");
-    assert!(!v.iter().any(|x| x.rule_id == "opaque-dynamic-sql"), "FN-M4 no opaque: {v:?}");
-    assert!(v.iter().filter(|x| x.rule_id == "overbroad-grant").count() >= 2, "FN-M7: {v:?}");
+    assert_eq!(
+        v.iter().filter(|x| x.rule_id == "table-lock").count(),
+        2,
+        "FN-M4: {v:?}"
+    );
+    assert!(
+        !v.iter().any(|x| x.rule_id == "opaque-dynamic-sql"),
+        "FN-M4 no opaque: {v:?}"
+    );
+    assert!(
+        v.iter().filter(|x| x.rule_id == "overbroad-grant").count() >= 2,
+        "FN-M7: {v:?}"
+    );
 }

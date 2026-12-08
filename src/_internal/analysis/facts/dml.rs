@@ -121,5 +121,6 @@ pub(crate) struct DmlFact {
     pub predicate_target_columns: Vec<String>,
     pub referenced_relations: Vec<RoutineRelationReferenceFact>,
     pub multi_table_scope: bool,
+    pub has_returning: bool,
     pub cte_dml_facts: Vec<DmlFact>,
 }

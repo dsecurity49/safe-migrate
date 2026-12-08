@@ -271,8 +271,10 @@ impl AnalysisState {
         // ERR-16: Using newly added enum value in same transaction via DEFAULT
         if !self.local.tx_added_enum_values.is_empty() {
             for col in &create.columns {
-                if let (Some(ty_raw), Some(crate::_internal::analysis::expr_ir::ExprIr::Literal(lit))) =
-                    (&col.ty, &col.default)
+                if let (
+                    Some(ty_raw),
+                    Some(crate::_internal::analysis::expr_ir::ExprIr::Literal(lit)),
+                ) = (&col.ty, &col.default)
                     && let Some(type_id) = self.resolve_type_reference(ty_raw)
                     && let Some(added) = self.local.tx_added_enum_values.get(&type_id)
                 {

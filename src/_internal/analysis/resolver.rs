@@ -1328,6 +1328,7 @@ impl Resolver {
                             has_from_or_using: single.has_from_or_using,
                             predicate_target_columns,
                             referenced_columns,
+                            has_returning: dml.has_returning,
                         },
                     ));
                 }

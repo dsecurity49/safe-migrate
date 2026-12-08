@@ -46,10 +46,7 @@ impl AnalysisState {
                         .constraints
                         .get(&(resolved.clone(), constraint_name.clone()))
                         .is_none_or(|c| {
-                            matches!(
-                                c.kind,
-                                ConstraintKind::PrimaryKey | ConstraintKind::Unique
-                            )
+                            matches!(c.kind, ConstraintKind::PrimaryKey | ConstraintKind::Unique)
                         });
                     if !is_unique_or_pk {
                         continue;

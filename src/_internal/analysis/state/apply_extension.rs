@@ -1249,7 +1249,12 @@ impl AnalysisState {
         // citext's max/min) depend on extension transition functions.
         let present_aggregates: Vec<&ObjectId> = aggregates
             .iter()
-            .filter(|id| matches!(self.local.functions.get(*id), Some(FunctionOverlay::Present(_))))
+            .filter(|id| {
+                matches!(
+                    self.local.functions.get(*id),
+                    Some(FunctionOverlay::Present(_))
+                )
+            })
             .collect();
         if !present_aggregates.is_empty() {
             let signatures = present_aggregates
@@ -1270,7 +1275,12 @@ impl AnalysisState {
         }
         let present_procedures: Vec<&ObjectId> = procedures
             .iter()
-            .filter(|id| matches!(self.local.functions.get(*id), Some(FunctionOverlay::Present(_))))
+            .filter(|id| {
+                matches!(
+                    self.local.functions.get(*id),
+                    Some(FunctionOverlay::Present(_))
+                )
+            })
             .collect();
         if !present_procedures.is_empty() {
             let signatures = present_procedures
@@ -1291,7 +1301,12 @@ impl AnalysisState {
         }
         let present_functions: Vec<&ObjectId> = functions
             .iter()
-            .filter(|id| matches!(self.local.functions.get(*id), Some(FunctionOverlay::Present(_))))
+            .filter(|id| {
+                matches!(
+                    self.local.functions.get(*id),
+                    Some(FunctionOverlay::Present(_))
+                )
+            })
             .collect();
         if !present_functions.is_empty() {
             let signatures = present_functions

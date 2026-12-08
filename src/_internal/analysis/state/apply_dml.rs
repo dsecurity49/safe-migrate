@@ -845,6 +845,15 @@ impl AnalysisState {
                 "MERGE requires PostgreSQL 15 or later, but the baseline reports {version}"
             ));
         }
+        if dml.kind == DmlKind::Merge
+            && dml.has_returning
+            && let Some(version) = self.pg_version().num()
+            && version < 170_000
+        {
+            return MutationResult::conflict(format!(
+                "MERGE ... RETURNING requires PostgreSQL 17 or later, but the baseline reports {version}"
+            ));
+        }
         if let Some(cols) = &dml.explicit_target_columns
             && let Some(conflict) = Self::check_duplicate_insert_targets(cols)
         {

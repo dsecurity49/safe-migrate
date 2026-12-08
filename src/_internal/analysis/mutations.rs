@@ -1535,6 +1535,7 @@ pub(crate) struct DmlMutation {
     pub has_from_or_using: bool,
     pub predicate_target_columns: Vec<String>,
     pub referenced_columns: Vec<DmlReferencedColumnMutation>,
+    pub has_returning: bool,
 }
 
 impl Mutation {

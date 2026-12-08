@@ -2155,7 +2155,6 @@ fn set_persistence_and_stored_set_expression_predict_table_rewrite() {
     );
 }
 
-
 #[test]
 fn static_validation_rejects_invalid_reloptions_tablespaces_constraints_comments_and_defaults() {
     let engine = setup_engine();
@@ -2270,7 +2269,6 @@ fn static_validation_rejects_invalid_reloptions_tablespaces_constraints_comments
     );
 }
 
-
 #[test]
 fn adversarial_qa_wave1_to_wave4_regressions() {
     let engine = setup_engine();
@@ -2295,7 +2293,10 @@ fn adversarial_qa_wave1_to_wave4_regressions() {
         let mut state = AnalysisState::new(cache.clone());
         state.baseline_available = true;
         let v = engine
-            .analyze(&format!("{setup}\nALTER TABLE users ADD COLUMN c nn_dom DEFAULT 'ok';"), &mut state)
+            .analyze(
+                &format!("{setup}\nALTER TABLE users ADD COLUMN c nn_dom DEFAULT 'ok';"),
+                &mut state,
+            )
             .unwrap();
         assert!(
             v.iter().any(|x| x.rule_id == "size-aware-add-column"),
@@ -2308,7 +2309,10 @@ fn adversarial_qa_wave1_to_wave4_regressions() {
         let mut state = AnalysisState::new(cache.clone());
         state.baseline_available = true;
         let v = engine
-            .analyze(&format!("{setup}\nDROP POLICY p_perm ON users;"), &mut state)
+            .analyze(
+                &format!("{setup}\nDROP POLICY p_perm ON users;"),
+                &mut state,
+            )
             .unwrap();
         assert!(
             v.iter().any(|x| x.rule_id == "overbroad-grant"),
@@ -2320,31 +2324,73 @@ fn adversarial_qa_wave1_to_wave4_regressions() {
     let assert_conflict = |sql: &str, needle: &str| {
         let mut state = AnalysisState::new(cache.clone());
         state.baseline_available = true;
-        let v = engine.analyze(&format!("{setup}\n{sql}"), &mut state).unwrap();
+        let v = engine
+            .analyze(&format!("{setup}\n{sql}"), &mut state)
+            .unwrap();
         assert!(
-            v.iter().any(|x| x.rule_id == "chain-conflict" && x.reason.contains(needle)),
+            v.iter()
+                .any(|x| x.rule_id == "chain-conflict" && x.reason.contains(needle)),
             "expected chain-conflict containing {needle:?} for `{sql}`, got: {v:?}"
         );
     };
-    assert_conflict("ALTER TABLE users ALTER COLUMN bio TYPE int USING 1;", "cannot be cast automatically");
-    assert_conflict("ALTER TABLE users ADD COLUMN bad no_such_type_xyz;", "does not exist");
-    assert_conflict("ALTER TABLE users ALTER COLUMN meta TYPE json;", "no default operator class");
-    assert_conflict("ALTER TABLE users ADD COLUMN c int DEFAULT id;", "column reference");
-    assert_conflict("ALTER TABLE users ADD COLUMN c int DEFAULT (SELECT max(id) FROM orders);", "subquery");
-    assert_conflict("ALTER TABLE part_list_us ALTER COLUMN region TYPE varchar(10);", "cannot alter inherited column");
-    assert_conflict("ALTER TABLE part_list ADD CONSTRAINT ck CHECK (id > 0) NO INHERIT;", "NO INHERIT");
-    assert_conflict("CREATE TEMP TABLE tp PARTITION OF part_list FOR VALUES IN ('eu');", "temporary relation as partition");
-    assert_conflict("ALTER TABLE orders ALTER CONSTRAINT orders_amt_ck DEFERRABLE;", "not a foreign key constraint");
-    assert_conflict("CREATE MATERIALIZED VIEW mv USING no_such_am AS SELECT 1;", "access method");
-    assert_conflict("CREATE MATERIALIZED VIEW mv TABLESPACE no_such_ts AS SELECT 1;", "tablespace");
-    assert_conflict("COMMENT ON TYPE no_such_type_xyz IS 'bad';", "does not exist");
+    assert_conflict(
+        "ALTER TABLE users ALTER COLUMN bio TYPE int USING 1;",
+        "cannot be cast automatically",
+    );
+    assert_conflict(
+        "ALTER TABLE users ADD COLUMN bad no_such_type_xyz;",
+        "does not exist",
+    );
+    assert_conflict(
+        "ALTER TABLE users ALTER COLUMN meta TYPE json;",
+        "no default operator class",
+    );
+    assert_conflict(
+        "ALTER TABLE users ADD COLUMN c int DEFAULT id;",
+        "column reference",
+    );
+    assert_conflict(
+        "ALTER TABLE users ADD COLUMN c int DEFAULT (SELECT max(id) FROM orders);",
+        "subquery",
+    );
+    assert_conflict(
+        "ALTER TABLE part_list_us ALTER COLUMN region TYPE varchar(10);",
+        "cannot alter inherited column",
+    );
+    assert_conflict(
+        "ALTER TABLE part_list ADD CONSTRAINT ck CHECK (id > 0) NO INHERIT;",
+        "NO INHERIT",
+    );
+    assert_conflict(
+        "CREATE TEMP TABLE tp PARTITION OF part_list FOR VALUES IN ('eu');",
+        "temporary relation as partition",
+    );
+    assert_conflict(
+        "ALTER TABLE orders ALTER CONSTRAINT orders_amt_ck DEFERRABLE;",
+        "not a foreign key constraint",
+    );
+    assert_conflict(
+        "CREATE MATERIALIZED VIEW mv USING no_such_am AS SELECT 1;",
+        "access method",
+    );
+    assert_conflict(
+        "CREATE MATERIALIZED VIEW mv TABLESPACE no_such_ts AS SELECT 1;",
+        "tablespace",
+    );
+    assert_conflict(
+        "COMMENT ON TYPE no_such_type_xyz IS 'bad';",
+        "does not exist",
+    );
 
     // QA-10: interval day is valid built-in type (no false conflict)
     {
         let mut state = AnalysisState::new(cache.clone());
         state.baseline_available = true;
         let v = engine
-            .analyze("CREATE TABLE iv (c interval); ALTER TABLE iv ALTER COLUMN c TYPE interval day;", &mut state)
+            .analyze(
+                "CREATE TABLE iv (c interval); ALTER TABLE iv ALTER COLUMN c TYPE interval day;",
+                &mut state,
+            )
             .unwrap();
         assert!(
             !v.iter().any(|x| x.rule_id == "chain-conflict"),
@@ -2357,7 +2403,10 @@ fn adversarial_qa_wave1_to_wave4_regressions() {
         let mut state = AnalysisState::new(cache.clone());
         state.baseline_available = true;
         let v = engine
-            .analyze(&format!("{setup}\nALTER TABLE users ADD COLUMN pid int DEFAULT pg_backend_pid();"), &mut state)
+            .analyze(
+                &format!("{setup}\nALTER TABLE users ADD COLUMN pid int DEFAULT pg_backend_pid();"),
+                &mut state,
+            )
             .unwrap();
         assert!(
             !v.iter().any(|x| x.rule_id == "volatile-default"),
@@ -2375,18 +2424,45 @@ fn adversarial_qa_wave1_to_wave4_regressions() {
             .analyze(&format!("{setup}\nALTER TABLE users ADD CONSTRAINT uq UNIQUE NULLS NOT DISTINCT (email);"), &mut state)
             .unwrap();
         assert!(
-            v.iter().any(|x| x.rule_id == "chain-conflict" && x.reason.contains("PostgreSQL 15")),
+            v.iter()
+                .any(|x| x.rule_id == "chain-conflict" && x.reason.contains("PostgreSQL 15")),
             "PG 14 must reject ADD CONSTRAINT UNIQUE NULLS NOT DISTINCT: {v:?}"
         );
 
         let mut state2 = AnalysisState::new(cache14);
         state2.baseline_available = true;
         let v2 = engine
-            .analyze(&format!("{setup}\nCREATE PUBLICATION p1 FOR TABLE users (id, email);"), &mut state2)
+            .analyze(
+                &format!("{setup}\nCREATE PUBLICATION p1 FOR TABLE users (id, email);"),
+                &mut state2,
+            )
             .unwrap();
         assert!(
-            v2.iter().any(|x| x.rule_id == "chain-conflict" && x.reason.contains("PostgreSQL 15")),
+            v2.iter()
+                .any(|x| x.rule_id == "chain-conflict" && x.reason.contains("PostgreSQL 15")),
             "PG 14 must reject publication column list: {v2:?}"
         );
     }
+}
+
+#[test]
+fn merge_returning_requires_pg17() {
+    let engine = setup_engine();
+    let mut cache = crate::common::synced_cache();
+    cache.pg_version_num = Some(160_000);
+    let mut state = AnalysisState::new(cache);
+    state.baseline_available = true;
+    let v = engine
+        .analyze(
+            "CREATE TABLE t_m (id int PRIMARY KEY, val text);
+             MERGE INTO t_m AS d USING (SELECT 1 AS id) AS s ON d.id = s.id
+             WHEN MATCHED THEN UPDATE SET val = 'x' RETURNING d.id;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        v.iter()
+            .any(|x| x.rule_id == "chain-conflict" && x.reason.contains("PostgreSQL 17")),
+        "PG 16 must reject MERGE ... RETURNING: {v:?}"
+    );
 }

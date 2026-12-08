@@ -854,13 +854,11 @@ impl Rule for ReversibilityRule {
                     AlterTableActionMutation::SetTableOptions { attributes } => {
                         let disables_autovacuum = attributes.iter().any(|opt| {
                             opt.name.eq_ignore_ascii_case("autovacuum_enabled")
-                                && opt
-                                    .value
-                                    .as_deref()
-                                    .is_some_and(|v| {
-                                        crate::_internal::analysis::settings::parse_guc_boolean(v.trim())
-                                            == Some(false)
-                                    })
+                                && opt.value.as_deref().is_some_and(|v| {
+                                    crate::_internal::analysis::settings::parse_guc_boolean(
+                                        v.trim(),
+                                    ) == Some(false)
+                                })
                         });
                         if disables_autovacuum {
                             violations.push(Violation {
@@ -879,7 +877,9 @@ impl Rule for ReversibilityRule {
                             });
                         }
                     }
-                    AlterTableActionMutation::SetStatistics { column, target } if *target == Some(0) => {
+                    AlterTableActionMutation::SetStatistics { column, target }
+                        if *target == Some(0) =>
+                    {
                         violations.push(Violation {
                             source_range: None,
                             rule_id: "destructive-object-drop",
@@ -942,7 +942,8 @@ impl Rule for ReversibilityRule {
                 }
                 Mutation::AlterFunction(a) => {
                     if let crate::_internal::analysis::facts::AlterFunctionAction::Rename {
-                        to, ..
+                        to,
+                        ..
                     } = &a.action
                     {
                         violations.push(Violation {
@@ -996,7 +997,9 @@ impl Rule for ReversibilityRule {
                 Mutation::AlterRole(a) => {
                     if let Some(new_name) = &a.rename_to {
                         let old_name = match &a.name {
-                            crate::_internal::analysis::facts::RoleFact::Named { name, .. } => name.as_str(),
+                            crate::_internal::analysis::facts::RoleFact::Named { name, .. } => {
+                                name.as_str()
+                            }
                             _ => "role",
                         };
                         violations.push(Violation {
@@ -1323,9 +1326,8 @@ impl TypeChangeRewriteRule {
         // Temporal types (timestamp, timestamptz, time, timetz, interval) and
         // varbit widen precision without a table rewrite when the new precision
         // is unbounded or >= the old precision.
-        let parse_single_typmod = |dt: &ParsedDataType| -> Option<i32> {
-            dt.raw_typmods()?.trim().parse::<i32>().ok()
-        };
+        let parse_single_typmod =
+            |dt: &ParsedDataType| -> Option<i32> { dt.raw_typmods()?.trim().parse::<i32>().ok() };
         if old_dt.array_dimensions == 0 && new_dt.array_dimensions == 0 {
             let canon_temporal = |dt: &ParsedDataType| -> &'static str {
                 let raw = TypeIdentity::from_syntax(dt).render();
@@ -1377,8 +1379,11 @@ impl TypeChangeRewriteRule {
             };
             let old_bare = strip_schema(old_type);
             let new_bare = strip_schema(new_type);
-            if (old_bare == "citext" && matches!(new_bare.as_str(), "text" | "varchar" | "character varying") && new_dt.raw_typmods().is_none())
-                || (new_bare == "citext" && matches!(old_bare.as_str(), "text" | "varchar" | "character varying"))
+            if (old_bare == "citext"
+                && matches!(new_bare.as_str(), "text" | "varchar" | "character varying")
+                && new_dt.raw_typmods().is_none())
+                || (new_bare == "citext"
+                    && matches!(old_bare.as_str(), "text" | "varchar" | "character varying"))
             {
                 return true;
             }

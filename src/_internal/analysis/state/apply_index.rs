@@ -114,7 +114,8 @@ impl AnalysisState {
         }
         if !create.options.is_empty() {
             let method_name = create.using_method.as_deref().unwrap_or("btree");
-            if let Some(method) = crate::_internal::model::reloption::IndexMethod::from_name(method_name)
+            if let Some(method) =
+                crate::_internal::model::reloption::IndexMethod::from_name(method_name)
                 && let Err(result) = self.validate_reloptions(
                     &create.options,
                     crate::_internal::analysis::mutations::ReloptionTarget::Index(method),
@@ -149,20 +150,38 @@ impl AnalysisState {
             let method = method_raw.to_ascii_lowercase();
             let builtin_am = matches!(
                 method.as_str(),
-                "btree" | "hash" | "gist" | "spgist" | "gin" | "brin" | "hnsw" | "ivfflat" | "rum" | "bloom"
+                "btree"
+                    | "hash"
+                    | "gist"
+                    | "spgist"
+                    | "gin"
+                    | "brin"
+                    | "hnsw"
+                    | "ivfflat"
+                    | "rum"
+                    | "bloom"
             );
             if !builtin_am && self.baseline_is_available() {
                 return MutationResult::conflict(format!(
                     "access method \"{method_raw}\" does not exist"
                 ));
             }
-            if create.unique && matches!(method.as_str(), "hash" | "brin" | "gin" | "gist" | "spgist") {
+            if create.unique
+                && matches!(method.as_str(), "hash" | "brin" | "gin" | "gist" | "spgist")
+            {
                 return MutationResult::conflict(format!(
                     "access method \"{method_raw}\" does not support unique indexes"
                 ));
             }
             if method == "hash" {
-                if create.key_columns.len() + create.key_expressions.iter().filter(|e| e.is_some()).count() > 1 {
+                if create.key_columns.len()
+                    + create
+                        .key_expressions
+                        .iter()
+                        .filter(|e| e.is_some())
+                        .count()
+                    > 1
+                {
                     return MutationResult::conflict(
                         "access method \"hash\" does not support multicolumn indexes".to_string(),
                     );
@@ -178,13 +197,29 @@ impl AnalysisState {
                 && let Some(RelationOverlay::Present(rel)) = self.local.relations.get(&create.table)
             {
                 for col_name in &create.key_columns {
-                    if let Some(ty) = rel.get_column(col_name).and_then(|c| c.data_type.as_deref()) {
+                    if let Some(ty) = rel
+                        .get_column(col_name)
+                        .and_then(|c| c.data_type.as_deref())
+                    {
                         let low = ty.trim().to_ascii_lowercase();
                         if matches!(
                             low.as_str(),
-                            "smallint" | "int2" | "integer" | "int4" | "int" | "bigint" | "int8"
-                                | "real" | "float4" | "double precision" | "float8" | "boolean"
-                                | "bool" | "date" | "uuid" | "bytea"
+                            "smallint"
+                                | "int2"
+                                | "integer"
+                                | "int4"
+                                | "int"
+                                | "bigint"
+                                | "int8"
+                                | "real"
+                                | "float4"
+                                | "double precision"
+                                | "float8"
+                                | "boolean"
+                                | "bool"
+                                | "date"
+                                | "uuid"
+                                | "bytea"
                         ) {
                             return MutationResult::conflict(format!(
                                 "data type {ty} has no default operator class for access method \"gin\""
@@ -200,12 +235,15 @@ impl AnalysisState {
                     return MutationResult::conflict(format!("column \"{column}\" does not exist"));
                 }
             }
-            if let crate::_internal::model::index::IndexPredicate::Parsed(pred_ir) = &create.predicate
+            if let crate::_internal::model::index::IndexPredicate::Parsed(pred_ir) =
+                &create.predicate
                 && let Some(pred_cols) = pred_ir.referenced_columns()
             {
                 for col in pred_cols {
                     if !columns.contains(&col) {
-                        return MutationResult::conflict(format!("column \"{col}\" does not exist"));
+                        return MutationResult::conflict(format!(
+                            "column \"{col}\" does not exist"
+                        ));
                     }
                 }
             }
@@ -219,14 +257,18 @@ impl AnalysisState {
                 match ir {
                     crate::_internal::analysis::expr_ir::ExprIr::Cast { expr, target_type } => {
                         let target_low = target_type.trim().to_ascii_lowercase();
-                        if matches!(target_low.as_str(), "text" | "varchar" | "character varying" | "bpchar" | "char")
-                            && let Some(cols) = expr.referenced_columns()
+                        if matches!(
+                            target_low.as_str(),
+                            "text" | "varchar" | "character varying" | "bpchar" | "char"
+                        ) && let Some(cols) = expr.referenced_columns()
                             && cols.iter().any(|c| {
                                 rel.get_column(c)
                                     .and_then(|col| col.data_type.as_deref())
                                     .is_some_and(|dt| {
                                         let l = dt.to_ascii_lowercase();
-                                        l.contains("timestamp") || l == "date" || l.starts_with("time")
+                                        l.contains("timestamp")
+                                            || l == "date"
+                                            || l.starts_with("time")
                                     })
                             })
                         {
@@ -234,7 +276,9 @@ impl AnalysisState {
                         }
                         has_non_immutable_temporal_cast(expr, rel)
                     }
-                    crate::_internal::analysis::expr_ir::ExprIr::BinaryOp { left, right, .. } => {
+                    crate::_internal::analysis::expr_ir::ExprIr::BinaryOp {
+                        left, right, ..
+                    } => {
                         has_non_immutable_temporal_cast(left, rel)
                             || has_non_immutable_temporal_cast(right, rel)
                     }
@@ -742,7 +786,9 @@ impl AnalysisState {
                 // Tablespace and reloptions are physical or advisory metadata
                 // not tracked in the schema model, but SET options are still
                 // validated against the access method's option table.
-                AlterIndexActionMutation::SetTablespace { tablespace_name: tablespace } => {
+                AlterIndexActionMutation::SetTablespace {
+                    tablespace_name: tablespace,
+                } => {
                     if self.database_default_tablespace.is_some()
                         && !tablespace.eq_ignore_ascii_case("pg_default")
                         && !tablespace.eq_ignore_ascii_case("pg_global")

@@ -5,6 +5,40 @@ commits and pull requests. Published binaries, checksums, and generated release
 notes are available on the
 [GitHub Releases page](https://github.com/dsecurity49/safe-migrate/releases).
 
+## v0.15.0 — 2026-12-08
+
+- Expanded security, RLS, role, and operational rules: flags `DISABLE ROW LEVEL
+  SECURITY`, `ENABLE ROW LEVEL SECURITY` without policies, `DROP POLICY` on
+  RLS-enabled tables, `ALTER POLICY ... USING (false)`, `ALTER DEFAULT
+  PRIVILEGES ... TO PUBLIC`, `SUPERUSER`/`BYPASSRLS` role creation or grants,
+  high-privilege predefined role grants (`pg_execute_server_program`,
+  `pg_write_server_files`), `REVOKE ALL ON SCHEMA public FROM PUBLIC`,
+  `autovacuum_enabled = false`, `SET STATISTICS 0`, `IMMUTABLE` function body
+  replacement, and `TRUNCATE ... CASCADE` child locks.
+- Expanded static PostgreSQL 14–18 catalog and constraint validation: domain
+  `CHECK`/`NOT NULL` rewrites on `ADD COLUMN`, default-partition `ACCESS
+  EXCLUSIVE` locks on `CREATE TABLE ... PARTITION OF`, partition bound overlap/
+  strategy/range checks, `CHECK` subquery/`DEFERRABLE`/`NO INHERIT` and
+  non-FK `ALTER CONSTRAINT` rejections, `WITH (...)` reloptions and tablespaces
+  on tables/indexes/matviews, `ADD COLUMN` unknown types and `DEFAULT`
+  expression checks (`nextval`, unknown functions, column refs, subqueries),
+  `ALTER COLUMN TYPE` default-cast and index operator-class checks, `COMMENT ON`
+  column/schema/type checks, and PG 14–18 version gates (`NULLS NOT DISTINCT`,
+  publication column lists/row filters, `MERGE ... RETURNING`, partitioned
+  `SET ACCESS METHOD`, `uuidv4()`/`uuidv7()`, `NOT ENFORCED`, virtual generated
+  columns, `WITHOUT OVERLAPS`).
+- Fixed false positives across `DROP TABLE` on partitioned tables, `DROP COLUMN`
+  on unreferenced primary keys, `DROP ROLE` after `REVOKE ALL`, `LOCK TABLE` on
+  views, `DROP TRIGGER/POLICY IF EXISTS` on missing tables, `DROP EXTENSION
+  citext CASCADE`, `text <-> citext` and `cidr -> inet` binary-coercible casts,
+  UTC `timestamp <-> timestamptz`, `SET ACCESS METHOD heap` no-ops, SQL
+  `interval` field qualifiers, `STABLE` `pg_backend_pid()`/`pg_current_xact_id()`,
+  `set_config('lock_timeout', ...)`, and broken-pipe (`SIGPIPE`) handling in
+  `safe-migrate rules`.
+- Extended Cache V12 to `V12.2` (`CacheExtensionV12_2` storing FK cascade maps,
+  trigger timing/events, `database_default_tablespace`, and policy commands)
+  while remaining backward-compatible with `V12.0` and `V12.1` caches.
+
 ## v0.14.0 — 2026-11-26
 
 - Added `ALTER ROUTINE` and `DROP ROUTINE` across functions, procedures, and

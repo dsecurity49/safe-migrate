@@ -23,7 +23,7 @@ SQL -> Squawk 2.72.0 AST (src/_internal/ast/visitor/)
 | `src/_internal/ast/visitor/` | Extracts typed facts from pinned Squawk AST nodes, organized by SQL domain. |
 | `src/_internal/analysis/expr_visitor.rs` | Converts Squawk `ast::Expr` nodes into `ExprIr` for column reference extraction, literal evaluation, and column-rename rewriting. |
 | `src/_internal/analysis/facts.rs` | Defines raw AST-derived `StatementFact` variants before `search_path` resolution. |
-| `src/_internal/analysis/mutations.rs` | Defines schema-resolved `StateMutation` variants consumed by the state simulator and rules. |
+| `src/_internal/analysis/mutations.rs` | Defines schema-resolved `Mutation` variants consumed by the state simulator and rules. |
 | `src/_internal/analysis/resolver/` | Resolves `QualifiedName`s against the effective `search_path` (`pg_temp`, `pg_catalog`, user schemas) into canonical `ObjectId` mutations. |
 | `src/_internal/analysis/state/` | Applies mutations to `AnalysisState` with statement/savepoint/transaction undo journals (`apply.rs`, `pre_state.rs`, `snapshots.rs`, `rollback.rs`, and domain `apply_*` modules). |
 | `src/_internal/analysis/graph.rs` | Tracks typed `DependencyEdge`s (`ForeignKey`, `ViewDependency`, `ViewUsesRoutine`, `RoutineUsesRoutine`, `RoutineUsesRelation`, `IndexOnRelation`, `PartitionOf`, etc.) with incremental index lookups and delta rollback. |
@@ -42,10 +42,10 @@ Every source and test file begins with a `//!` module doc comment summarizing th
 
 Touch these locations in order:
 
-1. **`src/_internal/rules/`**: implement `Rule` (`id`, `description`, `evaluate`) in the matching domain module. Read only `StatementContext` (`mutation`, `mutation_result`, `state`, `pre_state`, `config`, `pg_version`); never mutate state inside a rule, and handle `MutationResult::Applied`, `NoOp`, `NotExecuted`, and `Unresolved` explicitly.
+1. **`src/_internal/rules/`**: implement `Rule` (`id`, `description`, `evaluate`) in the matching domain module. Read only `RuleContext` (`mutation()`, `result()`, `state()`, `pre_state()`, `config()`); never mutate state inside a rule, and handle `MutationResult::Applied`, `NoOp`, `NotExecuted`, and `Unresolved` explicitly.
 2. **`src/_internal/rules/registry.rs`**: register the rule in `RuleRegistry::new` and add its static `RuleMetadata` entry.
 3. **`docs/CONTRACT.md`**: document the rule ID, severity, trigger condition, and suppression behavior if user-visible.
-4. **`tests/rule_evaluation/`**: add positive, negative, `IF EXISTS` / `IF NOT EXISTS` no-op, and `-- safe-migrate: allow` directive tests.
+4. **`tests/rule_evaluation/`**: add positive, negative, `IF EXISTS` / `IF NOT EXISTS` no-op, and `-- safe-migrate: ignore(<id>)` directive tests.
 
 ### Adding a statement
 
@@ -53,7 +53,7 @@ Touch these stages in order:
 
 1. **`src/_internal/ast/visitor/`**: match the pinned Squawk `ast::Stmt` node and extract syntactic fields.
 2. **`src/_internal/analysis/facts.rs`**: add or extend the raw `StatementFact` variant (and update `tests/grammar_action_lists.rs` if statement classification changes).
-3. **`src/_internal/analysis/mutations.rs`**: add or extend the schema-resolved `StateMutation` variant.
+3. **`src/_internal/analysis/mutations.rs`**: add or extend the schema-resolved `Mutation` variant.
 4. **`src/_internal/analysis/resolver/`**: resolve `QualifiedName`s against `search_path` (`pg_temp`, `pg_catalog`, user schemas) into canonical `ObjectId`s.
 5. **`src/_internal/model/`**, **`src/_internal/db/cache/`**, and **`src/_internal/sync/`** (only when new catalog state is needed): add fields to the in-memory model, versioned cache extension, `src/_internal/db/cache/validate.rs`, `src/_internal/analysis/state/hydrate.rs`, and the matching catalog loader.
 6. **`src/_internal/analysis/state/snapshots.rs`** and **`src/_internal/analysis/state/rollback.rs`**: snapshot every mutated overlay or field before mutation and restore it on statement undo, `ROLLBACK TO SAVEPOINT`, and `ROLLBACK`.
@@ -70,7 +70,7 @@ Inspect `head -n 1 tests/*.rs tests/state_mutation/*.rs tests/rule_evaluation/*.
 | --- | --- |
 | `src/_internal/ast/visitor_tests/` | Unit tests for Squawk AST to `StatementFact` extraction and `ExprIr` volatility/dependency parsing. |
 | `tests/state_mutation/` | Offline catalog state transitions, conflicts, cascades, and rollback, grouped by SQL domain (tables/constraints, partitions, indexes, views, routines, types, roles, sequences, triggers/policies, extensions, replication/scope). |
-| `tests/rule_evaluation/` | Focused rule diagnostic, threshold, and `-- safe-migrate: allow` suppression tests. |
+| `tests/rule_evaluation/` | Focused rule diagnostic, threshold, and `-- safe-migrate: ignore(<id>)` suppression tests. |
 | `tests/` (top-level suites) | Cross-cutting behavioral suites (cascade closures, transaction/savepoint lifecycle, multi-file chains, lock predictions, reversibility, CLI/API contracts, grammar coverage, and property invariants). |
 | `tests/live_differential_harness/` and `tests/live_*.rs` | `#[ignore]` live PostgreSQL 14–18 differential, catalog-sync, lock-mode, and encryption integration tests. |
 | `live_tests/` | Offline end-to-end SQL fixtures verified against `live_tests/.safe-migrate.cache`. |

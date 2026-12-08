@@ -230,10 +230,7 @@ impl AnalysisState {
             && self.database_default_tablespace.as_deref() != Some(tablespace.as_str())
             && !self.local.created_tablespaces.contains(tablespace)
         {
-            return MutationResult::conflict(format!(
-                "tablespace '{}' does not exist",
-                tablespace
-            ));
+            return MutationResult::conflict(format!("tablespace '{}' does not exist", tablespace));
         }
         // Wave 4: ADD CONSTRAINT ... UNIQUE NULLS NOT DISTINCT requires PostgreSQL 15+
         if let AlterTableActionMutation::AddUniqueConstraint {
@@ -249,7 +246,10 @@ impl AnalysisState {
         }
         // Wave 4: ALTER TABLE <partitioned> SET ACCESS METHOD requires PostgreSQL 17+
         if partitioned
-            && matches!(alter.action, AlterTableActionMutation::SetAccessMethod { .. })
+            && matches!(
+                alter.action,
+                AlterTableActionMutation::SetAccessMethod { .. }
+            )
             && let Some(version) = self.pg_version().num()
             && version < 170_000
         {
@@ -313,13 +313,12 @@ impl AnalysisState {
             let is_member = self
                 .present_role(&self.local.current_role)
                 .is_some_and(|r| {
-                    r.member_of.iter().any(|m| m.name.eq_ignore_ascii_case(&rel.owner.name))
+                    r.member_of
+                        .iter()
+                        .any(|m| m.name.eq_ignore_ascii_case(&rel.owner.name))
                 });
             if !is_super && !is_member {
-                return MutationResult::conflict(format!(
-                    "must be owner of table '{}'",
-                    alter.id
-                ));
+                return MutationResult::conflict(format!("must be owner of table '{}'", alter.id));
             }
         }
         // QA-04: Validate unknown data type on ADD COLUMN when baseline is available.
@@ -335,11 +334,15 @@ impl AnalysisState {
                 None => (None, bare.trim_matches('"')),
             };
             let is_row_type = if let Some(s) = sch_opt {
-                self.local.relations.contains_key(&ObjectId::new(s, rel_name))
+                self.local
+                    .relations
+                    .contains_key(&ObjectId::new(s, rel_name))
             } else {
                 self.local.search_path.iter().any(|e| {
                     e.name().is_some_and(|s| {
-                        self.local.relations.contains_key(&ObjectId::new(s, rel_name))
+                        self.local
+                            .relations
+                            .contains_key(&ObjectId::new(s, rel_name))
                     })
                 })
             };
@@ -373,11 +376,12 @@ impl AnalysisState {
             && let Some(old_raw) = col_state.data_type.as_deref()
         {
             let norm = |raw: &str| -> String {
-                let c = crate::_internal::analysis::resolver::Resolver::normalize_function_arg_type(
-                    raw,
-                    self.builtin_types(),
-                )
-                .render();
+                let c =
+                    crate::_internal::analysis::resolver::Resolver::normalize_function_arg_type(
+                        raw,
+                        self.builtin_types(),
+                    )
+                    .render();
                 let base = self.unwrap_domain_to_base(c);
                 base.strip_prefix("pg_catalog.")
                     .unwrap_or(&base)
@@ -444,13 +448,25 @@ impl AnalysisState {
                     | "real"
                     | "float8"
                     | "double precision"
-            )) || (matches!(old_b.as_str(), "int2" | "smallint" | "int4" | "integer" | "int" | "int8" | "bigint")
-                && matches!(new_b.as_str(), "bool" | "boolean"))
-                || (old_b == "interval" && matches!(new_b.as_str(), "timetz" | "time with time zone"))
+            )) || (matches!(
+                old_b.as_str(),
+                "int2" | "smallint" | "int4" | "integer" | "int" | "int8" | "bigint"
+            ) && matches!(new_b.as_str(), "bool" | "boolean"))
+                || (old_b == "interval"
+                    && matches!(new_b.as_str(), "timetz" | "time with time zone"))
                 || (matches!(old_b.as_str(), "time" | "time without time zone")
-                    && matches!(new_b.as_str(), "timestamp" | "timestamp without time zone" | "timestamptz" | "timestamp with time zone"))
+                    && matches!(
+                        new_b.as_str(),
+                        "timestamp"
+                            | "timestamp without time zone"
+                            | "timestamptz"
+                            | "timestamp with time zone"
+                    ))
                 || (matches!(old_b.as_str(), "timetz" | "time with time zone")
-                    && matches!(new_b.as_str(), "interval" | "timestamptz" | "timestamp with time zone"));
+                    && matches!(
+                        new_b.as_str(),
+                        "interval" | "timestamptz" | "timestamp with time zone"
+                    ));
             let target_is_enum = self
                 .resolve_type_reference(ty)
                 .and_then(|tid| self.local.types.get(&tid))
@@ -461,8 +477,8 @@ impl AnalysisState {
                             if matches!(ts.kind, crate::_internal::model::types::TypeKind::Enum { .. })
                     )
                 });
-            let non_auto_castable =
-                old_b != new_b && (text_src && (non_text_target || target_is_enum) || incompatible_non_text);
+            let non_auto_castable = old_b != new_b
+                && (text_src && (non_text_target || target_is_enum) || incompatible_non_text);
             if !*has_using && non_auto_castable {
                 return MutationResult::conflict(format!(
                     "column '{}' cannot be cast automatically to type '{}'; specify a USING expression",
@@ -504,7 +520,12 @@ impl AnalysisState {
                     .as_deref()
                     .unwrap_or("btree")
                     .to_ascii_lowercase();
-                if am == "btree" && matches!(new_base, "json" | "point" | "box" | "circle" | "polygon" | "path" | "line" | "lseg") {
+                if am == "btree"
+                    && matches!(
+                        new_base,
+                        "json" | "point" | "box" | "circle" | "polygon" | "path" | "line" | "lseg"
+                    )
+                {
                     return MutationResult::conflict(format!(
                         "data type {ty} has no default operator class for access method \"btree\""
                     ));
@@ -512,10 +533,28 @@ impl AnalysisState {
                 if am == "gin"
                     && matches!(
                         new_base,
-                        "json" | "text" | "varchar" | "character varying" | "bpchar" | "char"
-                            | "smallint" | "int2" | "integer" | "int4" | "int" | "bigint" | "int8"
-                            | "real" | "float4" | "double precision" | "float8" | "boolean"
-                            | "bool" | "date" | "uuid" | "bytea"
+                        "json"
+                            | "text"
+                            | "varchar"
+                            | "character varying"
+                            | "bpchar"
+                            | "char"
+                            | "smallint"
+                            | "int2"
+                            | "integer"
+                            | "int4"
+                            | "int"
+                            | "bigint"
+                            | "int8"
+                            | "real"
+                            | "float4"
+                            | "double precision"
+                            | "float8"
+                            | "boolean"
+                            | "bool"
+                            | "date"
+                            | "uuid"
+                            | "bytea"
                     )
                 {
                     return MutationResult::conflict(format!(
@@ -525,11 +564,18 @@ impl AnalysisState {
             }
         }
         // ERR-9: Reject provably uncastable literal DEFAULT values on ADD COLUMN / SET DEFAULT.
-        let check_default_literal = |ty_raw: &str, expr: &crate::_internal::analysis::expr_ir::ExprIr| -> Option<MutationResult> {
+        let check_default_literal = |ty_raw: &str,
+                                     expr: &crate::_internal::analysis::expr_ir::ExprIr|
+         -> Option<MutationResult> {
             let (lit, effective_ty) = match expr {
                 crate::_internal::analysis::expr_ir::ExprIr::Literal(lit) => (lit.as_str(), ty_raw),
-                crate::_internal::analysis::expr_ir::ExprIr::Cast { expr: inner, target_type } => {
-                    if let crate::_internal::analysis::expr_ir::ExprIr::Literal(lit) = inner.as_ref() {
+                crate::_internal::analysis::expr_ir::ExprIr::Cast {
+                    expr: inner,
+                    target_type,
+                } => {
+                    if let crate::_internal::analysis::expr_ir::ExprIr::Literal(lit) =
+                        inner.as_ref()
+                    {
                         (lit.as_str(), target_type.as_str())
                     } else {
                         return None;
@@ -542,16 +588,18 @@ impl AnalysisState {
             if trimmed.eq_ignore_ascii_case("null") {
                 return None;
             }
-            let unquoted = if trimmed.starts_with('\'') && trimmed.ends_with('\'') && trimmed.len() >= 2 {
-                &trimmed[1..trimmed.len() - 1]
-            } else {
-                return None;
-            };
-            let canon = crate::_internal::analysis::resolver::Resolver::normalize_function_arg_type(
-                ty_raw,
-                self.builtin_types(),
-            )
-            .render();
+            let unquoted =
+                if trimmed.starts_with('\'') && trimmed.ends_with('\'') && trimmed.len() >= 2 {
+                    &trimmed[1..trimmed.len() - 1]
+                } else {
+                    return None;
+                };
+            let canon =
+                crate::_internal::analysis::resolver::Resolver::normalize_function_arg_type(
+                    ty_raw,
+                    self.builtin_types(),
+                )
+                .render();
             let base = self.unwrap_domain_to_base(canon);
             let short = base
                 .strip_prefix("pg_catalog.")
@@ -570,21 +618,46 @@ impl AnalysisState {
                     !matches!(u.as_str(), "nan" | "infinity" | "-infinity" | "+infinity")
                         && u.parse::<f64>().is_err()
                 }
-                "bool" | "boolean" => crate::_internal::analysis::settings::parse_guc_boolean(unquoted.trim()).is_none(),
+                "bool" | "boolean" => {
+                    crate::_internal::analysis::settings::parse_guc_boolean(unquoted.trim())
+                        .is_none()
+                }
                 "uuid" => {
-                    let hex: String = unquoted.chars().filter(|c| *c != '-' && *c != '{' && *c != '}').collect();
+                    let hex: String = unquoted
+                        .chars()
+                        .filter(|c| *c != '-' && *c != '{' && *c != '}')
+                        .collect();
                     hex.len() != 32 || !hex.chars().all(|c| c.is_ascii_hexdigit())
                 }
                 "json" | "jsonb" => serde_json::from_str::<serde_json::Value>(unquoted).is_err(),
                 "date" => {
                     let u = unquoted.trim().to_ascii_lowercase();
-                    !matches!(u.as_str(), "now" | "today" | "tomorrow" | "yesterday" | "epoch" | "infinity" | "-infinity")
-                        && !u.chars().any(|c| c.is_ascii_digit())
+                    !matches!(
+                        u.as_str(),
+                        "now"
+                            | "today"
+                            | "tomorrow"
+                            | "yesterday"
+                            | "epoch"
+                            | "infinity"
+                            | "-infinity"
+                    ) && !u.chars().any(|c| c.is_ascii_digit())
                 }
-                "timestamp" | "timestamp without time zone" | "timestamptz" | "timestamp with time zone" => {
+                "timestamp"
+                | "timestamp without time zone"
+                | "timestamptz"
+                | "timestamp with time zone" => {
                     let u = unquoted.trim().to_ascii_lowercase();
-                    !matches!(u.as_str(), "now" | "today" | "tomorrow" | "yesterday" | "epoch" | "infinity" | "-infinity")
-                        && !u.chars().any(|c| c.is_ascii_digit())
+                    !matches!(
+                        u.as_str(),
+                        "now"
+                            | "today"
+                            | "tomorrow"
+                            | "yesterday"
+                            | "epoch"
+                            | "infinity"
+                            | "-infinity"
+                    ) && !u.chars().any(|c| c.is_ascii_digit())
                 }
                 _ => false,
             };
@@ -1314,8 +1387,10 @@ impl AnalysisState {
                     );
                 }
                 if !*cascade
-                    && let Some(constraint) =
-                        self.local.constraints.get(&(alter.id.clone(), name.clone()))
+                    && let Some(constraint) = self
+                        .local
+                        .constraints
+                        .get(&(alter.id.clone(), name.clone()))
                     && matches!(
                         constraint.kind,
                         ConstraintKind::PrimaryKey | ConstraintKind::Unique
@@ -1333,7 +1408,8 @@ impl AnalysisState {
                                 columns,
                                 ..
                             } if self.dependency_edge_is_current(e)
-                                && self.local.graph.resolve_rename(&e.dependent) == &resolved_table
+                                && self.local.graph.resolve_rename(&e.dependent)
+                                    == &resolved_table
                                 && constraint_name == name =>
                             {
                                 Some(columns.iter().cloned())
@@ -1753,7 +1829,9 @@ impl AnalysisState {
                     None => (None, name.trim().trim_matches('"')),
                 };
                 let bare = bare_raw.to_ascii_lowercase();
-                if bare == "nextval" && schema_opt.is_none_or(|s| s.eq_ignore_ascii_case("pg_catalog")) {
+                if bare == "nextval"
+                    && schema_opt.is_none_or(|s| s.eq_ignore_ascii_case("pg_catalog"))
+                {
                     let seq_lit = args.first().and_then(|arg| match arg {
                         ExprIr::Literal(lit) => Some(lit.as_str()),
                         ExprIr::Cast { expr, .. } => match expr.as_ref() {
@@ -1766,7 +1844,9 @@ impl AnalysisState {
                         let raw_seq = lit.trim().trim_matches('\'').trim();
                         if !raw_seq.is_empty() {
                             let (seq_sch, seq_name) = match raw_seq.rsplit_once('.') {
-                                Some((s, n)) => (Some(s.trim().trim_matches('"')), n.trim().trim_matches('"')),
+                                Some((s, n)) => {
+                                    (Some(s.trim().trim_matches('"')), n.trim().trim_matches('"'))
+                                }
                                 None => (None, raw_seq.trim_matches('"')),
                             };
                             let resolved_id = if let Some(s) = seq_sch {
@@ -1803,18 +1883,48 @@ impl AnalysisState {
                 if self.database_default_tablespace.is_some() && !bare.starts_with('<') {
                     let is_sql_special = matches!(
                         bare.as_str(),
-                        "coalesce" | "nullif" | "greatest" | "least"
-                            | "current_timestamp" | "current_date" | "current_time"
-                            | "localtime" | "localtimestamp" | "current_user"
-                            | "session_user" | "user" | "current_role"
-                            | "current_catalog" | "current_schema"
-                            | "extract" | "overlay" | "position" | "substring" | "trim"
-                            | "array" | "row" | "cast"
-                            | "json" | "json_object" | "json_array" | "json_scalar"
-                            | "json_serialize" | "json_value" | "json_query" | "json_exists"
-                            | "xmlconcat" | "xmlelement" | "xmlforest" | "xmlpi"
-                            | "xmlroot" | "xmlexists" | "xmlparse" | "xmlserialize"
-                            | "gen_random_uuid" | "uuidv4" | "uuidv7"
+                        "coalesce"
+                            | "nullif"
+                            | "greatest"
+                            | "least"
+                            | "current_timestamp"
+                            | "current_date"
+                            | "current_time"
+                            | "localtime"
+                            | "localtimestamp"
+                            | "current_user"
+                            | "session_user"
+                            | "user"
+                            | "current_role"
+                            | "current_catalog"
+                            | "current_schema"
+                            | "extract"
+                            | "overlay"
+                            | "position"
+                            | "substring"
+                            | "trim"
+                            | "array"
+                            | "row"
+                            | "cast"
+                            | "json"
+                            | "json_object"
+                            | "json_array"
+                            | "json_scalar"
+                            | "json_serialize"
+                            | "json_value"
+                            | "json_query"
+                            | "json_exists"
+                            | "xmlconcat"
+                            | "xmlelement"
+                            | "xmlforest"
+                            | "xmlpi"
+                            | "xmlroot"
+                            | "xmlexists"
+                            | "xmlparse"
+                            | "xmlserialize"
+                            | "gen_random_uuid"
+                            | "uuidv4"
+                            | "uuidv7"
                     );
                     let is_builtin = crate::_internal::model::builtin_routine::is_builtin_pg_catalog_routine_for_version(
                         &bare,
@@ -1857,7 +1967,8 @@ impl AnalysisState {
                 bound,
             } => {
                 if let Some(bound_str) = bound.as_deref()
-                    && let Err(err) = self.validate_partition_bound_for_parent(&alter.id, child, bound_str)
+                    && let Err(err) =
+                        self.validate_partition_bound_for_parent(&alter.id, child, bound_str)
                 {
                     return Some(err);
                 }

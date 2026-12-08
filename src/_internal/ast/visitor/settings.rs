@@ -141,8 +141,10 @@ impl AstVisitor {
                             .first_token()
                             .map(|token| token.text().to_string())
                             .unwrap_or_default(),
-                        ast::ConfigValue::Literal(literal) => Self::resolve_string_literal(&literal)
-                            .unwrap_or_else(|| literal.syntax().text().to_string()),
+                        ast::ConfigValue::Literal(literal) => {
+                            Self::resolve_string_literal(&literal)
+                                .unwrap_or_else(|| literal.syntax().text().to_string())
+                        }
                         ast::ConfigValue::PrefixExpr(expr) => expr.syntax().text().to_string(),
                     };
                     TimeoutSettingValue::Milliseconds(u64::from(Self::is_utc_timezone(&raw)))
@@ -199,7 +201,13 @@ impl AstVisitor {
         let ast::Expr::CallExpr(call) = targets[0].expr()? else {
             return None;
         };
-        let fn_name = call.expr()?.syntax().text().to_string().trim().to_ascii_lowercase();
+        let fn_name = call
+            .expr()?
+            .syntax()
+            .text()
+            .to_string()
+            .trim()
+            .to_ascii_lowercase();
         if fn_name != "set_config" && fn_name != "pg_catalog.set_config" {
             return None;
         }
@@ -256,7 +264,8 @@ impl AstVisitor {
                 })
             }
             "check_function_bodies" => {
-                let value = match crate::_internal::analysis::settings::parse_guc_boolean(&val_str) {
+                let value = match crate::_internal::analysis::settings::parse_guc_boolean(&val_str)
+                {
                     Some(b) => TimeoutSettingValue::Milliseconds(u64::from(b)),
                     None => TimeoutSettingValue::Invalid(
                         "parameter \"check_function_bodies\" requires a Boolean value".to_string(),
@@ -270,7 +279,9 @@ impl AstVisitor {
             }
             "timezone" | "time zone" => Some(StatementFact::SetTimeout {
                 setting: TimeoutSetting::TimeZone,
-                value: TimeoutSettingValue::Milliseconds(u64::from(Self::is_utc_timezone(&val_str))),
+                value: TimeoutSettingValue::Milliseconds(u64::from(Self::is_utc_timezone(
+                    &val_str,
+                ))),
                 local,
             }),
             _ => None,

@@ -285,7 +285,8 @@ impl AnalysisState {
             Mutation::CommentOnColumn { target, column } => {
                 match self.relation_lookup(target, |_| true) {
                     ObjectLookup::Present => {
-                        if let Some(RelationOverlay::Present(rel)) = self.local.relations.get(target)
+                        if let Some(RelationOverlay::Present(rel)) =
+                            self.local.relations.get(target)
                             && rel.columns_complete
                             && !rel.columns.is_empty()
                             && !rel.has_column(column)

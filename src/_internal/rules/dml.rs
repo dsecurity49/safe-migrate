@@ -384,10 +384,7 @@ impl Rule for UnindexedDmlScanRule {
             s
         });
         let col_is_sargable = |col: &str| -> bool {
-            pred_set.contains(col)
-                && sargable_cols
-                    .as_ref()
-                    .is_none_or(|s| s.contains(col))
+            pred_set.contains(col) && sargable_cols.as_ref().is_none_or(|s| s.contains(col))
         };
 
         let mut supported_index_cols: HashSet<String> = HashSet::new();
@@ -436,9 +433,11 @@ impl Rule for UnindexedDmlScanRule {
                 fn has_fn_call(e: &crate::_internal::analysis::expr_ir::ExprIr) -> bool {
                     match e {
                         crate::_internal::analysis::expr_ir::ExprIr::FunctionCall { .. } => true,
-                        crate::_internal::analysis::expr_ir::ExprIr::BinaryOp { left, right, .. } => {
-                            has_fn_call(left) || has_fn_call(right)
-                        }
+                        crate::_internal::analysis::expr_ir::ExprIr::BinaryOp {
+                            left,
+                            right,
+                            ..
+                        } => has_fn_call(left) || has_fn_call(right),
                         crate::_internal::analysis::expr_ir::ExprIr::UnaryOp { expr, .. }
                         | crate::_internal::analysis::expr_ir::ExprIr::Cast { expr, .. } => {
                             has_fn_call(expr)
