@@ -7,37 +7,32 @@ notes are available on the
 
 ## v0.15.0 — 2026-12-08
 
-- Expanded security, RLS, role, and operational rules: flags `DISABLE ROW LEVEL
-  SECURITY`, `ENABLE ROW LEVEL SECURITY` without policies, `DROP POLICY` on
-  RLS-enabled tables, `ALTER POLICY ... USING (false)`, `ALTER DEFAULT
-  PRIVILEGES ... TO PUBLIC`, `SUPERUSER`/`BYPASSRLS` role creation or grants,
-  high-privilege predefined role grants (`pg_execute_server_program`,
-  `pg_write_server_files`), `REVOKE ALL ON SCHEMA public FROM PUBLIC`,
-  `autovacuum_enabled = false`, `SET STATISTICS 0`, `IMMUTABLE` function body
-  replacement, and `TRUNCATE ... CASCADE` child locks.
-- Expanded static PostgreSQL 14–18 catalog and constraint validation: domain
-  `CHECK`/`NOT NULL` rewrites on `ADD COLUMN`, default-partition `ACCESS
-  EXCLUSIVE` locks on `CREATE TABLE ... PARTITION OF`, partition bound overlap/
-  strategy/range checks, `CHECK` subquery/`DEFERRABLE`/`NO INHERIT` and
-  non-FK `ALTER CONSTRAINT` rejections, `WITH (...)` reloptions and tablespaces
-  on tables/indexes/matviews, `ADD COLUMN` unknown types and `DEFAULT`
-  expression checks (`nextval`, unknown functions, column refs, subqueries),
-  `ALTER COLUMN TYPE` default-cast and index operator-class checks, `COMMENT ON`
-  column/schema/type checks, and PG 14–18 version gates (`NULLS NOT DISTINCT`,
-  publication column lists/row filters, `MERGE ... RETURNING`, partitioned
+- Modeled `INSERT`, `UPDATE`, `DELETE`, and `MERGE` statements (including CTEs)
+  with catalog precondition checks and DML risk rules (`unbounded-dml`,
+  `unindexed-dml-scan`, and `unindexed-fk-cascade-scan`), catching full-table
+  scans hidden behind expression indexes, casts, or function wrappers.
+- Modeled `USER`/`GROUP` role aliases, all 22 `GRANT`/`REVOKE` privilege
+  families, `ALTER DEFAULT PRIVILEGES`, `REASSIGN OWNED` and `DROP OWNED`,
+  `ALTER POLICY`, and `CREATE`/`ALTER`/`DROP RULE`, along with RLS lockout and
+  exposure checks (`ENABLE`/`DISABLE ROW LEVEL SECURITY`, `DROP POLICY`,
+  `ALTER POLICY ... USING (false)`) and high-privilege role/grant guards.
+- Added `CREATE`/`DROP ACCESS METHOD`, `CREATE`/`ALTER`/`DROP TABLESPACE`,
+  `CLUSTER`, `CREATE`/`ALTER`/`DROP EVENT TRIGGER`, trigger dependency tracking,
+  and `ALTER SYSTEM`, plus operational rules for `autovacuum_enabled = false`,
+  `SET STATISTICS 0`, `IMMUTABLE` function body replacement, and
+  `TRUNCATE ... CASCADE` child locks.
+- Expanded PostgreSQL 14–18 differential validation across table rewrites
+  (domain `CHECK`/`NOT NULL` defaults, binary-coercible `text`/`citext` and
+  `cidr`/`inet` casts, UTC `timestamp`/`timestamptz`, `STABLE` built-in
+  defaults), default-partition locks, `WITH (...)` reloptions, `DEFAULT` and
+  `ALTER COLUMN TYPE` checks, and version gates (`NULLS NOT DISTINCT`,
+  publication column lists and row filters, `MERGE ... RETURNING`, partitioned
   `SET ACCESS METHOD`, `uuidv4()`/`uuidv7()`, `NOT ENFORCED`, virtual generated
-  columns, `WITHOUT OVERLAPS`).
-- Fixed false positives across `DROP TABLE` on partitioned tables, `DROP COLUMN`
-  on unreferenced primary keys, `DROP ROLE` after `REVOKE ALL`, `LOCK TABLE` on
-  views, `DROP TRIGGER/POLICY IF EXISTS` on missing tables, `DROP EXTENSION
-  citext CASCADE`, `text <-> citext` and `cidr -> inet` binary-coercible casts,
-  UTC `timestamp <-> timestamptz`, `SET ACCESS METHOD heap` no-ops, SQL
-  `interval` field qualifiers, `STABLE` `pg_backend_pid()`/`pg_current_xact_id()`,
-  `set_config('lock_timeout', ...)`, and broken-pipe (`SIGPIPE`) handling in
-  `safe-migrate rules`.
-- Extended Cache V12 to `V12.2` (`CacheExtensionV12_2` storing FK cascade maps,
-  trigger timing/events, `database_default_tablespace`, and policy commands)
-  while remaining backward-compatible with `V12.0` and `V12.1` caches.
+  columns, and `WITHOUT OVERLAPS`).
+- Extended Cache V12 to `V12.2` with FK cascade maps, trigger timing/events,
+  default tablespace, and policy commands while remaining compatible with
+  `V12.0` and `V12.1` caches, fixed broken-pipe handling in `safe-migrate rules`,
+  and updated `serde_json` and workspace dependencies to clear `cargo audit`.
 
 ## v0.14.0 — 2026-11-26
 
