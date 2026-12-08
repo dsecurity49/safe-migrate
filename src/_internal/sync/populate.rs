@@ -134,6 +134,7 @@ pub(super) fn populate_cache_from_client(
         relation.triggers.extend(decoration.triggers);
         relation.policies.extend(decoration.policies);
         relation.policy_commands.extend(decoration.policy_commands);
+        relation.policy_columns.extend(decoration.policy_columns);
         relation.rules.extend(decoration.rules);
     }
     for grant in relation_grants {

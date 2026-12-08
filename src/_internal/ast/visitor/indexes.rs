@@ -146,7 +146,7 @@ impl AstVisitor {
             .into_iter()
             .flat_map(|items| items.partition_items())
             .filter_map(|item| match item.expr() {
-                Some(ast::Expr::NameRef(name)) => Some(Self::resolve_identifier_token(name.text())),
+                Some(ast::Expr::NameRef(name)) => Some(Self::resolve_name_ref(&name)),
                 _ => None,
             })
             .collect();
@@ -175,7 +175,7 @@ impl AstVisitor {
             expression = Self::strip_index_key_wrappers(expression);
             match expression {
                 Some(ast::Expr::NameRef(name)) => {
-                    key_columns.push(Self::resolve_identifier_token(name.text()));
+                    key_columns.push(Self::resolve_name_ref(&name));
                     key_expressions.push(None);
                 }
                 Some(expr) => key_expressions.push(Some(

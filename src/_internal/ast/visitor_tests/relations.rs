@@ -1132,6 +1132,7 @@ fn squawk_264_alter_constraint_and_using_wrappers_preserve_facts() {
                     column,
                     ty,
                     has_using: true,
+                    ..
                 }] if column == "payload" && ty == "jsonb"
             )
     ));

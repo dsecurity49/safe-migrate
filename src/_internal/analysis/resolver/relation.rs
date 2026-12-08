@@ -493,10 +493,12 @@ impl Resolver {
                     column,
                     ty,
                     has_using,
+                    using_is_identity_cast,
                 } => AlterTableActionMutation::SetType {
                     column: column.clone(),
                     ty: ty.clone(),
                     has_using: *has_using,
+                    using_is_identity_cast: *using_is_identity_cast,
                 },
                 AlterTableActionFact::SetDefault { column, default } => {
                     AlterTableActionMutation::SetDefault {

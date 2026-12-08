@@ -408,9 +408,25 @@ impl SafeMigrateEngine {
         // analysis path funnels through here, so the fact is applied once
         // rather than by each caller.
         state.set_target_database(self.config.target_database().map(str::to_owned));
+        if original_sql.starts_with('\u{FEFF}') {
+            return Err(vec![
+                "syntax error at or near UTF-8 BOM (\u{FEFF})".to_string(),
+            ]);
+        }
         let errors: Vec<String> = parsed.errors().iter().map(|e| e.to_string()).collect();
         if !errors.is_empty() {
             return Err(errors);
+        }
+        for node in parsed.tree().syntax().descendants() {
+            if matches!(
+                node.kind(),
+                SyntaxKind::MERGE_PARTITIONS | SyntaxKind::SPLIT_PARTITION
+            ) {
+                return Err(vec![
+                    "syntax error: MERGE PARTITIONS / SPLIT PARTITION is not supported in PostgreSQL 14-18"
+                        .to_string(),
+                ]);
+            }
         }
 
         let mut all_violations = Vec::new();
@@ -496,11 +512,100 @@ impl SafeMigrateEngine {
             let mut statement_violations = Vec::new();
             let mut statement_warned_keys = HashSet::new();
             let mut fallback_source_range: Option<squawk_rowan::TextRange> = None;
-            let mut mutations = match AstVisitor::extract(&stmt) {
-                Some(fact) => Resolver::resolve(&fact, state),
-                None => vec![Mutation::Opaque(
-                    crate::_internal::analysis::mutations::OpaqueMutation::UnsupportedStatement,
-                )],
+            // Syntax-level PostgreSQL version gates for options not carried in typed mutations.
+            let syntax_version_conflict: Option<String> = state.pg_version().num().and_then(|ver| {
+                match &stmt {
+                    squawk_syntax::ast::Stmt::Vacuum(v) if ver < 160_000 => {
+                        let has_process_main = v.vacuum_option_list().is_some_and(|opts| {
+                            opts.syntax()
+                                .text()
+                                .to_string()
+                                .to_ascii_uppercase()
+                                .contains("PROCESS_MAIN")
+                        });
+                        has_process_main.then(|| {
+                            format!("VACUUM (PROCESS_MAIN) requires PostgreSQL 16 or later, but the baseline reports {ver}")
+                        })
+                    }
+                    squawk_syntax::ast::Stmt::Copy(c) if ver < 170_000 => {
+                        let has_on_error = c.copy_option_list().is_some_and(|opts| {
+                            opts.syntax()
+                                .text()
+                                .to_string()
+                                .to_ascii_uppercase()
+                                .contains("ON_ERROR")
+                        });
+                        has_on_error.then(|| {
+                            format!("COPY ... ON_ERROR requires PostgreSQL 17 or later, but the baseline reports {ver}")
+                        })
+                    }
+                    squawk_syntax::ast::Stmt::Insert(_)
+                    | squawk_syntax::ast::Stmt::Update(_)
+                    | squawk_syntax::ast::Stmt::Delete(_)
+                    | squawk_syntax::ast::Stmt::Merge(_)
+                        if ver < 180_000 =>
+                    {
+                        let uses_old_new_returning = stmt.syntax().descendants().any(|n| {
+                            if let Some(rc) = squawk_syntax::ast::ReturningClause::cast(n) {
+                                if rc.returning_option_list().is_some() {
+                                    return true;
+                                }
+                                let txt = rc.syntax().text().to_string().to_ascii_lowercase();
+                                txt.contains(" old.") || txt.contains("(old.") || txt.contains(",old.")
+                                    || txt.contains(" new.") || txt.contains("(new.") || txt.contains(",new.")
+                            } else {
+                                false
+                            }
+                        });
+                        uses_old_new_returning.then(|| {
+                            format!("RETURNING OLD / NEW requires PostgreSQL 18 or later, but the baseline reports {ver}")
+                        })
+                    }
+                    _ => None,
+                }
+            });
+            if let Some(reason) = syntax_version_conflict {
+                if !self.config.is_rule_disabled("chain-conflict") {
+                    let suppressed = stmt_ignores.contains_key("chain-conflict")
+                        || file_ignores.contains_key("chain-conflict");
+                    if !suppressed || !self.config.allow_inline_suppressions {
+                        all_violations.push(crate::_internal::report::violations::Violation {
+                            source_range: Some(stmt.syntax().text_range()),
+                            rule_id: "chain-conflict",
+                            object_kind: crate::_internal::report::violations::ObjectKind::Database,
+                            object_name: filename.to_string(),
+                            tier: crate::_internal::report::violations::ViolationTier::Tier1,
+                            reason,
+                            recipe: "Upgrade the target PostgreSQL version or rewrite the statement using syntax supported by the baseline version.",
+                            dedup_key: None,
+                            sql: Some(stmt_text.to_string()),
+                        });
+                    }
+                }
+                continue;
+            }
+            let mut mutations = if let squawk_syntax::ast::Stmt::CreateSchema(cs) = &stmt
+                && cs.schema_elements().next().is_some()
+            {
+                let facts = AstVisitor::extract_create_schema_facts(cs);
+                if facts.is_empty() {
+                    vec![Mutation::Opaque(
+                        crate::_internal::analysis::mutations::OpaqueMutation::UnsupportedStatement,
+                    )]
+                } else {
+                    let mut ms = Vec::new();
+                    for fact in &facts {
+                        ms.extend(Resolver::resolve(fact, state));
+                    }
+                    ms
+                }
+            } else {
+                match AstVisitor::extract(&stmt) {
+                    Some(fact) => Resolver::resolve(&fact, state),
+                    None => vec![Mutation::Opaque(
+                        crate::_internal::analysis::mutations::OpaqueMutation::UnsupportedStatement,
+                    )],
+                }
             };
             if squawk_linter::analyze::possibly_slow_stmt(&stmt) {
                 // Name the object the statement acts on. Diagnostic mutations

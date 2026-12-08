@@ -391,6 +391,12 @@ impl AnalysisState {
                 }
             }
 
+            if let Some(RelationOverlay::Present(rel)) = self.local.relations.get(&resolved_table)
+                && rel.policy_columns.values().any(|cols| cols.contains(name))
+            {
+                known_dependency = true;
+            }
+
             if known_dependency && !cascade {
                 return Err(MutationResult::conflict(format!(
                     "column '{}.{}' has dependent objects; use CASCADE",

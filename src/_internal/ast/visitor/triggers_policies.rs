@@ -94,10 +94,13 @@ impl AstVisitor {
         };
 
         let roles = Self::extract_policy_roles(node.policy_roles());
-        let using_columns = Self::extract_policy_expr_columns(
-            node.using_expr_clause().and_then(|u| u.expr()),
-            &table,
-        );
+        let using_expr = node.using_expr_clause().and_then(|u| u.expr());
+        let using_always_true = using_expr.as_ref().is_some_and(|expr| {
+            let text = expr.syntax().text().to_string();
+            let trimmed = text.trim().trim_matches(|c| c == '(' || c == ')').trim();
+            trimmed.eq_ignore_ascii_case("true")
+        });
+        let using_columns = Self::extract_policy_expr_columns(using_expr, &table);
         let check_columns = Self::extract_policy_expr_columns(
             node.with_check_expr_clause().and_then(|c| c.expr()),
             &table,
@@ -111,6 +114,7 @@ impl AstVisitor {
             roles,
             using_columns,
             check_columns,
+            using_always_true,
             semantics_complete,
         })
     }
@@ -137,6 +141,11 @@ impl AstVisitor {
                     let trimmed = text.trim().trim_matches(|c| c == '(' || c == ')').trim();
                     trimmed.eq_ignore_ascii_case("false")
                 });
+                let using_always_true = using_expr.as_ref().is_some_and(|expr| {
+                    let text = expr.syntax().text().to_string();
+                    let trimmed = text.trim().trim_matches(|c| c == '(' || c == ')').trim();
+                    trimmed.eq_ignore_ascii_case("true")
+                });
                 let using_columns = Self::extract_policy_expr_columns(using_expr, &table);
                 let check_columns = Self::extract_policy_expr_columns(
                     to.with_check_expr_clause().and_then(|c| c.expr()),
@@ -147,6 +156,7 @@ impl AstVisitor {
                     using_columns,
                     check_columns,
                     using_always_false,
+                    using_always_true,
                 }
             }
         };
@@ -269,6 +279,9 @@ impl AstVisitor {
                 timing_event_mask |= TriggerState::MASK_INSTEAD_OF;
             }
             Some(ast::Timing::TimingAfter(_)) | None => {}
+        }
+        if node.referencing().is_some() {
+            timing_event_mask |= TriggerState::MASK_TRANSITION_TABLES;
         }
         let mut update_of_columns = Vec::new();
         if let Some(ev_list) = node.trigger_event_list() {

@@ -56,6 +56,7 @@ impl TriggerState {
     pub(crate) const MASK_UPDATE: u8 = 1 << 3;
     pub(crate) const MASK_DELETE: u8 = 1 << 4;
     pub(crate) const MASK_TRUNCATE: u8 = 1 << 5;
+    pub(crate) const MASK_TRANSITION_TABLES: u8 = 1 << 6;
     pub(crate) const MASK_KNOWN: u8 = 1 << 7;
 
     pub(crate) fn fires_in_default_session(&self) -> bool {

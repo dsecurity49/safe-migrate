@@ -922,4 +922,244 @@ mod state_machine_guards_tests {
             );
         }
     }
+
+    #[test]
+    fn pg18_named_not_null_not_valid_and_partitioned_not_valid_fk_succeed() {
+        let engine = setup_engine();
+        let mut cache = crate::common::synced_cache();
+        cache.pg_version_num = Some(180_000);
+        let mut state = AnalysisState::with_baseline(cache, true);
+
+        let sql = "
+            SET lock_timeout = '5s';
+            CREATE TABLE t_nn (id int, label text);
+            ALTER TABLE t_nn ADD CONSTRAINT nn_label NOT NULL label NOT VALID;
+            ALTER TABLE t_nn VALIDATE CONSTRAINT nn_label;
+            CREATE TABLE t_parent (id int PRIMARY KEY);
+            CREATE TABLE t_part (id int, dt date) PARTITION BY RANGE (dt);
+            ALTER TABLE t_part ADD CONSTRAINT fk_part FOREIGN KEY (id) REFERENCES t_parent(id) NOT VALID;
+        ";
+        let v = engine.analyze(sql, &mut state).unwrap();
+        assert!(
+            !v.iter().any(|viol| viol.rule_id == "chain-conflict"),
+            "PG18 named NOT NULL NOT VALID + VALIDATE and partitioned NOT VALID FK must not conflict: {v:?}"
+        );
+    }
+
+    #[test]
+    fn binary_coercible_identity_using_bit_to_varbit_and_same_domain_skip_rewrite() {
+        let engine = setup_engine();
+        let mut cache = crate::common::synced_cache();
+        let tid = object_id("public", "big_types");
+        let mut rel = RelationState::new(
+            tid.clone(),
+            object_id("public", "postgres"),
+            0,
+            Some(250_000),
+            RelationKind::Table,
+            Persistence::Permanent,
+            0,
+        );
+        for (col, ty) in [
+            ("c_vc", "character varying(20)"),
+            ("c_bit", "bit(4)"),
+            ("c_dom", "public.pos_int"),
+        ] {
+            rel.apply_column_action(
+                &safe_migrate::_internal::model::relation::ColumnAction::Add {
+                    name: col.to_string(),
+                    data_type: Some(ty.to_string()),
+                    not_null: false,
+                    default: None,
+                },
+            );
+        }
+        cache.relations.insert(tid, rel);
+        let mut state = AnalysisState::with_baseline(cache, true);
+
+        let sql = "
+            SET lock_timeout = '5s';
+            CREATE DOMAIN public.pos_int AS integer CHECK (VALUE > 0);
+            ALTER TABLE public.big_types ALTER COLUMN c_vc TYPE text USING c_vc::text;
+            ALTER TABLE public.big_types ALTER COLUMN c_bit TYPE varbit;
+            ALTER TABLE public.big_types ALTER COLUMN c_dom TYPE public.pos_int;
+        ";
+        let v = engine.analyze(sql, &mut state).unwrap();
+        assert!(
+            !v.iter().any(|viol| viol.rule_id == "type-change-rewrite"),
+            "identity USING, bit(n)->varbit, and identical domain must not emit type-change-rewrite: {v:?}"
+        );
+    }
+
+    #[test]
+    fn permissive_rls_using_true_warns_and_policy_column_blocks_drop_column_without_cascade() {
+        let engine = setup_engine();
+        let mut state = setup_state();
+        let sql = "
+            CREATE TABLE secret_docs (id int, tenant_id int);
+            ALTER TABLE secret_docs ENABLE ROW LEVEL SECURITY;
+            CREATE POLICY open_all ON secret_docs AS PERMISSIVE FOR SELECT USING (true);
+            CREATE POLICY by_tenant ON secret_docs FOR SELECT USING (tenant_id = 1);
+            ALTER TABLE secret_docs DROP COLUMN tenant_id;
+        ";
+        let v = engine.analyze(sql, &mut state).unwrap();
+        assert!(
+            v.iter().any(|viol| viol.rule_id == "overbroad-grant"),
+            "permissive USING (true) policy must emit overbroad-grant: {v:?}"
+        );
+        assert!(
+            v.iter().any(|viol| viol.rule_id == "chain-conflict"),
+            "DROP COLUMN referenced by RLS policy without CASCADE must emit chain-conflict: {v:?}"
+        );
+
+        let mut state_cascade = setup_state();
+        let sql_cascade = "
+            CREATE TABLE secret_docs (id int, tenant_id int);
+            CREATE POLICY by_tenant ON secret_docs FOR SELECT USING (tenant_id = 1);
+            ALTER TABLE secret_docs DROP COLUMN tenant_id CASCADE;
+        ";
+        let vc = engine.analyze(sql_cascade, &mut state_cascade).unwrap();
+        assert!(
+            !vc.iter().any(|viol| viol.rule_id == "chain-conflict"),
+            "DROP COLUMN CASCADE on policy-referenced column must succeed: {vc:?}"
+        );
+    }
+
+    #[test]
+    fn quoted_mixed_case_index_columns_and_embedded_create_schema_elements_resolve() {
+        let engine = setup_engine();
+        let mut state = setup_state();
+        let sql = r#"
+            CREATE TABLE "CamelTable" ("Id" int, "Name" text);
+            CREATE INDEX idx_camel ON "CamelTable" ("Id");
+            CREATE SCHEMA s_embed CREATE TABLE t_emb (id int);
+            INSERT INTO s_embed.t_emb VALUES (1);
+        "#;
+        let v = engine.analyze(sql, &mut state).unwrap();
+        assert!(
+            !v.iter().any(|viol| viol.rule_id == "chain-conflict"),
+            "quoted mixed-case index column and CREATE SCHEMA embedded table must not conflict: {v:?}"
+        );
+    }
+
+    #[test]
+    fn version_gates_reject_newer_pg_syntax_even_with_assumed_version_and_no_cache() {
+        let engine = setup_engine();
+        let pg14_cases = [
+            "ALTER TABLE unknown_tbl ADD CONSTRAINT c_ne CHECK (id > 0) NOT ENFORCED;",
+            "ALTER DATABASE appdb REFRESH COLLATION VERSION;",
+            "VACUUM (PROCESS_MAIN FALSE);",
+            "COPY t FROM '/tmp/x' WITH (ON_ERROR ignore);",
+            "UPDATE t SET val = 1 WHERE id = 1 RETURNING old.val, new.val;",
+        ];
+        for sql in pg14_cases {
+            let mut state =
+                AnalysisState::with_baseline(crate::_internal::db::cache::DbCache::new(), false)
+                    .with_asserted_pg_version(Some(140_000));
+            let v = engine.analyze(sql, &mut state).unwrap();
+            assert!(
+                v.iter().any(|viol| viol.rule_id == "chain-conflict"),
+                "PG14 assumed version must reject newer syntax with chain-conflict:\n{sql}\ngot: {v:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn non_sargable_dml_predicates_trigger_unindexed_dml_scan() {
+        let engine = setup_engine();
+        let cases = [
+            "UPDATE big_t SET status = 'x' WHERE val + 1 = 11;",
+            "UPDATE big_t SET status = 'x' WHERE coalesce(val, 0) = 10;",
+            "UPDATE big_t SET status = 'x' WHERE val <> 1;",
+            "UPDATE big_t SET status = 'x' WHERE val IS DISTINCT FROM 1;",
+        ];
+        for sql in cases {
+            let mut cache = crate::common::synced_cache();
+            let tid = object_id("public", "big_t");
+            let mut rel = RelationState::new(
+                tid.clone(),
+                object_id("public", "postgres"),
+                0,
+                Some(250_000),
+                RelationKind::Table,
+                Persistence::Permanent,
+                0,
+            );
+            for (col, ty) in [("val", "integer"), ("status", "text")] {
+                rel.apply_column_action(
+                    &safe_migrate::_internal::model::relation::ColumnAction::Add {
+                        name: col.to_string(),
+                        data_type: Some(ty.to_string()),
+                        not_null: false,
+                        default: None,
+                    },
+                );
+            }
+            cache.relations.insert(tid, rel);
+            let mut state = AnalysisState::with_baseline(cache, true);
+            let full_sql = format!("CREATE INDEX idx_val ON big_t (val);\n{sql}");
+            let v = engine.analyze(&full_sql, &mut state).unwrap();
+            assert!(
+                v.iter().any(|viol| viol.rule_id == "unindexed-dml-scan"),
+                "expected unindexed-dml-scan for non-sargable predicate:\n{sql}\ngot: {v:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn partitioned_only_add_check_before_trigger_transition_tables_and_syntax_guards_reject() {
+        let engine = setup_engine();
+        let conflict_cases = [
+            "CREATE TABLE ev (id int, dt date) PARTITION BY RANGE (dt);
+             ALTER TABLE ONLY ev ADD CONSTRAINT chk_id CHECK (id > 0);",
+            "CREATE FUNCTION tr_fn() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END; $$;
+             CREATE TABLE t_tr (id int);
+             CREATE TRIGGER bad_tr BEFORE INSERT ON t_tr REFERENCING NEW TABLE AS nt FOR EACH STATEMENT EXECUTE FUNCTION tr_fn();",
+            "CREATE TABLE t_lit (id int);
+             CREATE INDEX idx_lit ON t_lit (1);",
+        ];
+        for sql in conflict_cases {
+            let mut state = setup_state();
+            let v = engine.analyze(sql, &mut state).unwrap();
+            assert!(
+                v.iter().any(|viol| viol.rule_id == "chain-conflict"),
+                "expected chain-conflict for:\n{sql}\ngot: {v:?}"
+            );
+        }
+
+        // UTF-8 BOM and reverted PG17 MERGE PARTITIONS / SPLIT PARTITION must fail with syntax error.
+        let mut state_bom = setup_state();
+        assert!(engine.analyze("\u{FEFF}SELECT 1;", &mut state_bom).is_err());
+
+        let mut state_merge = setup_state();
+        assert!(
+            engine
+                .analyze(
+                    "ALTER TABLE p MERGE PARTITIONS (p1, p2) INTO p_merged;",
+                    &mut state_merge
+                )
+                .is_err()
+        );
+
+        // Idempotency checks for DROP PROCEDURE, CREATE RULE, DROP RULE.
+        let mut state_idem = setup_state();
+        let v_idem = engine
+            .analyze(
+                "CREATE TABLE t_r (id int);
+                 CREATE PROCEDURE my_p() LANGUAGE sql AS $$ SELECT 1; $$;
+                 DROP PROCEDURE my_p;
+                 CREATE RULE r_ins AS ON INSERT TO t_r DO NOTHING;
+                 DROP RULE r_ins ON t_r;",
+                &mut state_idem,
+            )
+            .unwrap();
+        let idem_count = v_idem
+            .iter()
+            .filter(|viol| viol.rule_id == "missing-idempotency")
+            .count();
+        assert!(
+            idem_count >= 4,
+            "expected missing-idempotency on CREATE/DROP PROCEDURE and CREATE/DROP RULE, got {idem_count}: {v_idem:?}"
+        );
+    }
 }

@@ -203,6 +203,15 @@ pub(crate) struct CacheExtensionV12_2 {
     >,
 }
 
+/// Additive V12.3 cache extension preserving policy column dependencies without
+/// changing the V12.2 wire layout.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub(crate) struct CacheExtensionV12_3 {
+    #[serde(default)]
+    pub policy_columns:
+        std::collections::BTreeMap<ObjectId, std::collections::BTreeMap<String, BTreeSet<String>>>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) enum DbCacheVersioned {
     // Unit variants reserve the historic bincode discriminants. The reader
@@ -222,6 +231,12 @@ pub(crate) enum DbCacheVersioned {
     V12(Box<DbCache>),
     V12_1(Box<DbCache>, CacheExtensionV12_1),
     V12_2(Box<DbCache>, CacheExtensionV12_1, CacheExtensionV12_2),
+    V12_3(
+        Box<DbCache>,
+        CacheExtensionV12_1,
+        CacheExtensionV12_2,
+        CacheExtensionV12_3,
+    ),
 }
 
 impl DbCacheVersioned {
@@ -314,6 +329,23 @@ impl DbCacheVersioned {
             statistics_owners,
             statistics_routines: cache.statistics_routines.clone(),
         };
+        let policy_columns = cache
+            .relations
+            .iter()
+            .filter_map(|(id, rel)| {
+                if rel.policy_columns.is_empty() {
+                    None
+                } else {
+                    Some((
+                        id.clone(),
+                        rel.policy_columns
+                            .iter()
+                            .map(|(k, cols)| (k.clone(), cols.iter().cloned().collect()))
+                            .collect(),
+                    ))
+                }
+            })
+            .collect();
         let ext_12_2 = CacheExtensionV12_2 {
             on_delete_cascade_fks,
             on_update_cascade_fks,
@@ -321,7 +353,8 @@ impl DbCacheVersioned {
             database_default_tablespace: cache.database_default_tablespace.clone(),
             policy_commands,
         };
-        DbCacheVersioned::V12_2(Box::new(cache), ext_12_1, ext_12_2)
+        let ext_12_3 = CacheExtensionV12_3 { policy_columns };
+        DbCacheVersioned::V12_3(Box::new(cache), ext_12_1, ext_12_2, ext_12_3)
     }
 
     /// Returns the numeric schema-cache format version tag for this serialized payload.
@@ -340,7 +373,8 @@ impl DbCacheVersioned {
             DbCacheVersioned::V11(_) => 11,
             DbCacheVersioned::V12(_)
             | DbCacheVersioned::V12_1(_, _)
-            | DbCacheVersioned::V12_2(_, _, _) => 12,
+            | DbCacheVersioned::V12_2(_, _, _)
+            | DbCacheVersioned::V12_3(_, _, _, _) => 12,
         }
     }
 
@@ -348,6 +382,7 @@ impl DbCacheVersioned {
         match self {
             DbCacheVersioned::V12_1(_, _) => 1,
             DbCacheVersioned::V12_2(_, _, _) => 2,
+            DbCacheVersioned::V12_3(_, _, _, _) => 3,
             _ => 0,
         }
     }
@@ -437,6 +472,26 @@ impl DbCacheVersioned {
     }
 
     /// Upgrades a versioned cache payload into the current [`DbCache`] structure or rejects retired cache versions.
+    fn apply_ext_12_2(c: &mut DbCache, ext_12_2: CacheExtensionV12_2) {
+        for (table_id, fks) in ext_12_2.on_delete_cascade_fks {
+            if let Some(rel) = c.relations.get_mut(&table_id) {
+                rel.on_delete_cascade_fks.extend(fks);
+            }
+        }
+        for (table_id, fks) in ext_12_2.on_update_cascade_fks {
+            if let Some(rel) = c.relations.get_mut(&table_id) {
+                rel.on_update_cascade_fks.extend(fks);
+            }
+        }
+        for (table_id, commands) in ext_12_2.policy_commands {
+            if let Some(rel) = c.relations.get_mut(&table_id) {
+                rel.policy_commands.extend(commands);
+            }
+        }
+        c.trigger_timing_events = ext_12_2.trigger_timing_events;
+        c.database_default_tablespace = ext_12_2.database_default_tablespace;
+    }
+
     pub(crate) fn into_cache(self) -> Result<DbCache, String> {
         match self {
             DbCacheVersioned::V1
@@ -468,23 +523,20 @@ impl DbCacheVersioned {
             }
             DbCacheVersioned::V12_2(mut c, ext_12_1, ext_12_2) => {
                 Self::apply_ext_12_1(&mut c, ext_12_1)?;
-                for (table_id, fks) in ext_12_2.on_delete_cascade_fks {
+                Self::apply_ext_12_2(&mut c, ext_12_2);
+                c.validate_semantics()?;
+                Ok(*c)
+            }
+            DbCacheVersioned::V12_3(mut c, ext_12_1, ext_12_2, ext_12_3) => {
+                Self::apply_ext_12_1(&mut c, ext_12_1)?;
+                Self::apply_ext_12_2(&mut c, ext_12_2);
+                for (table_id, pol_cols) in ext_12_3.policy_columns {
                     if let Some(rel) = c.relations.get_mut(&table_id) {
-                        rel.on_delete_cascade_fks.extend(fks);
+                        for (pol, cols) in pol_cols {
+                            rel.policy_columns.entry(pol).or_default().extend(cols);
+                        }
                     }
                 }
-                for (table_id, fks) in ext_12_2.on_update_cascade_fks {
-                    if let Some(rel) = c.relations.get_mut(&table_id) {
-                        rel.on_update_cascade_fks.extend(fks);
-                    }
-                }
-                for (table_id, commands) in ext_12_2.policy_commands {
-                    if let Some(rel) = c.relations.get_mut(&table_id) {
-                        rel.policy_commands.extend(commands);
-                    }
-                }
-                c.trigger_timing_events = ext_12_2.trigger_timing_events;
-                c.database_default_tablespace = ext_12_2.database_default_tablespace;
                 c.validate_semantics()?;
                 Ok(*c)
             }

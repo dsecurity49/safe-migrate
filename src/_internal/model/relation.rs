@@ -674,6 +674,8 @@ pub(crate) struct RelationState {
     pub on_update_cascade_fks: HashSet<String>,
     #[serde(skip)]
     pub policy_commands: HashMap<String, crate::_internal::analysis::facts::PolicyCommand>,
+    #[serde(skip)]
+    pub policy_columns: HashMap<String, HashSet<String>>,
 }
 
 fn columns_are_complete() -> bool {
@@ -725,6 +727,7 @@ impl Default for RelationState {
             on_delete_cascade_fks: HashSet::new(),
             on_update_cascade_fks: HashSet::new(),
             policy_commands: HashMap::new(),
+            policy_columns: HashMap::new(),
         }
     }
 }
@@ -794,6 +797,7 @@ impl RelationState {
             on_delete_cascade_fks: HashSet::new(),
             on_update_cascade_fks: HashSet::new(),
             policy_commands: HashMap::new(),
+            policy_columns: HashMap::new(),
         }
     }
 

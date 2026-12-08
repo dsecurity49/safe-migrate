@@ -1056,8 +1056,7 @@ fn decode_cache_payload(
                     ..
                 } => true,
                 bincode::error::DecodeError::OtherString(msg) => {
-                    msg.contains("expected variant index 0 <= i < 13")
-                        || msg.contains("expected variant index 0 <= i < 14")
+                    msg.contains("expected variant index 0 <= i < ")
                 }
                 _ => false,
             };

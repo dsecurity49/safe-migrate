@@ -301,6 +301,7 @@ pub(crate) struct CreatePolicyMutation {
     pub roles: Vec<crate::_internal::analysis::facts::RoleFact>,
     pub using_columns: Option<Vec<String>>,
     pub check_columns: Option<Vec<String>>,
+    pub using_always_true: bool,
     pub semantics_complete: bool,
 }
 
@@ -1281,6 +1282,7 @@ pub(crate) enum AlterTableActionMutation {
         column: String,
         ty: String,
         has_using: bool,
+        using_is_identity_cast: bool,
     },
     SetDefault {
         column: String,

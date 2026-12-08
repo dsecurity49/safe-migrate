@@ -123,6 +123,16 @@ impl AnalysisState {
             rel.policies.insert(create_policy.name.clone());
             rel.policy_commands
                 .insert(create_policy.name.clone(), create_policy.command);
+            let mut cols = std::collections::HashSet::new();
+            if let Some(u) = &create_policy.using_columns {
+                cols.extend(u.iter().cloned());
+            }
+            if let Some(c) = &create_policy.check_columns {
+                cols.extend(c.iter().cloned());
+            }
+            if !cols.is_empty() {
+                rel.policy_columns.insert(create_policy.name.clone(), cols);
+            }
         } else {
             return MutationResult::conflict(format!(
                 "relation '{}' does not exist",
@@ -178,6 +188,9 @@ impl AnalysisState {
                 if let Some(cmd) = rel.policy_commands.remove(&alter_policy.name) {
                     rel.policy_commands.insert(new_name.clone(), cmd);
                 }
+                if let Some(cols) = rel.policy_columns.remove(&alter_policy.name) {
+                    rel.policy_columns.insert(new_name.clone(), cols);
+                }
                 MutationResult::Applied
             }
             AlterPolicyActionFact::AlterOptions {
@@ -231,6 +244,23 @@ impl AnalysisState {
                 ) {
                     return result;
                 }
+                if using_columns.is_some() || check_columns.is_some() {
+                    self.snapshot_relation(&alter_policy.table);
+                    if let Some(RelationOverlay::Present(rel)) =
+                        self.local.relations.get_mut(&alter_policy.table)
+                    {
+                        let entry = rel
+                            .policy_columns
+                            .entry(alter_policy.name.clone())
+                            .or_default();
+                        if let Some(u) = using_columns {
+                            entry.extend(u.iter().cloned());
+                        }
+                        if let Some(c) = check_columns {
+                            entry.extend(c.iter().cloned());
+                        }
+                    }
+                }
                 self.taint(EvidenceCode::UnsupportedSemantics, EvidenceScope::Chain);
                 MutationResult::Applied
             }
@@ -271,6 +301,7 @@ impl AnalysisState {
             }
             rel.policies.remove(&drop_policy.name);
             rel.policy_commands.remove(&drop_policy.name);
+            rel.policy_columns.remove(&drop_policy.name);
         } else {
             return MutationResult::conflict(format!(
                 "relation '{}' does not exist",
@@ -413,6 +444,13 @@ impl AnalysisState {
             let is_after = !is_instead_of && !is_before;
             let has_truncate =
                 (create_trigger.timing_event_mask & TriggerState::MASK_TRUNCATE) != 0;
+            let has_transition_tables =
+                (create_trigger.timing_event_mask & TriggerState::MASK_TRANSITION_TABLES) != 0;
+            if has_transition_tables && !is_after {
+                return MutationResult::conflict(
+                    "transition table name can only be specified for AFTER triggers".to_string(),
+                );
+            }
             if has_truncate && create_trigger.row_level {
                 return MutationResult::conflict(format!(
                     "cannot create FOR EACH ROW triggers on TRUNCATE on \"{}\"",

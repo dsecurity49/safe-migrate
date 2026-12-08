@@ -74,3 +74,63 @@ impl AstVisitor {
         })
     }
 }
+
+impl AstVisitor {
+    /// Extracts `CREATE SCHEMA` plus any embedded schema elements (`CREATE TABLE`,
+    /// `CREATE VIEW`, `CREATE INDEX`, `CREATE SEQUENCE`, `GRANT`, etc.), qualifying
+    /// unqualified object names into the newly created schema.
+    pub(crate) fn extract_create_schema_facts(node: &ast::CreateSchema) -> Vec<StatementFact> {
+        let Some(schema_fact) = Self::extract_create_schema(node) else {
+            return Vec::new();
+        };
+        let schema_ident = match &schema_fact {
+            StatementFact::CreateSchema { name, .. } => name.name.clone(),
+            _ => return vec![schema_fact],
+        };
+        let mut facts = vec![schema_fact];
+        for elem in node.schema_elements() {
+            let Some(mut fact) = Self::extract_schema_element(&elem) else {
+                continue;
+            };
+            Self::qualify_schema_element_fact(&mut fact, &schema_ident);
+            facts.push(fact);
+        }
+        facts
+    }
+
+    fn extract_schema_element(elem: &ast::SchemaElement) -> Option<StatementFact> {
+        match elem {
+            ast::SchemaElement::CreateTable(n) => Self::extract_create_table(n),
+            ast::SchemaElement::CreateView(n) => Self::extract_create_view(n),
+            ast::SchemaElement::CreateIndex(n) => Self::extract_create_index(n),
+            ast::SchemaElement::CreateSequence(n) => Self::extract_create_sequence(n),
+            ast::SchemaElement::CreateTrigger(n) => Self::extract_create_trigger(n),
+            ast::SchemaElement::CreateDomain(n) => Self::extract_create_domain(n),
+            ast::SchemaElement::CreateType(n) => Self::extract_create_type(n),
+            ast::SchemaElement::CreateFunction(n) => Self::extract_create_function(n),
+            ast::SchemaElement::CreateProcedure(n) => Self::extract_create_procedure(n),
+            ast::SchemaElement::Grant(n) => Self::extract_grant(n),
+            _ => None,
+        }
+    }
+
+    fn qualify_schema_element_fact(fact: &mut StatementFact, schema: &Ident) {
+        let qualify = |qn: &mut QualifiedName| {
+            if qn.schema.is_none() {
+                qn.schema = Some(schema.clone());
+            }
+        };
+        match fact {
+            StatementFact::CreateTable { name, .. } => qualify(name),
+            StatementFact::CreateView { name, .. } => qualify(name),
+            StatementFact::CreateIndex { relation, .. } => qualify(relation),
+            StatementFact::CreateSequence { name, .. } => qualify(name),
+            StatementFact::CreateTrigger { table, .. } => qualify(table),
+            StatementFact::CreateDomain(cd) => qualify(&mut cd.name),
+            StatementFact::CreateType(ct) => qualify(&mut ct.name),
+            StatementFact::CreateFunction(cf) => qualify(&mut cf.name),
+            StatementFact::CreateProcedure(cp) => qualify(&mut cp.name),
+            _ => {}
+        }
+    }
+}

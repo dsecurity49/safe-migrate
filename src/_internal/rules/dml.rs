@@ -362,15 +362,46 @@ impl Rule for UnindexedDmlScanRule {
         ) {
             use crate::_internal::analysis::expr_ir::ExprIr;
             match expr {
+                ExprIr::BinaryOp { op, left, right } => {
+                    let op_up = op.trim().to_ascii_uppercase();
+                    if matches!(op_up.as_str(), "AND" | "OR") {
+                        collect_bare_sargable_cols(left, out);
+                        collect_bare_sargable_cols(right, out);
+                    } else if matches!(
+                        op_up.as_str(),
+                        "=" | "<"
+                            | "<="
+                            | ">"
+                            | ">="
+                            | "IN"
+                            | "BETWEEN"
+                            | "IS"
+                            | "IS NOT"
+                            | "LIKE"
+                            | "ILIKE"
+                    ) {
+                        if let ExprIr::ColumnRef(c) = left.as_ref() {
+                            out.insert(c.clone());
+                        }
+                        if let ExprIr::ColumnRef(c) = right.as_ref() {
+                            out.insert(c.clone());
+                        }
+                    }
+                    // Arithmetic (+, -, *, /), inequality (<>, !=), and IS DISTINCT FROM are not B-tree sargable.
+                }
+                ExprIr::UnaryOp { op, expr } => {
+                    let op_up = op.trim().to_ascii_uppercase();
+                    if matches!(
+                        op_up.as_str(),
+                        "IS NULL" | "IS NOT NULL" | "IS TRUE" | "IS FALSE"
+                    ) && let ExprIr::ColumnRef(c) = expr.as_ref()
+                    {
+                        out.insert(c.clone());
+                    }
+                }
                 ExprIr::ColumnRef(c) => {
                     out.insert(c.clone());
                 }
-                ExprIr::BinaryOp { left, right, .. } => {
-                    collect_bare_sargable_cols(left, out);
-                    collect_bare_sargable_cols(right, out);
-                }
-                ExprIr::UnaryOp { expr, .. } => collect_bare_sargable_cols(expr, out),
-                // Stop descending into Cast or FunctionCall: inner columns are not sargable on plain indexes.
                 ExprIr::Cast { .. }
                 | ExprIr::FunctionCall { .. }
                 | ExprIr::Literal(_)

@@ -203,7 +203,7 @@ pub(super) fn load_relations_and_columns(
         JOIN pg_namespace type_ns ON type_ns.oid = column_type.typnamespace
         JOIN pg_class c ON a.attrelid = c.oid
         JOIN pg_namespace n ON n.oid = c.relnamespace
-        LEFT JOIN pg_stats s ON s.schemaname = n.nspname AND s.tablename = c.relname AND s.attname = a.attname
+        LEFT JOIN pg_stats s ON s.schemaname = n.nspname AND s.tablename = c.relname AND s.attname = a.attname AND NOT s.inherited
         LEFT JOIN pg_attrdef ad ON ad.adrelid = a.attrelid AND ad.adnum = a.attnum
         WHERE a.attnum > 0 AND NOT a.attisdropped
           AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
@@ -415,6 +415,7 @@ pub(super) struct RelationDecoration {
     pub(super) policies: Vec<String>,
     pub(super) policy_commands:
         std::collections::HashMap<String, crate::_internal::analysis::facts::PolicyCommand>,
+    pub(super) policy_columns: std::collections::HashMap<String, std::collections::HashSet<String>>,
     pub(super) rules:
         std::collections::HashMap<String, crate::_internal::model::relation::RuleEnableMode>,
 }
@@ -452,6 +453,30 @@ pub(super) fn load_relation_decorations(
                 WHERE pol.polrelid = c.oid
                 ORDER BY pol.oid
             ) AS policy_cmd_codes,
+            ARRAY(
+                SELECT pol.polname
+                FROM pg_policy pol
+                JOIN pg_depend d ON d.classid = 'pg_policy'::regclass AND d.objid = pol.oid
+                JOIN pg_attribute a
+                  ON d.refclassid = 'pg_class'::regclass
+                 AND d.refobjid = c.oid
+                 AND a.attrelid = c.oid
+                 AND a.attnum = d.refobjsubid
+                WHERE pol.polrelid = c.oid AND d.refobjsubid > 0 AND NOT a.attisdropped
+                ORDER BY pol.oid, a.attnum
+            ) AS policy_dep_names,
+            ARRAY(
+                SELECT a.attname
+                FROM pg_policy pol
+                JOIN pg_depend d ON d.classid = 'pg_policy'::regclass AND d.objid = pol.oid
+                JOIN pg_attribute a
+                  ON d.refclassid = 'pg_class'::regclass
+                 AND d.refobjid = c.oid
+                 AND a.attrelid = c.oid
+                 AND a.attnum = d.refobjsubid
+                WHERE pol.polrelid = c.oid AND d.refobjsubid > 0 AND NOT a.attisdropped
+                ORDER BY pol.oid, a.attnum
+            ) AS policy_dep_columns,
             ARRAY(
                 SELECT r.rulename
                 FROM pg_rewrite r
@@ -500,6 +525,16 @@ pub(super) fn load_relation_decorations(
                     Ok((name, cmd))
                 })
                 .collect::<Result<std::collections::HashMap<_, _>>>()?;
+            let policy_dep_names: Vec<String> = row.try_get("policy_dep_names").unwrap_or_default();
+            let policy_dep_columns: Vec<String> =
+                row.try_get("policy_dep_columns").unwrap_or_default();
+            let mut policy_columns: std::collections::HashMap<
+                String,
+                std::collections::HashSet<String>,
+            > = std::collections::HashMap::new();
+            for (pol_name, col_name) in policy_dep_names.into_iter().zip(policy_dep_columns) {
+                policy_columns.entry(pol_name).or_default().insert(col_name);
+            }
             let rule_names: Vec<String> = row.try_get("rule_names").context("relation rules")?;
             let rule_modes: Vec<String> =
                 row.try_get("rule_modes").context("relation rule modes")?;
@@ -529,6 +564,7 @@ pub(super) fn load_relation_decorations(
                 triggers: row.try_get("triggers").context("relation trigger names")?,
                 policies: row.try_get("policies").context("relation policy names")?,
                 policy_commands,
+                policy_columns,
                 rules,
             })
         })

@@ -843,11 +843,51 @@ impl AstVisitor {
                 Some(AlterTableActionFact::DropNotNull { column: col_name })
             }
             AlterColumnOption::SetType(st) => {
+                let target_ty = st.ty()?.syntax().text().to_string();
                 let has_using = st.using_expr().is_some();
+                let using_is_identity_cast =
+                    st.using_expr().and_then(|u| u.expr()).is_some_and(|expr| {
+                        // Strip outer parens and whitespace; recognize `col`, `col::target_ty`, or `CAST(col AS target_ty)`.
+                        let raw = expr.syntax().text().to_string();
+                        let inner = raw
+                            .trim()
+                            .trim_start_matches('(')
+                            .trim_end_matches(')')
+                            .trim();
+                        let col_unquoted = col_name.as_str();
+                        let matches_col = |part: &str| {
+                            let t = part.trim().trim_matches('"');
+                            t.eq_ignore_ascii_case(col_unquoted)
+                        };
+                        let norm_ty = |t: &str| {
+                            t.split_whitespace()
+                                .collect::<Vec<_>>()
+                                .join(" ")
+                                .to_ascii_lowercase()
+                        };
+                        let target_norm = norm_ty(&target_ty);
+                        if matches_col(inner) {
+                            return true;
+                        }
+                        if let Some((lhs, rhs)) = inner.split_once("::") {
+                            return matches_col(lhs) && norm_ty(rhs) == target_norm;
+                        }
+                        let upper = inner.to_ascii_uppercase();
+                        if upper.starts_with("CAST(") && inner.ends_with(')') {
+                            let body = &inner[5..inner.len() - 1];
+                            if let Some(pos) = body.to_ascii_uppercase().find(" AS ") {
+                                let lhs = &body[..pos];
+                                let rhs = &body[pos + 4..];
+                                return matches_col(lhs) && norm_ty(rhs) == target_norm;
+                            }
+                        }
+                        false
+                    });
                 Some(AlterTableActionFact::SetType {
                     column: col_name,
-                    ty: st.ty()?.syntax().text().to_string(),
+                    ty: target_ty,
                     has_using,
+                    using_is_identity_cast,
                 })
             }
             AlterColumnOption::SetDefault(sd) => Some(AlterTableActionFact::SetDefault {

@@ -306,6 +306,16 @@ impl AnalysisState {
             .key_expressions
             .iter()
             .flatten()
+            .any(|ir| matches!(ir, crate::_internal::analysis::expr_ir::ExprIr::Literal(_)))
+        {
+            return MutationResult::conflict(
+                "index key cannot be a bare constant literal".to_string(),
+            );
+        }
+        if create
+            .key_expressions
+            .iter()
+            .flatten()
             .any(|ir| self.expr_calls_non_immutable_function(ir))
             || matches!(
                 &create.predicate,

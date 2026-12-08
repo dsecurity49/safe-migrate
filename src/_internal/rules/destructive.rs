@@ -1387,6 +1387,19 @@ impl TypeChangeRewriteRule {
             {
                 return true;
             }
+            let old_is_bit = matches!(old_dt.canonical_name(), "bit" | "character")
+                && old_dt.canonical_name() == "bit";
+            if old_is_bit && new_kind == "varbit" {
+                if new_dt.raw_typmods().is_none() {
+                    return true;
+                }
+                if let (Some(old_n), Some(new_n)) =
+                    (parse_single_typmod(&old_dt), parse_single_typmod(&new_dt))
+                    && old_n <= new_n
+                {
+                    return true;
+                }
+            }
             if old_kind == "varbit" && new_kind == "varbit" {
                 if new_dt.raw_typmods().is_none() {
                     return true;
@@ -1476,19 +1489,32 @@ impl Rule for TypeChangeRewriteRule {
                 column,
                 ty,
                 has_using,
+                using_is_identity_cast,
             } = &alter.action
         {
             let pg_version = state.pg_version().conservative_num();
 
             let (is_safe, rows, old_type_str) = match pre_state.relations.get(&alter.id) {
                 Some(rel) => {
+                    if rel.kind == crate::_internal::model::relation::RelationKind::ForeignTable {
+                        return vec![];
+                    }
                     let col_info = rel.columns.iter().find(|c| c.name == *column);
                     let old_ty = col_info.and_then(|col| col.data_type.as_ref());
 
-                    // A USING expression always forces a full table rewrite.
-                    let safe = !has_using
+                    // A non-identity USING expression forces a full table rewrite; an identity cast
+                    // (`USING col::target_type`) follows PostgreSQL's binary-coercible rewrite check.
+                    let safe = (!has_using || *using_is_identity_cast)
                         && old_ty
                             .map(|o| {
+                                // Identical type or identical domain (even with CHECK) is a metadata no-op.
+                                let same_resolved_type = o.trim().eq_ignore_ascii_case(ty.trim())
+                                    || (state.resolve_type_reference(o).is_some()
+                                        && state.resolve_type_reference(o)
+                                            == state.resolve_type_reference(ty));
+                                if same_resolved_type {
+                                    return true;
+                                }
                                 let unwrapped_old = state.unwrap_domain_base_type(o, false);
                                 let unwrapped_new = state.unwrap_domain_base_type(ty, true);
                                 Self::is_type_change_safe(

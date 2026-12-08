@@ -341,6 +341,7 @@ pub(crate) enum StatementFact {
         roles: Vec<RoleFact>,
         using_columns: Option<Vec<String>>,
         check_columns: Option<Vec<String>>,
+        using_always_true: bool,
         /// False when roles or policy expressions are present but not modeled.
         semantics_complete: bool,
     },
@@ -1275,6 +1276,7 @@ pub(crate) enum AlterTableActionFact {
         column: String,
         ty: String,
         has_using: bool,
+        using_is_identity_cast: bool,
     },
     SetDefault {
         column: String,
