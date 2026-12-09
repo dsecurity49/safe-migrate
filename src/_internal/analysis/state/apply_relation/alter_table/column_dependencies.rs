@@ -554,12 +554,15 @@ impl AnalysisState {
         use crate::_internal::analysis::expr_visitor::ExprVisitor;
         use crate::_internal::model::index::IndexKeyKind;
         let resolved_table = self.local.graph.resolve_rename(table_id).clone();
-        if let Some(RelationOverlay::Present(rel)) = self.local.relations.get(&resolved_table) {
-            if rel.policy_columns.values().any(|cols| cols.contains(column)) {
-                return Some(MutationResult::conflict(format!(
-                    "cannot alter type of a column \"{column}\" used in a policy definition"
-                )));
-            }
+        if let Some(RelationOverlay::Present(rel)) = self.local.relations.get(&resolved_table)
+            && rel
+                .policy_columns
+                .values()
+                .any(|cols| cols.contains(column))
+        {
+            return Some(MutationResult::conflict(format!(
+                "cannot alter type of a column \"{column}\" used in a policy definition"
+            )));
         }
         if self.local.triggers.values().any(|ov| {
             matches!(

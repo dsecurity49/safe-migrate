@@ -1503,8 +1503,9 @@ impl Rule for TypeChangeRewriteRule {
                     let col_info = rel.columns.iter().find(|c| c.name == *column);
                     let old_ty = col_info.and_then(|col| col.data_type.as_ref());
                     let collation_rebuilds_index = *has_collation
-                        && pre_state.indexes.iter().any(|edge| {
-                            edge.referenced == alter.id
+                        && state.local.graph.edges().iter().any(|edge| {
+                            state.dependency_edge_is_current(edge)
+                                && state.local.graph.resolve_rename(&edge.referenced) == &alter.id
                                 && matches!(
                                     &edge.kind,
                                     crate::_internal::rules::DependencyKind::IndexOnRelation {

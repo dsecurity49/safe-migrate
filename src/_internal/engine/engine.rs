@@ -413,6 +413,11 @@ impl SafeMigrateEngine {
                 "syntax error at or near UTF-8 BOM (\u{FEFF})".to_string(),
             ]);
         }
+        if let Some(meta_cmd) = find_psql_meta_command(original_sql) {
+            return Err(vec![format!(
+                "syntax error at or near \"{meta_cmd}\": psql meta-commands are not valid PostgreSQL SQL"
+            )]);
+        }
         let errors: Vec<String> = parsed.errors().iter().map(|e| e.to_string()).collect();
         if !errors.is_empty() {
             return Err(errors);
@@ -1339,6 +1344,70 @@ fn next_token_is_string(bytes: &[u8], mut index: usize) -> bool {
         Some(b'$') => dollar_quote_end(bytes, index).is_some(),
         _ => false,
     }
+}
+
+/// Detects top-level `psql` backslash meta-commands (e.g. `\set`, `\i`, `\gexec`,
+/// `\!`) outside string literals, dollar-quoted strings, and SQL comments.
+/// Ignores `\.` so `COPY ... FROM stdin` data terminators are not flagged.
+fn find_psql_meta_command(sql: &str) -> Option<&str> {
+    let bytes = sql.as_bytes();
+    let mut index = 0;
+    let mut at_line_start = true;
+    while index < bytes.len() {
+        match bytes[index] {
+            b' ' | b'\t' => {
+                index += 1;
+            }
+            b'\n' | b'\r' => {
+                at_line_start = true;
+                index += 1;
+            }
+            b'-' if bytes.get(index + 1) == Some(&b'-') => {
+                index = skip_line_comment(bytes, index);
+            }
+            b'/' if bytes.get(index + 1) == Some(&b'*') => {
+                index = skip_block_comment(bytes, index);
+                at_line_start = false;
+            }
+            b'\'' => {
+                index = skip_quoted_string(bytes, index);
+                at_line_start = false;
+            }
+            b'"' => {
+                index = skip_quoted_identifier(bytes, index);
+                at_line_start = false;
+            }
+            b'$' => {
+                if let Some(end) = dollar_quote_end(bytes, index) {
+                    index = end;
+                    at_line_start = false;
+                } else {
+                    at_line_start = false;
+                    index += 1;
+                }
+            }
+            b'\\' if at_line_start => {
+                if let Some(&next) = bytes.get(index + 1)
+                    && (next.is_ascii_alphabetic() || next == b'!' || next == b'?')
+                {
+                    let mut end = index + 2;
+                    while end < bytes.len()
+                        && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_')
+                    {
+                        end += 1;
+                    }
+                    return Some(&sql[index..end]);
+                }
+                at_line_start = false;
+                index += 1;
+            }
+            _ => {
+                at_line_start = false;
+                index += 1;
+            }
+        }
+    }
+    None
 }
 
 fn skip_quoted_string(bytes: &[u8], start: usize) -> usize {
