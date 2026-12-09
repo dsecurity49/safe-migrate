@@ -187,7 +187,7 @@ impl AstVisitor {
         Self::identifier_from_name(n.text(), n.is_quoted()).resolve()
     }
 
-    fn resolve_name_ref(nr: &NameRef) -> String {
+    pub(crate) fn resolve_name_ref(nr: &NameRef) -> String {
         Self::identifier_from_name(nr.text(), nr.is_quoted()).resolve()
     }
 

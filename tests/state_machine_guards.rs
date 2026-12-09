@@ -1111,7 +1111,10 @@ mod state_machine_guards_tests {
         let engine = setup_engine();
         let conflict_cases = [
             "CREATE TABLE ev (id int, dt date) PARTITION BY RANGE (dt);
+             CREATE TABLE ev_2025 PARTITION OF ev FOR VALUES FROM ('2025-01-01') TO ('2026-01-01');
              ALTER TABLE ONLY ev ADD CONSTRAINT chk_id CHECK (id > 0);",
+            "CREATE TABLE ev_ni (id int, dt date) PARTITION BY RANGE (dt);
+             ALTER TABLE ev_ni ADD CONSTRAINT chk_id CHECK (id > 0) NO INHERIT;",
             "CREATE FUNCTION tr_fn() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END; $$;
              CREATE TABLE t_tr (id int);
              CREATE TRIGGER bad_tr BEFORE INSERT ON t_tr REFERENCING NEW TABLE AS nt FOR EACH STATEMENT EXECUTE FUNCTION tr_fn();",
@@ -1160,6 +1163,395 @@ mod state_machine_guards_tests {
         assert!(
             idem_count >= 4,
             "expected missing-idempotency on CREATE/DROP PROCEDURE and CREATE/DROP RULE, got {idem_count}: {v_idem:?}"
+        );
+    }
+
+    #[test]
+    fn pr38_review_fixes_regression_suite() {
+        use crate::_internal::model::column::Column;
+        use crate::_internal::model::relation::{
+            Persistence, RelationKind, RelationOverlay, RelationState,
+        };
+        use safe_migrate::_internal::ast::identifiers::ObjectId;
+        use safe_migrate::_internal::db::cache::DbCache;
+
+        let engine = setup_engine();
+
+        // #3: Parenthesized constant expression index `((1))` is valid in PG; bare `(1)` is rejected.
+        let mut st = setup_state();
+        let v = engine
+            .analyze(
+                "CREATE TABLE t_expr_idx (id int);
+                 CREATE INDEX ix_paren_const ON t_expr_idx ((1));",
+                &mut st,
+            )
+            .unwrap();
+        assert!(
+            !v.iter().any(|viol| viol.rule_id == "chain-conflict"),
+            "parenthesized constant index ((1)) should be accepted, got: {v:?}"
+        );
+
+        // #4: ALTER POLICY replaces only the supplied clause's column deps.
+        let mut st = setup_state();
+        let v = engine
+            .analyze(
+                "CREATE TABLE t_pol (a int, b int, c int);
+                 CREATE POLICY p_pol ON t_pol FOR ALL USING (a = 1) WITH CHECK (b = 1);
+                 ALTER POLICY p_pol ON t_pol USING (c = 1);
+                 ALTER TABLE t_pol DROP COLUMN a;",
+                &mut st,
+            )
+            .unwrap();
+        assert!(
+            !v.iter().any(|viol| viol.rule_id == "chain-conflict"),
+            "DROP COLUMN a should succeed after ALTER POLICY replaced USING(a=1) with USING(c=1), got: {v:?}"
+        );
+        // Column b (preserved WITH CHECK) and c (new USING) must still block DROP COLUMN without CASCADE.
+        let v_b = engine
+            .analyze("ALTER TABLE t_pol DROP COLUMN b;", &mut st)
+            .unwrap();
+        assert!(
+            v_b.iter().any(|viol| viol.rule_id == "chain-conflict"),
+            "DROP COLUMN b should still conflict via preserved WITH CHECK dep"
+        );
+        let v_c = engine
+            .analyze("ALTER TABLE t_pol DROP COLUMN c;", &mut st)
+            .unwrap();
+        assert!(
+            v_c.iter().any(|viol| viol.rule_id == "chain-conflict"),
+            "DROP COLUMN c should conflict via updated USING dep"
+        );
+
+        // #5: Parent RENAME COLUMN propagates policy_columns to inherited descendants.
+        let mut st = setup_state();
+        let v = engine
+            .analyze(
+                "CREATE TABLE p_inh (a int);
+                 CREATE TABLE c_inh () INHERITS (p_inh);
+                 CREATE POLICY pol_c ON c_inh FOR SELECT USING (a = 1);
+                 ALTER TABLE p_inh RENAME COLUMN a TO a2;
+                 ALTER TABLE c_inh DROP COLUMN a2;",
+                &mut st,
+            )
+            .unwrap();
+        assert!(
+            v.iter().any(|viol| viol.rule_id == "chain-conflict"),
+            "descendant policy_columns should be renamed to a2 so DROP COLUMN a2 conflicts, got: {v:?}"
+        );
+
+        // #6: Named ADD CONSTRAINT ... NOT NULL (NOT VALID and validated) registers ConstraintOnRelation
+        // so DROP CONSTRAINT clears is_nullable back to true.
+        let mut st = setup_state();
+        let v = engine
+            .analyze(
+                "CREATE TABLE t_nn (label text);
+                 ALTER TABLE t_nn ADD CONSTRAINT nn_label NOT NULL label NOT VALID;
+                 ALTER TABLE t_nn DROP CONSTRAINT nn_label;",
+                &mut st,
+            )
+            .unwrap();
+        assert!(
+            !v.iter().any(|viol| viol.rule_id == "chain-conflict"),
+            "named NOT NULL NOT VALID + DROP CONSTRAINT should succeed, got: {v:?}"
+        );
+        let rel_nn = match st.local.relations.get(&ObjectId::new("public", "t_nn")) {
+            Some(RelationOverlay::Present(r)) => r,
+            other => panic!("expected t_nn present, got {other:?}"),
+        };
+        assert!(
+            rel_nn
+                .columns
+                .iter()
+                .find(|c| c.name == "label")
+                .unwrap()
+                .is_nullable,
+            "DROP CONSTRAINT nn_label should restore label.is_nullable = true"
+        );
+
+        // #7: ALTER TABLE ONLY on childless partitioned table succeeds in PostgreSQL.
+        let mut st = setup_state();
+        let v = engine
+            .analyze(
+                "CREATE TABLE ev_empty (id int, dt date) PARTITION BY RANGE (dt);
+                 ALTER TABLE ONLY ev_empty ADD CONSTRAINT chk_pos CHECK (id > 0);",
+                &mut st,
+            )
+            .unwrap();
+        assert!(
+            !v.iter().any(|viol| viol.rule_id == "chain-conflict"),
+            "ALTER TABLE ONLY ADD CHECK on childless partitioned table should succeed, got: {v:?}"
+        );
+
+        // #8 & #9: USING identity cast with CAST(... AS ...), (col)::ty, and quoted case sensitivity.
+        let mut cache = DbCache::new();
+        let mut t_cast = RelationState::new(
+            ObjectId::new("public", "t_cast"),
+            ObjectId::new("public", "postgres"),
+            0,
+            Some(500_000),
+            RelationKind::Table,
+            Persistence::Permanent,
+            0,
+        );
+        t_cast.estimated_rows = Some(500_000);
+        t_cast.columns = vec![
+            Column::migration_created(
+                "payload".to_string(),
+                Some("varchar(10)".to_string()),
+                true,
+                None,
+            ),
+            Column::migration_created(
+                "Payload".to_string(),
+                Some("varchar(10)".to_string()),
+                true,
+                None,
+            ),
+        ];
+        cache.relations.insert(t_cast.id.clone(), t_cast);
+        let mut st = AnalysisState::new(cache.clone());
+        let v_cast = engine
+            .analyze(
+                "ALTER TABLE t_cast ALTER COLUMN payload TYPE text USING CAST(payload AS text);",
+                &mut st,
+            )
+            .unwrap();
+        assert!(
+            !v_cast
+                .iter()
+                .any(|viol| viol.rule_id == "type-change-rewrite"),
+            "USING CAST(payload AS text) should be recognized as identity cast, got: {v_cast:?}"
+        );
+        let mut st_paren = AnalysisState::new(cache.clone());
+        let v_paren = engine
+            .analyze(
+                "ALTER TABLE t_cast ALTER COLUMN payload TYPE text USING (payload)::text;",
+                &mut st_paren,
+            )
+            .unwrap();
+        assert!(
+            !v_paren
+                .iter()
+                .any(|viol| viol.rule_id == "type-change-rewrite"),
+            "USING (payload)::text should be recognized as identity cast, got: {v_paren:?}"
+        );
+        let mut st_case_bad = AnalysisState::new(cache.clone());
+        let v_case_bad = engine
+            .analyze(
+                r#"ALTER TABLE t_cast ALTER COLUMN "Payload" TYPE text USING payload;"#,
+                &mut st_case_bad,
+            )
+            .unwrap();
+        assert!(
+            v_case_bad
+                .iter()
+                .any(|viol| viol.rule_id == "type-change-rewrite"),
+            "USING payload on quoted \"Payload\" column must NOT be treated as identity cast"
+        );
+        let mut st_case_ok = AnalysisState::new(cache);
+        let v_case_ok = engine
+            .analyze(
+                r#"ALTER TABLE t_cast ALTER COLUMN "Payload" TYPE text USING "Payload"::text;"#,
+                &mut st_case_ok,
+            )
+            .unwrap();
+        assert!(
+            !v_case_ok
+                .iter()
+                .any(|viol| viol.rule_id == "type-change-rewrite"),
+            "USING \"Payload\"::text on quoted \"Payload\" column should be identity cast, got: {v_case_ok:?}"
+        );
+
+        // #10, #11, #12, #16: CREATE SCHEMA ordering, explicit qualifier check, search_path, and AUTHORIZATION role.
+        let mut st = setup_state();
+        let v = engine
+            .analyze(
+                "CREATE ROLE app;
+                 CREATE SCHEMA s AUTHORIZATION app
+                     CREATE INDEX ix ON t (id)
+                     CREATE TABLE t (id int)
+                     CREATE VIEW v AS SELECT id FROM t;",
+                &mut st,
+            )
+            .unwrap();
+        let v_after = engine
+            .analyze("CREATE TABLE public.after_s (id int);", &mut st)
+            .unwrap();
+        assert!(
+            !v_after.iter().any(|viol| viol.rule_id == "chain-conflict"),
+            "subsequent CREATE TABLE after CREATE SCHEMA AUTHORIZATION should succeed, got: {v_after:?}"
+        );
+        assert!(
+            !v.iter().any(|viol| viol.rule_id == "chain-conflict"),
+            "CREATE SCHEMA with reordered elements + view referencing t should succeed, got: {v:?}"
+        );
+        let rel_st = match st.local.relations.get(&ObjectId::new("s", "t")) {
+            Some(RelationOverlay::Present(r)) => r,
+            other => panic!("expected s.t present, got {other:?}"),
+        };
+        assert_eq!(
+            rel_st.owner.name, "app",
+            "s.t must be owned by AUTHORIZATION role 'app'"
+        );
+        let rel_after = match st.local.relations.get(&ObjectId::new("public", "after_s")) {
+            Some(RelationOverlay::Present(r)) => r,
+            other => panic!("expected public.after_s present, got {other:?}"),
+        };
+        assert_eq!(
+            rel_after.owner.name, "postgres",
+            "caller role must be restored after CREATE SCHEMA AUTHORIZATION"
+        );
+
+        let mut st_bad_qual = setup_state();
+        let v_bad_qual = engine
+            .analyze(
+                "CREATE SCHEMA s_bad CREATE TABLE public.t_wrong (id int);",
+                &mut st_bad_qual,
+            )
+            .unwrap();
+        assert!(
+            v_bad_qual
+                .iter()
+                .any(|viol| viol.rule_id == "chain-conflict"),
+            "mismatched explicit schema qualifier inside CREATE SCHEMA must conflict"
+        );
+
+        // #13, #14, #15: Version gates for COPY ON_ERROR, RETURNING OLD/NEW, and transaction-abort propagation.
+        let mut cache_pg16 = DbCache::new();
+        cache_pg16.pg_version_num = Some(160_000);
+        let mut st16 = AnalysisState::new(cache_pg16.clone());
+        let v_copy_ok = engine
+            .analyze(
+                "CREATE TABLE t_cp (a text);
+                 COPY t_cp FROM '/tmp/x' WITH (NULL 'ON_ERROR');",
+                &mut st16,
+            )
+            .unwrap();
+        assert!(
+            !v_copy_ok
+                .iter()
+                .any(|viol| viol.rule_id == "chain-conflict"),
+            "COPY WITH (NULL 'ON_ERROR') must not false-positive on PG 16, got: {v_copy_ok:?}"
+        );
+        let mut st16_tx = AnalysisState::new(cache_pg16);
+        let v_tx_abort = engine
+            .analyze(
+                "CREATE TABLE t_cp2 (a text);
+                 BEGIN;
+                 COPY t_cp2 FROM '/tmp/x' WITH (ON_ERROR ignore);
+                 CREATE TABLE should_not_exist (id int);
+                 COMMIT;",
+                &mut st16_tx,
+            )
+            .unwrap();
+        assert!(
+            v_tx_abort
+                .iter()
+                .any(|viol| viol.rule_id == "chain-conflict"),
+            "COPY ON_ERROR on PG 16 must conflict"
+        );
+        assert!(
+            !st16_tx
+                .local
+                .relations
+                .contains_key(&ObjectId::new("public", "should_not_exist")),
+            "version conflict inside BEGIN..COMMIT must abort transaction so subsequent DDL does not apply"
+        );
+
+        let mut cache_pg17 = DbCache::new();
+        cache_pg17.pg_version_num = Some(170_000);
+        let mut st17 = AnalysisState::new(cache_pg17);
+        let v_ret_ok = engine
+            .analyze(
+                "CREATE TABLE t_ret (id int);
+                 UPDATE t_ret SET id = 2 RETURNING ' old.id';
+                 UPDATE t_ret AS old SET id = 3 RETURNING old.id;",
+                &mut st17,
+            )
+            .unwrap();
+        assert!(
+            !v_ret_ok.iter().any(|viol| viol.rule_id == "chain-conflict"),
+            "string literal ' old.id' and alias `AS old` must not trigger PG 18 RETURNING OLD gate, got: {v_ret_ok:?}"
+        );
+        let v_ret_bad = engine
+            .analyze("UPDATE t_ret SET id = 4 RETURNING old.id;", &mut st17)
+            .unwrap();
+        assert!(
+            v_ret_bad
+                .iter()
+                .any(|viol| viol.rule_id == "chain-conflict"),
+            "RETURNING old.id on PG 17 without alias `old` must conflict"
+        );
+
+        // #17: Quoted mixed-case constrained domains must not be folded case-insensitively.
+        let mut cache_dom = DbCache::new();
+        let mut t_dom = RelationState::new(
+            ObjectId::new("public", "t_dom"),
+            ObjectId::new("public", "postgres"),
+            0,
+            Some(500_000),
+            RelationKind::Table,
+            Persistence::Permanent,
+            0,
+        );
+        t_dom.estimated_rows = Some(500_000);
+        t_dom.columns = vec![Column::migration_created(
+            "val".to_string(),
+            Some(r#"public."Positive""#.to_string()),
+            true,
+            None,
+        )];
+        cache_dom.relations.insert(t_dom.id.clone(), t_dom);
+        let mut st_dom = AnalysisState::new(cache_dom);
+        let v_dom = engine
+            .analyze(
+                r#"CREATE DOMAIN public."Positive" AS int CHECK (VALUE > 0);
+                   CREATE DOMAIN public."positive" AS int CHECK (VALUE > 10);
+                   ALTER TABLE public.t_dom ALTER COLUMN val TYPE public."positive";"#,
+                &mut st_dom,
+            )
+            .unwrap();
+        assert!(
+            v_dom
+                .iter()
+                .any(|viol| viol.rule_id == "type-change-rewrite"),
+            "altering between distinct quoted domains \"Positive\" and \"positive\" must trigger type-change-rewrite, got: {v_dom:?}"
+        );
+
+        // #18: NOT (id < 10) is sargable (PG normalizes to id >= 10), while NOT (id = 10) is not.
+        let mut st_dml = setup_state();
+        let v_dml = engine
+            .analyze(
+                "CREATE TABLE big_t (id int PRIMARY KEY, v int);",
+                &mut st_dml,
+            )
+            .unwrap();
+        assert!(!v_dml.iter().any(|viol| viol.rule_id == "chain-conflict"));
+        if let Some(RelationOverlay::Present(r)) = st_dml
+            .local
+            .relations
+            .get_mut(&ObjectId::new("public", "big_t"))
+        {
+            r.generation = 0;
+            r.estimated_rows = Some(500_000);
+        }
+        let v_sarg = engine
+            .analyze("UPDATE big_t SET v = 1 WHERE NOT (id < 10);", &mut st_dml)
+            .unwrap();
+        assert!(
+            !v_sarg
+                .iter()
+                .any(|viol| viol.rule_id == "unindexed-dml-scan"),
+            "NOT (id < 10) on indexed id should be sargable, got: {v_sarg:?}"
+        );
+        let v_nonsarg = engine
+            .analyze("UPDATE big_t SET v = 1 WHERE NOT (id = 10);", &mut st_dml)
+            .unwrap();
+        assert!(
+            v_nonsarg
+                .iter()
+                .any(|viol| viol.rule_id == "unindexed-dml-scan"),
+            "NOT (id = 10) on indexed id must still trigger unindexed-dml-scan"
         );
     }
 }

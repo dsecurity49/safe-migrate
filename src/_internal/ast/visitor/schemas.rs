@@ -77,25 +77,50 @@ impl AstVisitor {
 
 impl AstVisitor {
     /// Extracts `CREATE SCHEMA` plus any embedded schema elements (`CREATE TABLE`,
-    /// `CREATE VIEW`, `CREATE INDEX`, `CREATE SEQUENCE`, `GRANT`, etc.), qualifying
-    /// unqualified object names into the newly created schema.
-    pub(crate) fn extract_create_schema_facts(node: &ast::CreateSchema) -> Vec<StatementFact> {
+    /// `CREATE VIEW`, `CREATE INDEX`, `CREATE SEQUENCE`, `GRANT`, etc.), ordering
+    /// elements in PostgreSQL's `transformCreateSchemaStmtElements` dependency order,
+    /// qualifying unqualified object names into the newly created schema, and
+    /// rejecting explicit qualifiers targeting a different schema.
+    pub(crate) fn extract_create_schema_facts(
+        node: &ast::CreateSchema,
+    ) -> Result<Vec<StatementFact>, String> {
         let Some(schema_fact) = Self::extract_create_schema(node) else {
-            return Vec::new();
+            return Ok(Vec::new());
         };
         let schema_ident = match &schema_fact {
             StatementFact::CreateSchema { name, .. } => name.name.clone(),
-            _ => return vec![schema_fact],
+            _ => return Ok(vec![schema_fact]),
         };
-        let mut facts = vec![schema_fact];
+        let mut embedded = Vec::new();
         for elem in node.schema_elements() {
             let Some(mut fact) = Self::extract_schema_element(&elem) else {
                 continue;
             };
-            Self::qualify_schema_element_fact(&mut fact, &schema_ident);
-            facts.push(fact);
+            Self::qualify_schema_element_fact(&mut fact, &schema_ident)?;
+            embedded.push(fact);
         }
-        facts
+        // PostgreSQL (`parse_utilcmd.c:transformCreateSchemaStmtElements`) creates
+        // tables/sequences/types before views/routines, then indexes/triggers, then grants.
+        embedded.sort_by_key(Self::schema_element_order_bucket);
+        let mut facts = Vec::with_capacity(1 + embedded.len());
+        facts.push(schema_fact);
+        facts.extend(embedded);
+        Ok(facts)
+    }
+
+    fn schema_element_order_bucket(fact: &StatementFact) -> u8 {
+        match fact {
+            StatementFact::CreateType(_)
+            | StatementFact::CreateDomain(_)
+            | StatementFact::CreateSequence { .. }
+            | StatementFact::CreateTable { .. } => 0,
+            StatementFact::CreateView { .. }
+            | StatementFact::CreateFunction(_)
+            | StatementFact::CreateProcedure(_) => 1,
+            StatementFact::CreateIndex { .. } | StatementFact::CreateTrigger { .. } => 2,
+            StatementFact::Grant(_) => 3,
+            _ => 4,
+        }
     }
 
     fn extract_schema_element(elem: &ast::SchemaElement) -> Option<StatementFact> {
@@ -114,10 +139,19 @@ impl AstVisitor {
         }
     }
 
-    fn qualify_schema_element_fact(fact: &mut StatementFact, schema: &Ident) {
-        let qualify = |qn: &mut QualifiedName| {
-            if qn.schema.is_none() {
-                qn.schema = Some(schema.clone());
+    fn qualify_schema_element_fact(fact: &mut StatementFact, schema: &Ident) -> Result<(), String> {
+        let qualify = |qn: &mut QualifiedName| -> Result<(), String> {
+            match &qn.schema {
+                None => {
+                    qn.schema = Some(schema.clone());
+                    Ok(())
+                }
+                Some(explicit) if explicit.resolve() == schema.resolve() => Ok(()),
+                Some(explicit) => Err(format!(
+                    "cannot create objects in schema '{}' inside CREATE SCHEMA '{}'",
+                    explicit.resolve(),
+                    schema.resolve()
+                )),
             }
         };
         match fact {
@@ -130,7 +164,7 @@ impl AstVisitor {
             StatementFact::CreateType(ct) => qualify(&mut ct.name),
             StatementFact::CreateFunction(cf) => qualify(&mut cf.name),
             StatementFact::CreateProcedure(cp) => qualify(&mut cp.name),
-            _ => {}
+            _ => Ok(()),
         }
     }
 }

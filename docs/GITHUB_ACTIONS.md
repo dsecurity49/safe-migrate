@@ -60,6 +60,13 @@ safe-migrate init cache-key --set-github-secret
 2. Trigger **Refresh safe-migrate baseline** once from the **Actions** tab so
    the encrypted cache exists before making the PR check required.
 
+> **Upgrading across cache minor versions (e.g. `v0.15.0` → `v0.15.1`):**
+> `v0.15.1` writes Cache `V12.3`, which older `v0.15.0` binaries cannot decode.
+> Update and rebase PR workflows to `dsecurity49/safe-migrate@v0.15.1` *before*
+> running the baseline refresh workflow—or isolate cache keys by minor version
+> using the `baseline` input (for example `baseline: prod-v12-3`) during the
+> rollout—so older PR runs do not restore a `V12.3` cache.
+
 ## Workflow examples
 
 ### Baseline refresh workflow (`.github/workflows/safe-migrate-baseline.yml`)

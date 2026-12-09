@@ -99,7 +99,7 @@ impl AnalysisState {
         Some(ObjectId::new("", name))
     }
 
-    pub(super) fn role_fact_identity(
+    pub(crate) fn role_fact_identity(
         &self,
         role: &crate::_internal::analysis::facts::RoleFact,
     ) -> Option<(String, bool)> {

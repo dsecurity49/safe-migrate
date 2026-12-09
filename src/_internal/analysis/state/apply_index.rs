@@ -302,12 +302,7 @@ impl AnalysisState {
                 );
             }
         }
-        if create
-            .key_expressions
-            .iter()
-            .flatten()
-            .any(|ir| matches!(ir, crate::_internal::analysis::expr_ir::ExprIr::Literal(_)))
-        {
+        if create.has_bare_literal_key {
             return MutationResult::conflict(
                 "index key cannot be a bare constant literal".to_string(),
             );

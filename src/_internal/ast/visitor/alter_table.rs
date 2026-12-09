@@ -847,17 +847,22 @@ impl AstVisitor {
                 let has_using = st.using_expr().is_some();
                 let using_is_identity_cast =
                     st.using_expr().and_then(|u| u.expr()).is_some_and(|expr| {
-                        // Strip outer parens and whitespace; recognize `col`, `col::target_ty`, or `CAST(col AS target_ty)`.
-                        let raw = expr.syntax().text().to_string();
-                        let inner = raw
-                            .trim()
-                            .trim_start_matches('(')
-                            .trim_end_matches(')')
-                            .trim();
-                        let col_unquoted = col_name.as_str();
-                        let matches_col = |part: &str| {
-                            let t = part.trim().trim_matches('"');
-                            t.eq_ignore_ascii_case(col_unquoted)
+                        // Unwrap only balanced outer ParenExpr nodes via the AST so `CAST(col AS ty)`,
+                        // `(col)::ty`, and type modifiers like `varchar(20)` stay intact, and compare
+                        // resolved identifiers exactly (preserving quoted case like `"Payload"`).
+                        fn strip_parens(mut e: ast::Expr) -> Option<ast::Expr> {
+                            loop {
+                                match e {
+                                    ast::Expr::ParenExpr(p) => e = p.expr()?,
+                                    other => return Some(other),
+                                }
+                            }
+                        }
+                        let matches_col = |e: ast::Expr| {
+                            matches!(
+                                strip_parens(e),
+                                Some(ast::Expr::NameRef(nr)) if Self::resolve_name_ref(&nr) == col_name
+                            )
                         };
                         let norm_ty = |t: &str| {
                             t.split_whitespace()
@@ -866,20 +871,17 @@ impl AstVisitor {
                                 .to_ascii_lowercase()
                         };
                         let target_norm = norm_ty(&target_ty);
-                        if matches_col(inner) {
+                        let Some(unwrapped) = strip_parens(expr) else {
+                            return false;
+                        };
+                        if matches_col(unwrapped.clone()) {
                             return true;
                         }
-                        if let Some((lhs, rhs)) = inner.split_once("::") {
-                            return matches_col(lhs) && norm_ty(rhs) == target_norm;
-                        }
-                        let upper = inner.to_ascii_uppercase();
-                        if upper.starts_with("CAST(") && inner.ends_with(')') {
-                            let body = &inner[5..inner.len() - 1];
-                            if let Some(pos) = body.to_ascii_uppercase().find(" AS ") {
-                                let lhs = &body[..pos];
-                                let rhs = &body[pos + 4..];
-                                return matches_col(lhs) && norm_ty(rhs) == target_norm;
-                            }
+                        if let ast::Expr::CastExpr(cast) = unwrapped {
+                            return cast.expr().is_some_and(matches_col)
+                                && cast
+                                    .ty()
+                                    .is_some_and(|t| norm_ty(&t.syntax().text().to_string()) == target_norm);
                         }
                         false
                     });

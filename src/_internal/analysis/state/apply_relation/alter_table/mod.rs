@@ -1549,11 +1549,27 @@ impl AnalysisState {
                         "CHECK constraints cannot be marked DEFERRABLE".to_string(),
                     ));
                 }
-                if (*no_inherit || alter.only) && relation.partition_type.is_some() {
+                if *no_inherit && relation.partition_type.is_some() {
                     return Some(MutationResult::conflict(format!(
                         "cannot add NO INHERIT constraint to partitioned table \"{}\"",
                         alter.id
                     )));
+                }
+                if alter.only && relation.partition_type.is_some() {
+                    let has_partitions = self.local.graph.edges().iter().any(|edge| {
+                        edge.referenced == alter.id
+                            && matches!(
+                                edge.kind,
+                                DependencyKind::PartitionOf
+                                    | DependencyKind::PartitionDetachPending
+                            )
+                    });
+                    if has_partitions {
+                        return Some(MutationResult::conflict(format!(
+                            "cannot add NOT INHERITED constraint to partitioned table \"{}\" with existing partitions",
+                            alter.id
+                        )));
+                    }
                 }
                 let has_column_facts =
                     !self.baseline_relation_is_known(&alter.id) || !relation.columns.is_empty();

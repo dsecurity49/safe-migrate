@@ -152,6 +152,7 @@ impl AstVisitor {
             .collect();
         let mut key_columns = Vec::new();
         let mut key_expressions: Vec<Option<ExprIr>> = Vec::new();
+        let mut has_bare_literal_key = false;
         let mut key_orders: Vec<IndexOrder> = Vec::new();
         let mut key_opclasses: Vec<Option<WrittenName>> = Vec::new();
         let mut key_collations: Vec<Option<WrittenName>> = Vec::new();
@@ -172,6 +173,11 @@ impl AstVisitor {
                 Some(ast::Expr::Collate(collate)) => collate.expr(),
                 expression => expression,
             };
+            // PostgreSQL rejects bare constant literals like `ON t (1)`, but
+            // accepts parenthesized constant expressions like `ON t ((1))`.
+            if matches!(expression, Some(ast::Expr::Literal(_))) {
+                has_bare_literal_key = true;
+            }
             expression = Self::strip_index_key_wrappers(expression);
             match expression {
                 Some(ast::Expr::NameRef(name)) => {
@@ -231,6 +237,7 @@ impl AstVisitor {
             nulls_not_distinct,
             key_columns,
             key_expressions,
+            has_bare_literal_key,
             key_orders,
             key_opclasses,
             key_collations,

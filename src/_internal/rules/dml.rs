@@ -397,6 +397,23 @@ impl Rule for UnindexedDmlScanRule {
                     ) && let ExprIr::ColumnRef(c) = expr.as_ref()
                     {
                         out.insert(c.clone());
+                    } else if op_up == "NOT"
+                        && let ExprIr::BinaryOp {
+                            op: inner_op,
+                            left,
+                            right,
+                        } = expr.as_ref()
+                        && matches!(inner_op.trim(), "<" | "<=" | ">" | ">=")
+                    {
+                        // PostgreSQL normalizes `NOT (col < x)` etc. to the inverse
+                        // B-tree sargable range operator (`col >= x`), while `NOT (col = x)`
+                        // becomes non-sargable `<>`.
+                        if let ExprIr::ColumnRef(c) = left.as_ref() {
+                            out.insert(c.clone());
+                        }
+                        if let ExprIr::ColumnRef(c) = right.as_ref() {
+                            out.insert(c.clone());
+                        }
                     }
                 }
                 ExprIr::ColumnRef(c) => {

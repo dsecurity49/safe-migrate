@@ -9,7 +9,9 @@ notes are available on the
 
 - Fixed `safe-migrate sync` failing on databases with analyzed classic inherited
   parent tables, and extended Cache V12 to `V12.3` with RLS policy column
-  dependencies while remaining compatible with `V12.0`–`V12.2` caches.
+  dependencies while remaining readable from `V12.0`–`V12.2` caches (older caches
+  lack policy-column data; run `safe-migrate sync` to enable `DROP COLUMN` RLS
+  policy protection for existing policies).
 - Fixed PostgreSQL 18 false `chain-conflict` reports on named `ADD CONSTRAINT
   ... NOT NULL ... NOT VALID` followed by `VALIDATE CONSTRAINT` and partitioned
   `NOT VALID` foreign keys, and eliminated false `type-change-rewrite` alerts on

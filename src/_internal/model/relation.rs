@@ -676,6 +676,11 @@ pub(crate) struct RelationState {
     pub policy_commands: HashMap<String, crate::_internal::analysis::facts::PolicyCommand>,
     #[serde(skip)]
     pub policy_columns: HashMap<String, HashSet<String>>,
+    /// Per-clause (`USING`, `WITH CHECK`) column dependencies for policies whose
+    /// clauses were observed separately, so `ALTER POLICY` replaces only the
+    /// supplied clause's dependencies.
+    #[serde(skip)]
+    pub policy_clause_columns: HashMap<String, (HashSet<String>, HashSet<String>)>,
 }
 
 fn columns_are_complete() -> bool {
@@ -728,6 +733,7 @@ impl Default for RelationState {
             on_update_cascade_fks: HashSet::new(),
             policy_commands: HashMap::new(),
             policy_columns: HashMap::new(),
+            policy_clause_columns: HashMap::new(),
         }
     }
 }
@@ -798,6 +804,7 @@ impl RelationState {
             on_update_cascade_fks: HashSet::new(),
             policy_commands: HashMap::new(),
             policy_columns: HashMap::new(),
+            policy_clause_columns: HashMap::new(),
         }
     }
 
@@ -926,6 +933,19 @@ impl RelationState {
                                     to,
                                 )
                             });
+                    }
+                    for cols in self.policy_columns.values_mut() {
+                        if cols.remove(from) {
+                            cols.insert(to.clone());
+                        }
+                    }
+                    for (using_cols, check_cols) in self.policy_clause_columns.values_mut() {
+                        if using_cols.remove(from) {
+                            using_cols.insert(to.clone());
+                        }
+                        if check_cols.remove(from) {
+                            check_cols.insert(to.clone());
+                        }
                     }
                 }
             }

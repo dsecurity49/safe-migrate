@@ -253,6 +253,9 @@ impl AnalysisState {
     }
 
     pub(super) fn apply_opaque(&mut self, opaque: &OpaqueMutation) -> MutationResult {
+        if let OpaqueMutation::SyntaxConflict(reason) = opaque {
+            return MutationResult::conflict(reason.clone());
+        }
         let code = match opaque {
             OpaqueMutation::UnsupportedStatement => EvidenceCode::UnsupportedStatement,
             OpaqueMutation::UnresolvedReference { .. } => EvidenceCode::UnresolvedReference,

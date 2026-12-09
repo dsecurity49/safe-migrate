@@ -310,6 +310,7 @@ impl AnalysisState {
                         rel.policies.remove(&pol);
                         rel.policy_commands.remove(&pol);
                         rel.policy_columns.remove(&pol);
+                        rel.policy_clause_columns.remove(&pol);
                     }
                 }
                 for generated_column in cascade_generated_columns {
@@ -325,11 +326,6 @@ impl AnalysisState {
                     from: from.clone(),
                     to: to.clone(),
                 });
-                for cols in rel.policy_columns.values_mut() {
-                    if cols.remove(from) {
-                        cols.insert(to.clone());
-                    }
-                }
             }
             AlterTableActionMutation::SetNotNull { column } => {
                 rel.apply_column_action(&ColumnAction::SetNotNull {
@@ -337,21 +333,10 @@ impl AnalysisState {
                 });
                 deferred_not_null.push((column.clone(), true));
             }
-            AlterTableActionMutation::AddNotNullConstraint {
-                constraint_name,
-                column,
-                not_valid,
-            } => {
+            AlterTableActionMutation::AddNotNullConstraint { column, .. } => {
                 rel.apply_column_action(&ColumnAction::SetNotNull {
                     name: column.clone(),
                 });
-                if !*not_valid {
-                    deferred_not_null.push((column.clone(), true));
-                }
-                let con_name = constraint_name
-                    .clone()
-                    .unwrap_or_else(|| format!("{}_{}_not_null", alter.id.name, column));
-                let _ = (con_name, not_valid);
             }
             AlterTableActionMutation::DropNotNull { column } => {
                 rel.apply_column_action(&ColumnAction::DropNotNull {
@@ -819,8 +804,18 @@ impl AnalysisState {
                     self.snapshot_pending_validation();
                     self.local
                         .pending_validation
-                        .insert((alter.id.clone(), name));
+                        .insert((alter.id.clone(), name.clone()));
                 }
+                self.snapshot_graph();
+                self.local.graph.add_edge(DependencyEdge::new(
+                    alter.id.clone(),
+                    alter.id.clone(),
+                    DependencyKind::ConstraintOnRelation {
+                        constraint_name: name,
+                        columns: vec![column.clone()],
+                        is_primary: false,
+                    },
+                ));
             }
             AlterTableActionMutation::AddCheckConstraint {
                 constraint_name,
