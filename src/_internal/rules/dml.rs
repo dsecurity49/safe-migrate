@@ -354,24 +354,53 @@ impl Rule for UnindexedDmlScanRule {
             .iter()
             .map(String::as_str)
             .collect();
+        let target_cols: HashSet<&str> = rel.columns.iter().map(|c| c.name.as_str()).collect();
         // A column wrapped in a cast (e.g. `id::text = '42'`) or function call (`abs(id) = 42`)
         // cannot use a plain column B-tree index; only bare column references are sargable.
-        fn expr_has_column_ref(expr: &crate::_internal::analysis::expr_ir::ExprIr) -> bool {
+        // In multi-table DML (`DELETE ... USING` / `UPDATE ... FROM`), join predicates like
+        // `events.user_id = u.id` compare a target column against a joined relation's column
+        // (represented as `<field>(ColumnRef("u"), Literal("id"))` after target-alias
+        // normalization) and CAN use an index on `events.user_id` via nested-loop / index join.
+        fn expr_has_target_column_ref(
+            expr: &crate::_internal::analysis::expr_ir::ExprIr,
+            target_cols: &HashSet<&str>,
+            has_from_or_using: bool,
+        ) -> bool {
             use crate::_internal::analysis::expr_ir::ExprIr;
             match expr {
-                ExprIr::ColumnRef(_) => true,
+                ExprIr::ColumnRef(c) => {
+                    if has_from_or_using && !target_cols.is_empty() {
+                        target_cols.contains(c.as_str())
+                    } else {
+                        true
+                    }
+                }
+                ExprIr::FunctionCall { name, args } if name == "<field>" => {
+                    // Target table qualifiers were already stripped by `normalize_target_qualifier`.
+                    // A remaining `<field>` is only a target-table reference if its base is itself
+                    // a composite column of the target table (e.g. `(target_col).field`).
+                    args.first().is_some_and(|base| match base {
+                        ExprIr::ColumnRef(c) => target_cols.contains(c.as_str()),
+                        other => expr_has_target_column_ref(other, target_cols, has_from_or_using),
+                    })
+                }
                 ExprIr::BinaryOp { left, right, .. } => {
-                    expr_has_column_ref(left) || expr_has_column_ref(right)
+                    expr_has_target_column_ref(left, target_cols, has_from_or_using)
+                        || expr_has_target_column_ref(right, target_cols, has_from_or_using)
                 }
                 ExprIr::UnaryOp { expr, .. } | ExprIr::Cast { expr, .. } => {
-                    expr_has_column_ref(expr)
+                    expr_has_target_column_ref(expr, target_cols, has_from_or_using)
                 }
-                ExprIr::FunctionCall { args, .. } => args.iter().any(expr_has_column_ref),
+                ExprIr::FunctionCall { args, .. } => args
+                    .iter()
+                    .any(|a| expr_has_target_column_ref(a, target_cols, has_from_or_using)),
                 ExprIr::Literal(_) | ExprIr::Sentinel(_) | ExprIr::Omitted => false,
             }
         }
         fn collect_bare_sargable_cols(
             expr: &crate::_internal::analysis::expr_ir::ExprIr,
+            target_cols: &HashSet<&str>,
+            has_from_or_using: bool,
             out: &mut HashSet<String>,
             prefix_like_out: &mut HashSet<String>,
         ) {
@@ -380,8 +409,20 @@ impl Rule for UnindexedDmlScanRule {
                 ExprIr::BinaryOp { op, left, right } => {
                     let op_up = op.trim().to_ascii_uppercase();
                     if matches!(op_up.as_str(), "AND" | "OR") {
-                        collect_bare_sargable_cols(left, out, prefix_like_out);
-                        collect_bare_sargable_cols(right, out, prefix_like_out);
+                        collect_bare_sargable_cols(
+                            left,
+                            target_cols,
+                            has_from_or_using,
+                            out,
+                            prefix_like_out,
+                        );
+                        collect_bare_sargable_cols(
+                            right,
+                            target_cols,
+                            has_from_or_using,
+                            out,
+                            prefix_like_out,
+                        );
                     } else if op_up == "LIKE" {
                         // Leading-wildcard LIKE ('%x', '_x') is never B-tree sargable.
                         // Anchored prefix LIKE ('abc%') requires pattern_ops or C/POSIX collation.
@@ -404,20 +445,29 @@ impl Rule for UnindexedDmlScanRule {
                         op_up.as_str(),
                         "=" | "<" | "<=" | ">" | ">=" | "IN" | "BETWEEN" | "IS" | "IS NOT"
                     ) {
-                        // Column-to-column comparisons (e.g. `id = val`, `val = val + 0`)
-                        // cannot use a single-table B-tree index scan.
+                        // Same-table column-to-column comparisons (e.g. `id = val`, `val = val + 0`)
+                        // cannot use a single-table B-tree index scan, whereas join predicates
+                        // against a `FROM`/`USING` relation column can.
                         if let ExprIr::ColumnRef(c) = left.as_ref()
-                            && !expr_has_column_ref(right)
+                            && !expr_has_target_column_ref(right, target_cols, has_from_or_using)
                         {
                             out.insert(c.clone());
                         }
                         if let ExprIr::ColumnRef(c) = right.as_ref()
-                            && !expr_has_column_ref(left)
+                            && !expr_has_target_column_ref(left, target_cols, has_from_or_using)
                         {
                             out.insert(c.clone());
                         }
                     }
                     // ILIKE, arithmetic (+, -, *, /), inequality (<>, !=), and IS DISTINCT FROM are not B-tree sargable.
+                }
+                ExprIr::FunctionCall { name, args } if name == "<between>" && args.len() == 3 => {
+                    if let ExprIr::ColumnRef(c) = &args[0]
+                        && !expr_has_target_column_ref(&args[1], target_cols, has_from_or_using)
+                        && !expr_has_target_column_ref(&args[2], target_cols, has_from_or_using)
+                    {
+                        out.insert(c.clone());
+                    }
                 }
                 ExprIr::UnaryOp { op, expr } => {
                     let op_up = op.trim().to_ascii_uppercase();
@@ -439,12 +489,12 @@ impl Rule for UnindexedDmlScanRule {
                         // B-tree sargable range operator (`col >= x`), while `NOT (col = x)`
                         // becomes non-sargable `<>`.
                         if let ExprIr::ColumnRef(c) = left.as_ref()
-                            && !expr_has_column_ref(right)
+                            && !expr_has_target_column_ref(right, target_cols, has_from_or_using)
                         {
                             out.insert(c.clone());
                         }
                         if let ExprIr::ColumnRef(c) = right.as_ref()
-                            && !expr_has_column_ref(left)
+                            && !expr_has_target_column_ref(left, target_cols, has_from_or_using)
                         {
                             out.insert(c.clone());
                         }
@@ -463,7 +513,13 @@ impl Rule for UnindexedDmlScanRule {
         let mut prefix_like_cols: HashSet<String> = HashSet::new();
         let sargable_cols: Option<HashSet<String>> = dml.where_expr_ir.as_ref().map(|ir| {
             let mut s = HashSet::new();
-            collect_bare_sargable_cols(ir, &mut s, &mut prefix_like_cols);
+            collect_bare_sargable_cols(
+                ir,
+                &target_cols,
+                dml.has_from_or_using,
+                &mut s,
+                &mut prefix_like_cols,
+            );
             s
         });
         let key_supports_prefix_like = |key: &crate::_internal::model::index::IndexKey| -> bool {

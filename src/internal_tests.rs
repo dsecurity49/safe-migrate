@@ -67,3 +67,5 @@ mod test_isolation;
 mod timeout_settings;
 #[path = "../tests/transaction_lifecycle.rs"]
 mod transaction_lifecycle;
+#[path = "../tests/v0160_fp_and_blindspot_regressions.rs"]
+mod v0160_fp_and_blindspot_regressions;

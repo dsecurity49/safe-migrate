@@ -868,7 +868,7 @@ impl Rule for ReversibilityRule {
                                 rule_id: "destructive-object-drop",
                                 object_kind: ObjectKind::Table,
                                 object_name: a.id.to_string(),
-                                tier: ViolationTier::Tier1,
+                                tier: ViolationTier::Tier3,
                                 reason: format!(
                                     "Disabling autovacuum (autovacuum_enabled = false) on {} risks severe table bloat and transaction ID wraparound outage",
                                     a.id
@@ -1126,7 +1126,7 @@ impl Rule for ReversibilityRule {
                             rule_id: "destructive-object-drop",
                             object_kind: ObjectKind::Function,
                             object_name: id.to_string(),
-                            tier: ViolationTier::Tier2,
+                            tier: ViolationTier::Tier3,
                             reason: format!(
                                 "Dropping baseline routine {} may break application callers or external triggers",
                                 id

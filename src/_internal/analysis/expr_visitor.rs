@@ -432,13 +432,14 @@ impl ExprVisitor {
     }
 
     fn convert_between_expr(be: squawk_syntax::ast::BetweenExpr) -> ExprIr {
+        let is_not = be.not_token().is_some();
         let args = vec![
             be.target().map(Self::convert).unwrap_or(ExprIr::Omitted),
             be.start().map(Self::convert).unwrap_or(ExprIr::Omitted),
             be.end().map(Self::convert).unwrap_or(ExprIr::Omitted),
         ];
         ExprIr::FunctionCall {
-            name: "<between>".into(),
+            name: if is_not { "<not_between>" } else { "<between>" }.into(),
             args,
         }
     }

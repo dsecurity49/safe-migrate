@@ -1,0 +1,295 @@
+//! Regression tests for v0.16.0 empirical false positives and blind spots.
+
+use crate::_internal::analysis::graph::{DependencyEdge, DependencyKind};
+use crate::_internal::analysis::state::AnalysisState;
+use crate::_internal::db::cache::IndexCache;
+use crate::_internal::model::column::Column;
+use crate::_internal::model::function::{FunctionOverlay, FunctionState, RoutineKind};
+use crate::_internal::model::index::{IndexDefinition, IndexKey};
+use crate::_internal::model::relation::{Persistence, RelationKind, RelationState};
+use crate::_internal::report::violations::ViolationTier;
+use crate::common::*;
+
+fn large_table_with_cols(name: &str, rows: u64, cols: &[(&str, &str, bool)]) -> RelationState {
+    let mut rel = RelationState::new(
+        object_id("public", name),
+        object_id("public", "postgres"),
+        0,
+        Some(rows),
+        RelationKind::Table,
+        Persistence::Permanent,
+        1_700_000_000,
+    );
+    for (col_name, data_type, nullable) in cols {
+        rel.columns.push(Column::migration_created(
+            (*col_name).into(),
+            Some((*data_type).into()),
+            *nullable,
+            None,
+        ));
+    }
+    rel
+}
+
+#[test]
+fn fp1_validate_constraint_standalone_is_safe_and_escalated_is_halt() {
+    let engine = setup_engine();
+    let mut cache = synced_cache();
+    cache.insert_baseline(
+        object_id("public", "orders"),
+        large_table_with_cols(
+            "orders",
+            2_000_000,
+            &[("id", "bigint", false), ("amount", "integer", false)],
+        ),
+    );
+    let mut state = AnalysisState::new(cache);
+    engine
+        .analyze(
+            "SET lock_timeout = '5s'; SET statement_timeout = '30s';",
+            &mut state,
+        )
+        .unwrap();
+
+    engine
+        .analyze(
+            "ALTER TABLE orders ADD CONSTRAINT orders_amount_pos CHECK (amount > 0) NOT VALID;",
+            &mut state,
+        )
+        .unwrap();
+
+    // Standalone VALIDATE CONSTRAINT acquires SHARE UPDATE EXCLUSIVE (non-blocking) -> Tier3 (SAFE).
+    let standalone = engine
+        .analyze(
+            "ALTER TABLE orders VALIDATE CONSTRAINT orders_amount_pos;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        !standalone
+            .iter()
+            .any(|v| v.tier == ViolationTier::Tier1 || v.tier == ViolationTier::Tier2),
+        "standalone VALIDATE CONSTRAINT must not be HALT or WARN: {standalone:#?}"
+    );
+
+    // Escalated VALIDATE CONSTRAINT inside a transaction after an ACCESS EXCLUSIVE lock MUST still HALT.
+    engine
+        .analyze(
+            "ALTER TABLE orders ADD CONSTRAINT orders_amount_max CHECK (amount < 1000000) NOT VALID;",
+            &mut state,
+        )
+        .unwrap();
+    let escalated = engine
+        .analyze(
+            "BEGIN;
+             ALTER TABLE orders ADD COLUMN note text;
+             ALTER TABLE orders VALIDATE CONSTRAINT orders_amount_max;
+             COMMIT;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        escalated
+            .iter()
+            .any(|v| v.rule_id == "blocking-constraint" && v.tier == ViolationTier::Tier1),
+        "VALIDATE CONSTRAINT escalated by prior ACCESS EXCLUSIVE lock must still HALT: {escalated:#?}"
+    );
+}
+
+#[test]
+fn fp2_where_between_on_primary_key_is_not_unindexed() {
+    let engine = setup_engine();
+    let mut cache = synced_cache();
+    let tid = object_id("public", "events");
+    cache.insert_baseline(
+        tid.clone(),
+        large_table_with_cols(
+            "events",
+            2_000_000,
+            &[("id", "bigint", false), ("status", "text", true)],
+        ),
+    );
+    cache.indexes.push(IndexCache {
+        index_id: object_id("public", "events_pkey"),
+        table_id: tid,
+        definition: IndexDefinition::new(vec![IndexKey::column("id")]),
+        dependency_columns: vec!["id".into()],
+        dependency_columns_known: true,
+        is_immediate: true,
+    });
+    let mut state = AnalysisState::new(cache);
+    engine
+        .analyze(
+            "SET lock_timeout = '5s'; SET statement_timeout = '30s';",
+            &mut state,
+        )
+        .unwrap();
+
+    let violations = engine
+        .analyze(
+            "UPDATE events SET status = 'done' WHERE id BETWEEN 1 AND 1000;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        !violations.iter().any(|v| v.rule_id == "unindexed-dml-scan"),
+        "WHERE id BETWEEN 1 AND 1000 on PK must not fire unindexed-dml-scan: {violations:#?}"
+    );
+}
+
+#[test]
+fn fp3_delete_using_on_indexed_column_is_not_unindexed() {
+    let engine = setup_engine();
+    let mut cache = synced_cache();
+    let events_id = object_id("public", "events");
+    let users_id = object_id("public", "users");
+    cache.insert_baseline(
+        events_id.clone(),
+        large_table_with_cols(
+            "events",
+            2_000_000,
+            &[("id", "bigint", false), ("user_id", "bigint", false)],
+        ),
+    );
+    cache.insert_baseline(
+        users_id,
+        large_table_with_cols(
+            "users",
+            500,
+            &[("id", "bigint", false), ("banned", "boolean", false)],
+        ),
+    );
+    cache.indexes.push(IndexCache {
+        index_id: object_id("public", "events_user_idx"),
+        table_id: events_id,
+        definition: IndexDefinition::new(vec![IndexKey::column("user_id")]),
+        dependency_columns: vec!["user_id".into()],
+        dependency_columns_known: true,
+        is_immediate: true,
+    });
+    let mut state = AnalysisState::new(cache);
+    engine
+        .analyze(
+            "SET lock_timeout = '5s'; SET statement_timeout = '30s';",
+            &mut state,
+        )
+        .unwrap();
+
+    let violations = engine
+        .analyze(
+            "DELETE FROM events USING users u WHERE events.user_id = u.id AND u.banned = true;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        !violations.iter().any(|v| v.rule_id == "unindexed-dml-scan"),
+        "DELETE ... USING joining on indexed events.user_id must not fire unindexed-dml-scan: {violations:#?}"
+    );
+}
+
+#[test]
+fn fp4_drop_unused_baseline_function_is_safe() {
+    let engine = setup_engine();
+    let mut cache = synced_cache();
+    let fn_id = object_id("public", "legacy_helper()");
+    cache.functions.insert(
+        fn_id.clone(),
+        FunctionState::with_inputs(fn_id, RoutineKind::Function, Vec::new()),
+    );
+    let mut state = AnalysisState::new(cache);
+    engine
+        .analyze(
+            "SET lock_timeout = '5s'; SET statement_timeout = '30s';",
+            &mut state,
+        )
+        .unwrap();
+
+    let violations = engine
+        .analyze("DROP FUNCTION legacy_helper();", &mut state)
+        .unwrap();
+    assert!(
+        !violations
+            .iter()
+            .any(|v| v.tier == ViolationTier::Tier1 || v.tier == ViolationTier::Tier2),
+        "DROP FUNCTION on unused baseline function must not be HALT or WARN: {violations:#?}"
+    );
+    assert!(matches!(
+        state
+            .local
+            .functions
+            .get(&object_id("public", "legacy_helper()")),
+        Some(FunctionOverlay::Dropped)
+    ));
+}
+
+#[test]
+fn fp5_detach_partition_concurrently_does_not_fire_blocking_partition_mutation() {
+    let engine = setup_engine();
+    let mut cache = synced_cache();
+    let mut parent = large_table_with_cols("logs", 2_000_000, &[("id", "bigint", false)]);
+    parent.partition_type = Some("RANGE".into());
+    cache.insert_baseline(object_id("public", "logs"), parent);
+    let child = large_table_with_cols("logs_2025", 500_000, &[("id", "bigint", false)]);
+    cache.insert_baseline(object_id("public", "logs_2025"), child);
+    let mut state = AnalysisState::new(cache);
+    engine
+        .analyze(
+            "SET lock_timeout = '5s'; SET statement_timeout = '30s';",
+            &mut state,
+        )
+        .unwrap();
+    state.local.graph.add_edge(DependencyEdge {
+        dependent: object_id("public", "logs_2025"),
+        referenced: object_id("public", "logs"),
+        kind: DependencyKind::PartitionOf,
+    });
+
+    let violations = engine
+        .analyze(
+            "ALTER TABLE logs DETACH PARTITION logs_2025 CONCURRENTLY;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        !violations
+            .iter()
+            .any(|v| v.rule_id == "blocking-partition-mutation"),
+        "DETACH PARTITION CONCURRENTLY must not fire blocking-partition-mutation: {violations:#?}"
+    );
+    assert!(
+        !violations
+            .iter()
+            .any(|v| v.tier == ViolationTier::Tier1 || v.tier == ViolationTier::Tier2),
+        "DETACH PARTITION CONCURRENTLY outside a transaction must be SAFE: {violations:#?}"
+    );
+}
+
+#[test]
+fn fp6_autovacuum_enabled_false_is_not_halt_or_warn() {
+    let engine = setup_engine();
+    let mut cache = synced_cache();
+    cache.insert_baseline(
+        object_id("public", "archive_events"),
+        large_table_with_cols("archive_events", 500_000, &[("id", "bigint", false)]),
+    );
+    let mut state = AnalysisState::new(cache);
+    engine
+        .analyze(
+            "SET lock_timeout = '5s'; SET statement_timeout = '30s';",
+            &mut state,
+        )
+        .unwrap();
+
+    let violations = engine
+        .analyze(
+            "ALTER TABLE archive_events SET (autovacuum_enabled = false);",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        !violations
+            .iter()
+            .any(|v| v.tier == ViolationTier::Tier1 || v.tier == ViolationTier::Tier2),
+        "autovacuum_enabled = false must not be HALT or WARN: {violations:#?}"
+    );
+}

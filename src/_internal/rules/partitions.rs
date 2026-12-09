@@ -40,8 +40,16 @@ impl Rule for PartitionLockRule {
             AlterTableActionMutation::AttachPartition { child, .. } => {
                 self.evaluate_attach(context, alter, child)
             }
-            AlterTableActionMutation::DetachPartition { .. } => {
-                self.evaluate_detach(context, alter)
+            AlterTableActionMutation::DetachPartition { mode, .. } => {
+                if matches!(
+                    mode,
+                    crate::_internal::analysis::facts::DetachPartitionMode::Concurrently
+                        | crate::_internal::analysis::facts::DetachPartitionMode::Finalize
+                ) {
+                    Vec::new()
+                } else {
+                    self.evaluate_detach(context, alter)
+                }
             }
             _ => Vec::new(),
         }

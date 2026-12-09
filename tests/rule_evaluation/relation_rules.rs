@@ -262,7 +262,7 @@ fn test_rule_blocking_constraint_validate_scans_large_table() {
         .iter()
         .find(|violation| violation.rule_id == "blocking-constraint")
         .expect("validating a large table must be reported");
-    assert_eq!(finding.tier, ViolationTier::Tier1);
+    assert_eq!(finding.tier, ViolationTier::Tier3);
     assert_eq!(finding.object_kind, ObjectKind::Table);
     assert!(
         finding.reason.contains("'c'") && finding.reason.contains("scans the table"),

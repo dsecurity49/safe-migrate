@@ -216,8 +216,28 @@ impl Rule for BlockingConstraintRule {
                 ViolationTier::Tier3
             };
 
+            // Standalone VALIDATE CONSTRAINT acquires SHARE UPDATE EXCLUSIVE
+            // (non-blocking for reads/writes) and is the recommended safe second step
+            // after ADD CONSTRAINT ... NOT VALID. Only escalate above SAFE when a
+            // compound ALTER TABLE or prior ACCESS EXCLUSIVE lock in the same
+            // transaction forces the table scan to run under ACCESS EXCLUSIVE.
+            let is_non_escalated_validate = matches!(
+                &alter.action,
+                AlterTableActionMutation::ValidateConstraint { .. }
+            ) && !(context
+                .state()
+                .local
+                .compound_alter_access_exclusive_targets
+                .contains(&alter.id)
+                || (context.state().in_transaction()
+                    && crate::_internal::rules::dml::DmlAfterAccessExclusiveLockRule::transaction_has_prior_activity_on(
+                        context.state(),
+                        &alter.id,
+                        false,
+                    )));
+
             // Emit staleness warning if required (and if it's not going to be completely silent)
-            if is_stale && tier != ViolationTier::Tier3 {
+            if is_stale && tier != ViolationTier::Tier3 && !is_non_escalated_validate {
                 let key = format!("{}_stale_{}", self.id(), alter.id);
                 violations.push(Violation {
                     source_range: None,
@@ -393,6 +413,11 @@ impl Rule for BlockingConstraintRule {
                     });
                 }
                 AlterTableActionMutation::ValidateConstraint { constraint_name } => {
+                    let validate_tier = if is_non_escalated_validate {
+                        ViolationTier::Tier3
+                    } else {
+                        tier
+                    };
                     let mut reason = format!(
                         "Validating constraint '{}' on {} scans the table",
                         constraint_name, alter.id
@@ -407,7 +432,7 @@ impl Rule for BlockingConstraintRule {
 
                         object_kind: ObjectKind::Table,
                         object_name: alter.id.to_string(),
-                        tier,
+                        tier: validate_tier,
                         reason,
                         recipe: VALIDATE_CONSTRAINT_RECIPE,
                         dedup_key: None,
