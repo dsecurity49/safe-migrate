@@ -154,7 +154,11 @@ pub(super) fn load_provenance(
     ensure_supported_postgres_version(pg_version_num)?;
 
     let timezone_row = client
-        .query_one("SHOW TimeZone;", &[])
+        .query_one(
+            "SELECT CASE WHEN source = 'client' THEN COALESCE(boot_val, setting) ELSE setting END FROM pg_catalog.pg_settings WHERE name = 'TimeZone';",
+            &[],
+        )
+        .or_else(|_| client.query_one("SHOW TimeZone;", &[]))
         .context("Failed to load TimeZone setting")?;
     let timezone_setting: String = timezone_row.try_get(0).context("TimeZone field")?;
     let server_timezone_is_utc = Some(crate::_internal::ast::visitor::AstVisitor::is_utc_timezone(

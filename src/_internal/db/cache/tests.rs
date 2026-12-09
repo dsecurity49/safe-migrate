@@ -1784,6 +1784,29 @@ fn v12_1_validates_extension_casts_against_base_implicit_map_and_preserves_routi
 #[test]
 fn v12_4_extension_roundtrips_replication_metadata_and_server_timezone() {
     let mut cache = synced_cache();
+    cache.publications.insert(
+        "pub_orders".to_string(),
+        crate::_internal::model::replication::PublicationState {
+            name: "pub_orders".to_string(),
+            owner: Some("postgres".to_string()),
+            scope: crate::_internal::analysis::facts::PublicationScope::Explicit(Vec::new()),
+            params: Vec::new(),
+            generation: 0,
+        },
+    );
+    cache.subscriptions.insert(
+        "sub_orders".to_string(),
+        crate::_internal::model::replication::SubscriptionState {
+            name: "sub_orders".to_string(),
+            owner: Some("postgres".to_string()),
+            connection: crate::_internal::analysis::facts::ConnectionTarget::Redacted,
+            publications: vec!["pub_orders".to_string()],
+            params: None,
+            enabled: true,
+            slot_name: Some("sub_orders".to_string()),
+            generation: 0,
+        },
+    );
     cache.publication_rel_columns.insert(
         ("pub_orders".to_string(), ObjectId::new("public", "orders")),
         ["id".to_string(), "tenant_id".to_string()]
@@ -1899,4 +1922,184 @@ fn v12_4_validation_rejects_malformed_entries() {
             .unwrap_err()
             .contains("subscription_relations")
     );
+}
+
+#[test]
+fn v12_4_validation_enforces_cross_refs_uniqueness_enums_and_capability_bits() {
+    // Unknown publication reference
+    let mut cache = synced_cache();
+    cache.capability_bits |= CAPABILITY_PUB_REL_COLUMNS;
+    cache.publication_rel_columns.insert(
+        ("missing_pub".to_string(), ObjectId::new("public", "t")),
+        ["id".to_string()].into_iter().collect(),
+    );
+    assert!(
+        cache
+            .validate_semantics()
+            .unwrap_err()
+            .contains("unknown publication")
+    );
+
+    // Non-logical slot_type
+    let mut cache = synced_cache();
+    cache.capability_bits |= CAPABILITY_LOGICAL_SLOTS;
+    cache
+        .logical_replication_slots
+        .push(LogicalReplicationSlotCache {
+            slot_name: "phys_slot".to_string(),
+            plugin: "pgoutput".to_string(),
+            slot_type: "physical".to_string(),
+            database: None,
+            temporary: false,
+            active: true,
+            restart_lsn: None,
+            confirmed_flush_lsn: None,
+        });
+    assert!(
+        cache
+            .validate_semantics()
+            .unwrap_err()
+            .contains("non-logical slot_type")
+    );
+
+    // Duplicate slot_name
+    let mut cache = synced_cache();
+    cache.capability_bits |= CAPABILITY_LOGICAL_SLOTS;
+    for _ in 0..2 {
+        cache
+            .logical_replication_slots
+            .push(LogicalReplicationSlotCache {
+                slot_name: "dup_slot".to_string(),
+                plugin: "pgoutput".to_string(),
+                slot_type: "logical".to_string(),
+                database: None,
+                temporary: false,
+                active: true,
+                restart_lsn: None,
+                confirmed_flush_lsn: None,
+            });
+    }
+    assert!(
+        cache
+            .validate_semantics()
+            .unwrap_err()
+            .contains("duplicate slot_name")
+    );
+
+    // Invalid srsubstate enum
+    let mut cache = synced_cache();
+    cache.capability_bits |= CAPABILITY_SUB_RELS;
+    cache.subscriptions.insert(
+        "sub_t".to_string(),
+        crate::_internal::model::replication::SubscriptionState {
+            name: "sub_t".to_string(),
+            owner: Some("postgres".to_string()),
+            connection: crate::_internal::analysis::facts::ConnectionTarget::Redacted,
+            publications: vec!["pub_t".to_string()],
+            params: None,
+            enabled: true,
+            slot_name: Some("sub_t".to_string()),
+            generation: 0,
+        },
+    );
+    cache.subscription_relations.insert(
+        "sub_t".to_string(),
+        vec![SubscriptionRelCache {
+            relation: ObjectId::new("public", "t"),
+            state: "x".to_string(),
+        }],
+    );
+    assert!(
+        cache
+            .validate_semantics()
+            .unwrap_err()
+            .contains("invalid sync state")
+    );
+
+    // Capability bit missing when server_timezone_is_utc is set
+    let mut cache = synced_cache();
+    cache.server_timezone_is_utc = Some(true);
+    assert!(
+        cache
+            .validate_semantics()
+            .unwrap_err()
+            .contains("CAPABILITY_SERVER_TIMEZONE")
+    );
+}
+
+#[test]
+fn v12_2_and_v12_3_caches_roundtrip_without_v12_4_capabilities() {
+    let config = bincode::config::standard().with_variable_int_encoding();
+
+    let v12_2 = DbCacheVersioned::V12_2(
+        Box::new(synced_cache()),
+        CacheExtensionV12_1::default(),
+        CacheExtensionV12_2::default(),
+    );
+    assert_eq!(v12_2.minor_version(), 2);
+    let bytes = bincode::serde::encode_to_vec(&v12_2, config).unwrap();
+    let decoded: DbCacheVersioned = bincode::serde::decode_from_slice(&bytes, config).unwrap().0;
+    let hydrated = decoded.into_cache().unwrap();
+    assert_eq!(hydrated.capability_bits, 0);
+    assert!(hydrated.server_timezone_is_utc.is_none());
+
+    let v12_3 = DbCacheVersioned::V12_3(
+        Box::new(synced_cache()),
+        CacheExtensionV12_1::default(),
+        CacheExtensionV12_2::default(),
+        CacheExtensionV12_3::default(),
+    );
+    assert_eq!(v12_3.minor_version(), 3);
+    let bytes = bincode::serde::encode_to_vec(&v12_3, config).unwrap();
+    let decoded: DbCacheVersioned = bincode::serde::decode_from_slice(&bytes, config).unwrap().0;
+    let hydrated = decoded.into_cache().unwrap();
+    assert_eq!(hydrated.capability_bits, 0);
+    assert!(hydrated.logical_replication_slots.is_empty());
+}
+
+#[test]
+fn utc_timezone_detector_covers_pg_14_to_18_fixed_utc_forms() {
+    use crate::_internal::ast::visitor::AstVisitor;
+    for tz in [
+        "UTC",
+        "Etc/UTC",
+        "Etc/GMT0",
+        "Etc/GMT+0",
+        "Etc/GMT-0",
+        "Etc/UCT",
+        "Etc/Universal",
+        "Etc/Zulu",
+        "Etc/Greenwich",
+        "Greenwich",
+        "UTC0",
+        "posix/UTC",
+        "posix/Etc/UTC",
+        "posix/GMT",
+        "00:00:00",
+        "+00:00:00",
+        "-00:00:00",
+        "<+00>-00",
+        "<-00>+00",
+        "+ 0",
+        "0.0",
+        "INTERVAL '0' HOUR TO MINUTE",
+        "\"UTC\"",
+    ] {
+        assert!(
+            AstVisitor::is_utc_timezone(tz),
+            "expected '{tz}' to be recognized as UTC"
+        );
+    }
+    for tz in [
+        "America/New_York",
+        "Asia/Kolkata",
+        "+05:30",
+        "-04:00",
+        "INTERVAL '1' HOUR",
+    ] {
+        assert!(
+            !AstVisitor::is_utc_timezone(tz),
+            "expected '{tz}' NOT to be recognized as UTC"
+        );
+    }
 }

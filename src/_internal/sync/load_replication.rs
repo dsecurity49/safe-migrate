@@ -215,12 +215,76 @@ pub(super) fn load_publications(
     Ok(publications)
 }
 
+/// Execute a catalog query that may fail with `42501` (`insufficient_privilege`)
+/// under restricted monitoring roles. Uses a `SAVEPOINT` when running inside an
+/// active transaction and gracefully falls back to direct execution when called
+/// outside a transaction (`25P01`).
+fn query_optional_on_privilege(
+    client: &mut impl GenericClient,
+    savepoint: &str,
+    query: &str,
+    context_label: &str,
+) -> Result<Option<Vec<postgres::Row>>> {
+    let has_savepoint = match client.batch_execute(&format!("SAVEPOINT {savepoint};")) {
+        Ok(()) => true,
+        Err(err)
+            if err.as_db_error().is_some_and(|db| {
+                db.code() == &postgres::error::SqlState::NO_ACTIVE_SQL_TRANSACTION
+            }) =>
+        {
+            false
+        }
+        Err(err) => {
+            return Err(err)
+                .with_context(|| format!("Failed to create savepoint for {context_label}"));
+        }
+    };
+
+    match client.query(query, &[]) {
+        Ok(rows) => {
+            if has_savepoint {
+                client
+                    .batch_execute(&format!("RELEASE SAVEPOINT {savepoint};"))
+                    .with_context(|| format!("Failed to release savepoint for {context_label}"))?;
+            }
+            Ok(Some(rows))
+        }
+        Err(err)
+            if err.as_db_error().is_some_and(|db| {
+                db.code() == &postgres::error::SqlState::INSUFFICIENT_PRIVILEGE
+            }) =>
+        {
+            if has_savepoint {
+                client
+                    .batch_execute(&format!(
+                        "ROLLBACK TO SAVEPOINT {savepoint}; RELEASE SAVEPOINT {savepoint};"
+                    ))
+                    .with_context(|| {
+                        format!("Failed to rollback savepoint after insufficient privilege on {context_label}")
+                    })?;
+            }
+            Ok(None)
+        }
+        Err(err) => {
+            if has_savepoint {
+                let _ = client.batch_execute(&format!(
+                    "ROLLBACK TO SAVEPOINT {savepoint}; RELEASE SAVEPOINT {savepoint};"
+                ));
+            }
+            Err(err).with_context(|| format!("Failed to load {context_label}"))
+        }
+    }
+}
+
 /// Load subscriptions without connection strings, which are never cached.
+/// Returns `Ok(None)` if the synchronizing role lacks privilege (`42501`) on `pg_subscription`.
 pub(super) fn load_subscriptions(
     client: &mut impl GenericClient,
     pg_version_num: u32,
 ) -> Result<
-    std::collections::HashMap<String, crate::_internal::model::replication::SubscriptionState>,
+    Option<
+        std::collections::HashMap<String, crate::_internal::model::replication::SubscriptionState>,
+    >,
 > {
     // Every version-specific query deliberately omits pg_subscription.subconninfo.
     let query = match pg_version_num {
@@ -301,103 +365,110 @@ pub(super) fn load_subscriptions(
         "#
         }
     };
-    client
-        .query(query, &[])
-        .context("Failed to load non-secret subscription metadata")?
-        .into_iter()
-        .map(|row| {
-            let name: String = row
-                .try_get("subscription_name")
-                .context("subscription name")?;
-            let streaming_code: String = row
-                .try_get("streaming")
-                .with_context(|| format!("subscription '{name}' streaming mode"))?;
-            let streaming = subscription_streaming_from_pg(&streaming_code)
-                .with_context(|| format!("subscription '{name}' streaming mode"))?;
-            let mut params = vec![
-                crate::_internal::analysis::facts::AttributeFact {
-                    name: "binary".to_string(),
-                    value: Some(
-                        row.try_get::<_, bool>("subbinary")
-                            .with_context(|| format!("subscription '{name}' binary mode"))?
-                            .to_string(),
-                    ),
-                    namespace: None,
-                },
-                crate::_internal::analysis::facts::AttributeFact {
-                    name: "streaming".to_string(),
-                    value: Some(streaming.to_string()),
-                    namespace: None,
-                },
-                crate::_internal::analysis::facts::AttributeFact {
-                    name: "synchronous_commit".to_string(),
-                    value: Some(
-                        row.try_get("subsynccommit")
-                            .with_context(|| format!("subscription '{name}' synchronous_commit"))?,
-                    ),
-                    namespace: None,
-                },
-            ];
-            let two_phase = row
-                .try_get::<_, Option<String>>("two_phase_state")
-                .with_context(|| format!("subscription '{name}' two-phase state"))?
-                .map(|state| subscription_two_phase_from_pg(&state).map(str::to_string))
-                .transpose()?;
-            let mut push_param = |param_name: &str, value: Option<String>| {
-                if let Some(value) = value {
-                    params.push(crate::_internal::analysis::facts::AttributeFact {
-                        name: param_name.to_string(),
-                        value: Some(value),
+    let Some(rows) = query_optional_on_privilege(
+        client,
+        "sm_v12_4_subscriptions",
+        query,
+        "non-secret subscription metadata",
+    )?
+    else {
+        return Ok(None);
+    };
+    let subs =
+        rows.into_iter()
+            .map(|row| {
+                let name: String = row
+                    .try_get("subscription_name")
+                    .context("subscription name")?;
+                let streaming_code: String = row
+                    .try_get("streaming")
+                    .with_context(|| format!("subscription '{name}' streaming mode"))?;
+                let streaming = subscription_streaming_from_pg(&streaming_code)
+                    .with_context(|| format!("subscription '{name}' streaming mode"))?;
+                let mut params = vec![
+                    crate::_internal::analysis::facts::AttributeFact {
+                        name: "binary".to_string(),
+                        value: Some(
+                            row.try_get::<_, bool>("subbinary")
+                                .with_context(|| format!("subscription '{name}' binary mode"))?
+                                .to_string(),
+                        ),
                         namespace: None,
-                    });
+                    },
+                    crate::_internal::analysis::facts::AttributeFact {
+                        name: "streaming".to_string(),
+                        value: Some(streaming.to_string()),
+                        namespace: None,
+                    },
+                    crate::_internal::analysis::facts::AttributeFact {
+                        name: "synchronous_commit".to_string(),
+                        value: Some(row.try_get("subsynccommit").with_context(|| {
+                            format!("subscription '{name}' synchronous_commit")
+                        })?),
+                        namespace: None,
+                    },
+                ];
+                let two_phase = row
+                    .try_get::<_, Option<String>>("two_phase_state")
+                    .with_context(|| format!("subscription '{name}' two-phase state"))?
+                    .map(|state| subscription_two_phase_from_pg(&state).map(str::to_string))
+                    .transpose()?;
+                let mut push_param = |param_name: &str, value: Option<String>| {
+                    if let Some(value) = value {
+                        params.push(crate::_internal::analysis::facts::AttributeFact {
+                            name: param_name.to_string(),
+                            value: Some(value),
+                            namespace: None,
+                        });
+                    }
+                };
+                push_param("two_phase", two_phase);
+                for (field, param_name) in [
+                    ("disable_on_error", "disable_on_error"),
+                    ("password_required", "password_required"),
+                    ("run_as_owner", "run_as_owner"),
+                    ("failover", "failover"),
+                ] {
+                    push_param(
+                        param_name,
+                        row.try_get::<_, Option<bool>>(field)
+                            .with_context(|| format!("subscription '{name}' {field}"))?
+                            .map(|value| value.to_string()),
+                    );
                 }
-            };
-            push_param("two_phase", two_phase);
-            for (field, param_name) in [
-                ("disable_on_error", "disable_on_error"),
-                ("password_required", "password_required"),
-                ("run_as_owner", "run_as_owner"),
-                ("failover", "failover"),
-            ] {
                 push_param(
-                    param_name,
-                    row.try_get::<_, Option<bool>>(field)
-                        .with_context(|| format!("subscription '{name}' {field}"))?
-                        .map(|value| value.to_string()),
+                    "origin",
+                    row.try_get("origin")
+                        .with_context(|| format!("subscription '{name}' origin"))?,
                 );
-            }
-            push_param(
-                "origin",
-                row.try_get("origin")
-                    .with_context(|| format!("subscription '{name}' origin"))?,
-            );
-            push_param(
-                "skip_lsn",
-                row.try_get::<_, Option<String>>("skip_lsn")
-                    .with_context(|| format!("subscription '{name}' skip LSN"))?
-                    .filter(|lsn| lsn != "0/0"),
-            );
-            Ok((
-                name.clone(),
-                crate::_internal::model::replication::SubscriptionState {
-                    name,
-                    owner: Some(row.try_get("owner_name").context("subscription owner")?),
-                    connection: crate::_internal::analysis::facts::ConnectionTarget::Redacted,
-                    publications: row
-                        .try_get("subpublications")
-                        .context("subscription publication names")?,
-                    params: Some(params),
-                    enabled: row
-                        .try_get("subenabled")
-                        .context("subscription enabled state")?,
-                    slot_name: row
-                        .try_get("subslotname")
-                        .context("subscription slot name")?,
-                    generation: 0,
-                },
-            ))
-        })
-        .collect()
+                push_param(
+                    "skip_lsn",
+                    row.try_get::<_, Option<String>>("skip_lsn")
+                        .with_context(|| format!("subscription '{name}' skip LSN"))?
+                        .filter(|lsn| lsn != "0/0"),
+                );
+                Ok((
+                    name.clone(),
+                    crate::_internal::model::replication::SubscriptionState {
+                        name,
+                        owner: Some(row.try_get("owner_name").context("subscription owner")?),
+                        connection: crate::_internal::analysis::facts::ConnectionTarget::Redacted,
+                        publications: row
+                            .try_get("subpublications")
+                            .context("subscription publication names")?,
+                        params: Some(params),
+                        enabled: row
+                            .try_get("subenabled")
+                            .context("subscription enabled state")?,
+                        slot_name: row
+                            .try_get("subslotname")
+                            .context("subscription slot name")?,
+                        generation: 0,
+                    },
+                ))
+            })
+            .collect::<Result<_>>()?;
+    Ok(Some(subs))
 }
 
 /// Load PG 15+ column dependencies for `pg_publication_rel` (`prqual` row filters and `prattrs` column lists).
@@ -458,9 +529,6 @@ pub(super) fn load_publication_rel_columns(
 pub(super) fn load_logical_replication_slots(
     client: &mut impl GenericClient,
 ) -> Result<Option<Vec<crate::_internal::db::cache::LogicalReplicationSlotCache>>> {
-    client
-        .batch_execute("SAVEPOINT sm_v12_4_slots;")
-        .context("Failed to create savepoint for logical replication slots")?;
     let query = r#"
         SELECT
             slot_name::text AS slot_name,
@@ -476,24 +544,10 @@ pub(super) fn load_logical_replication_slots(
           AND database = current_database()
         ORDER BY slot_name
     "#;
-    let rows = match client.query(query, &[]) {
-        Ok(rows) => {
-            client
-                .batch_execute("RELEASE SAVEPOINT sm_v12_4_slots;")
-                .context("Failed to release savepoint for logical replication slots")?;
-            rows
-        }
-        Err(err)
-            if err.as_db_error().is_some_and(|db| {
-                db.code() == &postgres::error::SqlState::INSUFFICIENT_PRIVILEGE
-            }) =>
-        {
-            client
-                .batch_execute("ROLLBACK TO SAVEPOINT sm_v12_4_slots; RELEASE SAVEPOINT sm_v12_4_slots;")
-                .context("Failed to rollback savepoint after insufficient privilege on pg_replication_slots")?;
-            return Ok(None);
-        }
-        Err(err) => return Err(err).context("Failed to load logical replication slots"),
+    let Some(rows) =
+        query_optional_on_privilege(client, "sm_v12_4_slots", query, "logical replication slots")?
+    else {
+        return Ok(None);
     };
     let slots = rows
         .into_iter()
@@ -524,9 +578,6 @@ pub(super) fn load_subscription_relations(
         std::collections::BTreeMap<String, Vec<crate::_internal::db::cache::SubscriptionRelCache>>,
     >,
 > {
-    client
-        .batch_execute("SAVEPOINT sm_v12_4_sub_rels;")
-        .context("Failed to create savepoint for subscription relations")?;
     let query = r#"
         SELECT
             s.subname::text AS subscription_name,
@@ -540,24 +591,10 @@ pub(super) fn load_subscription_relations(
         WHERE s.subdbid = (SELECT oid FROM pg_database WHERE datname = current_database())
         ORDER BY s.subname, n.nspname, c.relname
     "#;
-    let rows = match client.query(query, &[]) {
-        Ok(rows) => {
-            client
-                .batch_execute("RELEASE SAVEPOINT sm_v12_4_sub_rels;")
-                .context("Failed to release savepoint for subscription relations")?;
-            rows
-        }
-        Err(err)
-            if err.as_db_error().is_some_and(|db| {
-                db.code() == &postgres::error::SqlState::INSUFFICIENT_PRIVILEGE
-            }) =>
-        {
-            client
-                .batch_execute("ROLLBACK TO SAVEPOINT sm_v12_4_sub_rels; RELEASE SAVEPOINT sm_v12_4_sub_rels;")
-                .context("Failed to rollback savepoint after insufficient privilege on pg_subscription_rel")?;
-            return Ok(None);
-        }
-        Err(err) => return Err(err).context("Failed to load subscription relations"),
+    let Some(rows) =
+        query_optional_on_privilege(client, "sm_v12_4_sub_rels", query, "subscription relations")?
+    else {
+        return Ok(None);
     };
     let mut map: std::collections::BTreeMap<
         String,

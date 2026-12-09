@@ -179,13 +179,32 @@ impl DbCache {
                     pub_name, table_id
                 ));
             }
+            if !self.publications.contains_key(pub_name) {
+                return Err(format!(
+                    "publication_rel_columns references unknown publication '{}'",
+                    pub_name
+                ));
+            }
         }
+        let mut seen_slot_names = HashSet::new();
         for slot in &self.logical_replication_slots {
             if slot.slot_name.is_empty() || slot.plugin.is_empty() || slot.slot_type.is_empty() {
                 return Err(
                     "logical_replication_slots contains an entry with an empty slot_name, plugin, or slot_type"
                         .to_string(),
                 );
+            }
+            if slot.slot_type != "logical" {
+                return Err(format!(
+                    "logical_replication_slots entry '{}' has non-logical slot_type '{}'",
+                    slot.slot_name, slot.slot_type
+                ));
+            }
+            if !seen_slot_names.insert(&slot.slot_name) {
+                return Err(format!(
+                    "logical_replication_slots contains duplicate slot_name '{}'",
+                    slot.slot_name
+                ));
             }
         }
         for (sub_name, rels) in &self.subscription_relations {
@@ -194,15 +213,59 @@ impl DbCache {
                     "subscription_relations contains an empty subscription name".to_string()
                 );
             }
+            if !self.subscriptions.contains_key(sub_name) {
+                return Err(format!(
+                    "subscription_relations references unknown subscription '{}'",
+                    sub_name
+                ));
+            }
+            let mut seen_sub_rels = HashSet::new();
             for rel in rels {
                 validate_id("subscription_relations target", &rel.relation, true)?;
-                if rel.state.is_empty() {
+                if !matches!(rel.state.as_str(), "i" | "d" | "f" | "s" | "r") {
                     return Err(format!(
-                        "subscription_relations for '{}' on '{}' has an empty sync state",
+                        "subscription_relations for '{}' on '{}' has invalid sync state '{}'",
+                        sub_name, rel.relation, rel.state
+                    ));
+                }
+                if !seen_sub_rels.insert(&rel.relation) {
+                    return Err(format!(
+                        "subscription_relations for '{}' contains duplicate relation '{}'",
                         sub_name, rel.relation
                     ));
                 }
             }
+        }
+        if !self.publication_rel_columns.is_empty()
+            && (self.capability_bits & CAPABILITY_PUB_REL_COLUMNS) == 0
+        {
+            return Err(
+                "publication_rel_columns populated without CAPABILITY_PUB_REL_COLUMNS bit"
+                    .to_string(),
+            );
+        }
+        if !self.logical_replication_slots.is_empty()
+            && (self.capability_bits & CAPABILITY_LOGICAL_SLOTS) == 0
+        {
+            return Err(
+                "logical_replication_slots populated without CAPABILITY_LOGICAL_SLOTS bit"
+                    .to_string(),
+            );
+        }
+        if !self.subscription_relations.is_empty()
+            && (self.capability_bits & CAPABILITY_SUB_RELS) == 0
+        {
+            return Err(
+                "subscription_relations populated without CAPABILITY_SUB_RELS bit".to_string(),
+            );
+        }
+        if self.server_timezone_is_utc.is_some()
+            && (self.capability_bits & CAPABILITY_SERVER_TIMEZONE) == 0
+        {
+            return Err(
+                "server_timezone_is_utc populated without CAPABILITY_SERVER_TIMEZONE bit"
+                    .to_string(),
+            );
         }
 
         for schema in &self.search_path {

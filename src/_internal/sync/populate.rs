@@ -212,7 +212,9 @@ pub(super) fn populate_cache_from_client(
     cache.publications = load_publications(client, pg_ver)?;
     cache.publication_rel_columns = load_publication_rel_columns(client, pg_ver)?;
     cache.capability_bits |= crate::_internal::db::cache::CAPABILITY_PUB_REL_COLUMNS;
-    cache.subscriptions = load_subscriptions(client, pg_ver)?;
+    if let Some(subs) = load_subscriptions(client, pg_ver)? {
+        cache.subscriptions = subs;
+    }
     if let Some(slots) = load_logical_replication_slots(client)? {
         cache.logical_replication_slots = slots;
         cache.capability_bits |= crate::_internal::db::cache::CAPABILITY_LOGICAL_SLOTS;
