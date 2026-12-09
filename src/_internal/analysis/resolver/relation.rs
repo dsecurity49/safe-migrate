@@ -393,11 +393,11 @@ impl Resolver {
                 AlterTableActionFact::AlterConstraint {
                     name,
                     deferrable,
-                    enforced_change,
+                    enforced,
                 } => AlterTableActionMutation::AlterConstraint {
                     name: name.clone(),
                     deferrable: *deferrable,
-                    enforced_change: *enforced_change,
+                    enforced: *enforced,
                 },
                 AlterTableActionFact::RenameConstraint { old_name, new_name } => {
                     AlterTableActionMutation::RenameConstraint {
@@ -494,11 +494,13 @@ impl Resolver {
                     ty,
                     has_using,
                     using_is_identity_cast,
+                    has_collation,
                 } => AlterTableActionMutation::SetType {
                     column: column.clone(),
                     ty: ty.clone(),
                     has_using: *has_using,
                     using_is_identity_cast: *using_is_identity_cast,
+                    has_collation: *has_collation,
                 },
                 AlterTableActionFact::SetDefault { column, default } => {
                     AlterTableActionMutation::SetDefault {

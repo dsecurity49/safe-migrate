@@ -91,6 +91,15 @@ impl Rule for BlockingConstraintRule {
                     | AlterTableActionMutation::SetPersistence { .. }
                     | AlterTableActionMutation::SetGeneratedExpression { .. }
                     | AlterTableActionMutation::ValidateConstraint { .. }
+                    | AlterTableActionMutation::AddColumn {
+                        not_null: true,
+                        generation: crate::_internal::analysis::facts::ColumnGeneration::GeneratedVirtual,
+                        ..
+                    }
+                    | AlterTableActionMutation::AlterConstraint {
+                        enforced: Some(true),
+                        ..
+                    }
             );
             let known_rel_conflict = context.result().is_conflict()
                 && (context.pre_state().relations.contains_key(&alter.id)
@@ -400,6 +409,58 @@ impl Rule for BlockingConstraintRule {
                         tier,
                         reason,
                         recipe: VALIDATE_CONSTRAINT_RECIPE,
+                        dedup_key: None,
+                        sql: None,
+                    });
+                }
+                AlterTableActionMutation::AddColumn {
+                    name,
+                    not_null: true,
+                    generation: crate::_internal::analysis::facts::ColumnGeneration::GeneratedVirtual,
+                    ..
+                } => {
+                    let mut reason = format!(
+                        "Adding NOT NULL virtual generated column '{}.{}' scans the table under AccessExclusiveLock to verify computed values",
+                        alter.id, name
+                    );
+                    if is_stale {
+                        reason.push_str(" [WARNING: Based on offline/stale statistics]");
+                    }
+
+                    violations.push(Violation {
+                        source_range: None,
+                        rule_id: self.id(),
+                        object_kind: ObjectKind::Table,
+                        object_name: alter.id.column_name(name),
+                        tier,
+                        reason,
+                        recipe: "Add the virtual generated column as nullable first, then add a NOT VALID CHECK/NOT NULL constraint and VALIDATE separately.",
+                        dedup_key: None,
+                        sql: None,
+                    });
+                }
+                AlterTableActionMutation::AlterConstraint {
+                    name,
+                    enforced: Some(true),
+                    ..
+                } => {
+                    let name_str = name.as_deref().unwrap_or("unnamed");
+                    let mut reason = format!(
+                        "Changing constraint '{}' on {} to ENFORCED scans the table to validate existing rows",
+                        name_str, alter.id
+                    );
+                    if is_stale {
+                        reason.push_str(" [WARNING: Based on offline/stale statistics]");
+                    }
+
+                    violations.push(Violation {
+                        source_range: None,
+                        rule_id: self.id(),
+                        object_kind: ObjectKind::Table,
+                        object_name: alter.id.to_string(),
+                        tier,
+                        reason,
+                        recipe: FOREIGN_KEY_CONSTRAINT_RECIPE,
                         dedup_key: None,
                         sql: None,
                     });

@@ -1237,7 +1237,7 @@ pub(crate) enum AlterTableActionMutation {
     AlterConstraint {
         name: Option<String>,
         deferrable: bool,
-        enforced_change: bool,
+        enforced: Option<bool>,
     },
     RenameConstraint {
         old_name: String,
@@ -1292,6 +1292,7 @@ pub(crate) enum AlterTableActionMutation {
         ty: String,
         has_using: bool,
         using_is_identity_cast: bool,
+        has_collation: bool,
     },
     SetDefault {
         column: String,

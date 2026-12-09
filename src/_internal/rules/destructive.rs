@@ -1484,6 +1484,7 @@ impl Rule for TypeChangeRewriteRule {
                 ty,
                 has_using,
                 using_is_identity_cast,
+                has_collation,
             } = &alter.action
         {
             let pg_version = state.pg_version().conservative_num();
@@ -1493,12 +1494,32 @@ impl Rule for TypeChangeRewriteRule {
                     if rel.kind == crate::_internal::model::relation::RelationKind::ForeignTable {
                         return vec![];
                     }
+                    // PG 18 virtual generated columns are computed on read and do not rewrite the heap.
+                    if rel.generated_columns.get(column).is_some_and(|g| {
+                        g.kind == crate::_internal::model::relation::GeneratedColumnKind::Virtual
+                    }) {
+                        return vec![];
+                    }
                     let col_info = rel.columns.iter().find(|c| c.name == *column);
                     let old_ty = col_info.and_then(|col| col.data_type.as_ref());
+                    let collation_rebuilds_index = *has_collation
+                        && pre_state.indexes.iter().any(|edge| {
+                            edge.referenced == alter.id
+                                && matches!(
+                                    &edge.kind,
+                                    crate::_internal::rules::DependencyKind::IndexOnRelation {
+                                        definition,
+                                        ..
+                                    } if definition.key_column_names().iter().any(|k| k == column)
+                                        || definition.included.iter().any(|k| matches!(&k.kind, crate::_internal::model::index::IndexKeyKind::Column(c) if c == column))
+                                )
+                        });
 
                     // A non-identity USING expression forces a full table rewrite; an identity cast
                     // (`USING col::target_type`) follows PostgreSQL's binary-coercible rewrite check.
-                    let safe = (!has_using || *using_is_identity_cast)
+                    // Changing a column's collation rebuilds any dependent index under AccessExclusiveLock.
+                    let safe = !collation_rebuilds_index
+                        && (!has_using || *using_is_identity_cast)
                         && old_ty
                             .map(|o| {
                                 // Identical type or identical domain (even with CHECK) is a metadata no-op.
