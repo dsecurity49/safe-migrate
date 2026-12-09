@@ -157,9 +157,9 @@ pub(super) fn load_provenance(
         .query_one("SHOW TimeZone;", &[])
         .context("Failed to load TimeZone setting")?;
     let timezone_setting: String = timezone_row.try_get(0).context("TimeZone field")?;
-    let server_timezone_is_utc = Some(
-        crate::_internal::ast::visitor::AstVisitor::is_utc_timezone(&timezone_setting),
-    );
+    let server_timezone_is_utc = Some(crate::_internal::ast::visitor::AstVisitor::is_utc_timezone(
+        &timezone_setting,
+    ));
 
     let search_path_row = client
         .query_one("SHOW search_path;", &[])

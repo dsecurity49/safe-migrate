@@ -404,9 +404,7 @@ pub(super) fn load_subscriptions(
 pub(super) fn load_publication_rel_columns(
     client: &mut impl GenericClient,
     pg_version_num: u32,
-) -> Result<
-    std::collections::BTreeMap<(String, ObjectId), std::collections::BTreeSet<String>>,
-> {
+) -> Result<std::collections::BTreeMap<(String, ObjectId), std::collections::BTreeSet<String>>> {
     if pg_version_num < 150_000 {
         return Ok(std::collections::BTreeMap::new());
     }
@@ -434,13 +432,17 @@ pub(super) fn load_publication_rel_columns(
         )
         ORDER BY 1, 2, 3, 4
     "#;
-    let mut map: std::collections::BTreeMap<(String, ObjectId), std::collections::BTreeSet<String>> =
-        std::collections::BTreeMap::new();
+    let mut map: std::collections::BTreeMap<
+        (String, ObjectId),
+        std::collections::BTreeSet<String>,
+    > = std::collections::BTreeMap::new();
     for row in client
         .query(query, &[])
         .context("Failed to load publication relation column dependencies")?
     {
-        let pub_name: String = row.try_get("publication_name").context("publication name")?;
+        let pub_name: String = row
+            .try_get("publication_name")
+            .context("publication name")?;
         let schema: String = row.try_get("schema_name").context("relation schema")?;
         let rel: String = row.try_get("relation_name").context("relation name")?;
         let col: String = row.try_get("column_name").context("column name")?;
@@ -482,9 +484,9 @@ pub(super) fn load_logical_replication_slots(
             rows
         }
         Err(err)
-            if err
-                .as_db_error()
-                .is_some_and(|db| db.code() == &postgres::error::SqlState::INSUFFICIENT_PRIVILEGE) =>
+            if err.as_db_error().is_some_and(|db| {
+                db.code() == &postgres::error::SqlState::INSUFFICIENT_PRIVILEGE
+            }) =>
         {
             client
                 .batch_execute("ROLLBACK TO SAVEPOINT sm_v12_4_slots; RELEASE SAVEPOINT sm_v12_4_slots;")
@@ -519,10 +521,7 @@ pub(super) fn load_subscription_relations(
     client: &mut impl GenericClient,
 ) -> Result<
     Option<
-        std::collections::BTreeMap<
-            String,
-            Vec<crate::_internal::db::cache::SubscriptionRelCache>,
-        >,
+        std::collections::BTreeMap<String, Vec<crate::_internal::db::cache::SubscriptionRelCache>>,
     >,
 > {
     client
@@ -549,9 +548,9 @@ pub(super) fn load_subscription_relations(
             rows
         }
         Err(err)
-            if err
-                .as_db_error()
-                .is_some_and(|db| db.code() == &postgres::error::SqlState::INSUFFICIENT_PRIVILEGE) =>
+            if err.as_db_error().is_some_and(|db| {
+                db.code() == &postgres::error::SqlState::INSUFFICIENT_PRIVILEGE
+            }) =>
         {
             client
                 .batch_execute("ROLLBACK TO SAVEPOINT sm_v12_4_sub_rels; RELEASE SAVEPOINT sm_v12_4_sub_rels;")

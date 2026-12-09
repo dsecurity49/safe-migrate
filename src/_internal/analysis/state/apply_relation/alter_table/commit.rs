@@ -1758,7 +1758,9 @@ impl AnalysisState {
         {
             let resolved_table = self.local.graph.resolve_rename(&alter.id).clone();
             self.snapshot_relation(&resolved_table);
-            if let Some(RelationOverlay::Present(rel)) = self.local.relations.get_mut(&resolved_table) {
+            if let Some(RelationOverlay::Present(rel)) =
+                self.local.relations.get_mut(&resolved_table)
+            {
                 for idx_id in &drop_column_indexes {
                     rel.clear_index_settings(&idx_id.name);
                 }
@@ -1786,16 +1788,23 @@ impl AnalysisState {
                     if !evicted_pubs.is_empty() {
                         self.snapshot_publication_rel_columns();
                         for (pub_name, tid) in evicted_pubs {
-                            self.local.publication_rel_columns.remove(&(pub_name.clone(), tid.clone()));
+                            self.local
+                                .publication_rel_columns
+                                .remove(&(pub_name.clone(), tid.clone()));
                             self.snapshot_publication(&pub_name);
-                            let table_candidates: Vec<(usize, crate::_internal::ast::identifiers::QualifiedName)> =
-                                if let Some(crate::_internal::model::replication::PublicationOverlay::Present(
+                            let table_candidates: Vec<(
+                                usize,
+                                crate::_internal::ast::identifiers::QualifiedName,
+                            )> = if let Some(
+                                crate::_internal::model::replication::PublicationOverlay::Present(
                                     publication,
-                                )) = self.local.publications.get(&pub_name)
-                                    && let crate::_internal::analysis::facts::PublicationScope::Explicit(objects) =
-                                        &publication.scope
-                                {
-                                    objects
+                                ),
+                            ) = self.local.publications.get(&pub_name)
+                                && let crate::_internal::analysis::facts::PublicationScope::Explicit(
+                                    objects,
+                                ) = &publication.scope
+                            {
+                                objects
                                         .iter()
                                         .enumerate()
                                         .filter_map(|(idx, obj)| match obj {
@@ -1806,9 +1815,9 @@ impl AnalysisState {
                                             _ => None,
                                         })
                                         .collect()
-                                } else {
-                                    Vec::new()
-                                };
+                            } else {
+                                Vec::new()
+                            };
                             let matches: Vec<usize> = table_candidates
                                 .into_iter()
                                 .filter(|(_, tbl)| self.resolve_relation_id(tbl) == resolved_table)
@@ -1832,7 +1841,8 @@ impl AnalysisState {
                                     &edge.kind,
                                     DependencyKind::PublicationIncludes { publication_name }
                                         if publication_name == &pub_name
-                                ) && resolution_graph.resolve_rename(&edge.dependent) == &resolved_table)
+                                ) && resolution_graph.resolve_rename(&edge.dependent)
+                                    == &resolved_table)
                             });
                         }
                     }

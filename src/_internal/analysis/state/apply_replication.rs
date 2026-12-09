@@ -427,8 +427,14 @@ impl AnalysisState {
                 .cloned()
                 .collect();
             for (pub_name, rel_id) in moved {
-                if let Some(cols) = self.local.publication_rel_columns.remove(&(pub_name, rel_id.clone())) {
-                    self.local.publication_rel_columns.insert((to.clone(), rel_id), cols);
+                if let Some(cols) = self
+                    .local
+                    .publication_rel_columns
+                    .remove(&(pub_name, rel_id.clone()))
+                {
+                    self.local
+                        .publication_rel_columns
+                        .insert((to.clone(), rel_id), cols);
                 }
             }
             self.snapshot_graph_full();
@@ -1081,7 +1087,6 @@ impl AnalysisState {
         }
         PublicationScope::Explicit(normalized)
     }
-
 
     pub(super) fn sync_publication_rel_columns(
         &mut self,
