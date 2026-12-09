@@ -303,7 +303,12 @@ impl AnalysisState {
                     let dropped_policies: Vec<String> = rel
                         .policy_columns
                         .iter()
-                        .filter(|(_, cols)| cols.contains(name))
+                        .filter(|(_, cols)| {
+                            cols.contains(name)
+                                || cascade_generated_columns
+                                    .iter()
+                                    .any(|gen_col| cols.contains(gen_col))
+                        })
                         .map(|(pol, _)| pol.clone())
                         .collect();
                     for pol in dropped_policies {
@@ -785,9 +790,15 @@ impl AnalysisState {
                 column,
                 not_valid,
             } => {
-                let name = constraint_name
-                    .clone()
-                    .unwrap_or_else(|| format!("{}_{}_not_null", alter.id.name, column));
+                let name = constraint_name.clone().unwrap_or_else(|| {
+                    self.next_generated_constraint_name_avoiding(
+                        &alter.id,
+                        &alter.id.name,
+                        Some(column.as_str()),
+                        "not_null",
+                        &HashSet::new(),
+                    )
+                });
                 self.snapshot_constraint(&alter.id, &name);
                 self.local.constraints.insert(
                     (alter.id.clone(), name.clone()),

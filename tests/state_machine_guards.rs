@@ -1222,7 +1222,8 @@ mod state_machine_guards_tests {
             "DROP COLUMN c should conflict via updated USING dep"
         );
 
-        // #5: Parent RENAME COLUMN propagates policy_columns to inherited descendants.
+        // #5 (and PR #38 round-2 #12): Detach child before DROP COLUMN so the inherited-column
+        // guard does not mask the renamed policy dependency check.
         let mut st = setup_state();
         let v = engine
             .analyze(
@@ -1230,13 +1231,16 @@ mod state_machine_guards_tests {
                  CREATE TABLE c_inh () INHERITS (p_inh);
                  CREATE POLICY pol_c ON c_inh FOR SELECT USING (a = 1);
                  ALTER TABLE p_inh RENAME COLUMN a TO a2;
+                 ALTER TABLE c_inh NO INHERIT p_inh;
                  ALTER TABLE c_inh DROP COLUMN a2;",
                 &mut st,
             )
             .unwrap();
         assert!(
-            v.iter().any(|viol| viol.rule_id == "chain-conflict"),
-            "descendant policy_columns should be renamed to a2 so DROP COLUMN a2 conflicts, got: {v:?}"
+            v.iter().any(|viol| {
+                viol.rule_id == "chain-conflict" && viol.reason.contains("dependent objects")
+            }),
+            "detached descendant policy_columns should be renamed to a2 so DROP COLUMN a2 conflicts on dependent objects, got: {v:?}"
         );
 
         // #6: Named ADD CONSTRAINT ... NOT NULL (NOT VALID and validated) registers ConstraintOnRelation
@@ -1552,6 +1556,220 @@ mod state_machine_guards_tests {
                 .iter()
                 .any(|viol| viol.rule_id == "unindexed-dml-scan"),
             "NOT (id = 10) on indexed id must still trigger unindexed-dml-scan"
+        );
+    }
+
+    #[test]
+    fn pr38_round2_review_fixes() {
+        use crate::_internal::ast::identifiers::ObjectId;
+        use crate::_internal::db::cache::DbCache;
+        use crate::_internal::model::column::Column;
+        use crate::_internal::model::relation::{
+            Persistence, RelationKind, RelationOverlay, RelationState,
+        };
+
+        let engine = setup_engine();
+
+        // Round-2 #3: DROP COLUMN ... CASCADE removes policies referencing cascade-dropped generated columns.
+        let mut st = setup_state();
+        let v = engine
+            .analyze(
+                "CREATE TABLE t_gen (a int, g int GENERATED ALWAYS AS (a + 1) STORED);
+                 CREATE POLICY p_gen ON t_gen FOR SELECT USING (g > 0);
+                 ALTER TABLE t_gen DROP COLUMN a CASCADE;
+                 CREATE POLICY p_gen ON t_gen FOR SELECT USING (true);",
+                &mut st,
+            )
+            .unwrap();
+        assert!(
+            !v.iter().any(|viol| viol.rule_id == "chain-conflict"),
+            "recreating policy p_gen after DROP COLUMN a CASCADE should succeed, got: {v:?}"
+        );
+
+        // Round-2 #4 & #5: Duplicate explicit NOT NULL constraint name conflicts; unnamed avoids collision.
+        let mut st = setup_state();
+        let v_dup = engine
+            .analyze(
+                "CREATE TABLE t_nn_dup (id int, label text, CONSTRAINT guard CHECK (id > 0));
+                 ALTER TABLE t_nn_dup ADD CONSTRAINT guard NOT NULL label NOT VALID;",
+                &mut st,
+            )
+            .unwrap();
+        assert!(
+            v_dup.iter().any(|viol| viol.rule_id == "chain-conflict"),
+            "duplicate named ADD CONSTRAINT ... NOT NULL must conflict, got: {v_dup:?}"
+        );
+        let mut st_auto = setup_state();
+        let v_auto = engine
+            .analyze(
+                "CREATE TABLE t_nn_auto (id int, label text, CONSTRAINT t_nn_auto_label_not_null CHECK (id > 0));
+                 ALTER TABLE t_nn_auto ADD NOT NULL label NOT VALID;
+                 ALTER TABLE t_nn_auto DROP CONSTRAINT t_nn_auto_label_not_null;",
+                &mut st_auto,
+            )
+            .unwrap();
+        assert!(
+            !v_auto.iter().any(|viol| viol.rule_id == "chain-conflict"),
+            "unnamed ADD NOT NULL should avoid colliding with existing CHECK name, got: {v_auto:?}"
+        );
+        let rel_auto = match st_auto
+            .local
+            .relations
+            .get(&ObjectId::new("public", "t_nn_auto"))
+        {
+            Some(RelationOverlay::Present(r)) => r,
+            other => panic!("expected t_nn_auto present, got {other:?}"),
+        };
+        assert!(
+            !rel_auto
+                .columns
+                .iter()
+                .find(|c| c.name == "label")
+                .unwrap()
+                .is_nullable,
+            "dropping the CHECK constraint must not clear NOT NULL from the collision-avoided constraint"
+        );
+
+        // Round-2 #6: Quote-aware type identity in USING CAST(c AS public."d") vs TYPE public."D".
+        let mut cache_q = DbCache::new();
+        let mut t_q = RelationState::new(
+            ObjectId::new("public", "t_q"),
+            ObjectId::new("public", "postgres"),
+            0,
+            Some(500_000),
+            RelationKind::Table,
+            Persistence::Permanent,
+            0,
+        );
+        t_q.columns = vec![Column::migration_created(
+            "c".to_string(),
+            Some(r#"public."D""#.to_string()),
+            true,
+            None,
+        )];
+        cache_q.relations.insert(t_q.id.clone(), t_q);
+        let mut st_q = AnalysisState::new(cache_q);
+        let v_q = engine
+            .analyze(
+                r#"CREATE DOMAIN public."D" AS text;
+                   CREATE DOMAIN public."d" AS text CHECK (length(VALUE) > 0);
+                   ALTER TABLE public.t_q ALTER COLUMN c TYPE public."D" USING CAST(c AS public."d");"#,
+                &mut st_q,
+            )
+            .unwrap();
+        assert!(
+            v_q.iter().any(|viol| viol.rule_id == "type-change-rewrite"),
+            "USING CAST(c AS public.\"d\") must not be treated as identity cast for public.\"D\", got: {v_q:?}"
+        );
+
+        // Round-2 #7: Disallowed embedded CREATE SCHEMA element (e.g. CREATE COLLATION) conflicts.
+        let mut st_col = setup_state();
+        let v_col = engine
+            .analyze(
+                r#"CREATE SCHEMA s_col CREATE COLLATION c_col FROM "C";"#,
+                &mut st_col,
+            )
+            .unwrap();
+        assert!(
+            v_col.iter().any(|viol| viol.rule_id == "chain-conflict"),
+            "CREATE COLLATION inside CREATE SCHEMA must conflict, got: {v_col:?}"
+        );
+
+        // Round-2 #8: Composite column access `RETURNING (old).id` is valid on PG 17.
+        let mut cache_17 = DbCache::new();
+        cache_17.pg_version_num = Some(170_000);
+        let mut st_17 = AnalysisState::new(cache_17);
+        let v_comp = engine
+            .analyze(
+                "CREATE TYPE pair_t AS (id int);
+                 CREATE TABLE t_comp (n int, old pair_t);
+                 UPDATE t_comp SET n = 1 RETURNING (old).id;",
+                &mut st_17,
+            )
+            .unwrap();
+        assert!(
+            !v_comp.iter().any(|viol| viol.rule_id == "chain-conflict"),
+            "RETURNING (old).id composite access must not trigger PG 18 RETURNING OLD gate, got: {v_comp:?}"
+        );
+
+        // Round-2 #10: Unresolved CREATE SCHEMA must not apply embedded elements as caller.
+        let mut cache_scoped = DbCache::new();
+        let mut t_pub = RelationState::new(
+            ObjectId::new("public", "t_pub"),
+            ObjectId::new("public", "postgres"),
+            0,
+            Some(10),
+            RelationKind::Table,
+            Persistence::Permanent,
+            0,
+        );
+        t_pub.columns = vec![Column::migration_created(
+            "id".to_string(),
+            Some("int".to_string()),
+            true,
+            None,
+        )];
+        cache_scoped.relations.insert(t_pub.id.clone(), t_pub);
+        let mut st_scoped = AnalysisState::new(cache_scoped);
+        st_scoped.baseline_schemas = Some(["public".to_string()].into_iter().collect());
+        let v_scoped = engine
+            .analyze(
+                "CREATE ROLE app;
+                 CREATE SCHEMA s_unscoped AUTHORIZATION app GRANT SELECT ON public.t_pub TO PUBLIC;",
+                &mut st_scoped,
+            )
+            .unwrap();
+        assert!(
+            !v_scoped
+                .iter()
+                .any(|viol| viol.rule_id == "overbroad-grant"),
+            "embedded GRANT must not execute when outer CREATE SCHEMA is unresolved, got: {v_scoped:?}"
+        );
+
+        // Round-2 #11: Captured column type_id prevents search_path shadowing from suppressing rewrite.
+        let mut cache_sp = DbCache::new();
+        for s in ["public", "other"] {
+            cache_sp.schemas.insert(
+                s.to_string(),
+                crate::_internal::model::schema::SchemaState {
+                    name: s.to_string(),
+                    owner: ObjectId::new("", "postgres"),
+                    generation: 0,
+                },
+            );
+        }
+        let mut t_sp = RelationState::new(
+            ObjectId::new("public", "t_sp"),
+            ObjectId::new("public", "postgres"),
+            0,
+            Some(500_000),
+            RelationKind::Table,
+            Persistence::Permanent,
+            0,
+        );
+        t_sp.columns = vec![Column::migration_created(
+            "val".to_string(),
+            Some("int".to_string()),
+            true,
+            None,
+        )];
+        cache_sp.relations.insert(t_sp.id.clone(), t_sp);
+        let mut st_sp = AnalysisState::new(cache_sp);
+        let v_sp = engine
+            .analyze(
+                "CREATE DOMAIN public.d AS int;
+                 CREATE DOMAIN other.d AS int CHECK (VALUE > 0);
+                 SET search_path = public;
+                 ALTER TABLE public.t_sp ALTER COLUMN val TYPE d;
+                 SET search_path = other, public;
+                 ALTER TABLE public.t_sp ALTER COLUMN val TYPE d;",
+                &mut st_sp,
+            )
+            .unwrap();
+        assert!(
+            v_sp.iter()
+                .any(|viol| viol.rule_id == "type-change-rewrite"),
+            "changing from public.d to other.d after SET search_path must trigger type-change-rewrite, got: {v_sp:?}"
         );
     }
 }

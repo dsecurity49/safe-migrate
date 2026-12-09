@@ -63,9 +63,11 @@ safe-migrate init cache-key --set-github-secret
 > **Upgrading across cache minor versions (e.g. `v0.15.0` → `v0.15.1`):**
 > `v0.15.1` writes Cache `V12.3`, which older `v0.15.0` binaries cannot decode.
 > Update and rebase PR workflows to `dsecurity49/safe-migrate@v0.15.1` *before*
-> running the baseline refresh workflow—or isolate cache keys by minor version
-> using the `baseline` input (for example `baseline: prod-v12-3`) during the
-> rollout—so older PR runs do not restore a `V12.3` cache.
+> running the baseline refresh workflow (and temporarily pause/comment out any
+> `schedule:` trigger on the refresh workflow until rebases finish)—or isolate
+> cache keys by setting the same versioned `baseline` input (for example
+> `baseline: prod-v12-3`) on both the refresh workflow and the rebased PR
+> workflows—so older PR runs do not restore a `V12.3` cache.
 
 ## Workflow examples
 

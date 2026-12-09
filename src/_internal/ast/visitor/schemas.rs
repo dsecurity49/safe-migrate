@@ -93,7 +93,7 @@ impl AstVisitor {
         };
         let mut embedded = Vec::new();
         for elem in node.schema_elements() {
-            let Some(mut fact) = Self::extract_schema_element(&elem) else {
+            let Some(mut fact) = Self::extract_schema_element(&elem)? else {
                 continue;
             };
             Self::qualify_schema_element_fact(&mut fact, &schema_ident)?;
@@ -123,19 +123,21 @@ impl AstVisitor {
         }
     }
 
-    fn extract_schema_element(elem: &ast::SchemaElement) -> Option<StatementFact> {
+    /// PostgreSQL's `schema_stmt` grammar only permits `CREATE TABLE`, `CREATE VIEW`,
+    /// `CREATE INDEX`, `CREATE SEQUENCE`, `CREATE TRIGGER`, and `GRANT` inside
+    /// `CREATE SCHEMA`; any other element accepted by Squawk is rejected as a syntax error.
+    fn extract_schema_element(elem: &ast::SchemaElement) -> Result<Option<StatementFact>, String> {
         match elem {
-            ast::SchemaElement::CreateTable(n) => Self::extract_create_table(n),
-            ast::SchemaElement::CreateView(n) => Self::extract_create_view(n),
-            ast::SchemaElement::CreateIndex(n) => Self::extract_create_index(n),
-            ast::SchemaElement::CreateSequence(n) => Self::extract_create_sequence(n),
-            ast::SchemaElement::CreateTrigger(n) => Self::extract_create_trigger(n),
-            ast::SchemaElement::CreateDomain(n) => Self::extract_create_domain(n),
-            ast::SchemaElement::CreateType(n) => Self::extract_create_type(n),
-            ast::SchemaElement::CreateFunction(n) => Self::extract_create_function(n),
-            ast::SchemaElement::CreateProcedure(n) => Self::extract_create_procedure(n),
-            ast::SchemaElement::Grant(n) => Self::extract_grant(n),
-            _ => None,
+            ast::SchemaElement::CreateTable(n) => Ok(Self::extract_create_table(n)),
+            ast::SchemaElement::CreateView(n) => Ok(Self::extract_create_view(n)),
+            ast::SchemaElement::CreateIndex(n) => Ok(Self::extract_create_index(n)),
+            ast::SchemaElement::CreateSequence(n) => Ok(Self::extract_create_sequence(n)),
+            ast::SchemaElement::CreateTrigger(n) => Ok(Self::extract_create_trigger(n)),
+            ast::SchemaElement::Grant(n) => Ok(Self::extract_grant(n)),
+            other => Err(format!(
+                "statement is not allowed inside CREATE SCHEMA: {}",
+                other.syntax().text().to_string().trim()
+            )),
         }
     }
 

@@ -1510,7 +1510,9 @@ impl Rule for TypeChangeRewriteRule {
                                 // Identical type or identical domain (even with CHECK) is a metadata no-op.
                                 // Compare resolved identities first so quoted mixed-case domains (e.g.
                                 // `public."Positive"` vs `public."positive"`) are never folded together.
-                                let resolved_old = state.resolve_type_reference(o);
+                                let resolved_old = col_info
+                                    .and_then(|c| c.type_id.clone())
+                                    .or_else(|| state.resolve_type_reference(o));
                                 let resolved_new = state.resolve_type_reference(ty);
                                 let same_resolved_type = match (&resolved_old, &resolved_new) {
                                     (Some(ro), Some(rn)) => ro == rn,

@@ -864,11 +864,36 @@ impl AstVisitor {
                                 Some(ast::Expr::NameRef(nr)) if Self::resolve_name_ref(&nr) == col_name
                             )
                         };
+                        // Normalize whitespace and fold unquoted identifiers/keywords to
+                        // lowercase while preserving exact case inside double-quoted identifiers
+                        // (e.g. `public."D"` vs `public."d"`).
                         let norm_ty = |t: &str| {
-                            t.split_whitespace()
-                                .collect::<Vec<_>>()
-                                .join(" ")
-                                .to_ascii_lowercase()
+                            let mut out = String::with_capacity(t.len());
+                            let mut in_quote = false;
+                            let mut prev_space = false;
+                            let mut chars = t.trim().chars().peekable();
+                            while let Some(ch) = chars.next() {
+                                if ch == '"' {
+                                    out.push('"');
+                                    if in_quote && chars.peek() == Some(&'"') {
+                                        out.push(chars.next().unwrap());
+                                    } else {
+                                        in_quote = !in_quote;
+                                    }
+                                    prev_space = false;
+                                } else if in_quote {
+                                    out.push(ch);
+                                } else if ch.is_whitespace() {
+                                    if !prev_space {
+                                        out.push(' ');
+                                        prev_space = true;
+                                    }
+                                } else {
+                                    out.push(ch.to_ascii_lowercase());
+                                    prev_space = false;
+                                }
+                            }
+                            out
                         };
                         let target_norm = norm_ty(&target_ty);
                         let Some(unwrapped) = strip_parens(expr) else {

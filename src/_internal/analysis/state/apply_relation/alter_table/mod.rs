@@ -1530,6 +1530,21 @@ impl AnalysisState {
                     )));
                 }
             }
+            AlterTableActionMutation::AddNotNullConstraint {
+                constraint_name: Some(name),
+                ..
+            } => {
+                if self
+                    .local
+                    .constraints
+                    .contains_key(&(alter.id.clone(), name.clone()))
+                {
+                    return Some(MutationResult::conflict(format!(
+                        "constraint '{}' already exists on relation '{}'",
+                        name, alter.id
+                    )));
+                }
+            }
             AlterTableActionMutation::AddCheckConstraint {
                 constraint_name,
                 columns,

@@ -632,11 +632,9 @@ impl SafeMigrateEngine {
                                 .descendants()
                                 .filter_map(squawk_syntax::ast::FieldExpr::cast)
                                 .any(|fe| {
-                                    let mut base = fe.base();
-                                    while let Some(squawk_syntax::ast::Expr::ParenExpr(p)) = base {
-                                        base = p.expr();
-                                    }
-                                    if let Some(squawk_syntax::ast::Expr::NameRef(nr)) = base {
+                                    // Do not unwrap ParenExpr: `(old).id` is composite-column field
+                                    // access (valid on PG < 18), not a bare `old.id` row qualifier.
+                                    if let Some(squawk_syntax::ast::Expr::NameRef(nr)) = fe.base() {
                                         let qual = AstVisitor::resolve_name_ref(&nr);
                                         (qual == "old" || qual == "new")
                                             && !bound_names.contains(&qual)
@@ -687,21 +685,22 @@ impl SafeMigrateEngine {
                             let auth_override = authorization
                                 .as_ref()
                                 .and_then(|role| state.role_fact_identity(role));
-                            // Temporarily prepend `schema_name` to `search_path` (and switch role
-                            // if authorized) while resolving embedded elements like views & grants.
+                            // Switch to the authorization role first so `$user` in `search_path`
+                            // expands to the authorized role, then prepend `schema_name`.
                             let saved_path = state.local.search_path.clone();
                             let saved_role = state.local.current_role.clone();
                             let saved_role_known = state.local.current_role_known;
+                            if let Some((ref role_name, role_known)) = auth_override {
+                                state.local.current_role = role_name.clone();
+                                state.local.current_role_known = role_known;
+                                state.refresh_role_sensitive_search_path();
+                            }
                             let schema_entry =
                                 crate::_internal::analysis::namespace::SearchPathEntry::Schema(
                                     schema_name.clone(),
                                 );
                             if state.local.search_path.first() != Some(&schema_entry) {
                                 state.local.search_path.insert(0, schema_entry);
-                            }
-                            if let Some((ref role_name, role_known)) = auth_override {
-                                state.local.current_role = role_name.clone();
-                                state.local.current_role_known = role_known;
                             }
                             for fact in &facts[1..] {
                                 ms.extend(Resolver::resolve(fact, state));
@@ -1021,19 +1020,24 @@ impl SafeMigrateEngine {
                     break;
                 }
                 if mutation_idx == 0
-                    && result == crate::_internal::analysis::state::MutationResult::Applied
                     && let Some((ref schema_name, ref auth_override)) = embedded_schema_ctx
                 {
+                    if result != crate::_internal::analysis::state::MutationResult::Applied {
+                        // Do not execute embedded elements (e.g. GRANT) under the caller's role
+                        // when schema creation was unresolved or a no-op.
+                        break;
+                    }
+                    if let Some((role_name, role_known)) = auth_override {
+                        state.local.current_role = role_name.clone();
+                        state.local.current_role_known = *role_known;
+                        state.refresh_role_sensitive_search_path();
+                    }
                     let schema_entry =
                         crate::_internal::analysis::namespace::SearchPathEntry::Schema(
                             schema_name.clone(),
                         );
                     if state.local.search_path.first() != Some(&schema_entry) {
                         state.local.search_path.insert(0, schema_entry);
-                    }
-                    if let Some((role_name, role_known)) = auth_override {
-                        state.local.current_role = role_name.clone();
-                        state.local.current_role_known = *role_known;
                     }
                     embedded_ctx_active = true;
                 }
