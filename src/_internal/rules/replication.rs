@@ -32,7 +32,11 @@ use crate::_internal::rules::{
     BASELINE_RELATION_CAPABILITIES, BASELINE_STATS_CAPABILITIES, Rule, RuleCapability, RuleContext,
     TRANSACTION_CAPABILITIES, TransitionRecord,
 };
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
+
+fn is_replicated_table_candidate(rel: &RelationState) -> bool {
+    rel.kind == RelationKind::Table && rel.persistence == Persistence::Permanent
+}
 
 fn publication_publishes_op(publication: &PublicationState, op: &str) -> bool {
     publication.params.iter().any(|p| {
@@ -108,19 +112,30 @@ fn table_publications<'a>(
         .collect()
 }
 
+fn table_is_subscribed_locally(state: &AnalysisState, table_id: &ObjectId) -> bool {
+    let resolved = state.local.graph.resolve_rename(table_id);
+    state.subscription_relations.values().any(|rels| {
+        rels.iter()
+            .any(|r| state.local.graph.resolve_rename(&r.relation) == resolved)
+    })
+}
+
 fn table_is_in_explicit_publication(
     state: &AnalysisState,
     pre_state: &PreState,
     table_id: &ObjectId,
 ) -> bool {
     let resolved = state.local.graph.resolve_rename(table_id);
+    let mut targets = HashSet::from([resolved.clone()]);
+    targets.extend(state.local.graph.partition_descendants(resolved));
     pre_state
         .publications
         .values()
         .any(|pub_state| match &pub_state.scope {
             PublicationScope::Explicit(objects) => objects.iter().any(|obj| match obj {
                 PublicationObjectFact::Table { name, .. } => {
-                    state.resolve_relation_id(name) == *resolved
+                    let pub_tid = state.resolve_relation_id(name);
+                    targets.contains(state.local.graph.resolve_rename(&pub_tid))
                 }
                 _ => false,
             }),
@@ -134,7 +149,7 @@ fn effective_replica_identity_columns(
     rel: &RelationState,
 ) -> Option<BTreeSet<String>> {
     match rel.replica_identity.as_deref() {
-        Some("f") | Some("FULL") | Some("i") | Some("INDEX") => None, // FULL covers all; bare 'i' has unknown index name
+        Some("f") | Some("FULL") | Some("i") | Some("INDEX") => None,
         Some("n") | Some("NOTHING") | Some("USING INDEX") => Some(BTreeSet::new()),
         Some(s) if s.starts_with("USING INDEX ") => {
             let idx_name = s.trim_start_matches("USING INDEX ").trim();
@@ -154,7 +169,7 @@ fn effective_replica_identity_columns(
         }
         None | Some("d") | Some("DEFAULT") => {
             let mut cols = BTreeSet::new();
-            for ((tid, cname), constraint) in &pre_state.constraints {
+            for ((tid, _), constraint) in &pre_state.constraints {
                 if tid == table_id && constraint.kind == ConstraintKind::PrimaryKey {
                     if let Some(ref backing) = constraint.backing_index {
                         for edge in &pre_state.indexes {
@@ -170,7 +185,6 @@ fn effective_replica_identity_columns(
                     }
                     return Some(cols);
                 }
-                let _ = cname;
             }
             Some(cols)
         }
@@ -184,7 +198,7 @@ fn has_valid_replica_identity(
     rel: &RelationState,
 ) -> bool {
     match effective_replica_identity_columns(pre_state, table_id, rel) {
-        None => true, // FULL
+        None => true,
         Some(cols) => !cols.is_empty(),
     }
 }
@@ -252,6 +266,41 @@ fn sub_str_opt<'a>(params: Option<&'a [AttributeFact]>, name: &str) -> Option<&'
     })
 }
 
+fn constraint_backs_replica_identity(
+    pre: &PreState,
+    table_id: &ObjectId,
+    rel: &RelationState,
+    constraint_name: &str,
+) -> bool {
+    let Some(constraint) = pre
+        .constraints
+        .get(&(table_id.clone(), constraint_name.to_string()))
+    else {
+        return false;
+    };
+    let is_default_ri = matches!(
+        rel.replica_identity.as_deref(),
+        None | Some("d") | Some("DEFAULT")
+    );
+    if is_default_ri && constraint.kind == ConstraintKind::PrimaryKey {
+        return true;
+    }
+    if matches!(
+        constraint.kind,
+        ConstraintKind::PrimaryKey | ConstraintKind::Unique
+    ) && let Some(ri_idx_name) = rel
+        .replica_identity
+        .as_deref()
+        .and_then(|s| s.strip_prefix("USING INDEX "))
+    {
+        return constraint
+            .backing_index
+            .as_ref()
+            .is_some_and(|bi| bi.schema == table_id.schema && bi.name == ri_idx_name.trim());
+    }
+    false
+}
+
 // ============================================================================
 // 1. publication-missing-replica-identity
 // ============================================================================
@@ -305,40 +354,63 @@ impl Rule for PublicationMissingReplicaIdentityRule {
             return Vec::new();
         }
         let pre = context.pre_state();
+        let state = context.state();
         let Some(rel) = pre.relations.get(&dml.target_id) else {
             return Vec::new();
         };
-        if rel.kind != RelationKind::Table
-            || rel.partition_type.is_some()
-            || rel.persistence != Persistence::Permanent
-        {
+        if !is_replicated_table_candidate(rel) {
             return Vec::new();
         }
-        if has_valid_replica_identity(pre, &dml.target_id, rel) {
-            return Vec::new();
+
+        let candidate_ids: Vec<ObjectId> = if rel.partition_type.is_some() {
+            state
+                .local
+                .graph
+                .partition_descendants(&dml.target_id)
+                .into_iter()
+                .filter(|child_id| {
+                    pre.relations.get(child_id).is_some_and(|child_rel| {
+                        is_replicated_table_candidate(child_rel)
+                            && child_rel.partition_type.is_none()
+                    })
+                })
+                .collect()
+        } else {
+            vec![dml.target_id.clone()]
+        };
+
+        let mut out = Vec::new();
+        for tid in candidate_ids {
+            let Some(target_rel) = pre.relations.get(&tid) else {
+                continue;
+            };
+            if has_valid_replica_identity(pre, &tid, target_rel) {
+                continue;
+            }
+            let pubs = table_publications(state, pre, &tid);
+            let pub_update =
+                performs_update && pubs.iter().any(|p| publication_publishes_op(p, "update"));
+            let pub_delete =
+                performs_delete && pubs.iter().any(|p| publication_publishes_op(p, "delete"));
+            if !pub_update && !pub_delete {
+                continue;
+            }
+            out.push(Violation {
+                source_range: None,
+                rule_id: Self::ID,
+                object_kind: ObjectKind::Table,
+                object_name: tid.to_string(),
+                tier: ViolationTier::Tier1,
+                reason: format!(
+                    "Published table '{}' has no usable replica identity for UPDATE/DELETE (SQLSTATE 55000).",
+                    tid
+                ),
+                recipe: Self::RECIPE,
+                dedup_key: Some(format!("{}_{}", Self::ID, tid)),
+                sql: None,
+            });
         }
-        let pubs = table_publications(context.state(), pre, &dml.target_id);
-        let pub_update =
-            performs_update && pubs.iter().any(|p| publication_publishes_op(p, "update"));
-        let pub_delete =
-            performs_delete && pubs.iter().any(|p| publication_publishes_op(p, "delete"));
-        if !pub_update && !pub_delete {
-            return Vec::new();
-        }
-        vec![Violation {
-            source_range: None,
-            rule_id: Self::ID,
-            object_kind: ObjectKind::Table,
-            object_name: dml.target_id.to_string(),
-            tier: ViolationTier::Tier1,
-            reason: format!(
-                "Published table '{}' has no usable replica identity for UPDATE/DELETE (SQLSTATE 55000).",
-                dml.target_id
-            ),
-            recipe: Self::RECIPE,
-            dedup_key: Some(format!("{}_{}", Self::ID, dml.target_id)),
-            sql: None,
-        }]
+        out
     }
 }
 
@@ -377,9 +449,60 @@ impl Rule for BanReplicaIdentityDowngradeRule {
                 let Some(rel) = pre.relations.get(&alter.id) else {
                     return Vec::new();
                 };
-                if rel.kind != RelationKind::Table || rel.persistence != Persistence::Permanent {
+                if !is_replicated_table_candidate(rel) {
                     return Vec::new();
                 }
+
+                if let AlterTableActionMutation::DropConstraint { name, .. } = &alter.action {
+                    let mut targets = vec![alter.id.clone()];
+                    if rel.partition_type.is_some() {
+                        targets.extend(state.local.graph.partition_descendants(&alter.id));
+                    }
+                    let mut out = Vec::new();
+                    for tid in targets {
+                        let Some(target_rel) = pre.relations.get(&tid) else {
+                            continue;
+                        };
+                        if !is_replicated_table_candidate(target_rel) {
+                            continue;
+                        }
+                        let pubs = table_publications(state, pre, &tid);
+                        if !pubs.iter().any(|p| {
+                            publication_publishes_op(p, "update")
+                                || publication_publishes_op(p, "delete")
+                        }) {
+                            continue;
+                        }
+                        let broken = constraint_backs_replica_identity(pre, &tid, target_rel, name)
+                            || (tid != alter.id
+                                && pre
+                                    .constraints
+                                    .get(&(alter.id.clone(), name.clone()))
+                                    .is_some_and(|pc| pc.kind == ConstraintKind::PrimaryKey)
+                                && matches!(
+                                    target_rel.replica_identity.as_deref(),
+                                    None | Some("d") | Some("DEFAULT")
+                                ));
+                        if broken {
+                            out.push(Violation {
+                                source_range: None,
+                                rule_id: Self::ID,
+                                object_kind: ObjectKind::Table,
+                                object_name: tid.to_string(),
+                                tier: ViolationTier::Tier1,
+                                reason: format!(
+                                    "Dropping constraint '{}' removes or downgrades the replica identity on published table '{}', which breaks subsequent UPDATE/DELETE operations (SQLSTATE 55000).",
+                                    name, tid
+                                ),
+                                recipe: Self::RECIPE,
+                                dedup_key: Some(format!("{}_{}", Self::ID, tid)),
+                                sql: None,
+                            });
+                        }
+                    }
+                    return out;
+                }
+
                 let pubs = table_publications(state, pre, &alter.id);
                 let publishes_ud = pubs.iter().any(|p| {
                     publication_publishes_op(p, "update") || publication_publishes_op(p, "delete")
@@ -396,17 +519,6 @@ impl Rule for BanReplicaIdentityDowngradeRule {
                     } => !pre.constraints.iter().any(|((tid, _), c)| {
                         tid == &alter.id && c.kind == ConstraintKind::PrimaryKey
                     }),
-                    AlterTableActionMutation::DropConstraint { name, .. } => {
-                        let is_default_ri = matches!(
-                            rel.replica_identity.as_deref(),
-                            None | Some("d") | Some("DEFAULT")
-                        );
-                        is_default_ri
-                            && pre
-                                .constraints
-                                .get(&(alter.id.clone(), name.clone()))
-                                .is_some_and(|c| c.kind == ConstraintKind::PrimaryKey)
-                    }
                     AlterTableActionMutation::DropColumn { name, .. } => {
                         let is_default_ri = matches!(
                             rel.replica_identity.as_deref(),
@@ -461,7 +573,8 @@ impl Rule for BanReplicaIdentityDowngradeRule {
                 let mut out = Vec::new();
                 for idx_id in &drop.ids {
                     for (tid, rel) in &pre.relations {
-                        if tid.schema == idx_id.schema
+                        if is_replicated_table_candidate(rel)
+                            && tid.schema == idx_id.schema
                             && rel.replica_identity.as_deref()
                                 == Some(format!("USING INDEX {}", idx_id.name).as_str())
                         {
@@ -502,7 +615,7 @@ pub(crate) struct ReplicatedTableBreakingDdlRule;
 
 impl ReplicatedTableBreakingDdlRule {
     const ID: &'static str = "replicated-table-breaking-ddl";
-    const RECIPE: &'static str = "Coordinate DDL on replicated tables with subscribers first (add nullable/defaulted columns on subscribers before publisher, and avoid renaming/dropping replicated tables or columns without refreshing subscriptions).";
+    const RECIPE: &'static str = "Coordinate DDL on replicated tables with subscribers first (add new columns on subscribers before publisher, and avoid renaming/moving/dropping replicated tables or columns without refreshing subscriptions).";
 
     fn column_is_replicated(
         state: &AnalysisState,
@@ -553,8 +666,15 @@ impl Rule for ReplicatedTableBreakingDdlRule {
         let state = context.state();
         match context.mutation() {
             Mutation::Rename(rename) => {
+                let Some(rel) = pre.relations.get(&rename.old_id) else {
+                    return Vec::new();
+                };
+                if !is_replicated_table_candidate(rel) {
+                    return Vec::new();
+                }
                 let pubs = table_publications(state, pre, &rename.old_id);
-                if pubs.is_empty() {
+                let subscribed = table_is_subscribed_locally(state, &rename.old_id);
+                if pubs.is_empty() && !subscribed {
                     return Vec::new();
                 }
                 vec![Violation {
@@ -564,7 +684,7 @@ impl Rule for ReplicatedTableBreakingDdlRule {
                     object_name: rename.old_id.to_string(),
                     tier: ViolationTier::Tier1,
                     reason: format!(
-                        "Renaming or moving published table '{}' to '{}' breaks logical replication subscriber relation mapping.",
+                        "Renaming or moving replicated table '{}' to '{}' breaks logical replication subscriber relation mapping.",
                         rename.old_id, rename.new_id
                     ),
                     recipe: Self::RECIPE,
@@ -573,35 +693,36 @@ impl Rule for ReplicatedTableBreakingDdlRule {
                 }]
             }
             Mutation::AlterTable(alter) => {
+                let Some(rel) = pre.relations.get(&alter.id) else {
+                    return Vec::new();
+                };
+                if !is_replicated_table_candidate(rel) {
+                    return Vec::new();
+                }
                 let pubs = table_publications(state, pre, &alter.id);
-                if pubs.is_empty() {
+                let subscribed = table_is_subscribed_locally(state, &alter.id);
+                if pubs.is_empty() && !subscribed {
                     return Vec::new();
                 }
                 match &alter.action {
                     AlterTableActionMutation::AddColumn {
-                        name,
-                        not_null,
-                        default,
-                        generation,
-                        ..
+                        name, generation, ..
                     } => {
-                        let is_gen_stored = matches!(generation, ColumnGeneration::GeneratedStored);
-                        let is_gen_virtual =
-                            matches!(generation, ColumnGeneration::GeneratedVirtual);
-                        if is_gen_virtual {
+                        if pubs.is_empty() {
                             return Vec::new();
                         }
-                        if is_gen_stored
-                            && !pubs
-                                .iter()
-                                .any(|p| publication_publishes_generated_stored(p))
+                        if matches!(generation, ColumnGeneration::GeneratedVirtual) {
+                            return Vec::new();
+                        }
+                        if matches!(generation, ColumnGeneration::GeneratedStored)
+                            && (state.pg_version().conservative_num() < 180_000
+                                || !pubs
+                                    .iter()
+                                    .any(|p| publication_publishes_generated_stored(p)))
                         {
                             return Vec::new();
                         }
-                        if *not_null
-                            && default.is_none()
-                            && Self::column_is_replicated(state, &pubs, &alter.id, name)
-                        {
+                        if Self::column_is_replicated(state, &pubs, &alter.id, name) {
                             vec![Violation {
                                 source_range: None,
                                 rule_id: Self::ID,
@@ -609,7 +730,7 @@ impl Rule for ReplicatedTableBreakingDdlRule {
                                 object_name: format!("{}.{}", alter.id, name),
                                 tier: ViolationTier::Tier1,
                                 reason: format!(
-                                    "Adding NOT NULL column '{}' without a DEFAULT on published table '{}' breaks logical replication apply on subscribers (SQLSTATE 23502).",
+                                    "Adding replicated column '{}' on published table '{}' stalls logical replication subscribers with missing replicated column (SQLSTATE 55000) unless added to subscribers first.",
                                     name, alter.id
                                 ),
                                 recipe: Self::RECIPE,
@@ -621,7 +742,7 @@ impl Rule for ReplicatedTableBreakingDdlRule {
                         }
                     }
                     AlterTableActionMutation::RenameColumn { from, to } => {
-                        if Self::column_is_replicated(state, &pubs, &alter.id, from) {
+                        if subscribed || Self::column_is_replicated(state, &pubs, &alter.id, from) {
                             vec![Violation {
                                 source_range: None,
                                 rule_id: Self::ID,
@@ -629,7 +750,7 @@ impl Rule for ReplicatedTableBreakingDdlRule {
                                 object_name: format!("{}.{}", alter.id, from),
                                 tier: ViolationTier::Tier1,
                                 reason: format!(
-                                    "Renaming replicated column '{}.{}' to '{}' breaks logical replication subscriber column matching.",
+                                    "Renaming replicated column '{}.{}' to '{}' breaks logical replication subscriber column matching (SQLSTATE 55000).",
                                     alter.id, from, to
                                 ),
                                 recipe: Self::RECIPE,
@@ -641,7 +762,7 @@ impl Rule for ReplicatedTableBreakingDdlRule {
                         }
                     }
                     AlterTableActionMutation::DropColumn { name, .. } => {
-                        if Self::column_is_replicated(state, &pubs, &alter.id, name) {
+                        if subscribed || Self::column_is_replicated(state, &pubs, &alter.id, name) {
                             vec![Violation {
                                 source_range: None,
                                 rule_id: Self::ID,
@@ -649,7 +770,7 @@ impl Rule for ReplicatedTableBreakingDdlRule {
                                 object_name: format!("{}.{}", alter.id, name),
                                 tier: ViolationTier::Tier2,
                                 reason: format!(
-                                    "Dropping replicated column '{}.{}' can break logical replication subscribers until subscriptions are refreshed.",
+                                    "Dropping replicated column '{}.{}' can break logical replication subscribers (SQLSTATE 23502 if NOT NULL without default on subscriber).",
                                     alter.id, name
                                 ),
                                 recipe: Self::RECIPE,
@@ -661,7 +782,8 @@ impl Rule for ReplicatedTableBreakingDdlRule {
                         }
                     }
                     AlterTableActionMutation::SetType { column, .. } => {
-                        if Self::column_is_replicated(state, &pubs, &alter.id, column) {
+                        if subscribed || Self::column_is_replicated(state, &pubs, &alter.id, column)
+                        {
                             vec![Violation {
                                 source_range: None,
                                 rule_id: Self::ID,
@@ -669,7 +791,7 @@ impl Rule for ReplicatedTableBreakingDdlRule {
                                 object_name: format!("{}.{}", alter.id, column),
                                 tier: ViolationTier::Tier2,
                                 reason: format!(
-                                    "Changing type of replicated column '{}.{}' can cause subscriber apply failures (SQLSTATE 22P02) if subscriber types are not updated first.",
+                                    "Changing type of replicated column '{}.{}' can cause subscriber apply failures (SQLSTATE 22P02/22003) if subscriber types are not updated first.",
                                     alter.id, column
                                 ),
                                 recipe: Self::RECIPE,
@@ -731,10 +853,7 @@ impl Rule for PublicationRowFilterEvictionRule {
             return None;
         }
         let state = context.state();
-        if !state.baseline_is_available() {
-            return None;
-        }
-        if state.pg_version().conservative_num() < 150_000 {
+        if !state.baseline_is_available() || state.pg_version().conservative_num() < 150_000 {
             return None;
         }
         if (state.capability_bits & CAPABILITY_PUB_REL_COLUMNS) == 0
@@ -746,25 +865,31 @@ impl Rule for PublicationRowFilterEvictionRule {
     }
 
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
+        let state = context.state();
+        if state.pg_version().conservative_num() < 150_000 {
+            return Vec::new();
+        }
         let Mutation::AlterTable(alter) = context.mutation() else {
             return Vec::new();
         };
         let AlterTableActionMutation::DropColumn { name, cascade, .. } = &alter.action else {
             return Vec::new();
         };
-        let state = context.state();
-        let resolved_table = state.local.graph.resolve_rename(&alter.id);
-        let mut matching_pubs: Vec<String> = state
-            .local
+        let pre = context.pre_state();
+        let resolved_table = state.local.graph.resolve_rename(&alter.id).clone();
+        let mut drop_targets = HashSet::from([resolved_table.clone()]);
+        drop_targets.extend(state.local.graph.partition_descendants(&resolved_table));
+
+        let mut matching_pubs: Vec<String> = pre
             .publication_rel_columns
             .iter()
             .filter(|((_, tid), cols)| {
-                state.local.graph.resolve_rename(tid) == resolved_table && cols.contains(name)
+                drop_targets.contains(state.local.graph.resolve_rename(tid)) && cols.contains(name)
             })
             .map(|((pub_name, _), _)| pub_name.clone())
             .collect();
-        // Also check pre_state explicit publications in case publication_rel_columns was not hydrated
-        for pub_state in context.pre_state().publications.values() {
+
+        for pub_state in pre.publications.values() {
             if let PublicationScope::Explicit(objects) = &pub_state.scope {
                 for obj in objects {
                     if let PublicationObjectFact::Table {
@@ -773,16 +898,19 @@ impl Rule for PublicationRowFilterEvictionRule {
                         row_filter,
                         ..
                     } = obj
-                        && state.resolve_relation_id(tbl_name) == *resolved_table
                     {
-                        let in_cols = columns
-                            .as_ref()
-                            .is_some_and(|cols| cols.iter().any(|c| c == name));
-                        let in_rf = row_filter.as_ref().is_some_and(|rf| {
-                            row_filter_columns(rf, &resolved_table.name).contains(name)
-                        });
-                        if (in_cols || in_rf) && !matching_pubs.contains(&pub_state.name) {
-                            matching_pubs.push(pub_state.name.clone());
+                        let pub_tid = state.resolve_relation_id(tbl_name);
+                        let resolved_pub_tid = state.local.graph.resolve_rename(&pub_tid);
+                        if drop_targets.contains(resolved_pub_tid) {
+                            let in_cols = columns
+                                .as_ref()
+                                .is_some_and(|cols| cols.iter().any(|c| c == name));
+                            let in_rf = row_filter.as_ref().is_some_and(|rf| {
+                                row_filter_columns(rf, &resolved_pub_tid.name).contains(name)
+                            });
+                            if (in_cols || in_rf) && !matching_pubs.contains(&pub_state.name) {
+                                matching_pubs.push(pub_state.name.clone());
+                            }
                         }
                     }
                 }
@@ -792,10 +920,11 @@ impl Rule for PublicationRowFilterEvictionRule {
             return Vec::new();
         }
         matching_pubs.sort();
+        matching_pubs.dedup();
         let pub_list = matching_pubs.join(", ");
         let reason = if *cascade {
             format!(
-                "Dropping column '{}.{}' with CASCADE silently evicts table '{}' from publication(s): {}.",
+                "Dropping column '{}.{}' with CASCADE silently evicts table '{}' (or its partition) from publication(s): {}.",
                 alter.id, name, alter.id, pub_list
             )
         } else {
@@ -875,7 +1004,11 @@ impl ReplicaIdentityColumnMismatchRule {
                         "Publication '{}' row filter on '{}' references column(s) ({}) outside its REPLICA IDENTITY (SQLSTATE 42P10).",
                         pub_name,
                         table_id,
-                        uncovered.into_iter().cloned().collect::<Vec<_>>().join(", ")
+                        uncovered
+                            .into_iter()
+                            .cloned()
+                            .collect::<Vec<_>>()
+                            .join(", ")
                     ),
                     recipe: Self::RECIPE,
                     dedup_key: Some(format!("{}_rf_{}_{}", Self::ID, pub_name, table_id)),
@@ -913,7 +1046,6 @@ impl ReplicaIdentityColumnMismatchRule {
             return;
         };
         let Some(ri_cols) = effective_replica_identity_columns(pre_state, &table_id, rel) else {
-            // REPLICA IDENTITY FULL covers all columns
             return;
         };
         Self::check_ri_cols_against_pub_object(
@@ -985,6 +1117,27 @@ impl Rule for ReplicaIdentityColumnMismatchRule {
                             Self::check_table_object(state, pre, &p.name, pub_state, obj, &mut out);
                         }
                     }
+                    AlterPublicationActionFact::SetOptions(options) => {
+                        let enables_ud =
+                            options
+                                .iter()
+                                .find(|o| o.name == "publish")
+                                .is_some_and(|o| {
+                                    o.value.as_deref().unwrap_or("").split(',').any(|op| {
+                                        let op = op.trim();
+                                        op.eq_ignore_ascii_case("update")
+                                            || op.eq_ignore_ascii_case("delete")
+                                    })
+                                });
+                        if enables_ud
+                            && let Some(ps) = pub_state
+                            && let PublicationScope::Explicit(objects) = &ps.scope
+                        {
+                            for obj in objects {
+                                Self::check_table_object(state, pre, &p.name, None, obj, &mut out);
+                            }
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -1034,6 +1187,11 @@ impl Rule for ReplicaIdentityColumnMismatchRule {
                             }
                         }
                         Some(cols)
+                    }
+                    AlterTableActionMutation::DropConstraint { name, .. }
+                        if constraint_backs_replica_identity(pre, &alter.id, rel, name) =>
+                    {
+                        Some(BTreeSet::new())
                     }
                     AlterTableActionMutation::AddPrimaryKeyConstraint {
                         columns,
@@ -1144,18 +1302,19 @@ impl Rule for UnboundedReplicaIdentityFullRule {
         let Some(rel) = context.pre_state().relations.get(&alter.id) else {
             return Vec::new();
         };
-        if rel.kind != RelationKind::Table || rel.persistence != Persistence::Permanent {
+        if !is_replicated_table_candidate(rel) {
             return Vec::new();
         }
-        let rows = rel.estimated_rows.unwrap_or(0);
+        if matches!(rel.replica_identity.as_deref(), Some("f") | Some("FULL")) {
+            return Vec::new();
+        }
         let t1 = context.config().rule_tier1_threshold(Self::ID);
         let t2 = context.config().rule_tier2_threshold(Self::ID);
-        let tier = if rows >= t1 {
-            ViolationTier::Tier1
-        } else if rows >= t2 {
-            ViolationTier::Tier2
-        } else {
-            ViolationTier::Tier3
+        let (tier, row_desc) = match rel.estimated_rows {
+            Some(rows) if rows >= t1 => (ViolationTier::Tier1, format!("~{rows} rows")),
+            Some(rows) if rows >= t2 => (ViolationTier::Tier2, format!("~{rows} rows")),
+            Some(rows) => (ViolationTier::Tier3, format!("~{rows} rows")),
+            None => (ViolationTier::Tier2, "unknown row count".to_string()),
         };
         vec![Violation {
             source_range: None,
@@ -1164,8 +1323,8 @@ impl Rule for UnboundedReplicaIdentityFullRule {
             object_name: alter.id.to_string(),
             tier,
             reason: format!(
-                "Setting REPLICA IDENTITY FULL on table '{}' (~{} rows) logs entire before-images (including TOAST) to WAL and can force sequential scans on logical replication subscribers.",
-                alter.id, rows
+                "Setting REPLICA IDENTITY FULL on table '{}' ({}) logs entire before-images (including TOAST) to WAL and can force sequential scans on logical replication subscribers.",
+                alter.id, row_desc
             ),
             recipe: Self::RECIPE,
             dedup_key: Some(format!("{}_{}", Self::ID, alter.id)),
@@ -1227,7 +1386,7 @@ impl Rule for ConcurrentSubscriptionInTransactionRule {
                     vec![Violation {
                         source_range: None,
                         rule_id: Self::ID,
-                        object_kind: ObjectKind::Unknown,
+                        object_kind: ObjectKind::Subscription,
                         object_name: sub_name.to_string(),
                         tier: ViolationTier::Tier1,
                         reason: format!(
@@ -1251,9 +1410,9 @@ impl Rule for ConcurrentSubscriptionInTransactionRule {
                     AlterSubscriptionActionFact::SetOptions(opts) => opts.iter().any(|o| {
                         o.name.eq_ignore_ascii_case("failover")
                             || (o.name.eq_ignore_ascii_case("two_phase")
-                                && o.value
-                                    .as_deref()
-                                    .is_some_and(|v| v.eq_ignore_ascii_case("false") || v == "off"))
+                                && o.value.as_deref().is_some_and(|v| {
+                                    v.eq_ignore_ascii_case("false") || v.eq_ignore_ascii_case("off")
+                                }))
                     }),
                     _ => false,
                 };
@@ -1261,7 +1420,7 @@ impl Rule for ConcurrentSubscriptionInTransactionRule {
                     vec![Violation {
                         source_range: None,
                         rule_id: Self::ID,
-                        object_kind: ObjectKind::Unknown,
+                        object_kind: ObjectKind::Subscription,
                         object_name: s.name.clone(),
                         tier: ViolationTier::Tier1,
                         reason: format!(
@@ -1286,7 +1445,7 @@ impl Rule for ConcurrentSubscriptionInTransactionRule {
                     vec![Violation {
                         source_range: None,
                         rule_id: Self::ID,
-                        object_kind: ObjectKind::Unknown,
+                        object_kind: ObjectKind::Subscription,
                         object_name: s.name.clone(),
                         tier: ViolationTier::Tier1,
                         reason: format!(
@@ -1338,11 +1497,15 @@ impl Rule for SubscriptionUncoordinatedTeardownRule {
             return None;
         };
         let state = context.state();
-        if !state.baseline_is_available() {
+        if !state.baseline_is_available() || context.result().is_noop() {
             return None;
         }
-        let has_local_sub = context
-            .pre_state()
+        let pre = context.pre_state();
+        let any_present = p.names.iter().any(|n| pre.publications.contains_key(n));
+        if !any_present {
+            return None;
+        }
+        let has_local_sub = pre
             .subscriptions
             .values()
             .any(|sub| p.names.iter().any(|n| sub.publications.contains(n)));
@@ -1353,6 +1516,9 @@ impl Rule for SubscriptionUncoordinatedTeardownRule {
     }
 
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
+        if context.result().is_noop() {
+            return Vec::new();
+        }
         let Mutation::DropPublication(p) = context.mutation() else {
             return Vec::new();
         };
@@ -1361,16 +1527,34 @@ impl Rule for SubscriptionUncoordinatedTeardownRule {
         let mut out = Vec::new();
         let has_logical_slots = !state.logical_replication_slots.is_empty();
         for pub_name in &p.names {
+            if !pre.publications.contains_key(pub_name) {
+                continue;
+            }
             let local_subs: Vec<&str> = pre
                 .subscriptions
                 .values()
                 .filter(|sub| sub.publications.contains(pub_name))
                 .map(|sub| sub.name.as_str())
                 .collect();
+            let syncing_rel_count: usize = local_subs
+                .iter()
+                .filter_map(|sub_name| state.subscription_relations.get(*sub_name))
+                .flat_map(|rels| rels.iter())
+                .filter(|rel| rel.state != "r")
+                .count();
             if !local_subs.is_empty() || has_logical_slots {
                 let mut detail_parts = Vec::new();
                 if !local_subs.is_empty() {
-                    detail_parts.push(format!("local subscription(s): {}", local_subs.join(", ")));
+                    if syncing_rel_count > 0 {
+                        detail_parts.push(format!(
+                            "local subscription(s): {} ({} relation(s) still syncing)",
+                            local_subs.join(", "),
+                            syncing_rel_count
+                        ));
+                    } else {
+                        detail_parts
+                            .push(format!("local subscription(s): {}", local_subs.join(", ")));
+                    }
                 }
                 if has_logical_slots {
                     let slot_names: Vec<&str> = state
@@ -1414,14 +1598,92 @@ impl UnreplicatedSequenceWarningRule {
     const RECIPE: &'static str = "PostgreSQL (< 19) does not replicate sequence state over logical replication. Plan explicit `setval()` / sequence synchronization during cutover.";
 
     fn table_has_owned_sequence(pre: &PreState, table_id: &ObjectId) -> bool {
-        pre.sequences.values().any(|seq| {
-            seq.owned_by
-                .as_ref()
-                .is_some_and(|(tid, _)| tid == table_id)
-        }) || pre
-            .relations
-            .get(table_id)
-            .is_some_and(|rel| !rel.identity_columns.is_empty())
+        let Some(rel) = pre.relations.get(table_id) else {
+            return false;
+        };
+        if !is_replicated_table_candidate(rel) {
+            return false;
+        }
+        !rel.identity_columns.is_empty()
+            || pre.sequences.values().any(|seq| {
+                seq.owned_by
+                    .as_ref()
+                    .is_some_and(|(tid, _)| tid == table_id)
+            })
+    }
+
+    fn collect_scope_tables(
+        state: &AnalysisState,
+        pre: &PreState,
+        scope: &PublicationScope,
+    ) -> Vec<ObjectId> {
+        let current_schema = state.creation_schema().unwrap_or("public");
+        let mut tables = Vec::new();
+        match scope {
+            PublicationScope::AllTables { except } => {
+                for (tid, rel) in &pre.relations {
+                    if is_replicated_table_candidate(rel)
+                        && !except
+                            .iter()
+                            .any(|e| e == &tid.name || e == &tid.to_string())
+                    {
+                        tables.push(tid.clone());
+                    }
+                }
+            }
+            PublicationScope::Explicit(objects) => {
+                for obj in objects {
+                    match obj {
+                        PublicationObjectFact::Table { name, .. } => {
+                            tables.push(state.resolve_relation_id(name));
+                        }
+                        PublicationObjectFact::SchemaTables { schema, .. } => {
+                            for (tid, rel) in &pre.relations {
+                                if is_replicated_table_candidate(rel) && &tid.schema == schema {
+                                    tables.push(tid.clone());
+                                }
+                            }
+                        }
+                        PublicationObjectFact::CurrentSchemaShorthand => {
+                            for (tid, rel) in &pre.relations {
+                                if is_replicated_table_candidate(rel)
+                                    && tid.schema == current_schema
+                                {
+                                    tables.push(tid.clone());
+                                }
+                            }
+                        }
+                        PublicationObjectFact::Unknown => {}
+                    }
+                }
+            }
+        }
+        tables.sort_by(|a, b| a.cmp_identity(b));
+        tables.dedup();
+        tables
+    }
+
+    fn emit_for_tables(pub_name: &str, pre: &PreState, tables: Vec<ObjectId>) -> Vec<Violation> {
+        let mut out = Vec::new();
+        for table_id in tables {
+            if Self::table_has_owned_sequence(pre, &table_id) {
+                out.push(Violation {
+                    source_range: None,
+                    rule_id: Self::ID,
+                    object_kind: ObjectKind::Table,
+                    object_name: table_id.to_string(),
+                    tier: ViolationTier::Tier2,
+                    reason: format!(
+                        "Published table '{}' has SERIAL/IDENTITY sequences whose values are not synchronized by PostgreSQL logical replication.",
+                        table_id
+                    ),
+                    recipe: Self::RECIPE,
+                    dedup_key: Some(format!("{}_{}_{}", Self::ID, pub_name, table_id)),
+                    sql: None,
+                });
+            }
+        }
+        out
     }
 }
 
@@ -1450,24 +1712,38 @@ impl Rule for UnreplicatedSequenceWarningRule {
         let pre = context.pre_state();
         match context.mutation() {
             Mutation::AlterTable(alter) => {
-                let AlterTableActionMutation::AddColumn {
-                    name,
-                    ty,
-                    identity_sequence,
-                    ..
-                } = &alter.action
-                else {
+                let Some(rel) = pre.relations.get(&alter.id) else {
                     return Vec::new();
                 };
-                let is_serial = ty.as_deref().is_some_and(|t| {
-                    matches!(
-                        t.trim().to_ascii_lowercase().as_str(),
-                        "serial" | "serial4" | "bigserial" | "serial8" | "smallserial" | "serial2"
-                    )
-                });
-                if !is_serial && identity_sequence.is_none() {
+                if !is_replicated_table_candidate(rel) {
                     return Vec::new();
                 }
+                let col_name = match &alter.action {
+                    AlterTableActionMutation::AddColumn {
+                        name,
+                        ty,
+                        identity_sequence,
+                        ..
+                    } => {
+                        let is_serial = ty.as_deref().is_some_and(|t| {
+                            matches!(
+                                t.trim().to_ascii_lowercase().as_str(),
+                                "serial"
+                                    | "serial4"
+                                    | "bigserial"
+                                    | "serial8"
+                                    | "smallserial"
+                                    | "serial2"
+                            )
+                        });
+                        if !is_serial && identity_sequence.is_none() {
+                            return Vec::new();
+                        }
+                        name.as_str()
+                    }
+                    AlterTableActionMutation::AddIdentity { column, .. } => column.as_str(),
+                    _ => return Vec::new(),
+                };
                 if table_publications(state, pre, &alter.id).is_empty() {
                     return Vec::new();
                 }
@@ -1475,76 +1751,34 @@ impl Rule for UnreplicatedSequenceWarningRule {
                     source_range: None,
                     rule_id: Self::ID,
                     object_kind: ObjectKind::Table,
-                    object_name: format!("{}.{}", alter.id, name),
+                    object_name: format!("{}.{}", alter.id, col_name),
                     tier: ViolationTier::Tier2,
                     reason: format!(
                         "Sequence backing '{}.{}' on published table '{}' is not synchronized by PostgreSQL logical replication.",
-                        alter.id, name, alter.id
+                        alter.id, col_name, alter.id
                     ),
                     recipe: Self::RECIPE,
-                    dedup_key: Some(format!("{}_{}_{}", Self::ID, alter.id, name)),
+                    dedup_key: Some(format!("{}_{}_{}", Self::ID, alter.id, col_name)),
                     sql: None,
                 }]
             }
             Mutation::CreatePublication(p) => {
-                let PublicationScope::Explicit(objects) = &p.scope else {
-                    return Vec::new();
-                };
-                let mut out = Vec::new();
-                for obj in objects {
-                    if let PublicationObjectFact::Table { name, .. } = obj {
-                        let table_id = state.resolve_relation_id(name);
-                        if Self::table_has_owned_sequence(pre, &table_id) {
-                            out.push(Violation {
-                                source_range: None,
-                                rule_id: Self::ID,
-                                object_kind: ObjectKind::Table,
-                                object_name: table_id.to_string(),
-                                tier: ViolationTier::Tier2,
-                                reason: format!(
-                                    "Published table '{}' has SERIAL/IDENTITY sequences whose values are not synchronized by PostgreSQL logical replication.",
-                                    table_id
-                                ),
-                                recipe: Self::RECIPE,
-                                dedup_key: Some(format!("{}_{}_{}", Self::ID, p.name, table_id)),
-                                sql: None,
-                            });
-                        }
-                    }
-                }
-                out
+                let tables = Self::collect_scope_tables(state, pre, &p.scope);
+                Self::emit_for_tables(&p.name, pre, tables)
             }
             Mutation::AlterPublication(p) => {
-                let objects = match &p.action {
-                    AlterPublicationActionFact::AddObjects(objs) => objs.as_slice(),
-                    AlterPublicationActionFact::SetObjects(PublicationScope::Explicit(objs)) => {
-                        objs.as_slice()
+                let tables = match &p.action {
+                    AlterPublicationActionFact::AddObjects(objs) => Self::collect_scope_tables(
+                        state,
+                        pre,
+                        &PublicationScope::Explicit(objs.clone()),
+                    ),
+                    AlterPublicationActionFact::SetObjects(scope) => {
+                        Self::collect_scope_tables(state, pre, scope)
                     }
                     _ => return Vec::new(),
                 };
-                let mut out = Vec::new();
-                for obj in objects {
-                    if let PublicationObjectFact::Table { name, .. } = obj {
-                        let table_id = state.resolve_relation_id(name);
-                        if Self::table_has_owned_sequence(pre, &table_id) {
-                            out.push(Violation {
-                                source_range: None,
-                                rule_id: Self::ID,
-                                object_kind: ObjectKind::Table,
-                                object_name: table_id.to_string(),
-                                tier: ViolationTier::Tier2,
-                                reason: format!(
-                                    "Published table '{}' has SERIAL/IDENTITY sequences whose values are not synchronized by PostgreSQL logical replication.",
-                                    table_id
-                                ),
-                                recipe: Self::RECIPE,
-                                dedup_key: Some(format!("{}_{}_{}", Self::ID, p.name, table_id)),
-                                sql: None,
-                            });
-                        }
-                    }
-                }
-                out
+                Self::emit_for_tables(&p.name, pre, tables)
             }
             _ => Vec::new(),
         }
@@ -2272,6 +2506,450 @@ mod tests {
         assert!(
             v_non_utc.iter().any(|v| v.rule_id == "type-change-rewrite"),
             "non-UTC baseline must flag timestamp->timestamptz rewrite: {v_non_utc:?}"
+        );
+    }
+
+    #[test]
+    fn e2e_partitioned_parent_dml_missing_leaf_replica_identity() {
+        let mut cache = base_v12_4_cache();
+        let mut parent = make_table(
+            "public",
+            "logs_p",
+            &[("id", "bigint"), ("msg", "text")],
+            100,
+        );
+        parent.partition_type = Some("range".to_string());
+        let child = make_table(
+            "public",
+            "logs_p_1",
+            &[("id", "bigint"), ("msg", "text")],
+            100,
+        );
+        cache.relations.insert(parent.id.clone(), parent);
+        cache.relations.insert(child.id.clone(), child);
+        cache.inheritances.push(InheritanceCache {
+            parent: ObjectId::new("public", "logs_p"),
+            child: ObjectId::new("public", "logs_p_1"),
+            sequence: 1,
+            is_partition: true,
+            detach_pending: false,
+        });
+        cache.publications.insert(
+            "pub_logs".to_string(),
+            PublicationState {
+                name: "pub_logs".to_string(),
+                owner: None,
+                scope: PublicationScope::AllTables { except: vec![] },
+                params: vec![AttributeFact {
+                    name: "publish".to_string(),
+                    namespace: None,
+                    value: Some("insert, update, delete".to_string()),
+                }],
+                generation: 1,
+            },
+        );
+        let engine = SafeMigrateEngine::new(Config::default());
+        let mut state = AnalysisState::new(cache);
+        let violations = engine
+            .analyze(
+                "UPDATE public.logs_p SET msg = 'a' WHERE id = 1;",
+                &mut state,
+            )
+            .unwrap();
+        assert!(
+            violations.iter().any(|v| {
+                v.rule_id == "publication-missing-replica-identity"
+                    && v.object_name == "public.logs_p_1"
+            }),
+            "expected leaf partition RI violation on parent UPDATE: {violations:?}"
+        );
+    }
+
+    #[test]
+    fn e2e_ban_downgrade_unique_constraint_backing_replica_identity() {
+        let mut cache = base_v12_4_cache();
+        let mut t = make_table(
+            "public",
+            "accounts",
+            &[("id", "bigint"), ("code", "text")],
+            100,
+        );
+        t.replica_identity = Some("USING INDEX accounts_code_key".to_string());
+        cache.relations.insert(t.id.clone(), t);
+        cache.constraints.push(ConstraintState {
+            table_id: ObjectId::new("public", "accounts"),
+            name: "accounts_code_key".to_string(),
+            kind: ConstraintKind::Unique,
+            validated: true,
+            definition: None,
+            backing_index: Some(ObjectId::new("public", "accounts_code_key")),
+        });
+        cache.indexes.push(make_index(
+            "public",
+            "accounts_code_key",
+            "accounts",
+            &["code"],
+        ));
+        cache.publications.insert(
+            "pub_acc".to_string(),
+            PublicationState {
+                name: "pub_acc".to_string(),
+                owner: None,
+                scope: PublicationScope::AllTables { except: vec![] },
+                params: vec![AttributeFact {
+                    name: "publish".to_string(),
+                    namespace: None,
+                    value: Some("insert, update, delete".to_string()),
+                }],
+                generation: 1,
+            },
+        );
+        let engine = SafeMigrateEngine::new(Config::default());
+        let mut state = AnalysisState::new(cache);
+        let violations = engine
+            .analyze(
+                "ALTER TABLE public.accounts DROP CONSTRAINT accounts_code_key;",
+                &mut state,
+            )
+            .unwrap();
+        assert!(
+            violations
+                .iter()
+                .any(|v| v.rule_id == "ban-replica-identity-downgrade"),
+            "dropping UNIQUE constraint backing REPLICA IDENTITY USING INDEX must flag: {violations:?}"
+        );
+    }
+
+    #[test]
+    fn e2e_replicated_nullable_add_column_and_unlogged_skip() {
+        let mut cache = base_v12_4_cache();
+        let perm = make_table("public", "users", &[("id", "bigint")], 100);
+        let mut unlogged = make_table("public", "scratch", &[("id", "bigint")], 100);
+        unlogged.persistence = Persistence::Unlogged;
+        cache.relations.insert(perm.id.clone(), perm);
+        cache.relations.insert(unlogged.id.clone(), unlogged);
+        cache.publications.insert(
+            "pub_all".to_string(),
+            PublicationState {
+                name: "pub_all".to_string(),
+                owner: None,
+                scope: PublicationScope::AllTables { except: vec![] },
+                params: vec![AttributeFact {
+                    name: "publish".to_string(),
+                    namespace: None,
+                    value: Some("insert, update, delete".to_string()),
+                }],
+                generation: 1,
+            },
+        );
+        let engine = SafeMigrateEngine::new(Config::default());
+
+        let mut s_perm = AnalysisState::new(cache.clone());
+        let v_perm = engine
+            .analyze("ALTER TABLE public.users ADD COLUMN bio text;", &mut s_perm)
+            .unwrap();
+        assert!(
+            v_perm.iter().any(|v| {
+                v.rule_id == "replicated-table-breaking-ddl" && v.tier == ViolationTier::Tier1
+            }),
+            "nullable ADD COLUMN on published table must flag Tier1: {v_perm:?}"
+        );
+
+        let mut s_unlogged = AnalysisState::new(cache);
+        let v_unlogged = engine
+            .analyze(
+                "ALTER TABLE public.scratch ADD COLUMN tmp text; ALTER TABLE public.scratch RENAME TO scratch2;",
+                &mut s_unlogged,
+            )
+            .unwrap();
+        assert!(
+            !v_unlogged
+                .iter()
+                .any(|v| v.rule_id == "replicated-table-breaking-ddl"),
+            "UNLOGGED table must not trigger replicated-table-breaking-ddl: {v_unlogged:?}"
+        );
+    }
+
+    #[test]
+    fn e2e_row_filter_eviction_uses_pre_state_pg14_gate_and_partition_cascade() {
+        let mut cache = base_v12_4_cache();
+        let mut parent = make_table(
+            "public",
+            "orders_p",
+            &[("id", "bigint"), ("status", "text")],
+            100,
+        );
+        parent.partition_type = Some("range".to_string());
+        let child = make_table(
+            "public",
+            "orders_p_1",
+            &[("id", "bigint"), ("status", "text")],
+            100,
+        );
+        cache.relations.insert(parent.id.clone(), parent);
+        cache.relations.insert(child.id.clone(), child);
+        cache.inheritances.push(InheritanceCache {
+            parent: ObjectId::new("public", "orders_p"),
+            child: ObjectId::new("public", "orders_p_1"),
+            sequence: 1,
+            is_partition: true,
+            detach_pending: false,
+        });
+        // Deliberately leave row_filter = None on PublicationState so ONLY publication_rel_columns
+        // (captured in PreState before commit.rs evicts it) can trigger the rule!
+        cache.publications.insert(
+            "pub_leaf".to_string(),
+            PublicationState {
+                name: "pub_leaf".to_string(),
+                owner: None,
+                scope: PublicationScope::Explicit(vec![PublicationObjectFact::Table {
+                    name: qname(Some("public"), "orders_p_1"),
+                    only: true,
+                    include_partitions: false,
+                    columns: None,
+                    row_filter: None,
+                }]),
+                params: vec![],
+                generation: 1,
+            },
+        );
+        cache.publication_rel_columns.insert(
+            (
+                "pub_leaf".to_string(),
+                ObjectId::new("public", "orders_p_1"),
+            ),
+            ["status".to_string()].into_iter().collect(),
+        );
+
+        let engine = SafeMigrateEngine::new(Config::default());
+        let mut s_pg17 = AnalysisState::new(cache.clone());
+        let v_pg17 = engine
+            .analyze(
+                "ALTER TABLE public.orders_p DROP COLUMN status CASCADE;",
+                &mut s_pg17,
+            )
+            .unwrap();
+        assert!(
+            v_pg17.iter().any(|v| {
+                v.rule_id == "publication-row-filter-eviction" && v.reason.contains("CASCADE")
+            }),
+            "PreState publication_rel_columns must catch parent CASCADE evicting leaf partition: {v_pg17:?}"
+        );
+        assert!(
+            !s_pg17.local.publication_rel_columns.contains_key(&(
+                "pub_leaf".to_string(),
+                ObjectId::new("public", "orders_p_1")
+            )),
+            "commit.rs must evict leaf partition from post-state publication_rel_columns"
+        );
+
+        // PG 14 must gate off publication-row-filter-eviction
+        let mut pg14_cache = cache;
+        pg14_cache.pg_version_num = Some(140_000);
+        let mut s_pg14 = AnalysisState::new(pg14_cache);
+        let v_pg14 = engine
+            .analyze(
+                "ALTER TABLE public.orders_p DROP COLUMN status CASCADE;",
+                &mut s_pg14,
+            )
+            .unwrap();
+        assert!(
+            !v_pg14
+                .iter()
+                .any(|v| v.rule_id == "publication-row-filter-eviction"),
+            "PG 14 must not emit publication-row-filter-eviction: {v_pg14:?}"
+        );
+    }
+
+    #[test]
+    fn e2e_replica_identity_mismatch_on_alter_pub_set_options_and_drop_pk() {
+        let mut cache = base_v12_4_cache();
+        let mut t = make_table(
+            "public",
+            "docs",
+            &[("id", "bigint"), ("tenant", "text")],
+            100,
+        );
+        t.replica_identity = Some("DEFAULT".to_string());
+        cache.relations.insert(t.id.clone(), t);
+        cache.constraints.push(ConstraintState {
+            table_id: ObjectId::new("public", "docs"),
+            name: "docs_pkey".to_string(),
+            kind: ConstraintKind::PrimaryKey,
+            validated: true,
+            definition: None,
+            backing_index: Some(ObjectId::new("public", "docs_pkey")),
+        });
+        cache
+            .indexes
+            .push(make_index("public", "docs_pkey", "docs", &["id"]));
+        cache.publications.insert(
+            "pub_ins".to_string(),
+            PublicationState {
+                name: "pub_ins".to_string(),
+                owner: None,
+                scope: PublicationScope::Explicit(vec![PublicationObjectFact::Table {
+                    name: qname(Some("public"), "docs"),
+                    only: true,
+                    include_partitions: false,
+                    columns: None,
+                    row_filter: Some(PublicationRowFilter::CatalogSql(
+                        "tenant = 'acme'".to_string(),
+                    )),
+                }]),
+                params: vec![AttributeFact {
+                    name: "publish".to_string(),
+                    namespace: None,
+                    value: Some("insert".to_string()),
+                }],
+                generation: 1,
+            },
+        );
+        let engine = SafeMigrateEngine::new(Config::default());
+        let mut s1 = AnalysisState::new(cache);
+        let v1 = engine
+            .analyze(
+                "ALTER PUBLICATION pub_ins SET (publish = 'insert, update');",
+                &mut s1,
+            )
+            .unwrap();
+        assert!(
+            v1.iter()
+                .any(|v| v.rule_id == "replica-identity-column-mismatch"),
+            "enabling update on pub with non-RI row filter must flag mismatch: {v1:?}"
+        );
+    }
+
+    #[test]
+    fn e2e_unbounded_ri_full_noop_and_unknown_rows() {
+        let mut cache = base_v12_4_cache();
+        let mut already_full = make_table("public", "t_full", &[("id", "bigint")], 500_000);
+        already_full.replica_identity = Some("FULL".to_string());
+        let mut unknown_rows = make_table("public", "t_unk", &[("id", "bigint")], 0);
+        unknown_rows.estimated_rows = None;
+        cache
+            .relations
+            .insert(already_full.id.clone(), already_full);
+        cache
+            .relations
+            .insert(unknown_rows.id.clone(), unknown_rows);
+
+        let engine = SafeMigrateEngine::new(Config::default());
+        let mut s1 = AnalysisState::new(cache.clone());
+        let v1 = engine
+            .analyze("ALTER TABLE public.t_full REPLICA IDENTITY FULL;", &mut s1)
+            .unwrap();
+        assert!(
+            !v1.iter()
+                .any(|v| v.rule_id == "unbounded-replica-identity-full"),
+            "no-op REPLICA IDENTITY FULL must not fire: {v1:?}"
+        );
+
+        let mut s2 = AnalysisState::new(cache);
+        let v2 = engine
+            .analyze("ALTER TABLE public.t_unk REPLICA IDENTITY FULL;", &mut s2)
+            .unwrap();
+        assert!(
+            v2.iter().any(|v| {
+                v.rule_id == "unbounded-replica-identity-full"
+                    && v.tier == ViolationTier::Tier2
+                    && v.reason.contains("unknown row count")
+            }),
+            "unknown row count should emit Tier2 with honest wording: {v2:?}"
+        );
+    }
+
+    #[test]
+    fn e2e_drop_publication_if_exists_noop_and_subscription_object_kind() {
+        let mut cache = base_v12_4_cache();
+        cache
+            .logical_replication_slots
+            .push(LogicalReplicationSlotCache {
+                slot_name: "cdc_slot".to_string(),
+                plugin: "pgoutput".to_string(),
+                slot_type: "logical".to_string(),
+                database: Some("app".to_string()),
+                temporary: false,
+                active: true,
+                restart_lsn: None,
+                confirmed_flush_lsn: None,
+            });
+        let engine = SafeMigrateEngine::new(Config::default());
+        let mut s1 = AnalysisState::new(cache.clone());
+        let v1 = engine
+            .analyze("DROP PUBLICATION IF EXISTS does_not_exist;", &mut s1)
+            .unwrap();
+        assert!(
+            !v1.iter()
+                .any(|v| v.rule_id == "subscription-uncoordinated-teardown"),
+            "no-op DROP PUBLICATION IF EXISTS must not false-positive: {v1:?}"
+        );
+
+        let mut s2 = AnalysisState::new(cache);
+        let v2 = engine
+            .analyze(
+                "BEGIN; CREATE SUBSCRIPTION s1 CONNECTION 'host=a' PUBLICATION p; ROLLBACK;",
+                &mut s2,
+            )
+            .unwrap();
+        assert!(
+            v2.iter().any(|v| {
+                v.rule_id == "concurrent-subscription-in-transaction"
+                    && v.object_kind
+                        == crate::_internal::report::violations::ObjectKind::Subscription
+            }),
+            "expected ObjectKind::Subscription: {v2:?}"
+        );
+    }
+
+    #[test]
+    fn e2e_unreplicated_sequence_all_tables_and_add_identity_and_unlogged_skip() {
+        let mut cache = base_v12_4_cache();
+        let mut perm = make_table("public", "orders", &[("id", "bigint")], 100);
+        perm.identity_columns.insert(
+            "id".to_string(),
+            crate::_internal::model::relation::IdentityGeneration::Always,
+        );
+        let mut unlogged = make_table("public", "temp_orders", &[("id", "bigint")], 100);
+        unlogged.persistence = Persistence::Unlogged;
+        unlogged.identity_columns.insert(
+            "id".to_string(),
+            crate::_internal::model::relation::IdentityGeneration::Always,
+        );
+        let plain = make_table("public", "ledger", &[("id", "bigint")], 100);
+        cache.relations.insert(perm.id.clone(), perm);
+        cache.relations.insert(unlogged.id.clone(), unlogged);
+        cache.relations.insert(plain.id.clone(), plain);
+
+        let engine = SafeMigrateEngine::new(Config::default());
+        let mut s1 = AnalysisState::new(cache.clone());
+        let v1 = engine
+            .analyze("CREATE PUBLICATION pub_all FOR ALL TABLES;", &mut s1)
+            .unwrap();
+        assert!(
+            v1.iter().any(|v| {
+                v.rule_id == "unreplicated-sequence-warning" && v.object_name == "public.orders"
+            }),
+            "FOR ALL TABLES must warn on permanent table with identity column: {v1:?}"
+        );
+        assert!(
+            !v1.iter().any(|v| {
+                v.rule_id == "unreplicated-sequence-warning"
+                    && v.object_name == "public.temp_orders"
+            }),
+            "FOR ALL TABLES must skip UNLOGGED table: {v1:?}"
+        );
+
+        let v2 = engine
+            .analyze(
+                "ALTER TABLE public.ledger ALTER COLUMN id ADD GENERATED ALWAYS AS IDENTITY;",
+                &mut s1,
+            )
+            .unwrap();
+        assert!(
+            v2.iter()
+                .any(|v| v.rule_id == "unreplicated-sequence-warning"),
+            "ADD GENERATED ALWAYS AS IDENTITY on published table must warn: {v2:?}"
         );
     }
 }

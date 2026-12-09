@@ -288,6 +288,8 @@ pub(crate) struct PreState {
     pub functions: HashMap<ObjectId, crate::_internal::model::function::FunctionState>,
     pub roles: HashMap<ObjectId, crate::_internal::model::role::RoleState>,
     pub publications: HashMap<String, crate::_internal::model::replication::PublicationState>,
+    pub publication_rel_columns:
+        std::collections::BTreeMap<(String, ObjectId), std::collections::BTreeSet<String>>,
     pub subscriptions: HashMap<String, crate::_internal::model::replication::SubscriptionState>,
     pub sequences: HashMap<ObjectId, crate::_internal::model::sequence::SequenceState>,
     pub extensions: HashMap<String, crate::_internal::model::extension::ExtensionState>,
@@ -391,7 +393,6 @@ pub(crate) struct AnalysisState {
     pub database_default_tablespace: Option<String>,
     pub capability_bits: u64,
     pub logical_replication_slots: Vec<crate::_internal::db::cache::LogicalReplicationSlotCache>,
-    #[allow(dead_code)]
     pub subscription_relations:
         std::collections::BTreeMap<String, Vec<crate::_internal::db::cache::SubscriptionRelCache>>,
     /// Whether the initial cache was loaded from a real cache file. An empty

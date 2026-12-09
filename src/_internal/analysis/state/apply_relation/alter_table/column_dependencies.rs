@@ -396,12 +396,15 @@ impl AnalysisState {
             {
                 known_dependency = true;
             }
+            let mut drop_targets = HashSet::from([resolved_table.clone()]);
+            drop_targets.extend(self.local.graph.partition_descendants(&resolved_table));
             if self
                 .local
                 .publication_rel_columns
                 .iter()
                 .any(|((_, tid), cols)| {
-                    self.local.graph.resolve_rename(tid) == &resolved_table && cols.contains(name)
+                    drop_targets.contains(self.local.graph.resolve_rename(tid))
+                        && cols.contains(name)
                 })
             {
                 known_dependency = true;

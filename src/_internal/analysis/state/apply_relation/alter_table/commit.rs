@@ -1775,12 +1775,14 @@ impl AnalysisState {
             AlterTableActionMutation::DropColumn { name, cascade, .. } => {
                 if *cascade {
                     let resolved_table = self.local.graph.resolve_rename(&alter.id).clone();
+                    let mut evicted_targets = HashSet::from([resolved_table.clone()]);
+                    evicted_targets.extend(self.local.graph.partition_descendants(&resolved_table));
                     let evicted_pubs: Vec<(String, ObjectId)> = self
                         .local
                         .publication_rel_columns
                         .iter()
                         .filter(|((_, tid), cols)| {
-                            self.local.graph.resolve_rename(tid) == &resolved_table
+                            evicted_targets.contains(self.local.graph.resolve_rename(tid))
                                 && cols.contains(name)
                         })
                         .map(|(k, _)| k.clone())
@@ -1818,9 +1820,13 @@ impl AnalysisState {
                             } else {
                                 Vec::new()
                             };
+                            let resolved_tid = self.local.graph.resolve_rename(&tid).clone();
                             let matches: Vec<usize> = table_candidates
                                 .into_iter()
-                                .filter(|(_, tbl)| self.resolve_relation_id(tbl) == resolved_table)
+                                .filter(|(_, tbl)| {
+                                    let resolved = self.resolve_relation_id(tbl);
+                                    self.local.graph.resolve_rename(&resolved) == &resolved_tid
+                                })
                                 .map(|(idx, _)| idx)
                                 .collect();
                             if !matches.is_empty()
@@ -1842,7 +1848,7 @@ impl AnalysisState {
                                     DependencyKind::PublicationIncludes { publication_name }
                                         if publication_name == &pub_name
                                 ) && resolution_graph.resolve_rename(&edge.dependent)
-                                    == &resolved_table)
+                                    == &resolved_tid)
                             });
                         }
                     }

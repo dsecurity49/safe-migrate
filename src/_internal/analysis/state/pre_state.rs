@@ -60,6 +60,7 @@ pub(crate) struct PreStateReadSet {
     pub functions: ReadScope<ObjectId>,
     pub roles: ReadScope<ObjectId>,
     pub publications: ReadScope<String>,
+    pub publication_rel_columns: ReadScope<(String, ObjectId)>,
     pub subscriptions: ReadScope<String>,
     pub sequences: ReadScope<ObjectId>,
     pub extensions: ReadScope<String>,
@@ -81,6 +82,7 @@ impl PreStateReadSet {
             functions: ReadScope::All,
             roles: ReadScope::All,
             publications: ReadScope::All,
+            publication_rel_columns: ReadScope::All,
             subscriptions: ReadScope::All,
             sequences: ReadScope::All,
             extensions: ReadScope::All,
@@ -217,6 +219,7 @@ impl AnalysisState {
             functions,
             roles,
             publications,
+            publication_rel_columns,
             subscriptions,
             sequences,
             extensions,
@@ -294,6 +297,22 @@ impl AnalysisState {
                 crate::_internal::model::replication::PublicationOverlay::Dropped => None,
             },
         );
+        publication_rel_columns.clear();
+        match &reads.publication_rel_columns {
+            ReadScope::None => {}
+            ReadScope::Selected(keys) => {
+                for key in keys {
+                    if let Some(cols) = self.local.publication_rel_columns.get(key) {
+                        publication_rel_columns.insert(key.clone(), cols.clone());
+                    }
+                }
+            }
+            ReadScope::All => {
+                for (key, cols) in &self.local.publication_rel_columns {
+                    publication_rel_columns.insert(key.clone(), cols.clone());
+                }
+            }
+        }
         sync_selected_map(
             subscriptions,
             &self.local.subscriptions,
