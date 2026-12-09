@@ -338,10 +338,14 @@ impl AnalysisState {
                 });
                 deferred_not_null.push((column.clone(), true));
             }
-            AlterTableActionMutation::AddNotNullConstraint { column, .. } => {
-                rel.apply_column_action(&ColumnAction::SetNotNull {
-                    name: column.clone(),
-                });
+            AlterTableActionMutation::AddNotNullConstraint {
+                column, not_valid, ..
+            } => {
+                if !*not_valid {
+                    rel.apply_column_action(&ColumnAction::SetNotNull {
+                        name: column.clone(),
+                    });
+                }
             }
             AlterTableActionMutation::DropNotNull { column } => {
                 rel.apply_column_action(&ColumnAction::DropNotNull {
@@ -827,6 +831,25 @@ impl AnalysisState {
                         is_primary: false,
                     },
                 ));
+                if !*not_valid && !alter.only {
+                    let partitions: Vec<ObjectId> = self
+                        .local
+                        .graph
+                        .partitions_of(&alter.id)
+                        .into_iter()
+                        .cloned()
+                        .collect();
+                    for pid in partitions {
+                        self.snapshot_relation(&pid);
+                        if let Some(RelationOverlay::Present(child)) =
+                            self.local.relations.get_mut(&pid)
+                        {
+                            child.apply_column_action(&ColumnAction::SetNotNull {
+                                name: column.clone(),
+                            });
+                        }
+                    }
+                }
             }
             AlterTableActionMutation::AddCheckConstraint {
                 constraint_name,
@@ -882,12 +905,55 @@ impl AnalysisState {
             }
             AlterTableActionMutation::ValidateConstraint { constraint_name } => {
                 self.snapshot_constraint(&alter.id, constraint_name);
+                let mut validated_not_null_cols: Vec<String> = Vec::new();
                 if let Some(constraint) = self
                     .local
                     .constraints
                     .get_mut(&(alter.id.clone(), constraint_name.clone()))
                 {
                     constraint.validated = true;
+                    if constraint.kind == ConstraintKind::NotNull {
+                        for edge in self.local.graph.edges() {
+                            if self.dependency_edge_is_current(edge)
+                                && self.local.graph.resolve_rename(&edge.dependent) == &alter.id
+                                && let DependencyKind::ConstraintOnRelation {
+                                    constraint_name: edge_cname,
+                                    columns,
+                                    ..
+                                } = &edge.kind
+                                && edge_cname == constraint_name
+                            {
+                                validated_not_null_cols.extend(columns.iter().cloned());
+                            }
+                        }
+                    }
+                }
+                for col in validated_not_null_cols {
+                    self.snapshot_relation(&alter.id);
+                    if let Some(RelationOverlay::Present(rel)) =
+                        self.local.relations.get_mut(&alter.id)
+                    {
+                        rel.apply_column_action(&ColumnAction::SetNotNull { name: col.clone() });
+                    }
+                    if !alter.only {
+                        let partitions: Vec<ObjectId> = self
+                            .local
+                            .graph
+                            .partitions_of(&alter.id)
+                            .into_iter()
+                            .cloned()
+                            .collect();
+                        for pid in partitions {
+                            self.snapshot_relation(&pid);
+                            if let Some(RelationOverlay::Present(child)) =
+                                self.local.relations.get_mut(&pid)
+                            {
+                                child.apply_column_action(&ColumnAction::SetNotNull {
+                                    name: col.clone(),
+                                });
+                            }
+                        }
+                    }
                 }
                 if self
                     .local

@@ -1167,6 +1167,29 @@ impl AnalysisState {
                     "column \"{column}\" is in a primary key"
                 )));
             }
+            AlterTableActionMutation::DropNotNull { column }
+                if self.local.graph.edges().iter().any(|edge| {
+                    if !self.dependency_edge_is_current(edge)
+                        || !matches!(
+                            edge.kind,
+                            DependencyKind::PartitionOf | DependencyKind::InheritanceOf
+                        )
+                        || self.local.graph.resolve_rename(&edge.dependent) != &alter.id
+                    {
+                        return false;
+                    }
+                    let parent_id = self.local.graph.resolve_rename(&edge.referenced);
+                    matches!(
+                        self.local.relations.get(parent_id),
+                        Some(RelationOverlay::Present(parent))
+                            if parent.get_column(column).is_some_and(|c| !c.is_nullable)
+                    )
+                }) =>
+            {
+                return Some(MutationResult::conflict(format!(
+                    "column \"{column}\" is marked NOT NULL in parent table"
+                )));
+            }
             AlterTableActionMutation::SetDefault { column, .. }
             | AlterTableActionMutation::DropNotNull { column }
                 if relation.identity_columns.contains_key(column) =>
@@ -1531,17 +1554,32 @@ impl AnalysisState {
                 }
             }
             AlterTableActionMutation::AddNotNullConstraint {
-                constraint_name: Some(name),
-                ..
+                constraint_name,
+                column,
+                not_valid,
             } => {
-                if self
-                    .local
-                    .constraints
-                    .contains_key(&(alter.id.clone(), name.clone()))
+                if let Some(name) = constraint_name
+                    && self
+                        .local
+                        .constraints
+                        .contains_key(&(alter.id.clone(), name.clone()))
                 {
                     return Some(MutationResult::conflict(format!(
                         "constraint '{}' already exists on relation '{}'",
                         name, alter.id
+                    )));
+                }
+                if !*not_valid
+                    && let Some((tbl, existing_name)) =
+                        self.not_null_constraint_for_column(&alter.id, column)
+                    && self
+                        .local
+                        .constraints
+                        .get(&(tbl, existing_name.clone()))
+                        .is_some_and(|c| !c.validated)
+                {
+                    return Some(MutationResult::conflict(format!(
+                        "cannot add valid NOT NULL constraint on column \"{column}\": constraint \"{existing_name}\" is NOT VALID"
                     )));
                 }
             }
@@ -1742,18 +1780,34 @@ impl AnalysisState {
                 if matches!(
                     &alter.action,
                     AlterTableActionMutation::AddPrimaryKeyConstraint { .. }
-                ) && self
-                    .local
-                    .constraints
-                    .iter()
-                    .any(|((table, _), constraint)| {
-                        table == &alter.id && constraint.kind == ConstraintKind::PrimaryKey
-                    })
-                {
-                    return Some(MutationResult::conflict(format!(
-                        "relation '{}' already has a primary key",
-                        alter.id
-                    )));
+                ) {
+                    if self
+                        .local
+                        .constraints
+                        .iter()
+                        .any(|((table, _), constraint)| {
+                            table == &alter.id && constraint.kind == ConstraintKind::PrimaryKey
+                        })
+                    {
+                        return Some(MutationResult::conflict(format!(
+                            "relation '{}' already has a primary key",
+                            alter.id
+                        )));
+                    }
+                    for column in columns {
+                        if let Some((tbl, existing_name)) =
+                            self.not_null_constraint_for_column(&alter.id, column)
+                            && self
+                                .local
+                                .constraints
+                                .get(&(tbl, existing_name))
+                                .is_some_and(|c| !c.validated)
+                        {
+                            return Some(MutationResult::conflict(format!(
+                                "cannot create primary key on column \"{column}\" with unvalidated NOT NULL constraint"
+                            )));
+                        }
+                    }
                 }
                 let name = constraint_name
                     .clone()
@@ -1835,15 +1889,38 @@ impl AnalysisState {
     }
 
     /// Validates `nextval('seq')` sequence references and unknown function calls in `DEFAULT` expressions.
-    fn validate_default_expr_calls(
+    pub(super) fn validate_default_expr_calls(
         &self,
         expr: &crate::_internal::analysis::expr_ir::ExprIr,
     ) -> Result<(), MutationResult> {
         use crate::_internal::analysis::expr_ir::ExprIr;
         match expr {
-            ExprIr::ColumnRef(col) => Err(MutationResult::conflict(format!(
-                "cannot use column reference \"{col}\" in DEFAULT expression"
-            ))),
+            ExprIr::ColumnRef(col) => {
+                // SQL-standard niladic value functions (e.g. CURRENT_TIMESTAMP, CURRENT_USER)
+                // lower as unquoted NameRef/ColumnRef in squawk_syntax.
+                if !col.starts_with('"')
+                    && matches!(
+                        col.to_ascii_lowercase().as_str(),
+                        "current_timestamp"
+                            | "current_date"
+                            | "current_time"
+                            | "localtime"
+                            | "localtimestamp"
+                            | "current_user"
+                            | "session_user"
+                            | "user"
+                            | "current_role"
+                            | "current_catalog"
+                            | "current_schema"
+                    )
+                {
+                    Ok(())
+                } else {
+                    Err(MutationResult::conflict(format!(
+                        "cannot use column reference \"{col}\" in DEFAULT expression"
+                    )))
+                }
+            }
             ExprIr::Sentinel(s) if s.contains("subquery") => Err(MutationResult::conflict(
                 "cannot use subquery in DEFAULT expression".to_string(),
             )),

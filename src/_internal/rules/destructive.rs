@@ -1389,16 +1389,10 @@ impl TypeChangeRewriteRule {
             }
             let old_is_bit = matches!(old_dt.canonical_name(), "bit" | "character")
                 && old_dt.canonical_name() == "bit";
-            if old_is_bit && new_kind == "varbit" {
-                if new_dt.raw_typmods().is_none() {
-                    return true;
-                }
-                if let (Some(old_n), Some(new_n)) =
-                    (parse_single_typmod(&old_dt), parse_single_typmod(&new_dt))
-                    && old_n <= new_n
-                {
-                    return true;
-                }
+            // PostgreSQL only skips heap rewrite for unbounded `bit(n) -> varbit`,
+            // never for bounded `bit(n) -> varbit(m)`.
+            if old_is_bit && new_kind == "varbit" && new_dt.raw_typmods().is_none() {
+                return true;
             }
             if old_kind == "varbit" && new_kind == "varbit" {
                 if new_dt.raw_typmods().is_none() {

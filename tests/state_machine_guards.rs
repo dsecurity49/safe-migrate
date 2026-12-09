@@ -1621,13 +1621,24 @@ mod state_machine_guards_tests {
             other => panic!("expected t_nn_auto present, got {other:?}"),
         };
         assert!(
-            !rel_auto
+            rel_auto
                 .columns
                 .iter()
                 .find(|c| c.name == "label")
                 .unwrap()
                 .is_nullable,
-            "dropping the CHECK constraint must not clear NOT NULL from the collision-avoided constraint"
+            "PG18 NOT VALID NOT NULL must leave column nullable until validated"
+        );
+        assert!(
+            st_auto
+                .local
+                .constraints
+                .iter()
+                .any(|((tbl, name), c)| tbl == &ObjectId::new("public", "t_nn_auto")
+                    && name != "t_nn_auto_label_not_null"
+                    && c.kind == crate::_internal::model::constraint::ConstraintKind::NotNull
+                    && !c.validated),
+            "dropping the CHECK constraint must not remove the collision-avoided NOT NULL constraint"
         );
 
         // Round-2 #6: Quote-aware type identity in USING CAST(c AS public."d") vs TYPE public."D".
