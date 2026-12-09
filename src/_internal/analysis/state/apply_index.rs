@@ -302,6 +302,11 @@ impl AnalysisState {
                 );
             }
         }
+        if create.has_bare_literal_key {
+            return MutationResult::conflict(
+                "index key cannot be a bare constant literal".to_string(),
+            );
+        }
         if create
             .key_expressions
             .iter()

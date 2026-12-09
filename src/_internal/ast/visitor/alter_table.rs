@@ -843,11 +843,78 @@ impl AstVisitor {
                 Some(AlterTableActionFact::DropNotNull { column: col_name })
             }
             AlterColumnOption::SetType(st) => {
+                let target_ty = st.ty()?.syntax().text().to_string();
                 let has_using = st.using_expr().is_some();
+                let using_is_identity_cast =
+                    st.using_expr().and_then(|u| u.expr()).is_some_and(|expr| {
+                        // Unwrap only balanced outer ParenExpr nodes via the AST so `CAST(col AS ty)`,
+                        // `(col)::ty`, and type modifiers like `varchar(20)` stay intact, and compare
+                        // resolved identifiers exactly (preserving quoted case like `"Payload"`).
+                        fn strip_parens(mut e: ast::Expr) -> Option<ast::Expr> {
+                            loop {
+                                match e {
+                                    ast::Expr::ParenExpr(p) => e = p.expr()?,
+                                    other => return Some(other),
+                                }
+                            }
+                        }
+                        let matches_col = |e: ast::Expr| {
+                            matches!(
+                                strip_parens(e),
+                                Some(ast::Expr::NameRef(nr)) if Self::resolve_name_ref(&nr) == col_name
+                            )
+                        };
+                        // Normalize whitespace and fold unquoted identifiers/keywords to
+                        // lowercase while preserving exact case inside double-quoted identifiers
+                        // (e.g. `public."D"` vs `public."d"`).
+                        let norm_ty = |t: &str| {
+                            let mut out = String::with_capacity(t.len());
+                            let mut in_quote = false;
+                            let mut prev_space = false;
+                            let mut chars = t.trim().chars().peekable();
+                            while let Some(ch) = chars.next() {
+                                if ch == '"' {
+                                    out.push('"');
+                                    if in_quote && chars.peek() == Some(&'"') {
+                                        out.push(chars.next().unwrap());
+                                    } else {
+                                        in_quote = !in_quote;
+                                    }
+                                    prev_space = false;
+                                } else if in_quote {
+                                    out.push(ch);
+                                } else if ch.is_whitespace() {
+                                    if !prev_space {
+                                        out.push(' ');
+                                        prev_space = true;
+                                    }
+                                } else {
+                                    out.push(ch.to_ascii_lowercase());
+                                    prev_space = false;
+                                }
+                            }
+                            out
+                        };
+                        let target_norm = norm_ty(&target_ty);
+                        let Some(unwrapped) = strip_parens(expr) else {
+                            return false;
+                        };
+                        if matches_col(unwrapped.clone()) {
+                            return true;
+                        }
+                        if let ast::Expr::CastExpr(cast) = unwrapped {
+                            return cast.expr().is_some_and(matches_col)
+                                && cast
+                                    .ty()
+                                    .is_some_and(|t| norm_ty(&t.syntax().text().to_string()) == target_norm);
+                        }
+                        false
+                    });
                 Some(AlterTableActionFact::SetType {
                     column: col_name,
-                    ty: st.ty()?.syntax().text().to_string(),
+                    ty: target_ty,
                     has_using,
+                    using_is_identity_cast,
                 })
             }
             AlterColumnOption::SetDefault(sd) => Some(AlterTableActionFact::SetDefault {

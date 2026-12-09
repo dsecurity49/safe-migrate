@@ -280,7 +280,9 @@ impl AnalysisState {
                 }
             }
             AlterTableActionMutation::DropColumn {
-                name, if_exists, ..
+                name,
+                if_exists,
+                cascade,
             } => {
                 if !rel.has_column(name) {
                     if *if_exists {
@@ -296,6 +298,25 @@ impl AnalysisState {
                 if !drop_column_statistics.is_empty() {
                     rel.extended_statistics
                         .retain(|id, _| !drop_column_statistics.contains(id));
+                }
+                if *cascade {
+                    let dropped_policies: Vec<String> = rel
+                        .policy_columns
+                        .iter()
+                        .filter(|(_, cols)| {
+                            cols.contains(name)
+                                || cascade_generated_columns
+                                    .iter()
+                                    .any(|gen_col| cols.contains(gen_col))
+                        })
+                        .map(|(pol, _)| pol.clone())
+                        .collect();
+                    for pol in dropped_policies {
+                        rel.policies.remove(&pol);
+                        rel.policy_commands.remove(&pol);
+                        rel.policy_columns.remove(&pol);
+                        rel.policy_clause_columns.remove(&pol);
+                    }
                 }
                 for generated_column in cascade_generated_columns {
                     if rel.has_column(generated_column) {
@@ -317,15 +338,10 @@ impl AnalysisState {
                 });
                 deferred_not_null.push((column.clone(), true));
             }
-            AlterTableActionMutation::AddNotNullConstraint {
-                column, not_valid, ..
-            } => {
+            AlterTableActionMutation::AddNotNullConstraint { column, .. } => {
                 rel.apply_column_action(&ColumnAction::SetNotNull {
                     name: column.clone(),
                 });
-                if !*not_valid {
-                    deferred_not_null.push((column.clone(), true));
-                }
             }
             AlterTableActionMutation::DropNotNull { column } => {
                 rel.apply_column_action(&ColumnAction::DropNotNull {
@@ -768,6 +784,49 @@ impl AnalysisState {
                 self.local
                     .graph
                     .rename_constraint(&alter.id, old_name, new_name);
+            }
+            AlterTableActionMutation::AddNotNullConstraint {
+                constraint_name,
+                column,
+                not_valid,
+            } => {
+                let name = constraint_name.clone().unwrap_or_else(|| {
+                    self.next_generated_constraint_name_avoiding(
+                        &alter.id,
+                        &alter.id.name,
+                        Some(column.as_str()),
+                        "not_null",
+                        &HashSet::new(),
+                    )
+                });
+                self.snapshot_constraint(&alter.id, &name);
+                self.local.constraints.insert(
+                    (alter.id.clone(), name.clone()),
+                    ConstraintState {
+                        table_id: alter.id.clone(),
+                        name: name.clone(),
+                        kind: ConstraintKind::NotNull,
+                        validated: !*not_valid,
+                        definition: Some(format!("NOT NULL {column}")),
+                        backing_index: None,
+                    },
+                );
+                if *not_valid {
+                    self.snapshot_pending_validation();
+                    self.local
+                        .pending_validation
+                        .insert((alter.id.clone(), name.clone()));
+                }
+                self.snapshot_graph();
+                self.local.graph.add_edge(DependencyEdge::new(
+                    alter.id.clone(),
+                    alter.id.clone(),
+                    DependencyKind::ConstraintOnRelation {
+                        constraint_name: name,
+                        columns: vec![column.clone()],
+                        is_primary: false,
+                    },
+                ));
             }
             AlterTableActionMutation::AddCheckConstraint {
                 constraint_name,

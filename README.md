@@ -26,7 +26,7 @@ cargo install safe-migrate --locked
 Or install a checksum-verified release binary from [GitHub Releases](https://github.com/dsecurity49/safe-migrate/releases):
 
 ```bash
-VERSION='v0.15.0'
+VERSION='v0.15.1'
 curl -fsSL "https://raw.githubusercontent.com/dsecurity49/safe-migrate/${VERSION}/install.sh" |
   bash -s -- --version "${VERSION}"
 ```
@@ -95,7 +95,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: dsecurity49/safe-migrate@v0.15.0
+      - uses: dsecurity49/safe-migrate@v0.15.1
         with:
           path: migrations
         env:

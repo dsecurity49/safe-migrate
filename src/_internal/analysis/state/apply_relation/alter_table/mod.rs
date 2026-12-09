@@ -100,54 +100,6 @@ impl AnalysisState {
                 "DETACH PARTITION CONCURRENTLY cannot run inside a transaction",
             );
         }
-        // `ALTER TABLE` is overloaded for views, materialized views and foreign
-        // tables, but PostgreSQL admits each action only for specific relkinds
-        // (`ATSimplePermissions`).  A partitioned table is a table for the
-        // actions that include it and a distinct target for the ones that do not.
-        match self.relation_lookup(&alter.id, |_| true) {
-            ObjectLookup::Present => {}
-            ObjectLookup::WrongKind => {
-                return MutationResult::conflict(format!("object '{}' is not a table", alter.id));
-            }
-            ObjectLookup::AuthoritativelyAbsent | ObjectLookup::Tombstone => {
-                if alter.if_exists {
-                    return MutationResult::NoOp;
-                }
-                return MutationResult::conflict(format!("relation '{}' does not exist", alter.id));
-            }
-            ObjectLookup::Unknown => {
-                return self.unresolved(EvidenceCode::UnknownObjectState);
-            }
-        }
-        let target = self
-            .local
-            .relations
-            .get(&alter.id)
-            .and_then(|overlay| match overlay {
-                RelationOverlay::Present(relation) => {
-                    Some((relation.kind.clone(), relation.partition_type.is_some()))
-                }
-                RelationOverlay::Dropped => None,
-            });
-        let Some((kind, partitioned)) = target else {
-            return self.unresolved(EvidenceCode::UnknownObjectState);
-        };
-        let partitioned_persistence = partitioned
-            && matches!(
-                alter.action,
-                AlterTableActionMutation::SetPersistence { .. }
-            );
-        if partitioned_persistence && self.pg_version().num().is_none() {
-            return self.unresolved(EvidenceCode::CatalogCoverageIncomplete);
-        }
-        if !alter_table_action_permits(&alter.action, &kind, partitioned)
-            || (partitioned_persistence && self.pg_version().num().is_some_and(|v| v >= 180_000))
-        {
-            return MutationResult::conflict(format!(
-                "ALTER action cannot be performed on relation '{}'",
-                alter.id
-            ));
-        }
         if matches!(
             alter.action,
             AlterTableActionMutation::SetAccessMethod { .. }
@@ -205,6 +157,54 @@ impl AnalysisState {
         {
             return MutationResult::conflict(format!(
                 "GENERATED ... VIRTUAL columns require PostgreSQL 18 or later, but the baseline reports {version}"
+            ));
+        }
+        // `ALTER TABLE` is overloaded for views, materialized views and foreign
+        // tables, but PostgreSQL admits each action only for specific relkinds
+        // (`ATSimplePermissions`).  A partitioned table is a table for the
+        // actions that include it and a distinct target for the ones that do not.
+        match self.relation_lookup(&alter.id, |_| true) {
+            ObjectLookup::Present => {}
+            ObjectLookup::WrongKind => {
+                return MutationResult::conflict(format!("object '{}' is not a table", alter.id));
+            }
+            ObjectLookup::AuthoritativelyAbsent | ObjectLookup::Tombstone => {
+                if alter.if_exists {
+                    return MutationResult::NoOp;
+                }
+                return MutationResult::conflict(format!("relation '{}' does not exist", alter.id));
+            }
+            ObjectLookup::Unknown => {
+                return self.unresolved(EvidenceCode::UnknownObjectState);
+            }
+        }
+        let target = self
+            .local
+            .relations
+            .get(&alter.id)
+            .and_then(|overlay| match overlay {
+                RelationOverlay::Present(relation) => {
+                    Some((relation.kind.clone(), relation.partition_type.is_some()))
+                }
+                RelationOverlay::Dropped => None,
+            });
+        let Some((kind, partitioned)) = target else {
+            return self.unresolved(EvidenceCode::UnknownObjectState);
+        };
+        let partitioned_persistence = partitioned
+            && matches!(
+                alter.action,
+                AlterTableActionMutation::SetPersistence { .. }
+            );
+        if partitioned_persistence && self.pg_version().num().is_none() {
+            return self.unresolved(EvidenceCode::CatalogCoverageIncomplete);
+        }
+        if !alter_table_action_permits(&alter.action, &kind, partitioned)
+            || (partitioned_persistence && self.pg_version().num().is_some_and(|v| v >= 180_000))
+        {
+            return MutationResult::conflict(format!(
+                "ALTER action cannot be performed on relation '{}'",
+                alter.id
             ));
         }
         // Cluster 1: PostgreSQL rejects ADD COLUMN directly on a partition.
@@ -370,6 +370,7 @@ impl AnalysisState {
             column,
             ty,
             has_using,
+            ..
         } = &alter.action
             && let Some(RelationOverlay::Present(rel)) = self.local.relations.get(&alter.id)
             && let Some(col_state) = rel.get_column(column)
@@ -1500,7 +1501,10 @@ impl AnalysisState {
                 not_valid,
                 ..
             } => {
-                if *not_valid && relation.partition_type.is_some() {
+                if *not_valid
+                    && relation.partition_type.is_some()
+                    && self.pg_version().num().is_none_or(|v| v < 180_000)
+                {
                     return Some(MutationResult::conflict(format!(
                         "cannot add NOT VALID foreign key on partitioned table \"{}\"",
                         alter.id
@@ -1515,6 +1519,21 @@ impl AnalysisState {
                         &HashSet::new(),
                     )
                 });
+                if self
+                    .local
+                    .constraints
+                    .contains_key(&(alter.id.clone(), name.clone()))
+                {
+                    return Some(MutationResult::conflict(format!(
+                        "constraint '{}' already exists on relation '{}'",
+                        name, alter.id
+                    )));
+                }
+            }
+            AlterTableActionMutation::AddNotNullConstraint {
+                constraint_name: Some(name),
+                ..
+            } => {
                 if self
                     .local
                     .constraints
@@ -1550,6 +1569,22 @@ impl AnalysisState {
                         "cannot add NO INHERIT constraint to partitioned table \"{}\"",
                         alter.id
                     )));
+                }
+                if alter.only && relation.partition_type.is_some() {
+                    let has_partitions = self.local.graph.edges().iter().any(|edge| {
+                        edge.referenced == alter.id
+                            && matches!(
+                                edge.kind,
+                                DependencyKind::PartitionOf
+                                    | DependencyKind::PartitionDetachPending
+                            )
+                    });
+                    if has_partitions {
+                        return Some(MutationResult::conflict(format!(
+                            "cannot add NOT INHERITED constraint to partitioned table \"{}\" with existing partitions",
+                            alter.id
+                        )));
+                    }
                 }
                 let has_column_facts =
                     !self.baseline_relation_is_known(&alter.id) || !relation.columns.is_empty();

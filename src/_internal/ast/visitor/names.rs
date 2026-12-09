@@ -14,7 +14,7 @@ impl AstVisitor {
         )
     }
 
-    pub(super) fn resolve_identifier_token(text: impl AsRef<str>) -> String {
+    pub(crate) fn resolve_identifier_token(text: impl AsRef<str>) -> String {
         Self::identifier_from_token(text).resolve()
     }
 

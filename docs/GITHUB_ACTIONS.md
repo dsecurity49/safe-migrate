@@ -60,6 +60,15 @@ safe-migrate init cache-key --set-github-secret
 2. Trigger **Refresh safe-migrate baseline** once from the **Actions** tab so
    the encrypted cache exists before making the PR check required.
 
+> **Upgrading across cache minor versions (e.g. `v0.15.0` → `v0.15.1`):**
+> `v0.15.1` writes Cache `V12.3`, which older `v0.15.0` binaries cannot decode.
+> Update and rebase PR workflows to `dsecurity49/safe-migrate@v0.15.1` *before*
+> running the baseline refresh workflow (and temporarily pause/comment out any
+> `schedule:` trigger on the refresh workflow until rebases finish)—or isolate
+> cache keys by setting the same versioned `baseline` input (for example
+> `baseline: prod-v12-3`) on both the refresh workflow and the rebased PR
+> workflows—so older PR runs do not restore a `V12.3` cache.
+
 ## Workflow examples
 
 ### Baseline refresh workflow (`.github/workflows/safe-migrate-baseline.yml`)
@@ -82,7 +91,7 @@ jobs:
     timeout-minutes: 15
     steps:
       # Add your SSH tunnel or cloud proxy step here so localhost reaches PostgreSQL.
-      - uses: dsecurity49/safe-migrate@v0.15.0
+      - uses: dsecurity49/safe-migrate@v0.15.1
         with:
           sync: 'true'
         env:
@@ -112,7 +121,7 @@ jobs:
           persist-credentials: false
 
       - id: analyze
-        uses: dsecurity49/safe-migrate@v0.15.0
+        uses: dsecurity49/safe-migrate@v0.15.1
         with:
           path: migrations
         env:
@@ -133,7 +142,7 @@ jobs:
   connecting as the migration role yields exact `SET ROLE` and ownership checks.
 - **What is cached**: schema objects, dependencies, statistics (`reltuples`),
   roles, privileges, version, search path, and timeouts, encrypted with
-  XChaCha20-Poly1305 (`SMENC001` wrapping `SMCACHE12` V12.2). Password hashes,
+  XChaCha20-Poly1305 (`SMENC001` wrapping `SMCACHE12` V12.3). Password hashes,
   `DATABASE_URL`, and `pg_subscription.subconninfo` are never queried or stored.
 - **Forks & Dependabot**: fork PRs do not receive repository secrets and fail
   preflight before downloading the cache. Do not use `pull_request_target` to

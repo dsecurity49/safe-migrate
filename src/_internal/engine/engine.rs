@@ -408,9 +408,25 @@ impl SafeMigrateEngine {
         // analysis path funnels through here, so the fact is applied once
         // rather than by each caller.
         state.set_target_database(self.config.target_database().map(str::to_owned));
+        if original_sql.starts_with('\u{FEFF}') {
+            return Err(vec![
+                "syntax error at or near UTF-8 BOM (\u{FEFF})".to_string(),
+            ]);
+        }
         let errors: Vec<String> = parsed.errors().iter().map(|e| e.to_string()).collect();
         if !errors.is_empty() {
             return Err(errors);
+        }
+        for node in parsed.tree().syntax().descendants() {
+            if matches!(
+                node.kind(),
+                SyntaxKind::MERGE_PARTITIONS | SyntaxKind::SPLIT_PARTITION
+            ) {
+                return Err(vec![
+                    "syntax error: MERGE PARTITIONS / SPLIT PARTITION is not supported in PostgreSQL 14-18"
+                        .to_string(),
+                ]);
+            }
         }
 
         let mut all_violations = Vec::new();
@@ -496,11 +512,218 @@ impl SafeMigrateEngine {
             let mut statement_violations = Vec::new();
             let mut statement_warned_keys = HashSet::new();
             let mut fallback_source_range: Option<squawk_rowan::TextRange> = None;
-            let mut mutations = match AstVisitor::extract(&stmt) {
-                Some(fact) => Resolver::resolve(&fact, state),
-                None => vec![Mutation::Opaque(
-                    crate::_internal::analysis::mutations::OpaqueMutation::UnsupportedStatement,
-                )],
+            // Syntax-level PostgreSQL version gates for options not carried in typed mutations.
+            let syntax_version_conflict: Option<String> = state.pg_version().num().and_then(|ver| {
+                match &stmt {
+                    squawk_syntax::ast::Stmt::Vacuum(v) if ver < 160_000 => {
+                        let has_process_main = v.vacuum_option_list().is_some_and(|opts| {
+                            opts.syntax().children().any(|opt| {
+                                opt.descendants_with_tokens()
+                                    .filter_map(|e| e.into_token())
+                                    .find(|tok| !tok.kind().is_trivia())
+                                    .is_some_and(|tok| {
+                                        AstVisitor::resolve_identifier_token(tok.text())
+                                            == "process_main"
+                                    })
+                            })
+                        });
+                        has_process_main.then(|| {
+                            format!("VACUUM (PROCESS_MAIN) requires PostgreSQL 16 or later, but the baseline reports {ver}")
+                        })
+                    }
+                    squawk_syntax::ast::Stmt::Copy(c) if ver < 170_000 => {
+                        let has_on_error = c.copy_option_list().is_some_and(|opts| {
+                            opts.syntax().children().any(|opt| {
+                                opt.descendants_with_tokens()
+                                    .filter_map(|e| e.into_token())
+                                    .find(|tok| !tok.kind().is_trivia())
+                                    .is_some_and(|tok| {
+                                        AstVisitor::resolve_identifier_token(tok.text())
+                                            == "on_error"
+                                    })
+                            })
+                        });
+                        has_on_error.then(|| {
+                            format!("COPY ... ON_ERROR requires PostgreSQL 17 or later, but the baseline reports {ver}")
+                        })
+                    }
+                    squawk_syntax::ast::Stmt::Insert(_)
+                    | squawk_syntax::ast::Stmt::Update(_)
+                    | squawk_syntax::ast::Stmt::Delete(_)
+                    | squawk_syntax::ast::Stmt::Merge(_)
+                        if ver < 180_000 =>
+                    {
+                        // Collect bound relation/alias names on the statement so `UPDATE t AS old ... RETURNING old.id`
+                        // is recognized as a normal table/alias reference rather than PG 18 `RETURNING OLD`.
+                        let mut bound_names: HashSet<String> = HashSet::new();
+                        let stmt_alias_tok = match &stmt {
+                            squawk_syntax::ast::Stmt::Insert(s) => s
+                                .alias()
+                                .and_then(|a| a.name())
+                                .and_then(|n| n.syntax().first_token()),
+                            squawk_syntax::ast::Stmt::Update(s) => s
+                                .alias()
+                                .and_then(|a| a.name())
+                                .and_then(|n| n.syntax().first_token()),
+                            squawk_syntax::ast::Stmt::Delete(s) => s
+                                .alias()
+                                .and_then(|a| a.name())
+                                .and_then(|n| n.syntax().first_token()),
+                            squawk_syntax::ast::Stmt::Merge(s) => s
+                                .alias()
+                                .and_then(|a| a.name())
+                                .and_then(|n| n.syntax().first_token()),
+                            _ => None,
+                        };
+                        if let Some(tok) = stmt_alias_tok {
+                            bound_names.insert(AstVisitor::resolve_identifier_token(tok.text()));
+                        }
+                        for fi in stmt
+                            .syntax()
+                            .descendants()
+                            .filter_map(squawk_syntax::ast::FromItem::cast)
+                        {
+                            if let Some(tok) = fi
+                                .alias()
+                                .and_then(|a| a.name())
+                                .and_then(|n| n.syntax().first_token())
+                            {
+                                bound_names.insert(AstVisitor::resolve_identifier_token(tok.text()));
+                            }
+                        }
+                        for rn in stmt
+                            .syntax()
+                            .descendants()
+                            .filter_map(squawk_syntax::ast::RelationName::cast)
+                        {
+                            if let Some(tok) = rn
+                                .relation_name_ref()
+                                .and_then(|r| r.path_ref())
+                                .and_then(|p| p.segment())
+                                .and_then(|s| s.syntax().first_token())
+                            {
+                                bound_names.insert(AstVisitor::resolve_identifier_token(tok.text()));
+                            }
+                        }
+                        for pr in stmt
+                            .syntax()
+                            .descendants()
+                            .filter_map(squawk_syntax::ast::PathRef::cast)
+                        {
+                            if pr
+                                .syntax()
+                                .ancestors()
+                                .any(|a| squawk_syntax::ast::ReturningClause::can_cast(a.kind()))
+                            {
+                                continue;
+                            }
+                            if let Some(tok) = pr.segment().and_then(|s| s.syntax().first_token()) {
+                                bound_names.insert(AstVisitor::resolve_identifier_token(tok.text()));
+                            }
+                        }
+                        let uses_old_new_returning = stmt.syntax().descendants().any(|n| {
+                            let Some(rc) = squawk_syntax::ast::ReturningClause::cast(n) else {
+                                return false;
+                            };
+                            if rc.returning_option_list().is_some() {
+                                return true;
+                            }
+                            rc.syntax()
+                                .descendants()
+                                .filter_map(squawk_syntax::ast::FieldExpr::cast)
+                                .any(|fe| {
+                                    // Do not unwrap ParenExpr: `(old).id` is composite-column field
+                                    // access (valid on PG < 18), not a bare `old.id` row qualifier.
+                                    if let Some(squawk_syntax::ast::Expr::NameRef(nr)) = fe.base() {
+                                        let qual = AstVisitor::resolve_name_ref(&nr);
+                                        (qual == "old" || qual == "new")
+                                            && !bound_names.contains(&qual)
+                                    } else {
+                                        false
+                                    }
+                                })
+                        });
+                        uses_old_new_returning.then(|| {
+                            format!("RETURNING OLD / NEW requires PostgreSQL 18 or later, but the baseline reports {ver}")
+                        })
+                    }
+                    _ => None,
+                }
+            });
+            // Context for `CREATE SCHEMA s [AUTHORIZATION role] <embedded elements>`:
+            // holds `(schema_name, optional_auth_role_override)` so embedded elements
+            // execute with `s` prepended to `search_path` and `current_role` switched
+            // to the authorization role, then restored on both success and failure.
+            let mut embedded_schema_ctx: Option<(String, Option<(String, bool)>)> = None;
+            let mut mutations = if let Some(reason) = syntax_version_conflict {
+                vec![Mutation::Opaque(
+                    crate::_internal::analysis::mutations::OpaqueMutation::SyntaxConflict(reason),
+                )]
+            } else if let squawk_syntax::ast::Stmt::CreateSchema(cs) = &stmt
+                && cs.schema_elements().next().is_some()
+            {
+                match AstVisitor::extract_create_schema_facts(cs) {
+                    Err(reason) => vec![Mutation::Opaque(
+                        crate::_internal::analysis::mutations::OpaqueMutation::SyntaxConflict(
+                            reason,
+                        ),
+                    )],
+                    Ok(facts) if facts.is_empty() => vec![Mutation::Opaque(
+                        crate::_internal::analysis::mutations::OpaqueMutation::UnsupportedStatement,
+                    )],
+                    Ok(facts) => {
+                        let mut ms = Resolver::resolve(&facts[0], state);
+                        if let Some(
+                            crate::_internal::analysis::facts::StatementFact::CreateSchema {
+                                name,
+                                authorization,
+                                ..
+                            },
+                        ) = facts.first()
+                        {
+                            let schema_name = name.name.resolve();
+                            let auth_override = authorization
+                                .as_ref()
+                                .and_then(|role| state.role_fact_identity(role));
+                            // Switch to the authorization role first so `$user` in `search_path`
+                            // expands to the authorized role, then prepend `schema_name`.
+                            let saved_path = state.local.search_path.clone();
+                            let saved_role = state.local.current_role.clone();
+                            let saved_role_known = state.local.current_role_known;
+                            if let Some((ref role_name, role_known)) = auth_override {
+                                state.local.current_role = role_name.clone();
+                                state.local.current_role_known = role_known;
+                                state.refresh_role_sensitive_search_path();
+                            }
+                            let schema_entry =
+                                crate::_internal::analysis::namespace::SearchPathEntry::Schema(
+                                    schema_name.clone(),
+                                );
+                            if state.local.search_path.first() != Some(&schema_entry) {
+                                state.local.search_path.insert(0, schema_entry);
+                            }
+                            for fact in &facts[1..] {
+                                ms.extend(Resolver::resolve(fact, state));
+                            }
+                            state.local.search_path = saved_path;
+                            state.local.current_role = saved_role;
+                            state.local.current_role_known = saved_role_known;
+                            embedded_schema_ctx = Some((schema_name, auth_override));
+                        } else {
+                            for fact in &facts[1..] {
+                                ms.extend(Resolver::resolve(fact, state));
+                            }
+                        }
+                        ms
+                    }
+                }
+            } else {
+                match AstVisitor::extract(&stmt) {
+                    Some(fact) => Resolver::resolve(&fact, state),
+                    None => vec![Mutation::Opaque(
+                        crate::_internal::analysis::mutations::OpaqueMutation::UnsupportedStatement,
+                    )],
+                }
             };
             if squawk_linter::analyze::possibly_slow_stmt(&stmt) {
                 // Name the object the statement acts on. Diagnostic mutations
@@ -539,7 +762,14 @@ impl SafeMigrateEngine {
                 }
             }
 
-            for mutation in mutations {
+            let saved_embedded_role = embedded_schema_ctx.as_ref().map(|_| {
+                (
+                    state.local.current_role.clone(),
+                    state.local.current_role_known,
+                )
+            });
+            let mut embedded_ctx_active = false;
+            for (mutation_idx, mutation) in mutations.into_iter().enumerate() {
                 let pre_cascade = match &mutation {
                     Mutation::DropTable(d) if d.cascade => {
                         Some(state.cascade_for_relations(&d.ids))
@@ -789,6 +1019,34 @@ impl SafeMigrateEngine {
                 if statement_failed {
                     break;
                 }
+                if mutation_idx == 0
+                    && let Some((ref schema_name, ref auth_override)) = embedded_schema_ctx
+                {
+                    if result != crate::_internal::analysis::state::MutationResult::Applied {
+                        // Do not execute embedded elements (e.g. GRANT) under the caller's role
+                        // when schema creation was unresolved or a no-op.
+                        break;
+                    }
+                    if let Some((role_name, role_known)) = auth_override {
+                        state.local.current_role = role_name.clone();
+                        state.local.current_role_known = *role_known;
+                        state.refresh_role_sensitive_search_path();
+                    }
+                    let schema_entry =
+                        crate::_internal::analysis::namespace::SearchPathEntry::Schema(
+                            schema_name.clone(),
+                        );
+                    if state.local.search_path.first() != Some(&schema_entry) {
+                        state.local.search_path.insert(0, schema_entry);
+                    }
+                    embedded_ctx_active = true;
+                }
+            }
+            if embedded_ctx_active && let Some((saved_role, saved_role_known)) = saved_embedded_role
+            {
+                state.local.current_role = saved_role;
+                state.local.current_role_known = saved_role_known;
+                state.refresh_role_sensitive_search_path();
             }
 
             state.local.compound_alter_access_exclusive_targets.clear();

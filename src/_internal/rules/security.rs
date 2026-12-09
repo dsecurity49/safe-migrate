@@ -72,26 +72,63 @@ impl Rule for OverbroadGrantRule {
                     }
                 }
             }
+            Mutation::CreatePolicy(create_pol)
+                if create_pol.permissive && create_pol.using_always_true =>
+            {
+                violations.push(Violation {
+                    source_range: None,
+                    rule_id: self.id(),
+                    object_kind: ObjectKind::Table,
+                    object_name: create_pol.table.to_string(),
+                    tier: ViolationTier::Tier2,
+                    reason: format!(
+                        "Creating permissive RLS policy '{}' on {} with USING (true) grants unconditional row visibility to targeted roles",
+                        create_pol.name, create_pol.table
+                    ),
+                    recipe: "Restrict the USING predicate to the intended tenant or owner condition instead of USING (true).",
+                    dedup_key: None,
+                    sql: None,
+                });
+            }
             Mutation::AlterPolicy(alter_pol) => {
                 if let crate::_internal::analysis::facts::AlterPolicyActionFact::AlterOptions {
-                    using_always_false: true,
+                    using_always_false,
+                    using_always_true,
                     ..
                 } = &alter_pol.action
                 {
-                    violations.push(Violation {
-                        source_range: None,
-                        rule_id: self.id(),
-                        object_kind: ObjectKind::Table,
-                        object_name: alter_pol.table.to_string(),
-                        tier: ViolationTier::Tier1,
-                        reason: format!(
-                            "Altering RLS policy '{}' on {} to USING (false) denies all row visibility to affected roles",
-                            alter_pol.name, alter_pol.table
-                        ),
-                        recipe: "Verify this lockout is intentional; USING (false) causes SELECT/UPDATE/DELETE queries from non-BYPASSRLS roles to see zero rows.",
-                        dedup_key: None,
-                        sql: None,
-                    });
+                    if *using_always_false {
+                        violations.push(Violation {
+                            source_range: None,
+                            rule_id: self.id(),
+                            object_kind: ObjectKind::Table,
+                            object_name: alter_pol.table.to_string(),
+                            tier: ViolationTier::Tier1,
+                            reason: format!(
+                                "Altering RLS policy '{}' on {} to USING (false) denies all row visibility to affected roles",
+                                alter_pol.name, alter_pol.table
+                            ),
+                            recipe: "Verify this lockout is intentional; USING (false) causes SELECT/UPDATE/DELETE queries from non-BYPASSRLS roles to see zero rows.",
+                            dedup_key: None,
+                            sql: None,
+                        });
+                    }
+                    if *using_always_true {
+                        violations.push(Violation {
+                            source_range: None,
+                            rule_id: self.id(),
+                            object_kind: ObjectKind::Table,
+                            object_name: alter_pol.table.to_string(),
+                            tier: ViolationTier::Tier2,
+                            reason: format!(
+                                "Altering RLS policy '{}' on {} to USING (true) widens row visibility unconditionally for targeted roles",
+                                alter_pol.name, alter_pol.table
+                            ),
+                            recipe: "Verify that widening this policy to USING (true) will not expose restricted rows.",
+                            dedup_key: None,
+                            sql: None,
+                        });
+                    }
                 }
             }
             Mutation::AlterTable(alter) => match &alter.action {

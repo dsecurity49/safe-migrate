@@ -5,6 +5,34 @@ commits and pull requests. Published binaries, checksums, and generated release
 notes are available on the
 [GitHub Releases page](https://github.com/dsecurity49/safe-migrate/releases).
 
+## v0.15.1 — 2026-12-09
+
+- Fixed `safe-migrate sync` failing on databases with analyzed classic inherited
+  parent tables, and extended Cache V12 to `V12.3` with RLS policy column
+  dependencies while remaining readable from `V12.0`–`V12.2` caches (older caches
+  lack policy-column data; run `safe-migrate sync` to enable `DROP COLUMN` RLS
+  policy protection for existing policies).
+- Fixed PostgreSQL 18 false `chain-conflict` reports on named `ADD CONSTRAINT
+  ... NOT NULL ... NOT VALID` followed by `VALIDATE CONSTRAINT` and partitioned
+  `NOT VALID` foreign keys, and eliminated false `type-change-rewrite` alerts on
+  identical types/domains, `bit(n)` to `varbit`, identity `USING` casts, and
+  foreign tables.
+- Tightened RLS, schema, and DDL validation: warned on permissive `USING (true)`
+  policies in `CREATE POLICY`/`ALTER POLICY`, enforced `DROP COLUMN` without
+  `CASCADE` when referenced by an RLS policy, modeled embedded statements inside
+  `CREATE SCHEMA`, preserved quoted mixed-case index columns, rejected `ALTER
+  TABLE ONLY` check constraints on partitioned tables and transition tables on
+  non-`AFTER` triggers, and added `missing-idempotency` checks for `DROP
+  PROCEDURE`, `CREATE RULE`, and `DROP RULE`.
+- Hardened DML sargability and PostgreSQL version/syntax checks: flagged
+  arithmetic expressions, function wrappers, `<>`/`!=`, and `IS DISTINCT FROM`
+  under `unindexed-dml-scan`, honored `assume_pg_version` on `ALTER TABLE`
+  without a cache, added version gates for `REFRESH COLLATION VERSION` (< PG 15),
+  `VACUUM (PROCESS_MAIN)` (< PG 16), `COPY ... ON_ERROR` (< PG 17), and
+  `RETURNING OLD`/`NEW` (< PG 18), and rejected constant literal index keys,
+  leading UTF-8 BOMs, and unsupported `MERGE PARTITIONS`/`SPLIT PARTITION`
+  syntax.
+
 ## v0.15.0 — 2026-12-08
 
 - Modeled `INSERT`, `UPDATE`, `DELETE`, and `MERGE` statements (including CTEs)

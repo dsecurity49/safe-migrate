@@ -18,6 +18,7 @@ impl Resolver {
         roles: &[crate::_internal::analysis::facts::RoleFact],
         using_columns: &Option<Vec<String>>,
         check_columns: &Option<Vec<String>>,
+        using_always_true: bool,
         semantics_complete: bool,
         state: &AnalysisState,
     ) -> Mutation {
@@ -29,6 +30,7 @@ impl Resolver {
             roles: roles.to_vec(),
             using_columns: using_columns.clone(),
             check_columns: check_columns.clone(),
+            using_always_true,
             semantics_complete,
         })
     }

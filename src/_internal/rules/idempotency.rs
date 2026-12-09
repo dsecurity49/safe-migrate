@@ -232,6 +232,29 @@ impl Rule for IdempotencyRule {
                     format!("CREATE PROCEDURE {} without OR REPLACE", p.id),
                 );
             }
+            Mutation::DropProcedure(d) if !d.if_exists => {
+                for sig in &d.signatures {
+                    add_violation(
+                        ObjectKind::Function,
+                        sig.name.name.resolve(),
+                        format!("DROP PROCEDURE {} without IF EXISTS", sig.name.name.resolve()),
+                    );
+                }
+            }
+            Mutation::CreateRule(r) if !r.or_replace => {
+                add_violation(
+                    ObjectKind::Table,
+                    format!("{} on {}", r.name, r.table),
+                    format!("CREATE RULE {} on {} without OR REPLACE", r.name, r.table),
+                );
+            }
+            Mutation::DropRule(d) if !d.if_exists => {
+                add_violation(
+                    ObjectKind::Table,
+                    format!("{} on {}", d.name, d.table),
+                    format!("DROP RULE {} on {} without IF EXISTS", d.name, d.table),
+                );
+            }
             Mutation::DropPublication(d) if !d.if_exists => {
                 for name in &d.names {
                     add_violation(

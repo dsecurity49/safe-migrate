@@ -493,10 +493,12 @@ impl Resolver {
                     column,
                     ty,
                     has_using,
+                    using_is_identity_cast,
                 } => AlterTableActionMutation::SetType {
                     column: column.clone(),
                     ty: ty.clone(),
                     has_using: *has_using,
+                    using_is_identity_cast: *using_is_identity_cast,
                 },
                 AlterTableActionFact::SetDefault { column, default } => {
                     AlterTableActionMutation::SetDefault {
@@ -883,6 +885,7 @@ impl Resolver {
         nulls_not_distinct: bool,
         key_columns: &[String],
         key_expressions: &[Option<ExprIr>],
+        has_bare_literal_key: bool,
         key_orders: &[IndexOrder],
         key_opclasses: &[Option<WrittenName>],
         key_collations: &[Option<WrittenName>],
@@ -911,6 +914,7 @@ impl Resolver {
             nulls_not_distinct,
             key_columns: key_columns.to_vec(),
             key_expressions: key_expressions.to_vec(),
+            has_bare_literal_key,
             key_orders: key_orders.to_vec(),
             key_opclasses: key_opclasses.to_vec(),
             key_collations: key_collations.to_vec(),

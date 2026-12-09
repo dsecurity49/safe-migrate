@@ -654,6 +654,7 @@ impl Resolver {
                 nulls_not_distinct,
                 key_columns,
                 key_expressions,
+                has_bare_literal_key,
                 key_orders,
                 key_opclasses,
                 key_collations,
@@ -673,6 +674,7 @@ impl Resolver {
                     *nulls_not_distinct,
                     key_columns,
                     key_expressions,
+                    *has_bare_literal_key,
                     key_orders,
                     key_opclasses,
                     key_collations,
@@ -690,6 +692,7 @@ impl Resolver {
                 roles,
                 using_columns,
                 check_columns,
+                using_always_true,
                 semantics_complete,
             } => {
                 mutations.push(Self::resolve_create_policy(
@@ -700,6 +703,7 @@ impl Resolver {
                     roles,
                     using_columns,
                     check_columns,
+                    *using_always_true,
                     *semantics_complete,
                     state,
                 ));

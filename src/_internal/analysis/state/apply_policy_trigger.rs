@@ -123,6 +123,25 @@ impl AnalysisState {
             rel.policies.insert(create_policy.name.clone());
             rel.policy_commands
                 .insert(create_policy.name.clone(), create_policy.command);
+            let using_set: std::collections::HashSet<String> = create_policy
+                .using_columns
+                .iter()
+                .flatten()
+                .cloned()
+                .collect();
+            let check_set: std::collections::HashSet<String> = create_policy
+                .check_columns
+                .iter()
+                .flatten()
+                .cloned()
+                .collect();
+            let mut cols = using_set.clone();
+            cols.extend(check_set.iter().cloned());
+            rel.policy_clause_columns
+                .insert(create_policy.name.clone(), (using_set, check_set));
+            if !cols.is_empty() {
+                rel.policy_columns.insert(create_policy.name.clone(), cols);
+            }
         } else {
             return MutationResult::conflict(format!(
                 "relation '{}' does not exist",
@@ -178,6 +197,12 @@ impl AnalysisState {
                 if let Some(cmd) = rel.policy_commands.remove(&alter_policy.name) {
                     rel.policy_commands.insert(new_name.clone(), cmd);
                 }
+                if let Some(cols) = rel.policy_columns.remove(&alter_policy.name) {
+                    rel.policy_columns.insert(new_name.clone(), cols);
+                }
+                if let Some(clauses) = rel.policy_clause_columns.remove(&alter_policy.name) {
+                    rel.policy_clause_columns.insert(new_name.clone(), clauses);
+                }
                 MutationResult::Applied
             }
             AlterPolicyActionFact::AlterOptions {
@@ -231,6 +256,71 @@ impl AnalysisState {
                 ) {
                     return result;
                 }
+                if using_columns.is_some() || check_columns.is_some() {
+                    self.snapshot_relation(&alter_policy.table);
+                    if let Some(RelationOverlay::Present(rel)) =
+                        self.local.relations.get_mut(&alter_policy.table)
+                    {
+                        let replaces_all = (using_columns.is_some() && check_columns.is_some())
+                            || (using_columns.is_some()
+                                && matches!(
+                                    existing_cmd,
+                                    Some(PolicyCommand::Select | PolicyCommand::Delete)
+                                ))
+                            || (check_columns.is_some()
+                                && matches!(existing_cmd, Some(PolicyCommand::Insert)));
+                        if let Some((using_set, check_set)) =
+                            rel.policy_clause_columns.get_mut(&alter_policy.name)
+                        {
+                            if let Some(u) = using_columns {
+                                *using_set = u.iter().cloned().collect();
+                            }
+                            if let Some(c) = check_columns {
+                                *check_set = c.iter().cloned().collect();
+                            }
+                            let mut combined = using_set.clone();
+                            combined.extend(check_set.iter().cloned());
+                            if combined.is_empty() {
+                                rel.policy_columns.remove(&alter_policy.name);
+                            } else {
+                                rel.policy_columns
+                                    .insert(alter_policy.name.clone(), combined);
+                            }
+                        } else if replaces_all {
+                            let using_set: std::collections::HashSet<String> = using_columns
+                                .iter()
+                                .flat_map(|v| v.iter().cloned())
+                                .collect();
+                            let check_set: std::collections::HashSet<String> = check_columns
+                                .iter()
+                                .flat_map(|v| v.iter().cloned())
+                                .collect();
+                            let mut combined = using_set.clone();
+                            combined.extend(check_set.iter().cloned());
+                            rel.policy_clause_columns
+                                .insert(alter_policy.name.clone(), (using_set, check_set));
+                            if combined.is_empty() {
+                                rel.policy_columns.remove(&alter_policy.name);
+                            } else {
+                                rel.policy_columns
+                                    .insert(alter_policy.name.clone(), combined);
+                            }
+                        } else {
+                            // Baseline policy whose USING vs WITH CHECK deps were not separated:
+                            // preserve existing deps conservatively and union the altered clause.
+                            let entry = rel
+                                .policy_columns
+                                .entry(alter_policy.name.clone())
+                                .or_default();
+                            if let Some(u) = using_columns {
+                                entry.extend(u.iter().cloned());
+                            }
+                            if let Some(c) = check_columns {
+                                entry.extend(c.iter().cloned());
+                            }
+                        }
+                    }
+                }
                 self.taint(EvidenceCode::UnsupportedSemantics, EvidenceScope::Chain);
                 MutationResult::Applied
             }
@@ -271,6 +361,8 @@ impl AnalysisState {
             }
             rel.policies.remove(&drop_policy.name);
             rel.policy_commands.remove(&drop_policy.name);
+            rel.policy_columns.remove(&drop_policy.name);
+            rel.policy_clause_columns.remove(&drop_policy.name);
         } else {
             return MutationResult::conflict(format!(
                 "relation '{}' does not exist",
@@ -413,6 +505,13 @@ impl AnalysisState {
             let is_after = !is_instead_of && !is_before;
             let has_truncate =
                 (create_trigger.timing_event_mask & TriggerState::MASK_TRUNCATE) != 0;
+            let has_transition_tables =
+                (create_trigger.timing_event_mask & TriggerState::MASK_TRANSITION_TABLES) != 0;
+            if has_transition_tables && !is_after {
+                return MutationResult::conflict(
+                    "transition table name can only be specified for AFTER triggers".to_string(),
+                );
+            }
             if has_truncate && create_trigger.row_level {
                 return MutationResult::conflict(format!(
                     "cannot create FOR EACH ROW triggers on TRUNCATE on \"{}\"",

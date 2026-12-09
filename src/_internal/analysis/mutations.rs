@@ -301,6 +301,7 @@ pub(crate) struct CreatePolicyMutation {
     pub roles: Vec<crate::_internal::analysis::facts::RoleFact>,
     pub using_columns: Option<Vec<String>>,
     pub check_columns: Option<Vec<String>>,
+    pub using_always_true: bool,
     pub semantics_complete: bool,
 }
 
@@ -817,6 +818,8 @@ pub(crate) struct CreateIndex {
     pub key_columns: Vec<String>,
     /// Aligned with key positions; `Some` carries the parsed expression.
     pub key_expressions: Vec<Option<ExprIr>>,
+    /// True when any index key is an unparenthesized constant literal (rejected by PostgreSQL).
+    pub has_bare_literal_key: bool,
     pub key_orders: Vec<IndexOrder>,
     pub key_opclasses: Vec<Option<WrittenName>>,
     pub key_collations: Vec<Option<WrittenName>>,
@@ -1186,6 +1189,10 @@ pub(crate) enum OpaqueMutation {
         object_kind: crate::_internal::report::violations::ObjectKind,
         object_name: String,
     },
+    /// A syntax/version-level error that PostgreSQL rejects before execution,
+    /// routed through `AnalysisState::apply` so transaction abort and savepoint
+    /// recovery behave identically to state conflicts.
+    SyntaxConflict(String),
 }
 
 #[allow(clippy::large_enum_variant)]
@@ -1281,6 +1288,7 @@ pub(crate) enum AlterTableActionMutation {
         column: String,
         ty: String,
         has_using: bool,
+        using_is_identity_cast: bool,
     },
     SetDefault {
         column: String,

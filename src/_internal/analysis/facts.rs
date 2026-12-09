@@ -323,6 +323,8 @@ pub(crate) enum StatementFact {
         /// Aligned with key positions; `Some` is the parsed expression for an
         /// expression key and `None` for a plain column.
         key_expressions: Vec<Option<ExprIr>>,
+        /// True when any index key is an unparenthesized constant literal (rejected by PostgreSQL).
+        has_bare_literal_key: bool,
         /// Aligned with key positions.
         key_orders: Vec<IndexOrder>,
         /// Aligned with key positions; `None` means the type's default.
@@ -341,6 +343,7 @@ pub(crate) enum StatementFact {
         roles: Vec<RoleFact>,
         using_columns: Option<Vec<String>>,
         check_columns: Option<Vec<String>>,
+        using_always_true: bool,
         /// False when roles or policy expressions are present but not modeled.
         semantics_complete: bool,
     },
@@ -1275,6 +1278,7 @@ pub(crate) enum AlterTableActionFact {
         column: String,
         ty: String,
         has_using: bool,
+        using_is_identity_cast: bool,
     },
     SetDefault {
         column: String,

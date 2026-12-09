@@ -253,6 +253,9 @@ impl AnalysisState {
     }
 
     pub(super) fn apply_opaque(&mut self, opaque: &OpaqueMutation) -> MutationResult {
+        if let OpaqueMutation::SyntaxConflict(reason) = opaque {
+            return MutationResult::conflict(reason.clone());
+        }
         let code = match opaque {
             OpaqueMutation::UnsupportedStatement => EvidenceCode::UnsupportedStatement,
             OpaqueMutation::UnresolvedReference { .. } => EvidenceCode::UnresolvedReference,
@@ -284,8 +287,18 @@ impl AnalysisState {
 
     pub(super) fn apply_alter_database(
         &mut self,
-        _alter_database: &AlterDatabaseMutation,
+        alter_database: &AlterDatabaseMutation,
     ) -> MutationResult {
+        if matches!(
+            alter_database.action,
+            crate::_internal::analysis::facts::AlterDatabaseAction::RefreshCollationVersion
+        ) && let Some(version) = self.pg_version().num()
+            && version < 150_000
+        {
+            return MutationResult::conflict(format!(
+                "ALTER DATABASE ... REFRESH COLLATION VERSION requires PostgreSQL 15 or later, but the baseline reports {version}"
+            ));
+        }
         self.taint(EvidenceCode::UnmodeledState, EvidenceScope::Chain);
         MutationResult::Applied
     }

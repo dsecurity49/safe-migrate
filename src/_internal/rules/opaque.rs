@@ -27,7 +27,9 @@ impl Rule for OpaqueDynamicSqlRule {
         // A missing baseline object is `schema-drift`'s concern, not opaque SQL.
         if matches!(
             context.mutation(),
-            Mutation::Opaque(OpaqueMutation::UnresolvedReference { .. })
+            Mutation::Opaque(
+                OpaqueMutation::UnresolvedReference { .. } | OpaqueMutation::SyntaxConflict(_)
+            )
         ) {
             return Vec::new();
         }
@@ -46,7 +48,9 @@ impl Rule for OpaqueDynamicSqlRule {
             OpaqueMutation::PrepareTransaction => ("PREPARE TRANSACTION", self.recipe()),
             OpaqueMutation::SetTransaction => ("SET TRANSACTION", self.recipe()),
             OpaqueMutation::SetConstraints => ("SET CONSTRAINTS", self.recipe()),
-            OpaqueMutation::UnresolvedReference { .. } => return Vec::new(),
+            OpaqueMutation::UnresolvedReference { .. } | OpaqueMutation::SyntaxConflict(_) => {
+                return Vec::new();
+            }
         };
 
         // The statement is deliberately unmodeled, so it has no catalog object
