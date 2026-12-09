@@ -199,7 +199,8 @@ pub(crate) struct LocalState {
     pub sequences: HashMap<ObjectId, SequenceOverlay>,
     pub extensions: HashMap<String, crate::_internal::model::extension::ExtensionOverlay>,
     pub publications: HashMap<String, crate::_internal::model::replication::PublicationOverlay>,
-    pub publication_rel_columns: std::collections::BTreeMap<(String, ObjectId), std::collections::BTreeSet<String>>,
+    pub publication_rel_columns:
+        std::collections::BTreeMap<(String, ObjectId), std::collections::BTreeSet<String>>,
     pub subscriptions: HashMap<String, crate::_internal::model::replication::SubscriptionOverlay>,
     pub roles: HashMap<ObjectId, crate::_internal::model::role::RoleOverlay>,
     pub role_membership_grantors: Vec<crate::_internal::model::role::RoleMembershipGrantor>,
@@ -390,7 +391,9 @@ pub(crate) struct AnalysisState {
     pub database_default_tablespace: Option<String>,
     pub capability_bits: u64,
     pub logical_replication_slots: Vec<crate::_internal::db::cache::LogicalReplicationSlotCache>,
-    pub subscription_relations: std::collections::BTreeMap<String, Vec<crate::_internal::db::cache::SubscriptionRelCache>>,
+    #[allow(dead_code)]
+    pub subscription_relations:
+        std::collections::BTreeMap<String, Vec<crate::_internal::db::cache::SubscriptionRelCache>>,
     /// Whether the initial cache was loaded from a real cache file. An empty
     /// cache can be a valid baseline for an empty database, so availability
     /// must not be inferred from the number of modeled objects.

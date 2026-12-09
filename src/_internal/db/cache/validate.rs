@@ -166,6 +166,45 @@ impl DbCache {
             );
         }
         let mut search_path = HashSet::new();
+        for ((pub_name, table_id), cols) in &self.publication_rel_columns {
+            if pub_name.is_empty() {
+                return Err(
+                    "publication_rel_columns contains an empty publication name".to_string()
+                );
+            }
+            validate_id("publication_rel_columns table identity", table_id, true)?;
+            if cols.is_empty() || cols.iter().any(String::is_empty) {
+                return Err(format!(
+                    "publication_rel_columns for '{}.{}' contains an empty column set or name",
+                    pub_name, table_id
+                ));
+            }
+        }
+        for slot in &self.logical_replication_slots {
+            if slot.slot_name.is_empty() || slot.plugin.is_empty() || slot.slot_type.is_empty() {
+                return Err(
+                    "logical_replication_slots contains an entry with an empty slot_name, plugin, or slot_type"
+                        .to_string(),
+                );
+            }
+        }
+        for (sub_name, rels) in &self.subscription_relations {
+            if sub_name.is_empty() {
+                return Err(
+                    "subscription_relations contains an empty subscription name".to_string()
+                );
+            }
+            for rel in rels {
+                validate_id("subscription_relations target", &rel.relation, true)?;
+                if rel.state.is_empty() {
+                    return Err(format!(
+                        "subscription_relations for '{}' on '{}' has an empty sync state",
+                        sub_name, rel.relation
+                    ));
+                }
+            }
+        }
+
         for schema in &self.search_path {
             if schema.is_empty() {
                 return Err("cache search path contains an empty schema identity".to_string());

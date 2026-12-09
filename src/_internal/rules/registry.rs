@@ -21,6 +21,13 @@ use crate::_internal::rules::locks::LockRiskRule;
 use crate::_internal::rules::opaque::OpaqueDynamicSqlRule;
 use crate::_internal::rules::partitions::{PartitionLockRule, PartitionStrategyMismatchRule};
 use crate::_internal::rules::policies::RestrictivePolicyRule;
+use crate::_internal::rules::replication::{
+    BanReplicaIdentityDowngradeRule, ConcurrentSubscriptionInTransactionRule,
+    PublicationMissingReplicaIdentityRule, PublicationRowFilterEvictionRule,
+    ReplicaIdentityColumnMismatchRule, ReplicatedTableBreakingDdlRule,
+    SubscriptionUncoordinatedTeardownRule, UnboundedReplicaIdentityFullRule,
+    UnreplicatedSequenceWarningRule,
+};
 use crate::_internal::rules::security::OverbroadGrantRule;
 use crate::_internal::rules::timeouts::{RequireLockTimeoutRule, RequireStatementTimeoutRule};
 use crate::_internal::rules::transactions::{
@@ -357,6 +364,70 @@ pub(crate) static PRIMARY_RULES: &[RuleDescriptor] = &[
         WITH_ROW_THRESHOLDS
     ),
     descriptor!(
+        "publication-missing-replica-identity",
+        "Publication missing replica identity",
+        "Flags UPDATE/DELETE/MERGE on a published table with no usable replica identity.",
+        "availability",
+        PublicationMissingReplicaIdentityRule
+    ),
+    descriptor!(
+        "ban-replica-identity-downgrade",
+        "Replica identity downgrade",
+        "Flags DDL that removes or downgrades replica identity on a published table.",
+        "availability",
+        BanReplicaIdentityDowngradeRule
+    ),
+    descriptor!(
+        "replicated-table-breaking-ddl",
+        "Breaking DDL on replicated table",
+        "Flags DDL on published tables that can break logical replication subscribers.",
+        "availability",
+        ReplicatedTableBreakingDdlRule
+    ),
+    descriptor!(
+        "publication-row-filter-eviction",
+        "Publication row filter or column list eviction",
+        "Flags DROP COLUMN on a column referenced by a publication row filter or column list.",
+        "availability",
+        PublicationRowFilterEvictionRule
+    ),
+    descriptor!(
+        "replica-identity-column-mismatch",
+        "Replica identity column mismatch",
+        "Flags publications whose column list or row filter mismatches the table's replica identity.",
+        "availability",
+        ReplicaIdentityColumnMismatchRule
+    ),
+    descriptor!(
+        "unbounded-replica-identity-full",
+        "Unbounded REPLICA IDENTITY FULL",
+        "Flags REPLICA IDENTITY FULL on large tables due to WAL amplification and subscriber scans.",
+        "performance",
+        UnboundedReplicaIdentityFullRule,
+        WITH_ROW_THRESHOLDS
+    ),
+    descriptor!(
+        "concurrent-subscription-in-transaction",
+        "Subscription operation inside transaction",
+        "Flags subscription slot/refresh/failover operations inside a transaction block.",
+        "availability",
+        ConcurrentSubscriptionInTransactionRule
+    ),
+    descriptor!(
+        "subscription-uncoordinated-teardown",
+        "Uncoordinated publication drop",
+        "Flags DROP PUBLICATION when active logical replication slots or subscriptions exist.",
+        "availability",
+        SubscriptionUncoordinatedTeardownRule
+    ),
+    descriptor!(
+        "unreplicated-sequence-warning",
+        "Unreplicated sequence on published table",
+        "Warns that SERIAL/IDENTITY sequences on published tables are not replicated (< PG 19).",
+        "data loss",
+        UnreplicatedSequenceWarningRule
+    ),
+    descriptor!(
         "chain-conflict",
         "Migration chain conflict",
         "Flags statements that conflict with prior migration state.",
@@ -519,6 +590,7 @@ mod tests {
             "unindexed-fk-cascade-scan",
             "cascading-delete-blast-radius",
             "dml-after-access-exclusive-lock",
+            "unbounded-replica-identity-full",
         ]
         .into_iter()
         .collect();
@@ -543,6 +615,15 @@ mod tests {
     #[test]
     fn stateful_rules_declare_their_required_capabilities() {
         let expected: HashSet<_> = [
+            "publication-missing-replica-identity",
+            "ban-replica-identity-downgrade",
+            "replicated-table-breaking-ddl",
+            "publication-row-filter-eviction",
+            "replica-identity-column-mismatch",
+            "unbounded-replica-identity-full",
+            "concurrent-subscription-in-transaction",
+            "subscription-uncoordinated-teardown",
+            "unreplicated-sequence-warning",
             "destructive-cascade",
             "size-aware-add-column",
             "type-change-rewrite",

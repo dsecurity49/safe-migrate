@@ -1790,16 +1790,18 @@ fn v12_4_extension_roundtrips_replication_metadata_and_server_timezone() {
             .into_iter()
             .collect(),
     );
-    cache.logical_replication_slots.push(LogicalReplicationSlotCache {
-        slot_name: "sub_orders".to_string(),
-        plugin: "pgoutput".to_string(),
-        slot_type: "logical".to_string(),
-        database: Some("app".to_string()),
-        temporary: false,
-        active: true,
-        restart_lsn: Some("0/1500000".to_string()),
-        confirmed_flush_lsn: Some("0/1500080".to_string()),
-    });
+    cache
+        .logical_replication_slots
+        .push(LogicalReplicationSlotCache {
+            slot_name: "sub_orders".to_string(),
+            plugin: "pgoutput".to_string(),
+            slot_type: "logical".to_string(),
+            database: Some("app".to_string()),
+            temporary: false,
+            active: true,
+            restart_lsn: Some("0/1500000".to_string()),
+            confirmed_flush_lsn: Some("0/1500080".to_string()),
+        });
     cache.subscription_relations.insert(
         "sub_orders".to_string(),
         vec![SubscriptionRelCache {
@@ -1818,9 +1820,7 @@ fn v12_4_extension_roundtrips_replication_metadata_and_server_timezone() {
     assert_eq!(versioned.minor_version(), 4);
     let config = bincode::config::standard().with_variable_int_encoding();
     let bytes = bincode::serde::encode_to_vec(&versioned, config).unwrap();
-    let decoded: DbCacheVersioned = bincode::serde::decode_from_slice(&bytes, config)
-        .unwrap()
-        .0;
+    let decoded: DbCacheVersioned = bincode::serde::decode_from_slice(&bytes, config).unwrap().0;
     let hydrated_cache = decoded.into_cache().expect("V12.4 must decode cleanly");
     assert_eq!(hydrated_cache.server_timezone_is_utc, Some(true));
     assert_eq!(
@@ -1832,8 +1832,71 @@ fn v12_4_extension_roundtrips_replication_metadata_and_server_timezone() {
     );
     assert_eq!(hydrated_cache.logical_replication_slots.len(), 1);
     assert_eq!(hydrated_cache.subscription_relations.len(), 1);
-    assert!(hydrated_cache.publication_rel_columns.contains_key(&(
-        "pub_orders".to_string(),
-        ObjectId::new("public", "orders")
-    )));
+    assert!(
+        hydrated_cache
+            .publication_rel_columns
+            .contains_key(&("pub_orders".to_string(), ObjectId::new("public", "orders")))
+    );
+}
+
+#[test]
+fn v12_4_validation_rejects_malformed_entries() {
+    let mut cache = synced_cache();
+    cache.publication_rel_columns.insert(
+        ("".to_string(), ObjectId::new("public", "t")),
+        ["a".to_string()].into_iter().collect(),
+    );
+    assert!(
+        cache
+            .validate_semantics()
+            .unwrap_err()
+            .contains("publication_rel_columns")
+    );
+
+    let mut cache = synced_cache();
+    cache.publication_rel_columns.insert(
+        ("pub_t".to_string(), ObjectId::new("public", "t")),
+        BTreeSet::new(),
+    );
+    assert!(
+        cache
+            .validate_semantics()
+            .unwrap_err()
+            .contains("publication_rel_columns")
+    );
+
+    let mut cache = synced_cache();
+    cache
+        .logical_replication_slots
+        .push(LogicalReplicationSlotCache {
+            slot_name: "".to_string(),
+            plugin: "pgoutput".to_string(),
+            slot_type: "logical".to_string(),
+            database: None,
+            temporary: false,
+            active: false,
+            restart_lsn: None,
+            confirmed_flush_lsn: None,
+        });
+    assert!(
+        cache
+            .validate_semantics()
+            .unwrap_err()
+            .contains("logical_replication_slots")
+    );
+
+    let mut cache = synced_cache();
+    cache.subscription_relations.insert(
+        "sub_t".to_string(),
+        vec![SubscriptionRelCache {
+            relation: ObjectId::new("public", "t"),
+            state: "".to_string(),
+        }],
+    );
+    assert!(
+        cache
+            .validate_semantics()
+            .unwrap_err()
+            .contains("subscription_relations")
+    );
 }

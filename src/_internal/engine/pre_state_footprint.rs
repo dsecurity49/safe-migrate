@@ -9,6 +9,44 @@ use crate::_internal::analysis::mutations::{
 use crate::_internal::analysis::state::{AnalysisState, CascadeResult, PreStateReadSet, ReadScope};
 use std::collections::HashSet;
 
+fn add_publication_objects_footprint(
+    state: &AnalysisState,
+    objects: &[crate::_internal::analysis::facts::PublicationObjectFact],
+    reads: &mut PreStateReadSet,
+) {
+    for obj in objects {
+        if let crate::_internal::analysis::facts::PublicationObjectFact::Table { name, .. } = obj {
+            let table_id = state.resolve_relation_id(name);
+            reads.relations.insert(table_id.clone());
+            for (tid, cname) in state.local.constraints.keys() {
+                if tid == &table_id {
+                    reads.constraints.insert((tid.clone(), cname.clone()));
+                }
+            }
+            for edge in state.local.graph.edges() {
+                if edge.referenced == table_id
+                    && matches!(
+                        edge.kind,
+                        crate::_internal::analysis::graph::DependencyKind::IndexOnRelation { .. }
+                    )
+                {
+                    reads.indexes.insert(edge.dependent.clone());
+                }
+            }
+            for (seq_id, overlay) in &state.local.sequences {
+                if let crate::_internal::model::sequence::SequenceOverlay::Present(seq) = overlay
+                    && seq
+                        .owned_by
+                        .as_ref()
+                        .is_some_and(|(tid, _)| tid == &table_id)
+                {
+                    reads.sequences.insert(seq_id.clone());
+                }
+            }
+        }
+    }
+}
+
 /// Pre-state reads exercised by the rule set for one transition.
 ///
 /// The match is exhaustive so a new mutation forces an explicit footprint
@@ -29,6 +67,7 @@ pub(crate) fn for_mutation(
         }
         Mutation::AlterTable(alter) => {
             reads.relations.insert(alter.id.clone());
+            reads.publications.require_all();
             match &alter.action {
                 AlterTableActionMutation::AddForeignKey { to_table, .. } => {
                     reads.relations.insert(to_table.clone());
@@ -50,13 +89,24 @@ pub(crate) fn for_mutation(
                         }
                     }
                 }
-                AlterTableActionMutation::AddPrimaryKeyConstraint {
-                    using_index: Some(_),
-                    ..
-                } => {
+                AlterTableActionMutation::AddPrimaryKeyConstraint { .. }
+                | AlterTableActionMutation::SetReplicaIdentity { .. }
+                | AlterTableActionMutation::DropColumn { .. } => {
                     for (table_id, name) in state.local.constraints.keys() {
                         if table_id == &alter.id {
                             reads.constraints.insert((table_id.clone(), name.clone()));
+                        }
+                    }
+                    for edge in state.local.graph.edges() {
+                        if edge.referenced == alter.id
+                            && matches!(
+                                edge.kind,
+                                crate::_internal::analysis::graph::DependencyKind::IndexOnRelation {
+                                    ..
+                                }
+                            )
+                        {
+                            reads.indexes.insert(edge.dependent.clone());
                         }
                     }
                 }
@@ -107,6 +157,7 @@ pub(crate) fn for_mutation(
             }
         }
         Mutation::DropIndex(drop) => {
+            reads.publications.require_all();
             let dropped = drop.ids.iter().cloned().collect::<HashSet<_>>();
             reads.indexes = ReadScope::selected(drop.ids.iter().cloned());
             for edge in state.local.graph.edges_for_dependents(&dropped) {
@@ -119,6 +170,7 @@ pub(crate) fn for_mutation(
             }
         }
         Mutation::Rename(rename) => {
+            reads.publications.require_all();
             reads.relations.insert(rename.old_id.clone());
             reads.types.insert(rename.old_id.clone());
             reads.sequences.insert(rename.old_id.clone());
@@ -319,12 +371,8 @@ pub(crate) fn for_mutation(
         | Mutation::CreateProcedure(_)
         | Mutation::CreateAggregate(_)
         | Mutation::AlterAggregate(_)
-        | Mutation::CreatePublication(_)
-        | Mutation::AlterPublication(_)
-        | Mutation::DropPublication(_)
         | Mutation::CreateSubscription(_)
         | Mutation::AlterSubscription(_)
-        | Mutation::DropSubscription(_)
         | Mutation::CreateRole(_)
         | Mutation::AlterRole(_)
         | Mutation::DropRole(_)
@@ -378,8 +426,40 @@ pub(crate) fn for_mutation(
             }
         }
         Mutation::LockTable(_) | Mutation::Vacuum { .. } => {}
+        Mutation::CreatePublication(p) => {
+            if let crate::_internal::analysis::facts::PublicationScope::Explicit(objects) = &p.scope
+            {
+                add_publication_objects_footprint(state, objects, &mut reads);
+            }
+        }
+        Mutation::AlterPublication(p) => {
+            reads.publications.insert(p.name.clone());
+            match &p.action {
+                crate::_internal::analysis::facts::AlterPublicationActionFact::AddObjects(
+                    objects,
+                )
+                | crate::_internal::analysis::facts::AlterPublicationActionFact::SetObjects(
+                    crate::_internal::analysis::facts::PublicationScope::Explicit(objects),
+                ) => {
+                    add_publication_objects_footprint(state, objects, &mut reads);
+                }
+                _ => {}
+            }
+        }
+        Mutation::DropPublication(_) => {
+            reads.subscriptions.require_all();
+        }
+        Mutation::DropSubscription(s) => {
+            reads.subscriptions.insert(s.name.clone());
+        }
         Mutation::Dml(dml) => {
             reads.relations.insert(dml.target_id.clone());
+            reads.publications.require_all();
+            for (table_id, name) in state.local.constraints.keys() {
+                if table_id == &dml.target_id {
+                    reads.constraints.insert((table_id.clone(), name.clone()));
+                }
+            }
             let can_cascade_or_check_parent_fk = matches!(
                 dml.kind,
                 crate::_internal::analysis::facts::DmlKind::Delete
