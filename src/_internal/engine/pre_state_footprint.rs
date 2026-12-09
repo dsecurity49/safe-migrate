@@ -308,6 +308,10 @@ pub(crate) fn for_mutation(
         }
         Mutation::AlterSequence(alter) => {
             reads.sequences.insert(alter.id.clone());
+            reads.publications.require_all();
+        }
+        Mutation::CreateSequence(_) => {
+            reads.publications.require_all();
         }
         Mutation::DropSequence(drop) => {
             for id in &drop.ids {
@@ -389,7 +393,6 @@ pub(crate) fn for_mutation(
         | Mutation::DropOwned(_)
         | Mutation::CreateExtension(_)
         | Mutation::CreateDomain(_)
-        | Mutation::CreateSequence(_)
         | Mutation::CreateType(_)
         | Mutation::RenameType(_)
         | Mutation::RenameDomain(_)

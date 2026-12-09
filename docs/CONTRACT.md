@@ -1,7 +1,7 @@
 # CLI and Report Contract
 
 This document is the technical specification for safe-migrate v0.15.1's CLI,
-exit codes, JSON schemas, Cache V12 (`12.0` / `12.1` / `12.2`) format, precision
+exit codes, JSON schemas, Cache V12 (`12.0` / `12.1` / `12.2` / `12.3` / `12.4`) format, precision
 boundaries, and GitHub Action guarantees.
 
 ## 1. CLI commands and flags
@@ -127,7 +127,7 @@ Independent `schema_version: 3` document listing every configurable primary
 rule's `id`, `title`, `tier`, `summary`, `recipe`, and `settings` (supported
 TOML keys and effective values).
 
-## 4. Cache V12 (`12.0` / `12.1` / `12.2`) architecture and encryption
+## 4. Cache V12 (`12.0` / `12.1` / `12.2` / `12.3` / `12.4`) architecture and encryption
 
 ### Wire layout
 
@@ -148,9 +148,10 @@ TOML keys and effective values).
        V12.2**, discriminant 13): adds `CacheExtensionV12_2 { on_delete_cascade_fks, on_update_cascade_fks, trigger_timing_events, database_default_tablespace, policy_commands }`.
      - `DbCacheVersioned::V12_3(Box<DbCache>, CacheExtensionV12_1, CacheExtensionV12_2, CacheExtensionV12_3)` (**Cache
        V12.3**, discriminant 14): adds `CacheExtensionV12_3 { policy_columns }`.
+     - `DbCacheVersioned::V12_4(Box<DbCache>, CacheExtensionV12_1, CacheExtensionV12_2, CacheExtensionV12_3, CacheExtensionV12_4)` (**Cache
+       V12.4**, discriminant 15): adds `CacheExtensionV12_4 { capability_bits, publication_rel_columns, logical_replication_slots, subscription_relations, server_timezone_is_utc }`.
      - `V1`–`V11` and trailing bytes are rejected before semantic validation.
-       `sync` writes `V12_3`, while the reader accepts `V12.0`, `V12.1`, `V12.2`,
-       and `V12.3` under major version `12`.
+       `sync` writes `V12_4`, while the reader accepts `V12.0`–`V12.4` under major version `12`.
 
 ### Synchronized catalog evidence
 

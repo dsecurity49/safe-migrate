@@ -1878,13 +1878,54 @@ impl Rule for UnboundedReplicaIdentityFullRule {
         if matches!(rel.replica_identity.as_deref(), Some("f") | Some("FULL")) {
             return Vec::new();
         }
+        if rel.generation > 0 {
+            return Vec::new();
+        }
+        let state = context.state();
+        let pre = context.pre_state();
+        let effective_rows: Option<u64> = if rel.partition_type.is_some() {
+            let children = state.local.graph.partition_descendants(&alter.id);
+            let mut sum = 0u64;
+            let mut any_known = false;
+            for child in children {
+                if let Some(child_rel) = pre.relations.get(&child)
+                    && let Some(r) = child_rel.estimated_rows
+                {
+                    sum = sum.saturating_add(r);
+                    any_known = true;
+                }
+            }
+            if any_known {
+                Some(sum)
+            } else {
+                rel.estimated_rows
+            }
+        } else {
+            rel.estimated_rows
+        };
+        if effective_rows == Some(0) {
+            return Vec::new();
+        }
         let t1 = context.config().rule_tier1_threshold(Self::ID);
         let t2 = context.config().rule_tier2_threshold(Self::ID);
-        let (tier, row_desc) = match rel.estimated_rows {
+        let rows_for_tier = effective_rows.unwrap_or(context.config().default_rows);
+        let (tier, row_desc) = match effective_rows {
             Some(rows) if rows >= t1 => (ViolationTier::Tier1, format!("~{rows} rows")),
             Some(rows) if rows >= t2 => (ViolationTier::Tier2, format!("~{rows} rows")),
             Some(rows) => (ViolationTier::Tier3, format!("~{rows} rows")),
-            None => (ViolationTier::Tier2, "unknown row count".to_string()),
+            None => {
+                let t = if rows_for_tier >= t1 {
+                    ViolationTier::Tier1
+                } else if rows_for_tier >= t2 {
+                    ViolationTier::Tier2
+                } else {
+                    ViolationTier::Tier3
+                };
+                (
+                    t,
+                    format!("unknown row count; assumed ~{rows_for_tier} rows"),
+                )
+            }
         };
         vec![Violation {
             source_range: None,
@@ -1893,7 +1934,7 @@ impl Rule for UnboundedReplicaIdentityFullRule {
             object_name: alter.id.to_string(),
             tier,
             reason: format!(
-                "Setting REPLICA IDENTITY FULL on table '{}' ({}) logs entire before-images (including TOAST) to WAL and can force sequential scans on logical replication subscribers.",
+                "Setting REPLICA IDENTITY FULL on table '{}' ({}) logs entire before-images to WAL (amplifying WAL volume, especially with wide/TOASTed columns) and can force sequential scans on logical replication subscribers.",
                 alter.id, row_desc
             ),
             recipe: Self::RECIPE,
@@ -1940,6 +1981,10 @@ impl Rule for ConcurrentSubscriptionInTransactionRule {
     }
 
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
+        if context.result().is_conflict() && !context.result().is_concurrent_transaction_conflict()
+        {
+            return Vec::new();
+        }
         let state = context.state();
         if !state.in_transaction() {
             return Vec::new();
@@ -1977,13 +2022,10 @@ impl Rule for ConcurrentSubscriptionInTransactionRule {
                     AlterSubscriptionActionFact::Publications { params, .. } => {
                         sub_bool_opt(Some(params), "refresh") != Some(false)
                     }
-                    AlterSubscriptionActionFact::SetOptions(opts) => opts.iter().any(|o| {
-                        o.name.eq_ignore_ascii_case("failover")
-                            || (o.name.eq_ignore_ascii_case("two_phase")
-                                && o.value.as_deref().is_some_and(|v| {
-                                    v.eq_ignore_ascii_case("false") || v.eq_ignore_ascii_case("off")
-                                }))
-                    }),
+                    AlterSubscriptionActionFact::SetOptions(opts) => {
+                        opts.iter().any(|o| o.name.eq_ignore_ascii_case("failover"))
+                            || sub_bool_opt(Some(opts), "two_phase") == Some(false)
+                    }
                     _ => false,
                 };
                 if forbidden {
@@ -2006,11 +2048,12 @@ impl Rule for ConcurrentSubscriptionInTransactionRule {
                 }
             }
             Mutation::DropSubscription(s) => {
-                let has_slot = context
-                    .pre_state()
-                    .subscriptions
-                    .get(&s.name)
-                    .is_some_and(|sub| sub.slot_name.is_some());
+                let has_slot = match context.pre_state().subscriptions.get(&s.name) {
+                    Some(sub) => sub.slot_name.is_some(),
+                    // Without a baseline cache, PostgreSQL creates a slot by default for
+                    // subscriptions unless explicitly detached with `slot_name = NONE`.
+                    None => !state.baseline_is_available(),
+                };
                 if has_slot {
                     vec![Violation {
                         source_range: None,
@@ -2075,18 +2118,21 @@ impl Rule for SubscriptionUncoordinatedTeardownRule {
         if !any_present {
             return None;
         }
-        let has_local_sub = pre
-            .subscriptions
-            .values()
-            .any(|sub| p.names.iter().any(|n| sub.publications.contains(n)));
-        if !has_local_sub && (state.capability_bits & CAPABILITY_LOGICAL_SLOTS) == 0 {
+        let any_unmatched_baseline_pub = p.names.iter().any(|n| {
+            pre.publications.get(n).is_some_and(|ps| ps.generation == 0)
+                && !pre
+                    .subscriptions
+                    .values()
+                    .any(|sub| sub.publications.contains(n))
+        });
+        if any_unmatched_baseline_pub && (state.capability_bits & CAPABILITY_LOGICAL_SLOTS) == 0 {
             return Some(EvidenceCode::CatalogCoverageIncomplete);
         }
         None
     }
 
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
-        if context.result().is_noop() {
+        if context.result().is_noop() || context.result().is_conflict() {
             return Vec::new();
         }
         let Mutation::DropPublication(p) = context.mutation() else {
@@ -2095,11 +2141,16 @@ impl Rule for SubscriptionUncoordinatedTeardownRule {
         let state = context.state();
         let pre = context.pre_state();
         let mut out = Vec::new();
-        let has_logical_slots = !state.logical_replication_slots.is_empty();
+        let active_pgoutput_slots: Vec<&str> = state
+            .logical_replication_slots
+            .iter()
+            .filter(|s| s.plugin == "pgoutput" && !s.temporary && s.active)
+            .map(|s| s.slot_name.as_str())
+            .collect();
         for pub_name in &p.names {
-            if !pre.publications.contains_key(pub_name) {
+            let Some(pub_state) = pre.publications.get(pub_name) else {
                 continue;
-            }
+            };
             let local_subs: Vec<&str> = pre
                 .subscriptions
                 .values()
@@ -2112,7 +2163,8 @@ impl Rule for SubscriptionUncoordinatedTeardownRule {
                 .flat_map(|rels| rels.iter())
                 .filter(|rel| rel.state != "r")
                 .count();
-            if !local_subs.is_empty() || has_logical_slots {
+            let has_external_slots = pub_state.generation == 0 && !active_pgoutput_slots.is_empty();
+            if !local_subs.is_empty() || has_external_slots {
                 let mut detail_parts = Vec::new();
                 if !local_subs.is_empty() {
                     if syncing_rel_count > 0 {
@@ -2126,15 +2178,10 @@ impl Rule for SubscriptionUncoordinatedTeardownRule {
                             .push(format!("local subscription(s): {}", local_subs.join(", ")));
                     }
                 }
-                if has_logical_slots {
-                    let slot_names: Vec<&str> = state
-                        .logical_replication_slots
-                        .iter()
-                        .map(|s| s.slot_name.as_str())
-                        .collect();
+                if has_external_slots {
                     detail_parts.push(format!(
-                        "active/present logical slot(s): {}",
-                        slot_names.join(", ")
+                        "active pgoutput logical slot(s): {}",
+                        active_pgoutput_slots.join(", ")
                     ));
                 }
                 out.push(Violation {
@@ -2204,8 +2251,12 @@ impl UnreplicatedSequenceWarningRule {
             PublicationScope::Explicit(objects) => {
                 for obj in objects {
                     match obj {
-                        PublicationObjectFact::Table { name, .. } => {
-                            tables.push(state.resolve_relation_id(name));
+                        PublicationObjectFact::Table { name, only, .. } => {
+                            let tid = state.resolve_relation_id(name);
+                            tables.push(tid.clone());
+                            if !*only {
+                                tables.extend(state.local.graph.partition_descendants(&tid));
+                            }
                         }
                         PublicationObjectFact::SchemaTables { schema, .. } => {
                             for (tid, rel) in &pre.relations {
@@ -2275,12 +2326,117 @@ impl Rule for UnreplicatedSequenceWarningRule {
     }
 
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
+        if context.result().is_conflict() {
+            return Vec::new();
+        }
         let state = context.state();
         if state.pg_version().conservative_num() >= 190_000 {
             return Vec::new();
         }
         let pre = context.pre_state();
         match context.mutation() {
+            Mutation::CreateTable(ct) => {
+                if ct.persistence
+                    != crate::_internal::analysis::mutations::PersistenceMutation::Permanent
+                {
+                    return Vec::new();
+                }
+                let seq_cols: Vec<&str> = ct
+                    .columns
+                    .iter()
+                    .filter(|c| {
+                        c.identity_sequence.is_some()
+                            || matches!(
+                                c.ty.as_deref()
+                                    .unwrap_or("")
+                                    .trim()
+                                    .to_ascii_lowercase()
+                                    .as_str(),
+                                "serial"
+                                    | "serial4"
+                                    | "bigserial"
+                                    | "serial8"
+                                    | "smallserial"
+                                    | "serial2"
+                            )
+                    })
+                    .map(|c| c.name.as_str())
+                    .collect();
+                if seq_cols.is_empty() {
+                    return Vec::new();
+                }
+                let check_tid = ct.partition_of.as_ref().unwrap_or(&ct.id);
+                if table_publications(state, pre, check_tid).is_empty() {
+                    return Vec::new();
+                }
+                seq_cols
+                    .into_iter()
+                    .map(|col_name| Violation {
+                        source_range: None,
+                        rule_id: Self::ID,
+                        object_kind: ObjectKind::Table,
+                        object_name: format!("{}.{}", ct.id, col_name),
+                        tier: ViolationTier::Tier2,
+                        reason: format!(
+                            "Sequence backing '{}.{}' on published table '{}' is not synchronized by PostgreSQL logical replication.",
+                            ct.id, col_name, ct.id
+                        ),
+                        recipe: Self::RECIPE,
+                        dedup_key: Some(format!("{}_{}_{}", Self::ID, ct.id, col_name)),
+                        sql: None,
+                    })
+                    .collect()
+            }
+            Mutation::CreateSequence(cs) => {
+                let Some((ref tid, ref col_name)) = cs.owned_by else {
+                    return Vec::new();
+                };
+                if table_publications(state, pre, tid).is_empty() {
+                    return Vec::new();
+                }
+                vec![Violation {
+                    source_range: None,
+                    rule_id: Self::ID,
+                    object_kind: ObjectKind::Sequence,
+                    object_name: cs.id.to_string(),
+                    tier: ViolationTier::Tier2,
+                    reason: format!(
+                        "Sequence '{}' owned by published table '{}.{}' is not synchronized by PostgreSQL logical replication.",
+                        cs.id, tid, col_name
+                    ),
+                    recipe: Self::RECIPE,
+                    dedup_key: Some(format!("{}_{}", Self::ID, cs.id)),
+                    sql: None,
+                }]
+            }
+            Mutation::AlterSequence(alter) => {
+                let owned = alter.options.iter().rev().find_map(|opt| match opt {
+                    crate::_internal::analysis::mutations::SequenceOptionMutation::OwnedBy(o) => {
+                        o.as_ref()
+                    }
+                    _ => None,
+                });
+                let Some((tid, col_name)) = owned else {
+                    return Vec::new();
+                };
+                if table_publications(state, pre, tid).is_empty() {
+                    return Vec::new();
+                }
+                vec![Violation {
+                    source_range: None,
+                    rule_id: Self::ID,
+                    object_kind: ObjectKind::Sequence,
+                    object_name: alter.id.to_string(),
+                    tier: ViolationTier::Tier2,
+                    reason: format!(
+                        "Sequence '{}' owned by published table '{}.{}' is not synchronized by PostgreSQL logical replication.",
+                        alter.id, tid, col_name
+                    ),
+                    recipe: Self::RECIPE,
+                    dedup_key: Some(format!("{}_{}", Self::ID, alter.id)),
+                    sql: None,
+                }]
+            }
             Mutation::AlterTable(alter) => {
                 let Some(rel) = pre.relations.get(&alter.id) else {
                     return Vec::new();
@@ -2933,7 +3089,7 @@ mod tests {
                 owner: None,
                 scope: PublicationScope::AllTables { except: vec![] },
                 params: vec![],
-                generation: 1,
+                generation: 0,
             },
         );
         cache
@@ -3486,7 +3642,8 @@ mod tests {
             "id".to_string(),
             crate::_internal::model::relation::IdentityGeneration::Always,
         );
-        let plain = make_table("public", "ledger", &[("id", "bigint")], 100);
+        let mut plain = make_table("public", "ledger", &[("id", "bigint")], 100);
+        plain.columns[0].is_nullable = false;
         cache.relations.insert(perm.id.clone(), perm);
         cache.relations.insert(unlogged.id.clone(), unlogged);
         cache.relations.insert(plain.id.clone(), plain);
