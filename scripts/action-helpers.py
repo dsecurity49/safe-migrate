@@ -5,6 +5,7 @@ Handles NUL-delimited git diff scoping (`changed-only`), bounded durable
 artifact restore on cache miss, and SLSA build-provenance attestation checks.
 """
 
+import base64
 import io
 import json
 import os
@@ -81,6 +82,30 @@ def _commit_exists(sha: str) -> bool:
     )
 
 
+def _git_fetch_env() -> dict:
+    """Build child environment for git fetch, supplying GITHUB_TOKEN in-memory when needed."""
+    env = dict(os.environ)
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    token = env.get("GITHUB_TOKEN", "")
+    if not token:
+        return env
+    server_url = env.get("GITHUB_SERVER_URL", "https://github.com").rstrip("/")
+    header_key = f"http.{server_url}/.extraheader"
+    existing = subprocess.run(
+        ["git", "config", "--get", header_key],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        check=False,
+    )
+    if existing.returncode == 0 and existing.stdout.strip():
+        return env
+    basic = base64.b64encode(f"x-access-token:{token}".encode("utf-8")).decode("ascii")
+    env["GIT_CONFIG_COUNT"] = "1"
+    env["GIT_CONFIG_KEY_0"] = header_key
+    env["GIT_CONFIG_VALUE_0"] = f"AUTHORIZATION: basic {basic}"
+    return env
+
+
 def _ensure_merge_base(base_sha: str, head_sha: str) -> bool:
     """Ensure git can compute merge-base between base_sha and head_sha."""
     if (
@@ -95,12 +120,14 @@ def _ensure_merge_base(base_sha: str, head_sha: str) -> bool:
         return True
 
     # Shallow checkout (fetch-depth: 1): fetch missing base/head commits and deepen both.
+    fetch_env = _git_fetch_env()
     for sha in (base_sha, head_sha):
         if not _commit_exists(sha):
             subprocess.run(
                 ["git", "fetch", "--no-tags", "--depth=1", "origin", sha],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
+                env=fetch_env,
                 check=False,
             )
 
@@ -120,6 +147,7 @@ def _ensure_merge_base(base_sha: str, head_sha: str) -> bool:
                 ["git", "fetch", "--no-tags", f"--deepen={deepen}", "origin", sha],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
+                env=fetch_env,
                 check=False,
             )
     return (
@@ -143,14 +171,15 @@ def cmd_resolve_diff(argv: list) -> int:
       3 -> zero SQL files changed (wrote clean 0-finding JSON & Markdown reports)
       4 -> merge-base unavailable; caller should fail closed to full-chain lint
     """
-    if len(argv) != 7:
+    if len(argv) not in (7, 8):
         print(
-            "usage: action-helpers.py resolve-diff <base-sha> <head-sha> <input-path> <out-nul> <json-report> <md-report>",
+            "usage: action-helpers.py resolve-diff <base-sha> <head-sha> <input-path> <out-nul> <json-report> <md-report> [baseline-status]",
             file=sys.stderr,
         )
         return 1
 
     base_sha, head_sha, input_path, out_nul, json_report, md_report = argv[1:7]
+    baseline_status = argv[7] if len(argv) == 8 else "available"
     if not SHA40_RE.match(base_sha) or not SHA40_RE.match(head_sha):
         print(
             f"changed-only requires 40-character hexadecimal base/head SHAs; got base={base_sha!r}, head={head_sha!r}",
@@ -216,7 +245,7 @@ def cmd_resolve_diff(argv: list) -> int:
         if len(parts) < 5:
             print(f"Malformed git diff --raw entry: {meta!r}", file=sys.stderr)
             return 1
-        new_mode, status = parts[1], parts[4]
+        new_mode, old_oid, new_oid, status = parts[1], parts[2], parts[3], parts[4]
 
         if new_mode in ("120000", "160000"):
             print(
@@ -232,6 +261,9 @@ def cmd_resolve_diff(argv: list) -> int:
         if status_code == "A":
             lint_files.append(rel_path)
         elif status_code == "M":
+            if old_oid == new_oid and new_mode in ("100644", "100755"):
+                # Mode-only change (e.g. chmod +x); SQL bytes are unchanged.
+                continue
             if _is_repeatable_migration(rel_path):
                 lint_files.append(rel_path)
             else:
@@ -296,6 +328,7 @@ def cmd_resolve_diff(argv: list) -> int:
             rules=rules,
             violations=violations,
             markdown_body="\n".join(lines),
+            baseline_status=baseline_status,
         )
         return 2
 
@@ -312,6 +345,7 @@ def cmd_resolve_diff(argv: list) -> int:
             rules={},
             violations=[],
             markdown_body=md,
+            baseline_status=baseline_status,
         )
         return 3
 
@@ -409,6 +443,25 @@ def cmd_restore_artifact(argv: list) -> int:
         )
         return 1
 
+    api_headers = {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+        "User-Agent": "safe-migrate-action",
+    }
+
+    if not default_branch:
+        repo_req = urllib.request.Request(f"{api_url}/repos/{repo}", headers=api_headers)
+        try:
+            with urllib.request.urlopen(repo_req, timeout=30) as resp:
+                repo_meta = json.loads(resp.read().decode("utf-8"))
+            default_branch = repo_meta.get("default_branch") or ""
+        except Exception as err:
+            print(f"Failed to resolve repository default branch: {err}", file=sys.stderr)
+            return 1
+        if not default_branch:
+            return 1
+
     query = urllib.parse.urlencode({"name": artifact_name, "per_page": "100"})
     list_url = f"{api_url}/repos/{repo}/actions/artifacts?{query}"
     req = urllib.request.Request(
@@ -450,6 +503,8 @@ def cmd_restore_artifact(argv: list) -> int:
         if wf.get("head_branch") != default_branch:
             continue
         if str(wf.get("repository_id", "")) != str(repo_id):
+            continue
+        if str(wf.get("head_repository_id", "")) != str(repo_id):
             continue
         candidates.append(artifact)
 

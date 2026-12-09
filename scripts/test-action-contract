@@ -261,6 +261,20 @@ PY
   sym_exit=$?
   set -e
   test "$sym_exit" -eq 1
+
+  # Diff case 6: mode-only chmod +x on existing migration -> exit 3 (not modified)
+  git checkout -q -b pr-chmod "$base_sha"
+  chmod +x migrations/001_init.sql
+  git add migrations/001_init.sql
+  git commit -q -m "chmod only"
+  chmod_sha=$(git rev-parse HEAD)
+  set +e
+  python3 "$helpers" resolve-diff "$base_sha" "$chmod_sha" migrations     "$tmp_dir/chmod.nul" "$tmp_dir/chmod.json" "$tmp_dir/chmod.md" unavailable
+  chmod_exit=$?
+  set -e
+  test "$chmod_exit" -eq 3
+  grep -Fq '"status": "unavailable"' "$tmp_dir/chmod.json"
+  python3 "$repo_root/live_tests/report_schema.py" "$tmp_dir/chmod.json"
 )
 
 # Test bounded zip extraction & attestation verification in action-helpers.py
@@ -317,6 +331,83 @@ with open(attest_ok, "w", encoding="utf-8") as fh:
 assert mod.cmd_verify_attestation(["action-helpers.py", sha, attest_ok]) == 0
 assert mod.cmd_verify_attestation(["action-helpers.py", "b" * 40, attest_ok]) == 1
 assert mod.cmd_verify_attestation(["action-helpers.py", sha, attest_ok, "9999999999"]) == 1
+
+# restore-artifact: reject fork PR artifact on head_branch=main (head_repository_id mismatch)
+# and resolve empty default_branch via /repos/{repo}
+import http.server, threading
+
+valid_zip = make_zip([("baseline-v12.cache", b"SMENC001fromdefault", 0o100644)])
+fork_zip = make_zip([("baseline-v12.cache", b"SMENC001fromfork!!", 0o100644)])
+
+class MockGitHub(http.server.BaseHTTPRequestHandler):
+    def log_message(self, format, *args):
+        pass
+    def do_GET(self):
+        host = f"http://127.0.0.1:{self.server.server_port}"
+        if self.path == "/repos/org/repo":
+            body = json.dumps({"default_branch": "main"}).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(body)
+        elif self.path.startswith("/repos/org/repo/actions/artifacts"):
+            body = json.dumps({
+                "artifacts": [
+                    {
+                        "name": "safe-migrate-baseline-default",
+                        "expired": False,
+                        "created_at": "2026-12-09T12:00:00Z",
+                        "archive_download_url": f"{host}/download/fork.zip",
+                        "workflow_run": {
+                            "repository_id": 42,
+                            "head_repository_id": 9999,
+                            "head_branch": "main",
+                        },
+                    },
+                    {
+                        "name": "safe-migrate-baseline-default",
+                        "expired": False,
+                        "created_at": "2026-12-09T11:00:00Z",
+                        "archive_download_url": f"{host}/download/legit.zip",
+                        "workflow_run": {
+                            "repository_id": 42,
+                            "head_repository_id": 42,
+                            "head_branch": "main",
+                        },
+                    },
+                ]
+            }).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(body)
+        elif self.path == "/download/legit.zip":
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(valid_zip)
+        elif self.path == "/download/fork.zip":
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(fork_zip)
+        else:
+            self.send_response(404)
+            self.end_headers()
+
+server = http.server.HTTPServer(("127.0.0.1", 0), MockGitHub)
+thread = threading.Thread(target=server.serve_forever, daemon=True)
+thread.start()
+try:
+    os.environ["GITHUB_TOKEN"] = "test-token-value"
+    os.environ["GITHUB_API_URL"] = f"http://127.0.0.1:{server.server_port}"
+    restored_from_api = os.path.join(tmp, "restored-api.cache")
+    rc = mod.cmd_restore_artifact([
+        "action-helpers.py", "org/repo", "42", "", "safe-migrate-baseline-default", restored_from_api
+    ])
+    assert rc == 0, f"expected 0, got {rc}"
+    assert open(restored_from_api, "rb").read() == b"SMENC001fromdefault"
+finally:
+    server.shutdown()
+    server.server_close()
 PY
 
 grep -A4 '^  sync:$' "$manifest" | grep -F 'default: "false"' >/dev/null
@@ -380,7 +471,7 @@ if python3 "$report_contract" "$stale_manifest" "$schema" >/dev/null 2>&1; then
   exit 1
 fi
 grep -F 'actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0' "$manifest" >/dev/null
-grep -F 'env -u DATABASE_URL' "$manifest" >/dev/null
+grep -F 'env -u DATABASE_URL -u GITHUB_TOKEN' "$manifest" >/dev/null
 grep -F "printf '::add-mask::%s\\n'" "$manifest" >/dev/null
 grep -F 'analysis-mode=${analysis_mode}' "$manifest" >/dev/null
 grep -F -- 'command+=(--cache "$RESOLVED_CACHE" --config "$config_path" --no-auto-sync)' "$manifest" >/dev/null

@@ -71,6 +71,19 @@ validate_relative_repo_path() {
     done
 }
 
+git_fetch_shallow() {
+    refspec=$1
+    server_url=${GITHUB_SERVER_URL:-https://github.com}
+    server_url=${server_url%/}
+    header_key="http.${server_url}/.extraheader"
+    if [ -n "${GITHUB_TOKEN:-}" ] &&         ! git config --get "$header_key" >/dev/null 2>&1; then
+        basic_auth=$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 | tr -d '\r\n')
+        GIT_TERMINAL_PROMPT=0         GIT_CONFIG_COUNT=1         GIT_CONFIG_KEY_0="$header_key"         GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${basic_auth}"             git fetch --no-tags --depth=1 origin "$refspec" >/dev/null 2>&1 || true
+    else
+        GIT_TERMINAL_PROMPT=0             git fetch --no-tags --depth=1 origin "$refspec" >/dev/null 2>&1 || true
+    fi
+}
+
 command=${1-}
 case "$command" in
     validate)
@@ -269,19 +282,19 @@ case "$command" in
 
         if ! commit_sha=$(git rev-parse --verify --end-of-options "${config_ref}^{commit}" 2>/dev/null); then
             if printf '%s\n' "$config_ref" | grep -Eq '^[0-9a-f]{40}$'; then
-                git fetch --no-tags --depth=1 origin "$config_ref" >/dev/null 2>&1 || true
+                git_fetch_shallow "$config_ref"
             else
                 case "$config_ref" in
                     origin/*)
                         branch_name=${config_ref#origin/}
                         if [ -n "$branch_name" ]; then
-                            git fetch --no-tags --depth=1 origin "refs/heads/${branch_name}:refs/remotes/origin/${branch_name}" >/dev/null 2>&1 || true
+                            git_fetch_shallow "refs/heads/${branch_name}:refs/remotes/origin/${branch_name}"
                         fi
                         ;;
                     refs/remotes/origin/*)
                         branch_name=${config_ref#refs/remotes/origin/}
                         if [ -n "$branch_name" ]; then
-                            git fetch --no-tags --depth=1 origin "refs/heads/${branch_name}:refs/remotes/origin/${branch_name}" >/dev/null 2>&1 || true
+                            git_fetch_shallow "refs/heads/${branch_name}:refs/remotes/origin/${branch_name}"
                         fi
                         ;;
                 esac
