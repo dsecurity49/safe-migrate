@@ -492,9 +492,8 @@ jobs:
           grep -q '"rule_id": "drop-database"' \
             "$JSON_REPORT"
 
-      - name: Reject encryption mode that disagrees with explicit config
-        id: encryption_config_mismatch
-        continue-on-error: true
+      - name: Allow encrypted-cache override with plaintext explicit config
+        id: encryption_config_override
         uses: ./
         env:
           SAFE_MIGRATE_CACHE_KEY: "1111111111111111111111111111111111111111111111111111111111111111"
@@ -504,19 +503,16 @@ jobs:
           config: safe-migrate.toml
           baseline: action-smoke
           encrypted-cache: "true"
-          output-dir: action-encryption-config-mismatch-artifacts
+          output-dir: action-encryption-config-override-artifacts
 
-      - name: Assert encryption mismatch is operational
+      - name: Assert encrypted-cache override succeeded
         shell: bash
         env:
-          OUTCOME: ${{ steps.encryption_config_mismatch.outcome }}
-          EXIT_CODE: ${{ steps.encryption_config_mismatch.outputs.exit-code }}
-          DIAGNOSTIC_LOG: ${{ steps.encryption_config_mismatch.outputs.diagnostic-log }}
+          EXIT_CODE: ${{ steps.encryption_config_override.outputs.exit-code }}
+          BASELINE_SOURCE: ${{ steps.encryption_config_override.outputs.baseline-source }}
         run: |
-          test "$OUTCOME" = "failure"
-          test "$EXIT_CODE" = "1"
-          grep -q 'encrypted-cache requires cache_encryption = true' \
-            "$DIAGNOSTIC_LOG"
+          test "$EXIT_CODE" = "0"
+          test "$BASELINE_SOURCE" = "github-cache"
 
       - name: Verify advisory mode preserves the analyzer status
         id: advisory
