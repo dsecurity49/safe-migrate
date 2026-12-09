@@ -93,7 +93,8 @@ impl Rule for BlockingConstraintRule {
                     | AlterTableActionMutation::ValidateConstraint { .. }
                     | AlterTableActionMutation::AddColumn {
                         not_null: true,
-                        generation: crate::_internal::analysis::facts::ColumnGeneration::GeneratedVirtual,
+                        generation:
+                            crate::_internal::analysis::facts::ColumnGeneration::GeneratedVirtual,
                         ..
                     }
                     | AlterTableActionMutation::AlterConstraint {
@@ -416,7 +417,8 @@ impl Rule for BlockingConstraintRule {
                 AlterTableActionMutation::AddColumn {
                     name,
                     not_null: true,
-                    generation: crate::_internal::analysis::facts::ColumnGeneration::GeneratedVirtual,
+                    generation:
+                        crate::_internal::analysis::facts::ColumnGeneration::GeneratedVirtual,
                     ..
                 } => {
                     let mut reason = format!(

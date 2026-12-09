@@ -588,3 +588,105 @@ fn f016_psql_meta_commands_rejected_as_syntax_error() {
         "String literal containing \\set must parse cleanly: {ok:?}"
     );
 }
+
+#[test]
+fn bench_zero_row_and_brand_new_tables_suppress_index_and_volatile_noise() {
+    let engine = setup_engine();
+    let mut empty_rel = make_table("t_0", Some(0), vec![make_col("id", "int", false)]);
+    empty_rel.last_analyze = Some("2026-12-09T00:00:00Z".to_string());
+    let mut state = large_table_state(180_000, empty_rel);
+
+    // C1-01: CREATE INDEX on confirmed 0-row baseline table suppresses require-concurrent-index.
+    let v_idx = engine
+        .analyze(
+            "SET lock_timeout = '5s'; CREATE INDEX idx_t0_id ON public.t_0 (id);",
+            &mut state.clone(),
+        )
+        .unwrap();
+    assert!(
+        !v_idx
+            .iter()
+            .any(|v| v.rule_id == "require-concurrent-index"),
+        "0-row baseline table must not emit require-concurrent-index: {v_idx:?}"
+    );
+
+    // C1-03: Volatile DEFAULT ADD COLUMN on confirmed 0-row table suppresses size-aware-add-column.
+    let v_vol = engine
+        .analyze(
+            "SET lock_timeout = '5s'; ALTER TABLE public.t_0 ADD COLUMN token uuid DEFAULT gen_random_uuid();",
+            &mut state.clone(),
+        )
+        .unwrap();
+    assert!(
+        !v_vol.iter().any(|v| v.rule_id == "size-aware-add-column"),
+        "0-row baseline table must not emit size-aware-add-column for volatile default: {v_vol:?}"
+    );
+
+    // C4-06: CREATE TABLE + CREATE INDEX on brand-new table in same file suppresses require-concurrent-index.
+    let v_new = engine
+        .analyze(
+            "SET lock_timeout = '5s'; CREATE TABLE public.fresh_t (id int); CREATE INDEX idx_fresh_id ON public.fresh_t (id);",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        !v_new
+            .iter()
+            .any(|v| v.rule_id == "require-concurrent-index"),
+        "Brand-new table in same migration must not emit require-concurrent-index: {v_new:?}"
+    );
+}
+
+#[test]
+fn bench_c7_rls_always_true_policies_are_tier1_halt() {
+    let engine = setup_engine();
+    let mut state = setup_state();
+
+    engine
+        .analyze(
+            "
+            CREATE TABLE public.tenant_rows (id int, owner text);
+            ALTER TABLE public.tenant_rows ENABLE ROW LEVEL SECURITY;
+            ",
+            &mut state,
+        )
+        .unwrap();
+
+    for sql in [
+        "CREATE POLICY p_true ON public.tenant_rows FOR SELECT USING (true);",
+        "CREATE POLICY p_taut ON public.tenant_rows FOR SELECT USING (1 = 1);",
+    ] {
+        let v = engine.analyze(sql, &mut state.clone()).unwrap();
+        assert!(
+            v.iter()
+                .any(|x| x.rule_id == "overbroad-grant" && x.tier == ViolationTier::Tier1),
+            "Always-true permissive RLS policy `{sql}` must be Tier1 HALT: {v:?}"
+        );
+    }
+}
+
+#[test]
+fn bench_c9_01_attach_non_empty_partition_without_check_flags_warning() {
+    let engine = setup_engine();
+    let mut parent = make_table("events_p", Some(0), vec![make_col("id", "int", false)]);
+    parent.partition_type = Some("RANGE".to_string());
+    parent.partition_keys = vec![("id".to_string(), "int".to_string())];
+    let child = make_table("events_cand", Some(500), vec![make_col("id", "int", false)]);
+
+    let mut cache = synced_cache();
+    cache.pg_version_num = Some(180_000);
+    cache.relations.insert(parent.id.clone(), parent);
+    cache.relations.insert(child.id.clone(), child);
+    let mut state = AnalysisState::new(cache);
+
+    let v = engine
+        .analyze(
+            "SET lock_timeout = '5s'; ALTER TABLE public.events_p ATTACH PARTITION public.events_cand FOR VALUES FROM (0) TO (1000);",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        v.iter().any(|x| x.rule_id == "blocking-partition-mutation"),
+        "Non-empty ATTACH PARTITION without CHECK constraint must flag blocking-partition-mutation: {v:?}"
+    );
+}

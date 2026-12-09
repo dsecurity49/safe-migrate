@@ -86,7 +86,7 @@ impl Rule for OverbroadGrantRule {
                     rule_id: self.id(),
                     object_kind: ObjectKind::Table,
                     object_name: create_pol.table.to_string(),
-                    tier: ViolationTier::Tier2,
+                    tier: ViolationTier::Tier1,
                     reason: format!(
                         "Creating permissive RLS policy '{}' on {} with always-true {} grants unconditional access to targeted roles",
                         create_pol.name, create_pol.table, clause
@@ -132,7 +132,7 @@ impl Rule for OverbroadGrantRule {
                             rule_id: self.id(),
                             object_kind: ObjectKind::Table,
                             object_name: alter_pol.table.to_string(),
-                            tier: ViolationTier::Tier2,
+                            tier: ViolationTier::Tier1,
                             reason: format!(
                                 "Altering RLS policy '{}' on {} to always-true {} widens access unconditionally for targeted roles",
                                 alter_pol.name, alter_pol.table, clause

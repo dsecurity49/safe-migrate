@@ -321,7 +321,9 @@ impl Rule for SizeAwareAddColumnRule {
                 if has_wide_columns && tier != ViolationTier::Tier1 {
                     tier = ViolationTier::Tier1;
                 }
-                if is_serial && !is_volatile && tier == ViolationTier::Tier3 {
+                if (is_volatile && !is_domain_with_check && !is_stale && rows == 0)
+                    || (is_serial && !is_volatile && tier == ViolationTier::Tier3)
+                {
                     return violations;
                 }
 

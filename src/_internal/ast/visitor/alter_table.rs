@@ -915,9 +915,9 @@ impl AstVisitor {
                     } else if let Some(node) = el.as_node() {
                         !ast::UsingExpr::can_cast(node.kind())
                             && (ast::Collate::can_cast(node.kind())
-                                || node.descendants_with_tokens().any(|d| {
-                                    d.kind() == squawk_syntax::SyntaxKind::COLLATE_KW
-                                }))
+                                || node
+                                    .descendants_with_tokens()
+                                    .any(|d| d.kind() == squawk_syntax::SyntaxKind::COLLATE_KW))
                     } else {
                         false
                     }

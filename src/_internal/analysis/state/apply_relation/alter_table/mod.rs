@@ -708,9 +708,10 @@ impl AnalysisState {
                 for ((table_id, _), constraint) in &self.local.constraints {
                     if table_id == &alter.id
                         && constraint.kind == ConstraintKind::Exclusion
-                        && constraint.definition.as_deref().is_some_and(|def| {
-                            def.contains("&&") && def.contains(column.as_str())
-                        })
+                        && constraint
+                            .definition
+                            .as_deref()
+                            .is_some_and(|def| def.contains("&&") && def.contains(column.as_str()))
                     {
                         return MutationResult::conflict(format!(
                             "operator does not exist: {ty} && {ty} (required by exclusion constraint \"{}\")",

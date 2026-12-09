@@ -1630,14 +1630,11 @@ mod state_machine_guards_tests {
             "PG18 NOT VALID NOT NULL must leave column nullable until validated"
         );
         assert!(
-            st_auto
-                .local
-                .constraints
-                .iter()
-                .any(|((tbl, name), c)| tbl == &ObjectId::new("public", "t_nn_auto")
-                    && name != "t_nn_auto_label_not_null"
-                    && c.kind == crate::_internal::model::constraint::ConstraintKind::NotNull
-                    && !c.validated),
+            st_auto.local.constraints.iter().any(|((tbl, name), c)| tbl
+                == &ObjectId::new("public", "t_nn_auto")
+                && name != "t_nn_auto_label_not_null"
+                && c.kind == crate::_internal::model::constraint::ConstraintKind::NotNull
+                && !c.validated),
             "dropping the CHECK constraint must not remove the collision-avoided NOT NULL constraint"
         );
 

@@ -96,8 +96,12 @@ impl AstVisitor {
         let roles = Self::extract_policy_roles(node.policy_roles());
         let using_expr = node.using_expr_clause().and_then(|u| u.expr());
         let check_expr = node.with_check_expr_clause().and_then(|c| c.expr());
-        let using_always_true = using_expr.as_ref().is_some_and(Self::is_trivial_always_true);
-        let check_always_true = check_expr.as_ref().is_some_and(Self::is_trivial_always_true);
+        let using_always_true = using_expr
+            .as_ref()
+            .is_some_and(Self::is_trivial_always_true);
+        let check_always_true = check_expr
+            .as_ref()
+            .is_some_and(Self::is_trivial_always_true);
         let using_columns = Self::extract_policy_expr_columns(using_expr, &table);
         let check_columns = Self::extract_policy_expr_columns(check_expr, &table);
 
@@ -165,8 +169,12 @@ impl AstVisitor {
                     let trimmed = text.trim().trim_matches(|c| c == '(' || c == ')').trim();
                     trimmed.eq_ignore_ascii_case("false")
                 });
-                let using_always_true = using_expr.as_ref().is_some_and(Self::is_trivial_always_true);
-                let check_always_true = check_expr.as_ref().is_some_and(Self::is_trivial_always_true);
+                let using_always_true = using_expr
+                    .as_ref()
+                    .is_some_and(Self::is_trivial_always_true);
+                let check_always_true = check_expr
+                    .as_ref()
+                    .is_some_and(Self::is_trivial_always_true);
                 let using_columns = Self::extract_policy_expr_columns(using_expr, &table);
                 let check_columns = Self::extract_policy_expr_columns(check_expr, &table);
                 crate::_internal::analysis::facts::AlterPolicyActionFact::AlterOptions {
