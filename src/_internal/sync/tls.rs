@@ -4,8 +4,12 @@
 //! Unix-socket connections backwards compatible with `NoTls`.
 
 use anyhow::{Context, Result};
-use rustls::RootCertStore;
-use rustls::pki_types::{CertificateDer, pem::PemObject};
+use rustls::client::WebPkiServerVerifier;
+use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+use rustls::pki_types::{CertificateDer, ServerName, UnixTime, pem::PemObject};
+use rustls::{
+    CertificateError, DigitallySignedStruct, Error as RustlsError, RootCertStore, SignatureScheme,
+};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio_postgres_rustls::MakeRustlsConnect;
@@ -62,9 +66,10 @@ pub(crate) fn extract_tls_options(db_url: &str) -> Result<(Zeroizing<String>, Pa
 }
 
 fn extract_uri_tls_options(uri: &str) -> Result<(Zeroizing<String>, ParsedTlsOptions)> {
-    let Some((base, query)) = uri.split_once('?') else {
+    let Some((base, raw_query)) = uri.split_once('?') else {
         return Ok((Zeroizing::new(uri.to_string()), ParsedTlsOptions::default()));
     };
+    let query = raw_query.split('#').next().unwrap_or(raw_query);
 
     let mut options = ParsedTlsOptions::default();
     let mut kept_params: Vec<String> = Vec::new();
@@ -222,13 +227,11 @@ fn hex_nibble(b: u8) -> Option<u8> {
     }
 }
 
-/// Builds a `MakeRustlsConnect` backed by `ring` and trusted root certificates
-/// (explicit `sslrootcert` PEM bundle when specified, otherwise `webpki-roots`
-/// combined with the operating system's native root store).
-pub(crate) fn build_rustls_connector(sslrootcert: Option<&Path>) -> Result<MakeRustlsConnect> {
+fn load_root_store(sslrootcert: Option<&Path>) -> Result<RootCertStore> {
     let mut root_store = RootCertStore::empty();
+    let use_system = sslrootcert.is_none_or(|p| p == Path::new("system"));
 
-    if let Some(cert_path) = sslrootcert {
+    if !use_system && let Some(cert_path) = sslrootcert {
         let certs = CertificateDer::pem_file_iter(cert_path)
             .with_context(|| format!("Failed to open sslrootcert file: {}", cert_path.display()))?;
         let mut loaded = 0usize;
@@ -258,14 +261,161 @@ pub(crate) fn build_rustls_connector(sslrootcert: Option<&Path>) -> Result<MakeR
         }
     }
 
+    Ok(root_store)
+}
+
+/// Verifies CA chain, expiry, EKU, and handshake signatures via `WebPkiServerVerifier`,
+/// ignoring only server hostname mismatch (`sslmode=verify-ca`).
+#[derive(Debug)]
+struct VerifyCaOnlyVerifier {
+    inner: Arc<WebPkiServerVerifier>,
+}
+
+impl ServerCertVerifier for VerifyCaOnlyVerifier {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        intermediates: &[CertificateDer<'_>],
+        server_name: &ServerName<'_>,
+        ocsp_response: &[u8],
+        now: UnixTime,
+    ) -> std::result::Result<ServerCertVerified, RustlsError> {
+        match self.inner.verify_server_cert(
+            end_entity,
+            intermediates,
+            server_name,
+            ocsp_response,
+            now,
+        ) {
+            Ok(verified) => Ok(verified),
+            Err(RustlsError::InvalidCertificate(
+                CertificateError::NotValidForName | CertificateError::NotValidForNameContext { .. },
+            )) => Ok(ServerCertVerified::assertion()),
+            Err(err) => Err(err),
+        }
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> std::result::Result<HandshakeSignatureValid, RustlsError> {
+        self.inner.verify_tls12_signature(message, cert, dss)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> std::result::Result<HandshakeSignatureValid, RustlsError> {
+        self.inner.verify_tls13_signature(message, cert, dss)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.inner.supported_verify_schemes()
+    }
+}
+
+/// Encrypts TLS without CA or hostname verification (`sslmode=require` without `sslrootcert`),
+/// while still validating TLS 1.2/1.3 handshake signatures.
+#[derive(Debug)]
+struct RequireNoVerifyVerifier {
+    supported: rustls::crypto::WebPkiSupportedAlgorithms,
+}
+
+impl ServerCertVerifier for RequireNoVerifyVerifier {
+    fn verify_server_cert(
+        &self,
+        _end_entity: &CertificateDer<'_>,
+        _intermediates: &[CertificateDer<'_>],
+        _server_name: &ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: UnixTime,
+    ) -> std::result::Result<ServerCertVerified, RustlsError> {
+        Ok(ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> std::result::Result<HandshakeSignatureValid, RustlsError> {
+        rustls::crypto::verify_tls12_signature(message, cert, dss, &self.supported)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> std::result::Result<HandshakeSignatureValid, RustlsError> {
+        rustls::crypto::verify_tls13_signature(message, cert, dss, &self.supported)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.supported.supported_schemes()
+    }
+}
+
+/// Builds a `MakeRustlsConnect` backed by `ring` matching PostgreSQL `sslmode` semantics:
+/// - `verify-full`: full CA + hostname verification
+/// - `verify-ca` (or `require` with explicit `sslrootcert`): CA verification without hostname check
+/// - `require` (without `sslrootcert`): encrypted TLS without CA/hostname verification
+pub(crate) fn build_rustls_connector(
+    sslmode: RequestedSslMode,
+    sslrootcert: Option<&Path>,
+) -> Result<MakeRustlsConnect> {
     // Use `ring` to keep cross-platform release builds free of CMake/NASM toolchains.
     #[allow(deprecated)]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let config = rustls::ClientConfig::builder_with_provider(provider)
+    let builder = rustls::ClientConfig::builder_with_provider(Arc::clone(&provider))
         .with_safe_default_protocol_versions()
-        .context("Failed to configure TLS protocol versions")?
-        .with_root_certificates(root_store)
-        .with_no_client_auth();
+        .context("Failed to configure TLS protocol versions")?;
+
+    let config = match sslmode {
+        RequestedSslMode::VerifyFull => {
+            let root_store = load_root_store(sslrootcert)?;
+            builder
+                .with_root_certificates(root_store)
+                .with_no_client_auth()
+        }
+        RequestedSslMode::VerifyCa => {
+            let root_store = Arc::new(load_root_store(sslrootcert)?);
+            let inner = WebPkiServerVerifier::builder_with_provider(root_store, provider)
+                .build()
+                .context("Failed to construct TLS CA verifier")?;
+            builder
+                .dangerous()
+                .with_custom_certificate_verifier(Arc::new(VerifyCaOnlyVerifier { inner }))
+                .with_no_client_auth()
+        }
+        RequestedSslMode::Require => {
+            if sslrootcert.is_some() {
+                let root_store = Arc::new(load_root_store(sslrootcert)?);
+                let inner = WebPkiServerVerifier::builder_with_provider(root_store, provider)
+                    .build()
+                    .context("Failed to construct TLS CA verifier")?;
+                builder
+                    .dangerous()
+                    .with_custom_certificate_verifier(Arc::new(VerifyCaOnlyVerifier { inner }))
+                    .with_no_client_auth()
+            } else {
+                let supported = provider.signature_verification_algorithms;
+                builder
+                    .dangerous()
+                    .with_custom_certificate_verifier(Arc::new(RequireNoVerifyVerifier {
+                        supported,
+                    }))
+                    .with_no_client_auth()
+            }
+        }
+        RequestedSslMode::Disable | RequestedSslMode::Prefer => {
+            unreachable!("build_rustls_connector is only called when TLS is required")
+        }
+    };
 
     Ok(MakeRustlsConnect::new(config))
 }

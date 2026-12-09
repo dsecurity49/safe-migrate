@@ -102,7 +102,10 @@ fn connect_database(db_url: &str) -> Result<Client> {
         .is_some_and(tls::RequestedSslMode::requires_tls)
         || !database_config_is_local(&config);
     if use_tls {
-        let connector = tls::build_rustls_connector(tls_options.sslrootcert.as_deref())?;
+        let sslmode = tls_options
+            .sslmode
+            .unwrap_or(tls::RequestedSslMode::VerifyFull);
+        let connector = tls::build_rustls_connector(sslmode, tls_options.sslrootcert.as_deref())?;
         config
             .connect(connector)
             .context("Failed to connect to PostgreSQL over TLS")

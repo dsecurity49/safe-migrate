@@ -234,7 +234,7 @@ runs:
         printf '%s\n' 'verified=false' >> "$GITHUB_OUTPUT"
         printf '%s\n' 'binary=' >> "$GITHUB_OUTPUT"
 
-        python_bin="$(command -v python3 || command -v python || true)"
+        python_bin=""; for _py in python3 python; do if command -v "$_py" >/dev/null 2>&1 && "$_py" -c "import sys" >/dev/null 2>&1; then python_bin="$_py"; break; fi; done
         if ! command -v gh >/dev/null 2>&1 || [ -z "$python_bin" ]; then
           echo "Attestation verification tools unavailable; falling back to source build." >&2
           exit 0
@@ -313,7 +313,7 @@ runs:
         RESOLVED_CACHE: ${{ steps.baseline.outputs.cache-path }}
       run: |
         set -euo pipefail
-        python_bin="$(command -v python3 || command -v python || true)"
+        python_bin=""; for _py in python3 python; do if command -v "$_py" >/dev/null 2>&1 && "$_py" -c "import sys" >/dev/null 2>&1; then python_bin="$_py"; break; fi; done
         if [ -z "$python_bin" ] || [ -z "${DEFAULT_BRANCH:-}" ] || [ -z "${REPO_ID:-}" ]; then
           printf '%s\n' 'restored=false' >> "$GITHUB_OUTPUT"
           exit 0
@@ -590,7 +590,7 @@ runs:
                 head_sha="${MERGE_GROUP_HEAD_SHA:-}"
                 ;;
             esac
-            python_bin="$(command -v python3 || command -v python || true)"
+            python_bin=""; for _py in python3 python; do if command -v "$_py" >/dev/null 2>&1 && "$_py" -c "import sys" >/dev/null 2>&1; then python_bin="$_py"; break; fi; done
             if [ -n "$base_sha" ] && [ -n "$head_sha" ] && [ -n "$python_bin" ]; then
               changed_nul="$(mktemp "${RUNNER_TEMP}/safe-migrate-changed.XXXXXX")"
               cleanup_files+=("$changed_nul")

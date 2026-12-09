@@ -46,6 +46,7 @@ def _write_synthetic_report(
         "confidence": "Exact",
         "verdict": verdict,
         "summary": {
+            "total": tier1 + tier2 + tier3,
             "tier1": tier1,
             "tier2": tier2,
             "tier3": tier3,
@@ -68,39 +69,59 @@ def _write_synthetic_report(
         handle.write(markdown_body)
 
 
+def _commit_exists(sha: str) -> bool:
+    return (
+        subprocess.run(
+            ["git", "cat-file", "-e", f"{sha}^{{commit}}"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        ).returncode
+        == 0
+    )
+
+
 def _ensure_merge_base(base_sha: str, head_sha: str) -> bool:
     """Ensure git can compute merge-base between base_sha and head_sha."""
-    check = subprocess.run(
-        ["git", "merge-base", base_sha, head_sha],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        check=False,
-    )
-    if check.returncode == 0:
-        return True
-
-    # Shallow checkout (fetch-depth: 1): fetch base_sha and deepen if needed.
-    subprocess.run(
-        ["git", "fetch", "--no-tags", "--depth=1", "origin", base_sha],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        check=False,
-    )
-    for deepen in (1, 16, 64):
-        check = subprocess.run(
+    if (
+        subprocess.run(
             ["git", "merge-base", base_sha, head_sha],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             check=False,
-        )
-        if check.returncode == 0:
+        ).returncode
+        == 0
+    ):
+        return True
+
+    # Shallow checkout (fetch-depth: 1): fetch missing base/head commits and deepen both.
+    for sha in (base_sha, head_sha):
+        if not _commit_exists(sha):
+            subprocess.run(
+                ["git", "fetch", "--no-tags", "--depth=1", "origin", sha],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+            )
+
+    for deepen in (1, 16, 64):
+        if (
+            subprocess.run(
+                ["git", "merge-base", base_sha, head_sha],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+            ).returncode
+            == 0
+        ):
             return True
-        subprocess.run(
-            ["git", "fetch", "--no-tags", f"--deepen={deepen}", "origin", base_sha],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            check=False,
-        )
+        for sha in (head_sha, base_sha):
+            subprocess.run(
+                ["git", "fetch", "--no-tags", f"--deepen={deepen}", "origin", sha],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+            )
     return (
         subprocess.run(
             ["git", "merge-base", base_sha, head_sha],

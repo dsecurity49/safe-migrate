@@ -204,6 +204,7 @@ mkdir -p "$git_repo/migrations" "$git_repo/cfg"
   set -e
   test "$noop_exit" -eq 3
   grep -Fq '"verdict": "SAFE"' "$tmp_dir/noop.json"
+  python3 "$repo_root/live_tests/report_schema.py" "$tmp_dir/noop.json"
 
   # Diff case 2: added SQL + modified repeatable R__*.sql -> exit 0 + NUL list
   git checkout -q -b pr-add "$base_sha"
@@ -233,6 +234,7 @@ PY
   set -e
   test "$mod_exit" -eq 2
   grep -Fq '"rule_id": "IMMUTABLE_MIGRATION_MODIFIED"' "$tmp_dir/mod.json"
+  python3 "$repo_root/live_tests/report_schema.py" "$tmp_dir/mod.json"
 
   # Diff case 4: deleted versioned migration -> exit 2 (MIGRATION_DELETED)
   git checkout -q -b pr-del "$base_sha"

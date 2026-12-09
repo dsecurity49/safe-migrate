@@ -185,16 +185,32 @@ fn remote_database_tls_policy_matrix() {
         validate_database_url(url).unwrap_or_else(|e| panic!("expected {url} to validate: {e}"));
     }
 
-    // Default rustls trust store builds cleanly without errors.
-    crate::_internal::sync::tls::build_rustls_connector(None)
-        .expect("default rustls connector should build");
+    use crate::_internal::sync::tls::{
+        RequestedSslMode, build_rustls_connector, extract_tls_options,
+    };
+
+    // Every TLS mode (require, verify-ca, verify-full) + sslrootcert=system builds cleanly.
+    for mode in [
+        RequestedSslMode::Require,
+        RequestedSslMode::VerifyCa,
+        RequestedSslMode::VerifyFull,
+    ] {
+        build_rustls_connector(mode, None).expect("default rustls connector should build");
+        build_rustls_connector(mode, Some(std::path::Path::new("system")))
+            .expect("sslrootcert=system connector should build");
+    }
     // Non-existent sslrootcert fails cleanly.
     assert!(
-        crate::_internal::sync::tls::build_rustls_connector(Some(std::path::Path::new(
-            "/nonexistent/ca.pem"
-        )))
+        build_rustls_connector(
+            RequestedSslMode::VerifyFull,
+            Some(std::path::Path::new("/nonexistent/ca.pem")),
+        )
         .is_err()
     );
+    let (_norm, frag_opts) =
+        extract_tls_options("postgres://u:p@db.internal.example/db?sslmode=require#frag")
+            .expect("URI with fragment should parse");
+    assert_eq!(frag_opts.sslmode, Some(RequestedSslMode::Require));
 }
 
 #[test]

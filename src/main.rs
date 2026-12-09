@@ -468,14 +468,25 @@ fn validate_chain_file_path(path: &Path, confine_to_cwd: bool) -> Result<()> {
             display_path(path)
         );
     }
+    let mut check_ancestors = Vec::new();
+    for ancestor in path.ancestors() {
+        if ancestor.as_os_str().is_empty() || ancestor == Path::new(".") {
+            continue;
+        }
+        check_ancestors.push(ancestor);
+    }
+    for ancestor in check_ancestors.into_iter().rev() {
+        let ameta = fs::symlink_metadata(ancestor)
+            .with_context(|| format!("Failed to inspect migration path: {}", ancestor.display()))?;
+        if ameta.file_type().is_symlink() {
+            anyhow::bail!(
+                "Refusing to analyze symlink migration path: {}",
+                display_path(ancestor)
+            );
+        }
+    }
     let meta = fs::symlink_metadata(path)
         .with_context(|| format!("Failed to inspect migration file: {}", path.display()))?;
-    if meta.file_type().is_symlink() {
-        anyhow::bail!(
-            "Refusing to analyze symlink migration file: {}",
-            display_path(path)
-        );
-    }
     if !meta.file_type().is_file() {
         anyhow::bail!(
             "Migration path is not a regular file: {}",
@@ -566,6 +577,7 @@ fn resolve_chain_files(
             anyhow::bail!("No migration files listed in {}", display_path(list_path));
         }
         paths.sort();
+        paths.dedup();
         let label = format!("({} file(s) from {})", paths.len(), display_path(list_path));
         return Ok((paths, label));
     }

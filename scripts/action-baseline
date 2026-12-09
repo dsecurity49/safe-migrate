@@ -267,10 +267,15 @@ case "$command" in
                 ;;
         esac
 
-        commit_sha=$(git rev-parse --verify --end-of-options "${config_ref}^{commit}" 2>/dev/null) || {
-            printf 'config-ref could not be resolved to a commit: %s\n' "$config_ref" >&2
-            exit 1
-        }
+        if ! commit_sha=$(git rev-parse --verify --end-of-options "${config_ref}^{commit}" 2>/dev/null); then
+            if printf '%s\n' "$config_ref" | grep -Eq '^[0-9a-f]{40}$'; then
+                git fetch --no-tags --depth=1 origin "$config_ref" >/dev/null 2>&1 || true
+            fi
+            commit_sha=$(git rev-parse --verify --end-of-options "${config_ref}^{commit}" 2>/dev/null) || {
+                printf 'config-ref could not be resolved to a commit: %s\n' "$config_ref" >&2
+                exit 1
+            }
+        fi
         printf '%s\n' "$commit_sha" | grep -Eq '^[0-9a-f]{40}$' || {
             printf 'config-ref did not resolve to a 40-character commit SHA: %s\n' "$commit_sha" >&2
             exit 1
