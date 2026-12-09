@@ -344,6 +344,7 @@ pub(crate) enum StatementFact {
         using_columns: Option<Vec<String>>,
         check_columns: Option<Vec<String>>,
         using_always_true: bool,
+        check_always_true: bool,
         /// False when roles or policy expressions are present but not modeled.
         semantics_complete: bool,
     },
@@ -366,6 +367,8 @@ pub(crate) enum StatementFact {
         or_replace: bool,
         update_of_columns: Vec<String>,
         when_columns: Vec<String>,
+        has_old_table: bool,
+        has_new_table: bool,
     },
     DropTrigger {
         name: String,

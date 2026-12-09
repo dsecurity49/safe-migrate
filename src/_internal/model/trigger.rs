@@ -47,6 +47,10 @@ pub(crate) struct TriggerState {
     pub parent_trigger_id: Option<ObjectId>,
     pub enabled_mode: TriggerEnableMode,
     pub generation: u64,
+    #[serde(default)]
+    pub update_of_columns: Vec<String>,
+    #[serde(default)]
+    pub when_columns: Vec<String>,
 }
 
 impl TriggerState {

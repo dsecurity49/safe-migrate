@@ -693,6 +693,7 @@ impl Resolver {
                 using_columns,
                 check_columns,
                 using_always_true,
+                check_always_true,
                 semantics_complete,
             } => {
                 mutations.push(Self::resolve_create_policy(
@@ -704,6 +705,7 @@ impl Resolver {
                     using_columns,
                     check_columns,
                     *using_always_true,
+                    *check_always_true,
                     *semantics_complete,
                     state,
                 ));
@@ -739,6 +741,8 @@ impl Resolver {
                 or_replace,
                 update_of_columns,
                 when_columns,
+                has_old_table,
+                has_new_table,
             } => {
                 mutations.push(Self::resolve_create_trigger(
                     name,
@@ -749,6 +753,8 @@ impl Resolver {
                     *or_replace,
                     update_of_columns,
                     when_columns,
+                    *has_old_table,
+                    *has_new_table,
                     state,
                 ));
             }

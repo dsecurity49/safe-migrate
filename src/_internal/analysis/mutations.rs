@@ -302,6 +302,7 @@ pub(crate) struct CreatePolicyMutation {
     pub using_columns: Option<Vec<String>>,
     pub check_columns: Option<Vec<String>>,
     pub using_always_true: bool,
+    pub check_always_true: bool,
     pub semantics_complete: bool,
 }
 
@@ -356,6 +357,8 @@ pub(crate) struct CreateTriggerMutation {
     pub or_replace: bool,
     pub update_of_columns: Vec<String>,
     pub when_columns: Vec<String>,
+    pub has_old_table: bool,
+    pub has_new_table: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]

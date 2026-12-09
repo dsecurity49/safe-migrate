@@ -356,38 +356,68 @@ impl Rule for UnindexedDmlScanRule {
             .collect();
         // A column wrapped in a cast (e.g. `id::text = '42'`) or function call (`abs(id) = 42`)
         // cannot use a plain column B-tree index; only bare column references are sargable.
+        fn expr_has_column_ref(expr: &crate::_internal::analysis::expr_ir::ExprIr) -> bool {
+            use crate::_internal::analysis::expr_ir::ExprIr;
+            match expr {
+                ExprIr::ColumnRef(_) => true,
+                ExprIr::BinaryOp { left, right, .. } => {
+                    expr_has_column_ref(left) || expr_has_column_ref(right)
+                }
+                ExprIr::UnaryOp { expr, .. } | ExprIr::Cast { expr, .. } => {
+                    expr_has_column_ref(expr)
+                }
+                ExprIr::FunctionCall { args, .. } => args.iter().any(expr_has_column_ref),
+                ExprIr::Literal(_) | ExprIr::Sentinel(_) | ExprIr::Omitted => false,
+            }
+        }
         fn collect_bare_sargable_cols(
             expr: &crate::_internal::analysis::expr_ir::ExprIr,
             out: &mut HashSet<String>,
+            prefix_like_out: &mut HashSet<String>,
         ) {
             use crate::_internal::analysis::expr_ir::ExprIr;
             match expr {
                 ExprIr::BinaryOp { op, left, right } => {
                     let op_up = op.trim().to_ascii_uppercase();
                     if matches!(op_up.as_str(), "AND" | "OR") {
-                        collect_bare_sargable_cols(left, out);
-                        collect_bare_sargable_cols(right, out);
+                        collect_bare_sargable_cols(left, out, prefix_like_out);
+                        collect_bare_sargable_cols(right, out, prefix_like_out);
+                    } else if op_up == "LIKE" {
+                        // Leading-wildcard LIKE ('%x', '_x') is never B-tree sargable.
+                        // Anchored prefix LIKE ('abc%') requires pattern_ops or C/POSIX collation.
+                        if let (ExprIr::ColumnRef(c), ExprIr::Literal(lit)) =
+                            (left.as_ref(), right.as_ref())
+                        {
+                            let unquoted = lit
+                                .trim()
+                                .strip_prefix('\'')
+                                .and_then(|s| s.strip_suffix('\''))
+                                .unwrap_or("");
+                            if !unquoted.is_empty()
+                                && !unquoted.starts_with('%')
+                                && !unquoted.starts_with('_')
+                            {
+                                prefix_like_out.insert(c.clone());
+                            }
+                        }
                     } else if matches!(
                         op_up.as_str(),
-                        "=" | "<"
-                            | "<="
-                            | ">"
-                            | ">="
-                            | "IN"
-                            | "BETWEEN"
-                            | "IS"
-                            | "IS NOT"
-                            | "LIKE"
-                            | "ILIKE"
+                        "=" | "<" | "<=" | ">" | ">=" | "IN" | "BETWEEN" | "IS" | "IS NOT"
                     ) {
-                        if let ExprIr::ColumnRef(c) = left.as_ref() {
+                        // Column-to-column comparisons (e.g. `id = val`, `val = val + 0`)
+                        // cannot use a single-table B-tree index scan.
+                        if let ExprIr::ColumnRef(c) = left.as_ref()
+                            && !expr_has_column_ref(right)
+                        {
                             out.insert(c.clone());
                         }
-                        if let ExprIr::ColumnRef(c) = right.as_ref() {
+                        if let ExprIr::ColumnRef(c) = right.as_ref()
+                            && !expr_has_column_ref(left)
+                        {
                             out.insert(c.clone());
                         }
                     }
-                    // Arithmetic (+, -, *, /), inequality (<>, !=), and IS DISTINCT FROM are not B-tree sargable.
+                    // ILIKE, arithmetic (+, -, *, /), inequality (<>, !=), and IS DISTINCT FROM are not B-tree sargable.
                 }
                 ExprIr::UnaryOp { op, expr } => {
                     let op_up = op.trim().to_ascii_uppercase();
@@ -408,10 +438,14 @@ impl Rule for UnindexedDmlScanRule {
                         // PostgreSQL normalizes `NOT (col < x)` etc. to the inverse
                         // B-tree sargable range operator (`col >= x`), while `NOT (col = x)`
                         // becomes non-sargable `<>`.
-                        if let ExprIr::ColumnRef(c) = left.as_ref() {
+                        if let ExprIr::ColumnRef(c) = left.as_ref()
+                            && !expr_has_column_ref(right)
+                        {
                             out.insert(c.clone());
                         }
-                        if let ExprIr::ColumnRef(c) = right.as_ref() {
+                        if let ExprIr::ColumnRef(c) = right.as_ref()
+                            && !expr_has_column_ref(left)
+                        {
                             out.insert(c.clone());
                         }
                     }
@@ -426,14 +460,35 @@ impl Rule for UnindexedDmlScanRule {
                 | ExprIr::Omitted => {}
             }
         }
+        let mut prefix_like_cols: HashSet<String> = HashSet::new();
         let sargable_cols: Option<HashSet<String>> = dml.where_expr_ir.as_ref().map(|ir| {
             let mut s = HashSet::new();
-            collect_bare_sargable_cols(ir, &mut s);
+            collect_bare_sargable_cols(ir, &mut s, &mut prefix_like_cols);
             s
         });
-        let col_is_sargable = |col: &str| -> bool {
-            pred_set.contains(col) && sargable_cols.as_ref().is_none_or(|s| s.contains(col))
+        let key_supports_prefix_like = |key: &crate::_internal::model::index::IndexKey| -> bool {
+            let has_pattern_ops = matches!(
+                &key.opclass,
+                crate::_internal::model::index::KeyOpclass::Explicit(name)
+                    if name.name.to_ascii_lowercase().contains("pattern_ops")
+            );
+            let has_c_collation = matches!(
+                &key.collation,
+                crate::_internal::model::index::KeyCollation::Resolved(name)
+                    if name.name.eq_ignore_ascii_case("C") || name.name.eq_ignore_ascii_case("POSIX")
+            );
+            has_pattern_ops || has_c_collation
         };
+        let col_is_sargable_for_key =
+            |col: &str, key: Option<&crate::_internal::model::index::IndexKey>| -> bool {
+                if !pred_set.contains(col) {
+                    return false;
+                }
+                if sargable_cols.as_ref().is_none_or(|s| s.contains(col)) {
+                    return true;
+                }
+                prefix_like_cols.contains(col) && key.is_some_and(key_supports_prefix_like)
+            };
 
         let mut supported_index_cols: HashSet<String> = HashSet::new();
         for edge in &context.pre_state().indexes {
@@ -459,7 +514,7 @@ impl Rule for UnindexedDmlScanRule {
             }
             let key_names = definition.key_column_names();
             if let Some(first_key) = key_names.first()
-                && col_is_sargable(first_key.as_str())
+                && col_is_sargable_for_key(first_key.as_str(), definition.keys.first())
             {
                 supported_index_cols.insert(first_key.clone());
             }
@@ -469,7 +524,7 @@ impl Rule for UnindexedDmlScanRule {
                     .as_deref()
                     .unwrap_or("btree")
                     .eq_ignore_ascii_case("btree")
-                && col_is_sargable(key_names[1].as_str())
+                && col_is_sargable_for_key(key_names[1].as_str(), definition.keys.get(1))
             {
                 supported_index_cols.insert(key_names[1].clone());
             }

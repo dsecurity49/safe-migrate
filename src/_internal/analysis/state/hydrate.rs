@@ -609,6 +609,8 @@ impl AnalysisState {
                     parent_trigger_id: t.parent_trigger_id.clone(),
                     enabled_mode: t.enabled_mode,
                     generation: 0,
+                    update_of_columns: Vec::new(),
+                    when_columns: Vec::new(),
                 }),
             );
             graph.add_edge(DependencyEdge::new(

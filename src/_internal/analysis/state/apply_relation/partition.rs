@@ -914,6 +914,8 @@ impl AnalysisState {
                     parent_trigger_id: Some(parent_trigger.id.clone()),
                     enabled_mode: parent_trigger.enabled_mode,
                     generation,
+                    update_of_columns: parent_trigger.update_of_columns.clone(),
+                    when_columns: parent_trigger.when_columns.clone(),
                 }),
             );
             self.snapshot_relation(child);
