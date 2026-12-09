@@ -739,8 +739,21 @@ impl AnalysisState {
             !(matches!(existing.kind, DependencyKind::IndexOnRelation { .. })
                 && existing.dependent == *index)
         });
-        self.local
-            .graph
-            .add_edge(DependencyEdge::new(adopted, table.clone(), edge.kind));
+        self.local.graph.add_edge(DependencyEdge::new(
+            adopted.clone(),
+            table.clone(),
+            edge.kind,
+        ));
+        self.snapshot_relation(table);
+        if let Some(RelationOverlay::Present(rel)) = self.local.relations.get_mut(table) {
+            if rel.replica_identity.as_deref()
+                == Some(format!("USING INDEX {}", index.name).as_str())
+            {
+                rel.replica_identity = Some(format!("USING INDEX {}", adopted.name));
+            }
+            if rel.cluster_index.as_deref() == Some(index.name.as_str()) {
+                rel.cluster_index = Some(adopted.name);
+            }
+        }
     }
 }

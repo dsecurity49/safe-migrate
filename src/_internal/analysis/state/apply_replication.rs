@@ -543,10 +543,7 @@ impl AnalysisState {
         let creates_slot = connects_to_publisher
             && Self::subscription_boolean_option(params, "create_slot") != Some(false);
         if !self.local.transactions.is_empty() && connects_to_publisher && creates_slot {
-            return MutationResult::conflict(format!(
-                "subscription '{}' cannot create a replication slot inside a transaction",
-                name
-            ));
+            return MutationResult::Conflict(ConflictKind::ConcurrentInTransaction);
         }
         self.snapshot_subscription(&name);
         self.snapshot_generation_counter();
@@ -675,10 +672,7 @@ impl AnalysisState {
                 if in_transaction
                     && Self::subscription_boolean_option(Some(params), "refresh") != Some(false)
                 {
-                    return MutationResult::conflict(format!(
-                        "subscription '{}' cannot refresh publications inside a transaction",
-                        s.name
-                    ));
+                    return MutationResult::Conflict(ConflictKind::ConcurrentInTransaction);
                 }
 
                 let mut unique = HashSet::new();
@@ -723,10 +717,7 @@ impl AnalysisState {
             crate::_internal::analysis::facts::AlterSubscriptionActionFact::RefreshPublication(
                 _,
             ) if in_transaction => {
-                return MutationResult::conflict(format!(
-                    "subscription '{}' cannot refresh publications inside a transaction",
-                    s.name
-                ));
+                return MutationResult::Conflict(ConflictKind::ConcurrentInTransaction);
             }
             crate::_internal::analysis::facts::AlterSubscriptionActionFact::SetOptions(options) => {
                 if existing.enabled
@@ -756,10 +747,7 @@ impl AnalysisState {
                                 == Some(false))
                 });
                 if in_transaction && forbidden_in_transaction {
-                    return MutationResult::conflict(format!(
-                        "subscription '{}' cannot change this setting inside a transaction",
-                        s.name
-                    ));
+                    return MutationResult::Conflict(ConflictKind::ConcurrentInTransaction);
                 }
             }
             crate::_internal::analysis::facts::AlterSubscriptionActionFact::SetEnabled(true)
@@ -975,10 +963,7 @@ impl AnalysisState {
             }
         };
         if has_slot && !self.local.transactions.is_empty() {
-            return MutationResult::conflict(format!(
-                "subscription '{}' has a replication slot and cannot be dropped inside a transaction",
-                s.name
-            ));
+            return MutationResult::Conflict(ConflictKind::ConcurrentInTransaction);
         }
         self.taint(EvidenceCode::UnmodeledState, EvidenceScope::Chain);
         self.snapshot_subscription(&s.name);
@@ -1097,6 +1082,13 @@ impl AnalysisState {
             PublicationObjectFact, PublicationRowFilter, PublicationScope,
         };
         self.snapshot_publication_rel_columns();
+        let prev_for_pub: std::collections::HashMap<ObjectId, std::collections::BTreeSet<String>> =
+            self.local
+                .publication_rel_columns
+                .iter()
+                .filter(|((pub_name, _), _)| pub_name == publication_name)
+                .map(|((_, tid), cols)| (tid.clone(), cols.clone()))
+                .collect();
         self.local
             .publication_rel_columns
             .retain(|(pub_name, _), _| pub_name != publication_name);
@@ -1124,8 +1116,21 @@ impl AnalysisState {
                             {
                                 Self::collect_expr_ir_columns(&ir, &table_id.name, &mut cols);
                             }
+                            // Preserve authoritative pg_depend-hydrated columns when CatalogSql
+                            // contains expressions our partial parser cannot fully decompose.
+                            if let Some(prev) = prev_for_pub.get(&table_id) {
+                                cols.extend(prev.iter().cloned());
+                            }
                         }
-                        None => {}
+                        None => {
+                            // If hydrated from pg_depend without a modeled filter/column list,
+                            // preserve existing dependencies for untouched tables.
+                            if columns.is_none()
+                                && let Some(prev) = prev_for_pub.get(&table_id)
+                            {
+                                cols.extend(prev.iter().cloned());
+                            }
+                        }
                     }
                     if !cols.is_empty() {
                         self.local

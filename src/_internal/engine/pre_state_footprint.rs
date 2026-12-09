@@ -189,8 +189,22 @@ pub(crate) fn for_mutation(
         }
         Mutation::DropIndex(drop) => {
             reads.publications.require_all();
-            let dropped = drop.ids.iter().cloned().collect::<HashSet<_>>();
-            reads.indexes = ReadScope::selected(drop.ids.iter().cloned());
+            let mut dropped: HashSet<_> = drop.ids.iter().cloned().collect();
+            let mut changed = true;
+            while changed {
+                changed = false;
+                for edge in state.local.graph.edges() {
+                    if matches!(
+                        edge.kind,
+                        crate::_internal::analysis::graph::DependencyKind::IndexPartitionOf
+                    ) && dropped.contains(&edge.referenced)
+                        && dropped.insert(edge.dependent.clone())
+                    {
+                        changed = true;
+                    }
+                }
+            }
+            reads.indexes = ReadScope::selected(dropped.iter().cloned());
             for edge in state.local.graph.edges_for_dependents(&dropped) {
                 if matches!(
                     edge.kind,
@@ -556,6 +570,11 @@ pub(crate) fn for_mutation(
                 }
                 let mut visited = HashSet::from([dml.target_id.clone()]);
                 let mut queue = std::collections::VecDeque::from([dml.target_id.clone()]);
+                for child in state.local.graph.partition_descendants(&dml.target_id) {
+                    if visited.insert(child.clone()) {
+                        queue.push_back(child);
+                    }
+                }
                 while let Some(curr) = queue.pop_front() {
                     if let Some(idxs) = indexes_by_rel.get(&curr) {
                         for idx_id in idxs {
