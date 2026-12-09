@@ -58,10 +58,25 @@ fn publication_publishes_generated_stored(publication: &PublicationState) -> boo
     })
 }
 
+fn publication_publishes_via_partition_root(publication: &PublicationState) -> bool {
+    publication.params.iter().any(|p| {
+        p.name == "publish_via_partition_root"
+            && matches!(
+                p.value
+                    .as_deref()
+                    .map(str::trim)
+                    .map(str::to_ascii_lowercase)
+                    .as_deref(),
+                None | Some("true") | Some("on") | Some("1") | Some("yes")
+            )
+    })
+}
+
 fn table_matches_pub_object(
     state: &AnalysisState,
     pub_table_name: &crate::_internal::ast::identifiers::QualifiedName,
     only: bool,
+    pubviaroot: bool,
     resolved_target: &ObjectId,
 ) -> bool {
     let pub_table_id = state.resolve_relation_id(pub_table_name);
@@ -69,13 +84,61 @@ fn table_matches_pub_object(
     if pub_table == resolved_target {
         return true;
     }
-    !only
+    if (!only || pubviaroot)
         && state
             .local
             .graph
             .partition_descendants(pub_table)
             .iter()
             .any(|desc| state.local.graph.resolve_rename(desc) == resolved_target)
+    {
+        return true;
+    }
+    !only
+        && state
+            .inherited_descendants(pub_table)
+            .iter()
+            .any(|desc| state.local.graph.resolve_rename(desc) == resolved_target)
+}
+
+fn partition_ancestors(state: &AnalysisState, table_id: &ObjectId) -> Vec<ObjectId> {
+    let mut ancestors = Vec::new();
+    let mut current = state.local.graph.resolve_rename(table_id).clone();
+    let mut seen = HashSet::from([current.clone()]);
+    while let Some(parent) = state.local.graph.edges().iter().find_map(|edge| {
+        if matches!(edge.kind, DependencyKind::PartitionOf)
+            && state.local.graph.resolve_rename(&edge.dependent) == &current
+        {
+            Some(state.local.graph.resolve_rename(&edge.referenced).clone())
+        } else {
+            None
+        }
+    }) {
+        if !seen.insert(parent.clone()) {
+            break;
+        }
+        ancestors.push(parent.clone());
+        current = parent;
+    }
+    ancestors
+}
+
+fn except_matches_table(
+    except: &[String],
+    resolved: &ObjectId,
+    ancestors: &[ObjectId],
+    current_schema: &str,
+) -> bool {
+    let matches_one = |tid: &ObjectId, entry: &str| -> bool {
+        if let Some((sch, tbl)) = entry.split_once('.') {
+            tid.schema == sch.trim_matches('"') && tid.name == tbl.trim_matches('"')
+        } else {
+            tid.schema == current_schema && tid.name == entry.trim_matches('"')
+        }
+    };
+    except.iter().any(|entry| {
+        matches_one(resolved, entry) || ancestors.iter().any(|anc| matches_one(anc, entry))
+    })
 }
 
 fn publication_includes_table(
@@ -85,16 +148,23 @@ fn publication_includes_table(
 ) -> bool {
     let resolved = state.local.graph.resolve_rename(table_id);
     let current_schema = state.creation_schema().unwrap_or("public");
+    let pubviaroot = publication_publishes_via_partition_root(publication);
+    let ancestors = partition_ancestors(state, resolved);
     match &publication.scope {
-        PublicationScope::AllTables { except } => !except
-            .iter()
-            .any(|name| name == &resolved.name || name == &resolved.to_string()),
+        PublicationScope::AllTables { except } => {
+            !except_matches_table(except, resolved, &ancestors, current_schema)
+        }
         PublicationScope::Explicit(objects) => objects.iter().any(|obj| match obj {
             PublicationObjectFact::Table { name, only, .. } => {
-                table_matches_pub_object(state, name, *only, resolved)
+                table_matches_pub_object(state, name, *only, pubviaroot, resolved)
             }
-            PublicationObjectFact::SchemaTables { schema, .. } => &resolved.schema == schema,
-            PublicationObjectFact::CurrentSchemaShorthand => resolved.schema == current_schema,
+            PublicationObjectFact::SchemaTables { schema, .. } => {
+                &resolved.schema == schema || ancestors.iter().any(|a| &a.schema == schema)
+            }
+            PublicationObjectFact::CurrentSchemaShorthand => {
+                resolved.schema == current_schema
+                    || ancestors.iter().any(|a| a.schema == current_schema)
+            }
             PublicationObjectFact::Unknown => false,
         }),
     }
@@ -143,21 +213,71 @@ fn table_is_in_explicit_publication(
         })
 }
 
+fn pk_columns_for_table(
+    state: &AnalysisState,
+    pre_state: &PreState,
+    table_id: &ObjectId,
+) -> BTreeSet<String> {
+    let mut cols = BTreeSet::new();
+    for ((tid, _), constraint) in &pre_state.constraints {
+        if tid == table_id && constraint.kind == ConstraintKind::PrimaryKey {
+            if let Some(ref backing) = constraint.backing_index {
+                for edge in &pre_state.indexes {
+                    if let DependencyKind::IndexOnRelation { definition, .. } = &edge.kind
+                        && edge.referenced == *table_id
+                        && edge.dependent == *backing
+                    {
+                        for k in definition.key_column_names() {
+                            cols.insert(k);
+                        }
+                    }
+                }
+            }
+            if cols.is_empty() {
+                for edge in state.local.graph.edges() {
+                    if state.local.graph.resolve_rename(&edge.dependent) == table_id
+                        && let DependencyKind::ConstraintOnRelation {
+                            is_primary: true,
+                            columns,
+                            ..
+                        } = &edge.kind
+                    {
+                        for c in columns {
+                            cols.insert(c.clone());
+                        }
+                    }
+                }
+            }
+            return cols;
+        }
+    }
+    cols
+}
+
 fn effective_replica_identity_columns(
+    state: &AnalysisState,
     pre_state: &PreState,
     table_id: &ObjectId,
     rel: &RelationState,
 ) -> Option<BTreeSet<String>> {
     match rel.replica_identity.as_deref() {
-        Some("f") | Some("FULL") | Some("i") | Some("INDEX") => None,
-        Some("n") | Some("NOTHING") | Some("USING INDEX") => Some(BTreeSet::new()),
+        Some("f") | Some("FULL") => None,
+        Some("n") | Some("NOTHING") | Some("i") | Some("INDEX") | Some("USING INDEX") => {
+            Some(BTreeSet::new())
+        }
         Some(s) if s.starts_with("USING INDEX ") => {
             let idx_name = s.trim_start_matches("USING INDEX ").trim();
             let mut cols = BTreeSet::new();
             for edge in &pre_state.indexes {
-                if let DependencyKind::IndexOnRelation { definition, .. } = &edge.kind
+                if let DependencyKind::IndexOnRelation {
+                    definition,
+                    is_immediate,
+                    ..
+                } = &edge.kind
                     && edge.referenced == *table_id
                     && edge.dependent.name == idx_name
+                    && definition.is_usable()
+                    && *is_immediate
                 {
                     for k in definition.key_column_names() {
                         cols.insert(k);
@@ -168,36 +288,19 @@ fn effective_replica_identity_columns(
             Some(cols)
         }
         None | Some("d") | Some("DEFAULT") => {
-            let mut cols = BTreeSet::new();
-            for ((tid, _), constraint) in &pre_state.constraints {
-                if tid == table_id && constraint.kind == ConstraintKind::PrimaryKey {
-                    if let Some(ref backing) = constraint.backing_index {
-                        for edge in &pre_state.indexes {
-                            if let DependencyKind::IndexOnRelation { definition, .. } = &edge.kind
-                                && edge.referenced == *table_id
-                                && edge.dependent == *backing
-                            {
-                                for k in definition.key_column_names() {
-                                    cols.insert(k);
-                                }
-                            }
-                        }
-                    }
-                    return Some(cols);
-                }
-            }
-            Some(cols)
+            Some(pk_columns_for_table(state, pre_state, table_id))
         }
         _ => Some(BTreeSet::new()),
     }
 }
 
 fn has_valid_replica_identity(
+    state: &AnalysisState,
     pre_state: &PreState,
     table_id: &ObjectId,
     rel: &RelationState,
 ) -> bool {
-    match effective_replica_identity_columns(pre_state, table_id, rel) {
+    match effective_replica_identity_columns(state, pre_state, table_id, rel) {
         None => true,
         Some(cols) => !cols.is_empty(),
     }
@@ -209,10 +312,17 @@ fn collect_expr_ir_columns(ir: &ExprIr, table_name: &str, out: &mut BTreeSet<Str
             out.insert(c.clone());
         }
         ExprIr::FunctionCall { name, args } if name == "<field>" => {
-            if let [ExprIr::ColumnRef(tbl), ExprIr::Literal(col)] = args.as_slice()
-                && tbl == table_name
-            {
-                out.insert(col.clone());
+            match args.as_slice() {
+                [ExprIr::ColumnRef(lhs), ExprIr::Literal(rhs)] => {
+                    if lhs == table_name {
+                        out.insert(rhs.clone());
+                    } else {
+                        // Composite column field access `(col).field` depends on `col`.
+                        out.insert(lhs.clone());
+                    }
+                }
+                [base, ..] => collect_expr_ir_columns(base, table_name, out),
+                [] => {}
             }
         }
         ExprIr::FunctionCall { args, .. } => {
@@ -309,6 +419,56 @@ pub(crate) struct PublicationMissingReplicaIdentityRule;
 impl PublicationMissingReplicaIdentityRule {
     const ID: &'static str = "publication-missing-replica-identity";
     const RECIPE: &'static str = "Add a PRIMARY KEY or set `ALTER TABLE ... REPLICA IDENTITY USING INDEX <unique_idx>` (or `FULL` on small tables) before running UPDATE, DELETE, or MERGE on a published table.";
+
+    fn check_publication_scope(
+        state: &AnalysisState,
+        pre: &PreState,
+        pub_name: &str,
+        scope: &PublicationScope,
+    ) -> Vec<Violation> {
+        let mut tables = UnreplicatedSequenceWarningRule::collect_scope_tables(state, pre, scope);
+        let mut expanded = Vec::new();
+        for tid in tables.drain(..) {
+            if let Some(rel) = pre.relations.get(&tid) {
+                if rel.partition_type.is_some() {
+                    for child in state.local.graph.partition_descendants(&tid) {
+                        if pre.relations.get(&child).is_some_and(|c| {
+                            is_replicated_table_candidate(c) && c.partition_type.is_none()
+                        }) {
+                            expanded.push(child);
+                        }
+                    }
+                } else if is_replicated_table_candidate(rel) {
+                    expanded.push(tid);
+                }
+            }
+        }
+        expanded.sort_by(|a, b| a.cmp_identity(b));
+        expanded.dedup();
+        let mut out = Vec::new();
+        for tid in expanded {
+            let Some(rel) = pre.relations.get(&tid) else {
+                continue;
+            };
+            if !has_valid_replica_identity(state, pre, &tid, rel) {
+                out.push(Violation {
+                    source_range: None,
+                    rule_id: Self::ID,
+                    object_kind: ObjectKind::Table,
+                    object_name: tid.to_string(),
+                    tier: ViolationTier::Tier1,
+                    reason: format!(
+                        "Publication '{}' includes table '{}' for UPDATE/DELETE without a usable replica identity (SQLSTATE 55000).",
+                        pub_name, tid
+                    ),
+                    recipe: Self::RECIPE,
+                    dedup_key: Some(format!("{}_{}_{}", Self::ID, pub_name, tid)),
+                    sql: None,
+                });
+            }
+        }
+        out
+    }
 }
 
 impl Rule for PublicationMissingReplicaIdentityRule {
@@ -333,6 +493,158 @@ impl Rule for PublicationMissingReplicaIdentityRule {
     }
 
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
+        let pre = context.pre_state();
+        let state = context.state();
+        match context.mutation() {
+            Mutation::CreateTable(ct) => {
+                if ct.persistence
+                    != crate::_internal::analysis::mutations::PersistenceMutation::Permanent
+                    || ct.partition_by.is_some()
+                {
+                    return Vec::new();
+                }
+                let has_pk = ct.table_constraints.iter().any(|c| {
+                    matches!(
+                        c,
+                        crate::_internal::analysis::facts::TableConstraintFact::PrimaryKey { .. }
+                    )
+                }) || ct.columns.iter().any(|c| c.is_primary_key)
+                    || state
+                        .local
+                        .constraints
+                        .iter()
+                        .any(|((tid, _), c)| tid == &ct.id && c.kind == ConstraintKind::PrimaryKey);
+                if has_pk {
+                    return Vec::new();
+                }
+                let pubs = table_publications(state, pre, &ct.id);
+                if !pubs.iter().any(|p| {
+                    publication_publishes_op(p, "update") || publication_publishes_op(p, "delete")
+                }) {
+                    return Vec::new();
+                }
+                return vec![Violation {
+                    source_range: None,
+                    rule_id: Self::ID,
+                    object_kind: ObjectKind::Table,
+                    object_name: ct.id.to_string(),
+                    tier: ViolationTier::Tier1,
+                    reason: format!(
+                        "Newly created table '{}' is covered by a publication publishing UPDATE/DELETE but has no PRIMARY KEY or REPLICA IDENTITY (SQLSTATE 55000).",
+                        ct.id
+                    ),
+                    recipe: Self::RECIPE,
+                    dedup_key: Some(format!("{}_{}", Self::ID, ct.id)),
+                    sql: None,
+                }];
+            }
+            Mutation::AlterTable(alter) => {
+                let target_tid = match &alter.action {
+                    AlterTableActionMutation::AttachPartition { child, .. } => child,
+                    AlterTableActionMutation::SetPersistence {
+                        persistence: Persistence::Permanent,
+                    } => &alter.id,
+                    _ => return Vec::new(),
+                };
+                let Some(rel) = pre.relations.get(target_tid) else {
+                    return Vec::new();
+                };
+                if rel.kind != RelationKind::Table || rel.partition_type.is_some() {
+                    return Vec::new();
+                }
+                if has_valid_replica_identity(state, pre, target_tid, rel) {
+                    return Vec::new();
+                }
+                let check_pub_tid = match &alter.action {
+                    AlterTableActionMutation::AttachPartition { .. } => &alter.id,
+                    _ => target_tid,
+                };
+                let pubs = table_publications(state, pre, check_pub_tid);
+                if !pubs.iter().any(|p| {
+                    publication_publishes_op(p, "update") || publication_publishes_op(p, "delete")
+                }) {
+                    return Vec::new();
+                }
+                return vec![Violation {
+                    source_range: None,
+                    rule_id: Self::ID,
+                    object_kind: ObjectKind::Table,
+                    object_name: target_tid.to_string(),
+                    tier: ViolationTier::Tier1,
+                    reason: format!(
+                        "Table '{}' enters a publication publishing UPDATE/DELETE without a usable replica identity (SQLSTATE 55000).",
+                        target_tid
+                    ),
+                    recipe: Self::RECIPE,
+                    dedup_key: Some(format!("{}_{}", Self::ID, target_tid)),
+                    sql: None,
+                }];
+            }
+            Mutation::CreatePublication(p) => {
+                let publishes_ud = p
+                    .params
+                    .iter()
+                    .find(|f| f.name == "publish")
+                    .is_none_or(|f| {
+                        f.value.as_deref().unwrap_or("").split(',').any(|op| {
+                            let op = op.trim();
+                            op.eq_ignore_ascii_case("update") || op.eq_ignore_ascii_case("delete")
+                        })
+                    });
+                if !publishes_ud {
+                    return Vec::new();
+                }
+                return Self::check_publication_scope(state, pre, &p.name, &p.scope);
+            }
+            Mutation::AlterPublication(p) => {
+                let pub_state = pre.publications.get(&p.name);
+                match &p.action {
+                    AlterPublicationActionFact::AddObjects(objs) => {
+                        if pub_state.is_some_and(|ps| {
+                            !publication_publishes_op(ps, "update")
+                                && !publication_publishes_op(ps, "delete")
+                        }) {
+                            return Vec::new();
+                        }
+                        return Self::check_publication_scope(
+                            state,
+                            pre,
+                            &p.name,
+                            &PublicationScope::Explicit(objs.clone()),
+                        );
+                    }
+                    AlterPublicationActionFact::SetObjects(scope) => {
+                        if pub_state.is_some_and(|ps| {
+                            !publication_publishes_op(ps, "update")
+                                && !publication_publishes_op(ps, "delete")
+                        }) {
+                            return Vec::new();
+                        }
+                        return Self::check_publication_scope(state, pre, &p.name, scope);
+                    }
+                    AlterPublicationActionFact::SetOptions(options) => {
+                        let enables_ud =
+                            options
+                                .iter()
+                                .find(|o| o.name == "publish")
+                                .is_some_and(|o| {
+                                    o.value.as_deref().unwrap_or("").split(',').any(|op| {
+                                        let op = op.trim();
+                                        op.eq_ignore_ascii_case("update")
+                                            || op.eq_ignore_ascii_case("delete")
+                                    })
+                                });
+                        if enables_ud && let Some(ps) = pub_state {
+                            return Self::check_publication_scope(state, pre, &p.name, &ps.scope);
+                        }
+                        return Vec::new();
+                    }
+                    _ => return Vec::new(),
+                }
+            }
+            Mutation::Dml(_) => {}
+            _ => return Vec::new(),
+        }
         let Mutation::Dml(dml) = context.mutation() else {
             return Vec::new();
         };
@@ -384,7 +696,7 @@ impl Rule for PublicationMissingReplicaIdentityRule {
             let Some(target_rel) = pre.relations.get(&tid) else {
                 continue;
             };
-            if has_valid_replica_identity(pre, &tid, target_rel) {
+            if has_valid_replica_identity(state, pre, &tid, target_rel) {
                 continue;
             }
             let pubs = table_publications(state, pre, &tid);
@@ -454,10 +766,42 @@ impl Rule for BanReplicaIdentityDowngradeRule {
                 }
 
                 if let AlterTableActionMutation::DropConstraint { name, .. } = &alter.action {
-                    let mut targets = vec![alter.id.clone()];
-                    if rel.partition_type.is_some() {
-                        targets.extend(state.local.graph.partition_descendants(&alter.id));
-                    }
+                    let targets: Vec<ObjectId> = if rel.partition_type.is_some() {
+                        let leaves: Vec<ObjectId> = state
+                            .local
+                            .graph
+                            .partition_descendants(&alter.id)
+                            .into_iter()
+                            .filter(|c| {
+                                pre.relations
+                                    .get(c)
+                                    .is_some_and(|r| r.partition_type.is_none())
+                            })
+                            .collect();
+                        if leaves.is_empty() {
+                            vec![alter.id.clone()]
+                        } else {
+                            leaves
+                        }
+                    } else {
+                        vec![alter.id.clone()]
+                    };
+                    let parent_constraint = pre.constraints.get(&(alter.id.clone(), name.clone()));
+                    let parent_cols: Option<Vec<String>> =
+                        state.local.graph.edges().iter().find_map(|e| {
+                            if state.local.graph.resolve_rename(&e.dependent) == &alter.id
+                                && let DependencyKind::ConstraintOnRelation {
+                                    constraint_name,
+                                    columns,
+                                    ..
+                                } = &e.kind
+                                && constraint_name == name
+                            {
+                                Some(columns.clone())
+                            } else {
+                                None
+                            }
+                        });
                     let mut out = Vec::new();
                     for tid in targets {
                         let Some(target_rel) = pre.relations.get(&tid) else {
@@ -473,16 +817,41 @@ impl Rule for BanReplicaIdentityDowngradeRule {
                         }) {
                             continue;
                         }
+                        let leaf_unique_backed = tid != alter.id
+                            && parent_constraint.is_some_and(|pc| pc.kind == ConstraintKind::Unique)
+                            && target_rel.replica_identity.as_deref().is_some_and(|ri| {
+                                ri.strip_prefix("USING INDEX ").is_some_and(|idx_name| {
+                                    pre.constraints.iter().any(|((ctid, cname), c)| {
+                                        ctid == &tid
+                                            && c.kind == ConstraintKind::Unique
+                                            && c.backing_index
+                                                .as_ref()
+                                                .is_some_and(|bi| bi.name == idx_name)
+                                            && parent_cols.as_ref().is_some_and(|pcols| {
+                                                state.local.graph.edges().iter().any(|e| {
+                                                    state.local.graph.resolve_rename(&e.dependent) == &tid
+                                                        && matches!(
+                                                            &e.kind,
+                                                            DependencyKind::ConstraintOnRelation {
+                                                                constraint_name,
+                                                                columns,
+                                                                ..
+                                                            } if constraint_name == cname && columns == pcols
+                                                        )
+                                                })
+                                            })
+                                    })
+                                })
+                            });
                         let broken = constraint_backs_replica_identity(pre, &tid, target_rel, name)
                             || (tid != alter.id
-                                && pre
-                                    .constraints
-                                    .get(&(alter.id.clone(), name.clone()))
+                                && parent_constraint
                                     .is_some_and(|pc| pc.kind == ConstraintKind::PrimaryKey)
                                 && matches!(
                                     target_rel.replica_identity.as_deref(),
                                     None | Some("d") | Some("DEFAULT")
-                                ));
+                                ))
+                            || leaf_unique_backed;
                         if broken {
                             out.push(Violation {
                                 source_range: None,
@@ -520,34 +889,45 @@ impl Rule for BanReplicaIdentityDowngradeRule {
                         tid == &alter.id && c.kind == ConstraintKind::PrimaryKey
                     }),
                     AlterTableActionMutation::DropColumn { name, .. } => {
-                        let is_default_ri = matches!(
-                            rel.replica_identity.as_deref(),
-                            None | Some("d") | Some("DEFAULT")
-                        );
-                        let pk_uses_col = is_default_ri
-                            && effective_replica_identity_columns(pre, &alter.id, rel)
-                                .is_some_and(|cols| cols.contains(name));
-                        let idx_uses_col = rel
-                            .replica_identity
-                            .as_deref()
-                            .and_then(|s| s.strip_prefix("USING INDEX "))
-                            .is_some_and(|idx_name| {
-                                pre.indexes.iter().any(|edge| {
-                                    if let DependencyKind::IndexOnRelation { definition, .. } =
-                                        &edge.kind
-                                    {
-                                        edge.referenced == alter.id
-                                            && edge.dependent.name == idx_name
-                                            && definition
-                                                .key_column_names()
-                                                .iter()
-                                                .any(|c| c == name)
-                                    } else {
-                                        false
-                                    }
-                                })
-                            });
-                        pk_uses_col || idx_uses_col
+                        let mut check_targets = vec![alter.id.clone()];
+                        if rel.partition_type.is_some() {
+                            check_targets
+                                .extend(state.local.graph.partition_descendants(&alter.id));
+                        }
+                        check_targets.iter().any(|tid| {
+                            let Some(trel) = pre.relations.get(tid) else {
+                                return false;
+                            };
+                            let is_default_ri = matches!(
+                                trel.replica_identity.as_deref(),
+                                None | Some("d") | Some("DEFAULT")
+                            );
+                            let pk_uses_col = is_default_ri
+                                && effective_replica_identity_columns(state, pre, tid, trel)
+                                    .is_some_and(|cols| cols.contains(name));
+                            let idx_uses_col = trel
+                                .replica_identity
+                                .as_deref()
+                                .and_then(|s| s.strip_prefix("USING INDEX "))
+                                .is_some_and(|idx_name| {
+                                    pre.indexes.iter().any(|edge| {
+                                        if let DependencyKind::IndexOnRelation {
+                                            definition, ..
+                                        } = &edge.kind
+                                        {
+                                            edge.referenced == *tid
+                                                && edge.dependent.name == idx_name
+                                                && definition
+                                                    .key_column_names()
+                                                    .iter()
+                                                    .any(|c| c == name)
+                                        } else {
+                                            false
+                                        }
+                                    })
+                                });
+                            pk_uses_col || idx_uses_col
+                        })
                     }
                     _ => false,
                 };
@@ -571,7 +951,22 @@ impl Rule for BanReplicaIdentityDowngradeRule {
             }
             Mutation::DropIndex(drop) => {
                 let mut out = Vec::new();
-                for idx_id in &drop.ids {
+                let mut all_dropped_idxs: Vec<ObjectId> = drop.ids.clone();
+                let mut seen_idxs: HashSet<ObjectId> = drop.ids.iter().cloned().collect();
+                let mut changed = true;
+                while changed {
+                    changed = false;
+                    for edge in state.local.graph.edges() {
+                        if matches!(edge.kind, DependencyKind::IndexPartitionOf)
+                            && seen_idxs.contains(&edge.referenced)
+                            && seen_idxs.insert(edge.dependent.clone())
+                        {
+                            all_dropped_idxs.push(edge.dependent.clone());
+                            changed = true;
+                        }
+                    }
+                }
+                for idx_id in &all_dropped_idxs {
                     for (tid, rel) in &pre.relations {
                         if is_replicated_table_candidate(rel)
                             && tid.schema == idx_id.schema
@@ -633,9 +1028,18 @@ impl ReplicatedTableBreakingDdlRule {
                     only,
                     columns,
                     ..
-                } if table_matches_pub_object(state, name, *only, resolved) => columns
-                    .as_ref()
-                    .is_none_or(|cols| cols.iter().any(|c| c == col)),
+                } if table_matches_pub_object(
+                    state,
+                    name,
+                    *only,
+                    publication_publishes_via_partition_root(p),
+                    resolved,
+                ) =>
+                {
+                    columns
+                        .as_ref()
+                        .is_none_or(|cols| cols.iter().any(|c| c == col))
+                }
                 PublicationObjectFact::SchemaTables { schema, .. } => &resolved.schema == schema,
                 PublicationObjectFact::CurrentSchemaShorthand => resolved.schema == current_schema,
                 _ => false,
@@ -665,6 +1069,66 @@ impl Rule for ReplicatedTableBreakingDdlRule {
         let pre = context.pre_state();
         let state = context.state();
         match context.mutation() {
+            Mutation::DropTable(drop) => {
+                let mut out = Vec::new();
+                for tid in &drop.ids {
+                    let Some(rel) = pre.relations.get(tid) else {
+                        continue;
+                    };
+                    if !is_replicated_table_candidate(rel) || rel.generation > 0 {
+                        continue;
+                    }
+                    let pubs = table_publications(state, pre, tid);
+                    let subscribed = table_is_subscribed_locally(state, tid);
+                    if pubs.is_empty() && !subscribed {
+                        continue;
+                    }
+                    out.push(Violation {
+                        source_range: None,
+                        rule_id: Self::ID,
+                        object_kind: ObjectKind::Table,
+                        object_name: tid.to_string(),
+                        tier: ViolationTier::Tier1,
+                        reason: format!(
+                            "Dropping replicated table '{}' breaks logical replication subscribers unless coordinated with publication/subscription updates.",
+                            tid
+                        ),
+                        recipe: Self::RECIPE,
+                        dedup_key: Some(format!("{}_drop_{}", Self::ID, tid)),
+                        sql: None,
+                    });
+                }
+                out
+            }
+            Mutation::Truncate(trunc) => {
+                let mut out = Vec::new();
+                for target in &trunc.targets {
+                    let Some(rel) = pre.relations.get(&target.id) else {
+                        continue;
+                    };
+                    if !is_replicated_table_candidate(rel) || rel.generation > 0 {
+                        continue;
+                    }
+                    let pubs = table_publications(state, pre, &target.id);
+                    if pubs.iter().any(|p| publication_publishes_op(p, "truncate")) {
+                        out.push(Violation {
+                            source_range: None,
+                            rule_id: Self::ID,
+                            object_kind: ObjectKind::Table,
+                            object_name: target.id.to_string(),
+                            tier: ViolationTier::Tier2,
+                            reason: format!(
+                                "TRUNCATE on published table '{}' replicates TRUNCATE to logical replication subscribers (which fails if subscribers have un-truncated FK dependents).",
+                                target.id
+                            ),
+                            recipe: Self::RECIPE,
+                            dedup_key: Some(format!("{}_truncate_{}", Self::ID, target.id)),
+                            sql: None,
+                        });
+                    }
+                }
+                out
+            }
             Mutation::Rename(rename) => {
                 let Some(rel) = pre.relations.get(&rename.old_id) else {
                     return Vec::new();
@@ -676,6 +1140,30 @@ impl Rule for ReplicatedTableBreakingDdlRule {
                 let subscribed = table_is_subscribed_locally(state, &rename.old_id);
                 if pubs.is_empty() && !subscribed {
                     return Vec::new();
+                }
+                if rel.generation > 0
+                    && !subscribed
+                    && !table_is_in_explicit_publication(state, pre, &rename.old_id)
+                {
+                    return Vec::new();
+                }
+                if !subscribed {
+                    let is_leaf = !partition_ancestors(state, &rename.old_id).is_empty();
+                    let is_partitioned_parent = rel.partition_type.is_some();
+                    if is_leaf
+                        && pubs
+                            .iter()
+                            .all(|p| publication_publishes_via_partition_root(p))
+                    {
+                        return Vec::new();
+                    }
+                    if is_partitioned_parent
+                        && pubs
+                            .iter()
+                            .all(|p| !publication_publishes_via_partition_root(p))
+                    {
+                        return Vec::new();
+                    }
                 }
                 vec![Violation {
                     source_range: None,
@@ -704,7 +1192,48 @@ impl Rule for ReplicatedTableBreakingDdlRule {
                 if pubs.is_empty() && !subscribed {
                     return Vec::new();
                 }
+                if rel.generation > 0
+                    && !subscribed
+                    && !table_is_in_explicit_publication(state, pre, &alter.id)
+                {
+                    return Vec::new();
+                }
+                let existing_col_is_unreplicated_generated = |col_name: &str| -> bool {
+                    rel.columns
+                        .iter()
+                        .find(|c| c.name == col_name)
+                        .is_some_and(|c| {
+                            c.generated == Some(true)
+                                && (state.pg_version().conservative_num() < 180_000
+                                    || !pubs.iter().any(|p| {
+                                        publication_publishes_generated_stored(p)
+                                            && Self::column_is_replicated(
+                                                state,
+                                                &[p],
+                                                &alter.id,
+                                                col_name,
+                                            )
+                                    }))
+                        })
+                };
                 match &alter.action {
+                    AlterTableActionMutation::AttachPartition { child, .. }
+                    | AlterTableActionMutation::DetachPartition { child, .. } => {
+                        vec![Violation {
+                            source_range: None,
+                            rule_id: Self::ID,
+                            object_kind: ObjectKind::Table,
+                            object_name: alter.id.to_string(),
+                            tier: ViolationTier::Tier2,
+                            reason: format!(
+                                "Attaching or detaching partition '{}' on published table '{}' changes logical replication partition topology; coordinate with subscribers and refresh publications.",
+                                child, alter.id
+                            ),
+                            recipe: Self::RECIPE,
+                            dedup_key: Some(format!("{}_part_{}_{}", Self::ID, alter.id, child)),
+                            sql: None,
+                        }]
+                    }
                     AlterTableActionMutation::AddColumn {
                         name, generation, ..
                     } => {
@@ -714,15 +1243,22 @@ impl Rule for ReplicatedTableBreakingDdlRule {
                         if matches!(generation, ColumnGeneration::GeneratedVirtual) {
                             return Vec::new();
                         }
-                        if matches!(generation, ColumnGeneration::GeneratedStored)
-                            && (state.pg_version().conservative_num() < 180_000
-                                || !pubs
-                                    .iter()
-                                    .any(|p| publication_publishes_generated_stored(p)))
-                        {
-                            return Vec::new();
-                        }
-                        if Self::column_is_replicated(state, &pubs, &alter.id, name) {
+                        let is_replicated =
+                            if matches!(generation, ColumnGeneration::GeneratedStored) {
+                                state.pg_version().conservative_num() >= 180_000
+                                    && pubs.iter().any(|p| {
+                                        publication_publishes_generated_stored(p)
+                                            && Self::column_is_replicated(
+                                                state,
+                                                &[p],
+                                                &alter.id,
+                                                name,
+                                            )
+                                    })
+                            } else {
+                                Self::column_is_replicated(state, &pubs, &alter.id, name)
+                            };
+                        if is_replicated {
                             vec![Violation {
                                 source_range: None,
                                 rule_id: Self::ID,
@@ -742,6 +1278,9 @@ impl Rule for ReplicatedTableBreakingDdlRule {
                         }
                     }
                     AlterTableActionMutation::RenameColumn { from, to } => {
+                        if !subscribed && existing_col_is_unreplicated_generated(from) {
+                            return Vec::new();
+                        }
                         if subscribed || Self::column_is_replicated(state, &pubs, &alter.id, from) {
                             vec![Violation {
                                 source_range: None,
@@ -762,6 +1301,9 @@ impl Rule for ReplicatedTableBreakingDdlRule {
                         }
                     }
                     AlterTableActionMutation::DropColumn { name, .. } => {
+                        if !subscribed && existing_col_is_unreplicated_generated(name) {
+                            return Vec::new();
+                        }
                         if subscribed || Self::column_is_replicated(state, &pubs, &alter.id, name) {
                             vec![Violation {
                                 source_range: None,
@@ -782,6 +1324,9 @@ impl Rule for ReplicatedTableBreakingDdlRule {
                         }
                     }
                     AlterTableActionMutation::SetType { column, .. } => {
+                        if !subscribed && existing_col_is_unreplicated_generated(column) {
+                            return Vec::new();
+                        }
                         if subscribed || Self::column_is_replicated(state, &pubs, &alter.id, column)
                         {
                             vec![Violation {
@@ -837,7 +1382,12 @@ impl Rule for PublicationRowFilterEvictionRule {
         matches!(
             transition.mutation(),
             Mutation::AlterTable(alter)
-                if matches!(alter.action, AlterTableActionMutation::DropColumn { .. })
+                if transition.pre_state().relations.contains_key(&alter.id)
+                    && matches!(
+                        alter.action,
+                        AlterTableActionMutation::DropColumn { .. }
+                            | AlterTableActionMutation::SetType { .. }
+                    )
         )
     }
 
@@ -849,7 +1399,10 @@ impl Rule for PublicationRowFilterEvictionRule {
         let Mutation::AlterTable(alter) = context.mutation() else {
             return None;
         };
-        if !matches!(alter.action, AlterTableActionMutation::DropColumn { .. }) {
+        if !matches!(
+            alter.action,
+            AlterTableActionMutation::DropColumn { .. } | AlterTableActionMutation::SetType { .. }
+        ) {
             return None;
         }
         let state = context.state();
@@ -858,6 +1411,7 @@ impl Rule for PublicationRowFilterEvictionRule {
         }
         if (state.capability_bits & CAPABILITY_PUB_REL_COLUMNS) == 0
             && table_is_in_explicit_publication(state, context.pre_state(), &alter.id)
+            && self.evaluate(context).is_empty()
         {
             return Some(EvidenceCode::CatalogCoverageIncomplete);
         }
@@ -872,13 +1426,16 @@ impl Rule for PublicationRowFilterEvictionRule {
         let Mutation::AlterTable(alter) = context.mutation() else {
             return Vec::new();
         };
-        let AlterTableActionMutation::DropColumn { name, cascade, .. } = &alter.action else {
-            return Vec::new();
+        let (name, is_set_type, cascade) = match &alter.action {
+            AlterTableActionMutation::DropColumn { name, cascade, .. } => (name, false, *cascade),
+            AlterTableActionMutation::SetType { column, .. } => (column, true, false),
+            _ => return Vec::new(),
         };
         let pre = context.pre_state();
         let resolved_table = state.local.graph.resolve_rename(&alter.id).clone();
         let mut drop_targets = HashSet::from([resolved_table.clone()]);
         drop_targets.extend(state.local.graph.partition_descendants(&resolved_table));
+        drop_targets.extend(state.inherited_descendants(&resolved_table));
 
         let mut matching_pubs: Vec<String> = pre
             .publication_rel_columns
@@ -922,7 +1479,12 @@ impl Rule for PublicationRowFilterEvictionRule {
         matching_pubs.sort();
         matching_pubs.dedup();
         let pub_list = matching_pubs.join(", ");
-        let reason = if *cascade {
+        let reason = if is_set_type {
+            format!(
+                "Changing type of column '{}.{}' is rejected (SQLSTATE 0A000) because publication(s) {} reference it in a row filter or column list.",
+                alter.id, name, pub_list
+            )
+        } else if cascade {
             format!(
                 "Dropping column '{}.{}' with CASCADE silently evicts table '{}' (or its partition) from publication(s): {}.",
                 alter.id, name, alter.id, pub_list
@@ -956,18 +1518,28 @@ impl ReplicaIdentityColumnMismatchRule {
     const ID: &'static str = "replica-identity-column-mismatch";
     const RECIPE: &'static str = "Ensure every REPLICA IDENTITY column is included in the publication's column list and every publication row-filter column is part of the table's REPLICA IDENTITY.";
 
-    fn check_ri_cols_against_pub_object(
+    fn check_ri_against_pub_object(
         pub_name: &str,
         table_id: &ObjectId,
-        ri_cols: &BTreeSet<String>,
+        rel: &RelationState,
+        ri_cols: Option<&BTreeSet<String>>,
         columns: Option<&[String]>,
         row_filter: Option<&PublicationRowFilter>,
         out: &mut Vec<Violation>,
     ) {
         if let Some(pub_cols) = columns {
             let pub_col_set: BTreeSet<&str> = pub_cols.iter().map(String::as_str).collect();
-            let missing: Vec<&String> = ri_cols
-                .iter()
+            let required_cols: BTreeSet<String> = match ri_cols {
+                Some(cols) => cols.clone(),
+                None => rel
+                    .columns
+                    .iter()
+                    .filter(|c| c.generated != Some(true))
+                    .map(|c| c.name.clone())
+                    .collect(),
+            };
+            let missing: Vec<String> = required_cols
+                .into_iter()
                 .filter(|c| !pub_col_set.contains(c.as_str()))
                 .collect();
             if !missing.is_empty() {
@@ -981,7 +1553,7 @@ impl ReplicaIdentityColumnMismatchRule {
                         "Publication '{}' column list on '{}' omits REPLICA IDENTITY column(s) ({}), which PostgreSQL rejects (SQLSTATE 42P10).",
                         pub_name,
                         table_id,
-                        missing.into_iter().cloned().collect::<Vec<_>>().join(", ")
+                        missing.join(", ")
                     ),
                     recipe: Self::RECIPE,
                     dedup_key: Some(format!("{}_cols_{}_{}", Self::ID, pub_name, table_id)),
@@ -989,11 +1561,11 @@ impl ReplicaIdentityColumnMismatchRule {
                 });
             }
         }
-        if let Some(rf) = row_filter {
+        if let (Some(rf), Some(ri)) = (row_filter, ri_cols) {
             let rf_cols = row_filter_columns(rf, &table_id.name);
-            let uncovered: Vec<&String> =
-                rf_cols.iter().filter(|c| !ri_cols.contains(*c)).collect();
+            let uncovered: Vec<&String> = rf_cols.iter().filter(|c| !ri.contains(*c)).collect();
             if !uncovered.is_empty() {
+                let sqlstate = if ri.is_empty() { "55000" } else { "42P10" };
                 out.push(Violation {
                     source_range: None,
                     rule_id: Self::ID,
@@ -1001,14 +1573,15 @@ impl ReplicaIdentityColumnMismatchRule {
                     object_name: table_id.to_string(),
                     tier: ViolationTier::Tier1,
                     reason: format!(
-                        "Publication '{}' row filter on '{}' references column(s) ({}) outside its REPLICA IDENTITY (SQLSTATE 42P10).",
+                        "Publication '{}' row filter on '{}' references column(s) ({}) outside its REPLICA IDENTITY (SQLSTATE {}).",
                         pub_name,
                         table_id,
                         uncovered
                             .into_iter()
                             .cloned()
                             .collect::<Vec<_>>()
-                            .join(", ")
+                            .join(", "),
+                        sqlstate
                     ),
                     recipe: Self::RECIPE,
                     dedup_key: Some(format!("{}_rf_{}_{}", Self::ID, pub_name, table_id)),
@@ -1028,6 +1601,7 @@ impl ReplicaIdentityColumnMismatchRule {
     ) {
         let PublicationObjectFact::Table {
             name,
+            only,
             columns,
             row_filter,
             ..
@@ -1045,17 +1619,25 @@ impl ReplicaIdentityColumnMismatchRule {
         let Some(rel) = pre_state.relations.get(&table_id) else {
             return;
         };
-        let Some(ri_cols) = effective_replica_identity_columns(pre_state, &table_id, rel) else {
-            return;
-        };
-        Self::check_ri_cols_against_pub_object(
-            pub_name,
-            &table_id,
-            &ri_cols,
-            columns.as_deref(),
-            row_filter.as_ref(),
-            out,
-        );
+        let mut check_ids = vec![table_id.clone()];
+        if rel.partition_type.is_some() && !*only {
+            check_ids.extend(state.local.graph.partition_descendants(&table_id));
+        }
+        for tid in check_ids {
+            let Some(trel) = pre_state.relations.get(&tid) else {
+                continue;
+            };
+            let ri_cols = effective_replica_identity_columns(state, pre_state, &tid, trel);
+            Self::check_ri_against_pub_object(
+                pub_name,
+                &tid,
+                trel,
+                ri_cols.as_ref(),
+                columns.as_deref(),
+                row_filter.as_ref(),
+                out,
+            );
+        }
     }
 }
 
@@ -1145,7 +1727,13 @@ impl Rule for ReplicaIdentityColumnMismatchRule {
                 let Some(rel) = pre.relations.get(&alter.id) else {
                     return out;
                 };
-                let new_ri_cols: Option<BTreeSet<String>> = match &alter.action {
+                let new_ri: Option<Option<BTreeSet<String>>> = match &alter.action {
+                    AlterTableActionMutation::SetReplicaIdentity {
+                        option: ReplicaIdentityMutation::Full,
+                    } => Some(None),
+                    AlterTableActionMutation::SetReplicaIdentity {
+                        option: ReplicaIdentityMutation::Nothing,
+                    } => Some(Some(BTreeSet::new())),
                     AlterTableActionMutation::SetReplicaIdentity {
                         option: ReplicaIdentityMutation::UsingIndex(idx_id),
                     } => {
@@ -1161,37 +1749,15 @@ impl Rule for ReplicaIdentityColumnMismatchRule {
                                 break;
                             }
                         }
-                        Some(cols)
+                        Some(Some(cols))
                     }
                     AlterTableActionMutation::SetReplicaIdentity {
                         option: ReplicaIdentityMutation::Default,
-                    } => {
-                        let mut cols = BTreeSet::new();
-                        for ((tid, _), constraint) in &pre.constraints {
-                            if tid == &alter.id && constraint.kind == ConstraintKind::PrimaryKey {
-                                if let Some(ref backing) = constraint.backing_index {
-                                    for edge in &pre.indexes {
-                                        if let DependencyKind::IndexOnRelation {
-                                            definition, ..
-                                        } = &edge.kind
-                                            && edge.referenced == alter.id
-                                            && edge.dependent == *backing
-                                        {
-                                            for k in definition.key_column_names() {
-                                                cols.insert(k);
-                                            }
-                                        }
-                                    }
-                                }
-                                break;
-                            }
-                        }
-                        Some(cols)
-                    }
+                    } => Some(Some(pk_columns_for_table(state, pre, &alter.id))),
                     AlterTableActionMutation::DropConstraint { name, .. }
                         if constraint_backs_replica_identity(pre, &alter.id, rel, name) =>
                     {
-                        Some(BTreeSet::new())
+                        Some(Some(BTreeSet::new()))
                     }
                     AlterTableActionMutation::AddPrimaryKeyConstraint {
                         columns,
@@ -1219,11 +1785,11 @@ impl Rule for ReplicaIdentityColumnMismatchRule {
                                 }
                             }
                         }
-                        Some(cols)
+                        Some(Some(cols))
                     }
                     _ => None,
                 };
-                if let Some(ri_cols) = new_ri_cols {
+                if let Some(ri_cols) = new_ri {
                     let resolved = state.local.graph.resolve_rename(&alter.id);
                     for pub_state in table_publications(state, pre, &alter.id) {
                         if !publication_publishes_op(pub_state, "update")
@@ -1231,6 +1797,7 @@ impl Rule for ReplicaIdentityColumnMismatchRule {
                         {
                             continue;
                         }
+                        let pubviaroot = publication_publishes_via_partition_root(pub_state);
                         if let PublicationScope::Explicit(objects) = &pub_state.scope {
                             for obj in objects {
                                 if let PublicationObjectFact::Table {
@@ -1240,12 +1807,15 @@ impl Rule for ReplicaIdentityColumnMismatchRule {
                                     row_filter,
                                     ..
                                 } = obj
-                                    && table_matches_pub_object(state, name, *only, resolved)
+                                    && table_matches_pub_object(
+                                        state, name, *only, pubviaroot, resolved,
+                                    )
                                 {
-                                    Self::check_ri_cols_against_pub_object(
+                                    Self::check_ri_against_pub_object(
                                         &pub_state.name,
                                         &alter.id,
-                                        &ri_cols,
+                                        rel,
+                                        ri_cols.as_ref(),
                                         columns.as_deref(),
                                         row_filter.as_ref(),
                                         &mut out,
@@ -1826,7 +2396,7 @@ mod tests {
         let mut rel = RelationState::new(
             ObjectId::new(schema, name),
             ObjectId::new("", "postgres"),
-            1,
+            0,
             Some(rows),
             RelationKind::Table,
             Persistence::Permanent,

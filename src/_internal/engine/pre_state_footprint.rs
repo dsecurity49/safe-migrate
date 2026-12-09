@@ -98,6 +98,7 @@ pub(crate) fn for_mutation(
 
     match mutation {
         Mutation::CreateTable(create) => {
+            reads.publications.require_all();
             if let Some(parent) = &create.partition_of {
                 reads.relations.insert(parent.clone());
             }
@@ -164,6 +165,7 @@ pub(crate) fn for_mutation(
             reads.relations.insert(refresh.id.clone());
         }
         Mutation::DropTable(drop) => {
+            reads.publications.require_all();
             for id in &drop.ids {
                 reads.relations.insert(id.clone());
             }
@@ -183,6 +185,7 @@ pub(crate) fn for_mutation(
             }
         }
         Mutation::Truncate(truncate) => {
+            reads.publications.require_all();
             for target in &truncate.targets {
                 reads.relations.insert(target.id.clone());
             }
