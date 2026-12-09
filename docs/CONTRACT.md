@@ -1,6 +1,6 @@
 # CLI and Report Contract
 
-This document is the technical specification for safe-migrate v0.15.0's CLI,
+This document is the technical specification for safe-migrate v0.15.1's CLI,
 exit codes, JSON schemas, Cache V12 (`12.0` / `12.1` / `12.2`) format, precision
 boundaries, and GitHub Action guarantees.
 
@@ -146,9 +146,11 @@ TOML keys and effective values).
        extensions (`CacheExtensionV12_1 { casts: Vec<CastEntry>, routine_dependencies: Vec<RoutineDependencyCache>, routine_metadata: BTreeMap<ObjectId, RoutineMetadataCache>, statistics_owners: BTreeMap<ObjectId, ObjectId>, statistics_routines: BTreeMap<ObjectId, Vec<ObjectId>> }`).
      - `DbCacheVersioned::V12_2(Box<DbCache>, CacheExtensionV12_1, CacheExtensionV12_2)` (**Cache
        V12.2**, discriminant 13): adds `CacheExtensionV12_2 { on_delete_cascade_fks, on_update_cascade_fks, trigger_timing_events, database_default_tablespace, policy_commands }`.
+     - `DbCacheVersioned::V12_3(Box<DbCache>, CacheExtensionV12_1, CacheExtensionV12_2, CacheExtensionV12_3)` (**Cache
+       V12.3**, discriminant 14): adds `CacheExtensionV12_3 { policy_columns }`.
      - `V1`–`V11` and trailing bytes are rejected before semantic validation.
-       `sync` writes `V12_2`, while the reader accepts `V12.0`, `V12.1`, and `V12.2`
-       under major version `12`.
+       `sync` writes `V12_3`, while the reader accepts `V12.0`, `V12.1`, `V12.2`,
+       and `V12.3` under major version `12`.
 
 ### Synchronized catalog evidence
 

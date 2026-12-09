@@ -82,7 +82,7 @@ jobs:
     timeout-minutes: 15
     steps:
       # Add your SSH tunnel or cloud proxy step here so localhost reaches PostgreSQL.
-      - uses: dsecurity49/safe-migrate@v0.15.0
+      - uses: dsecurity49/safe-migrate@v0.15.1
         with:
           sync: 'true'
         env:
@@ -112,7 +112,7 @@ jobs:
           persist-credentials: false
 
       - id: analyze
-        uses: dsecurity49/safe-migrate@v0.15.0
+        uses: dsecurity49/safe-migrate@v0.15.1
         with:
           path: migrations
         env:
@@ -133,7 +133,7 @@ jobs:
   connecting as the migration role yields exact `SET ROLE` and ownership checks.
 - **What is cached**: schema objects, dependencies, statistics (`reltuples`),
   roles, privileges, version, search path, and timeouts, encrypted with
-  XChaCha20-Poly1305 (`SMENC001` wrapping `SMCACHE12` V12.2). Password hashes,
+  XChaCha20-Poly1305 (`SMENC001` wrapping `SMCACHE12` V12.3). Password hashes,
   `DATABASE_URL`, and `pg_subscription.subconninfo` are never queried or stored.
 - **Forks & Dependabot**: fork PRs do not receive repository secrets and fail
   preflight before downloading the cache. Do not use `pull_request_target` to
