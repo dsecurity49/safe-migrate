@@ -27,6 +27,7 @@ pub(crate) struct NamespaceSnapshot {
     pub casts: crate::_internal::model::cast::CastCatalogue,
     pub extensions: HashMap<String, crate::_internal::model::extension::ExtensionOverlay>,
     pub publications: HashMap<String, crate::_internal::model::replication::PublicationOverlay>,
+    pub publication_rel_columns: std::collections::BTreeMap<(String, ObjectId), std::collections::BTreeSet<String>>,
     pub triggers: HashMap<ObjectId, crate::_internal::model::trigger::TriggerOverlay>,
     pub constraints:
         HashMap<(ObjectId, String), crate::_internal::model::constraint::ConstraintState>,

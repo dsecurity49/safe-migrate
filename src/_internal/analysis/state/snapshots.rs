@@ -86,6 +86,7 @@ impl AnalysisState {
             casts: self.local.casts.clone(),
             extensions: self.local.extensions.clone(),
             publications: self.local.publications.clone(),
+            publication_rel_columns: self.local.publication_rel_columns.clone(),
             triggers: self.local.triggers.clone(),
             constraints: self.local.constraints.clone(),
             graph: self.local.graph.edges().to_vec(),

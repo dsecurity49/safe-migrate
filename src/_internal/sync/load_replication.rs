@@ -399,3 +399,184 @@ pub(super) fn load_subscriptions(
         })
         .collect()
 }
+
+/// Load PG 15+ column dependencies for `pg_publication_rel` (`prqual` row filters and `prattrs` column lists).
+pub(super) fn load_publication_rel_columns(
+    client: &mut impl GenericClient,
+    pg_version_num: u32,
+) -> Result<
+    std::collections::BTreeMap<(String, ObjectId), std::collections::BTreeSet<String>>,
+> {
+    if pg_version_num < 150_000 {
+        return Ok(std::collections::BTreeMap::new());
+    }
+    let query = r#"
+        SELECT DISTINCT
+            p.pubname::text AS publication_name,
+            n.nspname::text AS schema_name,
+            c.relname::text AS relation_name,
+            a.attname::text AS column_name
+        FROM pg_publication_rel pr
+        JOIN pg_publication p ON p.oid = pr.prpubid
+        JOIN pg_class c ON c.oid = pr.prrelid
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        JOIN pg_attribute a ON a.attrelid = pr.prrelid AND NOT a.attisdropped
+        WHERE a.attnum IN (
+            SELECT d.refobjsubid
+            FROM pg_depend d
+            WHERE d.classid = 'pg_catalog.pg_publication_rel'::regclass
+              AND d.objid = pr.oid
+              AND d.refclassid = 'pg_catalog.pg_class'::regclass
+              AND d.refobjid = pr.prrelid
+              AND d.refobjsubid > 0
+            UNION
+            SELECT unnest(pr.prattrs::smallint[])
+        )
+        ORDER BY 1, 2, 3, 4
+    "#;
+    let mut map: std::collections::BTreeMap<(String, ObjectId), std::collections::BTreeSet<String>> =
+        std::collections::BTreeMap::new();
+    for row in client
+        .query(query, &[])
+        .context("Failed to load publication relation column dependencies")?
+    {
+        let pub_name: String = row.try_get("publication_name").context("publication name")?;
+        let schema: String = row.try_get("schema_name").context("relation schema")?;
+        let rel: String = row.try_get("relation_name").context("relation name")?;
+        let col: String = row.try_get("column_name").context("column name")?;
+        map.entry((pub_name, ObjectId::new(schema, rel)))
+            .or_default()
+            .insert(col);
+    }
+    Ok(map)
+}
+
+/// Load logical replication slots for the current database from `pg_replication_slots`.
+/// Returns `Ok(None)` if the synchronizing role lacks `SELECT` privilege (`42501`).
+pub(super) fn load_logical_replication_slots(
+    client: &mut impl GenericClient,
+) -> Result<Option<Vec<crate::_internal::db::cache::LogicalReplicationSlotCache>>> {
+    client
+        .batch_execute("SAVEPOINT sm_v12_4_slots;")
+        .context("Failed to create savepoint for logical replication slots")?;
+    let query = r#"
+        SELECT
+            slot_name::text AS slot_name,
+            plugin::text AS plugin,
+            slot_type::text AS slot_type,
+            database::text AS database,
+            temporary,
+            active,
+            restart_lsn::text AS restart_lsn,
+            confirmed_flush_lsn::text AS confirmed_flush_lsn
+        FROM pg_replication_slots
+        WHERE slot_type = 'logical'
+          AND database = current_database()
+        ORDER BY slot_name
+    "#;
+    let rows = match client.query(query, &[]) {
+        Ok(rows) => {
+            client
+                .batch_execute("RELEASE SAVEPOINT sm_v12_4_slots;")
+                .context("Failed to release savepoint for logical replication slots")?;
+            rows
+        }
+        Err(err)
+            if err
+                .as_db_error()
+                .is_some_and(|db| db.code() == &postgres::error::SqlState::INSUFFICIENT_PRIVILEGE) =>
+        {
+            client
+                .batch_execute("ROLLBACK TO SAVEPOINT sm_v12_4_slots; RELEASE SAVEPOINT sm_v12_4_slots;")
+                .context("Failed to rollback savepoint after insufficient privilege on pg_replication_slots")?;
+            return Ok(None);
+        }
+        Err(err) => return Err(err).context("Failed to load logical replication slots"),
+    };
+    let slots = rows
+        .into_iter()
+        .map(|row| {
+            Ok(crate::_internal::db::cache::LogicalReplicationSlotCache {
+                slot_name: row.try_get("slot_name").context("slot_name")?,
+                plugin: row.try_get("plugin").context("plugin")?,
+                slot_type: row.try_get("slot_type").context("slot_type")?,
+                database: row.try_get("database").context("database")?,
+                temporary: row.try_get("temporary").context("temporary")?,
+                active: row.try_get("active").context("active")?,
+                restart_lsn: row.try_get("restart_lsn").context("restart_lsn")?,
+                confirmed_flush_lsn: row
+                    .try_get("confirmed_flush_lsn")
+                    .context("confirmed_flush_lsn")?,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(Some(slots))
+}
+
+/// Load subscription relation sync states from `pg_subscription_rel`.
+/// Returns `Ok(None)` if the synchronizing role lacks privilege (`42501`).
+pub(super) fn load_subscription_relations(
+    client: &mut impl GenericClient,
+) -> Result<
+    Option<
+        std::collections::BTreeMap<
+            String,
+            Vec<crate::_internal::db::cache::SubscriptionRelCache>,
+        >,
+    >,
+> {
+    client
+        .batch_execute("SAVEPOINT sm_v12_4_sub_rels;")
+        .context("Failed to create savepoint for subscription relations")?;
+    let query = r#"
+        SELECT
+            s.subname::text AS subscription_name,
+            n.nspname::text AS schema_name,
+            c.relname::text AS relation_name,
+            sr.srsubstate::text AS sub_state
+        FROM pg_subscription_rel sr
+        JOIN pg_subscription s ON s.oid = sr.srsubid
+        JOIN pg_class c ON c.oid = sr.srrelid
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE s.subdbid = (SELECT oid FROM pg_database WHERE datname = current_database())
+        ORDER BY s.subname, n.nspname, c.relname
+    "#;
+    let rows = match client.query(query, &[]) {
+        Ok(rows) => {
+            client
+                .batch_execute("RELEASE SAVEPOINT sm_v12_4_sub_rels;")
+                .context("Failed to release savepoint for subscription relations")?;
+            rows
+        }
+        Err(err)
+            if err
+                .as_db_error()
+                .is_some_and(|db| db.code() == &postgres::error::SqlState::INSUFFICIENT_PRIVILEGE) =>
+        {
+            client
+                .batch_execute("ROLLBACK TO SAVEPOINT sm_v12_4_sub_rels; RELEASE SAVEPOINT sm_v12_4_sub_rels;")
+                .context("Failed to rollback savepoint after insufficient privilege on pg_subscription_rel")?;
+            return Ok(None);
+        }
+        Err(err) => return Err(err).context("Failed to load subscription relations"),
+    };
+    let mut map: std::collections::BTreeMap<
+        String,
+        Vec<crate::_internal::db::cache::SubscriptionRelCache>,
+    > = std::collections::BTreeMap::new();
+    for row in rows {
+        let sub_name: String = row
+            .try_get("subscription_name")
+            .context("subscription_name")?;
+        let schema: String = row.try_get("schema_name").context("schema_name")?;
+        let rel: String = row.try_get("relation_name").context("relation_name")?;
+        let state: String = row.try_get("sub_state").context("sub_state")?;
+        map.entry(sub_name)
+            .or_default()
+            .push(crate::_internal::db::cache::SubscriptionRelCache {
+                relation: ObjectId::new(schema, rel),
+                state,
+            });
+    }
+    Ok(Some(map))
+}

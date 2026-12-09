@@ -161,7 +161,7 @@ impl AstVisitor {
         }
     }
 
-    fn is_utc_timezone(raw: &str) -> bool {
+    pub(crate) fn is_utc_timezone(raw: &str) -> bool {
         let s = raw.trim().trim_matches('\'').trim().to_ascii_lowercase();
         matches!(
             s.as_str(),

@@ -60,6 +60,7 @@ impl AnalysisState {
                     self.local.casts = snapshot.casts;
                     self.local.extensions = snapshot.extensions;
                     self.local.publications = snapshot.publications;
+                    self.local.publication_rel_columns = snapshot.publication_rel_columns;
                     self.local.triggers = snapshot.triggers;
                     self.local.constraints = snapshot.constraints;
                     self.local.graph.replace_edges(snapshot.graph);

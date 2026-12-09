@@ -1677,13 +1677,13 @@ fn v12_0_and_v12_1_caches_coexist_under_major_v12_while_older_versions_fail() {
     // 3. V12.2 cache (written by DbCacheVersioned::current) preserves full typed CastEntry records and V12.2 extensions!
     let v12_1 = DbCacheVersioned::current(cache);
     assert_eq!(v12_1.format_version(), 12);
-    assert_eq!(v12_1.minor_version(), 3);
+    assert_eq!(v12_1.minor_version(), 4);
     let bytes_12_1 = bincode::serde::encode_to_vec(&v12_1, config).unwrap();
     let decoded_12_1: DbCacheVersioned = bincode::serde::decode_from_slice(&bytes_12_1, config)
         .unwrap()
         .0;
     assert_eq!(decoded_12_1.format_version(), 12);
-    assert_eq!(decoded_12_1.minor_version(), 3);
+    assert_eq!(decoded_12_1.minor_version(), 4);
     let hydrated_12_1 = decoded_12_1
         .into_cache()
         .expect("V12.1 must decode cleanly");
@@ -1779,4 +1779,61 @@ fn v12_1_validates_extension_casts_against_base_implicit_map_and_preserves_routi
         bincode::serde::decode_from_slice(&encoded, config).unwrap();
     let hydrated = decoded_ver.into_cache().unwrap();
     assert_eq!(hydrated.routine_dependencies, vec![dep_entry]);
+}
+
+#[test]
+fn v12_4_extension_roundtrips_replication_metadata_and_server_timezone() {
+    let mut cache = synced_cache();
+    cache.publication_rel_columns.insert(
+        ("pub_orders".to_string(), ObjectId::new("public", "orders")),
+        ["id".to_string(), "tenant_id".to_string()]
+            .into_iter()
+            .collect(),
+    );
+    cache.logical_replication_slots.push(LogicalReplicationSlotCache {
+        slot_name: "sub_orders".to_string(),
+        plugin: "pgoutput".to_string(),
+        slot_type: "logical".to_string(),
+        database: Some("app".to_string()),
+        temporary: false,
+        active: true,
+        restart_lsn: Some("0/1500000".to_string()),
+        confirmed_flush_lsn: Some("0/1500080".to_string()),
+    });
+    cache.subscription_relations.insert(
+        "sub_orders".to_string(),
+        vec![SubscriptionRelCache {
+            relation: ObjectId::new("public", "orders"),
+            state: "r".to_string(),
+        }],
+    );
+    cache.server_timezone_is_utc = Some(true);
+    cache.capability_bits = CAPABILITY_PUB_REL_COLUMNS
+        | CAPABILITY_LOGICAL_SLOTS
+        | CAPABILITY_SUB_RELS
+        | CAPABILITY_SERVER_TIMEZONE;
+
+    let versioned = DbCacheVersioned::current(cache);
+    assert_eq!(versioned.format_version(), 12);
+    assert_eq!(versioned.minor_version(), 4);
+    let config = bincode::config::standard().with_variable_int_encoding();
+    let bytes = bincode::serde::encode_to_vec(&versioned, config).unwrap();
+    let decoded: DbCacheVersioned = bincode::serde::decode_from_slice(&bytes, config)
+        .unwrap()
+        .0;
+    let hydrated_cache = decoded.into_cache().expect("V12.4 must decode cleanly");
+    assert_eq!(hydrated_cache.server_timezone_is_utc, Some(true));
+    assert_eq!(
+        hydrated_cache.capability_bits,
+        CAPABILITY_PUB_REL_COLUMNS
+            | CAPABILITY_LOGICAL_SLOTS
+            | CAPABILITY_SUB_RELS
+            | CAPABILITY_SERVER_TIMEZONE
+    );
+    assert_eq!(hydrated_cache.logical_replication_slots.len(), 1);
+    assert_eq!(hydrated_cache.subscription_relations.len(), 1);
+    assert!(hydrated_cache.publication_rel_columns.contains_key(&(
+        "pub_orders".to_string(),
+        ObjectId::new("public", "orders")
+    )));
 }

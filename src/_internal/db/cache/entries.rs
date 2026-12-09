@@ -266,3 +266,21 @@ pub(crate) struct RoutineMetadataCache {
     pub dependent_extensions: std::collections::BTreeSet<String>,
     pub support_function: Option<ObjectId>,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct LogicalReplicationSlotCache {
+    pub slot_name: String,
+    pub plugin: String,
+    pub slot_type: String,
+    pub database: Option<String>,
+    pub temporary: bool,
+    pub active: bool,
+    pub restart_lsn: Option<String>,
+    pub confirmed_flush_lsn: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct SubscriptionRelCache {
+    pub relation: ObjectId,
+    pub state: String,
+}

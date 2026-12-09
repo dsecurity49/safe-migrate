@@ -44,6 +44,10 @@ pub(super) fn populate_cache_from_client(
     cache.pg_version_num = Some(provenance.pg_version_num);
     cache.metadata = provenance.metadata;
     cache.database_default_tablespace = provenance.database_default_tablespace;
+    cache.server_timezone_is_utc = provenance.server_timezone_is_utc;
+    if provenance.server_timezone_is_utc.is_some() {
+        cache.capability_bits |= crate::_internal::db::cache::CAPABILITY_SERVER_TIMEZONE;
+    }
     let mut coverage = CatalogCoverageBuilder::from_sync_scope(schemas);
     cache.search_path = provenance.search_path;
 
@@ -204,8 +208,19 @@ pub(super) fn populate_cache_from_client(
     cache.functions = load_routines(client, &schema_values, schema_filter, builtin_types)?;
     coverage.record(CatalogFamily::Routines);
 
-    cache.publications = load_publications(client, cache.pg_version_num.unwrap_or_default())?;
-    cache.subscriptions = load_subscriptions(client, cache.pg_version_num.unwrap_or_default())?;
+    let pg_ver = cache.pg_version_num.unwrap_or_default();
+    cache.publications = load_publications(client, pg_ver)?;
+    cache.publication_rel_columns = load_publication_rel_columns(client, pg_ver)?;
+    cache.capability_bits |= crate::_internal::db::cache::CAPABILITY_PUB_REL_COLUMNS;
+    cache.subscriptions = load_subscriptions(client, pg_ver)?;
+    if let Some(slots) = load_logical_replication_slots(client)? {
+        cache.logical_replication_slots = slots;
+        cache.capability_bits |= crate::_internal::db::cache::CAPABILITY_LOGICAL_SLOTS;
+    }
+    if let Some(sub_rels) = load_subscription_relations(client)? {
+        cache.subscription_relations = sub_rels;
+        cache.capability_bits |= crate::_internal::db::cache::CAPABILITY_SUB_RELS;
+    }
     coverage.record(CatalogFamily::Publications);
     coverage.record(CatalogFamily::Subscriptions);
 

@@ -148,6 +148,16 @@ pub(crate) struct DbCache {
     pub trigger_timing_events: std::collections::BTreeMap<ObjectId, u8>,
     #[serde(skip)]
     pub database_default_tablespace: Option<String>,
+    #[serde(skip)]
+    pub publication_rel_columns: std::collections::BTreeMap<(String, ObjectId), BTreeSet<String>>,
+    #[serde(skip)]
+    pub logical_replication_slots: Vec<LogicalReplicationSlotCache>,
+    #[serde(skip)]
+    pub subscription_relations: std::collections::BTreeMap<String, Vec<SubscriptionRelCache>>,
+    #[serde(skip)]
+    pub server_timezone_is_utc: Option<bool>,
+    #[serde(skip)]
+    pub capability_bits: u64,
 }
 
 // Durable cache layout version.
@@ -212,6 +222,27 @@ pub(crate) struct CacheExtensionV12_3 {
         std::collections::BTreeMap<ObjectId, std::collections::BTreeMap<String, BTreeSet<String>>>,
 }
 
+pub(crate) const CAPABILITY_PUB_REL_COLUMNS: u64 = 1 << 0;
+pub(crate) const CAPABILITY_LOGICAL_SLOTS: u64 = 1 << 1;
+pub(crate) const CAPABILITY_SUB_RELS: u64 = 1 << 2;
+pub(crate) const CAPABILITY_SERVER_TIMEZONE: u64 = 1 << 3;
+
+/// Additive V12.4 cache extension adding publication relation column dependencies,
+/// logical replication slots, subscription relation sync states, and server UTC timezone.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct CacheExtensionV12_4 {
+    #[serde(default)]
+    pub publication_rel_columns: std::collections::BTreeMap<(String, ObjectId), BTreeSet<String>>,
+    #[serde(default)]
+    pub logical_replication_slots: Vec<LogicalReplicationSlotCache>,
+    #[serde(default)]
+    pub subscription_relations: std::collections::BTreeMap<String, Vec<SubscriptionRelCache>>,
+    #[serde(default)]
+    pub server_timezone_is_utc: Option<bool>,
+    #[serde(default)]
+    pub capability_bits: u64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) enum DbCacheVersioned {
     // Unit variants reserve the historic bincode discriminants. The reader
@@ -236,6 +267,13 @@ pub(crate) enum DbCacheVersioned {
         CacheExtensionV12_1,
         CacheExtensionV12_2,
         CacheExtensionV12_3,
+    ),
+    V12_4(
+        Box<DbCache>,
+        CacheExtensionV12_1,
+        CacheExtensionV12_2,
+        CacheExtensionV12_3,
+        CacheExtensionV12_4,
     ),
 }
 
@@ -354,7 +392,14 @@ impl DbCacheVersioned {
             policy_commands,
         };
         let ext_12_3 = CacheExtensionV12_3 { policy_columns };
-        DbCacheVersioned::V12_3(Box::new(cache), ext_12_1, ext_12_2, ext_12_3)
+        let ext_12_4 = CacheExtensionV12_4 {
+            publication_rel_columns: cache.publication_rel_columns.clone(),
+            logical_replication_slots: cache.logical_replication_slots.clone(),
+            subscription_relations: cache.subscription_relations.clone(),
+            server_timezone_is_utc: cache.server_timezone_is_utc,
+            capability_bits: cache.capability_bits,
+        };
+        DbCacheVersioned::V12_4(Box::new(cache), ext_12_1, ext_12_2, ext_12_3, ext_12_4)
     }
 
     /// Returns the numeric schema-cache format version tag for this serialized payload.
@@ -374,7 +419,8 @@ impl DbCacheVersioned {
             DbCacheVersioned::V12(_)
             | DbCacheVersioned::V12_1(_, _)
             | DbCacheVersioned::V12_2(_, _, _)
-            | DbCacheVersioned::V12_3(_, _, _, _) => 12,
+            | DbCacheVersioned::V12_3(_, _, _, _)
+            | DbCacheVersioned::V12_4(_, _, _, _, _) => 12,
         }
     }
 
@@ -383,6 +429,7 @@ impl DbCacheVersioned {
             DbCacheVersioned::V12_1(_, _) => 1,
             DbCacheVersioned::V12_2(_, _, _) => 2,
             DbCacheVersioned::V12_3(_, _, _, _) => 3,
+            DbCacheVersioned::V12_4(_, _, _, _, _) => 4,
             _ => 0,
         }
     }
@@ -492,6 +539,24 @@ impl DbCacheVersioned {
         c.database_default_tablespace = ext_12_2.database_default_tablespace;
     }
 
+    fn apply_ext_12_3(c: &mut DbCache, ext_12_3: CacheExtensionV12_3) {
+        for (table_id, pol_cols) in ext_12_3.policy_columns {
+            if let Some(rel) = c.relations.get_mut(&table_id) {
+                for (pol, cols) in pol_cols {
+                    rel.policy_columns.entry(pol).or_default().extend(cols);
+                }
+            }
+        }
+    }
+
+    fn apply_ext_12_4(c: &mut DbCache, ext_12_4: CacheExtensionV12_4) {
+        c.publication_rel_columns = ext_12_4.publication_rel_columns;
+        c.logical_replication_slots = ext_12_4.logical_replication_slots;
+        c.subscription_relations = ext_12_4.subscription_relations;
+        c.server_timezone_is_utc = ext_12_4.server_timezone_is_utc;
+        c.capability_bits = ext_12_4.capability_bits;
+    }
+
     pub(crate) fn into_cache(self) -> Result<DbCache, String> {
         match self {
             DbCacheVersioned::V1
@@ -530,13 +595,15 @@ impl DbCacheVersioned {
             DbCacheVersioned::V12_3(mut c, ext_12_1, ext_12_2, ext_12_3) => {
                 Self::apply_ext_12_1(&mut c, ext_12_1)?;
                 Self::apply_ext_12_2(&mut c, ext_12_2);
-                for (table_id, pol_cols) in ext_12_3.policy_columns {
-                    if let Some(rel) = c.relations.get_mut(&table_id) {
-                        for (pol, cols) in pol_cols {
-                            rel.policy_columns.entry(pol).or_default().extend(cols);
-                        }
-                    }
-                }
+                Self::apply_ext_12_3(&mut c, ext_12_3);
+                c.validate_semantics()?;
+                Ok(*c)
+            }
+            DbCacheVersioned::V12_4(mut c, ext_12_1, ext_12_2, ext_12_3, ext_12_4) => {
+                Self::apply_ext_12_1(&mut c, ext_12_1)?;
+                Self::apply_ext_12_2(&mut c, ext_12_2);
+                Self::apply_ext_12_3(&mut c, ext_12_3);
+                Self::apply_ext_12_4(&mut c, ext_12_4);
                 c.validate_semantics()?;
                 Ok(*c)
             }
@@ -593,6 +660,11 @@ impl DbCache {
             statistics_routines: std::collections::BTreeMap::new(),
             trigger_timing_events: std::collections::BTreeMap::new(),
             database_default_tablespace: None,
+            publication_rel_columns: std::collections::BTreeMap::new(),
+            logical_replication_slots: Vec::new(),
+            subscription_relations: std::collections::BTreeMap::new(),
+            server_timezone_is_utc: None,
+            capability_bits: 0,
         }
     }
 
