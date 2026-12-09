@@ -396,6 +396,11 @@ impl AnalysisState {
             {
                 known_dependency = true;
             }
+            if self.local.publication_rel_columns.iter().any(|((_, tid), cols)| {
+                self.local.graph.resolve_rename(tid) == &resolved_table && cols.contains(name)
+            }) {
+                known_dependency = true;
+            }
             if self.local.triggers.values().any(|ov| {
                 matches!(
                     ov,

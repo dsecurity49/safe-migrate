@@ -153,6 +153,9 @@ impl AnalysisState {
                         self.local.functions.remove(&id);
                     }
                 }
+                StateChange::PublicationRelColumnsSnapshot { previous } => {
+                    self.local.publication_rel_columns = previous;
+                }
                 StateChange::PublicationSnapshot { id, previous } => {
                     if let Some(prev) = previous {
                         self.local.publications.insert(id.name, prev);

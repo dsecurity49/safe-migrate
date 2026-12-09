@@ -1549,6 +1549,24 @@ impl AnalysisState {
                     (!indexes.is_empty()).then(|| (name.clone(), indexes))
                 })
                 .collect();
+            let pub_col_keys: Vec<_> = self
+                .local
+                .publication_rel_columns
+                .iter()
+                .filter(|((_, tid), cols)| {
+                    self.local.graph.resolve_rename(tid) == &alter.id && cols.contains(from)
+                })
+                .map(|(k, _)| k.clone())
+                .collect();
+            if !pub_col_keys.is_empty() {
+                self.snapshot_publication_rel_columns();
+                for key in pub_col_keys {
+                    if let Some(cols) = self.local.publication_rel_columns.get_mut(&key) {
+                        cols.remove(from);
+                        cols.insert(to.clone());
+                    }
+                }
+            }
             for (publication_name, object_indexes) in publication_updates {
                 self.snapshot_publication(&publication_name);
                 if let Some(crate::_internal::model::replication::PublicationOverlay::Present(
@@ -1738,6 +1756,13 @@ impl AnalysisState {
         if matches!(alter.action, AlterTableActionMutation::DropColumn { .. })
             && !drop_column_indexes.is_empty()
         {
+            let resolved_table = self.local.graph.resolve_rename(&alter.id).clone();
+            self.snapshot_relation(&resolved_table);
+            if let Some(RelationOverlay::Present(rel)) = self.local.relations.get_mut(&resolved_table) {
+                for idx_id in &drop_column_indexes {
+                    rel.clear_index_settings(&idx_id.name);
+                }
+            }
             self.snapshot_graph_full();
             self.local.graph.retain_edges(|edge| {
                 !(matches!(edge.kind, DependencyKind::IndexOnRelation { .. })
@@ -1745,7 +1770,73 @@ impl AnalysisState {
             });
         }
         match &alter.action {
-            AlterTableActionMutation::DropColumn { name, .. } => {
+            AlterTableActionMutation::DropColumn { name, cascade, .. } => {
+                if *cascade {
+                    let resolved_table = self.local.graph.resolve_rename(&alter.id).clone();
+                    let evicted_pubs: Vec<(String, ObjectId)> = self
+                        .local
+                        .publication_rel_columns
+                        .iter()
+                        .filter(|((_, tid), cols)| {
+                            self.local.graph.resolve_rename(tid) == &resolved_table
+                                && cols.contains(name)
+                        })
+                        .map(|(k, _)| k.clone())
+                        .collect();
+                    if !evicted_pubs.is_empty() {
+                        self.snapshot_publication_rel_columns();
+                        for (pub_name, tid) in evicted_pubs {
+                            self.local.publication_rel_columns.remove(&(pub_name.clone(), tid.clone()));
+                            self.snapshot_publication(&pub_name);
+                            let table_candidates: Vec<(usize, crate::_internal::ast::identifiers::QualifiedName)> =
+                                if let Some(crate::_internal::model::replication::PublicationOverlay::Present(
+                                    publication,
+                                )) = self.local.publications.get(&pub_name)
+                                    && let crate::_internal::analysis::facts::PublicationScope::Explicit(objects) =
+                                        &publication.scope
+                                {
+                                    objects
+                                        .iter()
+                                        .enumerate()
+                                        .filter_map(|(idx, obj)| match obj {
+                                            crate::_internal::analysis::facts::PublicationObjectFact::Table {
+                                                name: tbl,
+                                                ..
+                                            } => Some((idx, tbl.clone())),
+                                            _ => None,
+                                        })
+                                        .collect()
+                                } else {
+                                    Vec::new()
+                                };
+                            let matches: Vec<usize> = table_candidates
+                                .into_iter()
+                                .filter(|(_, tbl)| self.resolve_relation_id(tbl) == resolved_table)
+                                .map(|(idx, _)| idx)
+                                .collect();
+                            if !matches.is_empty()
+                                && let Some(crate::_internal::model::replication::PublicationOverlay::Present(
+                                    publication,
+                                )) = self.local.publications.get_mut(&pub_name)
+                                && let crate::_internal::analysis::facts::PublicationScope::Explicit(objects) =
+                                    &mut publication.scope
+                            {
+                                for idx in matches.into_iter().rev() {
+                                    objects.remove(idx);
+                                }
+                            }
+                            self.snapshot_graph_full();
+                            let resolution_graph = self.local.graph.clone();
+                            self.local.graph.retain_edges(|edge| {
+                                !(matches!(
+                                    &edge.kind,
+                                    DependencyKind::PublicationIncludes { publication_name }
+                                        if publication_name == &pub_name
+                                ) && resolution_graph.resolve_rename(&edge.dependent) == &resolved_table)
+                            });
+                        }
+                    }
+                }
                 self.drop_not_null_constraint(&alter.id, name);
                 for sequence_id in owned_sequences_for_column {
                     self.snapshot_sequence(&sequence_id);

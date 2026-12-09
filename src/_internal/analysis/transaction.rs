@@ -127,6 +127,9 @@ pub(crate) enum StateChange {
         id: ObjectId,
         previous: Option<crate::_internal::model::function::FunctionOverlay>,
     },
+    PublicationRelColumnsSnapshot {
+        previous: std::collections::BTreeMap<(String, ObjectId), std::collections::BTreeSet<String>>,
+    },
     PublicationSnapshot {
         id: ObjectId,
         previous: Option<crate::_internal::model::replication::PublicationOverlay>,

@@ -104,6 +104,7 @@ impl AnalysisState {
             ),
         );
 
+        self.sync_publication_rel_columns(&p.name, &scope);
         if let crate::_internal::analysis::facts::PublicationScope::Explicit(objects) = &scope {
             self.snapshot_graph();
             for obj in objects {
@@ -417,6 +418,19 @@ impl AnalysisState {
                 to.clone(),
                 crate::_internal::model::replication::PublicationOverlay::Present(publication),
             );
+            self.snapshot_publication_rel_columns();
+            let moved: Vec<_> = self
+                .local
+                .publication_rel_columns
+                .keys()
+                .filter(|(pub_name, _)| pub_name == &p.name)
+                .cloned()
+                .collect();
+            for (pub_name, rel_id) in moved {
+                if let Some(cols) = self.local.publication_rel_columns.remove(&(pub_name, rel_id.clone())) {
+                    self.local.publication_rel_columns.insert((to.clone(), rel_id), cols);
+                }
+            }
             self.snapshot_graph_full();
             self.local.graph.rename_publication(&p.name, &to);
         }
@@ -459,6 +473,12 @@ impl AnalysisState {
         }
         if unknown_target {
             return self.unresolved(EvidenceCode::UnknownObjectState);
+        }
+        if !present_names.is_empty() {
+            self.snapshot_publication_rel_columns();
+            self.local
+                .publication_rel_columns
+                .retain(|(pub_name, _), _| !present_names.contains(pub_name));
         }
         for name in &present_names {
             self.snapshot_publication(name);
@@ -1062,11 +1082,62 @@ impl AnalysisState {
         PublicationScope::Explicit(normalized)
     }
 
+
+    pub(super) fn sync_publication_rel_columns(
+        &mut self,
+        publication_name: &str,
+        scope: &crate::_internal::analysis::facts::PublicationScope,
+    ) {
+        use crate::_internal::analysis::facts::{
+            PublicationObjectFact, PublicationRowFilter, PublicationScope,
+        };
+        self.snapshot_publication_rel_columns();
+        self.local
+            .publication_rel_columns
+            .retain(|(pub_name, _), _| pub_name != publication_name);
+        if let PublicationScope::Explicit(objects) = scope {
+            for object in objects {
+                if let PublicationObjectFact::Table {
+                    name,
+                    columns,
+                    row_filter,
+                    ..
+                } = object
+                {
+                    let table_id = self.resolve_relation_id(name);
+                    let mut cols = std::collections::BTreeSet::new();
+                    if let Some(col_list) = columns {
+                        cols.extend(col_list.iter().cloned());
+                    }
+                    match row_filter {
+                        Some(PublicationRowFilter::Parsed(ir)) => {
+                            Self::collect_expr_ir_columns(ir, &table_id.name, &mut cols);
+                        }
+                        Some(PublicationRowFilter::CatalogSql(sql)) => {
+                            if let Some(ir) =
+                                crate::_internal::analysis::expr_visitor::ExprVisitor::parse_expression_preserving_partials(sql)
+                            {
+                                Self::collect_expr_ir_columns(&ir, &table_id.name, &mut cols);
+                            }
+                        }
+                        None => {}
+                    }
+                    if !cols.is_empty() {
+                        self.local
+                            .publication_rel_columns
+                            .insert((publication_name.to_string(), table_id), cols);
+                    }
+                }
+            }
+        }
+    }
+
     pub(super) fn replace_publication_edges(
         &mut self,
         publication_name: &str,
         scope: &crate::_internal::analysis::facts::PublicationScope,
     ) {
+        self.sync_publication_rel_columns(publication_name, scope);
         self.snapshot_graph_full();
         self.local.graph.retain_edges(|edge| {
             !matches!(

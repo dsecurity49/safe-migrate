@@ -345,6 +345,15 @@ impl AnalysisState {
         });
     }
 
+    pub(super) fn snapshot_publication_rel_columns(&mut self) {
+        if !self.local.records_undo() {
+            return;
+        }
+        self.local.push_undo(StateChange::PublicationRelColumnsSnapshot {
+            previous: self.local.publication_rel_columns.clone(),
+        });
+    }
+
     pub(super) fn snapshot_publication(&mut self, name: &str) {
         if !self.local.records_undo() {
             return;
