@@ -270,6 +270,21 @@ case "$command" in
         if ! commit_sha=$(git rev-parse --verify --end-of-options "${config_ref}^{commit}" 2>/dev/null); then
             if printf '%s\n' "$config_ref" | grep -Eq '^[0-9a-f]{40}$'; then
                 git fetch --no-tags --depth=1 origin "$config_ref" >/dev/null 2>&1 || true
+            else
+                case "$config_ref" in
+                    origin/*)
+                        branch_name=${config_ref#origin/}
+                        if [ -n "$branch_name" ]; then
+                            git fetch --no-tags --depth=1 origin "refs/heads/${branch_name}:refs/remotes/origin/${branch_name}" >/dev/null 2>&1 || true
+                        fi
+                        ;;
+                    refs/remotes/origin/*)
+                        branch_name=${config_ref#refs/remotes/origin/}
+                        if [ -n "$branch_name" ]; then
+                            git fetch --no-tags --depth=1 origin "refs/heads/${branch_name}:refs/remotes/origin/${branch_name}" >/dev/null 2>&1 || true
+                        fi
+                        ;;
+                esac
             fi
             commit_sha=$(git rev-parse --verify --end-of-options "${config_ref}^{commit}" 2>/dev/null) || {
                 printf 'config-ref could not be resolved to a commit: %s\n' "$config_ref" >&2
@@ -301,7 +316,7 @@ case "$command" in
             else
                 prefix="${prefix}/${segment}"
             fi
-            tree_entry=$(git ls-tree -- "$commit_sha" "$prefix")
+            tree_entry=$(git --literal-pathspecs ls-tree -- "$commit_sha" "$prefix")
             if [ -z "$tree_entry" ]; then
                 # File absent on trusted ref: caller falls back to built-in defaults.
                 exit 3
