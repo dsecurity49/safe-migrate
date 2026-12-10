@@ -1677,13 +1677,13 @@ fn v12_0_and_v12_1_caches_coexist_under_major_v12_while_older_versions_fail() {
     // 3. V12.2 cache (written by DbCacheVersioned::current) preserves full typed CastEntry records and V12.2 extensions!
     let v12_1 = DbCacheVersioned::current(cache);
     assert_eq!(v12_1.format_version(), 12);
-    assert_eq!(v12_1.minor_version(), 4);
+    assert_eq!(v12_1.minor_version(), 5);
     let bytes_12_1 = bincode::serde::encode_to_vec(&v12_1, config).unwrap();
     let decoded_12_1: DbCacheVersioned = bincode::serde::decode_from_slice(&bytes_12_1, config)
         .unwrap()
         .0;
     assert_eq!(decoded_12_1.format_version(), 12);
-    assert_eq!(decoded_12_1.minor_version(), 4);
+    assert_eq!(decoded_12_1.minor_version(), 5);
     let hydrated_12_1 = decoded_12_1
         .into_cache()
         .expect("V12.1 must decode cleanly");
@@ -1840,7 +1840,7 @@ fn v12_4_extension_roundtrips_replication_metadata_and_server_timezone() {
 
     let versioned = DbCacheVersioned::current(cache);
     assert_eq!(versioned.format_version(), 12);
-    assert_eq!(versioned.minor_version(), 4);
+    assert_eq!(versioned.minor_version(), 5);
     let config = bincode::config::standard().with_variable_int_encoding();
     let bytes = bincode::serde::encode_to_vec(&versioned, config).unwrap();
     let decoded: DbCacheVersioned = bincode::serde::decode_from_slice(&bytes, config).unwrap().0;
@@ -2102,4 +2102,151 @@ fn utc_timezone_detector_covers_pg_14_to_18_fixed_utc_forms() {
             "expected '{tz}' NOT to be recognized as UTC"
         );
     }
+}
+
+#[test]
+fn v12_4_wire_payload_decodes_cleanly_alongside_v12_5() {
+    let mut cache = synced_cache();
+    cache.server_timezone_is_utc = Some(true);
+    cache.capability_bits = CAPABILITY_SERVER_TIMEZONE;
+    let v12_4 = DbCacheVersioned::V12_4(
+        Box::new(cache),
+        CacheExtensionV12_1::default(),
+        CacheExtensionV12_2::default(),
+        CacheExtensionV12_3::default(),
+        CacheExtensionV12_4 {
+            server_timezone_is_utc: Some(true),
+            capability_bits: CAPABILITY_SERVER_TIMEZONE,
+            ..Default::default()
+        },
+    );
+    assert_eq!(v12_4.format_version(), 12);
+    assert_eq!(v12_4.minor_version(), 4);
+    let config = bincode::config::standard().with_variable_int_encoding();
+    let bytes = bincode::serde::encode_to_vec(&v12_4, config).unwrap();
+    let decoded: DbCacheVersioned = bincode::serde::decode_from_slice(&bytes, config).unwrap().0;
+    assert_eq!(decoded.minor_version(), 4);
+    let hydrated = decoded
+        .into_cache()
+        .expect("V12.4 wire payload must decode");
+    assert_eq!(hydrated.server_timezone_is_utc, Some(true));
+}
+
+#[test]
+fn v12_5_column_stats_roundtrip_and_validation() {
+    use crate::_internal::model::column::{Column, ColumnStatsCache};
+    let mut cache = synced_cache();
+    let rel_id = ObjectId::new("public", "events");
+    let mut rel = RelationState::new(
+        rel_id.clone(),
+        ObjectId::new("", "postgres"),
+        0,
+        Some(100),
+        RelationKind::Table,
+        crate::_internal::model::relation::Persistence::Permanent,
+        0,
+    );
+    rel.columns.push(Column::migration_created(
+        "id".to_string(),
+        Some("bigint".to_string()),
+        false,
+        None,
+    ));
+    rel.columns_complete = true;
+    rel.column_stats.insert(
+        "id".to_string(),
+        ColumnStatsCache {
+            null_frac: Some(0.0),
+            n_distinct: Some(-1.0),
+            most_common_vals: vec!["1".to_string()],
+            most_common_freqs: vec![0.25],
+            histogram_bounds: vec!["1".to_string(), "100".to_string()],
+        },
+    );
+    cache.relations.insert(rel_id.clone(), rel);
+    cache.capability_bits |= CAPABILITY_COLUMN_STATS;
+
+    let versioned = DbCacheVersioned::current(cache.clone());
+    assert_eq!(versioned.minor_version(), 5);
+    let config = bincode::config::standard().with_variable_int_encoding();
+    let bytes = bincode::serde::encode_to_vec(&versioned, config).unwrap();
+    let decoded: DbCacheVersioned = bincode::serde::decode_from_slice(&bytes, config).unwrap().0;
+    let hydrated = decoded.into_cache().expect("V12.5 must decode cleanly");
+    let stats = hydrated
+        .relations
+        .get(&rel_id)
+        .and_then(|r| r.column_stats.get("id"))
+        .expect("id column stats must roundtrip");
+    assert_eq!(stats.null_frac, Some(0.0));
+    assert_eq!(stats.n_distinct, Some(-1.0));
+    assert_eq!(stats.histogram_bounds, vec!["1", "100"]);
+
+    // Missing CAPABILITY_COLUMN_STATS bit must fail validation.
+    let mut missing_cap = cache.clone();
+    missing_cap.capability_bits &= !CAPABILITY_COLUMN_STATS;
+    assert!(
+        missing_cap
+            .validate_semantics()
+            .unwrap_err()
+            .contains("CAPABILITY_COLUMN_STATS")
+    );
+
+    // Invalid null_frac (> 1.0) must fail validation.
+    let mut bad_nf = cache.clone();
+    bad_nf
+        .relations
+        .get_mut(&rel_id)
+        .unwrap()
+        .column_stats
+        .get_mut("id")
+        .unwrap()
+        .null_frac = Some(1.5);
+    assert!(
+        bad_nf
+            .validate_semantics()
+            .unwrap_err()
+            .contains("null_frac")
+    );
+
+    // Mismatched MCV lengths must fail validation.
+    let mut bad_mcv = cache.clone();
+    bad_mcv
+        .relations
+        .get_mut(&rel_id)
+        .unwrap()
+        .column_stats
+        .get_mut("id")
+        .unwrap()
+        .most_common_freqs
+        .clear();
+    assert!(
+        bad_mcv
+            .validate_semantics()
+            .unwrap_err()
+            .contains("mismatched MCV")
+    );
+
+    // Unknown relation in CacheExtensionV12_5 must fail decode.
+    let mut ext_12_5 = CacheExtensionV12_5::default();
+    ext_12_5.column_stats.insert(
+        (ObjectId::new("public", "ghost"), "id".to_string()),
+        ColumnStatsCache {
+            null_frac: Some(0.0),
+            ..Default::default()
+        },
+    );
+    let bad_v12_5 = DbCacheVersioned::V12_5(
+        Box::new(synced_cache()),
+        CacheExtensionV12_1::default(),
+        CacheExtensionV12_2::default(),
+        CacheExtensionV12_3::default(),
+        CacheExtensionV12_4::default(),
+        ext_12_5,
+    );
+    assert!(
+        bad_v12_5
+            .into_cache()
+            .unwrap_err()
+            .contains("unknown relation")
+    );
 }

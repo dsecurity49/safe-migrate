@@ -676,7 +676,7 @@ pub(crate) struct RelationState {
     pub policy_commands: HashMap<String, crate::_internal::analysis::facts::PolicyCommand>,
     #[serde(skip)]
     pub policy_columns: HashMap<String, HashSet<String>>,
-    /// Per-column planner statistics hydrated from `CacheExtensionV12_4` (`pg_stats`).
+    /// Per-column planner statistics hydrated from `CacheExtensionV12_5` (`pg_stats`).
     #[serde(skip)]
     pub column_stats: BTreeMap<String, crate::_internal::model::column::ColumnStatsCache>,
     /// Per-clause (`USING`, `WITH CHECK`) column dependencies for policies whose
@@ -882,6 +882,7 @@ impl RelationState {
                 self.column_inheritance.remove(name);
                 self.identity_columns.remove(name);
                 self.generated_columns.remove(name);
+                self.column_stats.remove(name);
             }
             ColumnAction::Rename { from, to } => {
                 // Renaming also rewrites every stored expression and derived
@@ -915,6 +916,9 @@ impl RelationState {
                     }
                     if let Some(generated) = self.generated_columns.remove(from) {
                         self.generated_columns.insert(to.clone(), generated);
+                    }
+                    if let Some(stats) = self.column_stats.remove(from) {
+                        self.column_stats.insert(to.clone(), stats);
                     }
                     for generated in self.generated_columns.values_mut() {
                         generated.expression = generated.expression.as_deref().and_then(|source| {
@@ -973,6 +977,7 @@ impl RelationState {
                     col.type_id = None;
                     col.type_modifier = None;
                     col.avg_width = None;
+                    self.column_stats.remove(name);
                     // ALTER TYPE resets these to the destination type's defaults.
                     col.storage = None;
                     col.compression = None;

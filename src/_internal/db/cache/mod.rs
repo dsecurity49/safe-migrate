@@ -230,7 +230,7 @@ pub(crate) const CAPABILITY_COLUMN_STATS: u64 = 1 << 4;
 
 /// Additive V12.4 cache extension adding publication relation column dependencies,
 /// logical replication slots, subscription relation sync states, and server UTC timezone.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct CacheExtensionV12_4 {
     #[serde(default)]
     pub publication_rel_columns: std::collections::BTreeMap<(String, ObjectId), BTreeSet<String>>,
@@ -242,6 +242,12 @@ pub(crate) struct CacheExtensionV12_4 {
     pub server_timezone_is_utc: Option<bool>,
     #[serde(default)]
     pub capability_bits: u64,
+}
+
+/// Additive V12.5 cache extension persisting per-column `pg_stats` summaries
+/// without changing the V12.4 wire layout.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub(crate) struct CacheExtensionV12_5 {
     #[serde(default)]
     pub column_stats: std::collections::BTreeMap<
         (ObjectId, String),
@@ -280,6 +286,14 @@ pub(crate) enum DbCacheVersioned {
         CacheExtensionV12_2,
         CacheExtensionV12_3,
         CacheExtensionV12_4,
+    ),
+    V12_5(
+        Box<DbCache>,
+        CacheExtensionV12_1,
+        CacheExtensionV12_2,
+        CacheExtensionV12_3,
+        CacheExtensionV12_4,
+        CacheExtensionV12_5,
     ),
 }
 
@@ -412,9 +426,16 @@ impl DbCacheVersioned {
             subscription_relations: cache.subscription_relations.clone(),
             server_timezone_is_utc: cache.server_timezone_is_utc,
             capability_bits: cache.capability_bits,
-            column_stats,
         };
-        DbCacheVersioned::V12_4(Box::new(cache), ext_12_1, ext_12_2, ext_12_3, ext_12_4)
+        let ext_12_5 = CacheExtensionV12_5 { column_stats };
+        DbCacheVersioned::V12_5(
+            Box::new(cache),
+            ext_12_1,
+            ext_12_2,
+            ext_12_3,
+            ext_12_4,
+            ext_12_5,
+        )
     }
 
     /// Returns the numeric schema-cache format version tag for this serialized payload.
@@ -435,7 +456,8 @@ impl DbCacheVersioned {
             | DbCacheVersioned::V12_1(_, _)
             | DbCacheVersioned::V12_2(_, _, _)
             | DbCacheVersioned::V12_3(_, _, _, _)
-            | DbCacheVersioned::V12_4(_, _, _, _, _) => 12,
+            | DbCacheVersioned::V12_4(_, _, _, _, _)
+            | DbCacheVersioned::V12_5(_, _, _, _, _, _) => 12,
         }
     }
 
@@ -445,6 +467,7 @@ impl DbCacheVersioned {
             DbCacheVersioned::V12_2(_, _, _) => 2,
             DbCacheVersioned::V12_3(_, _, _, _) => 3,
             DbCacheVersioned::V12_4(_, _, _, _, _) => 4,
+            DbCacheVersioned::V12_5(_, _, _, _, _, _) => 5,
             _ => 0,
         }
     }
@@ -570,11 +593,19 @@ impl DbCacheVersioned {
         c.subscription_relations = ext_12_4.subscription_relations;
         c.server_timezone_is_utc = ext_12_4.server_timezone_is_utc;
         c.capability_bits = ext_12_4.capability_bits;
-        for ((rel_id, col_name), stats) in ext_12_4.column_stats {
-            if let Some(rel) = c.relations.get_mut(&rel_id) {
-                rel.column_stats.insert(col_name, stats);
-            }
+    }
+
+    fn apply_ext_12_5(c: &mut DbCache, ext_12_5: CacheExtensionV12_5) -> Result<(), String> {
+        for ((rel_id, col_name), stats) in ext_12_5.column_stats {
+            let Some(rel) = c.relations.get_mut(&rel_id) else {
+                return Err(format!(
+                    "column_stats references unknown relation '{}'",
+                    rel_id
+                ));
+            };
+            rel.column_stats.insert(col_name, stats);
         }
+        Ok(())
     }
 
     pub(crate) fn into_cache(self) -> Result<DbCache, String> {
@@ -624,6 +655,15 @@ impl DbCacheVersioned {
                 Self::apply_ext_12_2(&mut c, ext_12_2);
                 Self::apply_ext_12_3(&mut c, ext_12_3);
                 Self::apply_ext_12_4(&mut c, ext_12_4);
+                c.validate_semantics()?;
+                Ok(*c)
+            }
+            DbCacheVersioned::V12_5(mut c, ext_12_1, ext_12_2, ext_12_3, ext_12_4, ext_12_5) => {
+                Self::apply_ext_12_1(&mut c, ext_12_1)?;
+                Self::apply_ext_12_2(&mut c, ext_12_2);
+                Self::apply_ext_12_3(&mut c, ext_12_3);
+                Self::apply_ext_12_4(&mut c, ext_12_4);
+                Self::apply_ext_12_5(&mut c, ext_12_5)?;
                 c.validate_semantics()?;
                 Ok(*c)
             }

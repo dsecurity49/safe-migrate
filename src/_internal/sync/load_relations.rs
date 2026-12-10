@@ -208,7 +208,7 @@ pub(super) fn load_relations_and_columns(
         JOIN pg_namespace type_ns ON type_ns.oid = column_type.typnamespace
         JOIN pg_class c ON a.attrelid = c.oid
         JOIN pg_namespace n ON n.oid = c.relnamespace
-        LEFT JOIN pg_stats s ON s.schemaname = n.nspname AND s.tablename = c.relname AND s.attname = a.attname AND NOT s.inherited
+        LEFT JOIN pg_stats s ON s.schemaname = n.nspname AND s.tablename = c.relname AND s.attname = a.attname AND s.inherited = (c.relkind = 'p')
         LEFT JOIN pg_attrdef ad ON ad.adrelid = a.attrelid AND ad.adnum = a.attnum
         WHERE a.attnum > 0 AND NOT a.attisdropped
           AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
@@ -867,9 +867,14 @@ pub(super) fn load_inheritances(
         .collect()
 }
 
-/// Parse a PostgreSQL text-formatted array literal (`{1,2,3}` or `{"a,b","c\"d"}`) into element strings.
+/// Parse a PostgreSQL text-formatted array literal (`{1,2,3}`, `[0:2]={a,b}`, or `{"a,b","c\"d"}`) into element strings.
 pub(crate) fn parse_pg_array_text(raw: &str) -> Vec<String> {
-    let trimmed = raw.trim();
+    let mut trimmed = raw.trim();
+    if trimmed.starts_with('[')
+        && let Some(eq_brace) = trimmed.find("]={")
+    {
+        trimmed = &trimmed[eq_brace + 2..];
+    }
     let Some(inner) = trimmed.strip_prefix('{').and_then(|s| s.strip_suffix('}')) else {
         return Vec::new();
     };
@@ -878,7 +883,9 @@ pub(crate) fn parse_pg_array_text(raw: &str) -> Vec<String> {
     }
     let mut out = Vec::new();
     let mut chars = inner.chars().peekable();
+    let mut trailing_comma = false;
     while chars.peek().is_some() {
+        trailing_comma = false;
         if chars.peek() == Some(&'"') {
             chars.next();
             let mut item = String::new();
@@ -896,12 +903,14 @@ pub(crate) fn parse_pg_array_text(raw: &str) -> Vec<String> {
             out.push(item);
             if chars.peek() == Some(&',') {
                 chars.next();
+                trailing_comma = true;
             }
         } else {
             let mut item = String::new();
             while let Some(&c) = chars.peek() {
                 if c == ',' {
                     chars.next();
+                    trailing_comma = true;
                     break;
                 }
                 item.push(c);
@@ -909,6 +918,9 @@ pub(crate) fn parse_pg_array_text(raw: &str) -> Vec<String> {
             }
             out.push(item);
         }
+    }
+    if trailing_comma {
+        out.push(String::new());
     }
     out
 }

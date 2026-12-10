@@ -267,6 +267,14 @@ impl DbCache {
                     .to_string(),
             );
         }
+        if self
+            .relations
+            .values()
+            .any(|rel| rel.column_stats.values().any(|s| !s.is_empty()))
+            && (self.capability_bits & CAPABILITY_COLUMN_STATS) == 0
+        {
+            return Err("column_stats populated without CAPABILITY_COLUMN_STATS bit".to_string());
+        }
 
         for schema in &self.search_path {
             if schema.is_empty() {
@@ -598,6 +606,63 @@ impl DbCache {
                             id, grantor
                         ));
                     }
+                }
+            }
+            for (col_name, stats) in &relation.column_stats {
+                if col_name.trim().is_empty() {
+                    return Err(format!(
+                        "relation '{}' column_stats contains an empty column name",
+                        id
+                    ));
+                }
+                if relation.columns_complete
+                    && !relation.columns.iter().any(|c| c.name == *col_name)
+                {
+                    return Err(format!(
+                        "relation '{}' column_stats references unknown column '{}'",
+                        id, col_name
+                    ));
+                }
+                if let Some(nf) = stats.null_frac
+                    && (!nf.is_finite() || !(0.0..=1.0).contains(&nf))
+                {
+                    return Err(format!(
+                        "relation '{}' column_stats for '{}' has invalid null_frac {}",
+                        id, col_name, nf
+                    ));
+                }
+                if let Some(nd) = stats.n_distinct
+                    && (!nd.is_finite() || nd < -1.0)
+                {
+                    return Err(format!(
+                        "relation '{}' column_stats for '{}' has invalid n_distinct {}",
+                        id, col_name, nd
+                    ));
+                }
+                if stats.most_common_vals.len() != stats.most_common_freqs.len() {
+                    return Err(format!(
+                        "relation '{}' column_stats for '{}' has mismatched MCV values ({}) and freqs ({})",
+                        id,
+                        col_name,
+                        stats.most_common_vals.len(),
+                        stats.most_common_freqs.len()
+                    ));
+                }
+                let mut mcv_sum = 0.0_f64;
+                for &freq in &stats.most_common_freqs {
+                    if !freq.is_finite() || !(0.0..=1.0).contains(&freq) {
+                        return Err(format!(
+                            "relation '{}' column_stats for '{}' has invalid MCV frequency {}",
+                            id, col_name, freq
+                        ));
+                    }
+                    mcv_sum += f64::from(freq);
+                }
+                if mcv_sum > 1.001 {
+                    return Err(format!(
+                        "relation '{}' column_stats for '{}' has MCV frequencies summing to {:.4} > 1.0",
+                        id, col_name, mcv_sum
+                    ));
                 }
             }
         }
