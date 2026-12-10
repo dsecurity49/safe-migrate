@@ -47,6 +47,7 @@ pub(super) fn populate_cache_from_client(
     cache.server_timezone_is_utc = provenance.server_timezone_is_utc;
     if provenance.server_timezone_is_utc.is_some() {
         cache.capability_bits |= crate::_internal::db::cache::CAPABILITY_SERVER_TIMEZONE;
+        cache.capability_bits |= crate::_internal::db::cache::CAPABILITY_COLUMN_STATS;
     }
     let mut coverage = CatalogCoverageBuilder::from_sync_scope(schemas);
     cache.search_path = provenance.search_path;

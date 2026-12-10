@@ -6,6 +6,31 @@ use crate::_internal::ast::identifiers::ObjectId;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+/// Synced per-column planner statistics from `pg_stats` used for DML selectivity estimation.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub(crate) struct ColumnStatsCache {
+    #[serde(default)]
+    pub null_frac: Option<f32>,
+    #[serde(default)]
+    pub n_distinct: Option<f32>,
+    #[serde(default)]
+    pub most_common_vals: Vec<String>,
+    #[serde(default)]
+    pub most_common_freqs: Vec<f32>,
+    #[serde(default)]
+    pub histogram_bounds: Vec<String>,
+}
+
+impl ColumnStatsCache {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.null_frac.is_none()
+            && self.n_distinct.is_none()
+            && self.most_common_vals.is_empty()
+            && self.most_common_freqs.is_empty()
+            && self.histogram_bounds.is_empty()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Column {
     pub name: String,

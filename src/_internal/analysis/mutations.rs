@@ -1540,6 +1540,7 @@ pub(crate) struct DmlMutation {
     pub explicit_target_columns:
         Option<Vec<crate::_internal::analysis::facts::DmlTargetColumnFact>>,
     pub insert_source: Option<crate::_internal::analysis::facts::DmlInsertSourceFact>,
+    pub insert_source_relations: Vec<ObjectId>,
     pub overriding: Option<crate::_internal::analysis::facts::DmlOverridingKind>,
     pub on_conflict: Option<crate::_internal::analysis::facts::DmlOnConflictFact>,
     pub assignments: Vec<crate::_internal::analysis::facts::DmlAssignmentFact>,

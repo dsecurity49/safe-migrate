@@ -387,3 +387,197 @@ fn fn3_pg_sleep_in_transaction_holding_lock_on_tiny_table_halts() {
         "standalone pg_sleep outside transaction must not fire: {standalone:#?}"
     );
 }
+
+#[test]
+fn fn2_selectivity_flags_wide_indexed_predicates_and_allows_narrow_ranges() {
+    let engine = setup_engine();
+    let mut cache = synced_cache();
+    let tid = object_id("public", "events");
+    let mut rel = large_table_with_cols(
+        "events",
+        2_000_000,
+        &[("id", "bigint", false), ("status", "text", false)],
+    );
+    rel.column_stats.insert(
+        "id".into(),
+        crate::_internal::model::column::ColumnStatsCache {
+            null_frac: Some(0.0),
+            n_distinct: Some(-1.0),
+            most_common_vals: Vec::new(),
+            most_common_freqs: Vec::new(),
+            histogram_bounds: vec![
+                "1".into(),
+                "500000".into(),
+                "1000000".into(),
+                "1500000".into(),
+                "2000000".into(),
+            ],
+        },
+    );
+    rel.column_stats.insert(
+        "status".into(),
+        crate::_internal::model::column::ColumnStatsCache {
+            null_frac: Some(0.0),
+            n_distinct: Some(2.0),
+            most_common_vals: vec!["active".into(), "archived".into()],
+            most_common_freqs: vec![0.95, 0.05],
+            histogram_bounds: Vec::new(),
+        },
+    );
+    cache.insert_baseline(tid.clone(), rel);
+    cache.indexes.push(IndexCache {
+        index_id: object_id("public", "events_pkey"),
+        table_id: tid.clone(),
+        definition: IndexDefinition::new(vec![IndexKey::column("id")]),
+        dependency_columns: vec!["id".into()],
+        dependency_columns_known: true,
+        is_immediate: true,
+    });
+    cache.indexes.push(IndexCache {
+        index_id: object_id("public", "events_status_idx"),
+        table_id: tid,
+        definition: IndexDefinition::new(vec![IndexKey::column("status")]),
+        dependency_columns: vec!["status".into()],
+        dependency_columns_known: true,
+        is_immediate: true,
+    });
+    let mut state = AnalysisState::new(cache);
+    engine
+        .analyze(
+            "SET lock_timeout = '5s'; SET statement_timeout = '30s';",
+            &mut state,
+        )
+        .unwrap();
+
+    // WHERE id > 0 matches ~2M rows despite PK index -> Tier1 HALT.
+    let wide = engine
+        .analyze(
+            "UPDATE events SET status = 'archived' WHERE id > 0;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        wide.iter()
+            .any(|v| v.rule_id == "unbounded-dml" && v.tier == ViolationTier::Tier1),
+        "WHERE id > 0 matching 2M rows must fire Tier1 unbounded-dml: {wide:#?}"
+    );
+
+    // WHERE status = 'active' matches 95% (~1.9M rows) via MCV -> Tier1 HALT.
+    let mcv_wide = engine
+        .analyze("DELETE FROM events WHERE status = 'active';", &mut state)
+        .unwrap();
+    assert!(
+        mcv_wide
+            .iter()
+            .any(|v| v.rule_id == "unbounded-dml" && v.tier == ViolationTier::Tier1),
+        "WHERE status = 'active' (95% MCV) must fire Tier1 unbounded-dml: {mcv_wide:#?}"
+    );
+
+    // WHERE id BETWEEN 1 AND 1000 matches ~1000 rows -> SAFE.
+    let narrow = engine
+        .analyze(
+            "UPDATE events SET status = 'archived' WHERE id BETWEEN 1 AND 1000;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        !narrow
+            .iter()
+            .any(|v| v.tier == ViolationTier::Tier1 || v.tier == ViolationTier::Tier2),
+        "WHERE id BETWEEN 1 AND 1000 (~0.05% selectivity) must be SAFE: {narrow:#?}"
+    );
+}
+
+#[test]
+fn fn2_large_insert_select_halts_while_limited_insert_select_is_safe() {
+    let engine = setup_engine();
+    let mut cache = synced_cache();
+    let mut orders = large_table_with_cols("orders", 2_000_000, &[("id", "bigint", false)]);
+    orders.columns[0].default_expr_text = Some("nextval('orders_id_seq'::regclass)".into());
+    cache.insert_baseline(object_id("public", "orders"), orders);
+    cache.insert_baseline(
+        object_id("public", "orders_archive"),
+        large_table_with_cols("orders_archive", 0, &[("id", "bigint", false)]),
+    );
+    let mut state = AnalysisState::new(cache);
+    engine
+        .analyze(
+            "SET lock_timeout = '5s'; SET statement_timeout = '30s';",
+            &mut state,
+        )
+        .unwrap();
+
+    // Unbounded INSERT ... SELECT copying 2M rows -> Tier1 HALT.
+    let bulk = engine
+        .analyze(
+            "INSERT INTO orders_archive SELECT id FROM orders;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        bulk.iter()
+            .any(|v| v.rule_id == "unbounded-dml" && v.tier == ViolationTier::Tier1),
+        "Bulk INSERT ... SELECT from 2M-row table must fire Tier1 unbounded-dml: {bulk:#?}"
+    );
+
+    // INSERT ... SELECT with WHERE id > 0 on sequence column -> Tier1 HALT.
+    let wide_where = engine
+        .analyze(
+            "INSERT INTO orders_archive SELECT id FROM orders WHERE id > 0;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        wide_where
+            .iter()
+            .any(|v| v.rule_id == "unbounded-dml" && v.tier == ViolationTier::Tier1),
+        "INSERT ... SELECT WHERE id > 0 on sequence column must fire Tier1 unbounded-dml: {wide_where:#?}"
+    );
+
+    // Bounded INSERT ... SELECT with LIMIT 500 -> SAFE.
+    let limited = engine
+        .analyze(
+            "INSERT INTO orders_archive SELECT id FROM orders LIMIT 500;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        !limited.iter().any(|v| v.rule_id == "unbounded-dml"),
+        "INSERT ... SELECT with LIMIT 500 must not fire unbounded-dml: {limited:#?}"
+    );
+}
+
+#[test]
+fn fn2_v12_4_cache_roundtrips_column_stats() {
+    let mut cache = synced_cache();
+    let tid = object_id("public", "metrics");
+    let mut rel = large_table_with_cols("metrics", 1_000_000, &[("id", "bigint", false)]);
+    rel.column_stats.insert(
+        "id".into(),
+        crate::_internal::model::column::ColumnStatsCache {
+            null_frac: Some(0.0),
+            n_distinct: Some(-1.0),
+            most_common_vals: vec!["42".into()],
+            most_common_freqs: vec![0.1],
+            histogram_bounds: vec!["1".into(), "1000000".into()],
+        },
+    );
+    cache.insert_baseline(tid.clone(), rel);
+    cache.capability_bits |= crate::_internal::db::cache::CAPABILITY_COLUMN_STATS;
+
+    let versioned = crate::_internal::db::cache::DbCacheVersioned::current(cache);
+    let bytes = bincode::serde::encode_to_vec(&versioned, bincode::config::standard())
+        .expect("serialize V12.4 cache");
+    let (decoded, _): (crate::_internal::db::cache::DbCacheVersioned, usize) =
+        bincode::serde::decode_from_slice(&bytes, bincode::config::standard())
+            .expect("deserialize V12.4 cache");
+    let restored = decoded.into_cache().expect("into_cache");
+    let stats = restored
+        .relations
+        .get(&tid)
+        .and_then(|r| r.column_stats.get("id"))
+        .expect("restored column stats");
+    assert_eq!(stats.histogram_bounds, vec!["1", "1000000"]);
+    assert_eq!(stats.most_common_vals, vec!["42"]);
+    assert_eq!(stats.most_common_freqs, vec![0.1]);
+}

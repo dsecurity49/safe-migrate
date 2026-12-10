@@ -211,6 +211,32 @@ impl AstVisitor {
 
     /// Returns true when a `SELECT` query has a literal `LIMIT 0` or `FETCH FIRST 0 ROWS ONLY`,
     /// meaning it produces zero rows at runtime.
+    fn select_constant_limit(sel: &ast::Select) -> Option<u64> {
+        for tail in sel.tail_clauses() {
+            match tail {
+                ast::SelectTailClause::LimitClause(lc) => {
+                    if let Some(ast::LimitValue::Expr(expr)) = lc.limit_value()
+                        && let Ok(n) = expr.syntax().text().to_string().trim().parse::<u64>()
+                    {
+                        return Some(n);
+                    }
+                }
+                ast::SelectTailClause::FetchClause(fc) => {
+                    if let Some(n) = fc
+                        .syntax()
+                        .children()
+                        .find_map(ast::Expr::cast)
+                        .and_then(|e| e.syntax().text().to_string().trim().parse::<u64>().ok())
+                    {
+                        return Some(n);
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
     fn select_has_zero_limit(sel: &ast::Select) -> bool {
         for tail in sel.tail_clauses() {
             match tail {
@@ -364,10 +390,40 @@ impl AstVisitor {
                             }
                         })
                         .unwrap_or((None, None));
+                let mut select_scope = AggregateScopeFact {
+                    bindings: Vec::new(),
+                    unknown: false,
+                };
+                if let Some(from) = sel.from_clause() {
+                    for item in from.items() {
+                        Self::collect_scope_item(&item, &mut select_scope);
+                    }
+                }
+                let source_relations: Vec<QualifiedName> = select_scope
+                    .bindings
+                    .iter()
+                    .filter_map(|b| b.relation.clone())
+                    .collect();
+                let single_alias = (select_scope.bindings.len() == 1)
+                    .then(|| select_scope.bindings[0].alias.clone());
+                let has_where = sel.where_clause().is_some();
+                let where_expr_ir = sel.where_clause().and_then(|wc| wc.expr()).map(|e| {
+                    let ir = ExprVisitor::convert(e);
+                    if let Some(alias) = &single_alias {
+                        ir.normalize_target_qualifier(alias)
+                    } else {
+                        ir
+                    }
+                });
+                let limit = Self::select_constant_limit(&sel);
                 DmlInsertSourceFact::Select {
                     projection_width,
                     first_row_values,
                     definitely_empty,
+                    source_relations,
+                    has_where,
+                    where_expr_ir,
+                    limit,
                 }
             }
             _ => DmlInsertSourceFact::Other,

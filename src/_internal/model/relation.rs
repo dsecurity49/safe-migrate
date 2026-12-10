@@ -7,7 +7,7 @@ use crate::_internal::analysis::expr_ir::ExprIr;
 use crate::_internal::ast::identifiers::ObjectId;
 use crate::_internal::model::column::Column;
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub(crate) enum Privilege {
@@ -676,6 +676,9 @@ pub(crate) struct RelationState {
     pub policy_commands: HashMap<String, crate::_internal::analysis::facts::PolicyCommand>,
     #[serde(skip)]
     pub policy_columns: HashMap<String, HashSet<String>>,
+    /// Per-column planner statistics hydrated from `CacheExtensionV12_4` (`pg_stats`).
+    #[serde(skip)]
+    pub column_stats: BTreeMap<String, crate::_internal::model::column::ColumnStatsCache>,
     /// Per-clause (`USING`, `WITH CHECK`) column dependencies for policies whose
     /// clauses were observed separately, so `ALTER POLICY` replaces only the
     /// supplied clause's dependencies.
@@ -733,6 +736,7 @@ impl Default for RelationState {
             on_update_cascade_fks: HashSet::new(),
             policy_commands: HashMap::new(),
             policy_columns: HashMap::new(),
+            column_stats: BTreeMap::new(),
             policy_clause_columns: HashMap::new(),
         }
     }
@@ -804,6 +808,7 @@ impl RelationState {
             on_update_cascade_fks: HashSet::new(),
             policy_commands: HashMap::new(),
             policy_columns: HashMap::new(),
+            column_stats: BTreeMap::new(),
             policy_clause_columns: HashMap::new(),
         }
     }

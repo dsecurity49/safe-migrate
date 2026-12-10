@@ -1331,6 +1331,18 @@ impl Resolver {
                             target_is_cte: single.target_is_cte,
                             explicit_target_columns: single.explicit_target_columns.clone(),
                             insert_source: single.insert_source.clone(),
+                            insert_source_relations: match &single.insert_source {
+                                Some(
+                                    crate::_internal::analysis::facts::DmlInsertSourceFact::Select {
+                                        source_relations,
+                                        ..
+                                    },
+                                ) => source_relations
+                                    .iter()
+                                    .map(|qn| state.resolve_relation_id(qn))
+                                    .collect(),
+                                _ => Vec::new(),
+                            },
                             overriding: single.overriding,
                             on_conflict: single.on_conflict.clone(),
                             assignments: single.assignments.clone(),

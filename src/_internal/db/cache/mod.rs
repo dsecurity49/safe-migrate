@@ -226,10 +226,11 @@ pub(crate) const CAPABILITY_PUB_REL_COLUMNS: u64 = 1 << 0;
 pub(crate) const CAPABILITY_LOGICAL_SLOTS: u64 = 1 << 1;
 pub(crate) const CAPABILITY_SUB_RELS: u64 = 1 << 2;
 pub(crate) const CAPABILITY_SERVER_TIMEZONE: u64 = 1 << 3;
+pub(crate) const CAPABILITY_COLUMN_STATS: u64 = 1 << 4;
 
 /// Additive V12.4 cache extension adding publication relation column dependencies,
 /// logical replication slots, subscription relation sync states, and server UTC timezone.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct CacheExtensionV12_4 {
     #[serde(default)]
     pub publication_rel_columns: std::collections::BTreeMap<(String, ObjectId), BTreeSet<String>>,
@@ -241,6 +242,11 @@ pub(crate) struct CacheExtensionV12_4 {
     pub server_timezone_is_utc: Option<bool>,
     #[serde(default)]
     pub capability_bits: u64,
+    #[serde(default)]
+    pub column_stats: std::collections::BTreeMap<
+        (ObjectId, String),
+        crate::_internal::model::column::ColumnStatsCache,
+    >,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -392,12 +398,21 @@ impl DbCacheVersioned {
             policy_commands,
         };
         let ext_12_3 = CacheExtensionV12_3 { policy_columns };
+        let mut column_stats = std::collections::BTreeMap::new();
+        for (rel_id, rel) in &cache.relations {
+            for (col_name, stats) in &rel.column_stats {
+                if !stats.is_empty() {
+                    column_stats.insert((rel_id.clone(), col_name.clone()), stats.clone());
+                }
+            }
+        }
         let ext_12_4 = CacheExtensionV12_4 {
             publication_rel_columns: cache.publication_rel_columns.clone(),
             logical_replication_slots: cache.logical_replication_slots.clone(),
             subscription_relations: cache.subscription_relations.clone(),
             server_timezone_is_utc: cache.server_timezone_is_utc,
             capability_bits: cache.capability_bits,
+            column_stats,
         };
         DbCacheVersioned::V12_4(Box::new(cache), ext_12_1, ext_12_2, ext_12_3, ext_12_4)
     }
@@ -555,6 +570,11 @@ impl DbCacheVersioned {
         c.subscription_relations = ext_12_4.subscription_relations;
         c.server_timezone_is_utc = ext_12_4.server_timezone_is_utc;
         c.capability_bits = ext_12_4.capability_bits;
+        for ((rel_id, col_name), stats) in ext_12_4.column_stats {
+            if let Some(rel) = c.relations.get_mut(&rel_id) {
+                rel.column_stats.insert(col_name, stats);
+            }
+        }
     }
 
     pub(crate) fn into_cache(self) -> Result<DbCache, String> {

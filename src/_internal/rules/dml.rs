@@ -160,6 +160,338 @@ fn where_is_provably_nonselective_on_target(
     }
 }
 
+fn unquote_sql_literal(lit: &str) -> String {
+    let trimmed = lit.trim();
+    if let Some(inner) = trimmed
+        .strip_prefix('\'')
+        .and_then(|s| s.strip_suffix('\''))
+    {
+        inner.replace("''", "'")
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn parse_numeric_value(raw: &str) -> Option<f64> {
+    let s = unquote_sql_literal(raw);
+    s.trim().parse::<f64>().ok().filter(|v| v.is_finite())
+}
+
+fn extract_literal_text(expr: &ExprIr) -> Option<String> {
+    match strip_ir_casts(expr) {
+        ExprIr::Literal(lit) => Some(unquote_sql_literal(lit)),
+        ExprIr::UnaryOp { op, expr } if op.trim() == "-" => {
+            if let ExprIr::Literal(lit) = strip_ir_casts(expr) {
+                Some(format!("-{}", unquote_sql_literal(lit)))
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+fn column_is_positive_sequence(
+    col: &crate::_internal::model::column::Column,
+    rel: &crate::_internal::model::relation::RelationState,
+) -> bool {
+    if rel.identity_columns.contains_key(&col.name) {
+        return true;
+    }
+    col.default_expr_text
+        .as_deref()
+        .is_some_and(|d| d.to_ascii_lowercase().contains("nextval("))
+}
+
+/// Estimate the cumulative fraction of histogram-covered rows `<= val` (0.0..=1.0).
+fn histogram_cdf(bounds: &[String], val: &str) -> Option<f64> {
+    if bounds.len() < 2 {
+        return None;
+    }
+    let num_buckets = (bounds.len() - 1) as f64;
+    if let Some(target_num) = parse_numeric_value(val) {
+        let parsed: Option<Vec<f64>> = bounds.iter().map(|b| parse_numeric_value(b)).collect();
+        if let Some(nums) = parsed {
+            if target_num <= nums[0] {
+                return Some(0.0);
+            }
+            if target_num >= *nums.last().unwrap() {
+                return Some(1.0);
+            }
+            for i in 0..nums.len() - 1 {
+                let lo = nums[i];
+                let hi = nums[i + 1];
+                if target_num <= hi {
+                    let frac = if (hi - lo).abs() < f64::EPSILON {
+                        0.5
+                    } else {
+                        ((target_num - lo) / (hi - lo)).clamp(0.0, 1.0)
+                    };
+                    return Some(((i as f64) + frac) / num_buckets);
+                }
+            }
+            return Some(1.0);
+        }
+    }
+    if val <= bounds[0].as_str() {
+        return Some(0.0);
+    }
+    if val >= bounds.last().unwrap().as_str() {
+        return Some(1.0);
+    }
+    for i in 0..bounds.len() - 1 {
+        if val <= bounds[i + 1].as_str() {
+            return Some(((i as f64) + 0.5) / num_buckets);
+        }
+    }
+    Some(1.0)
+}
+
+fn compare_stat_value(a: &str, b: &str) -> std::cmp::Ordering {
+    if let (Some(na), Some(nb)) = (parse_numeric_value(a), parse_numeric_value(b)) {
+        na.total_cmp(&nb)
+    } else {
+        a.cmp(b)
+    }
+}
+
+fn estimate_range_selectivity(
+    col: &crate::_internal::model::column::Column,
+    rel: &crate::_internal::model::relation::RelationState,
+    op: &str,
+    val: &str,
+) -> Option<f64> {
+    let null_frac = rel
+        .column_stats
+        .get(&col.name)
+        .and_then(|s| s.null_frac)
+        .map(f64::from)
+        .unwrap_or(0.0)
+        .clamp(0.0, 1.0);
+    let non_null = (1.0_f64 - null_frac).max(0.0);
+
+    if let Some(stats) = rel.column_stats.get(&col.name)
+        && stats.histogram_bounds.len() >= 2
+    {
+        let mut mcv_match = 0.0;
+        let mut mcv_total = 0.0;
+        for (mv, &freq) in stats
+            .most_common_vals
+            .iter()
+            .zip(stats.most_common_freqs.iter())
+        {
+            let f = f64::from(freq).clamp(0.0, 1.0);
+            mcv_total += f;
+            let ord = compare_stat_value(mv, val);
+            let matches = match op {
+                ">" => ord == std::cmp::Ordering::Greater,
+                ">=" => ord != std::cmp::Ordering::Less,
+                "<" => ord == std::cmp::Ordering::Less,
+                "<=" => ord != std::cmp::Ordering::Greater,
+                _ => false,
+            };
+            if matches {
+                mcv_match += f;
+            }
+        }
+        let hist_weight = (non_null - mcv_total).max(0.0);
+        if let Some(cdf) = histogram_cdf(&stats.histogram_bounds, val) {
+            let hist_frac = match op {
+                ">" | ">=" => (1.0 - cdf).clamp(0.0, 1.0),
+                "<" | "<=" => cdf.clamp(0.0, 1.0),
+                _ => return None,
+            };
+            return Some((mcv_match + hist_weight * hist_frac).clamp(0.0, 1.0));
+        }
+    }
+
+    if column_is_positive_sequence(col, rel)
+        && let Some(num) = parse_numeric_value(val)
+    {
+        match op {
+            ">" if num <= 0.0 => return Some(non_null),
+            ">=" if num <= 1.0 => return Some(non_null),
+            "<" if num <= 1.0 => return Some(0.0),
+            "<=" if num <= 0.0 => return Some(0.0),
+            _ => {}
+        }
+    }
+    None
+}
+
+fn estimate_eq_selectivity(
+    col: &crate::_internal::model::column::Column,
+    rel: &crate::_internal::model::relation::RelationState,
+    val: &str,
+    rows: u64,
+) -> Option<f64> {
+    let stats = rel.column_stats.get(&col.name)?;
+    let null_frac = stats
+        .null_frac
+        .map(f64::from)
+        .unwrap_or(0.0)
+        .clamp(0.0, 1.0);
+    let mut mcv_total = 0.0;
+    for (mv, &freq) in stats
+        .most_common_vals
+        .iter()
+        .zip(stats.most_common_freqs.iter())
+    {
+        let f = f64::from(freq).clamp(0.0, 1.0);
+        mcv_total += f;
+        if compare_stat_value(mv, val) == std::cmp::Ordering::Equal {
+            return Some(f);
+        }
+    }
+    let nd_raw = stats.n_distinct.map(f64::from)?;
+    let nd = if nd_raw < 0.0 {
+        (-nd_raw * (rows as f64)).max(1.0)
+    } else if nd_raw > 0.0 {
+        nd_raw
+    } else {
+        return None;
+    };
+    let rem_freq = (1.0 - null_frac - mcv_total).max(0.0);
+    let rem_distinct = (nd - stats.most_common_vals.len() as f64).max(1.0);
+    Some((rem_freq / rem_distinct).clamp(0.0, 1.0))
+}
+
+/// Estimate the fraction of rows in `rel` matched by `expr` (`0.0..=1.0`), using synced
+/// `pg_stats` (`histogram_bounds`, `most_common_vals`/`freqs`, `n_distinct`, `null_frac`)
+/// and positive-sequence heuristics. Returns `None` when selectivity cannot be bounded safely.
+fn estimate_predicate_selectivity(
+    expr: &ExprIr,
+    rel: &crate::_internal::model::relation::RelationState,
+    rows: u64,
+) -> Option<f64> {
+    if rows == 0 {
+        return Some(0.0);
+    }
+    match strip_ir_casts(expr) {
+        ExprIr::BinaryOp { left, op, right } => {
+            let op_up = op.trim().to_ascii_uppercase();
+            if op_up == "AND" {
+                let l = estimate_predicate_selectivity(left, rel, rows)?;
+                let r = estimate_predicate_selectivity(right, rel, rows)?;
+                return Some((l * r).clamp(0.0, 1.0));
+            }
+            if op_up == "OR" {
+                return match (
+                    estimate_predicate_selectivity(left, rel, rows),
+                    estimate_predicate_selectivity(right, rel, rows),
+                ) {
+                    (Some(a), Some(b)) => Some((a + b - a * b).clamp(0.0, 1.0)),
+                    (Some(a), None) | (None, Some(a)) => Some(a),
+                    (None, None) => None,
+                };
+            }
+            if op_up == "=" || op_up == "<>" || op_up == "!=" {
+                let (col_name, val) = match (strip_ir_casts(left), strip_ir_casts(right)) {
+                    (ExprIr::ColumnRef(c), rhs) => (column_ref_tail(c), extract_literal_text(rhs)?),
+                    (lhs, ExprIr::ColumnRef(c)) => (column_ref_tail(c), extract_literal_text(lhs)?),
+                    _ => return None,
+                };
+                let col = rel.get_column(col_name)?;
+                let eq_sel = estimate_eq_selectivity(col, rel, &val, rows)?;
+                if op_up == "=" {
+                    return Some(eq_sel);
+                }
+                let null_frac = rel
+                    .column_stats
+                    .get(&col.name)
+                    .and_then(|s| s.null_frac)
+                    .map(f64::from)
+                    .unwrap_or(0.0)
+                    .clamp(0.0, 1.0);
+                return Some((1.0 - null_frac - eq_sel).clamp(0.0, 1.0));
+            }
+            if matches!(op_up.as_str(), ">" | ">=" | "<" | "<=") {
+                let (col_name, eff_op, val) = match (strip_ir_casts(left), strip_ir_casts(right)) {
+                    (ExprIr::ColumnRef(c), rhs) => (
+                        column_ref_tail(c),
+                        op_up.as_str(),
+                        extract_literal_text(rhs)?,
+                    ),
+                    (lhs, ExprIr::ColumnRef(c)) => {
+                        let flipped = match op_up.as_str() {
+                            ">" => "<",
+                            ">=" => "<=",
+                            "<" => ">",
+                            "<=" => ">=",
+                            _ => return None,
+                        };
+                        (column_ref_tail(c), flipped, extract_literal_text(lhs)?)
+                    }
+                    _ => return None,
+                };
+                let col = rel.get_column(col_name)?;
+                return estimate_range_selectivity(col, rel, eff_op, &val);
+            }
+            None
+        }
+        ExprIr::FunctionCall { name, args } if name == "<between>" && args.len() == 3 => {
+            let ExprIr::ColumnRef(c) = strip_ir_casts(&args[0]) else {
+                return None;
+            };
+            let lo = extract_literal_text(&args[1])?;
+            let hi = extract_literal_text(&args[2])?;
+            let col = rel.get_column(column_ref_tail(c))?;
+            let stats = rel.column_stats.get(&col.name)?;
+            if stats.histogram_bounds.len() < 2 {
+                return None;
+            }
+            let null_frac = stats
+                .null_frac
+                .map(f64::from)
+                .unwrap_or(0.0)
+                .clamp(0.0, 1.0);
+            let non_null = (1.0_f64 - null_frac).max(0.0);
+            let mut mcv_match = 0.0;
+            let mut mcv_total = 0.0;
+            for (mv, &freq) in stats
+                .most_common_vals
+                .iter()
+                .zip(stats.most_common_freqs.iter())
+            {
+                let f = f64::from(freq).clamp(0.0, 1.0);
+                mcv_total += f;
+                if compare_stat_value(mv, &lo) != std::cmp::Ordering::Less
+                    && compare_stat_value(mv, &hi) != std::cmp::Ordering::Greater
+                {
+                    mcv_match += f;
+                }
+            }
+            let hist_weight = (non_null - mcv_total).max(0.0);
+            let cdf_lo = histogram_cdf(&stats.histogram_bounds, &lo)?;
+            let cdf_hi = histogram_cdf(&stats.histogram_bounds, &hi)?;
+            let hist_frac = (cdf_hi - cdf_lo).max(0.0).clamp(0.0, 1.0);
+            Some((mcv_match + hist_weight * hist_frac).clamp(0.0, 1.0))
+        }
+        ExprIr::UnaryOp { op, expr } => {
+            let op_up = op.trim().to_ascii_uppercase();
+            if let ExprIr::ColumnRef(c) = strip_ir_casts(expr) {
+                let col = rel.get_column(column_ref_tail(c))?;
+                let null_frac = if !col.is_nullable {
+                    Some(0.0)
+                } else {
+                    rel.column_stats
+                        .get(&col.name)
+                        .and_then(|s| s.null_frac)
+                        .map(f64::from)
+                }?;
+                if op_up == "IS NULL" {
+                    return Some(null_frac.clamp(0.0, 1.0));
+                }
+                if op_up == "IS NOT NULL" {
+                    return Some((1.0_f64 - null_frac).clamp(0.0, 1.0));
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
 pub(crate) struct UnboundedDmlRule;
 
 impl Rule for UnboundedDmlRule {
@@ -191,24 +523,133 @@ impl Rule for UnboundedDmlRule {
         let Mutation::Dml(dml) = context.mutation() else {
             return Vec::new();
         };
+        let tier1 = context.config().rule_tier1_threshold(self.id());
+        let tier2 = context.config().rule_tier2_threshold(self.id());
+        let rel = context.pre_state().relations.get(&dml.target_id);
+
+        if dml.kind == DmlKind::Insert {
+            if rel.is_some_and(|r| r.persistence == Persistence::Temporary) {
+                return Vec::new();
+            }
+            let Some(crate::_internal::analysis::facts::DmlInsertSourceFact::Select {
+                definitely_empty: false,
+                has_where,
+                where_expr_ir,
+                limit,
+                ..
+            }) = &dml.insert_source
+            else {
+                return Vec::new();
+            };
+            let best_src = dml
+                .insert_source_relations
+                .iter()
+                .filter_map(|src_id| {
+                    let src_rel = context.pre_state().relations.get(src_id)?;
+                    if src_rel.persistence == Persistence::Temporary {
+                        return None;
+                    }
+                    let src_rows = src_rel.estimated_rows?;
+                    Some((src_id, src_rel, src_rows))
+                })
+                .max_by_key(|(_, _, r)| *r);
+            let Some((src_id, src_rel, src_rows)) = best_src else {
+                return Vec::new();
+            };
+            let effective_rows = if let Some(lim) = limit {
+                src_rows.min(*lim)
+            } else if !has_where {
+                src_rows
+            } else if dml.insert_source_relations.len() == 1
+                && let Some(expr) = where_expr_ir
+            {
+                let src_cols: Vec<String> =
+                    src_rel.columns.iter().map(|c| c.name.clone()).collect();
+                if where_is_provably_nonselective_on_target(expr, &src_cols, Some(src_rel)) {
+                    src_rows
+                } else if let Some(sel) = estimate_predicate_selectivity(expr, src_rel, src_rows) {
+                    (src_rows as f64 * sel).round() as u64
+                } else {
+                    return Vec::new();
+                }
+            } else {
+                return Vec::new();
+            };
+            if effective_rows < tier2 {
+                return Vec::new();
+            }
+            let tier = if effective_rows >= tier1 {
+                ViolationTier::Tier1
+            } else {
+                ViolationTier::Tier2
+            };
+            return vec![Violation {
+                source_range: None,
+                rule_id: self.id(),
+                object_kind: ObjectKind::Table,
+                object_name: dml.target_id.to_string(),
+                tier,
+                reason: format!(
+                    "Bulk INSERT ... SELECT into \"{}\" copies ~{effective_rows} rows from \"{src_id}\" in one transaction, generating heavy WAL and holding locks",
+                    dml.target_id
+                ),
+                recipe: "Batch large INSERT ... SELECT backfills in bounded chunks (e.g. primary-key ranges or LIMIT batches) across separate transactions.",
+                dedup_key: None,
+                sql: None,
+            }];
+        }
+
         if !matches!(dml.kind, DmlKind::Update | DmlKind::Delete) || dml.where_is_const_false {
             return Vec::new();
         }
-        let rel = context.pre_state().relations.get(&dml.target_id);
         let has_selective_target_where = dml.has_where
             && !dml.predicate_target_columns.is_empty()
             && !dml.where_expr_ir.as_ref().is_some_and(|expr| {
                 where_is_provably_nonselective_on_target(expr, &dml.predicate_target_columns, rel)
             });
         if has_selective_target_where {
+            if let Some(rel) = rel
+                && rel.generation == 0
+                && rel.persistence != Persistence::Temporary
+                && let Some(rows) = rel.estimated_rows
+                && let Some(expr) = &dml.where_expr_ir
+                && let Some(sel) = estimate_predicate_selectivity(expr, rel, rows)
+            {
+                let estimated_affected = (rows as f64 * sel).round() as u64;
+                if estimated_affected >= tier2 {
+                    let tier = if estimated_affected >= tier1 {
+                        ViolationTier::Tier1
+                    } else {
+                        ViolationTier::Tier2
+                    };
+                    let op = match dml.kind {
+                        DmlKind::Update => "UPDATE",
+                        DmlKind::Delete => "DELETE",
+                        _ => unreachable!(),
+                    };
+                    let pct = (sel * 100.0).clamp(0.0, 100.0);
+                    return vec![Violation {
+                        source_range: None,
+                        rule_id: self.id(),
+                        object_kind: ObjectKind::Table,
+                        object_name: dml.target_id.to_string(),
+                        tier,
+                        reason: format!(
+                            "Large {op} on table \"{}\" matches ~{estimated_affected} of ~{rows} rows ({pct:.0}% selectivity), locking and rewriting a large portion of the table in one transaction",
+                            dml.target_id
+                        ),
+                        recipe: self.recipe(),
+                        dedup_key: None,
+                        sql: None,
+                    }];
+                }
+            }
             return Vec::new();
         }
         if rel.is_some_and(|r| r.generation > 0 || r.persistence == Persistence::Temporary) {
             return Vec::new();
         }
 
-        let tier1 = context.config().rule_tier1_threshold(self.id());
-        let tier2 = context.config().rule_tier2_threshold(self.id());
         let (tier, row_desc) = match rel.and_then(|r| r.estimated_rows) {
             Some(rows) if rows >= tier1 => (ViolationTier::Tier1, format!("~{rows} rows")),
             Some(rows) if rows >= tier2 => (ViolationTier::Tier2, format!("~{rows} rows")),
