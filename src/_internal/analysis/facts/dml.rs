@@ -58,6 +58,7 @@ pub(crate) enum DmlInsertSourceFact {
         has_where: bool,
         where_expr_ir: Option<ExprIr>,
         limit: Option<u64>,
+        has_grouping_or_distinct: bool,
     },
     Other,
 }

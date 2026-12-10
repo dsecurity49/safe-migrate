@@ -521,6 +521,9 @@ pub(crate) fn for_mutation(
             add_relation_ri_footprint(state, &dml.target_id, &mut reads);
             for src_id in &dml.insert_source_relations {
                 reads.relations.insert(src_id.clone());
+                for child in state.local.graph.partition_descendants(src_id) {
+                    reads.relations.insert(child);
+                }
             }
             for child in state.local.graph.partition_descendants(&dml.target_id) {
                 add_relation_ri_footprint(state, &child, &mut reads);

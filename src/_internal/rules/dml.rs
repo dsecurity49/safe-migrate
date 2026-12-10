@@ -191,25 +191,77 @@ fn extract_literal_text(expr: &ExprIr) -> Option<String> {
     }
 }
 
+fn column_is_numeric_type(col: &crate::_internal::model::column::Column) -> bool {
+    let Some(ty) = col.data_type.as_deref() else {
+        return true;
+    };
+    let low = ty.trim().to_ascii_lowercase();
+    matches!(
+        low.as_str(),
+        "smallint"
+            | "int2"
+            | "integer"
+            | "int"
+            | "int4"
+            | "bigint"
+            | "int8"
+            | "real"
+            | "float4"
+            | "double precision"
+            | "float8"
+            | "numeric"
+            | "decimal"
+            | "smallserial"
+            | "serial"
+            | "bigserial"
+            | "oid"
+    ) || low.starts_with("numeric(")
+        || low.starts_with("decimal(")
+}
+
+fn column_is_boolean_type(col: &crate::_internal::model::column::Column) -> bool {
+    col.data_type
+        .as_deref()
+        .is_some_and(|ty| matches!(ty.trim().to_ascii_lowercase().as_str(), "boolean" | "bool"))
+}
+
+fn parse_bool_stat_value(s: &str) -> Option<bool> {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "t" | "true" | "1" | "yes" | "y" | "on" => Some(true),
+        "f" | "false" | "0" | "no" | "n" | "off" => Some(false),
+        _ => None,
+    }
+}
+
 fn column_is_positive_sequence(
     col: &crate::_internal::model::column::Column,
     rel: &crate::_internal::model::relation::RelationState,
 ) -> bool {
+    if !column_is_numeric_type(col) {
+        return false;
+    }
     if rel.identity_columns.contains_key(&col.name) {
         return true;
     }
-    col.default_expr_text
-        .as_deref()
-        .is_some_and(|d| d.to_ascii_lowercase().contains("nextval("))
+    col.default_expr_text.as_deref().is_some_and(|d| {
+        let low = d.trim().to_ascii_lowercase();
+        low.starts_with("nextval(")
+    })
 }
 
 /// Estimate the cumulative fraction of histogram-covered rows `<= val` (0.0..=1.0).
-fn histogram_cdf(bounds: &[String], val: &str) -> Option<f64> {
+fn histogram_cdf(
+    col: &crate::_internal::model::column::Column,
+    bounds: &[String],
+    val: &str,
+) -> Option<f64> {
     if bounds.len() < 2 {
         return None;
     }
     let num_buckets = (bounds.len() - 1) as f64;
-    if let Some(target_num) = parse_numeric_value(val) {
+    if column_is_numeric_type(col)
+        && let Some(target_num) = parse_numeric_value(val)
+    {
         let parsed: Option<Vec<f64>> = bounds.iter().map(|b| parse_numeric_value(b)).collect();
         if let Some(nums) = parsed {
             if target_num <= nums[0] {
@@ -233,26 +285,91 @@ fn histogram_cdf(bounds: &[String], val: &str) -> Option<f64> {
             return Some(1.0);
         }
     }
-    if val <= bounds[0].as_str() {
+    if compare_stat_value_for_col(col, val, &bounds[0]) != std::cmp::Ordering::Greater {
         return Some(0.0);
     }
-    if val >= bounds.last().unwrap().as_str() {
+    if compare_stat_value_for_col(col, val, bounds.last().unwrap()) != std::cmp::Ordering::Less {
         return Some(1.0);
     }
     for i in 0..bounds.len() - 1 {
-        if val <= bounds[i + 1].as_str() {
+        if compare_stat_value_for_col(col, val, &bounds[i + 1]) != std::cmp::Ordering::Greater {
             return Some(((i as f64) + 0.5) / num_buckets);
         }
     }
     Some(1.0)
 }
 
-fn compare_stat_value(a: &str, b: &str) -> std::cmp::Ordering {
-    if let (Some(na), Some(nb)) = (parse_numeric_value(a), parse_numeric_value(b)) {
-        na.total_cmp(&nb)
-    } else {
-        a.cmp(b)
+fn compare_stat_value_for_col(
+    col: &crate::_internal::model::column::Column,
+    a: &str,
+    b: &str,
+) -> std::cmp::Ordering {
+    if column_is_boolean_type(col)
+        && let (Some(ba), Some(bb)) = (parse_bool_stat_value(a), parse_bool_stat_value(b))
+    {
+        return ba.cmp(&bb);
     }
+    if column_is_numeric_type(col) {
+        if let (Ok(ia), Ok(ib)) = (a.trim().parse::<i128>(), b.trim().parse::<i128>()) {
+            return ia.cmp(&ib);
+        }
+        if let (Some(na), Some(nb)) = (parse_numeric_value(a), parse_numeric_value(b)) {
+            return na.total_cmp(&nb);
+        }
+    }
+    a.cmp(b)
+}
+
+fn estimate_between_selectivity(
+    col: &crate::_internal::model::column::Column,
+    rel: &crate::_internal::model::relation::RelationState,
+    raw_lo: &str,
+    raw_hi: &str,
+    symmetric: bool,
+) -> Option<f64> {
+    let (lo, hi) = if symmetric
+        && compare_stat_value_for_col(col, raw_lo, raw_hi) == std::cmp::Ordering::Greater
+    {
+        (raw_hi, raw_lo)
+    } else {
+        (raw_lo, raw_hi)
+    };
+    if compare_stat_value_for_col(col, lo, hi) == std::cmp::Ordering::Greater {
+        return Some(0.0);
+    }
+    let stats = rel.column_stats.get(&col.name)?;
+    let null_frac = stats
+        .null_frac
+        .map(f64::from)
+        .unwrap_or(0.0)
+        .clamp(0.0, 1.0);
+    let non_null = (1.0_f64 - null_frac).max(0.0);
+    let mut mcv_match = 0.0;
+    let mut mcv_total = 0.0;
+    for (mv, &freq) in stats
+        .most_common_vals
+        .iter()
+        .zip(stats.most_common_freqs.iter())
+    {
+        let f = f64::from(freq).clamp(0.0, 1.0);
+        mcv_total += f;
+        if compare_stat_value_for_col(col, mv, lo) != std::cmp::Ordering::Less
+            && compare_stat_value_for_col(col, mv, hi) != std::cmp::Ordering::Greater
+        {
+            mcv_match += f;
+        }
+    }
+    if stats.histogram_bounds.len() < 2 {
+        if !stats.most_common_vals.is_empty() && mcv_total >= non_null - 0.05 {
+            return Some(mcv_match.clamp(0.0, 1.0));
+        }
+        return None;
+    }
+    let hist_weight = (non_null - mcv_total).max(0.0);
+    let cdf_lo = histogram_cdf(col, &stats.histogram_bounds, lo)?;
+    let cdf_hi = histogram_cdf(col, &stats.histogram_bounds, hi)?;
+    let hist_frac = (cdf_hi - cdf_lo).max(0.0).clamp(0.0, 1.0);
+    Some((mcv_match + hist_weight * hist_frac).clamp(0.0, 1.0))
 }
 
 fn estimate_range_selectivity(
@@ -270,9 +387,7 @@ fn estimate_range_selectivity(
         .clamp(0.0, 1.0);
     let non_null = (1.0_f64 - null_frac).max(0.0);
 
-    if let Some(stats) = rel.column_stats.get(&col.name)
-        && stats.histogram_bounds.len() >= 2
-    {
+    if let Some(stats) = rel.column_stats.get(&col.name) {
         let mut mcv_match = 0.0;
         let mut mcv_total = 0.0;
         for (mv, &freq) in stats
@@ -282,7 +397,7 @@ fn estimate_range_selectivity(
         {
             let f = f64::from(freq).clamp(0.0, 1.0);
             mcv_total += f;
-            let ord = compare_stat_value(mv, val);
+            let ord = compare_stat_value_for_col(col, mv, val);
             let matches = match op {
                 ">" => ord == std::cmp::Ordering::Greater,
                 ">=" => ord != std::cmp::Ordering::Less,
@@ -294,14 +409,18 @@ fn estimate_range_selectivity(
                 mcv_match += f;
             }
         }
-        let hist_weight = (non_null - mcv_total).max(0.0);
-        if let Some(cdf) = histogram_cdf(&stats.histogram_bounds, val) {
-            let hist_frac = match op {
-                ">" | ">=" => (1.0 - cdf).clamp(0.0, 1.0),
-                "<" | "<=" => cdf.clamp(0.0, 1.0),
-                _ => return None,
-            };
-            return Some((mcv_match + hist_weight * hist_frac).clamp(0.0, 1.0));
+        if stats.histogram_bounds.len() >= 2 {
+            let hist_weight = (non_null - mcv_total).max(0.0);
+            if let Some(cdf) = histogram_cdf(col, &stats.histogram_bounds, val) {
+                let hist_frac = match op {
+                    ">" | ">=" => (1.0 - cdf).clamp(0.0, 1.0),
+                    "<" | "<=" => cdf.clamp(0.0, 1.0),
+                    _ => return None,
+                };
+                return Some((mcv_match + hist_weight * hist_frac).clamp(0.0, 1.0));
+            }
+        } else if !stats.most_common_vals.is_empty() && mcv_total >= non_null - 0.05 {
+            return Some(mcv_match.clamp(0.0, 1.0));
         }
     }
 
@@ -339,7 +458,7 @@ fn estimate_eq_selectivity(
     {
         let f = f64::from(freq).clamp(0.0, 1.0);
         mcv_total += f;
-        if compare_stat_value(mv, val) == std::cmp::Ordering::Equal {
+        if compare_stat_value_for_col(col, mv, val) == std::cmp::Ordering::Equal {
             return Some(f);
         }
     }
@@ -354,6 +473,69 @@ fn estimate_eq_selectivity(
     let rem_freq = (1.0 - null_frac - mcv_total).max(0.0);
     let rem_distinct = (nd - stats.most_common_vals.len() as f64).max(1.0);
     Some((rem_freq / rem_distinct).clamp(0.0, 1.0))
+}
+
+fn flatten_and_conjuncts<'a>(expr: &'a ExprIr, out: &mut Vec<&'a ExprIr>) {
+    match strip_ir_casts(expr) {
+        ExprIr::BinaryOp { left, op, right } if op.trim().eq_ignore_ascii_case("AND") => {
+            flatten_and_conjuncts(left, out);
+            flatten_and_conjuncts(right, out);
+        }
+        other => out.push(other),
+    }
+}
+
+fn extract_range_bound(expr: &ExprIr) -> Option<(&str, &'static str, String)> {
+    let ExprIr::BinaryOp { left, op, right } = strip_ir_casts(expr) else {
+        return None;
+    };
+    let op_up = op.trim().to_ascii_uppercase();
+    if !matches!(op_up.as_str(), ">" | ">=" | "<" | "<=") {
+        return None;
+    }
+    match (strip_ir_casts(left), strip_ir_casts(right)) {
+        (ExprIr::ColumnRef(c), rhs) => {
+            let norm_op = match op_up.as_str() {
+                ">" => ">",
+                ">=" => ">=",
+                "<" => "<",
+                "<=" => "<=",
+                _ => return None,
+            };
+            Some((column_ref_tail(c), norm_op, extract_literal_text(rhs)?))
+        }
+        (lhs, ExprIr::ColumnRef(c)) => {
+            let flipped = match op_up.as_str() {
+                ">" => "<",
+                ">=" => "<=",
+                "<" => ">",
+                "<=" => ">=",
+                _ => return None,
+            };
+            Some((column_ref_tail(c), flipped, extract_literal_text(lhs)?))
+        }
+        _ => None,
+    }
+}
+
+fn estimate_null_test_selectivity(
+    col: &crate::_internal::model::column::Column,
+    rel: &crate::_internal::model::relation::RelationState,
+    is_not_null: bool,
+) -> Option<f64> {
+    let null_frac = if !col.is_nullable {
+        Some(0.0)
+    } else {
+        rel.column_stats
+            .get(&col.name)
+            .and_then(|s| s.null_frac)
+            .map(f64::from)
+    }?;
+    if is_not_null {
+        Some((1.0_f64 - null_frac).clamp(0.0, 1.0))
+    } else {
+        Some(null_frac.clamp(0.0, 1.0))
+    }
 }
 
 /// Estimate the fraction of rows in `rel` matched by `expr` (`0.0..=1.0`), using synced
@@ -371,9 +553,60 @@ fn estimate_predicate_selectivity(
         ExprIr::BinaryOp { left, op, right } => {
             let op_up = op.trim().to_ascii_uppercase();
             if op_up == "AND" {
-                let l = estimate_predicate_selectivity(left, rel, rows)?;
-                let r = estimate_predicate_selectivity(right, rel, rows)?;
-                return Some((l * r).clamp(0.0, 1.0));
+                let mut conjuncts = Vec::new();
+                flatten_and_conjuncts(expr, &mut conjuncts);
+                let mut range_bounds: std::collections::BTreeMap<
+                    &str,
+                    (
+                        Option<(&'static str, String)>,
+                        Option<(&'static str, String)>,
+                    ),
+                > = std::collections::BTreeMap::new();
+                let mut other_conjuncts: Vec<&ExprIr> = Vec::new();
+                for c in conjuncts {
+                    if let Some((col_name, rop, val)) = extract_range_bound(c)
+                        && let Some(col) = rel.get_column(col_name)
+                    {
+                        let entry = range_bounds.entry(col_name).or_insert((None, None));
+                        if matches!(rop, ">" | ">=") {
+                            let replace = entry.0.as_ref().is_none_or(|(_, prev)| {
+                                compare_stat_value_for_col(col, &val, prev)
+                                    == std::cmp::Ordering::Greater
+                            });
+                            if replace {
+                                entry.0 = Some((rop, val));
+                            }
+                        } else {
+                            let replace = entry.1.as_ref().is_none_or(|(_, prev)| {
+                                compare_stat_value_for_col(col, &val, prev)
+                                    == std::cmp::Ordering::Less
+                            });
+                            if replace {
+                                entry.1 = Some((rop, val));
+                            }
+                        }
+                    } else {
+                        other_conjuncts.push(c);
+                    }
+                }
+                let mut combined = 1.0_f64;
+                for (col_name, (lo_opt, hi_opt)) in range_bounds {
+                    let col = rel.get_column(col_name)?;
+                    let sel = match (lo_opt, hi_opt) {
+                        (Some((_, lo)), Some((_, hi))) => {
+                            estimate_between_selectivity(col, rel, &lo, &hi, false)?
+                        }
+                        (Some((rop, lo)), None) => estimate_range_selectivity(col, rel, rop, &lo)?,
+                        (None, Some((rop, hi))) => estimate_range_selectivity(col, rel, rop, &hi)?,
+                        (None, None) => 1.0,
+                    };
+                    combined *= sel;
+                }
+                for c in other_conjuncts {
+                    let sel = estimate_predicate_selectivity(c, rel, rows)?;
+                    combined *= sel;
+                }
+                return Some(combined.clamp(0.0, 1.0));
             }
             if op_up == "OR" {
                 return match (
@@ -384,6 +617,26 @@ fn estimate_predicate_selectivity(
                     (Some(a), None) | (None, Some(a)) => Some(a),
                     (None, None) => None,
                 };
+            }
+            if op_up == "IS" || op_up == "IS NOT" {
+                if let (ExprIr::ColumnRef(c), ExprIr::Literal(lit)) =
+                    (strip_ir_casts(left), strip_ir_casts(right))
+                {
+                    let col = rel.get_column(column_ref_tail(c))?;
+                    let lit_up = lit.trim().to_ascii_uppercase();
+                    if lit_up == "NULL" {
+                        return estimate_null_test_selectivity(col, rel, op_up == "IS NOT");
+                    }
+                    if matches!(lit_up.as_str(), "TRUE" | "FALSE") && column_is_boolean_type(col) {
+                        let target = if (op_up == "IS") == (lit_up == "TRUE") {
+                            "true"
+                        } else {
+                            "false"
+                        };
+                        return estimate_eq_selectivity(col, rel, target, rows);
+                    }
+                }
+                return None;
             }
             if op_up == "=" || op_up == "<>" || op_up == "!=" {
                 let (col_name, val) = match (strip_ir_casts(left), strip_ir_casts(right)) {
@@ -406,84 +659,88 @@ fn estimate_predicate_selectivity(
                 return Some((1.0 - null_frac - eq_sel).clamp(0.0, 1.0));
             }
             if matches!(op_up.as_str(), ">" | ">=" | "<" | "<=") {
-                let (col_name, eff_op, val) = match (strip_ir_casts(left), strip_ir_casts(right)) {
-                    (ExprIr::ColumnRef(c), rhs) => (
-                        column_ref_tail(c),
-                        op_up.as_str(),
-                        extract_literal_text(rhs)?,
-                    ),
-                    (lhs, ExprIr::ColumnRef(c)) => {
-                        let flipped = match op_up.as_str() {
-                            ">" => "<",
-                            ">=" => "<=",
-                            "<" => ">",
-                            "<=" => ">=",
-                            _ => return None,
-                        };
-                        (column_ref_tail(c), flipped, extract_literal_text(lhs)?)
-                    }
-                    _ => return None,
-                };
+                let (col_name, eff_op, val) = extract_range_bound(expr)?;
                 let col = rel.get_column(col_name)?;
                 return estimate_range_selectivity(col, rel, eff_op, &val);
             }
+            if op_up == "IN"
+                && let ExprIr::ColumnRef(c) = strip_ir_casts(left)
+                && let ExprIr::FunctionCall { args, .. } = strip_ir_casts(right)
+                && !args.is_empty()
+            {
+                let col = rel.get_column(column_ref_tail(c))?;
+                let mut sum = 0.0_f64;
+                for arg in args {
+                    let val = extract_literal_text(arg)?;
+                    sum += estimate_eq_selectivity(col, rel, &val, rows)?;
+                }
+                let non_null = estimate_null_test_selectivity(col, rel, true).unwrap_or(1.0);
+                return Some(sum.min(non_null).clamp(0.0, 1.0));
+            }
             None
         }
-        ExprIr::FunctionCall { name, args } if name == "<between>" && args.len() == 3 => {
+        ExprIr::FunctionCall { name, args }
+            if matches!(
+                name.as_str(),
+                "<between>" | "<between_symmetric>" | "<not_between>" | "<not_between_symmetric>"
+            ) && args.len() == 3 =>
+        {
             let ExprIr::ColumnRef(c) = strip_ir_casts(&args[0]) else {
                 return None;
             };
             let lo = extract_literal_text(&args[1])?;
             let hi = extract_literal_text(&args[2])?;
             let col = rel.get_column(column_ref_tail(c))?;
-            let stats = rel.column_stats.get(&col.name)?;
-            if stats.histogram_bounds.len() < 2 {
+            let symmetric = matches!(
+                name.as_str(),
+                "<between_symmetric>" | "<not_between_symmetric>"
+            );
+            let between_sel = estimate_between_selectivity(col, rel, &lo, &hi, symmetric)?;
+            if matches!(name.as_str(), "<not_between>" | "<not_between_symmetric>") {
+                let non_null = estimate_null_test_selectivity(col, rel, true).unwrap_or(1.0);
+                Some((non_null - between_sel).clamp(0.0, 1.0))
+            } else {
+                Some(between_sel)
+            }
+        }
+        ExprIr::FunctionCall { name, args }
+            if matches!(name.as_str(), "<isnull>" | "<notnull>") && args.len() == 1 =>
+        {
+            let ExprIr::ColumnRef(c) = strip_ir_casts(&args[0]) else {
                 return None;
+            };
+            let col = rel.get_column(column_ref_tail(c))?;
+            estimate_null_test_selectivity(col, rel, name == "<notnull>")
+        }
+        ExprIr::ColumnRef(c) => {
+            let col = rel.get_column(column_ref_tail(c))?;
+            if column_is_boolean_type(col) {
+                estimate_eq_selectivity(col, rel, "true", rows)
+            } else {
+                None
             }
-            let null_frac = stats
-                .null_frac
-                .map(f64::from)
-                .unwrap_or(0.0)
-                .clamp(0.0, 1.0);
-            let non_null = (1.0_f64 - null_frac).max(0.0);
-            let mut mcv_match = 0.0;
-            let mut mcv_total = 0.0;
-            for (mv, &freq) in stats
-                .most_common_vals
-                .iter()
-                .zip(stats.most_common_freqs.iter())
-            {
-                let f = f64::from(freq).clamp(0.0, 1.0);
-                mcv_total += f;
-                if compare_stat_value(mv, &lo) != std::cmp::Ordering::Less
-                    && compare_stat_value(mv, &hi) != std::cmp::Ordering::Greater
-                {
-                    mcv_match += f;
-                }
-            }
-            let hist_weight = (non_null - mcv_total).max(0.0);
-            let cdf_lo = histogram_cdf(&stats.histogram_bounds, &lo)?;
-            let cdf_hi = histogram_cdf(&stats.histogram_bounds, &hi)?;
-            let hist_frac = (cdf_hi - cdf_lo).max(0.0).clamp(0.0, 1.0);
-            Some((mcv_match + hist_weight * hist_frac).clamp(0.0, 1.0))
         }
         ExprIr::UnaryOp { op, expr } => {
             let op_up = op.trim().to_ascii_uppercase();
+            if op_up == "NOT" {
+                if let ExprIr::ColumnRef(c) = strip_ir_casts(expr) {
+                    let col = rel.get_column(column_ref_tail(c))?;
+                    if column_is_boolean_type(col) {
+                        return estimate_eq_selectivity(col, rel, "false", rows);
+                    }
+                }
+                if let Some(inner) = estimate_predicate_selectivity(expr, rel, rows) {
+                    return Some((1.0 - inner).clamp(0.0, 1.0));
+                }
+                return None;
+            }
             if let ExprIr::ColumnRef(c) = strip_ir_casts(expr) {
                 let col = rel.get_column(column_ref_tail(c))?;
-                let null_frac = if !col.is_nullable {
-                    Some(0.0)
-                } else {
-                    rel.column_stats
-                        .get(&col.name)
-                        .and_then(|s| s.null_frac)
-                        .map(f64::from)
-                }?;
                 if op_up == "IS NULL" {
-                    return Some(null_frac.clamp(0.0, 1.0));
+                    return estimate_null_test_selectivity(col, rel, false);
                 }
                 if op_up == "IS NOT NULL" {
-                    return Some((1.0_f64 - null_frac).clamp(0.0, 1.0));
+                    return estimate_null_test_selectivity(col, rel, true);
                 }
             }
             None
@@ -536,11 +793,15 @@ impl Rule for UnboundedDmlRule {
                 has_where,
                 where_expr_ir,
                 limit,
+                has_grouping_or_distinct,
                 ..
             }) = &dml.insert_source
             else {
                 return Vec::new();
             };
+            if *has_grouping_or_distinct && limit.is_none() {
+                return Vec::new();
+            }
             let best_src = dml
                 .insert_source_relations
                 .iter()
@@ -549,16 +810,40 @@ impl Rule for UnboundedDmlRule {
                     if src_rel.persistence == Persistence::Temporary {
                         return None;
                     }
-                    let src_rows = src_rel.estimated_rows?;
+                    let src_rows = if src_rel.partition_type.is_some() {
+                        let leaf_sum: u64 = context
+                            .state()
+                            .local
+                            .graph
+                            .partition_descendants(src_id)
+                            .into_iter()
+                            .filter_map(|child_id| {
+                                let child = context.pre_state().relations.get(&child_id)?;
+                                if child.partition_type.is_some() {
+                                    None
+                                } else {
+                                    child.estimated_rows
+                                }
+                            })
+                            .sum();
+                        if leaf_sum > 0 {
+                            leaf_sum
+                        } else {
+                            src_rel.estimated_rows?
+                        }
+                    } else {
+                        src_rel.estimated_rows?
+                    };
                     Some((src_id, src_rel, src_rows))
                 })
                 .max_by_key(|(_, _, r)| *r);
             let Some((src_id, src_rel, src_rows)) = best_src else {
                 return Vec::new();
             };
-            let effective_rows = if let Some(lim) = limit {
-                src_rows.min(*lim)
-            } else if !has_where {
+            let base_rows = if !has_where {
+                if *has_grouping_or_distinct {
+                    return Vec::new();
+                }
                 src_rows
             } else if dml.insert_source_relations.len() == 1
                 && let Some(expr) = where_expr_ir
@@ -574,6 +859,11 @@ impl Rule for UnboundedDmlRule {
                 }
             } else {
                 return Vec::new();
+            };
+            let effective_rows = if let Some(lim) = limit {
+                base_rows.min(*lim)
+            } else {
+                base_rows
             };
             if effective_rows < tier2 {
                 return Vec::new();
@@ -717,9 +1007,44 @@ impl UnindexedDmlScanRule {
                     || Self::branch_uses_supported_index(right, supported_index_cols)
             }
             other => {
-                let mut cols = Vec::new();
-                Self::collect_column_tails(other, &mut cols);
-                cols.iter().any(|col| supported_index_cols.contains(*col))
+                // Only treat a branch as indexed if an indexed column appears in a
+                // sargable position inside that branch (e.g. `abs(id) = 2` or `id <> 5`
+                // cannot use a B-tree index on `id`).
+                match other {
+                    ExprIr::BinaryOp { op, left, right } => {
+                        let op_up = op.trim().to_ascii_uppercase();
+                        if matches!(
+                            op_up.as_str(),
+                            "=" | "<"
+                                | "<="
+                                | ">"
+                                | ">="
+                                | "IN"
+                                | "BETWEEN"
+                                | "IS"
+                                | "IS NOT"
+                                | "LIKE"
+                        ) {
+                            let left_ok = matches!(strip_ir_casts(left), ExprIr::ColumnRef(c) if supported_index_cols.contains(column_ref_tail(c)));
+                            let right_ok = matches!(strip_ir_casts(right), ExprIr::ColumnRef(c) if supported_index_cols.contains(column_ref_tail(c)));
+                            left_ok || right_ok
+                        } else {
+                            false
+                        }
+                    }
+                    ExprIr::FunctionCall { name, args }
+                        if matches!(name.as_str(), "<between>" | "<between_symmetric>")
+                            && args.len() == 3 =>
+                    {
+                        matches!(strip_ir_casts(&args[0]), ExprIr::ColumnRef(c) if supported_index_cols.contains(column_ref_tail(c)))
+                    }
+                    ExprIr::ColumnRef(c) => supported_index_cols.contains(column_ref_tail(c)),
+                    _ => {
+                        let mut cols = Vec::new();
+                        Self::collect_column_tails(other, &mut cols);
+                        cols.iter().any(|col| supported_index_cols.contains(*col))
+                    }
+                }
             }
         }
     }
@@ -796,6 +1121,58 @@ impl Rule for UnindexedDmlScanRule {
             .map(String::as_str)
             .collect();
         let target_cols: HashSet<&str> = rel.columns.iter().map(|c| c.name.as_str()).collect();
+        let composite_target_cols: HashSet<&str> = rel
+            .columns
+            .iter()
+            .filter(|c| {
+                c.data_type.as_deref().is_some_and(|ty| {
+                    let low = ty.trim().to_ascii_lowercase();
+                    !matches!(
+                        low.as_str(),
+                        "smallint"
+                            | "int2"
+                            | "integer"
+                            | "int"
+                            | "int4"
+                            | "bigint"
+                            | "int8"
+                            | "real"
+                            | "float4"
+                            | "double precision"
+                            | "float8"
+                            | "numeric"
+                            | "decimal"
+                            | "text"
+                            | "varchar"
+                            | "character varying"
+                            | "char"
+                            | "character"
+                            | "bpchar"
+                            | "boolean"
+                            | "bool"
+                            | "uuid"
+                            | "bytea"
+                            | "date"
+                            | "time"
+                            | "timetz"
+                            | "timestamp"
+                            | "timestamptz"
+                            | "timestamp without time zone"
+                            | "timestamp with time zone"
+                            | "interval"
+                            | "json"
+                            | "jsonb"
+                            | "inet"
+                            | "cidr"
+                            | "macaddr"
+                    ) && !low.starts_with("character varying(")
+                        && !low.starts_with("varchar(")
+                        && !low.starts_with("numeric(")
+                        && !low.starts_with("timestamp(")
+                })
+            })
+            .map(|c| c.name.as_str())
+            .collect();
         // A column wrapped in a cast (e.g. `id::text = '42'`) or function call (`abs(id) = 42`)
         // cannot use a plain column B-tree index; only bare column references are sargable.
         // In multi-table DML (`DELETE ... USING` / `UPDATE ... FROM`), join predicates like
@@ -805,6 +1182,7 @@ impl Rule for UnindexedDmlScanRule {
         fn expr_has_target_column_ref(
             expr: &crate::_internal::analysis::expr_ir::ExprIr,
             target_cols: &HashSet<&str>,
+            composite_target_cols: &HashSet<&str>,
             has_from_or_using: bool,
         ) -> bool {
             use crate::_internal::analysis::expr_ir::ExprIr;
@@ -819,28 +1197,60 @@ impl Rule for UnindexedDmlScanRule {
                 ExprIr::FunctionCall { name, args } if name == "<field>" => {
                     // Target table qualifiers were already stripped by `normalize_target_qualifier`.
                     // A remaining `<field>` is only a target-table reference if its base is itself
-                    // a composite column of the target table (e.g. `(target_col).field`).
+                    // a composite column of the target table (e.g. `(target_col).field`), not a
+                    // joined table/alias that happens to share a name with a scalar column.
                     args.first().is_some_and(|base| match base {
-                        ExprIr::ColumnRef(c) => target_cols.contains(c.as_str()),
-                        other => expr_has_target_column_ref(other, target_cols, has_from_or_using),
+                        ExprIr::ColumnRef(c) => {
+                            if has_from_or_using {
+                                composite_target_cols.contains(c.as_str())
+                            } else {
+                                target_cols.contains(c.as_str())
+                            }
+                        }
+                        other => expr_has_target_column_ref(
+                            other,
+                            target_cols,
+                            composite_target_cols,
+                            has_from_or_using,
+                        ),
                     })
                 }
                 ExprIr::BinaryOp { left, right, .. } => {
-                    expr_has_target_column_ref(left, target_cols, has_from_or_using)
-                        || expr_has_target_column_ref(right, target_cols, has_from_or_using)
+                    expr_has_target_column_ref(
+                        left,
+                        target_cols,
+                        composite_target_cols,
+                        has_from_or_using,
+                    ) || expr_has_target_column_ref(
+                        right,
+                        target_cols,
+                        composite_target_cols,
+                        has_from_or_using,
+                    )
                 }
                 ExprIr::UnaryOp { expr, .. } | ExprIr::Cast { expr, .. } => {
-                    expr_has_target_column_ref(expr, target_cols, has_from_or_using)
+                    expr_has_target_column_ref(
+                        expr,
+                        target_cols,
+                        composite_target_cols,
+                        has_from_or_using,
+                    )
                 }
-                ExprIr::FunctionCall { args, .. } => args
-                    .iter()
-                    .any(|a| expr_has_target_column_ref(a, target_cols, has_from_or_using)),
+                ExprIr::FunctionCall { args, .. } => args.iter().any(|a| {
+                    expr_has_target_column_ref(
+                        a,
+                        target_cols,
+                        composite_target_cols,
+                        has_from_or_using,
+                    )
+                }),
                 ExprIr::Literal(_) | ExprIr::Sentinel(_) | ExprIr::Omitted => false,
             }
         }
         fn collect_bare_sargable_cols(
             expr: &crate::_internal::analysis::expr_ir::ExprIr,
             target_cols: &HashSet<&str>,
+            composite_target_cols: &HashSet<&str>,
             has_from_or_using: bool,
             out: &mut HashSet<String>,
             prefix_like_out: &mut HashSet<String>,
@@ -853,6 +1263,7 @@ impl Rule for UnindexedDmlScanRule {
                         collect_bare_sargable_cols(
                             left,
                             target_cols,
+                            composite_target_cols,
                             has_from_or_using,
                             out,
                             prefix_like_out,
@@ -860,13 +1271,12 @@ impl Rule for UnindexedDmlScanRule {
                         collect_bare_sargable_cols(
                             right,
                             target_cols,
+                            composite_target_cols,
                             has_from_or_using,
                             out,
                             prefix_like_out,
                         );
                     } else if op_up == "LIKE" {
-                        // Leading-wildcard LIKE ('%x', '_x') is never B-tree sargable.
-                        // Anchored prefix LIKE ('abc%') requires pattern_ops or C/POSIX collation.
                         if let (ExprIr::ColumnRef(c), ExprIr::Literal(lit)) =
                             (left.as_ref(), right.as_ref())
                         {
@@ -886,26 +1296,45 @@ impl Rule for UnindexedDmlScanRule {
                         op_up.as_str(),
                         "=" | "<" | "<=" | ">" | ">=" | "IN" | "BETWEEN" | "IS" | "IS NOT"
                     ) {
-                        // Same-table column-to-column comparisons (e.g. `id = val`, `val = val + 0`)
-                        // cannot use a single-table B-tree index scan, whereas join predicates
-                        // against a `FROM`/`USING` relation column can.
                         if let ExprIr::ColumnRef(c) = left.as_ref()
-                            && !expr_has_target_column_ref(right, target_cols, has_from_or_using)
+                            && !expr_has_target_column_ref(
+                                right,
+                                target_cols,
+                                composite_target_cols,
+                                has_from_or_using,
+                            )
                         {
                             out.insert(c.clone());
                         }
                         if let ExprIr::ColumnRef(c) = right.as_ref()
-                            && !expr_has_target_column_ref(left, target_cols, has_from_or_using)
+                            && !expr_has_target_column_ref(
+                                left,
+                                target_cols,
+                                composite_target_cols,
+                                has_from_or_using,
+                            )
                         {
                             out.insert(c.clone());
                         }
                     }
-                    // ILIKE, arithmetic (+, -, *, /), inequality (<>, !=), and IS DISTINCT FROM are not B-tree sargable.
                 }
-                ExprIr::FunctionCall { name, args } if name == "<between>" && args.len() == 3 => {
+                ExprIr::FunctionCall { name, args }
+                    if matches!(name.as_str(), "<between>" | "<between_symmetric>")
+                        && args.len() == 3 =>
+                {
                     if let ExprIr::ColumnRef(c) = &args[0]
-                        && !expr_has_target_column_ref(&args[1], target_cols, has_from_or_using)
-                        && !expr_has_target_column_ref(&args[2], target_cols, has_from_or_using)
+                        && !expr_has_target_column_ref(
+                            &args[1],
+                            target_cols,
+                            composite_target_cols,
+                            has_from_or_using,
+                        )
+                        && !expr_has_target_column_ref(
+                            &args[2],
+                            target_cols,
+                            composite_target_cols,
+                            has_from_or_using,
+                        )
                     {
                         out.insert(c.clone());
                     }
@@ -926,16 +1355,23 @@ impl Rule for UnindexedDmlScanRule {
                         } = expr.as_ref()
                         && matches!(inner_op.trim(), "<" | "<=" | ">" | ">=")
                     {
-                        // PostgreSQL normalizes `NOT (col < x)` etc. to the inverse
-                        // B-tree sargable range operator (`col >= x`), while `NOT (col = x)`
-                        // becomes non-sargable `<>`.
                         if let ExprIr::ColumnRef(c) = left.as_ref()
-                            && !expr_has_target_column_ref(right, target_cols, has_from_or_using)
+                            && !expr_has_target_column_ref(
+                                right,
+                                target_cols,
+                                composite_target_cols,
+                                has_from_or_using,
+                            )
                         {
                             out.insert(c.clone());
                         }
                         if let ExprIr::ColumnRef(c) = right.as_ref()
-                            && !expr_has_target_column_ref(left, target_cols, has_from_or_using)
+                            && !expr_has_target_column_ref(
+                                left,
+                                target_cols,
+                                composite_target_cols,
+                                has_from_or_using,
+                            )
                         {
                             out.insert(c.clone());
                         }
@@ -957,6 +1393,7 @@ impl Rule for UnindexedDmlScanRule {
             collect_bare_sargable_cols(
                 ir,
                 &target_cols,
+                &composite_target_cols,
                 dml.has_from_or_using,
                 &mut s,
                 &mut prefix_like_cols,

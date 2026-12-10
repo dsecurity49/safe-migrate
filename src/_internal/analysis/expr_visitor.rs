@@ -433,13 +433,23 @@ impl ExprVisitor {
 
     fn convert_between_expr(be: squawk_syntax::ast::BetweenExpr) -> ExprIr {
         let is_not = be.not_token().is_some();
+        let is_sym = be.syntax().descendants_with_tokens().any(|el| {
+            el.as_token()
+                .is_some_and(|tok| tok.text().eq_ignore_ascii_case("SYMMETRIC"))
+        });
         let args = vec![
             be.target().map(Self::convert).unwrap_or(ExprIr::Omitted),
             be.start().map(Self::convert).unwrap_or(ExprIr::Omitted),
             be.end().map(Self::convert).unwrap_or(ExprIr::Omitted),
         ];
+        let name = match (is_not, is_sym) {
+            (false, false) => "<between>",
+            (false, true) => "<between_symmetric>",
+            (true, false) => "<not_between>",
+            (true, true) => "<not_between_symmetric>",
+        };
         ExprIr::FunctionCall {
-            name: if is_not { "<not_between>" } else { "<between>" }.into(),
+            name: name.into(),
             args,
         }
     }

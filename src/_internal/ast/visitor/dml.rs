@@ -211,12 +211,33 @@ impl AstVisitor {
 
     /// Returns true when a `SELECT` query has a literal `LIMIT 0` or `FETCH FIRST 0 ROWS ONLY`,
     /// meaning it produces zero rows at runtime.
+    fn parse_constant_u64_expr(raw: &str) -> Option<u64> {
+        let mut s = raw.trim();
+        loop {
+            let stripped = s
+                .strip_prefix('(')
+                .and_then(|inner| inner.strip_suffix(')'))
+                .map(str::trim);
+            if let Some(inner) = stripped {
+                s = inner;
+                continue;
+            }
+            if let Some((lhs, _)) = s.split_once("::") {
+                s = lhs.trim();
+                continue;
+            }
+            break;
+        }
+        s.parse::<u64>().ok()
+    }
+
     fn select_constant_limit(sel: &ast::Select) -> Option<u64> {
         for tail in sel.tail_clauses() {
             match tail {
                 ast::SelectTailClause::LimitClause(lc) => {
                     if let Some(ast::LimitValue::Expr(expr)) = lc.limit_value()
-                        && let Ok(n) = expr.syntax().text().to_string().trim().parse::<u64>()
+                        && let Some(n) =
+                            Self::parse_constant_u64_expr(&expr.syntax().text().to_string())
                     {
                         return Some(n);
                     }
@@ -226,7 +247,7 @@ impl AstVisitor {
                         .syntax()
                         .children()
                         .find_map(ast::Expr::cast)
-                        .and_then(|e| e.syntax().text().to_string().trim().parse::<u64>().ok())
+                        .and_then(|e| Self::parse_constant_u64_expr(&e.syntax().text().to_string()))
                     {
                         return Some(n);
                     }
@@ -333,8 +354,132 @@ impl AstVisitor {
         false
     }
 
+    fn collect_select_variant_sources(
+        variant: &ast::SelectVariant,
+        cte_names: &HashSet<String>,
+        cte_sources: &std::collections::HashMap<String, Vec<QualifiedName>>,
+        out: &mut Vec<QualifiedName>,
+    ) {
+        match variant {
+            ast::SelectVariant::Select(sel) => {
+                let mut scope = AggregateScopeFact {
+                    bindings: Vec::new(),
+                    unknown: false,
+                };
+                if let Some(from) = sel.from_clause() {
+                    for item in from.items() {
+                        Self::collect_scope_item(&item, &mut scope);
+                        for sub in item.syntax().descendants().filter_map(ast::Select::cast) {
+                            if sub.syntax() != sel.syntax()
+                                && Self::select_constant_limit(&sub).is_none()
+                                && sub.where_clause().is_none()
+                            {
+                                Self::collect_select_variant_sources(
+                                    &ast::SelectVariant::Select(sub),
+                                    cte_names,
+                                    cte_sources,
+                                    out,
+                                );
+                            }
+                        }
+                    }
+                }
+                for b in scope.bindings {
+                    if let Some(qname) = b.relation {
+                        let bare = qname.schema.is_none();
+                        let resolved = qname.name.resolve();
+                        if bare && cte_names.contains(&resolved) {
+                            if let Some(mapped) = cte_sources.get(&resolved) {
+                                out.extend(mapped.iter().cloned());
+                            }
+                        } else {
+                            out.push(qname);
+                        }
+                    }
+                }
+            }
+            ast::SelectVariant::CompoundSelect(cs) => {
+                if let Some(lhs) = cs.lhs() {
+                    Self::collect_select_variant_sources(&lhs, cte_names, cte_sources, out);
+                }
+                if let Some(rhs) = cs.rhs() {
+                    Self::collect_select_variant_sources(&rhs, cte_names, cte_sources, out);
+                }
+            }
+            ast::SelectVariant::ParenSelect(ps) => {
+                if let Some(inner) = ps.select() {
+                    Self::collect_select_variant_sources(&inner, cte_names, cte_sources, out);
+                }
+            }
+            ast::SelectVariant::Table(tbl) => {
+                if let Some(qname) = tbl
+                    .relation_name()
+                    .and_then(|rn| rn.relation_name_ref())
+                    .and_then(|rnr| rnr.path_ref())
+                    .and_then(|pr| Self::path_ref_to_qualified_name(&pr))
+                {
+                    let bare = qname.schema.is_none();
+                    let resolved = qname.name.resolve();
+                    if bare && cte_names.contains(&resolved) {
+                        if let Some(mapped) = cte_sources.get(&resolved) {
+                            out.extend(mapped.iter().cloned());
+                        }
+                    } else {
+                        out.push(qname);
+                    }
+                }
+            }
+            ast::SelectVariant::Values(_) | ast::SelectVariant::SelectInto(_) => {}
+        }
+    }
+
+    fn collect_cte_unbounded_sources(
+        with_clause: Option<ast::WithClause>,
+        cte_names: &HashSet<String>,
+    ) -> std::collections::HashMap<String, Vec<QualifiedName>> {
+        let mut map: std::collections::HashMap<String, Vec<QualifiedName>> =
+            std::collections::HashMap::new();
+        let Some(wc) = with_clause else {
+            return map;
+        };
+        for cte in wc.with_tables() {
+            let Some(name) = cte.name().map(|n| Self::resolve_ast_identifier(&n)) else {
+                continue;
+            };
+            let Some(ast::WithQuery::Select(sel)) = cte.query() else {
+                continue;
+            };
+            // Only propagate CTE source relations when the CTE itself has no LIMIT/WHERE filter.
+            if Self::select_constant_limit(&sel).is_some()
+                || sel.where_clause().is_some()
+                || sel.group_by_clause().is_some()
+                || Self::select_may_emit_row_on_empty_input(&sel)
+            {
+                continue;
+            }
+            let mut srcs = Vec::new();
+            let empty_prev = HashSet::new();
+            Self::collect_select_variant_sources(
+                &ast::SelectVariant::Select(sel),
+                &empty_prev,
+                &map,
+                &mut srcs,
+            );
+            let _ = cte_names;
+            if !srcs.is_empty() {
+                map.insert(name, srcs);
+            }
+        }
+        map
+    }
+
     /// Classify the data source of an `INSERT` (`DEFAULT VALUES`, `VALUES`, or a `SELECT`/table query).
-    fn extract_insert_source_fact(source: Option<ast::InsertSource>) -> DmlInsertSourceFact {
+    fn extract_insert_source_fact(
+        source: Option<ast::InsertSource>,
+        with_clause: Option<ast::WithClause>,
+        cte_names: &HashSet<String>,
+    ) -> DmlInsertSourceFact {
+        let cte_sources = Self::collect_cte_unbounded_sources(with_clause, cte_names);
         match source {
             Some(ast::InsertSource::DefaultValues(_)) => DmlInsertSourceFact::DefaultValues,
             Some(ast::InsertSource::SelectVariant(ast::SelectVariant::Values(values))) => {
@@ -399,11 +544,13 @@ impl AstVisitor {
                         Self::collect_scope_item(&item, &mut select_scope);
                     }
                 }
-                let source_relations: Vec<QualifiedName> = select_scope
-                    .bindings
-                    .iter()
-                    .filter_map(|b| b.relation.clone())
-                    .collect();
+                let mut source_relations = Vec::new();
+                Self::collect_select_variant_sources(
+                    &ast::SelectVariant::Select(sel.clone()),
+                    cte_names,
+                    &cte_sources,
+                    &mut source_relations,
+                );
                 let single_alias = (select_scope.bindings.len() == 1)
                     .then(|| select_scope.bindings[0].alias.clone());
                 let has_where = sel.where_clause().is_some();
@@ -416,6 +563,21 @@ impl AstVisitor {
                     }
                 });
                 let limit = Self::select_constant_limit(&sel);
+                let has_distinct = sel.select_clause().is_some_and(|sc| {
+                    sc.syntax().children_with_tokens().any(|el| {
+                        el.as_token()
+                            .is_some_and(|tok| tok.text().eq_ignore_ascii_case("DISTINCT"))
+                    })
+                });
+                let has_join = sel.from_clause().is_some_and(|fc| {
+                    fc.items().count() > 1
+                        || fc
+                            .syntax()
+                            .descendants()
+                            .any(|n| ast::JoinExpr::can_cast(n.kind()))
+                });
+                let has_grouping_or_distinct =
+                    emits_on_empty || sel.group_by_clause().is_some() || has_distinct || has_join;
                 DmlInsertSourceFact::Select {
                     projection_width,
                     first_row_values,
@@ -424,6 +586,30 @@ impl AstVisitor {
                     has_where,
                     where_expr_ir,
                     limit,
+                    has_grouping_or_distinct,
+                }
+            }
+            Some(ast::InsertSource::SelectVariant(variant)) => {
+                let mut source_relations = Vec::new();
+                Self::collect_select_variant_sources(
+                    &variant,
+                    cte_names,
+                    &cte_sources,
+                    &mut source_relations,
+                );
+                if source_relations.is_empty() {
+                    DmlInsertSourceFact::Other
+                } else {
+                    DmlInsertSourceFact::Select {
+                        projection_width: None,
+                        first_row_values: None,
+                        definitely_empty: false,
+                        source_relations,
+                        has_where: false,
+                        where_expr_ir: None,
+                        limit: None,
+                        has_grouping_or_distinct: false,
+                    }
                 }
             }
             _ => DmlInsertSourceFact::Other,
@@ -533,14 +719,18 @@ impl AstVisitor {
             {
                 continue;
             }
-            let Some(ast::Expr::NameRef(base_name)) = field.base() else {
-                continue;
+            let qualifier = match field.base() {
+                Some(ast::Expr::NameRef(base_name)) => base_name
+                    .syntax()
+                    .first_token()
+                    .map(|t| Self::resolve_identifier_token(t.text())),
+                Some(ast::Expr::FieldExpr(inner_field)) => inner_field
+                    .field()
+                    .and_then(|f| f.syntax().first_token())
+                    .map(|t| Self::resolve_identifier_token(t.text())),
+                _ => None,
             };
-            let Some(qualifier) = base_name
-                .syntax()
-                .first_token()
-                .map(|t| Self::resolve_identifier_token(t.text()))
-            else {
+            let Some(qualifier) = qualifier else {
                 continue;
             };
             if let Some((idx, binding)) = scope
@@ -781,14 +971,18 @@ impl AstVisitor {
             {
                 continue;
             }
-            let Some(ast::Expr::NameRef(base_name)) = field.base() else {
-                continue;
+            let qualifier = match field.base() {
+                Some(ast::Expr::NameRef(base_name)) => base_name
+                    .syntax()
+                    .first_token()
+                    .map(|t| Self::resolve_identifier_token(t.text())),
+                Some(ast::Expr::FieldExpr(inner_field)) => inner_field
+                    .field()
+                    .and_then(|f| f.syntax().first_token())
+                    .map(|t| Self::resolve_identifier_token(t.text())),
+                _ => None,
             };
-            let Some(qualifier) = base_name
-                .syntax()
-                .first_token()
-                .map(|t| Self::resolve_identifier_token(t.text()))
-            else {
+            let Some(qualifier) = qualifier else {
                 continue;
             };
             if &qualifier == target_alias
@@ -848,7 +1042,11 @@ impl AstVisitor {
         let explicit_target_columns = insert
             .column_target_list()
             .map(|ctl| Self::extract_column_target_list_facts(&ctl));
-        let insert_source = Some(Self::extract_insert_source_fact(insert.insert_source()));
+        let insert_source = Some(Self::extract_insert_source_fact(
+            insert.insert_source(),
+            insert.with_clause(),
+            &cte_names,
+        ));
         let overriding = Self::extract_overriding_kind(insert.overriding_clause());
 
         let on_conflict = insert.on_conflict_clause().map(|occ| {
