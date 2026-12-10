@@ -104,7 +104,7 @@ impl AnalysisState {
             ),
         );
 
-        self.sync_publication_rel_columns(&p.name, &scope);
+        self.sync_publication_rel_columns(&p.name, &scope, false);
         if let crate::_internal::analysis::facts::PublicationScope::Explicit(objects) = &scope {
             self.snapshot_graph();
             for obj in objects {
@@ -252,12 +252,36 @@ impl AnalysisState {
             _ => unreachable!("publication existence checked above"),
         };
         let mut replacement_scope = None;
+        let mut is_set_objects = false;
         let mut rename_to = None;
         match &p.action {
             AlterPublicationActionFact::AddObjects(additions) => {
-                let additions_scope = crate::_internal::analysis::facts::PublicationScope::Explicit(
-                    additions.clone(),
+                let additions_scope = self.normalize_publication_scope(
+                    &crate::_internal::analysis::facts::PublicationScope::Explicit(
+                        additions.clone(),
+                    ),
                 );
+                if let Some(version) = self.pg_version().num()
+                    && version < 150_000
+                    && let crate::_internal::analysis::facts::PublicationScope::Explicit(objs) =
+                        &additions_scope
+                    && objs.iter().any(|obj| {
+                        matches!(
+                            obj,
+                            crate::_internal::analysis::facts::PublicationObjectFact::Table {
+                                columns: Some(_),
+                                ..
+                            } | crate::_internal::analysis::facts::PublicationObjectFact::Table {
+                                row_filter: Some(_),
+                                ..
+                            } | crate::_internal::analysis::facts::PublicationObjectFact::SchemaTables { .. }
+                        )
+                    })
+                {
+                    return MutationResult::conflict(
+                        "publication column lists, row filters, and TABLES IN SCHEMA require PostgreSQL 15 or newer",
+                    );
+                }
                 if let Err(reason) = self.validate_publication_scope(&additions_scope) {
                     return MutationResult::conflict(reason);
                 }
@@ -270,29 +294,66 @@ impl AnalysisState {
                         p.name
                     ));
                 };
+                let crate::_internal::analysis::facts::PublicationScope::Explicit(norm_additions) =
+                    additions_scope
+                else {
+                    unreachable!("normalized explicit scope stays explicit");
+                };
                 let mut keys: HashSet<String> = objects
                     .iter()
                     .map(|object| self.publication_object_key(object))
                     .collect();
-                for addition in additions {
-                    let key = self.publication_object_key(addition);
+                for addition in norm_additions {
+                    let key = self.publication_object_key(&addition);
                     if !keys.insert(key) {
                         return MutationResult::conflict(format!(
                             "publication '{}' already contains the requested object",
                             p.name
                         ));
                     }
-                    objects.push(addition.clone());
+                    objects.push(addition);
                 }
                 replacement_scope =
                     Some(crate::_internal::analysis::facts::PublicationScope::Explicit(objects));
             }
             AlterPublicationActionFact::SetObjects(scope) => {
-                if let Err(reason) = self.validate_publication_scope(scope) {
+                if matches!(
+                    current_scope,
+                    crate::_internal::analysis::facts::PublicationScope::AllTables { .. }
+                ) {
+                    return MutationResult::conflict(format!(
+                        "publication '{}' is defined as FOR ALL TABLES and cannot use SET TABLE/TABLES IN SCHEMA",
+                        p.name
+                    ));
+                }
+                let norm_scope = self.normalize_publication_scope(scope);
+                if let Some(version) = self.pg_version().num()
+                    && version < 150_000
+                    && let crate::_internal::analysis::facts::PublicationScope::Explicit(objs) =
+                        &norm_scope
+                    && objs.iter().any(|obj| {
+                        matches!(
+                            obj,
+                            crate::_internal::analysis::facts::PublicationObjectFact::Table {
+                                columns: Some(_),
+                                ..
+                            } | crate::_internal::analysis::facts::PublicationObjectFact::Table {
+                                row_filter: Some(_),
+                                ..
+                            } | crate::_internal::analysis::facts::PublicationObjectFact::SchemaTables { .. }
+                        )
+                    })
+                {
+                    return MutationResult::conflict(
+                        "publication column lists, row filters, and TABLES IN SCHEMA require PostgreSQL 15 or newer",
+                    );
+                }
+                if let Err(reason) = self.validate_publication_scope(&norm_scope) {
                     return MutationResult::conflict(reason);
                 }
-                self.taint_inheritance_sensitive_publication_scope(scope);
-                replacement_scope = Some(scope.clone());
+                self.taint_inheritance_sensitive_publication_scope(&norm_scope);
+                is_set_objects = true;
+                replacement_scope = Some(norm_scope);
             }
             AlterPublicationActionFact::DropObjects(removals) => {
                 self.taint_inheritance_sensitive_publication_scope(
@@ -397,7 +458,7 @@ impl AnalysisState {
             {
                 publication.scope = scope.clone();
             }
-            self.replace_publication_edges(&p.name, &scope);
+            self.replace_publication_edges(&p.name, &scope, !is_set_objects);
         }
         if let Some(crate::_internal::model::replication::PublicationOverlay::Present(
             publication,
@@ -1077,6 +1138,7 @@ impl AnalysisState {
         &mut self,
         publication_name: &str,
         scope: &crate::_internal::analysis::facts::PublicationScope,
+        preserve_existing_on_none: bool,
     ) {
         use crate::_internal::analysis::facts::{
             PublicationObjectFact, PublicationRowFilter, PublicationScope,
@@ -1123,9 +1185,10 @@ impl AnalysisState {
                             }
                         }
                         None => {
-                            // If hydrated from pg_depend without a modeled filter/column list,
-                            // preserve existing dependencies for untouched tables.
-                            if columns.is_none()
+                            // Preserve hydrated pg_depend dependencies for untouched tables
+                            // during ADD/DROP, but clear them on SET TABLE which replaces the spec.
+                            if preserve_existing_on_none
+                                && columns.is_none()
                                 && let Some(prev) = prev_for_pub.get(&table_id)
                             {
                                 cols.extend(prev.iter().cloned());
@@ -1146,8 +1209,9 @@ impl AnalysisState {
         &mut self,
         publication_name: &str,
         scope: &crate::_internal::analysis::facts::PublicationScope,
+        preserve_existing_on_none: bool,
     ) {
-        self.sync_publication_rel_columns(publication_name, scope);
+        self.sync_publication_rel_columns(publication_name, scope, preserve_existing_on_none);
         self.snapshot_graph_full();
         self.local.graph.retain_edges(|edge| {
             !matches!(

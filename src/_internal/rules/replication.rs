@@ -76,6 +76,7 @@ fn table_matches_pub_object(
     state: &AnalysisState,
     pub_table_name: &crate::_internal::ast::identifiers::QualifiedName,
     only: bool,
+    include_partitions: bool,
     pubviaroot: bool,
     resolved_target: &ObjectId,
 ) -> bool {
@@ -84,7 +85,7 @@ fn table_matches_pub_object(
     if pub_table == resolved_target {
         return true;
     }
-    if (!only || pubviaroot)
+    if (!only || include_partitions || pubviaroot)
         && state
             .local
             .graph
@@ -155,9 +156,19 @@ fn publication_includes_table(
             !except_matches_table(except, resolved, &ancestors, current_schema)
         }
         PublicationScope::Explicit(objects) => objects.iter().any(|obj| match obj {
-            PublicationObjectFact::Table { name, only, .. } => {
-                table_matches_pub_object(state, name, *only, pubviaroot, resolved)
-            }
+            PublicationObjectFact::Table {
+                name,
+                only,
+                include_partitions,
+                ..
+            } => table_matches_pub_object(
+                state,
+                name,
+                *only,
+                *include_partitions,
+                pubviaroot,
+                resolved,
+            ),
             PublicationObjectFact::SchemaTables { schema, .. } => {
                 &resolved.schema == schema || ancestors.iter().any(|a| &a.schema == schema)
             }
@@ -1026,12 +1037,14 @@ impl ReplicatedTableBreakingDdlRule {
                 PublicationObjectFact::Table {
                     name,
                     only,
+                    include_partitions,
                     columns,
                     ..
                 } if table_matches_pub_object(
                     state,
                     name,
                     *only,
+                    *include_partitions,
                     publication_publishes_via_partition_root(p),
                     resolved,
                 ) =>
@@ -1440,8 +1453,45 @@ impl Rule for PublicationRowFilterEvictionRule {
         let mut matching_pubs: Vec<String> = pre
             .publication_rel_columns
             .iter()
-            .filter(|((_, tid), cols)| {
-                drop_targets.contains(state.local.graph.resolve_rename(tid)) && cols.contains(name)
+            .filter(|((pub_name, tid), cols)| {
+                if !(drop_targets.contains(state.local.graph.resolve_rename(tid))
+                    && cols.contains(name))
+                {
+                    return false;
+                }
+                if !is_set_type {
+                    return true;
+                }
+                // PG 15-18 allows SET TYPE on column-list-only columns; only reject when a row filter exists
+                // (or when the publication table object is not modeled in detail).
+                match pre.publications.get(pub_name) {
+                    Some(pub_state) => match &pub_state.scope {
+                        PublicationScope::Explicit(objects) => {
+                            let mut found_obj = false;
+                            let mut has_row_filter = false;
+                            for obj in objects {
+                                if let PublicationObjectFact::Table {
+                                    name: tbl_name,
+                                    row_filter,
+                                    ..
+                                } = obj
+                                {
+                                    let obj_tid = state.resolve_relation_id(tbl_name);
+                                    let resolved_obj = state.local.graph.resolve_rename(&obj_tid);
+                                    if resolved_obj == state.local.graph.resolve_rename(tid) {
+                                        found_obj = true;
+                                        if row_filter.is_some() {
+                                            has_row_filter = true;
+                                        }
+                                    }
+                                }
+                            }
+                            !found_obj || has_row_filter
+                        }
+                        _ => true,
+                    },
+                    None => true,
+                }
             })
             .map(|((pub_name, _), _)| pub_name.clone())
             .collect();
@@ -1459,9 +1509,10 @@ impl Rule for PublicationRowFilterEvictionRule {
                         let pub_tid = state.resolve_relation_id(tbl_name);
                         let resolved_pub_tid = state.local.graph.resolve_rename(&pub_tid);
                         if drop_targets.contains(resolved_pub_tid) {
-                            let in_cols = columns
-                                .as_ref()
-                                .is_some_and(|cols| cols.iter().any(|c| c == name));
+                            let in_cols = !is_set_type
+                                && columns
+                                    .as_ref()
+                                    .is_some_and(|cols| cols.iter().any(|c| c == name));
                             let in_rf = row_filter.as_ref().is_some_and(|rf| {
                                 row_filter_columns(rf, &resolved_pub_tid.name).contains(name)
                             });
@@ -1602,6 +1653,7 @@ impl ReplicaIdentityColumnMismatchRule {
         let PublicationObjectFact::Table {
             name,
             only,
+            include_partitions,
             columns,
             row_filter,
             ..
@@ -1620,7 +1672,11 @@ impl ReplicaIdentityColumnMismatchRule {
             return;
         };
         let mut check_ids = vec![table_id.clone()];
-        if rel.partition_type.is_some() && !*only {
+        if rel.partition_type.is_some()
+            && (!*only
+                || *include_partitions
+                || pub_state.is_some_and(publication_publishes_via_partition_root))
+        {
             check_ids.extend(state.local.graph.partition_descendants(&table_id));
         }
         for tid in check_ids {
@@ -1803,12 +1859,18 @@ impl Rule for ReplicaIdentityColumnMismatchRule {
                                 if let PublicationObjectFact::Table {
                                     name,
                                     only,
+                                    include_partitions,
                                     columns,
                                     row_filter,
                                     ..
                                 } = obj
                                     && table_matches_pub_object(
-                                        state, name, *only, pubviaroot, resolved,
+                                        state,
+                                        name,
+                                        *only,
+                                        *include_partitions,
+                                        pubviaroot,
+                                        resolved,
                                     )
                                 {
                                     Self::check_ri_against_pub_object(
@@ -2050,9 +2112,14 @@ impl Rule for ConcurrentSubscriptionInTransactionRule {
             Mutation::DropSubscription(s) => {
                 let has_slot = match context.pre_state().subscriptions.get(&s.name) {
                     Some(sub) => sub.slot_name.is_some(),
-                    // Without a baseline cache, PostgreSQL creates a slot by default for
-                    // subscriptions unless explicitly detached with `slot_name = NONE`.
-                    None => !state.baseline_is_available(),
+                    // Without a baseline cache or Subscriptions coverage, PostgreSQL creates a slot
+                    // by default for subscriptions unless explicitly detached with `slot_name = NONE`.
+                    None => {
+                        !state.baseline_is_available()
+                            || !state.baseline_has_coverage(
+                                crate::_internal::db::cache::CatalogFamily::Subscriptions,
+                            )
+                    }
                 };
                 if has_slot {
                     vec![Violation {
@@ -2125,7 +2192,12 @@ impl Rule for SubscriptionUncoordinatedTeardownRule {
                     .values()
                     .any(|sub| sub.publications.contains(n))
         });
-        if any_unmatched_baseline_pub && (state.capability_bits & CAPABILITY_LOGICAL_SLOTS) == 0 {
+        if any_unmatched_baseline_pub
+            && ((state.capability_bits & CAPABILITY_LOGICAL_SLOTS) == 0
+                || !state.baseline_has_coverage(
+                    crate::_internal::db::cache::CatalogFamily::Subscriptions,
+                ))
+        {
             return Some(EvidenceCode::CatalogCoverageIncomplete);
         }
         None
@@ -2144,7 +2216,7 @@ impl Rule for SubscriptionUncoordinatedTeardownRule {
         let active_pgoutput_slots: Vec<&str> = state
             .logical_replication_slots
             .iter()
-            .filter(|s| s.plugin == "pgoutput" && !s.temporary && s.active)
+            .filter(|s| s.plugin == "pgoutput" && !s.temporary)
             .map(|s| s.slot_name.as_str())
             .collect();
         for pub_name in &p.names {
@@ -3677,6 +3749,201 @@ mod tests {
             v2.iter()
                 .any(|v| v.rule_id == "unreplicated-sequence-warning"),
             "ADD GENERATED ALWAYS AS IDENTITY on published table must warn: {v2:?}"
+        );
+    }
+
+    #[test]
+    fn set_type_on_column_list_only_column_is_allowed_while_row_filter_column_halts() {
+        let engine = SafeMigrateEngine::new(Config::default());
+        let mut cache = base_v12_4_cache();
+        cache.insert_baseline(
+            ObjectId::new("public", "orders"),
+            make_table(
+                "public",
+                "orders",
+                &[("id", "bigint"), ("status", "text"), ("region", "text")],
+                1000,
+            ),
+        );
+        cache.publications.insert(
+            "pub_orders".to_string(),
+            PublicationState {
+                name: "pub_orders".to_string(),
+                owner: None,
+                scope: PublicationScope::Explicit(vec![PublicationObjectFact::Table {
+                    name: qname(Some("public"), "orders"),
+                    only: true,
+                    include_partitions: false,
+                    columns: Some(vec!["id".to_string(), "status".to_string()]),
+                    row_filter: Some(PublicationRowFilter::CatalogSql(
+                        "region = 'us'".to_string(),
+                    )),
+                }]),
+                params: vec![],
+                generation: 0,
+            },
+        );
+        let mut rel_cols = std::collections::BTreeSet::new();
+        rel_cols.insert("id".to_string());
+        rel_cols.insert("status".to_string());
+        rel_cols.insert("region".to_string());
+        cache.publication_rel_columns.insert(
+            ("pub_orders".to_string(), ObjectId::new("public", "orders")),
+            rel_cols,
+        );
+
+        let mut state_rf = AnalysisState::new(cache);
+        let v_rf = engine
+            .analyze(
+                "ALTER TABLE orders ALTER COLUMN region TYPE varchar(16);",
+                &mut state_rf,
+            )
+            .unwrap();
+        assert!(
+            v_rf.iter()
+                .any(|v| v.rule_id == "publication-row-filter-eviction"
+                    && v.tier == ViolationTier::Tier1),
+            "SET TYPE on row-filter column must fire Tier1: {v_rf:#?}"
+        );
+
+        // On a publication with ONLY a column list (no row_filter), SET TYPE must NOT fire publication-row-filter-eviction.
+        let mut cache_col_only = base_v12_4_cache();
+        cache_col_only.insert_baseline(
+            ObjectId::new("public", "orders"),
+            make_table(
+                "public",
+                "orders",
+                &[("id", "bigint"), ("status", "text")],
+                1000,
+            ),
+        );
+        cache_col_only.publications.insert(
+            "pub_cols".to_string(),
+            PublicationState {
+                name: "pub_cols".to_string(),
+                owner: None,
+                scope: PublicationScope::Explicit(vec![PublicationObjectFact::Table {
+                    name: qname(Some("public"), "orders"),
+                    only: true,
+                    include_partitions: false,
+                    columns: Some(vec!["id".to_string(), "status".to_string()]),
+                    row_filter: None,
+                }]),
+                params: vec![],
+                generation: 0,
+            },
+        );
+        let mut only_cols = std::collections::BTreeSet::new();
+        only_cols.insert("id".to_string());
+        only_cols.insert("status".to_string());
+        cache_col_only.publication_rel_columns.insert(
+            ("pub_cols".to_string(), ObjectId::new("public", "orders")),
+            only_cols,
+        );
+        let mut state_col = AnalysisState::new(cache_col_only);
+        let v_col = engine
+            .analyze(
+                "ALTER TABLE orders ALTER COLUMN status TYPE varchar(64);",
+                &mut state_col,
+            )
+            .unwrap();
+        assert!(
+            !v_col
+                .iter()
+                .any(|v| v.rule_id == "publication-row-filter-eviction"),
+            "SET TYPE on column-list-only column must not fire publication-row-filter-eviction: {v_col:#?}"
+        );
+    }
+
+    #[test]
+    fn alter_publication_set_table_clears_stale_row_filter_column_dependencies() {
+        let engine = SafeMigrateEngine::new(Config::default());
+        let mut cache = base_v12_4_cache();
+        cache.insert_baseline(
+            ObjectId::new("public", "orders"),
+            make_table(
+                "public",
+                "orders",
+                &[("id", "bigint"), ("status", "text")],
+                1000,
+            ),
+        );
+        cache.publications.insert(
+            "pub_orders".to_string(),
+            PublicationState {
+                name: "pub_orders".to_string(),
+                owner: None,
+                scope: PublicationScope::Explicit(vec![PublicationObjectFact::Table {
+                    name: qname(Some("public"), "orders"),
+                    only: true,
+                    include_partitions: false,
+                    columns: None,
+                    row_filter: Some(PublicationRowFilter::CatalogSql(
+                        "status <> 'x'".to_string(),
+                    )),
+                }]),
+                params: vec![],
+                generation: 0,
+            },
+        );
+        let mut rel_cols = std::collections::BTreeSet::new();
+        rel_cols.insert("status".to_string());
+        cache.publication_rel_columns.insert(
+            ("pub_orders".to_string(), ObjectId::new("public", "orders")),
+            rel_cols,
+        );
+
+        let mut state = AnalysisState::new(cache);
+        let violations = engine
+            .analyze(
+                "ALTER PUBLICATION pub_orders SET TABLE orders;
+                 ALTER TABLE orders DROP COLUMN status;",
+                &mut state,
+            )
+            .unwrap();
+        assert!(
+            !violations
+                .iter()
+                .any(|v| v.rule_id == "publication-row-filter-eviction"),
+            "SET TABLE without row filter must clear stale publication_rel_columns: {violations:#?}"
+        );
+    }
+
+    #[test]
+    fn drop_publication_warns_for_inactive_persistent_pgoutput_slot() {
+        let engine = SafeMigrateEngine::new(Config::default());
+        let mut cache = base_v12_4_cache();
+        cache.publications.insert(
+            "pub_events".to_string(),
+            PublicationState {
+                name: "pub_events".to_string(),
+                owner: None,
+                scope: PublicationScope::AllTables { except: vec![] },
+                params: vec![],
+                generation: 0,
+            },
+        );
+        cache
+            .logical_replication_slots
+            .push(LogicalReplicationSlotCache {
+                slot_name: "sub_analytics_slot".to_string(),
+                plugin: "pgoutput".to_string(),
+                slot_type: "logical".to_string(),
+                database: Some("app".to_string()),
+                temporary: false,
+                active: false,
+                restart_lsn: None,
+                confirmed_flush_lsn: None,
+            });
+        let mut state = AnalysisState::new(cache);
+        let violations = engine
+            .analyze("DROP PUBLICATION pub_events;", &mut state)
+            .unwrap();
+        assert!(
+            violations
+                .iter()
+                .any(|v| v.rule_id == "subscription-uncoordinated-teardown"),
+            "inactive persistent pgoutput slot must trigger subscription-uncoordinated-teardown: {violations:#?}"
         );
     }
 }

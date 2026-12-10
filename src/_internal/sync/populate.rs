@@ -219,8 +219,10 @@ pub(super) fn populate_cache_from_client(
     cache.publications = load_publications(client, pg_ver)?;
     cache.publication_rel_columns = load_publication_rel_columns(client, pg_ver)?;
     cache.capability_bits |= crate::_internal::db::cache::CAPABILITY_PUB_REL_COLUMNS;
+    let mut subscriptions_loaded = false;
     if let Some(subs) = load_subscriptions(client, pg_ver)? {
         cache.subscriptions = subs;
+        subscriptions_loaded = true;
     }
     if let Some(slots) = load_logical_replication_slots(client)? {
         cache.logical_replication_slots = slots;
@@ -231,7 +233,9 @@ pub(super) fn populate_cache_from_client(
         cache.capability_bits |= crate::_internal::db::cache::CAPABILITY_SUB_RELS;
     }
     coverage.record(CatalogFamily::Publications);
-    coverage.record(CatalogFamily::Subscriptions);
+    if subscriptions_loaded {
+        coverage.record(CatalogFamily::Subscriptions);
+    }
 
     cache.types = load_types(client, &schema_values, schema_filter, builtin_types)?;
     coverage.record(CatalogFamily::Types);

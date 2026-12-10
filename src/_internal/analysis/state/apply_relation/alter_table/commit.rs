@@ -731,11 +731,12 @@ impl AnalysisState {
                 let descendants = self.local.graph.partition_descendants(&alter.id);
                 let mut child_drops: Vec<(ObjectId, String, Option<ObjectId>)> = Vec::new();
                 for child in &descendants {
-                    // Match child constraint by exact name, or by kind+columns for cloned PK/UNIQUE.
+                    // Match child constraint by exact name (and matching kind), or by kind+columns for cloned PK/UNIQUE.
                     let matched_cname: Option<String> = if self
                         .local
                         .constraints
-                        .contains_key(&(child.clone(), name.clone()))
+                        .get(&(child.clone(), name.clone()))
+                        .is_some_and(|c| parent_kind.is_none_or(|pk| c.kind == pk))
                     {
                         Some(name.clone())
                     } else if let (Some(kind), Some(cols)) = (&parent_kind, &parent_cols)
@@ -1689,6 +1690,10 @@ impl AnalysisState {
             // Publication column lists are catalog identities, not merely
             // display text. PostgreSQL follows a renamed column in an
             // explicit publication list, so keep the modeled scope aligned.
+            let affected_set: HashSet<ObjectId> = all_affected
+                .iter()
+                .map(|id| self.local.graph.resolve_rename(id).clone())
+                .collect();
             let publication_updates: Vec<(String, Vec<usize>)> = self
                 .local
                 .publications
@@ -1712,7 +1717,9 @@ impl AnalysisState {
                                 else {
                                     return None;
                                 };
-                                (self.resolve_relation_id(table_name) == alter.id
+                                let pub_tid = self.resolve_relation_id(table_name);
+                                let resolved_pub_tid = self.local.graph.resolve_rename(&pub_tid);
+                                (affected_set.contains(resolved_pub_tid)
                                     && columns.iter().any(|column| column == from))
                                 .then_some(index)
                             })
@@ -1721,10 +1728,6 @@ impl AnalysisState {
                     };
                     (!indexes.is_empty()).then(|| (name.clone(), indexes))
                 })
-                .collect();
-            let affected_set: HashSet<ObjectId> = all_affected
-                .iter()
-                .map(|id| self.local.graph.resolve_rename(id).clone())
                 .collect();
             let pub_col_keys: Vec<_> = self
                 .local
@@ -1939,11 +1942,18 @@ impl AnalysisState {
             // Include partition child indexes attached via IndexPartitionOf or referencing the dropped column.
             let mut desc_idx_by_rel: std::collections::HashMap<ObjectId, Vec<ObjectId>> =
                 std::collections::HashMap::new();
-            for edge in self.local.graph.edges() {
-                if matches!(edge.kind, DependencyKind::IndexPartitionOf)
-                    && drop_column_indexes.contains(&edge.referenced)
-                {
-                    all_dropped_indexes.insert(edge.dependent.clone());
+            loop {
+                let mut added = false;
+                for edge in self.local.graph.edges() {
+                    if matches!(edge.kind, DependencyKind::IndexPartitionOf)
+                        && all_dropped_indexes.contains(&edge.referenced)
+                        && all_dropped_indexes.insert(edge.dependent.clone())
+                    {
+                        added = true;
+                    }
+                }
+                if !added {
+                    break;
                 }
             }
             for edge in self.local.graph.edges() {
@@ -2000,6 +2010,7 @@ impl AnalysisState {
                     let resolved_table = self.local.graph.resolve_rename(&alter.id).clone();
                     let mut evicted_targets = HashSet::from([resolved_table.clone()]);
                     evicted_targets.extend(self.local.graph.partition_descendants(&resolved_table));
+                    evicted_targets.extend(self.inherited_descendants(&resolved_table));
                     let evicted_pubs: Vec<(String, ObjectId)> = self
                         .local
                         .publication_rel_columns

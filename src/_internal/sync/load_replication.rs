@@ -110,6 +110,7 @@ pub(super) fn load_publications(
         r#"
             SELECT pr.prpubid, n.nspname::text AS schema_name,
                    c.relname::text AS relation_name,
+                   c.relkind::text AS relkind,
                    pg_catalog.pg_get_expr(pr.prqual, pr.prrelid) AS row_filter,
                    CASE WHEN pr.prattrs IS NULL THEN NULL ELSE ARRAY(
                        SELECT a.attname::text
@@ -127,6 +128,7 @@ pub(super) fn load_publications(
         r#"
             SELECT pr.prpubid, n.nspname::text AS schema_name,
                    c.relname::text AS relation_name,
+                   c.relkind::text AS relkind,
                    NULL::text AS row_filter, NULL::text[] AS columns
             FROM pg_publication_rel pr
             JOIN pg_class c ON c.oid = pr.prrelid
@@ -150,6 +152,8 @@ pub(super) fn load_publications(
         else {
             continue;
         };
+        let relkind: String = row.try_get("relkind").unwrap_or_else(|_| "r".to_string());
+        let is_partitioned = relkind == "p";
         objects.push(
             crate::_internal::analysis::facts::PublicationObjectFact::Table {
                 name: crate::_internal::ast::identifiers::QualifiedName::new(
@@ -164,8 +168,8 @@ pub(super) fn load_publications(
                         true,
                     ),
                 ),
-                only: true,
-                include_partitions: false,
+                only: !is_partitioned,
+                include_partitions: is_partitioned,
                 columns: row
                     .try_get("columns")
                     .context("publication relation column list")?,
