@@ -1687,7 +1687,7 @@ impl Rule for SleepWhileHoldingLockRule {
             for change in &frame.undo_log {
                 if let StateChange::TransactionTableActivity { id, is_dml } = change {
                     let is_temp = matches!(
-                        context.state().get_relation(id),
+                        context.state().local.relations.get(id),
                         Some(crate::_internal::model::relation::RelationOverlay::Present(r))
                             if r.persistence == Persistence::Temporary
                     );

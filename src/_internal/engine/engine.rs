@@ -726,8 +726,14 @@ impl SafeMigrateEngine {
                 let mut ms = vec![Mutation::Opaque(
                     crate::_internal::analysis::mutations::OpaqueMutation::DoBlock,
                 )];
+                let is_normalized_execute = stmt_text
+                    .trim_start()
+                    .get(..7)
+                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case("EXECUTE"));
                 let raw_do = stmt.syntax().text().to_string();
-                if let Some(body) = super::do_block::extract_do_block_body(&raw_do) {
+                if !is_normalized_execute
+                    && let Some(body) = super::do_block::extract_do_block_body(&raw_do)
+                {
                     let extracted_stmts = super::do_block::extract_static_sql_statements(&body);
                     let mut inner_mutations = Vec::new();
                     for inner_sql in extracted_stmts {
@@ -840,6 +846,14 @@ impl SafeMigrateEngine {
                     }
                     if transaction_aborted && state.in_transaction() {
                         state.mark_transaction_aborted();
+                    }
+                    if matches!(&stmt, squawk_syntax::ast::Stmt::Do(_)) {
+                        let _ = state.apply(
+                            &Mutation::Opaque(
+                                crate::_internal::analysis::mutations::OpaqueMutation::DoBlock,
+                            ),
+                            None,
+                        );
                     }
                     statement_violations.clear();
                     statement_warned_keys.clear();

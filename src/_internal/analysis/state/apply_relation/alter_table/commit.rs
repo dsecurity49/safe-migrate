@@ -727,7 +727,7 @@ impl AnalysisState {
                             _ => None,
                         }
                     });
-                let parent_kind = removed_constraint.as_ref().map(|c| c.kind.clone());
+                let parent_kind = removed_constraint.as_ref().map(|c| c.kind);
                 let descendants = self.local.graph.partition_descendants(&alter.id);
                 let mut child_drops: Vec<(ObjectId, String, Option<ObjectId>)> = Vec::new();
                 for child in &descendants {

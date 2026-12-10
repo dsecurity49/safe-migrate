@@ -8,6 +8,11 @@
 
 /// Extract the body text of a `DO [LANGUAGE ...] $$ ... $$` or `DO '...'` statement.
 pub(crate) fn extract_do_block_body(raw_sql: &str) -> Option<String> {
+    // Top-level `EXECUTE '...'` statements are rewritten by `normalize_execute` with
+    // an internal `/*\x1fE*/` marker solely for parsing; keep them opaque.
+    if raw_sql.contains("/*\x1fE*/") {
+        return None;
+    }
     let bytes = raw_sql.as_bytes();
     let mut i = skip_ws_and_comments(bytes, 0);
 

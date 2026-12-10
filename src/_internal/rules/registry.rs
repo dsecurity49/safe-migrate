@@ -649,6 +649,7 @@ mod tests {
             "unindexed-fk-cascade-scan",
             "cascading-delete-blast-radius",
             "dml-after-access-exclusive-lock",
+            "sleep-while-holding-lock",
         ]
         .into_iter()
         .collect();
