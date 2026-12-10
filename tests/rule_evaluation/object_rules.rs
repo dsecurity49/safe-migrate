@@ -1192,3 +1192,38 @@ fn drop_routine_overload_distinguishes_expression_index_arity() {
         "DROP ROUTINE on function used by expression index must conflict without CASCADE: {drop_used:#?}"
     );
 }
+
+#[test]
+fn drop_unused_baseline_function_is_advisory_tier3() {
+    let engine = setup_engine();
+    let mut cache = synced_cache();
+    let fn_id = object_id("public", "legacy_helper()");
+    cache.functions.insert(
+        fn_id.clone(),
+        FunctionState::with_inputs(fn_id, RoutineKind::Function, Vec::new()),
+    );
+    let mut state = AnalysisState::new(cache);
+    engine
+        .analyze(
+            "SET lock_timeout = '5s'; SET statement_timeout = '30s';",
+            &mut state,
+        )
+        .unwrap();
+
+    let violations = engine
+        .analyze("DROP FUNCTION legacy_helper();", &mut state)
+        .unwrap();
+    assert!(
+        !violations
+            .iter()
+            .any(|v| v.tier == ViolationTier::Tier1 || v.tier == ViolationTier::Tier2),
+        "DROP FUNCTION on unused baseline function must not be HALT or WARN: {violations:#?}"
+    );
+    assert!(matches!(
+        state
+            .local
+            .functions
+            .get(&object_id("public", "legacy_helper()")),
+        Some(FunctionOverlay::Dropped)
+    ));
+}

@@ -901,4 +901,119 @@ mod transaction_lifecycle_tests {
             "DETACH PARTITION CONCURRENTLY with referencing FK must conflict: {fk_violations:#?}"
         );
     }
+
+    fn large_table_with_cols(name: &str, rows: u64, cols: &[(&str, &str, bool)]) -> RelationState {
+        let mut rel = RelationState::new(
+            object_id("public", name),
+            object_id("public", "postgres"),
+            0,
+            Some(rows),
+            RelationKind::Table,
+            Persistence::Permanent,
+            1_700_000_000,
+        );
+        for (col_name, data_type, nullable) in cols {
+            rel.columns.push(Column::migration_created(
+                (*col_name).into(),
+                Some((*data_type).into()),
+                *nullable,
+                None,
+            ));
+        }
+        rel
+    }
+
+    #[test]
+    fn do_block_catches_volatile_add_column_and_perform_sleep() {
+        let engine = setup_engine();
+        let mut cache = synced_cache();
+        cache.insert_baseline(
+            object_id("public", "orders"),
+            large_table_with_cols("orders", 2_000_000, &[("id", "bigint", false)]),
+        );
+        let mut state = AnalysisState::new(cache);
+        engine
+            .analyze(
+                "SET lock_timeout = '5s'; SET statement_timeout = '30s';",
+                &mut state,
+            )
+            .unwrap();
+
+        let v = engine
+        .analyze(
+            "DO $$ BEGIN ALTER TABLE orders ADD COLUMN token uuid DEFAULT gen_random_uuid(); END $$;",
+            &mut state,
+        )
+        .unwrap();
+        assert!(
+            v.iter()
+                .any(|x| x.rule_id == "size-aware-add-column" && x.tier == ViolationTier::Tier1),
+            "DO block containing volatile ADD COLUMN must fire Tier1 size-aware-add-column: {v:#?}"
+        );
+
+        let mut tiny_cache = synced_cache();
+        tiny_cache.insert_baseline(
+            object_id("public", "tiny_cfg"),
+            large_table_with_cols("tiny_cfg", 5, &[("id", "bigint", false)]),
+        );
+        let mut tiny_state = AnalysisState::new(tiny_cache);
+        engine
+            .analyze(
+                "SET lock_timeout = '5s'; SET statement_timeout = '30s';",
+                &mut tiny_state,
+            )
+            .unwrap();
+        let v_sleep = engine
+        .analyze(
+            "DO $$ BEGIN ALTER TABLE tiny_cfg ADD COLUMN flag boolean; PERFORM pg_sleep(10); END $$;",
+            &mut tiny_state,
+        )
+        .unwrap();
+        assert!(
+            v_sleep
+                .iter()
+                .any(|x| x.rule_id == "sleep-while-holding-lock" && x.tier == ViolationTier::Tier1),
+            "DO block holding lock on tiny table across PERFORM pg_sleep must fire Tier1: {v_sleep:#?}"
+        );
+    }
+
+    #[test]
+    fn pg_sleep_in_transaction_holding_lock_on_tiny_table_halts() {
+        let engine = setup_engine();
+        let mut cache = synced_cache();
+        cache.insert_baseline(
+            object_id("public", "tiny_settings"),
+            large_table_with_cols("tiny_settings", 3, &[("id", "integer", false)]),
+        );
+        let mut state = AnalysisState::new(cache);
+        engine
+            .analyze(
+                "SET lock_timeout = '5s'; SET statement_timeout = '30s';",
+                &mut state,
+            )
+            .unwrap();
+
+        let v = engine
+            .analyze(
+                "BEGIN;
+             ALTER TABLE tiny_settings ADD COLUMN enabled boolean;
+             SELECT pg_sleep(5);
+             COMMIT;",
+                &mut state,
+            )
+            .unwrap();
+        assert!(
+            v.iter()
+                .any(|x| x.rule_id == "sleep-while-holding-lock" && x.tier == ViolationTier::Tier1),
+            "pg_sleep inside transaction holding lock on tiny table must HALT: {v:#?}"
+        );
+
+        let standalone = engine.analyze("SELECT pg_sleep(1);", &mut state).unwrap();
+        assert!(
+            !standalone
+                .iter()
+                .any(|x| x.rule_id == "sleep-while-holding-lock"),
+            "standalone pg_sleep outside transaction must not fire: {standalone:#?}"
+        );
+    }
 }

@@ -1,4 +1,5 @@
 use super::*;
+use safe_migrate::_internal::analysis::graph::{DependencyEdge, DependencyKind};
 use safe_migrate::_internal::db::cache::{DbCache, InheritanceCache};
 use safe_migrate::_internal::report::violations::Violation;
 
@@ -2464,5 +2465,163 @@ fn merge_returning_requires_pg17() {
         v.iter()
             .any(|x| x.rule_id == "chain-conflict" && x.reason.contains("PostgreSQL 17")),
         "PG 16 must reject MERGE ... RETURNING: {v:?}"
+    );
+}
+
+fn large_table_with_cols(name: &str, rows: u64, cols: &[(&str, &str, bool)]) -> RelationState {
+    let mut rel = RelationState::new(
+        object_id("public", name),
+        object_id("public", "postgres"),
+        0,
+        Some(rows),
+        RelationKind::Table,
+        Persistence::Permanent,
+        1_700_000_000,
+    );
+    for (col_name, data_type, nullable) in cols {
+        rel.columns.push(Column::migration_created(
+            (*col_name).into(),
+            Some((*data_type).into()),
+            *nullable,
+            None,
+        ));
+    }
+    rel
+}
+
+#[test]
+fn validate_constraint_standalone_is_safe_and_escalated_halts() {
+    let engine = setup_engine();
+    let mut cache = synced_cache();
+    cache.insert_baseline(
+        object_id("public", "orders"),
+        large_table_with_cols(
+            "orders",
+            2_000_000,
+            &[("id", "bigint", false), ("amount", "integer", false)],
+        ),
+    );
+    let mut state = AnalysisState::new(cache);
+    engine
+        .analyze(
+            "SET lock_timeout = '5s'; SET statement_timeout = '30s';",
+            &mut state,
+        )
+        .unwrap();
+
+    engine
+        .analyze(
+            "ALTER TABLE orders ADD CONSTRAINT orders_amount_pos CHECK (amount > 0) NOT VALID;",
+            &mut state,
+        )
+        .unwrap();
+
+    // Standalone VALIDATE CONSTRAINT acquires SHARE UPDATE EXCLUSIVE (non-blocking) -> Tier3 (SAFE).
+    let standalone = engine
+        .analyze(
+            "ALTER TABLE orders VALIDATE CONSTRAINT orders_amount_pos;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        !standalone
+            .iter()
+            .any(|v| v.tier == ViolationTier::Tier1 || v.tier == ViolationTier::Tier2),
+        "standalone VALIDATE CONSTRAINT must not be HALT or WARN: {standalone:#?}"
+    );
+
+    // Escalated VALIDATE CONSTRAINT inside a transaction after an ACCESS EXCLUSIVE lock MUST still HALT.
+    engine
+        .analyze(
+            "ALTER TABLE orders ADD CONSTRAINT orders_amount_max CHECK (amount < 1000000) NOT VALID;",
+            &mut state,
+        )
+        .unwrap();
+    let escalated = engine
+        .analyze(
+            "BEGIN;
+             ALTER TABLE orders ADD COLUMN note text;
+             ALTER TABLE orders VALIDATE CONSTRAINT orders_amount_max;
+             COMMIT;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        escalated
+            .iter()
+            .any(|v| v.rule_id == "blocking-constraint" && v.tier == ViolationTier::Tier1),
+        "VALIDATE CONSTRAINT escalated by prior ACCESS EXCLUSIVE lock must still HALT: {escalated:#?}"
+    );
+}
+
+#[test]
+fn detach_partition_concurrently_does_not_fire_blocking_partition_mutation() {
+    let engine = setup_engine();
+    let mut cache = synced_cache();
+    let mut parent = large_table_with_cols("logs", 2_000_000, &[("id", "bigint", false)]);
+    parent.partition_type = Some("RANGE".into());
+    cache.insert_baseline(object_id("public", "logs"), parent);
+    let child = large_table_with_cols("logs_2025", 500_000, &[("id", "bigint", false)]);
+    cache.insert_baseline(object_id("public", "logs_2025"), child);
+    let mut state = AnalysisState::new(cache);
+    engine
+        .analyze(
+            "SET lock_timeout = '5s'; SET statement_timeout = '30s';",
+            &mut state,
+        )
+        .unwrap();
+    state.local.graph.add_edge(DependencyEdge {
+        dependent: object_id("public", "logs_2025"),
+        referenced: object_id("public", "logs"),
+        kind: DependencyKind::PartitionOf,
+    });
+
+    let violations = engine
+        .analyze(
+            "ALTER TABLE logs DETACH PARTITION logs_2025 CONCURRENTLY;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        !violations
+            .iter()
+            .any(|v| v.rule_id == "blocking-partition-mutation"),
+        "DETACH PARTITION CONCURRENTLY must not fire blocking-partition-mutation: {violations:#?}"
+    );
+    assert!(
+        !violations
+            .iter()
+            .any(|v| v.tier == ViolationTier::Tier1 || v.tier == ViolationTier::Tier2),
+        "DETACH PARTITION CONCURRENTLY outside a transaction must be SAFE: {violations:#?}"
+    );
+}
+
+#[test]
+fn autovacuum_enabled_false_is_advisory_tier3() {
+    let engine = setup_engine();
+    let mut cache = synced_cache();
+    cache.insert_baseline(
+        object_id("public", "archive_events"),
+        large_table_with_cols("archive_events", 500_000, &[("id", "bigint", false)]),
+    );
+    let mut state = AnalysisState::new(cache);
+    engine
+        .analyze(
+            "SET lock_timeout = '5s'; SET statement_timeout = '30s';",
+            &mut state,
+        )
+        .unwrap();
+
+    let violations = engine
+        .analyze(
+            "ALTER TABLE archive_events SET (autovacuum_enabled = false);",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        !violations
+            .iter()
+            .any(|v| v.tier == ViolationTier::Tier1 || v.tier == ViolationTier::Tier2),
+        "autovacuum_enabled = false must not be HALT or WARN: {violations:#?}"
     );
 }
