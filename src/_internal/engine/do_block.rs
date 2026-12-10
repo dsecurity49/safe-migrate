@@ -6,73 +6,117 @@
 //! schema changes and `PERFORM pg_sleep(...)` calls hidden inside `DO` blocks
 //! while still retaining `opaque-dynamic-sql` awareness.
 
-/// Extract the body text of a `DO [LANGUAGE ...] $$ ... $$` or `DO '...'` statement.
+pub(crate) struct DoBlockExtraction {
+    pub statements: Vec<String>,
+    pub has_control_flow: bool,
+}
+
+/// Extract the body text of a PL/pgSQL `DO [LANGUAGE plpgsql] $$ ... $$` or `DO '...'` statement.
+/// Returns `None` for non-PL/pgSQL languages (e.g., `plpython3u`, `plperl`, `sql`).
 pub(crate) fn extract_do_block_body(raw_sql: &str) -> Option<String> {
-    // Top-level `EXECUTE '...'` statements are rewritten by `normalize_execute` with
-    // an internal `/*\x1fE*/` marker solely for parsing; keep them opaque.
-    if raw_sql.contains("/*\x1fE*/") {
-        return None;
-    }
     let bytes = raw_sql.as_bytes();
     let mut i = skip_ws_and_comments(bytes, 0);
 
-    // Must start with the `DO` keyword.
     if !starts_with_kw(bytes, i, b"DO") {
         return None;
     }
     i += 2;
 
+    let mut language: Option<String> = None;
+    let mut body: Option<String> = None;
+
     loop {
         i = skip_ws_and_comments(bytes, i);
-        if i >= bytes.len() {
-            return None;
+        if i >= bytes.len() || bytes[i] == b';' {
+            break;
         }
-        // Optional `LANGUAGE <name>` clause before the body string.
         if starts_with_kw(bytes, i, b"LANGUAGE") {
             i = skip_ws_and_comments(bytes, i + b"LANGUAGE".len());
             if i >= bytes.len() {
                 return None;
             }
-            if bytes[i] == b'\'' {
-                i = skip_single_quoted(bytes, i);
-            } else if bytes[i] == b'"' {
-                i = skip_double_quoted(bytes, i);
-            } else {
-                while i < bytes.len() && is_ident_cont(bytes[i]) {
-                    i += 1;
-                }
-            }
+            let (lang, next_i) = read_language_name(raw_sql, i)?;
+            language = Some(lang);
+            i = next_i;
             continue;
         }
-        // Dollar-quoted body: `$tag$...$tag$` or `$$...$$`.
-        if bytes[i] == b'$'
-            && let Some((content, _end)) = extract_dollar_quoted(raw_sql, i)
-        {
-            return Some(content.to_string());
+        if body.is_none() {
+            if bytes[i] == b'$'
+                && let Some((content, end)) = extract_dollar_quoted(raw_sql, i)
+            {
+                body = Some(content.to_string());
+                i = end;
+                continue;
+            }
+            if bytes[i] == b'\'' {
+                let (content, end) = extract_single_quoted(raw_sql, i, false)?;
+                body = Some(content);
+                i = end;
+                continue;
+            }
+            if matches!(bytes[i], b'e' | b'E') && bytes.get(i + 1) == Some(&b'\'') {
+                let (content, end) = extract_single_quoted(raw_sql, i + 1, true)?;
+                body = Some(content);
+                i = end;
+                continue;
+            }
         }
-        // Single-quoted body: `'...'` or `E'...'` / `e'...'`.
-        if bytes[i] == b'\'' {
-            let (content, _) = extract_single_quoted(raw_sql, i)?;
-            return Some(content);
-        }
-        if matches!(bytes[i], b'e' | b'E') && bytes.get(i + 1) == Some(&b'\'') {
-            let (content, _) = extract_single_quoted(raw_sql, i + 1)?;
-            return Some(content);
-        }
+        break;
+    }
+
+    if let Some(lang) = language
+        && !lang.eq_ignore_ascii_case("plpgsql")
+    {
         return None;
     }
+    body
+}
+
+fn read_language_name(raw_sql: &str, start: usize) -> Option<(String, usize)> {
+    let bytes = raw_sql.as_bytes();
+    if bytes[start] == b'\'' {
+        return extract_single_quoted(raw_sql, start, false);
+    }
+    if bytes[start] == b'"' {
+        let end = skip_double_quoted(bytes, start);
+        let inner = raw_sql.get(start + 1..end.saturating_sub(1))?;
+        return Some((inner.replace("\"\"", "\""), end));
+    }
+    let mut i = start;
+    while i < bytes.len() && is_ident_cont(bytes[i]) {
+        i += 1;
+    }
+    if i == start {
+        return None;
+    }
+    Some((raw_sql[start..i].to_string(), i))
 }
 
 /// Extract static SQL statements from a PL/pgSQL `DO` block body.
 ///
 /// Strips comments, splits on top-level semicolons, peels PL/pgSQL control-flow
-/// headers (`DECLARE`/`BEGIN`/`END`/`IF ... THEN`/`ELSIF ... THEN`/`ELSE`/
-/// `FOR ... LOOP`/`WHILE ... LOOP`/`LOOP`/`EXCEPTION WHEN ... THEN`), rewrites
-/// `PERFORM` to `SELECT`, and unwraps static `EXECUTE '<sql>'` literals.
-pub(crate) fn extract_static_sql_statements(body: &str) -> Vec<String> {
+/// headers, rewrites `PERFORM` to `SELECT`, and unwraps static `EXECUTE '<sql>'` literals.
+pub(crate) fn extract_static_sql_statements(body: &str) -> DoBlockExtraction {
+    let mut out = Vec::new();
+    let mut has_control_flow = false;
+    extract_static_sql_inner(body, &mut out, &mut has_control_flow, 0);
+    DoBlockExtraction {
+        statements: out,
+        has_control_flow,
+    }
+}
+
+fn extract_static_sql_inner(
+    body: &str,
+    out: &mut Vec<String>,
+    has_control_flow: &mut bool,
+    depth: usize,
+) {
+    if depth > 4 {
+        return;
+    }
     let cleaned = strip_comments_preserving_literals(body);
     let raw_segments = split_top_level_semicolons(&cleaned);
-    let mut out = Vec::new();
     let mut in_declare_section = false;
 
     for seg in raw_segments {
@@ -80,9 +124,14 @@ pub(crate) fn extract_static_sql_statements(body: &str) -> Vec<String> {
         if s.is_empty() {
             continue;
         }
+        while let Some(rest) = s.strip_prefix("<<") {
+            if let Some(end) = rest.find(">>") {
+                s = rest[end + 2..].trim();
+            } else {
+                break;
+            }
+        }
 
-        // Track top-level `DECLARE ... BEGIN` section: skip variable declarations
-        // until `BEGIN` is reached.
         if starts_with_kw(s.as_bytes(), 0, b"DECLARE") {
             if let Some(after_begin) = find_top_level_kw_after(s, b"BEGIN") {
                 in_declare_section = false;
@@ -103,17 +152,23 @@ pub(crate) fn extract_static_sql_statements(body: &str) -> Vec<String> {
             }
         }
 
-        collect_statements_from_segment(s, &mut out, 0);
+        collect_statements_from_segment(s, out, has_control_flow, depth);
     }
-
-    out
 }
 
-fn collect_statements_from_segment(segment: &str, out: &mut Vec<String>, depth: usize) {
+fn collect_statements_from_segment(
+    segment: &str,
+    out: &mut Vec<String>,
+    has_control_flow: &mut bool,
+    depth: usize,
+) {
     if depth > 4 {
         return;
     }
-    let s = peel_plpgsql_prefixes(segment);
+    let (s, peeled_branch) = peel_plpgsql_prefixes(segment);
+    if peeled_branch {
+        *has_control_flow = true;
+    }
     if s.is_empty() {
         return;
     }
@@ -127,14 +182,11 @@ fn collect_statements_from_segment(segment: &str, out: &mut Vec<String>, depth: 
         return;
     }
 
-    // Static `EXECUTE '<sql>'` or `EXECUTE $tag$<sql>$tag$` (without dynamic concat/format).
+    // Static `EXECUTE '<sql>' [INTO ...] [USING ...]` (without dynamic concat/format).
     if starts_with_kw(s.as_bytes(), 0, b"EXECUTE") {
         let rest = s[b"EXECUTE".len()..].trim();
-        if let Some(inner_sql) = extract_sole_string_literal(rest) {
-            let nested = extract_static_sql_statements(&inner_sql);
-            for stmt in nested {
-                out.push(stmt);
-            }
+        if let Some(inner_sql) = extract_execute_static_literal(rest) {
+            extract_static_sql_inner(&inner_sql, out, has_control_flow, depth + 1);
             return;
         }
     }
@@ -144,13 +196,13 @@ fn collect_statements_from_segment(segment: &str, out: &mut Vec<String>, depth: 
     }
 }
 
-fn peel_plpgsql_prefixes(mut s: &str) -> &str {
+fn peel_plpgsql_prefixes(mut s: &str) -> (&str, bool) {
+    let mut saw_branch = false;
     loop {
         s = s.trim();
         if s.is_empty() {
-            return "";
+            return ("", saw_branch);
         }
-        // Strip optional block label `<<label>>`.
         if let Some(rest) = s.strip_prefix("<<")
             && let Some(end) = rest.find(">>")
         {
@@ -158,15 +210,15 @@ fn peel_plpgsql_prefixes(mut s: &str) -> &str {
             continue;
         }
         let b = s.as_bytes();
-        // Pure block-closing keywords carry no statement.
         if starts_with_kw(b, 0, b"END") {
-            return "";
+            return ("", saw_branch);
         }
         if starts_with_kw(b, 0, b"BEGIN") {
             s = s[b"BEGIN".len()..].trim();
             continue;
         }
         if starts_with_kw(b, 0, b"ELSE") {
+            saw_branch = true;
             s = s[b"ELSE".len()..].trim();
             continue;
         }
@@ -175,23 +227,34 @@ fn peel_plpgsql_prefixes(mut s: &str) -> &str {
             continue;
         }
         if starts_with_kw(b, 0, b"EXCEPTION") {
+            saw_branch = true;
             let rest = s[b"EXCEPTION".len()..].trim();
             if let Some(after_then) = find_top_level_kw_after(rest, b"THEN") {
                 s = after_then.trim();
                 continue;
             }
-            return "";
+            return ("", saw_branch);
+        }
+        if starts_with_kw(b, 0, b"CASE") {
+            saw_branch = true;
+            let rest = s[b"CASE".len()..].trim();
+            if let Some(after_then) = find_top_level_kw_after(rest, b"THEN") {
+                s = after_then.trim();
+                continue;
+            }
+            return ("", saw_branch);
         }
         if starts_with_kw(b, 0, b"IF")
             || starts_with_kw(b, 0, b"ELSIF")
             || starts_with_kw(b, 0, b"ELSEIF")
             || starts_with_kw(b, 0, b"WHEN")
         {
+            saw_branch = true;
             if let Some(after_then) = find_top_level_kw_after(s, b"THEN") {
                 s = after_then.trim();
                 continue;
             }
-            return "";
+            return ("", saw_branch);
         }
         if starts_with_kw(b, 0, b"FOR")
             || starts_with_kw(b, 0, b"FOREACH")
@@ -201,9 +264,9 @@ fn peel_plpgsql_prefixes(mut s: &str) -> &str {
                 s = after_loop.trim();
                 continue;
             }
-            return "";
+            return ("", saw_branch);
         }
-        return s;
+        return (s, saw_branch);
     }
 }
 
@@ -230,38 +293,39 @@ fn starts_with_sql_statement_kw(s: &str) -> bool {
         b"COMMENT",
         b"SECURITY",
         b"WITH",
+        b"COMMIT",
+        b"ROLLBACK",
+        b"SAVEPOINT",
+        b"START",
     ];
     let b = s.as_bytes();
     SQL_KWS.iter().any(|kw| starts_with_kw(b, 0, kw))
 }
 
-fn extract_sole_string_literal(s: &str) -> Option<String> {
+fn extract_execute_static_literal(s: &str) -> Option<String> {
     let bytes = s.as_bytes();
     if bytes.is_empty() {
         return None;
     }
-    if bytes[0] == b'$' {
-        let (content, end) = extract_dollar_quoted(s, 0)?;
-        if s[end..].trim().is_empty() {
-            return Some(content.to_string());
-        }
+    let (content, end) = if bytes[0] == b'$' {
+        let (c, end) = extract_dollar_quoted(s, 0)?;
+        (c.to_string(), end)
+    } else if bytes[0] == b'\'' {
+        extract_single_quoted(s, 0, false)?
+    } else if matches!(bytes[0], b'e' | b'E') && bytes.get(1) == Some(&b'\'') {
+        extract_single_quoted(s, 1, true)?
+    } else {
         return None;
+    };
+    let tail = s[end..].trim();
+    if tail.is_empty()
+        || starts_with_kw(tail.as_bytes(), 0, b"USING")
+        || starts_with_kw(tail.as_bytes(), 0, b"INTO")
+    {
+        Some(content)
+    } else {
+        None
     }
-    if bytes[0] == b'\'' {
-        let (content, end) = extract_single_quoted(s, 0)?;
-        if s[end..].trim().is_empty() {
-            return Some(content);
-        }
-        return None;
-    }
-    if matches!(bytes[0], b'e' | b'E') && bytes.get(1) == Some(&b'\'') {
-        let (content, end) = extract_single_quoted(s, 1)?;
-        if s[end..].trim().is_empty() {
-            return Some(content);
-        }
-        return None;
-    }
-    None
 }
 
 fn strip_comments_preserving_literals(input: &str) -> String {
@@ -270,8 +334,13 @@ fn strip_comments_preserving_literals(input: &str) -> String {
     let mut i = 0;
     while i < bytes.len() {
         match bytes[i] {
+            b'e' | b'E' if !preceded_by_ident(bytes, i) && bytes.get(i + 1) == Some(&b'\'') => {
+                let end = skip_single_quoted(bytes, i + 1, true);
+                out.push_str(&input[i..end]);
+                i = end;
+            }
             b'\'' => {
-                let end = skip_single_quoted(bytes, i);
+                let end = skip_single_quoted(bytes, i, false);
                 out.push_str(&input[i..end]);
                 i = end;
             }
@@ -319,7 +388,10 @@ fn split_top_level_semicolons(input: &str) -> Vec<&str> {
 
     while i < bytes.len() {
         match bytes[i] {
-            b'\'' => i = skip_single_quoted(bytes, i),
+            b'e' | b'E' if !preceded_by_ident(bytes, i) && bytes.get(i + 1) == Some(&b'\'') => {
+                i = skip_single_quoted(bytes, i + 1, true);
+            }
+            b'\'' => i = skip_single_quoted(bytes, i, false),
             b'"' => i = skip_double_quoted(bytes, i),
             b'$' if !preceded_by_ident(bytes, i) => {
                 if let Some((_, end)) = extract_dollar_quoted(input, i) {
@@ -354,9 +426,13 @@ fn find_top_level_kw_after<'a>(input: &'a str, kw: &[u8]) -> Option<&'a str> {
     let bytes = input.as_bytes();
     let mut i = 0;
     let mut paren_depth: usize = 0;
+    let mut case_depth: usize = 0;
     while i < bytes.len() {
         match bytes[i] {
-            b'\'' => i = skip_single_quoted(bytes, i),
+            b'e' | b'E' if !preceded_by_ident(bytes, i) && bytes.get(i + 1) == Some(&b'\'') => {
+                i = skip_single_quoted(bytes, i + 1, true);
+            }
+            b'\'' => i = skip_single_quoted(bytes, i, false),
             b'"' => i = skip_double_quoted(bytes, i),
             b'$' if !preceded_by_ident(bytes, i) => {
                 if let Some((_, end)) = extract_dollar_quoted(input, i) {
@@ -374,8 +450,20 @@ fn find_top_level_kw_after<'a>(input: &'a str, kw: &[u8]) -> Option<&'a str> {
                 i += 1;
             }
             _ => {
-                if paren_depth == 0 && starts_with_kw(bytes, i, kw) {
-                    return Some(&input[i + kw.len()..]);
+                if paren_depth == 0 {
+                    if kw.eq_ignore_ascii_case(b"THEN") && starts_with_kw(bytes, i, b"CASE") {
+                        case_depth += 1;
+                        i += b"CASE".len();
+                        continue;
+                    }
+                    if case_depth > 0 && starts_with_kw(bytes, i, b"END") {
+                        case_depth -= 1;
+                        i += b"END".len();
+                        continue;
+                    }
+                    if case_depth == 0 && starts_with_kw(bytes, i, kw) {
+                        return Some(&input[i + kw.len()..]);
+                    }
                 }
                 i += 1;
             }
@@ -440,9 +528,13 @@ fn skip_block_comment(bytes: &[u8], mut i: usize) -> usize {
     i
 }
 
-fn skip_single_quoted(bytes: &[u8], mut i: usize) -> usize {
+fn skip_single_quoted(bytes: &[u8], mut i: usize, escape_mode: bool) -> usize {
     i += 1;
     while i < bytes.len() {
+        if escape_mode && bytes[i] == b'\\' {
+            i = (i + 2).min(bytes.len());
+            continue;
+        }
         if bytes[i] == b'\'' {
             if bytes.get(i + 1) == Some(&b'\'') {
                 i += 2;
@@ -472,7 +564,7 @@ fn skip_double_quoted(bytes: &[u8], mut i: usize) -> usize {
     bytes.len()
 }
 
-fn extract_single_quoted(input: &str, start: usize) -> Option<(String, usize)> {
+fn extract_single_quoted(input: &str, start: usize, escape_mode: bool) -> Option<(String, usize)> {
     let bytes = input.as_bytes();
     if bytes.get(start) != Some(&b'\'') {
         return None;
@@ -480,6 +572,15 @@ fn extract_single_quoted(input: &str, start: usize) -> Option<(String, usize)> {
     let mut out = String::new();
     let mut i = start + 1;
     while i < bytes.len() {
+        if escape_mode && bytes[i] == b'\\' {
+            i += 1;
+            if i < bytes.len() {
+                let ch = input[i..].chars().next()?;
+                out.push(ch);
+                i += ch.len_utf8();
+            }
+            continue;
+        }
         if bytes[i] == b'\'' {
             if bytes.get(i + 1) == Some(&b'\'') {
                 out.push('\'');
@@ -502,6 +603,9 @@ fn extract_dollar_quoted(input: &str, start: usize) -> Option<(&str, usize)> {
         return None;
     }
     let mut tag_end = start + 1;
+    if tag_end < bytes.len() && bytes[tag_end].is_ascii_digit() {
+        return None;
+    }
     while tag_end < bytes.len() && bytes[tag_end] != b'$' {
         let b = bytes[tag_end];
         if !(b.is_ascii_alphanumeric() || b == b'_') {

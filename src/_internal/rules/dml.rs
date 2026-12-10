@@ -2123,12 +2123,13 @@ impl Rule for SleepWhileHoldingLockRule {
         for frame in &context.state().local.transactions {
             for change in &frame.undo_log {
                 if let StateChange::TransactionTableActivity { id, is_dml } = change {
-                    let is_temp = matches!(
-                        context.state().local.relations.get(id),
-                        Some(crate::_internal::model::relation::RelationOverlay::Present(r))
-                            if r.persistence == Persistence::Temporary
-                    );
-                    if is_temp {
+                    let is_temp_or_new = id.schema == "pg_temp"
+                        || matches!(
+                            context.state().local.relations.get(id),
+                            Some(crate::_internal::model::relation::RelationOverlay::Present(r))
+                                if r.persistence == Persistence::Temporary || r.generation > 0
+                        );
+                    if is_temp_or_new {
                         continue;
                     }
                     if *is_dml {

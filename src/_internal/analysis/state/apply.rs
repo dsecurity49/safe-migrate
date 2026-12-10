@@ -64,13 +64,41 @@ impl AnalysisState {
         let result = self.apply_inner(mutation, precomputed_cascade);
         if matches!(result, MutationResult::Conflict(_)) && !self.local.transactions.is_empty() {
             self.local.transaction_aborted = true;
-        } else if matches!(result, MutationResult::Applied) && self.in_transaction() {
+        } else if matches!(
+            result,
+            MutationResult::Applied | MutationResult::Unresolved(_)
+        ) && self.in_transaction()
+        {
             match mutation {
                 Mutation::AlterTable(alter)
                     if Self::alter_table_action_takes_strong_lock(&alter.action) =>
                 {
                     self.local.push_undo(StateChange::TransactionTableActivity {
                         id: alter.id.clone(),
+                        is_dml: false,
+                    });
+                }
+                Mutation::DropTable(dt) => {
+                    for id in &dt.ids {
+                        self.local.push_undo(StateChange::TransactionTableActivity {
+                            id: id.clone(),
+                            is_dml: false,
+                        });
+                    }
+                }
+                Mutation::Reindex {
+                    target:
+                        Some(crate::_internal::analysis::mutations::ReindexTargetMutation::Table(id)),
+                    concurrently: false,
+                } => {
+                    self.local.push_undo(StateChange::TransactionTableActivity {
+                        id: id.clone(),
+                        is_dml: false,
+                    });
+                }
+                Mutation::RefreshMaterializedView(rmv) if !rmv.concurrently => {
+                    self.local.push_undo(StateChange::TransactionTableActivity {
+                        id: rmv.id.clone(),
                         is_dml: false,
                     });
                 }

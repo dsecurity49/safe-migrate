@@ -660,6 +660,7 @@ impl SafeMigrateEngine {
             // execute with `s` prepended to `search_path` and `current_role` switched
             // to the authorization role, then restored on both success and failure.
             let mut embedded_schema_ctx: Option<(String, Option<(String, bool)>)> = None;
+            let mut do_block_has_control_flow = false;
             let mut mutations = if let Some(reason) = syntax_version_conflict {
                 vec![Mutation::Opaque(
                     crate::_internal::analysis::mutations::OpaqueMutation::SyntaxConflict(reason),
@@ -734,11 +735,25 @@ impl SafeMigrateEngine {
                 if !is_normalized_execute
                     && let Some(body) = super::do_block::extract_do_block_body(&raw_do)
                 {
-                    let extracted_stmts = super::do_block::extract_static_sql_statements(&body);
+                    let extracted = super::do_block::extract_static_sql_statements(&body);
+                    do_block_has_control_flow = extracted.has_control_flow;
                     let mut inner_mutations = Vec::new();
-                    for inner_sql in extracted_stmts {
+                    for inner_sql in extracted.statements {
                         let inner_parse = squawk_syntax::SourceFile::parse(&inner_sql);
+                        if !inner_parse.errors().is_empty() {
+                            continue;
+                        }
                         for inner_stmt in inner_parse.tree().stmts() {
+                            // In PL/pgSQL, `SELECT ... INTO var` assigns to a local variable
+                            // rather than creating a table; only inspect it for pg_sleep calls.
+                            if matches!(&inner_stmt, squawk_syntax::ast::Stmt::SelectInto(_)) {
+                                if let Some(sleep_fact) =
+                                    AstVisitor::extract_sleep_in_syntax(inner_stmt.syntax())
+                                {
+                                    inner_mutations.extend(Resolver::resolve(&sleep_fact, state));
+                                }
+                                continue;
+                            }
                             if let Some(fact) = AstVisitor::extract(&inner_stmt) {
                                 let resolved = Resolver::resolve(&fact, state);
                                 let subject = resolved.iter().find_map(|m| m.primary_object());
@@ -746,6 +761,12 @@ impl SafeMigrateEngine {
                                 if squawk_linter::analyze::possibly_slow_stmt(&inner_stmt) {
                                     inner_mutations.push(Mutation::CheckTimeouts { subject });
                                 }
+                            }
+                            if !matches!(&inner_stmt, squawk_syntax::ast::Stmt::Select(_))
+                                && let Some(sleep_fact) =
+                                    AstVisitor::extract_sleep_in_syntax(inner_stmt.syntax())
+                            {
+                                inner_mutations.extend(Resolver::resolve(&sleep_fact, state));
                             }
                         }
                     }
@@ -761,12 +782,18 @@ impl SafeMigrateEngine {
                 }
                 ms
             } else {
-                match AstVisitor::extract(&stmt) {
+                let mut ms = match AstVisitor::extract(&stmt) {
                     Some(fact) => Resolver::resolve(&fact, state),
                     None => vec![Mutation::Opaque(
                         crate::_internal::analysis::mutations::OpaqueMutation::UnsupportedStatement,
                     )],
+                };
+                if !matches!(&stmt, squawk_syntax::ast::Stmt::Select(_))
+                    && let Some(sleep_fact) = AstVisitor::extract_sleep_in_syntax(stmt.syntax())
+                {
+                    ms.extend(Resolver::resolve(&sleep_fact, state));
                 }
+                ms
             };
             if squawk_linter::analyze::possibly_slow_stmt(&stmt) {
                 // Name the object the statement acts on. Diagnostic mutations
@@ -781,7 +808,7 @@ impl SafeMigrateEngine {
                 StatementCheckpoint::capture(state, &mutations, force_full, transaction_control);
             let mut statement_failed = false;
             state.local.compound_alter_access_exclusive_targets.clear();
-            {
+            if !matches!(&stmt, squawk_syntax::ast::Stmt::Do(_)) {
                 let mut alter_counts: std::collections::HashMap<
                     crate::_internal::ast::identifiers::ObjectId,
                     (usize, bool),
@@ -844,7 +871,7 @@ impl SafeMigrateEngine {
                             "failed to restore PostgreSQL statement atomicity: {error}"
                         )]);
                     }
-                    if transaction_aborted && state.in_transaction() {
+                    if transaction_aborted && state.in_transaction() && !do_block_has_control_flow {
                         state.mark_transaction_aborted();
                     }
                     if matches!(&stmt, squawk_syntax::ast::Stmt::Do(_)) {
@@ -855,8 +882,10 @@ impl SafeMigrateEngine {
                             None,
                         );
                     }
-                    statement_violations.clear();
-                    statement_warned_keys.clear();
+                    if !do_block_has_control_flow {
+                        statement_violations.clear();
+                        statement_warned_keys.clear();
+                    }
                 }
 
                 if result == crate::_internal::analysis::state::MutationResult::NotExecuted {

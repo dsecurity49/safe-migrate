@@ -207,25 +207,27 @@ impl AstVisitor {
         matches!(scope, Some(ast::SetScope::LocalScope(_)))
     }
 
-    /// Turn a parsed statement into its typed fact, or `None` when unsupported.
-    fn extract_select_sleep(node: &ast::Select) -> Option<StatementFact> {
-        for call in node.syntax().descendants().filter_map(ast::CallExpr::cast) {
+    /// Detect `pg_sleep`, `pg_sleep_for`, or `pg_sleep_until` calls anywhere inside a statement's syntax tree.
+    pub(crate) fn extract_sleep_in_syntax(
+        syntax: &squawk_syntax::SyntaxNode,
+    ) -> Option<StatementFact> {
+        for call in syntax.descendants().filter_map(ast::CallExpr::cast) {
             let Some(callee) = call.expr() else {
                 continue;
             };
             let name_text = match callee {
-                ast::Expr::NameRef(nr) => nr
-                    .syntax()
-                    .first_token()
-                    .map(|t| Self::resolve_identifier_token(t.text())),
+                ast::Expr::NameRef(nr) => Some(Self::resolve_name_ref(&nr)),
                 ast::Expr::FieldExpr(fe) => {
                     let schema_ok = match fe.base() {
                         Some(ast::Expr::NameRef(base)) => {
-                            base.syntax().first_token().is_some_and(|t| {
-                                Self::resolve_identifier_token(t.text())
-                                    .eq_ignore_ascii_case("pg_catalog")
-                            })
+                            Self::resolve_name_ref(&base) == "pg_catalog"
                         }
+                        Some(ast::Expr::FieldExpr(inner)) => inner
+                            .field()
+                            .and_then(|f| f.syntax().first_token())
+                            .is_some_and(|t| {
+                                Self::resolve_identifier_token(t.text()) == "pg_catalog"
+                            }),
                         _ => false,
                     };
                     if schema_ok {
@@ -238,14 +240,13 @@ impl AstVisitor {
                 }
                 _ => None,
             };
-            if let Some(name) = name_text {
-                let lower = name.to_ascii_lowercase();
-                if matches!(
-                    lower.as_str(),
+            if let Some(name) = name_text
+                && matches!(
+                    name.as_str(),
                     "pg_sleep" | "pg_sleep_for" | "pg_sleep_until"
-                ) {
-                    return Some(StatementFact::Sleep { function: lower });
-                }
+                )
+            {
+                return Some(StatementFact::Sleep { function: name });
             }
         }
         None
@@ -260,7 +261,7 @@ impl AstVisitor {
                 if let Some(fact) = Self::extract_select_set_config(node) {
                     return Some(fact);
                 }
-                if let Some(fact) = Self::extract_select_sleep(node) {
+                if let Some(fact) = Self::extract_sleep_in_syntax(node.syntax()) {
                     return Some(fact);
                 }
             }
