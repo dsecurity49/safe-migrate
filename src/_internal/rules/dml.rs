@@ -555,12 +555,10 @@ fn estimate_predicate_selectivity(
             if op_up == "AND" {
                 let mut conjuncts = Vec::new();
                 flatten_and_conjuncts(expr, &mut conjuncts);
+                type RangeBound = (&'static str, String);
                 let mut range_bounds: std::collections::BTreeMap<
                     &str,
-                    (
-                        Option<(&'static str, String)>,
-                        Option<(&'static str, String)>,
-                    ),
+                    (Option<RangeBound>, Option<RangeBound>),
                 > = std::collections::BTreeMap::new();
                 let mut other_conjuncts: Vec<&ExprIr> = Vec::new();
                 for c in conjuncts {
@@ -1935,10 +1933,11 @@ impl DmlAfterAccessExclusiveLockRule {
                         id,
                         is_dml: false,
                         lock_mode: Some(mode),
-                    } if matching_ids.contains(id) => {
-                        if strongest.is_none_or(|cur| mode.severity_rank() > cur.severity_rank()) {
-                            strongest = Some(*mode);
-                        }
+                    } if matching_ids.contains(id)
+                        && strongest
+                            .is_none_or(|cur| mode.severity_rank() > cur.severity_rank()) =>
+                    {
+                        strongest = Some(*mode);
                     }
                     _ => {}
                 }
