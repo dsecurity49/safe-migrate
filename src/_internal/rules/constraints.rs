@@ -9,7 +9,7 @@ use crate::_internal::analysis::mutations::{
 use crate::_internal::model::constraint::ConstraintKind;
 use crate::_internal::model::relation::Persistence;
 use crate::_internal::report::violations::{ObjectKind, Violation, ViolationTier};
-use crate::_internal::rules::{BASELINE_STATS_CAPABILITIES, Rule, RuleCapability, RuleContext};
+use crate::_internal::rules::{Rule, RuleCapability, RuleContext};
 
 pub(crate) struct BlockingConstraintRule;
 
@@ -29,7 +29,12 @@ impl Rule for BlockingConstraintRule {
     }
 
     fn required_capabilities(&self) -> &'static [RuleCapability] {
-        BASELINE_STATS_CAPABILITIES
+        const CAPABILITIES: &[RuleCapability] = &[
+            RuleCapability::BaselineRelations,
+            RuleCapability::RowStatistics,
+            RuleCapability::TransactionState,
+        ];
+        CAPABILITIES
     }
 
     /// Evaluates `ALTER TABLE` and `ALTER DOMAIN` constraint additions and `SET NOT NULL` transitions,
@@ -174,6 +179,36 @@ impl Rule for BlockingConstraintRule {
                         std::cmp::max(child_rows, parent_rows)
                     }
                 }
+                AlterTableActionMutation::ValidateConstraint { .. } => {
+                    // Partitioned parents report 0 rows in pg_class; aggregate leaf partitions.
+                    if context
+                        .pre_state()
+                        .relations
+                        .get(&alter.id)
+                        .is_some_and(|r| r.partition_type.is_some())
+                    {
+                        let leaves = context.state().local.graph.partition_descendants(&alter.id);
+                        if leaves.is_empty() {
+                            child_rows
+                        } else {
+                            let mut sum = 0u64;
+                            for leaf_id in leaves {
+                                if let Some(
+                                    crate::_internal::model::relation::RelationOverlay::Present(
+                                        leaf,
+                                    ),
+                                ) = context.state().local.relations.get(&leaf_id)
+                                    && leaf.partition_type.is_none()
+                                {
+                                    sum = sum.saturating_add(leaf.estimated_rows.unwrap_or(0));
+                                }
+                            }
+                            sum.max(child_rows)
+                        }
+                    } else {
+                        child_rows
+                    }
+                }
                 _ => child_rows,
             };
 
@@ -221,20 +256,64 @@ impl Rule for BlockingConstraintRule {
             // after ADD CONSTRAINT ... NOT VALID. Only escalate above SAFE when a
             // compound ALTER TABLE or prior ACCESS EXCLUSIVE lock in the same
             // transaction forces the table scan to run under ACCESS EXCLUSIVE.
-            let is_non_escalated_validate = matches!(
-                &alter.action,
-                AlterTableActionMutation::ValidateConstraint { .. }
-            ) && !(context
-                .state()
-                .local
-                .compound_alter_access_exclusive_targets
-                .contains(&alter.id)
-                || (context.state().in_transaction()
-                    && crate::_internal::rules::dml::DmlAfterAccessExclusiveLockRule::transaction_has_prior_activity_on(
-                        context.state(),
-                        &alter.id,
-                        false,
-                    )));
+            let is_non_escalated_validate = if let AlterTableActionMutation::ValidateConstraint {
+                constraint_name,
+            } = &alter.action
+            {
+                let mut related_targets = vec![alter.id.clone()];
+                // Walk partition ancestors (child -> parent -> root) and descendants.
+                let mut cur = alter.id.clone();
+                let mut depth = 0usize;
+                while depth < 16 {
+                    let parent = context.state().local.graph.edges().iter().find_map(|e| {
+                        if e.dependent == cur
+                            && matches!(
+                                e.kind,
+                                crate::_internal::analysis::graph::DependencyKind::PartitionOf
+                            )
+                        {
+                            Some(e.referenced.clone())
+                        } else {
+                            None
+                        }
+                    });
+                    let Some(p) = parent else { break };
+                    related_targets.push(p.clone());
+                    cur = p;
+                    depth += 1;
+                }
+                for desc in context.state().local.graph.partition_descendants(&alter.id) {
+                    related_targets.push(desc);
+                }
+                // For FK validation, prior strong lock on the referenced table also escalates.
+                for edge in context.state().local.graph.edges() {
+                    if edge.dependent == alter.id
+                        && let crate::_internal::analysis::graph::DependencyKind::ForeignKey {
+                            constraint_name: Some(name),
+                            ..
+                        } = &edge.kind
+                        && name == constraint_name
+                    {
+                        related_targets.push(edge.referenced.clone());
+                    }
+                }
+                let escalated = related_targets.iter().any(|t| {
+                    context
+                        .state()
+                        .local
+                        .compound_alter_access_exclusive_targets
+                        .contains(t)
+                        || (context.state().in_transaction()
+                            && crate::_internal::rules::dml::DmlAfterAccessExclusiveLockRule::transaction_has_prior_activity_on(
+                                context.state(),
+                                t,
+                                false,
+                            ))
+                });
+                !escalated
+            } else {
+                false
+            };
 
             // Emit staleness warning if required (and if it's not going to be completely silent)
             if is_stale && tier != ViolationTier::Tier3 && !is_non_escalated_validate {
@@ -422,7 +501,7 @@ impl Rule for BlockingConstraintRule {
                         "Validating constraint '{}' on {} scans the table",
                         constraint_name, alter.id
                     );
-                    if is_stale {
+                    if is_stale && !is_non_escalated_validate {
                         reason.push_str(" [WARNING: Based on offline/stale statistics]");
                     }
 

@@ -632,6 +632,19 @@ impl LockModeFact {
         matches!(self, Self::AccessExclusive)
     }
 
+    pub(crate) const fn severity_rank(self) -> u8 {
+        match self {
+            Self::AccessShare => 1,
+            Self::RowShare => 2,
+            Self::RowExclusive => 3,
+            Self::ShareUpdateExclusive => 4,
+            Self::Share => 5,
+            Self::ShareRowExclusive => 6,
+            Self::Exclusive => 7,
+            Self::AccessExclusive => 8,
+        }
+    }
+
     /// Ordinary DML needs ROW EXCLUSIVE; SHARE and stronger conflict with it.
     pub(crate) const fn blocks_writes(self) -> bool {
         matches!(

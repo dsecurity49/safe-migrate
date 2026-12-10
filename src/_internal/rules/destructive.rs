@@ -1120,18 +1120,50 @@ impl Rule for ReversibilityRule {
                         .cloned()
                         .collect();
                     dropped_baseline.sort();
+                    let drop_tier = if state.baseline_is_available()
+                        && !state.baseline_routine_dependencies_complete
+                    {
+                        ViolationTier::Tier2
+                    } else {
+                        ViolationTier::Tier3
+                    };
                     for id in dropped_baseline {
                         violations.push(Violation {
                             source_range: None,
                             rule_id: "destructive-object-drop",
                             object_kind: ObjectKind::Function,
                             object_name: id.to_string(),
-                            tier: ViolationTier::Tier3,
+                            tier: drop_tier.clone(),
                             reason: format!(
                                 "Dropping baseline routine {} may break application callers or external triggers",
                                 id
                             ),
                             recipe: "Verify all application callers and external jobs have stopped invoking this routine before dropping it.",
+                            dedup_key: None,
+                            sql: None,
+                        });
+                    }
+                }
+                Mutation::SetReloptions { id, attributes, .. } => {
+                    let disables_autovacuum = attributes.iter().any(|opt| {
+                        opt.name.eq_ignore_ascii_case("autovacuum_enabled")
+                            && opt.value.as_deref().is_some_and(|v| {
+                                crate::_internal::analysis::settings::parse_guc_boolean(v.trim())
+                                    == Some(false)
+                            })
+                    });
+                    if disables_autovacuum {
+                        violations.push(Violation {
+                            source_range: None,
+                            rule_id: "destructive-object-drop",
+                            object_kind: ObjectKind::MaterializedView,
+                            object_name: id.to_string(),
+                            tier: ViolationTier::Tier3,
+                            reason: format!(
+                                "Disabling autovacuum (autovacuum_enabled = false) on {} risks severe table bloat and transaction ID wraparound outage",
+                                id
+                            ),
+                            recipe: "Keep autovacuum enabled and tune per-table scale_factor/cost_limit instead of disabling autovacuum.",
                             dedup_key: None,
                             sql: None,
                         });

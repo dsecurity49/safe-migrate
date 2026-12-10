@@ -36,6 +36,15 @@ pub(crate) enum ExprIr {
 impl ExprIr {
     /// Returns `true` if this expression tree invokes `bare_name` (unqualified or qualified with `schema`).
     pub(crate) fn calls_function(&self, schema: &str, bare_name: &str) -> bool {
+        self.calls_function_with_arity(schema, bare_name, None)
+    }
+
+    pub(crate) fn calls_function_with_arity(
+        &self,
+        schema: &str,
+        bare_name: &str,
+        expected_arity: Option<usize>,
+    ) -> bool {
         let qual = format!(
             "{}.{}",
             schema.to_ascii_lowercase(),
@@ -45,16 +54,20 @@ impl ExprIr {
         match self {
             ExprIr::FunctionCall { name, args } => {
                 let low = name.to_ascii_lowercase();
-                if low == bare || low == qual {
+                if (low == bare || low == qual)
+                    && expected_arity.is_none_or(|arity| args.len() == arity)
+                {
                     return true;
                 }
-                args.iter().any(|a| a.calls_function(schema, bare_name))
+                args.iter()
+                    .any(|a| a.calls_function_with_arity(schema, bare_name, expected_arity))
             }
             ExprIr::BinaryOp { left, right, .. } => {
-                left.calls_function(schema, bare_name) || right.calls_function(schema, bare_name)
+                left.calls_function_with_arity(schema, bare_name, expected_arity)
+                    || right.calls_function_with_arity(schema, bare_name, expected_arity)
             }
             ExprIr::UnaryOp { expr, .. } | ExprIr::Cast { expr, .. } => {
-                expr.calls_function(schema, bare_name)
+                expr.calls_function_with_arity(schema, bare_name, expected_arity)
             }
             _ => false,
         }

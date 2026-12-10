@@ -1159,3 +1159,36 @@ fn schema_drift_and_idempotency_cover_extensions_and_domains() {
             .any(|f| f.rule_id == "destructive-general-cascade")
     );
 }
+
+#[test]
+fn drop_routine_overload_distinguishes_expression_index_arity() {
+    let engine = setup_engine();
+    let mut state = setup_state();
+    engine
+        .analyze(
+            "CREATE TABLE items (id bigint, tag text);
+             CREATE FUNCTION norm(text) RETURNS text LANGUAGE sql IMMUTABLE AS $$ SELECT lower($1) $$;
+             CREATE FUNCTION norm(text, integer) RETURNS text LANGUAGE sql IMMUTABLE AS $$ SELECT left(lower($1), $2) $$;
+             CREATE INDEX items_norm_idx ON items (norm(tag));",
+            &mut state,
+        )
+        .unwrap();
+
+    // Dropping the unused 2-arg overload must succeed without conflict.
+    let drop_unused = engine
+        .analyze("DROP FUNCTION norm(text, integer);", &mut state)
+        .unwrap();
+    assert!(
+        !drop_unused.iter().any(|v| v.rule_id == "chain-conflict"),
+        "dropping unused overload norm(text, integer) must not conflict with 1-arg expression index: {drop_unused:#?}"
+    );
+
+    // Dropping the used 1-arg overload via DROP ROUTINE must conflict without CASCADE.
+    let drop_used = engine
+        .analyze("DROP ROUTINE norm(text);", &mut state)
+        .unwrap();
+    assert!(
+        drop_used.iter().any(|v| v.rule_id == "chain-conflict"),
+        "DROP ROUTINE on function used by expression index must conflict without CASCADE: {drop_used:#?}"
+    );
+}

@@ -1903,7 +1903,7 @@ impl DmlAfterAccessExclusiveLockRule {
                             matching_ids.insert(old_id.clone());
                         }
                     }
-                    StateChange::TransactionTableActivity { id, is_dml }
+                    StateChange::TransactionTableActivity { id, is_dml, .. }
                         if *is_dml == expected_is_dml && matching_ids.contains(id) =>
                     {
                         return true;
@@ -1913,6 +1913,38 @@ impl DmlAfterAccessExclusiveLockRule {
             }
         }
         false
+    }
+
+    /// Returns the strongest table lock mode already acquired on `table_id`
+    /// earlier in the current transaction (following any renames).
+    pub(crate) fn strongest_prior_lock_on(
+        state: &crate::_internal::analysis::state::AnalysisState,
+        table_id: &ObjectId,
+    ) -> Option<crate::_internal::analysis::facts::LockModeFact> {
+        let mut matching_ids = HashSet::from([table_id.clone()]);
+        let mut strongest: Option<crate::_internal::analysis::facts::LockModeFact> = None;
+        for frame in state.local.transactions.iter().rev() {
+            for change in frame.undo_log.iter().rev() {
+                match change {
+                    StateChange::RelationRename { old_id, new_id, .. } => {
+                        if matching_ids.remove(new_id) {
+                            matching_ids.insert(old_id.clone());
+                        }
+                    }
+                    StateChange::TransactionTableActivity {
+                        id,
+                        is_dml: false,
+                        lock_mode: Some(mode),
+                    } if matching_ids.contains(id) => {
+                        if strongest.is_none_or(|cur| mode.severity_rank() > cur.severity_rank()) {
+                            strongest = Some(*mode);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        strongest
     }
 }
 
@@ -2122,7 +2154,7 @@ impl Rule for SleepWhileHoldingLockRule {
         let mut dml_tables: Vec<ObjectId> = Vec::new();
         for frame in &context.state().local.transactions {
             for change in &frame.undo_log {
-                if let StateChange::TransactionTableActivity { id, is_dml } = change {
+                if let StateChange::TransactionTableActivity { id, is_dml, .. } = change {
                     let is_temp_or_new = id.schema == "pg_temp"
                         || matches!(
                             context.state().local.relations.get(id),

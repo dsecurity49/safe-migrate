@@ -200,6 +200,7 @@ pub(crate) enum StateChange {
     TransactionTableActivity {
         id: ObjectId,
         is_dml: bool,
+        lock_mode: Option<crate::_internal::analysis::facts::LockModeFact>,
     },
 }
 

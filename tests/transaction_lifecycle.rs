@@ -856,4 +856,49 @@ mod transaction_lifecycle_tests {
             "dropped TEMP table must not fire sleep-while-holding-lock: {v_temp:#?}"
         );
     }
+
+    #[test]
+    fn detach_partition_concurrently_inside_transaction_is_flagged_and_rejects_referencing_fk() {
+        let engine = setup_engine();
+        let mut state = setup_state();
+        engine
+            .analyze(
+                "CREATE TABLE events (id bigint PRIMARY KEY) PARTITION BY RANGE (id);
+                 CREATE TABLE events_p1 PARTITION OF events FOR VALUES FROM (1) TO (100);",
+                &mut state,
+            )
+            .unwrap();
+
+        let tx_violations = engine
+            .analyze(
+                "BEGIN;
+                 ALTER TABLE events DETACH PARTITION events_p1 CONCURRENTLY;
+                 ROLLBACK;",
+                &mut state,
+            )
+            .unwrap();
+        assert!(
+            tx_violations
+                .iter()
+                .any(|v| v.rule_id == "concurrent-in-transaction"),
+            "DETACH PARTITION CONCURRENTLY inside a transaction must fire concurrent-in-transaction: {tx_violations:#?}"
+        );
+
+        engine
+            .analyze(
+                "CREATE TABLE event_notes (event_id bigint REFERENCES events(id));",
+                &mut state,
+            )
+            .unwrap();
+        let fk_violations = engine
+            .analyze(
+                "ALTER TABLE events DETACH PARTITION events_p1 CONCURRENTLY;",
+                &mut state,
+            )
+            .unwrap();
+        assert!(
+            fk_violations.iter().any(|v| v.rule_id == "chain-conflict"),
+            "DETACH PARTITION CONCURRENTLY with referencing FK must conflict: {fk_violations:#?}"
+        );
+    }
 }

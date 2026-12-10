@@ -2344,6 +2344,14 @@ impl AnalysisState {
                         .iter()
                         .filter(|edge| edge.referenced == alter.id)
                     {
+                        if matches!(edge.kind, DependencyKind::ForeignKey { .. })
+                            && self.dependency_edge_is_current(edge)
+                        {
+                            return Some(MutationResult::conflict(format!(
+                                "cannot detach a partition concurrently from '{}' because foreign key on '{}' references it",
+                                alter.id, edge.dependent
+                            )));
+                        }
                         if matches!(edge.kind, DependencyKind::PartitionDetachPending) {
                             return Some(MutationResult::conflict(format!(
                                 "parent '{}' already has a partition pending detach",

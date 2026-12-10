@@ -1207,6 +1207,7 @@ impl AnalysisState {
             self.local.push_undo(StateChange::TransactionTableActivity {
                 id: dml.target_id.clone(),
                 is_dml: true,
+                lock_mode: None,
             });
         }
 
