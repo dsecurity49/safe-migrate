@@ -1213,3 +1213,96 @@ impl Rule for DmlAfterAccessExclusiveLockRule {
         violations
     }
 }
+
+pub(crate) struct SleepWhileHoldingLockRule;
+
+impl Rule for SleepWhileHoldingLockRule {
+    fn id(&self) -> &'static str {
+        "sleep-while-holding-lock"
+    }
+
+    fn default_tier(&self) -> ViolationTier {
+        ViolationTier::Tier1
+    }
+
+    fn recipe(&self) -> &'static str {
+        "Never call pg_sleep() inside a transaction that holds table or row locks; commit the transaction before sleeping or move delays outside SQL transactions."
+    }
+
+    fn required_capabilities(&self) -> &'static [RuleCapability] {
+        &[RuleCapability::TransactionState]
+    }
+
+    fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
+        let Mutation::Sleep { function } = context.mutation() else {
+            return Vec::new();
+        };
+        if !context.state().in_transaction() {
+            return Vec::new();
+        }
+        let mut locked_tables: Vec<ObjectId> = Vec::new();
+        let mut dml_tables: Vec<ObjectId> = Vec::new();
+        for frame in &context.state().local.transactions {
+            for change in &frame.undo_log {
+                if let StateChange::TransactionTableActivity { id, is_dml } = change {
+                    let is_temp = matches!(
+                        context.state().get_relation(id),
+                        Some(crate::_internal::model::relation::RelationOverlay::Present(r))
+                            if r.persistence == Persistence::Temporary
+                    );
+                    if is_temp {
+                        continue;
+                    }
+                    if *is_dml {
+                        if !dml_tables.contains(id) {
+                            dml_tables.push(id.clone());
+                        }
+                    } else if !locked_tables.contains(id) {
+                        locked_tables.push(id.clone());
+                    }
+                }
+            }
+        }
+        if !locked_tables.is_empty() {
+            let names = locked_tables
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(", ");
+            return vec![Violation {
+                source_range: None,
+                rule_id: self.id(),
+                object_kind: ObjectKind::Table,
+                object_name: locked_tables[0].to_string(),
+                tier: ViolationTier::Tier1,
+                reason: format!(
+                    "Calling {function}() inside a transaction while holding a lock on {names} stalls all queued queries for the entire sleep duration, even on small tables"
+                ),
+                recipe: self.recipe(),
+                dedup_key: None,
+                sql: None,
+            }];
+        }
+        if !dml_tables.is_empty() {
+            let names = dml_tables
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(", ");
+            return vec![Violation {
+                source_range: None,
+                rule_id: self.id(),
+                object_kind: ObjectKind::Table,
+                object_name: dml_tables[0].to_string(),
+                tier: ViolationTier::Tier2,
+                reason: format!(
+                    "Calling {function}() inside a transaction while holding row locks on {names} prolongs lock contention"
+                ),
+                recipe: self.recipe(),
+                dedup_key: None,
+                sql: None,
+            }];
+        }
+        Vec::new()
+    }
+}

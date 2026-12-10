@@ -411,6 +411,7 @@ pub(crate) fn for_mutation(
         | Mutation::TimeoutSetting(_)
         | Mutation::ResetSettings(_)
         | Mutation::CheckTimeouts { .. }
+        | Mutation::Sleep { .. }
         | Mutation::BeginTransaction
         | Mutation::CommitTransaction
         | Mutation::CommitAndChain

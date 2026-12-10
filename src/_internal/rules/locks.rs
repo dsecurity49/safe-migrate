@@ -284,6 +284,7 @@ fn lock_prediction_expected(mutation: &Mutation) -> bool {
         | Mutation::TimeoutSetting(_)
         | Mutation::ResetSettings(_)
         | Mutation::CheckTimeouts { .. }
+        | Mutation::Sleep { .. }
         | Mutation::BeginTransaction
         | Mutation::CommitTransaction
         | Mutation::CommitAndChain

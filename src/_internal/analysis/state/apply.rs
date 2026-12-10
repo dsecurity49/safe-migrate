@@ -326,6 +326,7 @@ impl AnalysisState {
             Mutation::TimeoutSetting(timeout) => self.apply_timeout_setting(timeout),
             Mutation::ResetSettings(target) => self.apply_reset_settings(target),
             Mutation::CheckTimeouts { .. } => self.apply_check_timeouts(),
+            Mutation::Sleep { .. } => MutationResult::Applied,
             Mutation::SwitchRole {
                 role,
                 local,

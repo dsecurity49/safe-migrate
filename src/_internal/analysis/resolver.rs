@@ -961,6 +961,9 @@ impl Resolver {
                 mutations.push(Mutation::Opaque(OpaqueMutation::SetConstraints))
             }
             StatementFact::OpaqueBlock => mutations.push(Mutation::Opaque(OpaqueMutation::DoBlock)),
+            StatementFact::Sleep { function } => mutations.push(Mutation::Sleep {
+                function: function.clone(),
+            }),
             StatementFact::Execute => mutations.push(Mutation::Opaque(OpaqueMutation::Execute)),
             StatementFact::Vacuum { relations, is_full } => {
                 if relations.is_empty() {

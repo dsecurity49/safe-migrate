@@ -9,8 +9,8 @@ use crate::_internal::rules::destructive::{
     GeneralCascadeRule, ReversibilityRule, SizeAwareAddColumnRule, TypeChangeRewriteRule,
 };
 use crate::_internal::rules::dml::{
-    CascadingDeleteBlastRadiusRule, DmlAfterAccessExclusiveLockRule, UnboundedDmlRule,
-    UnindexedDmlScanRule, UnindexedFkCascadeScanRule,
+    CascadingDeleteBlastRadiusRule, DmlAfterAccessExclusiveLockRule, SleepWhileHoldingLockRule,
+    UnboundedDmlRule, UnindexedDmlScanRule, UnindexedFkCascadeScanRule,
 };
 use crate::_internal::rules::drift::DriftDetectionRule;
 use crate::_internal::rules::expressions::VolatileDefaultRule;
@@ -362,6 +362,13 @@ pub(crate) static PRIMARY_RULES: &[RuleDescriptor] = &[
         "locking",
         DmlAfterAccessExclusiveLockRule,
         WITH_ROW_THRESHOLDS
+    ),
+    descriptor!(
+        "sleep-while-holding-lock",
+        "Sleep while holding transaction lock",
+        "Flags pg_sleep()/pg_sleep_for()/pg_sleep_until() called inside a transaction holding table or row locks.",
+        "locking",
+        SleepWhileHoldingLockRule
     ),
     descriptor!(
         "publication-missing-replica-identity",

@@ -173,6 +173,9 @@ pub(crate) enum Mutation {
     CheckTimeouts {
         subject: Option<(crate::_internal::report::violations::ObjectKind, String)>,
     },
+    Sleep {
+        function: String,
+    },
     BeginTransaction,
     CommitTransaction,
     CommitAndChain,

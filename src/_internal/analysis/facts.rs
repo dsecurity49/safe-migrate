@@ -498,6 +498,9 @@ pub(crate) enum StatementFact {
     SetTransaction,
     SetConstraints,
     OpaqueBlock,
+    Sleep {
+        function: String,
+    },
     Execute,
     /// Parsed SQL that changes PostgreSQL metadata but no schema state modeled
     /// by safe-migrate, such as `COMMENT ON`.

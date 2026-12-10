@@ -722,6 +722,38 @@ impl SafeMigrateEngine {
                         ms
                     }
                 }
+            } else if matches!(&stmt, squawk_syntax::ast::Stmt::Do(_)) {
+                let mut ms = vec![Mutation::Opaque(
+                    crate::_internal::analysis::mutations::OpaqueMutation::DoBlock,
+                )];
+                let raw_do = stmt.syntax().text().to_string();
+                if let Some(body) = super::do_block::extract_do_block_body(&raw_do) {
+                    let extracted_stmts = super::do_block::extract_static_sql_statements(&body);
+                    let mut inner_mutations = Vec::new();
+                    for inner_sql in extracted_stmts {
+                        let inner_parse = squawk_syntax::SourceFile::parse(&inner_sql);
+                        for inner_stmt in inner_parse.tree().stmts() {
+                            if let Some(fact) = AstVisitor::extract(&inner_stmt) {
+                                let resolved = Resolver::resolve(&fact, state);
+                                let subject = resolved.iter().find_map(|m| m.primary_object());
+                                inner_mutations.extend(resolved);
+                                if squawk_linter::analyze::possibly_slow_stmt(&inner_stmt) {
+                                    inner_mutations.push(Mutation::CheckTimeouts { subject });
+                                }
+                            }
+                        }
+                    }
+                    if !inner_mutations.is_empty() {
+                        if !state.in_transaction() {
+                            ms.push(Mutation::BeginTransaction);
+                            ms.extend(inner_mutations);
+                            ms.push(Mutation::CommitTransaction);
+                        } else {
+                            ms.extend(inner_mutations);
+                        }
+                    }
+                }
+                ms
             } else {
                 match AstVisitor::extract(&stmt) {
                     Some(fact) => Resolver::resolve(&fact, state),

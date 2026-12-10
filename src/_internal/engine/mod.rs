@@ -2,6 +2,7 @@
 
 #![allow(clippy::module_inception)]
 
+pub(crate) mod do_block;
 pub(crate) mod engine;
 pub(crate) mod pre_state_footprint;
 
