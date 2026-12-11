@@ -1,7 +1,7 @@
 # CLI and Report Contract
 
-This document is the technical specification for safe-migrate v0.15.1's CLI,
-exit codes, JSON schemas, Cache V12 (`12.0` / `12.1` / `12.2` / `12.3` / `12.4` / `12.5`) format, precision
+This document is the technical specification for safe-migrate v0.16.0's CLI,
+exit codes, JSON schemas, Cache V13 (`SMCACHE13`) format, precision
 boundaries, and GitHub Action guarantees.
 
 ## 1. CLI commands and flags
@@ -10,7 +10,7 @@ boundaries, and GitHub Action guarantees.
 | --- | --- |
 | `lint --file <path>` | Analyze a single `.sql` migration file. |
 | `lint-chain --dir <path>` | Analyze all `.sql` files in `<path>` in lexicographical filename order, carrying simulated schema state across files. |
-| `sync` | Query PostgreSQL catalogs in a `READ ONLY, ISOLATION LEVEL REPEATABLE READ` transaction and atomically write the cache (`--out <path>`, default `.safe-migrate.cache`; `--schemas a,b` scopes user schemas). Requires `DATABASE_URL` pointing to `localhost`, `127.0.0.1`, `::1`, or a Unix socket. |
+| `sync` | Query PostgreSQL catalogs in a `READ ONLY, ISOLATION LEVEL REPEATABLE READ` transaction and atomically write the cache (`--out <path>`, default `.safe-migrate.cache`; `--schemas a,b` scopes user schemas). Accepts `DATABASE_URL` pointing to `localhost`, `127.0.0.1`, `::1`, a Unix socket, or a remote host over `rustls` TLS (`sslmode=require|verify-ca|verify-full`; plaintext remote connections are rejected). |
 | `cache inspect` | Read cache provenance, PostgreSQL version, observed timeouts, and object counts offline (`--cache <path>`, `--json`). Never prints object, role, column, or dependency names. |
 | `rules` | List primary rules (`--rule <id>` for a single rule, `--json` for schema v3 descriptors). |
 | `init github-actions --path <dir>` | Write `.github/workflows/safe-migrate-baseline.yml` and `.github/workflows/safe-migrate.yml` atomically (`--branch <name>` overrides `origin/HEAD`; `--configure-secrets` verifies `gh auth status` and uploads secrets). |
@@ -21,7 +21,7 @@ boundaries, and GitHub Action guarantees.
   exit `1`.
 - **Auto-sync**: when `auto_sync = true` in TOML, `lint` and `lint-chain`
   attempt an in-place refresh before analysis unless `--no-auto-sync` or
-  `--no-cache` is passed. If refresh fails, a readable V12 cache is reused with
+  `--no-cache` is passed. If refresh fails, a readable V13 cache is reused with
   `auto_sync: "failed"`; otherwise analysis degrades to no baseline (`Tainted`).
 
 ## 2. Output modes and exit codes
@@ -127,7 +127,7 @@ Independent `schema_version: 3` document listing every configurable primary
 rule's `id`, `title`, `tier`, `summary`, `recipe`, and `settings` (supported
 TOML keys and effective values).
 
-## 4. Cache V12 (`12.0` / `12.1` / `12.2` / `12.3` / `12.4` / `12.5`) architecture and encryption
+## 4. Cache V13 (`SMCACHE13`) architecture and encryption
 
 ### Wire layout
 
@@ -137,23 +137,18 @@ TOML keys and effective values).
    payload encrypted under the 32-byte `SAFE_MIGRATE_CACHE_KEY`. Plaintext and
    encrypted modes never mix.
 2. **Zstd frame (bounded to 256 MiB decompressed)**:
-   - **9-byte major magic**: `SMCACHE12` (`CACHE_FORMAT_VERSION = 12`).
-   - **Bincode payload (`DbCacheVersioned`)**: variable-int encoded enum:
-     - `DbCacheVersioned::V12(Box<DbCache>)` (**Cache V12.0**, discriminant 11):
-       base `DbCache` layout.
-     - `DbCacheVersioned::V12_1(Box<DbCache>, CacheExtensionV12_1)` (**Cache
-       V12.1**, discriminant 12): unchanged `Box<DbCache>` plus typed minor
-       extensions (`CacheExtensionV12_1 { casts: Vec<CastEntry>, routine_dependencies: Vec<RoutineDependencyCache>, routine_metadata: BTreeMap<ObjectId, RoutineMetadataCache>, statistics_owners: BTreeMap<ObjectId, ObjectId>, statistics_routines: BTreeMap<ObjectId, Vec<ObjectId>> }`).
-     - `DbCacheVersioned::V12_2(Box<DbCache>, CacheExtensionV12_1, CacheExtensionV12_2)` (**Cache
-       V12.2**, discriminant 13): adds `CacheExtensionV12_2 { on_delete_cascade_fks, on_update_cascade_fks, trigger_timing_events, database_default_tablespace, policy_commands }`.
-     - `DbCacheVersioned::V12_3(Box<DbCache>, CacheExtensionV12_1, CacheExtensionV12_2, CacheExtensionV12_3)` (**Cache
-       V12.3**, discriminant 14): adds `CacheExtensionV12_3 { policy_columns }`.
-     - `DbCacheVersioned::V12_4(Box<DbCache>, CacheExtensionV12_1, CacheExtensionV12_2, CacheExtensionV12_3, CacheExtensionV12_4)` (**Cache
-       V12.4**, discriminant 15): adds `CacheExtensionV12_4 { capability_bits, publication_rel_columns, logical_replication_slots, subscription_relations, server_timezone_is_utc }`.
-     - `DbCacheVersioned::V12_5(Box<DbCache>, CacheExtensionV12_1, CacheExtensionV12_2, CacheExtensionV12_3, CacheExtensionV12_4, CacheExtensionV12_5)` (**Cache
-       V12.5**, discriminant 16): adds `CacheExtensionV12_5 { column_stats }` for per-column `pg_stats` summaries (`CAPABILITY_COLUMN_STATS`).
-     - `V1`–`V11` and trailing bytes are rejected before semantic validation.
-       `sync` writes `V12_5`, while the reader accepts `V12.0`–`V12.5` under major version `12`.
+   - **9-byte major magic**: `SMCACHE13` (`CACHE_FORMAT_VERSION = 13`).
+   - **Bincode payload (`DbCacheVersioned::V13(Box<DbCache>)`)**: single
+     consolidated flat `DbCache` layout carrying all catalog evidence
+     (including casts, routine metadata/dependencies, FK cascade maps,
+     trigger timing/events, policy commands/columns, replication slots,
+     publication column lists, subscription relations, `server_timezone_is_utc`,
+     capability bits, and per-column `pg_stats` summaries).
+   - **Deterministic encoding**: all `HashMap` / `HashSet` fields serialize in
+     canonical sorted order and `-0.0_f32` values normalize to `0.0_f32` so
+     identical catalog states produce byte-identical wire payloads.
+   - **Strict version boundary**: `V1`–`V12.5` and trailing bytes are rejected
+     before semantic validation; run `safe-migrate sync` to refresh older caches.
 
 ### Synchronized catalog evidence
 
@@ -181,9 +176,11 @@ TOML keys and effective values).
   multirange/domain/base types, all routine kinds (`f`, `p`, `a`, `w`) with
   parameter modes/names/defaults and internal type ownership, sequences (bounds
   and standby-aware runtime state), extensions and owned members, publications,
-  redacted subscriptions (`subconninfo` is never read), and—in `V12.1`—all
-  built-in and user-defined casts (`IMPLICIT`, `AS ASSIGNMENT`, `EXPLICIT`,
-  coercion method, and `castfunc` routine dependencies).
+  redacted subscriptions (`subconninfo` is never read), logical replication
+  slots, publication column lists, subscription relations, per-column
+  `pg_stats` selectivity summaries, and all built-in and user-defined casts
+  (`IMPLICIT`, `AS ASSIGNMENT`, `EXPLICIT`, coercion method, and `castfunc`
+  routine dependencies).
 
 ## 5. Confidence and precision boundaries
 
@@ -193,6 +190,6 @@ TOML keys and effective values).
 | Partitions | Multi-column `RANGE` (`MINVALUE`/`MAXVALUE`), `LIST` (`NULL`), boolean, varchar, and `DEFAULT` partition check synthesis. | Expression partition keys or missing ancestor partition bounds. |
 | Indexes & views | Catalog-synced index/view column and object dependencies; simple local column projections. | Complex local index expressions/predicates or unresolvable overloaded routine references in local view bodies. |
 | Routines & aggregates | Signature resolution, `CREATE OR REPLACE` return/OUT/default-count checks, `COST`/`ROWS`/`PARALLEL`/`SUPPORT` validation, SQL-standard `BEGIN ATOMIC` and `RETURN` body dependencies, `LANGUAGE sql` body validation controlled by session/transaction/savepoint and routine-level `SET [LOCAL] check_function_bodies` / `RESET check_function_bodies`, and single-overload aggregate support function dependencies. | Opaque non-SQL string bodies (`AS '...'`), retained parameter default type comparisons, and overloaded multi-arg aggregate support function resolution. |
-| Casts (`V12.0` vs `V12.1`) | `CREATE CAST` / `DROP CAST` across all contexts, `WITH FUNCTION` 1–3 arg signature and binary-coercibility checks, `WITHOUT FUNCTION` physical layout checks, pseudo-type rejection, and `castfunc` / type drop dependencies. | `DROP CAST` (without `IF EXISTS`) on an unrecorded cast when loaded from a legacy `V12.0` cache (which only synced `pg_catalog` implicit casts). Refreshing to `V12.1` makes it exact. |
+| Casts | `CREATE CAST` / `DROP CAST` across all contexts, `WITH FUNCTION` 1–3 arg signature and binary-coercibility checks, `WITHOUT FUNCTION` physical layout checks, pseudo-type rejection, and `castfunc` / type drop dependencies. | Unsynced cast lookups when running with `--no-cache`. |
 | Grants, roles & replication | Table/schema/type/routine grants, `SET ROLE` membership walks, publication table membership, and disconnected subscriptions. | `GRANT ... ON ALL TABLES IN SCHEMA`, policy USING/WITH CHECK expression rewrites, publication edits on partitioned tables without `ONLY`, and connected subscription DDL. |
 | Timeouts | `require-lock-timeout` and `require-statement-timeout` track session, `SET LOCAL`, `RESET`, `RESET ALL`, `SET ... FROM CURRENT`, savepoint, and transaction lifecycles. | Unknown baseline timeouts when running with `--no-cache`. |

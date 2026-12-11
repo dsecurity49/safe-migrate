@@ -98,7 +98,7 @@ jobs:
     timeout-minutes: 15
     steps:
       # Use localhost/tunnel or a remote DATABASE_URL with sslmode=verify-full.
-      - uses: dsecurity49/safe-migrate@v0.15.1
+      - uses: dsecurity49/safe-migrate@v0.16.0
         with:
           sync: 'true'
         env:
@@ -133,7 +133,7 @@ jobs:
           persist-credentials: false
 
       - id: analyze
-        uses: dsecurity49/safe-migrate@v0.15.1
+        uses: dsecurity49/safe-migrate@v0.16.0
         with:
           path: migrations
           changed-only: 'true'
@@ -163,8 +163,8 @@ jobs:
   finding (Flyway-style repeatable `R__*.sql` files are exempt from the
   immutability error).
 - **Two-layer durable baseline store**: fast restores come from `actions/cache`
-  (OS-independent key prefix `safe-migrate-v12-<mode>-<baseline>-`, with
-  automatic fallback to legacy `v0.15.x` OS-scoped keys). When
+  (OS-independent key prefix `safe-migrate-v13-<mode>-<baseline>-`, with
+  automatic fallback to OS-scoped keys). When
   `encrypted-cache: 'true'`, `sync: 'true'` also uploads the `SMENC001`
   ciphertext as a durable workflow artifact (`safe-migrate-baseline-<baseline>`,
   retained for `baseline-retention-days`). On a cache miss, PR jobs with
@@ -190,7 +190,7 @@ jobs:
   connecting as the migration role yields exact `SET ROLE` and ownership checks.
 - **What is cached**: schema objects, dependencies, statistics (`reltuples`),
   roles, privileges, version, search path, and timeouts, encrypted with
-  XChaCha20-Poly1305 (`SMENC001` wrapping `SMCACHE12`). Password hashes,
+  XChaCha20-Poly1305 (`SMENC001` wrapping `SMCACHE13`). Password hashes,
   `DATABASE_URL`, and `pg_subscription.subconninfo` are never queried or stored.
 - **Forks & Dependabot**: fork PRs do not receive repository secrets and fail
   preflight before downloading the cache. Do not use `pull_request_target` to
@@ -203,7 +203,7 @@ jobs:
 
 | Condition | Outcome | Fix |
 | --- | --- | --- |
-| No cache or artifact restored, or outdated cache format (`< V12`) | Exit `1` (operational failure) | Run **Refresh safe-migrate baseline** (and ensure `actions: read` is set for artifact fallback). |
+| No cache or artifact restored, or outdated cache format (`< V13`) | Exit `1` (operational failure) | Run **Refresh safe-migrate baseline** (and ensure `actions: read` is set for artifact fallback). |
 | Missing or non-64-hex `SAFE_MIGRATE_CACHE_KEY` | Exit `1` before DB or SQL access | Rotate key with `safe-migrate init cache-key --set-github-secret` and refresh. |
 | Baseline older than `stale_stats_days` (default `7`) | Analysis runs with `Tainted` confidence and stderr warning | Run **Refresh safe-migrate baseline**. |
 | Tier 1 finding (or modified/deleted versioned migration) | Exit `2` (or exit `0` when `advisory: 'true'`) | Fix the migration SQL per the reported `recipe`. |

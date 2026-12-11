@@ -26,14 +26,14 @@ cargo install safe-migrate --locked
 Or install a checksum-verified release binary from [GitHub Releases](https://github.com/dsecurity49/safe-migrate/releases):
 
 ```bash
-VERSION='v0.15.1'
+VERSION='v0.16.0'
 curl -fsSL "https://raw.githubusercontent.com/dsecurity49/safe-migrate/${VERSION}/install.sh" |
   bash -s -- --version "${VERSION}"
 ```
 
 ## Quick start
 
-1. **Sync a read-only baseline snapshot** from your database (via localhost, Unix socket, or SSH tunnel):
+1. **Sync a read-only baseline snapshot** from your database (via localhost, Unix socket, SSH tunnel, or remote TLS with `sslmode=require|verify-ca|verify-full`):
    ```bash
    export DATABASE_URL='postgres://readonly_user@localhost:5432/app'
    safe-migrate sync
@@ -95,7 +95,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: dsecurity49/safe-migrate@v0.15.1
+      - uses: dsecurity49/safe-migrate@v0.16.0
         with:
           path: migrations
         env:

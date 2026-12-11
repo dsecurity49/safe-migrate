@@ -5,6 +5,33 @@ commits and pull requests. Published binaries, checksums, and generated release
 notes are available on the
 [GitHub Releases page](https://github.com/dsecurity49/safe-migrate/releases).
 
+## v0.16.0 — 2026-12-11
+
+- Added full logical replication and CDC safety analysis (9 new rules) covering
+  replica identity (`FULL` and index drops), publication column lists and row
+  filters, `pubviaroot` and partitioned publication scope, logical replication
+  slots, subscription relation transitions, and DDL triggers.
+- Synced per-column `pg_stats` selectivity summaries to flag wide indexed DML
+  and large `INSERT ... SELECT` operations, analyzed static SQL inside `DO`
+  blocks, detected `pg_sleep()` while holding transaction locks, eliminated
+  0-row noise, promoted always-true RLS bypasses, and flagged unchecked
+  partition attaches.
+- Consolidated the catalog cache into deterministic **Cache V13**
+  (`SMCACHE13`, `CACHE_FORMAT_VERSION = 13`) with canonical sorted map/set
+  encoding and `-0.0` normalization; fixed classic-inheritance
+  `pg_stats.inherited` sync; rejected pre-V13 caches cleanly before semantic
+  validation (run `safe-migrate sync` to refresh); upgraded `bincode-next` to
+  `3.2.1` and `serde` to `1.0.230`.
+- Added remote `rustls` TLS database sync (`sslmode=require|verify-ca|verify-full`),
+  `lint-chain --file-list-nul`, `--encrypted-cache`, and GitHub Action upgrades:
+  diff-scoped PR checks (`changed-only: 'true'`), durable encrypted baseline
+  artifact fallback with paginated lookup, `config-ref` trusted config loading,
+  SLSA release attestation verification, cross-OS archive handling, and Cache
+  V13 cache keys.
+- Expanded PostgreSQL 14–18 verification with live physical lock-mode, CDC
+  publisher SQLSTATE, EXPLAIN DML, and differential catalog/rule oracles, plus
+  full 46/46 primary rule coverage in the fast offline fixture suite.
+
 ## v0.15.1 — 2026-12-09
 
 - Fixed `safe-migrate sync` failing on databases with analyzed classic inherited
