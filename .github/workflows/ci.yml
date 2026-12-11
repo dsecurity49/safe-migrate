@@ -256,6 +256,9 @@ jobs:
       - name: Verify CDC publisher rules and restricted-role sync against PostgreSQL
         run: cargo test --locked --lib live_cdc_oracle -- --ignored --test-threads=1
 
+      - name: Verify DML scan and FK cascade rules against live PostgreSQL EXPLAIN plans
+        run: cargo test --locked --lib live_dml_oracle -- --ignored --test-threads=1
+
       - name: Verify lock-mode and table-rewrite parity with PostgreSQL
         run: cargo test --locked --lib live_lock_modes -- --ignored --test-threads=1
 

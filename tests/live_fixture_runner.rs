@@ -285,3 +285,27 @@ fn offline_cached_fixture_corpus_matches_rule_contract() {
         "expected at least 560 offline fixture checks, ran {total_checked}"
     );
 }
+
+#[test]
+fn every_primary_rule_has_a_live_tests_directory() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("live_tests");
+    let covered: BTreeSet<String> = fs::read_dir(&root)
+        .expect("read live_tests/")
+        .filter_map(|entry| {
+            let path = entry.ok()?.path();
+            let name = path.file_name()?.to_str()?;
+            if path.is_dir() && name.starts_with("rule_") {
+                Some(rule_id_from_dir(name))
+            } else {
+                None
+            }
+        })
+        .collect();
+    let missing: Vec<&str> = crate::_internal::rules::registry::primary_rule_ids()
+        .filter(|id| !covered.contains(*id))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "live_tests/ is missing fixture directories for primary rule(s): {missing:?}"
+    );
+}

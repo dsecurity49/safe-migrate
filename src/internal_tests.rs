@@ -41,6 +41,8 @@ mod live_catalog_sync;
 mod live_cdc_oracle;
 #[path = "../tests/live_differential_harness/mod.rs"]
 mod live_differential_harness;
+#[path = "../tests/live_dml_oracle.rs"]
+mod live_dml_oracle;
 #[path = "../tests/live_fixture_runner.rs"]
 mod live_fixture_runner;
 #[path = "../tests/live_lock_modes.rs"]
