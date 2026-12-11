@@ -470,15 +470,10 @@ fn test_db_cache_serialization_roundtrip() {
         bincode::serde::decode_from_slice(&encoded, config)
             .unwrap()
             .0;
-    assert_eq!(decoded.format_version(), 12);
-    assert_eq!(decoded.minor_version(), 5);
+    assert_eq!(decoded.format_version(), 13);
+    assert_eq!(decoded.minor_version(), 0);
     let deserialized = match decoded {
-        crate::_internal::db::cache::DbCacheVersioned::V12(c)
-        | crate::_internal::db::cache::DbCacheVersioned::V12_1(c, _)
-        | crate::_internal::db::cache::DbCacheVersioned::V12_2(c, _, _)
-        | crate::_internal::db::cache::DbCacheVersioned::V12_3(c, _, _, _)
-        | crate::_internal::db::cache::DbCacheVersioned::V12_4(c, _, _, _, _)
-        | crate::_internal::db::cache::DbCacheVersioned::V12_5(c, _, _, _, _, _) => c,
+        crate::_internal::db::cache::DbCacheVersioned::V13(c) => c,
         _ => panic!("Expected the current cache format"),
     };
     assert_eq!(deserialized.pg_version_num, Some(160000));
@@ -584,15 +579,10 @@ fn test_db_cache_column_sync_fields() {
         bincode::serde::decode_from_slice(&encoded, config)
             .unwrap()
             .0;
-    assert_eq!(decoded.format_version(), 12);
-    assert_eq!(decoded.minor_version(), 5);
+    assert_eq!(decoded.format_version(), 13);
+    assert_eq!(decoded.minor_version(), 0);
     let deserialized = match decoded {
-        crate::_internal::db::cache::DbCacheVersioned::V12(c)
-        | crate::_internal::db::cache::DbCacheVersioned::V12_1(c, _)
-        | crate::_internal::db::cache::DbCacheVersioned::V12_2(c, _, _)
-        | crate::_internal::db::cache::DbCacheVersioned::V12_3(c, _, _, _)
-        | crate::_internal::db::cache::DbCacheVersioned::V12_4(c, _, _, _, _)
-        | crate::_internal::db::cache::DbCacheVersioned::V12_5(c, _, _, _, _, _) => c,
+        crate::_internal::db::cache::DbCacheVersioned::V13(c) => c,
         _ => panic!("Expected the current cache format"),
     };
     let rel = deserialized.relations.get(&id).unwrap();

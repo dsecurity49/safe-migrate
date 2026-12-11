@@ -2132,10 +2132,10 @@ fn hydrated_sql_routine_dependencies_and_v12_0_cast_coverage_taint() {
         context: CastContextFact::Implicit,
         method: CastEntryMethod::WithoutFunction,
     });
+    partial_casts.clear_full_cast_coverage();
     v12_0_cache.casts = Some(partial_casts);
-    let hydrated_v12_0 = DbCacheVersioned::V12(Box::new(v12_0_cache))
-        .into_cache()
-        .unwrap();
+    v12_0_cache.routine_dependencies_complete = false;
+    let hydrated_v12_0 = DbCacheVersioned::current(v12_0_cache).into_cache().unwrap();
     assert!(
         !hydrated_v12_0
             .casts

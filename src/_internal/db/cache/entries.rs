@@ -260,13 +260,6 @@ pub(crate) struct RoutineDependencyCache {
     pub target: RoutineDependencyTarget,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct RoutineMetadataCache {
-    pub owner: Option<ObjectId>,
-    pub dependent_extensions: std::collections::BTreeSet<String>,
-    pub support_function: Option<ObjectId>,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct LogicalReplicationSlotCache {
     pub slot_name: String,

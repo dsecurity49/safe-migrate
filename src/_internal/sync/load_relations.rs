@@ -208,7 +208,25 @@ pub(super) fn load_relations_and_columns(
         JOIN pg_namespace type_ns ON type_ns.oid = column_type.typnamespace
         JOIN pg_class c ON a.attrelid = c.oid
         JOIN pg_namespace n ON n.oid = c.relnamespace
-        LEFT JOIN pg_stats s ON s.schemaname = n.nspname AND s.tablename = c.relname AND s.attname = a.attname AND s.inherited = (c.relkind = 'p')
+        LEFT JOIN LATERAL (
+            SELECT
+                s.avg_width,
+                s.null_frac,
+                s.n_distinct,
+                s.most_common_vals,
+                s.most_common_freqs,
+                s.histogram_bounds
+            FROM pg_stats s
+            WHERE s.schemaname = n.nspname
+              AND s.tablename = c.relname
+              AND s.attname = a.attname
+            ORDER BY
+                (s.inherited = (c.relkind = 'p' OR EXISTS (
+                    SELECT 1 FROM pg_inherits inh WHERE inh.inhparent = c.oid
+                ))) DESC,
+                s.inherited DESC
+            LIMIT 1
+        ) s ON true
         LEFT JOIN pg_attrdef ad ON ad.adrelid = a.attrelid AND ad.adnum = a.attnum
         WHERE a.attnum > 0 AND NOT a.attisdropped
           AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
@@ -347,13 +365,14 @@ pub(super) fn load_relations_and_columns(
             .context("column stat_histogram_bounds")?
             .map(|raw| parse_pg_array_text(&raw))
             .unwrap_or_default();
-        let col_stats = crate::_internal::model::column::ColumnStatsCache {
+        let mut col_stats = crate::_internal::model::column::ColumnStatsCache {
             null_frac,
             n_distinct,
             most_common_vals: mcv_vals,
             most_common_freqs: mcv_freqs,
             histogram_bounds,
         };
+        col_stats.canonicalize();
         if !col_stats.is_empty()
             && let Some(last_col) = relation.columns.last()
         {

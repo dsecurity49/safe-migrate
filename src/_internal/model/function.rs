@@ -107,11 +107,8 @@ pub(crate) struct FunctionState {
     pub internal_type_owner: Option<ObjectId>,
     /// `pg_aggregate` facts. `None` for every non-aggregate routine.
     pub aggregate: Option<crate::_internal::model::aggregate::AggregateMetadata>,
-    #[serde(skip)]
     pub owner: Option<ObjectId>,
-    #[serde(skip)]
     pub dependent_extensions: std::collections::BTreeSet<String>,
-    #[serde(skip)]
     pub support_function: Option<ObjectId>,
 }
 

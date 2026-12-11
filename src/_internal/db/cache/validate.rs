@@ -439,6 +439,14 @@ impl DbCache {
                         statistics_id
                     ));
                 }
+                if let Some(ref owner) = statistics.owner
+                    && (!owner.schema.is_empty() || owner.name.trim().is_empty())
+                {
+                    return Err(format!(
+                        "cache statistics owner for '{}' has invalid owner identity",
+                        statistics_id
+                    ));
+                }
             }
             if relation.rules.keys().any(String::is_empty) {
                 return Err(format!("relation '{}' contains an empty rule identity", id));
@@ -623,8 +631,9 @@ impl DbCache {
                         id, col_name
                     ));
                 }
+                let is_neg_zero = |v: f32| v == 0.0 && v.is_sign_negative();
                 if let Some(nf) = stats.null_frac
-                    && (!nf.is_finite() || !(0.0..=1.0).contains(&nf))
+                    && (!nf.is_finite() || is_neg_zero(nf) || !(0.0..=1.0).contains(&nf))
                 {
                     return Err(format!(
                         "relation '{}' column_stats for '{}' has invalid null_frac {}",
@@ -632,7 +641,7 @@ impl DbCache {
                     ));
                 }
                 if let Some(nd) = stats.n_distinct
-                    && (!nd.is_finite() || nd < -1.0)
+                    && (!nd.is_finite() || is_neg_zero(nd) || nd < -1.0)
                 {
                     return Err(format!(
                         "relation '{}' column_stats for '{}' has invalid n_distinct {}",
@@ -650,7 +659,7 @@ impl DbCache {
                 }
                 let mut mcv_sum = 0.0_f64;
                 for &freq in &stats.most_common_freqs {
-                    if !freq.is_finite() || !(0.0..=1.0).contains(&freq) {
+                    if !freq.is_finite() || is_neg_zero(freq) || !(0.0..=1.0).contains(&freq) {
                         return Err(format!(
                             "relation '{}' column_stats for '{}' has invalid MCV frequency {}",
                             id, col_name, freq
@@ -666,6 +675,22 @@ impl DbCache {
                 }
             }
         }
+        for (stats_id, routines) in &self.statistics_routines {
+            if !extended_statistics_ids.contains(stats_id) {
+                return Err(format!(
+                    "cache statistics routine dependency references missing statistics object '{}'",
+                    stats_id
+                ));
+            }
+            if routines.iter().any(|r| {
+                r.schema.trim().is_empty() || r.name.trim().is_empty() || r.inferred_schema
+            }) {
+                return Err(format!(
+                    "cache statistics routine dependency for '{}' has invalid routine identity",
+                    stats_id
+                ));
+            }
+        }
         Ok(())
     }
 
@@ -679,6 +704,34 @@ impl DbCache {
                 return Err(format!(
                     "routine cache key '{}' disagrees with embedded identity '{}'",
                     id, function.id
+                ));
+            }
+            if let Some(ref owner) = function.owner
+                && (!owner.schema.is_empty() || owner.name.trim().is_empty())
+            {
+                return Err(format!(
+                    "cache routine metadata for '{}' has invalid owner identity",
+                    id
+                ));
+            }
+            if function
+                .dependent_extensions
+                .iter()
+                .any(|ext_name| ext_name.trim().is_empty())
+            {
+                return Err(format!(
+                    "cache routine metadata for '{}' has an empty extension name",
+                    id
+                ));
+            }
+            if let Some(ref support) = function.support_function
+                && (support.schema.trim().is_empty()
+                    || support.name.trim().is_empty()
+                    || support.inferred_schema)
+            {
+                return Err(format!(
+                    "cache routine metadata for '{}' has invalid support function identity",
+                    id
                 ));
             }
         }

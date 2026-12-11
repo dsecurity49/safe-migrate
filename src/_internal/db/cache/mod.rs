@@ -20,6 +20,87 @@ use serde::{Deserialize, Serialize};
 use crate::_internal::model::index::IndexDefinition;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
+pub(crate) mod ordered_serde {
+    use serde::ser::{SerializeMap, SerializeSeq};
+    use serde::{Serialize, Serializer};
+    use std::collections::{HashMap, HashSet};
+
+    /// Serialize a `HashMap` in ascending key order so wire bytes are deterministic.
+    pub(crate) fn serialize_map<S, K, V, H>(
+        map: &HashMap<K, V, H>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+        K: Ord + Serialize,
+        V: Serialize,
+    {
+        let mut entries: Vec<(&K, &V)> = map.iter().collect();
+        entries.sort_unstable_by_key(|(a, _)| *a);
+        let mut ser_map = serializer.serialize_map(Some(entries.len()))?;
+        for (k, v) in entries {
+            ser_map.serialize_entry(k, v)?;
+        }
+        ser_map.end()
+    }
+
+    /// Serialize a `HashSet` in ascending element order so wire bytes are deterministic.
+    pub(crate) fn serialize_set<S, T, H>(
+        set: &HashSet<T, H>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+        T: Ord + Serialize,
+    {
+        let mut items: Vec<&T> = set.iter().collect();
+        items.sort_unstable();
+        let mut ser_seq = serializer.serialize_seq(Some(items.len()))?;
+        for item in items {
+            ser_seq.serialize_element(item)?;
+        }
+        ser_seq.end()
+    }
+
+    struct OrderedSlice<'a, T>(&'a [&'a T]);
+
+    impl<T: Serialize> Serialize for OrderedSlice<'_, T> {
+        fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            let mut ser_seq = serializer.serialize_seq(Some(self.0.len()))?;
+            for item in self.0 {
+                ser_seq.serialize_element(item)?;
+            }
+            ser_seq.end()
+        }
+    }
+
+    /// Serialize a `HashMap<K, HashSet<V>>` with sorted outer keys and sorted inner sets.
+    pub(crate) fn serialize_map_of_sets<S, K, V, H1, H2>(
+        map: &HashMap<K, HashSet<V, H2>, H1>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+        K: Ord + Serialize,
+        V: Ord + Serialize,
+    {
+        let mut entries: Vec<(&K, Vec<&V>)> = map
+            .iter()
+            .map(|(k, vs)| {
+                let mut sorted: Vec<&V> = vs.iter().collect();
+                sorted.sort_unstable();
+                (k, sorted)
+            })
+            .collect();
+        entries.sort_unstable_by_key(|(a, _)| *a);
+        let mut ser_map = serializer.serialize_map(Some(entries.len()))?;
+        for (k, sorted_vs) in &entries {
+            ser_map.serialize_entry(k, &OrderedSlice(sorted_vs))?;
+        }
+        ser_map.end()
+    }
+}
+
 mod coverage;
 mod entries;
 #[cfg(test)]
@@ -72,6 +153,7 @@ pub(crate) struct DbCache {
     pub metadata: CacheMetadata,
     pub coverage: CatalogCoverage,
     pub search_path: Vec<String>,
+    #[serde(serialize_with = "ordered_serde::serialize_map")]
     pub relations: HashMap<ObjectId, RelationState>,
     pub foreign_keys: Vec<ForeignKeyCache>,
     pub indexes: Vec<IndexCache>,
@@ -81,8 +163,11 @@ pub(crate) struct DbCache {
     pub generated_column_dependencies: Vec<GeneratedColumnDependencyCache>,
     pub default_sequence_dependencies: Vec<DefaultSequenceDependencyCache>,
     pub triggers: Vec<TriggerCache>,
+    #[serde(serialize_with = "ordered_serde::serialize_map")]
     pub functions: HashMap<ObjectId, FunctionState>,
+    #[serde(serialize_with = "ordered_serde::serialize_map")]
     pub types: HashMap<ObjectId, TypeState>,
+    #[serde(serialize_with = "ordered_serde::serialize_map")]
     pub roles: HashMap<ObjectId, RoleState>,
     /// Grantor provenance for role memberships, used by membership CASCADE.
     /// PostgreSQL bookkeeping allows several records per (member, role) pair,
@@ -97,6 +182,7 @@ pub(crate) struct DbCache {
     /// Absent when a programmatic cache did not record it.
     #[serde(default)]
     pub bootstrap_superuser: Option<String>,
+    #[serde(serialize_with = "ordered_serde::serialize_map")]
     pub schemas: HashMap<String, SchemaState>,
     /// Built-in types of the synchronized cluster, derived from `pg_type`.
     ///
@@ -115,9 +201,11 @@ pub(crate) struct DbCache {
     pub casts: Option<crate::_internal::model::cast::CastCatalogue>,
     /// The built-in `pg_catalog` aggregate signatures. `None` when unsynchronized.
     pub aggregates: Option<crate::_internal::model::aggregate::AggregateCatalogue>,
+    #[serde(serialize_with = "ordered_serde::serialize_map")]
     pub sequences: HashMap<ObjectId, SequenceState>,
     /// PostgreSQL extensions, keyed by extension name. Extensions are
     /// database-global, unlike every schema-scoped catalog family.
+    #[serde(serialize_with = "ordered_serde::serialize_map")]
     pub extensions: HashMap<String, ExtensionState>,
     pub dependencies: Vec<ViewDependencyCache>,
     /// Dependencies from a view to a routine or type, which the relation
@@ -136,27 +224,19 @@ pub(crate) struct DbCache {
     pub external_referencing_schemas: Vec<String>,
     pub inheritances: Vec<InheritanceCache>,
     pub index_attachments: Vec<IndexAttachmentCache>,
+    #[serde(serialize_with = "ordered_serde::serialize_map")]
     pub publications: HashMap<String, PublicationState>,
+    #[serde(serialize_with = "ordered_serde::serialize_map")]
     pub subscriptions: HashMap<String, SubscriptionState>,
-    #[serde(skip)]
     pub routine_dependencies: Vec<RoutineDependencyCache>,
-    #[serde(skip)]
     pub routine_dependencies_complete: bool,
-    #[serde(skip)]
     pub statistics_routines: std::collections::BTreeMap<ObjectId, Vec<ObjectId>>,
-    #[serde(skip)]
     pub trigger_timing_events: std::collections::BTreeMap<ObjectId, u8>,
-    #[serde(skip)]
     pub database_default_tablespace: Option<String>,
-    #[serde(skip)]
     pub publication_rel_columns: std::collections::BTreeMap<(String, ObjectId), BTreeSet<String>>,
-    #[serde(skip)]
     pub logical_replication_slots: Vec<LogicalReplicationSlotCache>,
-    #[serde(skip)]
     pub subscription_relations: std::collections::BTreeMap<String, Vec<SubscriptionRelCache>>,
-    #[serde(skip)]
     pub server_timezone_is_utc: Option<bool>,
-    #[serde(skip)]
     pub capability_bits: u64,
 }
 
@@ -166,12 +246,12 @@ pub(crate) struct DbCache {
 // this: bincode carries no field names, so bytes are laid out exactly as the
 // current definitions describe. The header encodes the same number, and the
 // magic must stay one digit wide or the fixed-size prefix read breaks.
-pub(crate) const CACHE_FORMAT_VERSION: u32 = 12;
+pub(crate) const CACHE_FORMAT_VERSION: u32 = 13;
 
-/// Current durable cache header. V12 adds parsed catalog index predicates and
-/// expression keys; V11 added extension membership and the full
-/// type/domain/sequence state.
-pub(crate) const CACHE_MAGIC: &[u8] = b"SMCACHE12";
+/// Current durable cache header. V13 consolidates all catalog metadata (casts,
+/// routine/policy/FK/CDC dependencies, capability flags, and `pg_stats`
+/// summaries) natively into `DbCache` with deterministic ordered serialization.
+pub(crate) const CACHE_MAGIC: &[u8] = b"SMCACHE13";
 
 // The prefix read in `api.rs` consumes a fixed number of bytes, so the magic
 // must stay the same width as the version grows. Two version digits fit.
@@ -180,80 +260,11 @@ const _: () = assert!(
     "the cache magic must stay 9 bytes; a wider version needs a new prefix read"
 );
 
-/// Typed extension payload appended in Cache V12.1 while keeping the major V12
-/// (`SMCACHE12`) header and `DbCache` base layout backward-compatible with V12.0.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct CacheExtensionV12_1 {
-    pub casts: Vec<crate::_internal::model::cast::CastEntry>,
-    pub routine_dependencies: Vec<RoutineDependencyCache>,
-    #[serde(default)]
-    pub routine_metadata: std::collections::BTreeMap<ObjectId, RoutineMetadataCache>,
-    #[serde(default)]
-    pub statistics_owners: std::collections::BTreeMap<ObjectId, ObjectId>,
-    #[serde(default)]
-    pub statistics_routines: std::collections::BTreeMap<ObjectId, Vec<ObjectId>>,
-}
-
-/// Typed extension payload appended in Cache V12.2 (`SMCACHE12` minor version 2)
-/// while keeping `V12` and `V12_1` bincode layouts decodable.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct CacheExtensionV12_2 {
-    #[serde(default)]
-    pub on_delete_cascade_fks: std::collections::BTreeMap<ObjectId, BTreeSet<String>>,
-    #[serde(default)]
-    pub on_update_cascade_fks: std::collections::BTreeMap<ObjectId, BTreeSet<String>>,
-    #[serde(default)]
-    pub trigger_timing_events: std::collections::BTreeMap<ObjectId, u8>,
-    #[serde(default)]
-    pub database_default_tablespace: Option<String>,
-    #[serde(default)]
-    pub policy_commands: std::collections::BTreeMap<
-        ObjectId,
-        std::collections::BTreeMap<String, crate::_internal::analysis::facts::PolicyCommand>,
-    >,
-}
-
-/// Additive V12.3 cache extension preserving policy column dependencies without
-/// changing the V12.2 wire layout.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub(crate) struct CacheExtensionV12_3 {
-    #[serde(default)]
-    pub policy_columns:
-        std::collections::BTreeMap<ObjectId, std::collections::BTreeMap<String, BTreeSet<String>>>,
-}
-
 pub(crate) const CAPABILITY_PUB_REL_COLUMNS: u64 = 1 << 0;
 pub(crate) const CAPABILITY_LOGICAL_SLOTS: u64 = 1 << 1;
 pub(crate) const CAPABILITY_SUB_RELS: u64 = 1 << 2;
 pub(crate) const CAPABILITY_SERVER_TIMEZONE: u64 = 1 << 3;
 pub(crate) const CAPABILITY_COLUMN_STATS: u64 = 1 << 4;
-
-/// Additive V12.4 cache extension adding publication relation column dependencies,
-/// logical replication slots, subscription relation sync states, and server UTC timezone.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct CacheExtensionV12_4 {
-    #[serde(default)]
-    pub publication_rel_columns: std::collections::BTreeMap<(String, ObjectId), BTreeSet<String>>,
-    #[serde(default)]
-    pub logical_replication_slots: Vec<LogicalReplicationSlotCache>,
-    #[serde(default)]
-    pub subscription_relations: std::collections::BTreeMap<String, Vec<SubscriptionRelCache>>,
-    #[serde(default)]
-    pub server_timezone_is_utc: Option<bool>,
-    #[serde(default)]
-    pub capability_bits: u64,
-}
-
-/// Additive V12.5 cache extension persisting per-column `pg_stats` summaries
-/// without changing the V12.4 wire layout.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub(crate) struct CacheExtensionV12_5 {
-    #[serde(default)]
-    pub column_stats: std::collections::BTreeMap<
-        (ObjectId, String),
-        crate::_internal::model::column::ColumnStatsCache,
-    >,
-}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) enum DbCacheVersioned {
@@ -264,178 +275,27 @@ pub(crate) enum DbCacheVersioned {
     V2,
     V3,
     V4,
-    V5(Box<DbCache>),
-    V6(Box<DbCache>),
-    V7(Box<DbCache>),
-    V8(Box<DbCache>),
-    V9(Box<DbCache>),
-    V10(Box<DbCache>),
-    V11(Box<DbCache>),
-    V12(Box<DbCache>),
-    V12_1(Box<DbCache>, CacheExtensionV12_1),
-    V12_2(Box<DbCache>, CacheExtensionV12_1, CacheExtensionV12_2),
-    V12_3(
-        Box<DbCache>,
-        CacheExtensionV12_1,
-        CacheExtensionV12_2,
-        CacheExtensionV12_3,
-    ),
-    V12_4(
-        Box<DbCache>,
-        CacheExtensionV12_1,
-        CacheExtensionV12_2,
-        CacheExtensionV12_3,
-        CacheExtensionV12_4,
-    ),
-    V12_5(
-        Box<DbCache>,
-        CacheExtensionV12_1,
-        CacheExtensionV12_2,
-        CacheExtensionV12_3,
-        CacheExtensionV12_4,
-        CacheExtensionV12_5,
-    ),
+    V5,
+    V6,
+    V7,
+    V8,
+    V9,
+    V10,
+    V11,
+    V12,
+    V12_1,
+    V12_2,
+    V12_3,
+    V12_4,
+    V12_5,
+    V13(Box<DbCache>),
 }
 
 impl DbCacheVersioned {
     /// The variant this build writes. Naming it in one place keeps a format
     /// bump from silently leaving a writer or a fixture on a stale layout.
     pub(crate) fn current(cache: DbCache) -> Self {
-        let routine_metadata = cache
-            .functions
-            .iter()
-            .filter_map(|(id, func)| {
-                if func.owner.is_none()
-                    && func.dependent_extensions.is_empty()
-                    && func.support_function.is_none()
-                {
-                    return None;
-                }
-                Some((
-                    id.clone(),
-                    RoutineMetadataCache {
-                        owner: func.owner.clone(),
-                        dependent_extensions: func.dependent_extensions.clone(),
-                        support_function: func.support_function.clone(),
-                    },
-                ))
-            })
-            .collect();
-        let statistics_owners = cache
-            .relations
-            .values()
-            .flat_map(|rel| rel.extended_statistics.values())
-            .filter_map(|stat| {
-                stat.owner
-                    .as_ref()
-                    .map(|owner| (stat.id.clone(), owner.clone()))
-            })
-            .collect();
-        let on_delete_cascade_fks = cache
-            .relations
-            .iter()
-            .filter_map(|(id, rel)| {
-                if rel.on_delete_cascade_fks.is_empty() {
-                    None
-                } else {
-                    Some((
-                        id.clone(),
-                        rel.on_delete_cascade_fks.iter().cloned().collect(),
-                    ))
-                }
-            })
-            .collect();
-        let on_update_cascade_fks = cache
-            .relations
-            .iter()
-            .filter_map(|(id, rel)| {
-                if rel.on_update_cascade_fks.is_empty() {
-                    None
-                } else {
-                    Some((
-                        id.clone(),
-                        rel.on_update_cascade_fks.iter().cloned().collect(),
-                    ))
-                }
-            })
-            .collect();
-        let policy_commands = cache
-            .relations
-            .iter()
-            .filter_map(|(id, rel)| {
-                if rel.policy_commands.is_empty() {
-                    None
-                } else {
-                    Some((
-                        id.clone(),
-                        rel.policy_commands
-                            .iter()
-                            .map(|(k, v)| (k.clone(), *v))
-                            .collect(),
-                    ))
-                }
-            })
-            .collect();
-        let ext_12_1 = CacheExtensionV12_1 {
-            casts: cache
-                .casts
-                .as_ref()
-                .map(|c| c.entries())
-                .unwrap_or_default(),
-            routine_dependencies: cache.routine_dependencies.clone(),
-            routine_metadata,
-            statistics_owners,
-            statistics_routines: cache.statistics_routines.clone(),
-        };
-        let policy_columns = cache
-            .relations
-            .iter()
-            .filter_map(|(id, rel)| {
-                if rel.policy_columns.is_empty() {
-                    None
-                } else {
-                    Some((
-                        id.clone(),
-                        rel.policy_columns
-                            .iter()
-                            .map(|(k, cols)| (k.clone(), cols.iter().cloned().collect()))
-                            .collect(),
-                    ))
-                }
-            })
-            .collect();
-        let ext_12_2 = CacheExtensionV12_2 {
-            on_delete_cascade_fks,
-            on_update_cascade_fks,
-            trigger_timing_events: cache.trigger_timing_events.clone(),
-            database_default_tablespace: cache.database_default_tablespace.clone(),
-            policy_commands,
-        };
-        let ext_12_3 = CacheExtensionV12_3 { policy_columns };
-        let mut column_stats = std::collections::BTreeMap::new();
-        for (rel_id, rel) in &cache.relations {
-            for (col_name, stats) in &rel.column_stats {
-                if !stats.is_empty() {
-                    column_stats.insert((rel_id.clone(), col_name.clone()), stats.clone());
-                }
-            }
-        }
-        let ext_12_4 = CacheExtensionV12_4 {
-            publication_rel_columns: cache.publication_rel_columns.clone(),
-            logical_replication_slots: cache.logical_replication_slots.clone(),
-            subscription_relations: cache.subscription_relations.clone(),
-            server_timezone_is_utc: cache.server_timezone_is_utc,
-            capability_bits: cache.capability_bits,
-        };
-        let ext_12_5 = CacheExtensionV12_5 { column_stats };
-        DbCacheVersioned::V12_5(
-            Box::new(cache),
-            ext_12_1,
-            ext_12_2,
-            ext_12_3,
-            ext_12_4,
-            ext_12_5,
-        )
+        DbCacheVersioned::V13(Box::new(cache))
     }
 
     /// Returns the numeric schema-cache format version tag for this serialized payload.
@@ -445,225 +305,58 @@ impl DbCacheVersioned {
             DbCacheVersioned::V2 => 2,
             DbCacheVersioned::V3 => 3,
             DbCacheVersioned::V4 => 4,
-            DbCacheVersioned::V5(_) => 5,
-            DbCacheVersioned::V6(_) => 6,
-            DbCacheVersioned::V7(_) => 7,
-            DbCacheVersioned::V8(_) => 8,
-            DbCacheVersioned::V9(_) => 9,
-            DbCacheVersioned::V10(_) => 10,
-            DbCacheVersioned::V11(_) => 11,
-            DbCacheVersioned::V12(_)
-            | DbCacheVersioned::V12_1(_, _)
-            | DbCacheVersioned::V12_2(_, _, _)
-            | DbCacheVersioned::V12_3(_, _, _, _)
-            | DbCacheVersioned::V12_4(_, _, _, _, _)
-            | DbCacheVersioned::V12_5(_, _, _, _, _, _) => 12,
+            DbCacheVersioned::V5 => 5,
+            DbCacheVersioned::V6 => 6,
+            DbCacheVersioned::V7 => 7,
+            DbCacheVersioned::V8 => 8,
+            DbCacheVersioned::V9 => 9,
+            DbCacheVersioned::V10 => 10,
+            DbCacheVersioned::V11 => 11,
+            DbCacheVersioned::V12
+            | DbCacheVersioned::V12_1
+            | DbCacheVersioned::V12_2
+            | DbCacheVersioned::V12_3
+            | DbCacheVersioned::V12_4
+            | DbCacheVersioned::V12_5 => 12,
+            DbCacheVersioned::V13(_) => 13,
         }
     }
 
     pub(crate) fn minor_version(&self) -> u32 {
         match self {
-            DbCacheVersioned::V12_1(_, _) => 1,
-            DbCacheVersioned::V12_2(_, _, _) => 2,
-            DbCacheVersioned::V12_3(_, _, _, _) => 3,
-            DbCacheVersioned::V12_4(_, _, _, _, _) => 4,
-            DbCacheVersioned::V12_5(_, _, _, _, _, _) => 5,
+            DbCacheVersioned::V12_1 => 1,
+            DbCacheVersioned::V12_2 => 2,
+            DbCacheVersioned::V12_3 => 3,
+            DbCacheVersioned::V12_4 => 4,
+            DbCacheVersioned::V12_5 => 5,
             _ => 0,
         }
     }
 
-    fn apply_ext_12_1(c: &mut DbCache, ext: CacheExtensionV12_1) -> Result<(), String> {
-        if let Some(casts) = c.casts.as_mut() {
-            casts.validate_and_hydrate_extension_entries(ext.casts)?;
-        } else if !ext.casts.is_empty() {
-            return Err(
-                "cache extension carries cast entries without a base cast catalogue".to_string(),
-            );
-        }
-        c.routine_dependencies = ext.routine_dependencies;
-        c.routine_dependencies_complete = true;
-        for (id, meta) in ext.routine_metadata {
-            let Some(func) = c.functions.get_mut(&id) else {
-                return Err(format!(
-                    "cache routine metadata references missing routine '{id}'"
-                ));
-            };
-            if let Some(ref owner) = meta.owner
-                && (!owner.schema.is_empty() || owner.name.trim().is_empty())
-            {
-                return Err(format!(
-                    "cache routine metadata for '{id}' has invalid owner identity"
-                ));
-            }
-            if meta
-                .dependent_extensions
-                .iter()
-                .any(|ext_name| ext_name.trim().is_empty())
-            {
-                return Err(format!(
-                    "cache routine metadata for '{id}' has an empty extension name"
-                ));
-            }
-            if let Some(ref support) = meta.support_function
-                && (support.schema.trim().is_empty()
-                    || support.name.trim().is_empty()
-                    || support.inferred_schema)
-            {
-                return Err(format!(
-                    "cache routine metadata for '{id}' has invalid support function identity"
-                ));
-            }
-            func.owner = meta.owner;
-            func.dependent_extensions = meta.dependent_extensions;
-            func.support_function = meta.support_function;
-        }
-        for (stats_id, owner) in ext.statistics_owners {
-            if !owner.schema.is_empty() || owner.name.trim().is_empty() {
-                return Err(format!(
-                    "cache statistics owner for '{stats_id}' has invalid owner identity"
-                ));
-            }
-            let Some(stat) = c
-                .relations
-                .values_mut()
-                .find_map(|rel| rel.extended_statistics.get_mut(&stats_id))
-            else {
-                return Err(format!(
-                    "cache statistics owner references missing statistics object '{stats_id}'"
-                ));
-            };
-            stat.owner = Some(owner);
-        }
-        for (stats_id, routines) in &ext.statistics_routines {
-            if !c
-                .relations
-                .values()
-                .any(|rel| rel.extended_statistics.contains_key(stats_id))
-            {
-                return Err(format!(
-                    "cache statistics routine dependency references missing statistics object '{stats_id}'"
-                ));
-            }
-            if routines.iter().any(|r| {
-                r.schema.trim().is_empty() || r.name.trim().is_empty() || r.inferred_schema
-            }) {
-                return Err(format!(
-                    "cache statistics routine dependency for '{stats_id}' has invalid routine identity"
-                ));
-            }
-        }
-        c.statistics_routines = ext.statistics_routines;
-        Ok(())
-    }
-
-    /// Upgrades a versioned cache payload into the current [`DbCache`] structure or rejects retired cache versions.
-    fn apply_ext_12_2(c: &mut DbCache, ext_12_2: CacheExtensionV12_2) {
-        for (table_id, fks) in ext_12_2.on_delete_cascade_fks {
-            if let Some(rel) = c.relations.get_mut(&table_id) {
-                rel.on_delete_cascade_fks.extend(fks);
-            }
-        }
-        for (table_id, fks) in ext_12_2.on_update_cascade_fks {
-            if let Some(rel) = c.relations.get_mut(&table_id) {
-                rel.on_update_cascade_fks.extend(fks);
-            }
-        }
-        for (table_id, commands) in ext_12_2.policy_commands {
-            if let Some(rel) = c.relations.get_mut(&table_id) {
-                rel.policy_commands.extend(commands);
-            }
-        }
-        c.trigger_timing_events = ext_12_2.trigger_timing_events;
-        c.database_default_tablespace = ext_12_2.database_default_tablespace;
-    }
-
-    fn apply_ext_12_3(c: &mut DbCache, ext_12_3: CacheExtensionV12_3) {
-        for (table_id, pol_cols) in ext_12_3.policy_columns {
-            if let Some(rel) = c.relations.get_mut(&table_id) {
-                for (pol, cols) in pol_cols {
-                    rel.policy_columns.entry(pol).or_default().extend(cols);
-                }
-            }
-        }
-    }
-
-    fn apply_ext_12_4(c: &mut DbCache, ext_12_4: CacheExtensionV12_4) {
-        c.publication_rel_columns = ext_12_4.publication_rel_columns;
-        c.logical_replication_slots = ext_12_4.logical_replication_slots;
-        c.subscription_relations = ext_12_4.subscription_relations;
-        c.server_timezone_is_utc = ext_12_4.server_timezone_is_utc;
-        c.capability_bits = ext_12_4.capability_bits;
-    }
-
-    fn apply_ext_12_5(c: &mut DbCache, ext_12_5: CacheExtensionV12_5) -> Result<(), String> {
-        for ((rel_id, col_name), stats) in ext_12_5.column_stats {
-            let Some(rel) = c.relations.get_mut(&rel_id) else {
-                return Err(format!(
-                    "column_stats references unknown relation '{}'",
-                    rel_id
-                ));
-            };
-            rel.column_stats.insert(col_name, stats);
-        }
-        Ok(())
-    }
-
+    /// Validates and unwraps the current cache payload or rejects retired cache versions.
     pub(crate) fn into_cache(self) -> Result<DbCache, String> {
         match self {
             DbCacheVersioned::V1
             | DbCacheVersioned::V2
             | DbCacheVersioned::V3
             | DbCacheVersioned::V4
-            | DbCacheVersioned::V5(_)
-            | DbCacheVersioned::V6(_)
-            | DbCacheVersioned::V7(_)
-            | DbCacheVersioned::V8(_)
-            | DbCacheVersioned::V9(_)
-            | DbCacheVersioned::V10(_)
-            | DbCacheVersioned::V11(_) => Err(
+            | DbCacheVersioned::V5
+            | DbCacheVersioned::V6
+            | DbCacheVersioned::V7
+            | DbCacheVersioned::V8
+            | DbCacheVersioned::V9
+            | DbCacheVersioned::V10
+            | DbCacheVersioned::V11
+            | DbCacheVersioned::V12
+            | DbCacheVersioned::V12_1
+            | DbCacheVersioned::V12_2
+            | DbCacheVersioned::V12_3
+            | DbCacheVersioned::V12_4
+            | DbCacheVersioned::V12_5 => Err(
                 "This cache format is unsupported. Run `safe-migrate sync` to rebuild it."
                     .to_string(),
             ),
-            DbCacheVersioned::V12(mut c) => {
-                if let Some(casts) = c.casts.as_mut() {
-                    casts.clear_full_cast_coverage();
-                }
-                c.routine_dependencies_complete = false;
-                c.validate_semantics()?;
-                Ok(*c)
-            }
-            DbCacheVersioned::V12_1(mut c, ext) => {
-                Self::apply_ext_12_1(&mut c, ext)?;
-                c.validate_semantics()?;
-                Ok(*c)
-            }
-            DbCacheVersioned::V12_2(mut c, ext_12_1, ext_12_2) => {
-                Self::apply_ext_12_1(&mut c, ext_12_1)?;
-                Self::apply_ext_12_2(&mut c, ext_12_2);
-                c.validate_semantics()?;
-                Ok(*c)
-            }
-            DbCacheVersioned::V12_3(mut c, ext_12_1, ext_12_2, ext_12_3) => {
-                Self::apply_ext_12_1(&mut c, ext_12_1)?;
-                Self::apply_ext_12_2(&mut c, ext_12_2);
-                Self::apply_ext_12_3(&mut c, ext_12_3);
-                c.validate_semantics()?;
-                Ok(*c)
-            }
-            DbCacheVersioned::V12_4(mut c, ext_12_1, ext_12_2, ext_12_3, ext_12_4) => {
-                Self::apply_ext_12_1(&mut c, ext_12_1)?;
-                Self::apply_ext_12_2(&mut c, ext_12_2);
-                Self::apply_ext_12_3(&mut c, ext_12_3);
-                Self::apply_ext_12_4(&mut c, ext_12_4);
-                c.validate_semantics()?;
-                Ok(*c)
-            }
-            DbCacheVersioned::V12_5(mut c, ext_12_1, ext_12_2, ext_12_3, ext_12_4, ext_12_5) => {
-                Self::apply_ext_12_1(&mut c, ext_12_1)?;
-                Self::apply_ext_12_2(&mut c, ext_12_2);
-                Self::apply_ext_12_3(&mut c, ext_12_3);
-                Self::apply_ext_12_4(&mut c, ext_12_4);
-                Self::apply_ext_12_5(&mut c, ext_12_5)?;
+            DbCacheVersioned::V13(c) => {
                 c.validate_semantics()?;
                 Ok(*c)
             }

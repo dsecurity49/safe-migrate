@@ -52,6 +52,19 @@ fn every_legacy_cache_variant_is_rejected_generically() {
         (DbCacheVersioned::V2, 2),
         (DbCacheVersioned::V3, 3),
         (DbCacheVersioned::V4, 4),
+        (DbCacheVersioned::V5, 5),
+        (DbCacheVersioned::V6, 6),
+        (DbCacheVersioned::V7, 7),
+        (DbCacheVersioned::V8, 8),
+        (DbCacheVersioned::V9, 9),
+        (DbCacheVersioned::V10, 10),
+        (DbCacheVersioned::V11, 11),
+        (DbCacheVersioned::V12, 12),
+        (DbCacheVersioned::V12_1, 12),
+        (DbCacheVersioned::V12_2, 12),
+        (DbCacheVersioned::V12_3, 12),
+        (DbCacheVersioned::V12_4, 12),
+        (DbCacheVersioned::V12_5, 12),
     ] {
         assert_eq!(versioned.format_version(), expected_version);
         assert_eq!(
@@ -59,33 +72,23 @@ fn every_legacy_cache_variant_is_rejected_generically() {
             "This cache format is unsupported. Run `safe-migrate sync` to rebuild it."
         );
     }
-    let v5 = DbCacheVersioned::V5(Box::default());
-    assert_eq!(v5.format_version(), 5);
-    assert_eq!(
-        v5.into_cache().unwrap_err(),
-        "This cache format is unsupported. Run `safe-migrate sync` to rebuild it."
-    );
-    let v6 = DbCacheVersioned::V6(Box::default());
-    assert_eq!(v6.format_version(), 6);
-    assert_eq!(
-        v6.into_cache().unwrap_err(),
-        "This cache format is unsupported. Run `safe-migrate sync` to rebuild it."
-    );
 }
 
 #[test]
-fn current_cache_format_is_v12() {
-    assert_eq!(CACHE_FORMAT_VERSION, 12);
-    assert_eq!(DbCacheVersioned::V12(Box::default()).format_version(), 12);
-    assert_eq!(CACHE_MAGIC, b"SMCACHE12");
+fn current_cache_format_is_v13() {
+    assert_eq!(CACHE_FORMAT_VERSION, 13);
+    assert_eq!(DbCacheVersioned::V13(Box::default()).format_version(), 13);
+    assert_eq!(DbCacheVersioned::V13(Box::default()).minor_version(), 0);
+    assert_eq!(CACHE_MAGIC, b"SMCACHE13");
 }
 
 #[test]
 fn legacy_cache_versions_are_rejected_before_validation() {
-    assert!(DbCacheVersioned::V9(Box::default()).into_cache().is_err());
-    let v11 = DbCacheVersioned::V11(Box::default());
-    assert_eq!(v11.format_version(), 11);
-    assert!(v11.into_cache().is_err());
+    assert!(DbCacheVersioned::V9.into_cache().is_err());
+    assert_eq!(DbCacheVersioned::V11.format_version(), 11);
+    assert!(DbCacheVersioned::V11.into_cache().is_err());
+    assert_eq!(DbCacheVersioned::V12_5.format_version(), 12);
+    assert!(DbCacheVersioned::V12_5.into_cache().is_err());
     assert!(DbCacheVersioned::V1.into_cache().is_err());
 }
 
@@ -260,9 +263,7 @@ fn current_cache_rejects_mismatched_embedded_identity() {
         },
     );
 
-    let error = DbCacheVersioned::V12(Box::new(cache))
-        .into_cache()
-        .unwrap_err();
+    let error = DbCacheVersioned::current(cache).into_cache().unwrap_err();
     assert!(error.contains("schema cache key 'app'"));
 }
 
@@ -271,9 +272,7 @@ fn current_cache_rejects_mismatched_schema_coverage() {
     let mut cache = synced_cache();
     cache.metadata.schemas = Some(vec!["app".to_string()]);
 
-    let error = DbCacheVersioned::V12(Box::new(cache))
-        .into_cache()
-        .unwrap_err();
+    let error = DbCacheVersioned::current(cache).into_cache().unwrap_err();
     assert!(error.contains("schema coverage disagrees"));
 }
 
@@ -808,9 +807,7 @@ fn current_cache_rejects_malformed_publication_scope_metadata() {
         },
     );
 
-    let error = DbCacheVersioned::V12(Box::new(cache))
-        .into_cache()
-        .unwrap_err();
+    let error = DbCacheVersioned::current(cache).into_cache().unwrap_err();
     assert!(error.contains("empty or duplicate table column"));
 }
 
@@ -844,9 +841,7 @@ fn current_cache_rejects_subscription_owner_outside_role_catalog() {
         },
     );
 
-    let error = DbCacheVersioned::V12(Box::new(cache))
-        .into_cache()
-        .unwrap_err();
+    let error = DbCacheVersioned::current(cache).into_cache().unwrap_err();
     assert!(error.contains("owner 'missing_owner' is absent"));
 }
 
@@ -1171,9 +1166,7 @@ fn current_cache_rejects_dangling_index_relationship() {
         is_immediate: true,
     });
 
-    let error = DbCacheVersioned::V12(Box::new(cache))
-        .into_cache()
-        .unwrap_err();
+    let error = DbCacheVersioned::current(cache).into_cache().unwrap_err();
     assert!(error.contains("references missing relation 'public.items'"));
 }
 
@@ -1203,9 +1196,7 @@ fn current_cache_rejects_index_in_a_different_schema_than_relation() {
         is_immediate: true,
     });
 
-    let error = DbCacheVersioned::V12(Box::new(cache))
-        .into_cache()
-        .unwrap_err();
+    let error = DbCacheVersioned::current(cache).into_cache().unwrap_err();
     assert!(error.contains("must be in the same schema as indexed relation"));
 }
 
@@ -1237,9 +1228,7 @@ fn current_cache_rejects_index_colliding_with_relation_namespace_object() {
         is_immediate: true,
     });
 
-    let error = DbCacheVersioned::V12(Box::new(cache))
-        .into_cache()
-        .unwrap_err();
+    let error = DbCacheVersioned::current(cache).into_cache().unwrap_err();
     assert!(error.contains("collides with another relation-namespace object"));
 }
 
@@ -1264,9 +1253,7 @@ fn current_cache_rejects_sequence_colliding_with_relation_namespace_object() {
         },
     );
 
-    let error = DbCacheVersioned::V12(Box::new(cache))
-        .into_cache()
-        .unwrap_err();
+    let error = DbCacheVersioned::current(cache).into_cache().unwrap_err();
     assert!(error.contains("collides with another relation-namespace object"));
 }
 
@@ -1284,9 +1271,7 @@ fn current_cache_rejects_trigger_in_a_different_schema_than_table() {
         enabled_mode: TriggerEnableMode::Origin,
     });
 
-    let error = DbCacheVersioned::V12(Box::new(cache))
-        .into_cache()
-        .unwrap_err();
+    let error = DbCacheVersioned::current(cache).into_cache().unwrap_err();
     assert!(error.contains("must be in the same schema as trigger table"));
 }
 
@@ -1346,9 +1331,7 @@ fn current_cache_validates_stable_direct_inheritance() {
     );
 
     cache.inheritances[0].detach_pending = true;
-    let error = DbCacheVersioned::V12(Box::new(cache))
-        .into_cache()
-        .unwrap_err();
+    let error = DbCacheVersioned::current(cache).into_cache().unwrap_err();
     assert!(error.contains("pending detach requires"));
 }
 
@@ -1632,66 +1615,23 @@ fn v12_0_and_v12_1_caches_coexist_under_major_v12_while_older_versions_fail() {
 
     let config = bincode::config::standard().with_variable_int_encoding();
 
-    // 1. V12.0 cache (legacy 12.0 layout without CacheExtensionV12_1) still decodes and validates!
-    let v12_0 = DbCacheVersioned::V12(Box::new(cache.clone()));
-    assert_eq!(v12_0.format_version(), 12);
-    assert_eq!(v12_0.minor_version(), 0);
-    let bytes_12_0 = bincode::serde::encode_to_vec(&v12_0, config).unwrap();
-    let decoded_12_0: DbCacheVersioned = bincode::serde::decode_from_slice(&bytes_12_0, config)
+    // V13 preserves full typed CastEntry records natively in CastCatalogue.
+    let v13 = DbCacheVersioned::current(cache);
+    assert_eq!(v13.format_version(), 13);
+    assert_eq!(v13.minor_version(), 0);
+    let bytes_13 = bincode::serde::encode_to_vec(&v13, config).unwrap();
+    let decoded_13: DbCacheVersioned = bincode::serde::decode_from_slice(&bytes_13, config)
         .unwrap()
         .0;
-    assert_eq!(decoded_12_0.format_version(), 12);
-    assert_eq!(decoded_12_0.minor_version(), 0);
-    let hydrated_12_0 = decoded_12_0
-        .into_cache()
-        .expect("V12.0 must remain supported");
-    let casts_12_0 = hydrated_12_0.casts.as_ref().unwrap();
-    assert!(casts_12_0.coerces_implicitly("smallint", "integer"));
-    assert!(
-        !casts_12_0.has_full_cast_coverage(),
-        "V12.0 cache must report partial (implicit-only) cast coverage"
-    );
-
-    // 2. V12.1 cache (5-field CacheExtensionV12_1) decodes cleanly!
-    let v12_1 = DbCacheVersioned::V12_1(
-        Box::new(cache.clone()),
-        CacheExtensionV12_1 {
-            casts: cache
-                .casts
-                .as_ref()
-                .map(|c| c.entries())
-                .unwrap_or_default(),
-            ..Default::default()
-        },
-    );
-    assert_eq!(v12_1.format_version(), 12);
-    assert_eq!(v12_1.minor_version(), 1);
-    let bytes_12_1 = bincode::serde::encode_to_vec(&v12_1, config).unwrap();
-    let decoded_12_1: DbCacheVersioned = bincode::serde::decode_from_slice(&bytes_12_1, config)
-        .unwrap()
-        .0;
-    assert_eq!(decoded_12_1.format_version(), 12);
-    assert_eq!(decoded_12_1.minor_version(), 1);
-    assert!(decoded_12_1.into_cache().is_ok());
-
-    // 3. V12.2 cache (written by DbCacheVersioned::current) preserves full typed CastEntry records and V12.2 extensions!
-    let v12_1 = DbCacheVersioned::current(cache);
-    assert_eq!(v12_1.format_version(), 12);
-    assert_eq!(v12_1.minor_version(), 5);
-    let bytes_12_1 = bincode::serde::encode_to_vec(&v12_1, config).unwrap();
-    let decoded_12_1: DbCacheVersioned = bincode::serde::decode_from_slice(&bytes_12_1, config)
-        .unwrap()
-        .0;
-    assert_eq!(decoded_12_1.format_version(), 12);
-    assert_eq!(decoded_12_1.minor_version(), 5);
-    let hydrated_12_1 = decoded_12_1
-        .into_cache()
-        .expect("V12.1 must decode cleanly");
-    let hydrated_casts = hydrated_12_1.casts.as_ref().unwrap();
+    assert_eq!(decoded_13.format_version(), 13);
+    assert_eq!(decoded_13.minor_version(), 0);
+    let hydrated_13 = decoded_13.into_cache().expect("V13 must decode cleanly");
+    let hydrated_casts = hydrated_13.casts.as_ref().unwrap();
+    assert!(hydrated_casts.coerces_implicitly("smallint", "integer"));
     assert!(hydrated_casts.has_cast("public.src_t", "public.dst_t"));
     assert!(
         hydrated_casts.has_full_cast_coverage(),
-        "V12.1 cache must report full cast coverage"
+        "V13 cache must report full cast coverage"
     );
     assert_eq!(
         hydrated_casts.casts_using_function(&func_id),
@@ -1723,30 +1663,20 @@ fn v12_1_validates_extension_casts_against_base_implicit_map_and_preserves_routi
             .has_full_cast_coverage()
     );
 
-    // C2: extension record claiming Implicit when base implicit map disagrees must fail validation
-    let mut mismatched = synced_cache();
-    mismatched.casts = Some(CastCatalogue::from_entries(vec![CastEntry {
+    // C2: cast entry with invalid cast function identity must fail validation
+    let mut bad_fn_cast = synced_cache();
+    bad_fn_cast.casts = Some(CastCatalogue::from_entries(vec![CastEntry {
         source: "smallint".to_string(),
         target: "integer".to_string(),
-        context: CastContextFact::Implicit,
-        method: CastEntryMethod::WithoutFunction,
+        context: CastContextFact::Explicit,
+        method: CastEntryMethod::WithFunction(Some(ObjectId::new("", "bad_fn"))),
     }]));
-    let bad_ext = CacheExtensionV12_1 {
-        casts: vec![CastEntry {
-            source: "smallint".to_string(),
-            target: "integer".to_string(),
-            context: CastContextFact::Explicit,
-            method: CastEntryMethod::WithoutFunction,
-        }],
-        routine_dependencies: Vec::new(),
-        ..Default::default()
-    };
-    let err = DbCacheVersioned::V12_1(Box::new(mismatched), bad_ext)
+    let err = DbCacheVersioned::current(bad_fn_cast)
         .into_cache()
         .unwrap_err();
     assert!(
-        err.contains("disagrees with base implicit cast"),
-        "expected C2 disagreement error, got: {err}"
+        err.contains("invalid cast function identity"),
+        "expected invalid cast function identity error, got: {err}"
     );
 
     // F4: routine_dependencies round-trip through CacheExtensionV12_1
@@ -1839,8 +1769,8 @@ fn v12_4_extension_roundtrips_replication_metadata_and_server_timezone() {
         | CAPABILITY_SERVER_TIMEZONE;
 
     let versioned = DbCacheVersioned::current(cache);
-    assert_eq!(versioned.format_version(), 12);
-    assert_eq!(versioned.minor_version(), 5);
+    assert_eq!(versioned.format_version(), 13);
+    assert_eq!(versioned.minor_version(), 0);
     let config = bincode::config::standard().with_variable_int_encoding();
     let bytes = bincode::serde::encode_to_vec(&versioned, config).unwrap();
     let decoded: DbCacheVersioned = bincode::serde::decode_from_slice(&bytes, config).unwrap().0;
@@ -2028,36 +1958,6 @@ fn v12_4_validation_enforces_cross_refs_uniqueness_enums_and_capability_bits() {
 }
 
 #[test]
-fn v12_2_and_v12_3_caches_roundtrip_without_v12_4_capabilities() {
-    let config = bincode::config::standard().with_variable_int_encoding();
-
-    let v12_2 = DbCacheVersioned::V12_2(
-        Box::new(synced_cache()),
-        CacheExtensionV12_1::default(),
-        CacheExtensionV12_2::default(),
-    );
-    assert_eq!(v12_2.minor_version(), 2);
-    let bytes = bincode::serde::encode_to_vec(&v12_2, config).unwrap();
-    let decoded: DbCacheVersioned = bincode::serde::decode_from_slice(&bytes, config).unwrap().0;
-    let hydrated = decoded.into_cache().unwrap();
-    assert_eq!(hydrated.capability_bits, 0);
-    assert!(hydrated.server_timezone_is_utc.is_none());
-
-    let v12_3 = DbCacheVersioned::V12_3(
-        Box::new(synced_cache()),
-        CacheExtensionV12_1::default(),
-        CacheExtensionV12_2::default(),
-        CacheExtensionV12_3::default(),
-    );
-    assert_eq!(v12_3.minor_version(), 3);
-    let bytes = bincode::serde::encode_to_vec(&v12_3, config).unwrap();
-    let decoded: DbCacheVersioned = bincode::serde::decode_from_slice(&bytes, config).unwrap().0;
-    let hydrated = decoded.into_cache().unwrap();
-    assert_eq!(hydrated.capability_bits, 0);
-    assert!(hydrated.logical_replication_slots.is_empty());
-}
-
-#[test]
 fn utc_timezone_detector_covers_pg_14_to_18_fixed_utc_forms() {
     use crate::_internal::ast::visitor::AstVisitor;
     for tz in [
@@ -2105,34 +2005,6 @@ fn utc_timezone_detector_covers_pg_14_to_18_fixed_utc_forms() {
 }
 
 #[test]
-fn v12_4_wire_payload_decodes_cleanly_alongside_v12_5() {
-    let mut cache = synced_cache();
-    cache.server_timezone_is_utc = Some(true);
-    cache.capability_bits = CAPABILITY_SERVER_TIMEZONE;
-    let v12_4 = DbCacheVersioned::V12_4(
-        Box::new(cache),
-        CacheExtensionV12_1::default(),
-        CacheExtensionV12_2::default(),
-        CacheExtensionV12_3::default(),
-        CacheExtensionV12_4 {
-            server_timezone_is_utc: Some(true),
-            capability_bits: CAPABILITY_SERVER_TIMEZONE,
-            ..Default::default()
-        },
-    );
-    assert_eq!(v12_4.format_version(), 12);
-    assert_eq!(v12_4.minor_version(), 4);
-    let config = bincode::config::standard().with_variable_int_encoding();
-    let bytes = bincode::serde::encode_to_vec(&v12_4, config).unwrap();
-    let decoded: DbCacheVersioned = bincode::serde::decode_from_slice(&bytes, config).unwrap().0;
-    assert_eq!(decoded.minor_version(), 4);
-    let hydrated = decoded
-        .into_cache()
-        .expect("V12.4 wire payload must decode");
-    assert_eq!(hydrated.server_timezone_is_utc, Some(true));
-}
-
-#[test]
 fn v12_5_column_stats_roundtrip_and_validation() {
     use crate::_internal::model::column::{Column, ColumnStatsCache};
     let mut cache = synced_cache();
@@ -2167,11 +2039,12 @@ fn v12_5_column_stats_roundtrip_and_validation() {
     cache.capability_bits |= CAPABILITY_COLUMN_STATS;
 
     let versioned = DbCacheVersioned::current(cache.clone());
-    assert_eq!(versioned.minor_version(), 5);
+    assert_eq!(versioned.format_version(), 13);
+    assert_eq!(versioned.minor_version(), 0);
     let config = bincode::config::standard().with_variable_int_encoding();
     let bytes = bincode::serde::encode_to_vec(&versioned, config).unwrap();
     let decoded: DbCacheVersioned = bincode::serde::decode_from_slice(&bytes, config).unwrap().0;
-    let hydrated = decoded.into_cache().expect("V12.5 must decode cleanly");
+    let hydrated = decoded.into_cache().expect("V13 must decode cleanly");
     let stats = hydrated
         .relations
         .get(&rel_id)
@@ -2226,27 +2099,189 @@ fn v12_5_column_stats_roundtrip_and_validation() {
             .contains("mismatched MCV")
     );
 
-    // Unknown relation in CacheExtensionV12_5 must fail decode.
-    let mut ext_12_5 = CacheExtensionV12_5::default();
-    ext_12_5.column_stats.insert(
-        (ObjectId::new("public", "ghost"), "id".to_string()),
-        ColumnStatsCache {
-            null_frac: Some(0.0),
-            ..Default::default()
-        },
-    );
-    let bad_v12_5 = DbCacheVersioned::V12_5(
-        Box::new(synced_cache()),
-        CacheExtensionV12_1::default(),
-        CacheExtensionV12_2::default(),
-        CacheExtensionV12_3::default(),
-        CacheExtensionV12_4::default(),
-        ext_12_5,
-    );
+    // Negative zero (-0.0_f32) must be rejected by validation and normalized by canonicalize().
+    let mut neg_zero = cache.clone();
+    let neg_stats = neg_zero
+        .relations
+        .get_mut(&rel_id)
+        .unwrap()
+        .column_stats
+        .get_mut("id")
+        .unwrap();
+    neg_stats.null_frac = Some(-0.0_f32);
     assert!(
-        bad_v12_5
-            .into_cache()
+        neg_zero
+            .validate_semantics()
             .unwrap_err()
-            .contains("unknown relation")
+            .contains("null_frac")
+    );
+    neg_zero
+        .relations
+        .get_mut(&rel_id)
+        .unwrap()
+        .column_stats
+        .get_mut("id")
+        .unwrap()
+        .canonicalize();
+    assert!(neg_zero.validate_semantics().is_ok());
+
+    let mut neg_mcv = cache.clone();
+    neg_mcv
+        .relations
+        .get_mut(&rel_id)
+        .unwrap()
+        .column_stats
+        .get_mut("id")
+        .unwrap()
+        .most_common_freqs = vec![-0.0_f32];
+    assert!(
+        neg_mcv
+            .validate_semantics()
+            .unwrap_err()
+            .contains("MCV frequency")
+    );
+
+    // Unknown column in column_stats must fail validation.
+    let mut unknown_col = cache.clone();
+    unknown_col
+        .relations
+        .get_mut(&rel_id)
+        .unwrap()
+        .column_stats
+        .insert(
+            "ghost_col".to_string(),
+            ColumnStatsCache {
+                null_frac: Some(0.0),
+                ..Default::default()
+            },
+        );
+    assert!(
+        unknown_col
+            .validate_semantics()
+            .unwrap_err()
+            .contains("unknown column")
+    );
+}
+
+#[test]
+fn v13_wire_serialization_is_byte_deterministic_across_roundtrips() {
+    use crate::_internal::model::column::{Column, ColumnStatsCache};
+    use crate::_internal::model::relation::Privilege;
+
+    let mut cache = synced_cache();
+    cache.capability_bits = CAPABILITY_COLUMN_STATS | CAPABILITY_SERVER_TIMEZONE;
+    cache.server_timezone_is_utc = Some(true);
+    let postgres = ObjectId::new("", "postgres");
+    let role_a = ObjectId::new("", "role_a");
+    let role_b = ObjectId::new("", "role_b");
+    for role in [&postgres, &role_a, &role_b] {
+        cache.roles.insert(
+            role.clone(),
+            RoleState {
+                id: role.clone(),
+                is_superuser: false,
+                can_login: true,
+                inherits: true,
+                member_of: Vec::new(),
+                can_administer_membership: Vec::new(),
+                can_inherit_from: Vec::new(),
+                can_set_role_to: Vec::new(),
+            },
+        );
+    }
+
+    for table_name in ["zeta", "alpha", "mu", "beta"] {
+        let rel_id = ObjectId::new("public", table_name);
+        let mut rel = RelationState::new(
+            rel_id.clone(),
+            ObjectId::new("", "postgres"),
+            0,
+            Some(500),
+            RelationKind::Table,
+            crate::_internal::model::relation::Persistence::Permanent,
+            0,
+        );
+        rel.columns.push(Column::migration_created(
+            "id".to_string(),
+            Some("bigint".to_string()),
+            false,
+            None,
+        ));
+        rel.columns_complete = true;
+        rel.triggers.insert("trg_z".to_string());
+        rel.triggers.insert("trg_a".to_string());
+        rel.policies.insert("pol_b".to_string());
+        rel.policies.insert("pol_a".to_string());
+        rel.on_delete_cascade_fks.insert("fk_b".to_string());
+        rel.on_delete_cascade_fks.insert("fk_a".to_string());
+        rel.privileges.grant(
+            role_a.clone(),
+            [Privilege::Select, Privilege::Insert, Privilege::Update]
+                .into_iter()
+                .collect(),
+        );
+        rel.privileges.grant(
+            role_b.clone(),
+            [Privilege::Delete, Privilege::Select].into_iter().collect(),
+        );
+        rel.column_stats.insert(
+            "id".to_string(),
+            ColumnStatsCache {
+                null_frac: Some(0.0),
+                n_distinct: Some(-1.0),
+                most_common_vals: vec!["1".to_string()],
+                most_common_freqs: vec![0.1],
+                histogram_bounds: vec!["1".to_string(), "500".to_string()],
+            },
+        );
+        cache.relations.insert(rel_id, rel);
+    }
+
+    let config = bincode::config::standard().with_variable_int_encoding();
+    let encoded_first =
+        bincode::serde::encode_to_vec(DbCacheVersioned::current(cache), config).unwrap();
+    for _ in 0..8 {
+        let decoded: DbCacheVersioned = bincode::serde::decode_from_slice(&encoded_first, config)
+            .unwrap()
+            .0;
+        let hydrated = decoded.into_cache().expect("V13 roundtrip must validate");
+        let reencoded =
+            bincode::serde::encode_to_vec(DbCacheVersioned::current(hydrated), config).unwrap();
+        assert_eq!(
+            encoded_first, reencoded,
+            "V13 wire encoding must be byte-identical across HashMap/HashSet re-hydrations"
+        );
+    }
+}
+
+#[test]
+fn adversarial_bincode_payloads_fail_closed_under_decode_limit() {
+    let config = bincode::config::standard()
+        .with_variable_int_encoding()
+        .with_limit::<{ 1024 * 1024 }>();
+
+    // 1. Truncated payload mid-struct
+    let valid =
+        bincode::serde::encode_to_vec(DbCacheVersioned::current(synced_cache()), config).unwrap();
+    let truncated = &valid[..valid.len() / 2];
+    assert!(
+        bincode::serde::decode_from_slice::<DbCacheVersioned, _>(truncated, config).is_err(),
+        "truncated V13 payload must fail decode"
+    );
+
+    // 2. Oversized varint length prefix (OOM / allocation bomb attempt)
+    let mut bomb = valid[..1].to_vec();
+    bomb.push(253); // bincode varint marker for u64
+    bomb.extend_from_slice(&(u64::MAX / 2).to_le_bytes());
+    assert!(
+        bincode::serde::decode_from_slice::<DbCacheVersioned, _>(&bomb, config).is_err(),
+        "oversized varint length must fail closed under decode limit"
+    );
+
+    // 3. Unknown future enum discriminant
+    let unknown_variant = vec![250u8, 0, 0, 0];
+    assert!(
+        bincode::serde::decode_from_slice::<DbCacheVersioned, _>(&unknown_variant, config).is_err(),
+        "unknown enum discriminant must fail decode"
     );
 }

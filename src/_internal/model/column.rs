@@ -21,6 +21,10 @@ pub(crate) struct ColumnStatsCache {
     pub histogram_bounds: Vec<String>,
 }
 
+fn canonicalize_f32(value: f32) -> f32 {
+    if value == 0.0 { 0.0 } else { value }
+}
+
 impl ColumnStatsCache {
     pub(crate) fn is_empty(&self) -> bool {
         self.null_frac.is_none()
@@ -28,6 +32,19 @@ impl ColumnStatsCache {
             && self.most_common_vals.is_empty()
             && self.most_common_freqs.is_empty()
             && self.histogram_bounds.is_empty()
+    }
+
+    /// Normalize IEEE 754 `-0.0` to `+0.0` so serialized stats bytes stay deterministic.
+    pub(crate) fn canonicalize(&mut self) {
+        if let Some(nf) = self.null_frac.as_mut() {
+            *nf = canonicalize_f32(*nf);
+        }
+        if let Some(nd) = self.n_distinct.as_mut() {
+            *nd = canonicalize_f32(*nd);
+        }
+        for freq in &mut self.most_common_freqs {
+            *freq = canonicalize_f32(*freq);
+        }
     }
 }
 
