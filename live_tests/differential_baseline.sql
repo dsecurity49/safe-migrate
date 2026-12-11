@@ -294,6 +294,9 @@ CREATE TABLE public.test_table (
 );
 CREATE PUBLICATION mypub FOR TABLE public.test_table;
 CREATE INDEX test_table_note_idx ON public.test_table (note);
+INSERT INTO public.test_table (id, name, note, category)
+SELECT g, 'name_' || g::text, 'note_' || g::text, 'cat_' || (g % 5)::text
+FROM generate_series(1001, 16000) AS g;
 
 CREATE TABLE public.child_table (
     id integer PRIMARY KEY,

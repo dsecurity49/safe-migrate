@@ -1,0 +1,287 @@
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use crate::_internal::analysis::state::AnalysisState;
+use crate::_internal::db::cache::{CACHE_MAGIC, DbCache, DbCacheVersioned};
+use crate::_internal::engine::engine::SafeMigrateEngine;
+use crate::_internal::report::violations::{Violation, ViolationTier};
+use crate::api::Config;
+
+#[derive(Debug, Default)]
+struct FixtureDirectives {
+    expect: Vec<(String, Option<ViolationTier>)>,
+    forbid: Vec<String>,
+    pg_min: Option<u32>,
+    pg_max: Option<u32>,
+}
+
+fn parse_tier(token: &str) -> Option<ViolationTier> {
+    match token {
+        "Tier1" | "tier1" => Some(ViolationTier::Tier1),
+        "Tier2" | "tier2" => Some(ViolationTier::Tier2),
+        "Tier3" | "tier3" => Some(ViolationTier::Tier3),
+        _ => None,
+    }
+}
+
+fn parse_pg_major(token: &str) -> Result<u32, String> {
+    let raw: u32 = token
+        .trim()
+        .parse()
+        .map_err(|_| format!("invalid PG version '{token}'"))?;
+    if raw < 100 { Ok(raw * 10_000) } else { Ok(raw) }
+}
+
+fn parse_directives(sql: &str) -> Result<FixtureDirectives, String> {
+    let mut directives = FixtureDirectives::default();
+    for line in sql.lines() {
+        let trimmed = line.trim();
+        let Some(comment) = trimmed.strip_prefix("--") else {
+            if !trimmed.is_empty() {
+                break;
+            }
+            continue;
+        };
+        let comment = comment.trim();
+        if let Some(rest) = comment.strip_prefix("expect:") {
+            let mut parts = rest.split_whitespace();
+            let rule_id = parts
+                .next()
+                .ok_or_else(|| "missing rule id after '-- expect:'".to_string())?;
+            let tier = match parts.next() {
+                Some(tok) => Some(
+                    parse_tier(tok)
+                        .ok_or_else(|| format!("invalid tier '{tok}' in '-- expect:'"))?,
+                ),
+                None => None,
+            };
+            directives.expect.push((rule_id.to_string(), tier));
+        } else if let Some(rest) = comment.strip_prefix("forbid:") {
+            for rule_id in rest.split_whitespace() {
+                directives.forbid.push(rule_id.to_string());
+            }
+        } else if let Some(rest) = comment.strip_prefix("pg-min:") {
+            directives.pg_min = Some(parse_pg_major(rest)?);
+        } else if let Some(rest) = comment.strip_prefix("pg-max:") {
+            directives.pg_max = Some(parse_pg_major(rest)?);
+        }
+    }
+    Ok(directives)
+}
+
+fn load_frozen_v13_cache(path: &Path) -> DbCache {
+    let raw = fs::read(path)
+        .unwrap_or_else(|err| panic!("failed to read frozen cache {}: {err}", path.display()));
+    let bytes = zstd::stream::decode_all(raw.as_slice()).unwrap_or_else(|err| {
+        panic!(
+            "failed to decompress frozen cache {}: {err}",
+            path.display()
+        )
+    });
+    let payload = bytes.strip_prefix(CACHE_MAGIC).unwrap_or_else(|| {
+        panic!(
+            "frozen cache {} does not start with V13 magic {:?}",
+            path.display(),
+            std::str::from_utf8(CACHE_MAGIC).unwrap_or("SMCACHE13")
+        )
+    });
+    let cfg = bincode::config::standard().with_variable_int_encoding();
+    let versioned: DbCacheVersioned = bincode::serde::decode_from_slice(payload, cfg)
+        .unwrap_or_else(|err| panic!("failed to decode frozen V13 cache: {err}"))
+        .0;
+    versioned
+        .into_cache()
+        .unwrap_or_else(|err| panic!("frozen V13 cache failed validation: {err}"))
+}
+
+fn rule_id_from_dir(dir_name: &str) -> String {
+    if let Some(rest) = dir_name.strip_prefix("rule_")
+        && let Some((_, rule_id)) = rest.split_once('_')
+    {
+        return rule_id.to_string();
+    }
+    dir_name.to_string()
+}
+
+fn sorted_sql_files(dir: &Path) -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = fs::read_dir(dir)
+        .unwrap_or_else(|err| panic!("failed to read {}: {err}", dir.display()))
+        .filter_map(|entry| {
+            let path = entry.ok()?.path();
+            if path.extension().and_then(|e| e.to_str()) == Some("sql") {
+                Some(path)
+            } else {
+                None
+            }
+        })
+        .collect();
+    files.sort();
+    files
+}
+
+fn validate_violation_contract(label: &str, violations: &[Violation], failures: &mut Vec<String>) {
+    for v in violations {
+        if v.rule_id.trim().is_empty() {
+            failures.push(format!("{label}: violation has empty rule_id"));
+        }
+        if v.reason.trim().is_empty() {
+            failures.push(format!("{label}: rule '{}' has empty reason", v.rule_id));
+        }
+        if v.recipe.trim().is_empty() {
+            failures.push(format!("{label}: rule '{}' has empty recipe", v.rule_id));
+        }
+    }
+}
+
+fn eval_pg_versions(directives: &FixtureDirectives, default_ver: u32) -> Vec<u32> {
+    if directives.pg_min.is_none() && directives.pg_max.is_none() {
+        return vec![default_ver];
+    }
+    let min_v = directives.pg_min.unwrap_or(140_000);
+    let max_v = directives.pg_max.unwrap_or(180_000);
+    let mut versions = Vec::new();
+    for major in 14u32..=18 {
+        let v = major * 10_000;
+        if v >= min_v && v <= max_v {
+            versions.push(v);
+        }
+    }
+    if versions.is_empty() {
+        versions.push(default_ver);
+    }
+    versions
+}
+
+#[test]
+fn offline_cached_fixture_corpus_matches_rule_contract() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("live_tests");
+    let cache_path = root.join(".safe-migrate.cache");
+    let baseline = load_frozen_v13_cache(&cache_path);
+    let default_pg_ver = baseline.pg_version_num.unwrap_or(160_000);
+    let engine = SafeMigrateEngine::new(Config::default());
+
+    let mut rule_dirs: Vec<PathBuf> = fs::read_dir(&root)
+        .expect("read live_tests/")
+        .filter_map(|entry| {
+            let path = entry.ok()?.path();
+            let name = path.file_name()?.to_str()?;
+            if path.is_dir() && name.starts_with("rule_") {
+                Some(path)
+            } else {
+                None
+            }
+        })
+        .collect();
+    rule_dirs.sort();
+    assert!(
+        !rule_dirs.is_empty(),
+        "no rule_* directories in live_tests/"
+    );
+
+    let mut total_checked = 0usize;
+    let mut failures = Vec::new();
+
+    for dir in &rule_dirs {
+        let dir_name = dir.file_name().unwrap().to_str().unwrap();
+        let dir_rule = rule_id_from_dir(dir_name);
+        let files = sorted_sql_files(dir);
+        assert!(
+            !files.is_empty(),
+            "rule directory {dir_name} contains no .sql fixtures"
+        );
+
+        if dir_name.contains("chain-conflict") {
+            let mut state = AnalysisState::new(baseline.clone());
+            let mut all_violations = Vec::new();
+            for file in &files {
+                let sql = fs::read_to_string(file).expect("read chain fixture");
+                match engine.analyze(&sql, &mut state) {
+                    Ok(mut v) => all_violations.append(&mut v),
+                    Err(err) => failures.push(format!("{dir_name}: analyze failed: {err:?}")),
+                }
+            }
+            validate_violation_contract(dir_name, &all_violations, &mut failures);
+            if !all_violations.iter().any(|v| v.rule_id == dir_rule) {
+                failures.push(format!("{dir_name}: missed expected '{dir_rule}'"));
+            }
+            total_checked += 1;
+            continue;
+        }
+
+        for file in &files {
+            let fname = file.file_name().unwrap().to_str().unwrap();
+            let label = format!("{dir_name}/{fname}");
+            let sql = fs::read_to_string(file).expect("read fixture SQL");
+            let directives = match parse_directives(&sql) {
+                Ok(d) => d,
+                Err(err) => {
+                    failures.push(format!("{label}: {err}"));
+                    continue;
+                }
+            };
+
+            let is_safe = fname.starts_with("safe_");
+            for pg_ver in eval_pg_versions(&directives, default_pg_ver) {
+                let mut cache = baseline.clone();
+                cache.pg_version_num = Some(pg_ver);
+                let mut state = AnalysisState::new(cache);
+                let violations = match engine.analyze(&sql, &mut state) {
+                    Ok(v) => v,
+                    Err(err) => {
+                        failures.push(format!("{label} (PG {pg_ver}): analyze failed: {err:?}"));
+                        continue;
+                    }
+                };
+                validate_violation_contract(&label, &violations, &mut failures);
+                let fired_ids: BTreeSet<&str> = violations.iter().map(|v| v.rule_id).collect();
+
+                if directives.expect.is_empty() && directives.forbid.is_empty() {
+                    if is_safe {
+                        if fired_ids.contains(dir_rule.as_str()) {
+                            failures.push(format!(
+                                "{label} (PG {pg_ver}): safe fixture unexpectedly fired '{dir_rule}' (got {fired_ids:?})"
+                            ));
+                        }
+                    } else if !fired_ids.contains(dir_rule.as_str()) {
+                        failures.push(format!(
+                            "{label} (PG {pg_ver}): missed expected '{dir_rule}' (got {fired_ids:?})"
+                        ));
+                    }
+                } else {
+                    for (expected_rule, expected_tier) in &directives.expect {
+                        let matched = violations.iter().any(|v| {
+                            v.rule_id == expected_rule.as_str()
+                                && expected_tier.as_ref().is_none_or(|t| &v.tier == t)
+                        });
+                        if !matched {
+                            failures.push(format!(
+                                "{label} (PG {pg_ver}): missed expected '{expected_rule}' tier={expected_tier:?} (got {fired_ids:?})"
+                            ));
+                        }
+                    }
+                    for forbidden in &directives.forbid {
+                        if fired_ids.contains(forbidden.as_str()) {
+                            failures.push(format!(
+                                "{label} (PG {pg_ver}): fired forbidden rule '{forbidden}' (got {fired_ids:?})"
+                            ));
+                        }
+                    }
+                }
+                total_checked += 1;
+            }
+        }
+    }
+
+    assert!(
+        failures.is_empty(),
+        "offline fixture corpus had {} failure(s) out of {} checks:\n{}",
+        failures.len(),
+        total_checked,
+        failures.join("\n")
+    );
+    assert!(
+        total_checked >= 560,
+        "expected at least 560 offline fixture checks, ran {total_checked}"
+    );
+}

@@ -414,7 +414,7 @@
     "safe_004_immutable_bool.sql",
     "safe_005_immutable_json.sql",
     "safe_006_nullable.sql",
-    "safe_007_serial.sql",
+    "011_serial_rewrite.sql",
     "safe_008_immutable_numeric.sql",
     "safe_009_immutable_timestamp.sql"
    ],
@@ -569,7 +569,7 @@
      "reason": "Requires child to start attached, which conflicts with attach fixtures under the per-fixture canonical baseline."
     },
     {
-     "fixture": "004_detach_concurrently.sql",
+     "fixture": "safe_012_detach_concurrently.sql",
      "reason": "Requires child to start attached and PostgreSQL rejects DETACH CONCURRENTLY in transaction-like execution contexts."
     },
     {
@@ -581,7 +581,7 @@
      "reason": "Requires a HASH parent and users_0 child instead of the enabled LIST baseline."
     },
     {
-     "fixture": "008_detach_finalize.sql",
+     "fixture": "safe_013_detach_finalize.sql",
      "reason": "Requires a prior concurrent detach pending finalization."
     },
     {
