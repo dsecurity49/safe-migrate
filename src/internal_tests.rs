@@ -43,8 +43,6 @@ mod live_cdc_oracle;
 mod live_differential_harness;
 #[path = "../tests/live_dml_oracle.rs"]
 mod live_dml_oracle;
-#[path = "../tests/live_fixture_runner.rs"]
-mod live_fixture_runner;
 #[path = "../tests/live_lock_modes.rs"]
 mod live_lock_modes;
 #[path = "../tests/live_parity_oracle_file.rs"]
@@ -53,6 +51,8 @@ mod live_parity_oracle;
 mod lock_predictions;
 #[path = "../tests/metamorphic_invariants.rs"]
 mod metamorphic_invariants;
+#[path = "../tests/offline_fixture_runner.rs"]
+mod offline_fixture_runner;
 #[path = "../tests/performance_scenarios.rs"]
 mod performance_scenarios_file;
 #[path = "../tests/qa_v0151_regressions.rs"]

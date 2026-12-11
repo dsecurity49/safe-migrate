@@ -148,6 +148,63 @@ struct FixtureExclusion {
     kind: Option<ExclusionKind>,
 }
 
+/// Verifies inline `-- expect:` and `-- forbid:` rule directives against the live-synced
+/// PostgreSQL catalog so `live_differential_harness` checks rules and object state together.
+fn check_inline_rule_directives(
+    rule_dir: &str,
+    fixture: &str,
+    sql: &str,
+    violations: &[crate::_internal::report::violations::Violation],
+    mismatches: &mut Vec<Mismatch>,
+) {
+    for line in sql.lines() {
+        let trimmed = line.trim();
+        let Some(comment) = trimmed.strip_prefix("--") else {
+            if !trimmed.is_empty() {
+                break;
+            }
+            continue;
+        };
+        let comment = comment.trim();
+        if let Some(rest) = comment.strip_prefix("expect:") {
+            if let Some(expected_rule) = rest.split_whitespace().next()
+                && !violations.iter().any(|v| v.rule_id == expected_rule)
+            {
+                let got: Vec<&str> = violations.iter().map(|v| v.rule_id).collect();
+                mismatches.push(Mismatch {
+                    rule_dir: rule_dir.to_string(),
+                    fixture: fixture.to_string(),
+                    category: MismatchCategory::MissingExpectedSimulatorFinding,
+                    root_cause: RootCauseClassification::SimulatorBug,
+                    note: format!(
+                        "live-synced catalog did not emit expected rule '{expected_rule}' (got {got:?})"
+                    ),
+                });
+            }
+        } else if let Some(rest) = comment.strip_prefix("forbid:") {
+            for forbidden in rest.split_whitespace() {
+                if violations.iter().any(|v| v.rule_id == forbidden) {
+                    let got: Vec<&str> = violations.iter().map(|v| v.rule_id).collect();
+                    mismatches.push(Mismatch {
+                        rule_dir: rule_dir.to_string(),
+                        fixture: fixture.to_string(),
+                        category: MismatchCategory::MissingExpectedSimulatorFinding,
+                        root_cause: RootCauseClassification::SimulatorBug,
+                        note: format!(
+                            "live-synced catalog emitted forbidden rule '{forbidden}' (got {got:?})"
+                        ),
+                    });
+                }
+            }
+        }
+    }
+}
+
+fn sql_manages_own_transaction(sql: &str) -> bool {
+    let upper = sql.to_ascii_uppercase();
+    upper.contains("COMMIT") || upper.contains("ROLLBACK")
+}
+
 fn default_transactional() -> bool {
     true
 }
@@ -652,6 +709,10 @@ fn live_postgres_differential_harness() {
         ),
     );
 
+    let mut baseline_dirty = true;
+    let mut cached_baselines: std::collections::HashMap<Vec<String>, DbCache> =
+        std::collections::HashMap::new();
+
     for rule in selected_rules() {
         verbose(
             verbosity,
@@ -763,26 +824,38 @@ fn live_postgres_differential_harness() {
                 ),
             );
 
-            if let Err(error) = client.batch_execute(&baseline_sql) {
-                mismatches.push(Mismatch {
-                    rule_dir: rule.rule_dir.clone(),
-                    fixture: fixture.clone(),
-                    category: MismatchCategory::LiveExecutionFailed,
-                    root_cause: classify_live_execution_error(&error),
-                    note: format!(
-                        "failed to rebuild baseline before fixture: {}",
-                        format_postgres_error(&error)
-                    ),
-                });
-                continue;
+            let _ = client.batch_execute("RESET ROLE;");
+            let has_pending_detach = rule.pending_detach_setup.contains_key(fixture);
+            if baseline_dirty || has_pending_detach {
+                if let Err(error) = client.batch_execute(&baseline_sql) {
+                    baseline_dirty = true;
+                    mismatches.push(Mismatch {
+                        rule_dir: rule.rule_dir.clone(),
+                        fixture: fixture.clone(),
+                        category: MismatchCategory::LiveExecutionFailed,
+                        root_cause: classify_live_execution_error(&error),
+                        note: format!(
+                            "failed to rebuild baseline before fixture: {}",
+                            format_postgres_error(&error)
+                        ),
+                    });
+                    continue;
+                }
+                let _ = client
+                    .batch_execute("ANALYZE public.test_table; ANALYZE public.cascade_child;");
+                if baseline_dirty {
+                    cached_baselines.clear();
+                }
+                baseline_dirty = false;
+                verbose(
+                    verbosity,
+                    2,
+                    format!("case={}/{} phase=baseline-rebuilt", rule.rule_dir, fixture),
+                );
             }
-            verbose(
-                verbosity,
-                2,
-                format!("case={}/{} phase=baseline-rebuilt", rule.rule_dir, fixture),
-            );
 
             if let Some(setup) = rule.pending_detach_setup.get(fixture) {
+                baseline_dirty = true;
                 let planted = plant_pending_detach(&mut client, database_config.clone(), setup);
                 match planted {
                     Ok(child) => {
@@ -808,19 +881,42 @@ fn live_postgres_differential_harness() {
                 }
             }
 
-            let baseline_cache = match populate_cache(&mut client, Some(&rule.schemas)) {
-                Ok(cache) => cache,
-                Err(error) => {
-                    mismatches.push(Mismatch {
-                        rule_dir: rule.rule_dir.clone(),
-                        fixture: fixture.clone(),
-                        category: MismatchCategory::LiveExecutionFailed,
-                        root_cause: RootCauseClassification::EnvironmentIssue,
-                        note: format!(
-                            "failed to sync baseline cache from live PostgreSQL: {error}"
-                        ),
-                    });
-                    continue;
+            let baseline_cache = if has_pending_detach {
+                match populate_cache(&mut client, Some(&rule.schemas)) {
+                    Ok(cache) => cache,
+                    Err(error) => {
+                        mismatches.push(Mismatch {
+                            rule_dir: rule.rule_dir.clone(),
+                            fixture: fixture.clone(),
+                            category: MismatchCategory::LiveExecutionFailed,
+                            root_cause: RootCauseClassification::EnvironmentIssue,
+                            note: format!(
+                                "failed to sync baseline cache from live PostgreSQL: {error}"
+                            ),
+                        });
+                        continue;
+                    }
+                }
+            } else if let Some(cached) = cached_baselines.get(&rule.schemas) {
+                cached.clone()
+            } else {
+                match populate_cache(&mut client, Some(&rule.schemas)) {
+                    Ok(cache) => {
+                        cached_baselines.insert(rule.schemas.clone(), cache.clone());
+                        cache
+                    }
+                    Err(error) => {
+                        mismatches.push(Mismatch {
+                            rule_dir: rule.rule_dir.clone(),
+                            fixture: fixture.clone(),
+                            category: MismatchCategory::LiveExecutionFailed,
+                            root_cause: RootCauseClassification::EnvironmentIssue,
+                            note: format!(
+                                "failed to sync baseline cache from live PostgreSQL: {error}"
+                            ),
+                        });
+                        continue;
+                    }
                 }
             };
             verbose(
@@ -867,6 +963,13 @@ fn live_postgres_differential_harness() {
                     continue;
                 }
             };
+            check_inline_rule_directives(
+                &rule.rule_dir,
+                fixture,
+                &sql,
+                &simulator_violations,
+                &mut mismatches,
+            );
             verbose(
                 verbosity,
                 2,
@@ -904,6 +1007,9 @@ fn live_postgres_differential_harness() {
                 // Recover the shared harness connection even when a fixture
                 // owns its transaction boundaries and leaves one aborted.
                 let _ = client.batch_execute("ROLLBACK");
+                if !transactional || sql_manages_own_transaction(&sql) {
+                    baseline_dirty = true;
+                }
                 if let Some(expected) = rule.expected_live_errors.get(fixture) {
                     let actual_sqlstate = error
                         .as_db_error()
@@ -975,6 +1081,8 @@ fn live_postgres_differential_harness() {
             if let Some(expected) = rule.expected_live_errors.get(fixture) {
                 if transactional {
                     let _ = client.batch_execute("ROLLBACK");
+                } else {
+                    baseline_dirty = true;
                 }
                 mismatches.push(Mismatch {
                     rule_dir: rule.rule_dir.clone(),
@@ -996,8 +1104,12 @@ fn live_postgres_differential_harness() {
 
             let live_state_result =
                 snapshot_live_state(&mut client, &rule.schemas, scope, transactional);
+            if !transactional || sql_manages_own_transaction(&sql) {
+                baseline_dirty = true;
+            }
             if transactional {
                 if let Err(error) = client.batch_execute("ROLLBACK") {
+                    baseline_dirty = true;
                     mismatches.push(Mismatch {
                         rule_dir: rule.rule_dir.clone(),
                         fixture: fixture.clone(),

@@ -1129,7 +1129,34 @@ impl AnalysisState {
                 });
                 continue;
             }
-            normalized.push(object.clone());
+            if let PublicationObjectFact::Table {
+                name,
+                only,
+                include_partitions,
+                columns,
+                row_filter,
+            } = object
+            {
+                let tid = self.resolve_relation_id(name);
+                let is_partitioned = matches!(
+                    self.local.relations.get(&tid),
+                    Some(crate::_internal::model::relation::RelationOverlay::Present(rel))
+                        if rel.partition_type.is_some()
+                );
+                normalized.push(PublicationObjectFact::Table {
+                    name: name.clone(),
+                    only: if is_partitioned { false } else { *only },
+                    include_partitions: if is_partitioned {
+                        true
+                    } else {
+                        *include_partitions
+                    },
+                    columns: columns.clone(),
+                    row_filter: row_filter.clone(),
+                });
+            } else {
+                normalized.push(object.clone());
+            }
         }
         PublicationScope::Explicit(normalized)
     }

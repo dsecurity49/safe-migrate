@@ -2940,7 +2940,14 @@
       "rule_dir": "rule_35_table-lock",
       "enabled": true,
       "schemas": [
-        "public"
+        "sm_core",
+        "public",
+        "sm_identity",
+        "sm_catalog",
+        "sm_billing",
+        "sm_fulfillment",
+        "sm_audit",
+        "sm_analytics"
       ],
       "scope": [
         "relations",
@@ -2963,7 +2970,14 @@
       "rule_dir": "rule_36_require-lock-timeout",
       "enabled": true,
       "schemas": [
-        "public"
+        "sm_core",
+        "public",
+        "sm_identity",
+        "sm_catalog",
+        "sm_billing",
+        "sm_fulfillment",
+        "sm_audit",
+        "sm_analytics"
       ],
       "scope": [
         "relations",
@@ -2982,7 +2996,14 @@
       "rule_dir": "rule_37_require-statement-timeout",
       "enabled": true,
       "schemas": [
-        "public"
+        "sm_core",
+        "public",
+        "sm_identity",
+        "sm_catalog",
+        "sm_billing",
+        "sm_fulfillment",
+        "sm_audit",
+        "sm_analytics"
       ],
       "scope": [
         "relations",
@@ -3001,7 +3022,14 @@
       "rule_dir": "rule_38_unbounded-dml",
       "enabled": false,
       "schemas": [
-        "public"
+        "sm_core",
+        "public",
+        "sm_identity",
+        "sm_catalog",
+        "sm_billing",
+        "sm_fulfillment",
+        "sm_audit",
+        "sm_analytics"
       ],
       "scope": [
         "relations",
@@ -3030,7 +3058,14 @@
       "rule_dir": "rule_39_unindexed-dml-scan",
       "enabled": false,
       "schemas": [
-        "public"
+        "sm_core",
+        "public",
+        "sm_identity",
+        "sm_catalog",
+        "sm_billing",
+        "sm_fulfillment",
+        "sm_audit",
+        "sm_analytics"
       ],
       "scope": [
         "relations",
@@ -3055,7 +3090,14 @@
       "rule_dir": "rule_40_unindexed-fk-cascade-scan",
       "enabled": false,
       "schemas": [
-        "public"
+        "sm_core",
+        "public",
+        "sm_identity",
+        "sm_catalog",
+        "sm_billing",
+        "sm_fulfillment",
+        "sm_audit",
+        "sm_analytics"
       ],
       "scope": [
         "relations",
@@ -3080,7 +3122,14 @@
       "rule_dir": "rule_41_cascading-delete-blast-radius",
       "enabled": false,
       "schemas": [
-        "public"
+        "sm_core",
+        "public",
+        "sm_identity",
+        "sm_catalog",
+        "sm_billing",
+        "sm_fulfillment",
+        "sm_audit",
+        "sm_analytics"
       ],
       "scope": [
         "relations",
@@ -3105,7 +3154,14 @@
       "rule_dir": "rule_42_dml-after-access-exclusive-lock",
       "enabled": true,
       "schemas": [
-        "public"
+        "sm_core",
+        "public",
+        "sm_identity",
+        "sm_catalog",
+        "sm_billing",
+        "sm_fulfillment",
+        "sm_audit",
+        "sm_analytics"
       ],
       "scope": [
         "relations",
@@ -3128,7 +3184,14 @@
       "rule_dir": "rule_43_sleep-while-holding-lock",
       "enabled": true,
       "schemas": [
-        "public"
+        "sm_core",
+        "public",
+        "sm_identity",
+        "sm_catalog",
+        "sm_billing",
+        "sm_fulfillment",
+        "sm_audit",
+        "sm_analytics"
       ],
       "scope": [
         "relations",
@@ -3151,7 +3214,14 @@
       "rule_dir": "rule_44_publication-missing-replica-identity",
       "enabled": true,
       "schemas": [
-        "public"
+        "sm_core",
+        "public",
+        "sm_identity",
+        "sm_catalog",
+        "sm_billing",
+        "sm_fulfillment",
+        "sm_audit",
+        "sm_analytics"
       ],
       "scope": [
         "relations",
@@ -3170,7 +3240,14 @@
       "rule_dir": "rule_45_ban-replica-identity-downgrade",
       "enabled": true,
       "schemas": [
-        "public"
+        "sm_core",
+        "public",
+        "sm_identity",
+        "sm_catalog",
+        "sm_billing",
+        "sm_fulfillment",
+        "sm_audit",
+        "sm_analytics"
       ],
       "scope": [
         "relations",
@@ -3189,7 +3266,14 @@
       "rule_dir": "rule_46_replicated-table-breaking-ddl",
       "enabled": true,
       "schemas": [
-        "public"
+        "sm_core",
+        "public",
+        "sm_identity",
+        "sm_catalog",
+        "sm_billing",
+        "sm_fulfillment",
+        "sm_audit",
+        "sm_analytics"
       ],
       "scope": [
         "relations",
@@ -3208,7 +3292,14 @@
       "rule_dir": "rule_47_publication-row-filter-eviction",
       "enabled": true,
       "schemas": [
-        "public"
+        "sm_core",
+        "public",
+        "sm_identity",
+        "sm_catalog",
+        "sm_billing",
+        "sm_fulfillment",
+        "sm_audit",
+        "sm_analytics"
       ],
       "scope": [
         "relations",
@@ -3234,7 +3325,14 @@
       "rule_dir": "rule_48_replica-identity-column-mismatch",
       "enabled": true,
       "schemas": [
-        "public"
+        "sm_core",
+        "public",
+        "sm_identity",
+        "sm_catalog",
+        "sm_billing",
+        "sm_fulfillment",
+        "sm_audit",
+        "sm_analytics"
       ],
       "scope": [
         "relations",
@@ -3260,7 +3358,14 @@
       "rule_dir": "rule_49_unbounded-replica-identity-full",
       "enabled": true,
       "schemas": [
-        "public"
+        "sm_core",
+        "public",
+        "sm_identity",
+        "sm_catalog",
+        "sm_billing",
+        "sm_fulfillment",
+        "sm_audit",
+        "sm_analytics"
       ],
       "scope": [
         "relations",
@@ -3279,7 +3384,14 @@
       "rule_dir": "rule_50_concurrent-subscription-in-transaction",
       "enabled": false,
       "schemas": [
-        "public"
+        "sm_core",
+        "public",
+        "sm_identity",
+        "sm_catalog",
+        "sm_billing",
+        "sm_fulfillment",
+        "sm_audit",
+        "sm_analytics"
       ],
       "scope": [
         "relations",
@@ -3304,7 +3416,14 @@
       "rule_dir": "rule_51_subscription-uncoordinated-teardown",
       "enabled": true,
       "schemas": [
-        "public"
+        "sm_core",
+        "public",
+        "sm_identity",
+        "sm_catalog",
+        "sm_billing",
+        "sm_fulfillment",
+        "sm_audit",
+        "sm_analytics"
       ],
       "scope": [
         "relations",
@@ -3327,7 +3446,14 @@
       "rule_dir": "rule_52_unreplicated-sequence-warning",
       "enabled": true,
       "schemas": [
-        "public"
+        "sm_core",
+        "public",
+        "sm_identity",
+        "sm_catalog",
+        "sm_billing",
+        "sm_fulfillment",
+        "sm_audit",
+        "sm_analytics"
       ],
       "scope": [
         "relations",

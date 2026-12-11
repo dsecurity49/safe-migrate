@@ -118,7 +118,7 @@ fi
 # run the in-process Rust fixture runner (loads V13 cache once) plus a CLI JSON schema check.
 if [ "$OFFLINE" -eq 0 ] && [ -z "$TARGET_DIR" ] && [ -z "$TARGET_FILE" ] && command -v cargo >/dev/null 2>&1; then
     echo "Starting fast in-process fixture runner..."
-    (cd "${SCRIPT_DIR}/.." && cargo test --locked --lib live_fixture_runner -- --nocapture) || exit 1
+    (cd "${SCRIPT_DIR}/.." && cargo test --locked --lib offline_fixture_runner -- --nocapture) || exit 1
     smoke_sql="${SCRIPT_DIR}/rule_07_size-aware-add-column/001_volatile_random.sql"
     raw_output=$("$BIN" lint --cache "$CACHE_FILE" --json -f "$smoke_sql" 2>&1)
     json=$(echo "$raw_output" | sed -n '/^{/,$ p')
