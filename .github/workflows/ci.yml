@@ -253,6 +253,9 @@ jobs:
       - name: Validate a connected logical subscription
         run: scripts/live-connected-subscription
 
+      - name: Verify CDC publisher rules and restricted-role sync against PostgreSQL
+        run: cargo test --locked --lib live_cdc_oracle -- --ignored --test-threads=1
+
       - name: Verify lock-mode and table-rewrite parity with PostgreSQL
         run: cargo test --locked --lib live_lock_modes -- --ignored --test-threads=1
 

@@ -37,6 +37,8 @@ mod live_auto_sync;
 mod live_cache_encryption;
 #[path = "../tests/live_catalog_sync.rs"]
 mod live_catalog_sync;
+#[path = "../tests/live_cdc_oracle.rs"]
+mod live_cdc_oracle;
 #[path = "../tests/live_differential_harness/mod.rs"]
 mod live_differential_harness;
 #[path = "../tests/live_lock_modes.rs"]
