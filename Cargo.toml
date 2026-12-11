@@ -38,7 +38,7 @@ rustls-native-certs = "0.8"
 owo-colors = "4"
 terminal_size = "0.4"
 comfy-table = "8"
-bincode = { package = "bincode-next", version = "2.1", features = ["serde"] }
+bincode = { package = "bincode-next", version = "3.2", features = ["serde"] }
 zstd = "0.14"
 crossterm = "0.29.0"
 tempfile = "3.10"
