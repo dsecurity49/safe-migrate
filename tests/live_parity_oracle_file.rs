@@ -367,12 +367,18 @@ fn partition_bounds_parity_oracle_impl(force_live: bool) {
                      DROP TABLE IF EXISTS oracle_child CASCADE;",
                 )
                 .unwrap();
-            let _ = client.simple_query(&format!(
-                "CREATE TABLE oracle_parent ({columns}) PARTITION BY {strategy} {keys};"
-            ));
-            let _ = client.simple_query(&format!(
-                "CREATE TABLE oracle_child PARTITION OF oracle_parent {bound};"
-            ));
+            client
+                .simple_query(&format!(
+                    "CREATE TABLE oracle_parent ({columns}) PARTITION BY {strategy} {keys};"
+                ))
+                .unwrap_or_else(|e| {
+                    panic!("CREATE TABLE oracle_parent failed for ({columns}): {e}")
+                });
+            client
+                .simple_query(&format!(
+                    "CREATE TABLE oracle_child PARTITION OF oracle_parent {bound};"
+                ))
+                .unwrap_or_else(|e| panic!("CREATE TABLE oracle_child failed for {bound}: {e}"));
             let res = client.simple_query(
                 "ALTER TABLE oracle_parent DETACH PARTITION oracle_child CONCURRENTLY;",
             );
@@ -405,12 +411,18 @@ fn partition_bounds_parity_oracle_impl(force_live: bool) {
                      DROP TABLE IF EXISTS oracle_child CASCADE;",
                 )
                 .unwrap();
-            let _ = client.simple_query(&format!(
-                "CREATE TABLE oracle_parent ({columns}) PARTITION BY {strategy} {keys};"
-            ));
-            let _ = client.simple_query(&format!(
-                "CREATE TABLE oracle_child PARTITION OF oracle_parent {bound};"
-            ));
+            client
+                .simple_query(&format!(
+                    "CREATE TABLE oracle_parent ({columns}) PARTITION BY {strategy} {keys};"
+                ))
+                .unwrap_or_else(|e| {
+                    panic!("CREATE TABLE oracle_parent failed for ({columns}): {e}")
+                });
+            client
+                .simple_query(&format!(
+                    "CREATE TABLE oracle_child PARTITION OF oracle_parent {bound};"
+                ))
+                .unwrap_or_else(|e| panic!("CREATE TABLE oracle_child failed for {bound}: {e}"));
             let res = client.simple_query(
                 "ALTER TABLE oracle_parent DETACH PARTITION oracle_child CONCURRENTLY;",
             );
@@ -432,11 +444,18 @@ fn partition_bounds_parity_oracle_impl(force_live: bool) {
                      DROP TABLE IF EXISTS oracle_default CASCADE;",
                 )
                 .unwrap();
-            let _ = client.simple_query(&format!(
-                "CREATE TABLE oracle_parent ({columns}) PARTITION BY {strategy} {keys};"
-            ));
-            let _ = client
-                .simple_query("CREATE TABLE oracle_default PARTITION OF oracle_parent DEFAULT;");
+            client
+                .simple_query(&format!(
+                    "CREATE TABLE oracle_parent ({columns}) PARTITION BY {strategy} {keys};"
+                ))
+                .unwrap_or_else(|e| {
+                    panic!("CREATE TABLE oracle_parent failed for ({columns}): {e}")
+                });
+            client
+                .simple_query("CREATE TABLE oracle_default PARTITION OF oracle_parent DEFAULT;")
+                .unwrap_or_else(|e| {
+                    panic!("CREATE TABLE oracle_default failed for ({columns}): {e}")
+                });
             let res = client.simple_query(
                 "ALTER TABLE oracle_parent DETACH PARTITION oracle_default CONCURRENTLY;",
             );
@@ -478,11 +497,23 @@ fn partition_bounds_parity_oracle_impl(force_live: bool) {
         }
         if rebuild {
             std::fs::write(&cache_path, &json).expect("write tracked oracle");
-        } else if std::fs::read_to_string(&cache_path).ok().as_deref() != Some(json.as_str()) {
-            panic!(
-                "live PostgreSQL no longer agrees with the tracked parity oracle.\n\
-                 rebuild with {REBUILD_ORACLE_ENV}=1, review the diff, then commit"
-            );
+        } else {
+            let existing: OracleCache = std::fs::read_to_string(&cache_path)
+                .ok()
+                .and_then(|raw| serde_json::from_str(&raw).ok())
+                .unwrap_or_else(|| {
+                    panic!(
+                        "tracked parity oracle at {} is missing or invalid JSON; \
+                         rebuild with {REBUILD_ORACLE_ENV}=1",
+                        cache_path.display()
+                    )
+                });
+            if existing.entries != cache.entries {
+                panic!(
+                    "live PostgreSQL no longer agrees with the tracked parity oracle entries.\n\
+                     rebuild with {REBUILD_ORACLE_ENV}=1, review the diff, then commit"
+                );
+            }
         }
         return;
     }
