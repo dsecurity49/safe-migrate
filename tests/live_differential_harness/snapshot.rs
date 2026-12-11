@@ -322,12 +322,36 @@ pub(super) fn snapshot_live_state(
 
     if scope.contains(&ComparisonScope::Publications) {
         for (name, publication) in &cache.publications {
+            let mut rel_columns: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+            for ((pub_name, rel_id), cols) in &cache.publication_rel_columns {
+                if pub_name == name && !cols.is_empty() {
+                    rel_columns.insert(qualified_name(&rel_id.schema, &rel_id.name), cols.clone());
+                }
+            }
             state.publications.insert(
                 name.clone(),
                 NormalizedPublication {
                     owner: publication.owner.clone(),
                     scope: normalize_publication_scope(&publication.scope),
                     params: normalize_attributes(&publication.params),
+                    rel_columns,
+                },
+            );
+        }
+    }
+
+    if scope.contains(&ComparisonScope::Casts)
+        && let Some(casts) = &cache.casts
+    {
+        for entry in casts.entries() {
+            if !entry.source.contains('.') && !entry.target.contains('.') {
+                continue;
+            }
+            state.casts.insert(
+                (entry.source.clone(), entry.target.clone()),
+                NormalizedCast {
+                    context: format!("{:?}", entry.context),
+                    method: format!("{:?}", entry.method),
                 },
             );
         }
@@ -815,12 +839,34 @@ pub(super) fn snapshot_simulator_state(
             else {
                 continue;
             };
+            let mut rel_columns: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+            for ((pub_name, rel_id), cols) in &state.local.publication_rel_columns {
+                if pub_name == name && !cols.is_empty() {
+                    rel_columns.insert(qualified_name(&rel_id.schema, &rel_id.name), cols.clone());
+                }
+            }
             projection.publications.insert(
                 name.clone(),
                 NormalizedPublication {
                     owner: publication.owner.clone(),
                     scope: normalize_publication_scope(&publication.scope),
                     params: normalize_attributes(&publication.params),
+                    rel_columns,
+                },
+            );
+        }
+    }
+
+    if scope.contains(&ComparisonScope::Casts) {
+        for entry in state.local.casts.entries() {
+            if !entry.source.contains('.') && !entry.target.contains('.') {
+                continue;
+            }
+            projection.casts.insert(
+                (entry.source.clone(), entry.target.clone()),
+                NormalizedCast {
+                    context: format!("{:?}", entry.context),
+                    method: format!("{:?}", entry.method),
                 },
             );
         }
@@ -1244,6 +1290,44 @@ pub(super) fn compare_states(
                     category: MismatchCategory::ExtraPublicationInSimulator,
                     root_cause: RootCauseClassification::SimulatorBug,
                     note: format!("simulator kept publication '{name}'"),
+                });
+            }
+        }
+    }
+
+    if scope.contains(&ComparisonScope::Casts) {
+        for (pair, live_cast) in &live.casts {
+            let Some(sim_cast) = simulator.casts.get(pair) else {
+                mismatches.push(Mismatch {
+                    rule_dir: rule_dir.to_string(),
+                    fixture: fixture.to_string(),
+                    category: MismatchCategory::MissingCastInSimulator,
+                    root_cause: RootCauseClassification::SimulatorBug,
+                    note: format!("live PostgreSQL kept cast ({} AS {})", pair.0, pair.1),
+                });
+                continue;
+            };
+            if live_cast != sim_cast {
+                mismatches.push(Mismatch {
+                    rule_dir: rule_dir.to_string(),
+                    fixture: fixture.to_string(),
+                    category: MismatchCategory::CastDefinitionMismatch,
+                    root_cause: RootCauseClassification::SimulatorBug,
+                    note: format!(
+                        "cast ({} AS {}) differs: live={live_cast:?}, simulator={sim_cast:?}",
+                        pair.0, pair.1
+                    ),
+                });
+            }
+        }
+        for pair in simulator.casts.keys() {
+            if !live.casts.contains_key(pair) {
+                mismatches.push(Mismatch {
+                    rule_dir: rule_dir.to_string(),
+                    fixture: fixture.to_string(),
+                    category: MismatchCategory::ExtraCastInSimulator,
+                    root_cause: RootCauseClassification::SimulatorBug,
+                    note: format!("simulator kept cast ({} AS {})", pair.0, pair.1),
                 });
             }
         }

@@ -127,11 +127,25 @@ struct ExpectedLiveError {
     simulator_rule: String,
 }
 
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+#[allow(dead_code)]
+enum ExclusionKind {
+    ExpectedPgRejection,
+    OutOfScope,
+    BaselineConflict,
+    EnvironmentDependency,
+    Duplicate,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct FixtureExclusion {
     fixture: String,
     reason: String,
+    #[serde(default)]
+    #[allow(dead_code)]
+    kind: Option<ExclusionKind>,
 }
 
 fn default_transactional() -> bool {
@@ -183,6 +197,7 @@ enum ComparisonScope {
     Subscriptions,
     ExtendedStatistics,
     Extensions,
+    Casts,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -206,6 +221,13 @@ struct NormalizedState {
     subscriptions: BTreeMap<String, NormalizedSubscription>,
     extended_statistics: BTreeMap<String, NormalizedExtendedStatistics>,
     extensions: BTreeMap<String, NormalizedExtension>,
+    casts: BTreeMap<(String, String), NormalizedCast>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct NormalizedCast {
+    context: String,
+    method: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -387,6 +409,7 @@ struct NormalizedPublication {
     owner: Option<String>,
     scope: String,
     params: String,
+    rel_columns: BTreeMap<String, BTreeSet<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -446,6 +469,9 @@ enum MismatchCategory {
     MissingPublicationInSimulator,
     ExtraPublicationInSimulator,
     PublicationDefinitionMismatch,
+    MissingCastInSimulator,
+    ExtraCastInSimulator,
+    CastDefinitionMismatch,
     MissingSubscriptionInSimulator,
     ExtraSubscriptionInSimulator,
     SubscriptionDefinitionMismatch,
@@ -1994,4 +2020,122 @@ fn a_run_that_executed_no_fixtures_is_a_failure() {
     let filters = Some("rule_25_schema-drift".to_string());
     assert!(zero_execution_error(1, &filters, &None).is_none());
     assert!(zero_execution_error(0, &filters, &None).is_some());
+}
+
+#[test]
+#[ignore = "requires a live local PostgreSQL database via DATABASE_URL"]
+fn mr_sync_equivalence_matches_live_postgresql_catalog() {
+    use crate::_internal::analysis::state::AnalysisState;
+    use crate::_internal::db::cache::{CACHE_MAGIC, DbCacheVersioned};
+    use crate::_internal::engine::engine::SafeMigrateEngine;
+    use crate::_internal::sync::sync_cache_with_database_url;
+
+    let guard = crate::internal_tests::live_database_test_lock();
+    let database_url = guard
+        .url()
+        .expect("DATABASE_URL is required for MR-Sync-Equivalence");
+    let config: PostgresConfig = database_url.parse().expect("parse DATABASE_URL");
+    assert!(
+        crate::common::database_hosts_are_local(&config),
+        "MR-Sync-Equivalence accepts only local PostgreSQL databases"
+    );
+    let mut client = config.connect(NoTls).expect("connect to local PG");
+    let db_name: String = client
+        .query_one("SELECT current_database()", &[])
+        .expect("read current_database")
+        .get(0);
+    assert_eq!(db_name, "safe_migrate");
+    let pg_ver: i32 = client
+        .query_one("SHOW server_version_num", &[])
+        .expect("read server_version_num")
+        .get::<_, String>(0)
+        .parse()
+        .expect("parse server_version_num");
+
+    let schema = "sm_mr_sync_equiv";
+    let pub_name = "sm_mr_sync_pub";
+    let cleanup = |c: &mut Client| {
+        let _ = c.batch_execute(&format!(
+            "DROP PUBLICATION IF EXISTS {pub_name};
+             DROP CAST IF EXISTS ({schema}.mr_src AS {schema}.mr_dst);
+             DROP SCHEMA IF EXISTS {schema} CASCADE;"
+        ));
+    };
+    cleanup(&mut client);
+
+    client
+        .batch_execute(&format!("CREATE SCHEMA {schema};"))
+        .expect("create MR schema");
+
+    let sync_schema = |url: &str| -> DbCache {
+        let f = tempfile::NamedTempFile::new().expect("temp cache file");
+        sync_cache_with_database_url(f.path(), Some(&[schema.to_string()]), false, url)
+            .expect("sync_cache_with_database_url");
+        let raw = std::fs::read(f.path()).expect("read synced cache");
+        let bytes = zstd::stream::decode_all(raw.as_slice()).expect("decompress cache");
+        let payload = bytes.strip_prefix(CACHE_MAGIC).expect("SMCACHE13 header");
+        let bcfg = bincode::config::standard().with_variable_int_encoding();
+        let ver: DbCacheVersioned = bincode::serde::decode_from_slice(payload, bcfg)
+            .expect("decode V13")
+            .0;
+        ver.into_cache().expect("validate V13")
+    };
+
+    let baseline = sync_schema(&database_url);
+
+    let pub_ddl = if pg_ver >= 150_000 {
+        format!("CREATE PUBLICATION {pub_name} FOR TABLE {schema}.items (id, name);")
+    } else {
+        format!("CREATE PUBLICATION {pub_name} FOR TABLE {schema}.items;")
+    };
+    let migration_sql = format!(
+        "CREATE TYPE {schema}.mr_src AS (v int);
+         CREATE TYPE {schema}.mr_dst AS (v int);
+         CREATE CAST ({schema}.mr_src AS {schema}.mr_dst) WITH INOUT AS ASSIGNMENT;
+         CREATE TABLE {schema}.items (
+             id integer PRIMARY KEY,
+             name text NOT NULL,
+             note text
+         );
+         CREATE UNIQUE INDEX items_name_uidx ON {schema}.items (name);
+         ALTER TABLE {schema}.items REPLICA IDENTITY USING INDEX items_name_uidx;
+         CREATE STATISTICS {schema}.items_stats (dependencies) ON id, name FROM {schema}.items;
+         {pub_ddl}"
+    );
+
+    client
+        .batch_execute(&migration_sql)
+        .expect("apply MR-Sync-Equivalence DDL on live PG");
+    let engine = SafeMigrateEngine::new(crate::api::Config::default());
+    let mut sim_state = AnalysisState::new(baseline);
+    engine
+        .analyze(&migration_sql, &mut sim_state)
+        .expect("simulate MR-Sync-Equivalence DDL");
+
+    let scopes = vec![
+        ComparisonScope::Relations,
+        ComparisonScope::Columns,
+        ComparisonScope::Indexes,
+        ComparisonScope::Constraints,
+        ComparisonScope::Types,
+        ComparisonScope::Publications,
+        ComparisonScope::ExtendedStatistics,
+        ComparisonScope::Casts,
+    ];
+    let schema_scope = vec![schema.to_string()];
+    let live_norm = snapshot::snapshot_live_state(&mut client, &schema_scope, &scopes, false)
+        .expect("snapshot live PG state");
+    let sim_norm = snapshot::snapshot_simulator_state(&sim_state, &schema_scope, &scopes);
+    let mismatches = snapshot::compare_states(
+        "mr_sync_equivalence",
+        "mr_sync_equivalence.sql",
+        &scopes,
+        &live_norm,
+        &sim_norm,
+    );
+    cleanup(&mut client);
+    assert!(
+        mismatches.is_empty(),
+        "MR-Sync-Equivalence mismatches on PG {pg_ver}: {mismatches:#?}"
+    );
 }
