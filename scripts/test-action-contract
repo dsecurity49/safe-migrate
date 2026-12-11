@@ -298,15 +298,15 @@ def make_zip(entries):
 
 # Valid encrypted SMENC001 artifact
 dest = os.path.join(tmp, "restored.cache")
-mod.extract_bounded_baseline_zip(make_zip([("baseline-v12.cache", b"SMENC001ciphertext", 0o100644)]), dest)
+mod.extract_bounded_baseline_zip(make_zip([("baseline-v13.cache", b"SMENC001ciphertext", 0o100644)]), dest)
 assert open(dest, "rb").read() == b"SMENC001ciphertext"
 
 # Plaintext artifact rejected
 for bad_entries in [
-    [("baseline-v12.cache", b"SMCACHE12plaintext", 0o100644)],
-    [("../baseline-v12.cache", b"SMENC001ciphertext", 0o100644)],
-    [("baseline-v12.cache", b"SMENC001a", 0o100644), ("extra.txt", b"b", 0o100644)],
-    [("baseline-v12.cache", b"SMENC001sym", 0o120777)],
+    [("baseline-v13.cache", b"SMCACHE13plaintext", 0o100644)],
+    [("../baseline-v13.cache", b"SMENC001ciphertext", 0o100644)],
+    [("baseline-v13.cache", b"SMENC001a", 0o100644), ("extra.txt", b"b", 0o100644)],
+    [("baseline-v13.cache", b"SMENC001sym", 0o120777)],
 ]:
     try:
         mod.extract_bounded_baseline_zip(make_zip(bad_entries), dest)
@@ -336,8 +336,8 @@ assert mod.cmd_verify_attestation(["action-helpers.py", sha, attest_ok, "9999999
 # and resolve empty default_branch via /repos/{repo}
 import http.server, threading
 
-valid_zip = make_zip([("baseline-v12.cache", b"SMENC001fromdefault", 0o100644)])
-fork_zip = make_zip([("baseline-v12.cache", b"SMENC001fromfork!!", 0o100644)])
+valid_zip = make_zip([("baseline-v13.cache", b"SMENC001fromdefault", 0o100644)])
+fork_zip = make_zip([("baseline-v13.cache", b"SMENC001fromfork!!", 0o100644)])
 
 class MockGitHub(http.server.BaseHTTPRequestHandler):
     def log_message(self, format, *args):
@@ -350,7 +350,8 @@ class MockGitHub(http.server.BaseHTTPRequestHandler):
             self.send_header("Content-Type", "application/json")
             self.end_headers()
             self.wfile.write(body)
-        elif self.path.startswith("/repos/org/repo/actions/artifacts"):
+        elif self.path.startswith("/repos/org/repo/actions/artifacts") and "page=2" not in self.path:
+            assert self.headers.get("X-GitHub-Api-Version") == "2026-03-10"
             body = json.dumps({
                 "artifacts": [
                     {
@@ -364,6 +365,17 @@ class MockGitHub(http.server.BaseHTTPRequestHandler):
                             "head_branch": "main",
                         },
                     },
+                ]
+            }).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Link", f'<{host}/repos/org/repo/actions/artifacts?page=2>; rel="next"')
+            self.end_headers()
+            self.wfile.write(body)
+        elif self.path.startswith("/repos/org/repo/actions/artifacts") and "page=2" in self.path:
+            assert self.headers.get("X-GitHub-Api-Version") == "2026-03-10"
+            body = json.dumps({
+                "artifacts": [
                     {
                         "name": "safe-migrate-baseline-default",
                         "expired": False,
@@ -419,7 +431,7 @@ grep -A4 '^  encrypted-cache:$' "$manifest" | grep -F 'default: "true"' >/dev/nu
 grep -A4 '^  no-cache:$' "$manifest" | grep -F 'default: "false"' >/dev/null
 grep -A4 '^  changed-only:$' "$manifest" | grep -F 'default: "false"' >/dev/null
 grep -A4 '^  config-ref:$' "$manifest" | grep -F 'default: ""' >/dev/null
-grep -F 'Cache V12 (12.0–12.4)' "$manifest" >/dev/null
+grep -F 'Cache V13' "$manifest" >/dev/null
 grep -F 'cache_dir="$(mktemp -d "${cache_root}/invocation.XXXXXX")"' "$manifest" >/dev/null
 grep -F 'managed_root="${HOME}/.cache/safe-migrate-action"' "$manifest" >/dev/null
 grep -F 'baseline_root="${managed_root}/baselines"' "$manifest" >/dev/null
@@ -444,6 +456,8 @@ grep -F "inputs.encrypted-cache == 'true' && steps.analysis.outputs.sync-status 
 grep -F 'uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8' "$release_workflow" >/dev/null
 grep -F "inputs.sync != 'true'" "$manifest" >/dev/null
 grep -F 'cache_prefix="safe-migrate-v${cache_format_version}-${cache_mode}-${INPUT_BASELINE}-"' "$manifest" >/dev/null
+grep -F 'enableCrossOsArchive: true' "$manifest" >/dev/null
+grep -F 'include-hidden-files: true' "$manifest" >/dev/null
 grep -F 'legacy_cache_prefix="safe-migrate-v${cache_format_version}-${RUNNER_OS}-${cache_mode}-${INPUT_BASELINE}-"' "$manifest" >/dev/null
 grep -F '[[ ! "$SAFE_MIGRATE_CACHE_KEY" =~ ^[0-9A-Fa-f]{64}$ ]]' "$manifest" >/dev/null
 test "$(grep -Ec '^[[:space:]]+SAFE_MIGRATE_CACHE_KEY: "[0-9A-Fa-f]{64}"$' "$workflow")" -eq 5

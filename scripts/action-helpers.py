@@ -20,7 +20,10 @@ import zipfile
 SHA40_RE = re.compile(r"^[0-9a-f]{40}$")
 MAX_ARTIFACT_BYTES = 64 * 1024 * 1024  # 64 MiB uncompressed/download cap
 EXPECTED_REPO_ID = "1258583294"  # dsecurity49/safe-migrate
-EXPECTED_CACHE_FILENAME = "baseline-v12.cache"
+EXPECTED_CACHE_FILENAME = "baseline-v13.cache"
+GITHUB_API_VERSION = "2026-03-10"
+MAX_ARTIFACT_PAGES = 5
+LINK_NEXT_RE = re.compile(r'<([^>]+)>\s*;\s*rel="next"')
 SMENC_MAGIC = b"SMENC001"
 
 
@@ -373,7 +376,7 @@ class _StripAuthRedirectHandler(urllib.request.HTTPRedirectHandler):
 
 
 def extract_bounded_baseline_zip(zip_bytes: bytes, dest_path: str) -> None:
-    """Validate and extract baseline-v12.cache from a GitHub Actions artifact zip."""
+    """Validate and extract baseline-v13.cache from a GitHub Actions artifact zip."""
     with zipfile.ZipFile(io.BytesIO(zip_bytes)) as archive:
         entries = archive.infolist()
         if len(entries) != 1:
@@ -446,7 +449,7 @@ def cmd_restore_artifact(argv: list) -> int:
     api_headers = {
         "Authorization": f"Bearer {token}",
         "Accept": "application/vnd.github+json",
-        "X-GitHub-Api-Version": "2022-11-28",
+        "X-GitHub-Api-Version": GITHUB_API_VERSION,
         "User-Agent": "safe-migrate-action",
     }
 
@@ -463,50 +466,58 @@ def cmd_restore_artifact(argv: list) -> int:
             return 1
 
     query = urllib.parse.urlencode({"name": artifact_name, "per_page": "100"})
-    list_url = f"{api_url}/repos/{repo}/actions/artifacts?{query}"
-    req = urllib.request.Request(
-        list_url,
-        headers={
-            "Authorization": f"Bearer {token}",
-            "Accept": "application/vnd.github+json",
-            "X-GitHub-Api-Version": "2022-11-28",
-            "User-Agent": "safe-migrate-action",
-        },
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=30) as resp:
-            payload = json.loads(resp.read().decode("utf-8"))
-    except urllib.error.HTTPError as err:
-        if err.code == 403:
+    api_origin = urllib.parse.urlparse(api_url)
+    next_url = f"{api_url}/repos/{repo}/actions/artifacts?{query}"
+    candidates = []
+    for _ in range(MAX_ARTIFACT_PAGES):
+        if not next_url:
+            break
+        req = urllib.request.Request(next_url, headers=api_headers)
+        try:
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                payload = json.loads(resp.read().decode("utf-8"))
+                link_header = resp.headers.get("Link", "") if resp.headers else ""
+        except urllib.error.HTTPError as err:
+            if err.code == 403:
+                print(
+                    "GitHub API returned HTTP 403 while querying durable baseline artifacts. "
+                    "Add 'actions: read' to your workflow permissions to enable artifact fallback.",
+                    file=sys.stderr,
+                )
+                return 1
             print(
-                "GitHub API returned HTTP 403 while querying durable baseline artifacts. "
-                "Add 'actions: read' to your workflow permissions to enable artifact fallback.",
+                f"GitHub API returned HTTP {err.code} while querying baseline artifacts.",
                 file=sys.stderr,
             )
             return 1
-        print(
-            f"GitHub API returned HTTP {err.code} while querying baseline artifacts.",
-            file=sys.stderr,
-        )
-        return 1
-    except Exception as err:
-        print(f"Failed to query durable baseline artifacts: {err}", file=sys.stderr)
-        return 1
+        except Exception as err:
+            print(f"Failed to query durable baseline artifacts: {err}", file=sys.stderr)
+            return 1
 
-    candidates = []
-    for artifact in payload.get("artifacts", []):
-        if artifact.get("expired"):
-            continue
-        if artifact.get("name") != artifact_name:
-            continue
-        wf = artifact.get("workflow_run") or {}
-        if wf.get("head_branch") != default_branch:
-            continue
-        if str(wf.get("repository_id", "")) != str(repo_id):
-            continue
-        if str(wf.get("head_repository_id", "")) != str(repo_id):
-            continue
-        candidates.append(artifact)
+        for artifact in payload.get("artifacts", []):
+            if artifact.get("expired"):
+                continue
+            if artifact.get("name") != artifact_name:
+                continue
+            wf = artifact.get("workflow_run") or {}
+            if wf.get("head_branch") != default_branch:
+                continue
+            if str(wf.get("repository_id", "")) != str(repo_id):
+                continue
+            if str(wf.get("head_repository_id", "")) != str(repo_id):
+                continue
+            candidates.append(artifact)
+
+        if candidates:
+            break
+        match = LINK_NEXT_RE.search(link_header)
+        if not match:
+            break
+        candidate_next = match.group(1)
+        parsed_next = urllib.parse.urlparse(candidate_next)
+        if (parsed_next.scheme, parsed_next.netloc) != (api_origin.scheme, api_origin.netloc):
+            break
+        next_url = candidate_next
 
     if not candidates:
         return 1
@@ -522,7 +533,7 @@ def cmd_restore_artifact(argv: list) -> int:
         headers={
             "Authorization": f"Bearer {token}",
             "Accept": "application/vnd.github+json",
-            "X-GitHub-Api-Version": "2022-11-28",
+            "X-GitHub-Api-Version": GITHUB_API_VERSION,
             "User-Agent": "safe-migrate-action",
         },
     )

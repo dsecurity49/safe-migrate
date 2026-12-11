@@ -12,7 +12,7 @@ inputs:
     required: false
     default: ""
   cache:
-    description: Explicit trusted Cache V12 (12.0–12.4) path; disables managed GitHub cache restore and save.
+    description: Explicit trusted Cache V13 path; disables managed GitHub cache restore and save.
     required: false
     default: ""
   config:
@@ -128,7 +128,7 @@ runs:
           "$INPUT_CHANGED_ONLY" "$INPUT_CONFIG_REF" "$INPUT_BASELINE_RETENTION_DAYS")"
         printf '%s\n' "analysis-mode=${analysis_mode}" >> "$GITHUB_OUTPUT"
 
-        cache_format_version=12
+        cache_format_version=13
         cache_transport_path=""
         if [ -n "$INPUT_CACHE" ]; then
           cache_path="$INPUT_CACHE"
@@ -268,20 +268,24 @@ runs:
           binary="${binary}.exe"
         fi
         attest_json="${RUNNER_TEMP}/safe-migrate-attestation.json"
-        rm -f "$attest_json"
+        attest_err="${RUNNER_TEMP}/safe-migrate-attestation.err"
+        rm -f "$attest_json" "$attest_err"
 
         if [ -x "$binary" ] && \
             gh attestation verify "$binary" \
               --repo dsecurity49/safe-migrate \
               --signer-workflow dsecurity49/safe-migrate/.github/workflows/release.yml \
-              --format json > "$attest_json" 2>/dev/null && \
+              --format json > "$attest_json" 2>"$attest_err" && \
             "$python_bin" "$GITHUB_ACTION_PATH/scripts/action-helpers.py" \
-              verify-attestation "$ACTION_REF" "$attest_json" 2>/dev/null; then
-          rm -f "$attest_json"
+              verify-attestation "$ACTION_REF" "$attest_json" 2>>"$attest_err"; then
+          rm -f "$attest_json" "$attest_err"
           printf '%s\n' 'verified=true' >> "$GITHUB_OUTPUT"
           printf '%s\n' "binary=${binary}" >> "$GITHUB_OUTPUT"
         else
-          rm -rf "$install_root" "$attest_json"
+          if [ -s "$attest_err" ]; then
+            echo "::warning::SLSA attestation verification failed for ${ACTION_REF}: $(head -n 3 "$attest_err" | tr '\n' ' ')" >&2
+          fi
+          rm -rf "$install_root" "$attest_json" "$attest_err"
           echo "SLSA attestation did not match commit ${ACTION_REF}; falling back to source build." >&2
         fi
 
@@ -295,6 +299,7 @@ runs:
       with:
         path: ${{ steps.baseline.outputs.cache-transport-path }}
         key: ${{ steps.baseline.outputs.cache-primary-key }}
+        enableCrossOsArchive: true
         restore-keys: |
           ${{ steps.baseline.outputs.cache-prefix }}
           ${{ steps.baseline.outputs.legacy-cache-prefix }}
@@ -748,6 +753,7 @@ runs:
       with:
         path: ${{ steps.baseline.outputs.cache-transport-path }}
         key: ${{ steps.baseline.outputs.cache-primary-key }}
+        enableCrossOsArchive: true
 
     - name: Save durable encrypted baseline artifact
       if: ${{ always() && inputs.cache == '' && inputs.encrypted-cache == 'true' && steps.analysis.outputs.sync-status == 'refreshed' }}
@@ -760,6 +766,7 @@ runs:
         path: ${{ steps.baseline.outputs.cache-path }}
         retention-days: ${{ inputs.baseline-retention-days }}
         if-no-files-found: error
+        include-hidden-files: true
         overwrite: true
 
     - name: Publish summary and annotations
