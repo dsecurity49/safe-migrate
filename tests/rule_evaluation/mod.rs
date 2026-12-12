@@ -12,6 +12,8 @@ use safe_migrate::_internal::model::types::{TypeKind, TypeOverlay, TypeState};
 use safe_migrate::_internal::report::violations::{ObjectKind, ViolationTier};
 use safe_migrate::api::{Certainty, Config, RuleConfig};
 
+mod dml_rules;
 mod object_rules;
 mod relation_rules;
+mod replication_rules;
 mod view_rules;

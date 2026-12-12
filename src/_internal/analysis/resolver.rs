@@ -693,6 +693,7 @@ impl Resolver {
                 using_columns,
                 check_columns,
                 using_always_true,
+                check_always_true,
                 semantics_complete,
             } => {
                 mutations.push(Self::resolve_create_policy(
@@ -704,6 +705,7 @@ impl Resolver {
                     using_columns,
                     check_columns,
                     *using_always_true,
+                    *check_always_true,
                     *semantics_complete,
                     state,
                 ));
@@ -739,6 +741,8 @@ impl Resolver {
                 or_replace,
                 update_of_columns,
                 when_columns,
+                has_old_table,
+                has_new_table,
             } => {
                 mutations.push(Self::resolve_create_trigger(
                     name,
@@ -749,6 +753,8 @@ impl Resolver {
                     *or_replace,
                     update_of_columns,
                     when_columns,
+                    *has_old_table,
+                    *has_new_table,
                     state,
                 ));
             }
@@ -955,6 +961,9 @@ impl Resolver {
                 mutations.push(Mutation::Opaque(OpaqueMutation::SetConstraints))
             }
             StatementFact::OpaqueBlock => mutations.push(Mutation::Opaque(OpaqueMutation::DoBlock)),
+            StatementFact::Sleep { function } => mutations.push(Mutation::Sleep {
+                function: function.clone(),
+            }),
             StatementFact::Execute => mutations.push(Mutation::Opaque(OpaqueMutation::Execute)),
             StatementFact::Vacuum { relations, is_full } => {
                 if relations.is_empty() {
@@ -1322,6 +1331,18 @@ impl Resolver {
                             target_is_cte: single.target_is_cte,
                             explicit_target_columns: single.explicit_target_columns.clone(),
                             insert_source: single.insert_source.clone(),
+                            insert_source_relations: match &single.insert_source {
+                                Some(
+                                    crate::_internal::analysis::facts::DmlInsertSourceFact::Select {
+                                        source_relations,
+                                        ..
+                                    },
+                                ) => source_relations
+                                    .iter()
+                                    .map(|qn| state.resolve_relation_id(qn))
+                                    .collect(),
+                                _ => Vec::new(),
+                            },
                             overriding: single.overriding,
                             on_conflict: single.on_conflict.clone(),
                             assignments: single.assignments.clone(),

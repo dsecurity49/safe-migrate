@@ -1487,6 +1487,14 @@ impl AnalysisState {
                             id, dependent_routines[0]
                         ));
                     }
+                    if !routine.cascade
+                        && let Some(idx_id) = self.index_depending_on_function(&id)
+                    {
+                        return MutationResult::conflict(format!(
+                            "cannot drop routine '{}' because index '{}' depends on it; use CASCADE",
+                            id, idx_id
+                        ));
+                    }
                     let dependent_casts = self.local.casts.casts_using_function(&id);
                     if !dependent_casts.is_empty() && !routine.cascade {
                         return MutationResult::conflict(format!(

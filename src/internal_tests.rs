@@ -47,6 +47,8 @@ mod live_parity_oracle;
 mod lock_predictions;
 #[path = "../tests/performance_scenarios.rs"]
 mod performance_scenarios_file;
+#[path = "../tests/qa_v0151_regressions.rs"]
+mod qa_v0151_regressions;
 #[path = "../tests/resolver_namespaces.rs"]
 mod resolver_namespaces;
 #[path = "../tests/reversibility.rs"]

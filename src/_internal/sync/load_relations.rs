@@ -197,13 +197,18 @@ pub(super) fn load_relations_and_columns(
             a.attinhcount::integer AS inheritance_count,
             a.attislocal AS is_local,
             NULLIF(a.attgenerated::text, '') AS generated_kind,
-            NULLIF(a.attidentity::text, '') AS identity_generation
+            NULLIF(a.attidentity::text, '') AS identity_generation,
+            s.null_frac::real AS stat_null_frac,
+            s.n_distinct::real AS stat_n_distinct,
+            s.most_common_vals::text AS stat_mcv_vals,
+            s.most_common_freqs AS stat_mcv_freqs,
+            s.histogram_bounds::text AS stat_histogram_bounds
         FROM pg_attribute a
         JOIN pg_type column_type ON column_type.oid = a.atttypid
         JOIN pg_namespace type_ns ON type_ns.oid = column_type.typnamespace
         JOIN pg_class c ON a.attrelid = c.oid
         JOIN pg_namespace n ON n.oid = c.relnamespace
-        LEFT JOIN pg_stats s ON s.schemaname = n.nspname AND s.tablename = c.relname AND s.attname = a.attname AND NOT s.inherited
+        LEFT JOIN pg_stats s ON s.schemaname = n.nspname AND s.tablename = c.relname AND s.attname = a.attname AND s.inherited = (c.relkind = 'p')
         LEFT JOIN pg_attrdef ad ON ad.adrelid = a.attrelid AND ad.adnum = a.attnum
         WHERE a.attnum > 0 AND NOT a.attisdropped
           AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
@@ -322,6 +327,40 @@ pub(super) fn load_relations_and_columns(
                 .with_context(|| format!("column options on relation '{}'", relation_id))?,
                 generated: Some(generated_kind.is_some()),
             });
+        let null_frac: Option<f32> = row
+            .try_get("stat_null_frac")
+            .context("column stat_null_frac")?;
+        let n_distinct: Option<f32> = row
+            .try_get("stat_n_distinct")
+            .context("column stat_n_distinct")?;
+        let mcv_vals = row
+            .try_get::<_, Option<String>>("stat_mcv_vals")
+            .context("column stat_mcv_vals")?
+            .map(|raw| parse_pg_array_text(&raw))
+            .unwrap_or_default();
+        let mcv_freqs: Vec<f32> = row
+            .try_get::<_, Option<Vec<f32>>>("stat_mcv_freqs")
+            .context("column stat_mcv_freqs")?
+            .unwrap_or_default();
+        let histogram_bounds = row
+            .try_get::<_, Option<String>>("stat_histogram_bounds")
+            .context("column stat_histogram_bounds")?
+            .map(|raw| parse_pg_array_text(&raw))
+            .unwrap_or_default();
+        let col_stats = crate::_internal::model::column::ColumnStatsCache {
+            null_frac,
+            n_distinct,
+            most_common_vals: mcv_vals,
+            most_common_freqs: mcv_freqs,
+            histogram_bounds,
+        };
+        if !col_stats.is_empty()
+            && let Some(last_col) = relation.columns.last()
+        {
+            relation
+                .column_stats
+                .insert(last_col.name.clone(), col_stats);
+        }
     }
 
     let statistics_query = format!(
@@ -826,4 +865,62 @@ pub(super) fn load_inheritances(
             })
         })
         .collect()
+}
+
+/// Parse a PostgreSQL text-formatted array literal (`{1,2,3}`, `[0:2]={a,b}`, or `{"a,b","c\"d"}`) into element strings.
+pub(crate) fn parse_pg_array_text(raw: &str) -> Vec<String> {
+    let mut trimmed = raw.trim();
+    if trimmed.starts_with('[')
+        && let Some(eq_brace) = trimmed.find("]={")
+    {
+        trimmed = &trimmed[eq_brace + 2..];
+    }
+    let Some(inner) = trimmed.strip_prefix('{').and_then(|s| s.strip_suffix('}')) else {
+        return Vec::new();
+    };
+    if inner.is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut chars = inner.chars().peekable();
+    let mut trailing_comma = false;
+    while chars.peek().is_some() {
+        trailing_comma = false;
+        if chars.peek() == Some(&'"') {
+            chars.next();
+            let mut item = String::new();
+            while let Some(c) = chars.next() {
+                match c {
+                    '\\' => {
+                        if let Some(escaped) = chars.next() {
+                            item.push(escaped);
+                        }
+                    }
+                    '"' => break,
+                    other => item.push(other),
+                }
+            }
+            out.push(item);
+            if chars.peek() == Some(&',') {
+                chars.next();
+                trailing_comma = true;
+            }
+        } else {
+            let mut item = String::new();
+            while let Some(&c) = chars.peek() {
+                if c == ',' {
+                    chars.next();
+                    trailing_comma = true;
+                    break;
+                }
+                item.push(c);
+                chars.next();
+            }
+            out.push(item);
+        }
+    }
+    if trailing_comma {
+        out.push(String::new());
+    }
+    out
 }

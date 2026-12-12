@@ -355,6 +355,39 @@ impl AnalysisState {
         }
     }
 
+    pub(in crate::_internal::analysis::state) fn collect_expr_ir_columns(
+        ir: &crate::_internal::analysis::expr_ir::ExprIr,
+        table_name: &str,
+        out: &mut std::collections::BTreeSet<String>,
+    ) {
+        use crate::_internal::analysis::expr_ir::ExprIr;
+        match ir {
+            ExprIr::ColumnRef(c) => {
+                out.insert(c.clone());
+            }
+            ExprIr::FunctionCall { name, args } if name == "<field>" => {
+                if let [ExprIr::ColumnRef(tbl), ExprIr::Literal(col)] = args.as_slice()
+                    && tbl == table_name
+                {
+                    out.insert(col.clone());
+                }
+            }
+            ExprIr::FunctionCall { args, .. } => {
+                for arg in args {
+                    Self::collect_expr_ir_columns(arg, table_name, out);
+                }
+            }
+            ExprIr::BinaryOp { left, right, .. } => {
+                Self::collect_expr_ir_columns(left, table_name, out);
+                Self::collect_expr_ir_columns(right, table_name, out);
+            }
+            ExprIr::Cast { expr, .. } | ExprIr::UnaryOp { expr, .. } => {
+                Self::collect_expr_ir_columns(expr, table_name, out);
+            }
+            ExprIr::Literal(_) | ExprIr::Sentinel(_) | ExprIr::Omitted => {}
+        }
+    }
+
     /// Infers the result type of an `ExprIr` after `altered_column` on `table_id` changes type to `new_ty`,
     /// returning `Err` with a conflict message if an operator or function call becomes invalid.
     pub(in crate::_internal::analysis::state) fn infer_expr_ir_type_after_set_type(
@@ -706,8 +739,21 @@ impl AnalysisState {
             !(matches!(existing.kind, DependencyKind::IndexOnRelation { .. })
                 && existing.dependent == *index)
         });
-        self.local
-            .graph
-            .add_edge(DependencyEdge::new(adopted, table.clone(), edge.kind));
+        self.local.graph.add_edge(DependencyEdge::new(
+            adopted.clone(),
+            table.clone(),
+            edge.kind,
+        ));
+        self.snapshot_relation(table);
+        if let Some(RelationOverlay::Present(rel)) = self.local.relations.get_mut(table) {
+            if rel.replica_identity.as_deref()
+                == Some(format!("USING INDEX {}", index.name).as_str())
+            {
+                rel.replica_identity = Some(format!("USING INDEX {}", adopted.name));
+            }
+            if rel.cluster_index.as_deref() == Some(index.name.as_str()) {
+                rel.cluster_index = Some(adopted.name);
+            }
+        }
     }
 }

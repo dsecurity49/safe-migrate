@@ -95,16 +95,15 @@ impl AstVisitor {
 
         let roles = Self::extract_policy_roles(node.policy_roles());
         let using_expr = node.using_expr_clause().and_then(|u| u.expr());
-        let using_always_true = using_expr.as_ref().is_some_and(|expr| {
-            let text = expr.syntax().text().to_string();
-            let trimmed = text.trim().trim_matches(|c| c == '(' || c == ')').trim();
-            trimmed.eq_ignore_ascii_case("true")
-        });
+        let check_expr = node.with_check_expr_clause().and_then(|c| c.expr());
+        let using_always_true = using_expr
+            .as_ref()
+            .is_some_and(Self::is_trivial_always_true);
+        let check_always_true = check_expr
+            .as_ref()
+            .is_some_and(Self::is_trivial_always_true);
         let using_columns = Self::extract_policy_expr_columns(using_expr, &table);
-        let check_columns = Self::extract_policy_expr_columns(
-            node.with_check_expr_clause().and_then(|c| c.expr()),
-            &table,
-        );
+        let check_columns = Self::extract_policy_expr_columns(check_expr, &table);
 
         Some(StatementFact::CreatePolicy {
             name,
@@ -115,8 +114,34 @@ impl AstVisitor {
             using_columns,
             check_columns,
             using_always_true,
+            check_always_true,
             semantics_complete,
         })
+    }
+
+    fn is_trivial_always_true(expr: &ast::Expr) -> bool {
+        use crate::_internal::analysis::expr_ir::ExprIr;
+        let ir = crate::_internal::analysis::expr_visitor::ExprVisitor::convert(expr.clone());
+        fn eval_always_true(ir: &ExprIr) -> bool {
+            match ir {
+                ExprIr::Literal(lit) => lit.trim().eq_ignore_ascii_case("true"),
+                ExprIr::UnaryOp { op, expr } if op.trim().eq_ignore_ascii_case("NOT") => {
+                    matches!(expr.as_ref(), ExprIr::Literal(lit) if lit.trim().eq_ignore_ascii_case("false"))
+                }
+                ExprIr::BinaryOp { op, left, right } => {
+                    let op_up = op.trim().to_ascii_uppercase();
+                    if op_up == "OR" {
+                        eval_always_true(left) || eval_always_true(right)
+                    } else if op_up == "=" {
+                        matches!((left.as_ref(), right.as_ref()), (ExprIr::Literal(a), ExprIr::Literal(b)) if a.trim() == b.trim())
+                    } else {
+                        false
+                    }
+                }
+                _ => false,
+            }
+        }
+        eval_always_true(&ir)
     }
 
     /// Extract `ALTER POLICY` (`RENAME TO` or `TO` / `USING` / `WITH CHECK` updates).
@@ -136,27 +161,31 @@ impl AstVisitor {
                     .policy_roles()
                     .map(|pr| Self::extract_policy_roles(Some(pr)));
                 let using_expr = to.using_expr_clause().and_then(|u| u.expr());
+                let check_expr = to.with_check_expr_clause().and_then(|c| c.expr());
+                let has_using_clause = using_expr.is_some();
+                let has_check_clause = check_expr.is_some();
                 let using_always_false = using_expr.as_ref().is_some_and(|expr| {
                     let text = expr.syntax().text().to_string();
                     let trimmed = text.trim().trim_matches(|c| c == '(' || c == ')').trim();
                     trimmed.eq_ignore_ascii_case("false")
                 });
-                let using_always_true = using_expr.as_ref().is_some_and(|expr| {
-                    let text = expr.syntax().text().to_string();
-                    let trimmed = text.trim().trim_matches(|c| c == '(' || c == ')').trim();
-                    trimmed.eq_ignore_ascii_case("true")
-                });
+                let using_always_true = using_expr
+                    .as_ref()
+                    .is_some_and(Self::is_trivial_always_true);
+                let check_always_true = check_expr
+                    .as_ref()
+                    .is_some_and(Self::is_trivial_always_true);
                 let using_columns = Self::extract_policy_expr_columns(using_expr, &table);
-                let check_columns = Self::extract_policy_expr_columns(
-                    to.with_check_expr_clause().and_then(|c| c.expr()),
-                    &table,
-                );
+                let check_columns = Self::extract_policy_expr_columns(check_expr, &table);
                 crate::_internal::analysis::facts::AlterPolicyActionFact::AlterOptions {
                     roles,
                     using_columns,
                     check_columns,
                     using_always_false,
                     using_always_true,
+                    check_always_true,
+                    has_using_clause,
+                    has_check_clause,
                 }
             }
         };
@@ -280,8 +309,20 @@ impl AstVisitor {
             }
             Some(ast::Timing::TimingAfter(_)) | None => {}
         }
-        if node.referencing().is_some() {
+        let mut has_old_table = false;
+        let mut has_new_table = false;
+        if let Some(ref_node) = node.referencing() {
             timing_event_mask |= TriggerState::MASK_TRANSITION_TABLES;
+            let ref_upper = ref_node.syntax().text().to_string().to_ascii_uppercase();
+            let words: Vec<&str> = ref_upper.split_whitespace().collect();
+            for pair in words.windows(2) {
+                if pair[0] == "OLD" && (pair[1] == "TABLE" || pair[1] == "AS") {
+                    has_old_table = true;
+                }
+                if pair[0] == "NEW" && (pair[1] == "TABLE" || pair[1] == "AS") {
+                    has_new_table = true;
+                }
+            }
         }
         let mut update_of_columns = Vec::new();
         if let Some(ev_list) = node.trigger_event_list() {
@@ -363,6 +404,8 @@ impl AstVisitor {
             or_replace: node.or_replace().is_some(),
             update_of_columns,
             when_columns,
+            has_old_table,
+            has_new_table,
         })
     }
 

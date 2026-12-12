@@ -413,6 +413,11 @@ impl SafeMigrateEngine {
                 "syntax error at or near UTF-8 BOM (\u{FEFF})".to_string(),
             ]);
         }
+        if let Some(meta_cmd) = find_psql_meta_command(original_sql) {
+            return Err(vec![format!(
+                "syntax error at or near \"{meta_cmd}\": psql meta-commands are not valid PostgreSQL SQL"
+            )]);
+        }
         let errors: Vec<String> = parsed.errors().iter().map(|e| e.to_string()).collect();
         if !errors.is_empty() {
             return Err(errors);
@@ -655,6 +660,7 @@ impl SafeMigrateEngine {
             // execute with `s` prepended to `search_path` and `current_role` switched
             // to the authorization role, then restored on both success and failure.
             let mut embedded_schema_ctx: Option<(String, Option<(String, bool)>)> = None;
+            let mut do_block_has_control_flow = false;
             let mut mutations = if let Some(reason) = syntax_version_conflict {
                 vec![Mutation::Opaque(
                     crate::_internal::analysis::mutations::OpaqueMutation::SyntaxConflict(reason),
@@ -717,13 +723,77 @@ impl SafeMigrateEngine {
                         ms
                     }
                 }
+            } else if matches!(&stmt, squawk_syntax::ast::Stmt::Do(_)) {
+                let mut ms = vec![Mutation::Opaque(
+                    crate::_internal::analysis::mutations::OpaqueMutation::DoBlock,
+                )];
+                let is_normalized_execute = stmt_text
+                    .trim_start()
+                    .get(..7)
+                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case("EXECUTE"));
+                let raw_do = stmt.syntax().text().to_string();
+                if !is_normalized_execute
+                    && let Some(body) = super::do_block::extract_do_block_body(&raw_do)
+                {
+                    let extracted = super::do_block::extract_static_sql_statements(&body);
+                    do_block_has_control_flow = extracted.has_control_flow;
+                    let mut inner_mutations = Vec::new();
+                    for inner_sql in extracted.statements {
+                        let inner_parse = squawk_syntax::SourceFile::parse(&inner_sql);
+                        if !inner_parse.errors().is_empty() {
+                            continue;
+                        }
+                        for inner_stmt in inner_parse.tree().stmts() {
+                            // In PL/pgSQL, `SELECT ... INTO var` assigns to a local variable
+                            // rather than creating a table; only inspect it for pg_sleep calls.
+                            if matches!(&inner_stmt, squawk_syntax::ast::Stmt::SelectInto(_)) {
+                                if let Some(sleep_fact) =
+                                    AstVisitor::extract_sleep_in_syntax(inner_stmt.syntax())
+                                {
+                                    inner_mutations.extend(Resolver::resolve(&sleep_fact, state));
+                                }
+                                continue;
+                            }
+                            if let Some(fact) = AstVisitor::extract(&inner_stmt) {
+                                let resolved = Resolver::resolve(&fact, state);
+                                let subject = resolved.iter().find_map(|m| m.primary_object());
+                                inner_mutations.extend(resolved);
+                                if squawk_linter::analyze::possibly_slow_stmt(&inner_stmt) {
+                                    inner_mutations.push(Mutation::CheckTimeouts { subject });
+                                }
+                            }
+                            if !matches!(&inner_stmt, squawk_syntax::ast::Stmt::Select(_))
+                                && let Some(sleep_fact) =
+                                    AstVisitor::extract_sleep_in_syntax(inner_stmt.syntax())
+                            {
+                                inner_mutations.extend(Resolver::resolve(&sleep_fact, state));
+                            }
+                        }
+                    }
+                    if !inner_mutations.is_empty() {
+                        if !state.in_transaction() {
+                            ms.push(Mutation::BeginTransaction);
+                            ms.extend(inner_mutations);
+                            ms.push(Mutation::CommitTransaction);
+                        } else {
+                            ms.extend(inner_mutations);
+                        }
+                    }
+                }
+                ms
             } else {
-                match AstVisitor::extract(&stmt) {
+                let mut ms = match AstVisitor::extract(&stmt) {
                     Some(fact) => Resolver::resolve(&fact, state),
                     None => vec![Mutation::Opaque(
                         crate::_internal::analysis::mutations::OpaqueMutation::UnsupportedStatement,
                     )],
+                };
+                if !matches!(&stmt, squawk_syntax::ast::Stmt::Select(_))
+                    && let Some(sleep_fact) = AstVisitor::extract_sleep_in_syntax(stmt.syntax())
+                {
+                    ms.extend(Resolver::resolve(&sleep_fact, state));
                 }
+                ms
             };
             if squawk_linter::analyze::possibly_slow_stmt(&stmt) {
                 // Name the object the statement acts on. Diagnostic mutations
@@ -738,7 +808,7 @@ impl SafeMigrateEngine {
                 StatementCheckpoint::capture(state, &mutations, force_full, transaction_control);
             let mut statement_failed = false;
             state.local.compound_alter_access_exclusive_targets.clear();
-            {
+            if !matches!(&stmt, squawk_syntax::ast::Stmt::Do(_)) {
                 let mut alter_counts: std::collections::HashMap<
                     crate::_internal::ast::identifiers::ObjectId,
                     (usize, bool),
@@ -801,11 +871,21 @@ impl SafeMigrateEngine {
                             "failed to restore PostgreSQL statement atomicity: {error}"
                         )]);
                     }
-                    if transaction_aborted && state.in_transaction() {
+                    if transaction_aborted && state.in_transaction() && !do_block_has_control_flow {
                         state.mark_transaction_aborted();
                     }
-                    statement_violations.clear();
-                    statement_warned_keys.clear();
+                    if matches!(&stmt, squawk_syntax::ast::Stmt::Do(_)) {
+                        let _ = state.apply(
+                            &Mutation::Opaque(
+                                crate::_internal::analysis::mutations::OpaqueMutation::DoBlock,
+                            ),
+                            None,
+                        );
+                    }
+                    if !do_block_has_control_flow {
+                        statement_violations.clear();
+                        statement_warned_keys.clear();
+                    }
                 }
 
                 if result == crate::_internal::analysis::state::MutationResult::NotExecuted {
@@ -1339,6 +1419,70 @@ fn next_token_is_string(bytes: &[u8], mut index: usize) -> bool {
         Some(b'$') => dollar_quote_end(bytes, index).is_some(),
         _ => false,
     }
+}
+
+/// Detects top-level `psql` backslash meta-commands (e.g. `\set`, `\i`, `\gexec`,
+/// `\!`) outside string literals, dollar-quoted strings, and SQL comments.
+/// Ignores `\.` so `COPY ... FROM stdin` data terminators are not flagged.
+fn find_psql_meta_command(sql: &str) -> Option<&str> {
+    let bytes = sql.as_bytes();
+    let mut index = 0;
+    let mut at_line_start = true;
+    while index < bytes.len() {
+        match bytes[index] {
+            b' ' | b'\t' => {
+                index += 1;
+            }
+            b'\n' | b'\r' => {
+                at_line_start = true;
+                index += 1;
+            }
+            b'-' if bytes.get(index + 1) == Some(&b'-') => {
+                index = skip_line_comment(bytes, index);
+            }
+            b'/' if bytes.get(index + 1) == Some(&b'*') => {
+                index = skip_block_comment(bytes, index);
+                at_line_start = false;
+            }
+            b'\'' => {
+                index = skip_quoted_string(bytes, index);
+                at_line_start = false;
+            }
+            b'"' => {
+                index = skip_quoted_identifier(bytes, index);
+                at_line_start = false;
+            }
+            b'$' => {
+                if let Some(end) = dollar_quote_end(bytes, index) {
+                    index = end;
+                    at_line_start = false;
+                } else {
+                    at_line_start = false;
+                    index += 1;
+                }
+            }
+            b'\\' if at_line_start => {
+                if let Some(&next) = bytes.get(index + 1)
+                    && (next.is_ascii_alphabetic() || next == b'!' || next == b'?')
+                {
+                    let mut end = index + 2;
+                    while end < bytes.len()
+                        && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_')
+                    {
+                        end += 1;
+                    }
+                    return Some(&sql[index..end]);
+                }
+                at_line_start = false;
+                index += 1;
+            }
+            _ => {
+                at_line_start = false;
+                index += 1;
+            }
+        }
+    }
+    None
 }
 
 fn skip_quoted_string(bytes: &[u8], start: usize) -> usize {

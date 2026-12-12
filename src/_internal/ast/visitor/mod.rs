@@ -207,7 +207,51 @@ impl AstVisitor {
         matches!(scope, Some(ast::SetScope::LocalScope(_)))
     }
 
-    /// Turn a parsed statement into its typed fact, or `None` when unsupported.
+    /// Detect `pg_sleep`, `pg_sleep_for`, or `pg_sleep_until` calls anywhere inside a statement's syntax tree.
+    pub(crate) fn extract_sleep_in_syntax(
+        syntax: &squawk_syntax::SyntaxNode,
+    ) -> Option<StatementFact> {
+        for call in syntax.descendants().filter_map(ast::CallExpr::cast) {
+            let Some(callee) = call.expr() else {
+                continue;
+            };
+            let name_text = match callee {
+                ast::Expr::NameRef(nr) => Some(Self::resolve_name_ref(&nr)),
+                ast::Expr::FieldExpr(fe) => {
+                    let schema_ok = match fe.base() {
+                        Some(ast::Expr::NameRef(base)) => {
+                            Self::resolve_name_ref(&base) == "pg_catalog"
+                        }
+                        Some(ast::Expr::FieldExpr(inner)) => inner
+                            .field()
+                            .and_then(|f| f.syntax().first_token())
+                            .is_some_and(|t| {
+                                Self::resolve_identifier_token(t.text()) == "pg_catalog"
+                            }),
+                        _ => false,
+                    };
+                    if schema_ok {
+                        fe.field()
+                            .and_then(|f| f.syntax().first_token())
+                            .map(|t| Self::resolve_identifier_token(t.text()))
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            };
+            if let Some(name) = name_text
+                && matches!(
+                    name.as_str(),
+                    "pg_sleep" | "pg_sleep_for" | "pg_sleep_until"
+                )
+            {
+                return Some(StatementFact::Sleep { function: name });
+            }
+        }
+        None
+    }
+
     pub(crate) fn extract(stmt: &Stmt) -> Option<StatementFact> {
         let syntax = stmt.syntax();
         match stmt {
@@ -215,6 +259,9 @@ impl AstVisitor {
             Stmt::CreateTableAs(node) => return Self::extract_create_table_as(node),
             Stmt::Select(node) => {
                 if let Some(fact) = Self::extract_select_set_config(node) {
+                    return Some(fact);
+                }
+                if let Some(fact) = Self::extract_sleep_in_syntax(node.syntax()) {
                     return Some(fact);
                 }
             }

@@ -31,6 +31,10 @@ toml = "1.2"
 anyhow = "1.0"
 clap = { version = "4.5", features = ["derive"] }
 postgres = "0.19"
+tokio-postgres-rustls = "0.14"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "1.0"
+rustls-native-certs = "0.8"
 owo-colors = "4"
 terminal_size = "0.4"
 comfy-table = "8"

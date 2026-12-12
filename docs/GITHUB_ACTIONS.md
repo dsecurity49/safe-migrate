@@ -9,18 +9,21 @@ workflows:
    in a protected GitHub environment (`safe-migrate-baseline`) with access to
    `SAFE_MIGRATE_DATABASE_URL`, runs `safe-migrate sync` in a read-only
    transaction, encrypts the snapshot with `SAFE_MIGRATE_CACHE_KEY`, and saves
-   it to the GitHub Actions cache.
+   it to both the GitHub Actions cache (fast path) and a durable encrypted
+   artifact fallback.
 2. **Pull-request check (`.github/workflows/safe-migrate.yml`)**: runs on
-   `pull_request` and `merge_group` with `contents: read` and only
-   `SAFE_MIGRATE_CACHE_KEY`, restores the encrypted snapshot read-only, lints
-   the migration chain offline, and uploads `safe-migrate-reports`.
+   `pull_request` and `merge_group` with `contents: read`, `actions: read`, and
+   only `SAFE_MIGRATE_CACHE_KEY`, restores the encrypted snapshot read-only
+   (falling back to the durable encrypted artifact if the LRU cache was
+   evicted), lints changed migrations offline, and uploads
+   `safe-migrate-reports`.
 
 ## Prerequisites
 
 | Requirement | Purpose |
 | --- | --- |
 | `safe-migrate-baseline` GitHub environment | Protects `SAFE_MIGRATE_DATABASE_URL`. Restrict deployment branches to your default branch (and add required reviewers if you want manual approval before refreshes). |
-| Local, socket, or tunneled PostgreSQL access on the refresh runner | `safe-migrate sync` refuses direct remote connections; use a self-hosted runner on your database network or add an SSH/WireGuard/cloud-proxy tunnel step before syncing. |
+| Local, socket, tunneled, or TLS PostgreSQL access on the refresh runner | `safe-migrate sync` connects over localhost/Unix socket directly, or to remote hosts over `rustls` TLS when `DATABASE_URL` specifies `sslmode=require`, `verify-ca`, or `verify-full` (with optional `sslrootcert=/path/to/ca.pem` for private CAs). Plaintext remote connections are rejected. |
 | GitHub-hosted runner or self-hosted runner `>= 2.327.1` | Supports the Node.js 24 runtime used by the pinned Actions. |
 
 ## Quick setup
@@ -55,19 +58,18 @@ safe-migrate init cache-key --set-github-secret
 
 ### Bootstrap the first baseline
 
-1. Add any required tunnel or self-hosted `runs-on` label to
-   `.github/workflows/safe-migrate-baseline.yml`.
+1. Add any required tunnel, TLS CA certificate, or self-hosted `runs-on` label
+   to `.github/workflows/safe-migrate-baseline.yml`.
 2. Trigger **Refresh safe-migrate baseline** once from the **Actions** tab so
-   the encrypted cache exists before making the PR check required.
+   the encrypted baseline exists before making the PR check required.
 
-> **Upgrading across cache minor versions (e.g. `v0.15.0` → `v0.15.1`):**
-> `v0.15.1` writes Cache `V12.3`, which older `v0.15.0` binaries cannot decode.
-> Update and rebase PR workflows to `dsecurity49/safe-migrate@v0.15.1` *before*
-> running the baseline refresh workflow (and temporarily pause/comment out any
-> `schedule:` trigger on the refresh workflow until rebases finish)—or isolate
-> cache keys by setting the same versioned `baseline` input (for example
-> `baseline: prod-v12-3`) on both the refresh workflow and the rebased PR
-> workflows—so older PR runs do not restore a `V12.3` cache.
+> **Upgrading across cache minor versions (e.g. `v0.15.x` → `v0.16.0`):**
+> Update and rebase PR workflows to the new Action tag *before* running the
+> baseline refresh workflow (and temporarily pause any `schedule:` trigger on
+> the refresh workflow until rebases finish)—or isolate cache keys by setting
+> the same versioned `baseline` input (for example `baseline: prod-v12-4`) on
+> both the refresh workflow and the rebased PR workflows—so older PR runs do
+> not restore a newer cache minor version.
 
 ## Workflow examples
 
@@ -78,19 +80,24 @@ name: Refresh safe-migrate baseline
 on:
   workflow_dispatch:
   schedule:
-    - cron: '17 3 * * 1,4'
+    - cron: '23 3 * * 1,4'
 
 permissions: {}
 
+concurrency:
+  group: safe-migrate-baseline
+  cancel-in-progress: false
+
 jobs:
   refresh-baseline:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     environment:
       name: safe-migrate-baseline
       deployment: false
     timeout-minutes: 15
     steps:
-      # Add your SSH tunnel or cloud proxy step here so localhost reaches PostgreSQL.
+      # Use localhost/tunnel or a remote DATABASE_URL with sslmode=verify-full.
       - uses: dsecurity49/safe-migrate@v0.15.1
         with:
           sync: 'true'
@@ -110,13 +117,18 @@ on:
 
 permissions:
   contents: read
+  actions: read
+
+concurrency:
+  group: safe-migrate-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 jobs:
   safe-migrate:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
@@ -124,55 +136,94 @@ jobs:
         uses: dsecurity49/safe-migrate@v0.15.1
         with:
           path: migrations
+          changed-only: 'true'
         env:
           SAFE_MIGRATE_CACHE_KEY: ${{ secrets.SAFE_MIGRATE_CACHE_KEY }}
 
       - if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: safe-migrate-reports
-          path: safe-migrate-artifacts
+          path: |
+            ${{ steps.analyze.outputs.json-report }}
+            ${{ steps.analyze.outputs.markdown-report }}
+            ${{ steps.analyze.outputs.diagnostic-log }}
+          if-no-files-found: warn
+          retention-days: 14
 ```
 
 ## Security & operational notes
 
+- **PR diff-scoped checks (`changed-only: 'true'`)**: inspects the
+  `pull_request` or `merge_group` diff under `path` using NUL-delimited
+  `git diff --raw -z --no-renames`. New `.sql` files are linted via
+  `lint-chain --file-list-nul`; PRs with zero SQL changes exit `0` immediately
+  with a clean report. Modifying or deleting an existing versioned migration
+  emits a blocking `IMMUTABLE_MIGRATION_MODIFIED` or `MIGRATION_DELETED`
+  finding (Flyway-style repeatable `R__*.sql` files are exempt from the
+  immutability error).
+- **Two-layer durable baseline store**: fast restores come from `actions/cache`
+  (OS-independent key prefix `safe-migrate-v12-<mode>-<baseline>-`, with
+  automatic fallback to legacy `v0.15.x` OS-scoped keys). When
+  `encrypted-cache: 'true'`, `sync: 'true'` also uploads the `SMENC001`
+  ciphertext as a durable workflow artifact (`safe-migrate-baseline-<baseline>`,
+  retained for `baseline-retention-days`). On a cache miss, PR jobs with
+  `actions: read` restore the latest non-expired artifact produced on the
+  repository's default branch with bounded zip extraction (64 MiB cap,
+  zip-slip/symlink checks, and `SMENC001` magic verification). Plaintext caches
+  are never uploaded as artifacts.
+- **Trusted configuration (`config` & `config-ref`)**: passing `config` works
+  with a single `safe-migrate.toml` locally (plaintext) and in CI (encrypted),
+  because the Action passes `--encrypted-cache` directly to the CLI. To load
+  `safe-migrate.toml` from a trusted branch rather than the PR working tree,
+  set `config-ref: ${{ github.event.pull_request.base.sha }}` (or `origin/main`
+  when `actions/checkout` fetches `main`; reads the blob directly via
+  `git cat-file` and falls back to built-in defaults if absent).
+- **SHA-pinned binary fast path**: pinning `dsecurity49/safe-migrate@<40-char-sha>`
+  attempts to download the matching release binary and verify its SLSA build
+  provenance via `gh attestation verify` (asserting the exact commit digest and
+  repository ID), falling back cleanly to `cargo install --locked` for
+  unreleased commits.
 - **Database login**: `sync` records `current_user`, `session_user`, role
   memberships, `search_path`, and `lock_timeout` / `statement_timeout`. A
   dedicated read-only catalog user minimizes credential blast radius, while
   connecting as the migration role yields exact `SET ROLE` and ownership checks.
 - **What is cached**: schema objects, dependencies, statistics (`reltuples`),
   roles, privileges, version, search path, and timeouts, encrypted with
-  XChaCha20-Poly1305 (`SMENC001` wrapping `SMCACHE12` V12.3). Password hashes,
+  XChaCha20-Poly1305 (`SMENC001` wrapping `SMCACHE12`). Password hashes,
   `DATABASE_URL`, and `pg_subscription.subconninfo` are never queried or stored.
 - **Forks & Dependabot**: fork PRs do not receive repository secrets and fail
   preflight before downloading the cache. Do not use `pull_request_target` to
   run untrusted PR code with secrets.
 - **Required checks**: keep the PR workflow free of `paths:` filters if it is a
   required status check, so skipped workflows do not leave PRs permanently
-  `Pending`.
+  `Pending` (use `changed-only: 'true'` for instant no-op passes instead).
 
 ## Failure & recovery
 
 | Condition | Outcome | Fix |
 | --- | --- | --- |
-| No cache restored or outdated cache format (`< V12`) | Exit `1` (operational failure) | Run **Refresh safe-migrate baseline**. |
+| No cache or artifact restored, or outdated cache format (`< V12`) | Exit `1` (operational failure) | Run **Refresh safe-migrate baseline** (and ensure `actions: read` is set for artifact fallback). |
 | Missing or non-64-hex `SAFE_MIGRATE_CACHE_KEY` | Exit `1` before DB or SQL access | Rotate key with `safe-migrate init cache-key --set-github-secret` and refresh. |
 | Baseline older than `stale_stats_days` (default `7`) | Analysis runs with `Tainted` confidence and stderr warning | Run **Refresh safe-migrate baseline**. |
-| Tier 1 finding in migration | Exit `2` (or exit `0` when `advisory: 'true'`) | Fix the migration SQL per the reported `recipe`. |
+| Tier 1 finding (or modified/deleted versioned migration) | Exit `2` (or exit `0` when `advisory: 'true'`) | Fix the migration SQL per the reported `recipe`. |
 
 ## Action inputs and outputs
 
 | Input | Default | Description |
 | --- | --- | --- |
 | `path` | `""` | Migration file or directory to analyze. Omit only when `sync: 'true'` for refresh-only jobs. |
-| `mode` | `auto` | `auto` (`lint` for file, `lint-chain` for directory), `file`, or `dir`. |
+| `mode` | `auto` | `auto` (`lint` for file, `lint-chain` for directory, `sync-only` when `path` is empty and `sync: 'true'`), `lint`, `lint-chain`, or `sync-only`. |
 | `sync` | `"false"` | Refresh the baseline from `DATABASE_URL` in this trusted job. |
 | `schemas` | `""` | Optional comma-separated schema filter passed to `sync`. |
 | `baseline` | `default` | Logical managed-cache name (use distinct names for multiple target databases). |
-| `cache` | `""` | Explicit cache file path; disables automatic GitHub cache restore/save. |
+| `baseline-retention-days` | `"30"` | Retention period in days (`1`–`90`) for the encrypted durable baseline artifact fallback. |
+| `cache` | `""` | Explicit cache file path; disables automatic GitHub cache/artifact restore and save. |
 | `config` | `""` | Explicit `safe-migrate.toml` path (when empty, built-in defaults apply). |
-| `encrypted-cache` | `"true"` | Encrypt/decrypt the cache with `SAFE_MIGRATE_CACHE_KEY`. |
+| `config-ref` | `""` | Optional trusted git ref (e.g., `origin/main`) to read `config` from via `git cat-file blob`. |
+| `encrypted-cache` | `"true"` | Encrypt/decrypt the cache with `SAFE_MIGRATE_CACHE_KEY` (passes `--encrypted-cache` to the CLI). |
 | `no-cache` | `"false"` | Explicit degraded SQL-only mode (`Tainted` confidence). |
+| `changed-only` | `"false"` | Analyze only SQL migrations changed in `pull_request` or `merge_group` diffs. |
 | `output-dir` | `safe-migrate-artifacts` | Workspace-relative directory for JSON, Markdown, and diagnostic logs. |
 | `advisory` | `"false"` | Do not fail the job on exit `2` (Tier 1 findings); operational errors (exit `1`) still fail. |
 
@@ -184,4 +235,4 @@ jobs:
 | `exit-code` | `0` (clean/Tier 2/3), `1` (operational error), or `2` (Tier 1 findings). |
 | `cache-path` | Resolved cache file path. |
 | `sync-status` | `not-requested`, `refreshed`, or `failed`. |
-| `baseline-source` | `synced`, `github-cache`, `explicit-file`, or `unavailable`. |
+| `baseline-source` | `synced`, `github-cache`, `github-artifact`, `explicit-file`, or `unavailable`. |

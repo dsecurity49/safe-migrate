@@ -19,6 +19,7 @@ impl Resolver {
         using_columns: &Option<Vec<String>>,
         check_columns: &Option<Vec<String>>,
         using_always_true: bool,
+        check_always_true: bool,
         semantics_complete: bool,
         state: &AnalysisState,
     ) -> Mutation {
@@ -31,6 +32,7 @@ impl Resolver {
             using_columns: using_columns.clone(),
             check_columns: check_columns.clone(),
             using_always_true,
+            check_always_true,
             semantics_complete,
         })
     }
@@ -110,6 +112,8 @@ impl Resolver {
         or_replace: bool,
         update_of_columns: &[String],
         when_columns: &[String],
+        has_old_table: bool,
+        has_new_table: bool,
         state: &AnalysisState,
     ) -> Mutation {
         let Some(function) = function else {
@@ -125,6 +129,8 @@ impl Resolver {
             or_replace,
             update_of_columns: update_of_columns.to_vec(),
             when_columns: when_columns.to_vec(),
+            has_old_table,
+            has_new_table,
         })
     }
 

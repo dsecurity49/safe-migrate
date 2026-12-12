@@ -82,6 +82,19 @@ impl AnalysisState {
             )
             .chain(
                 cache
+                    .publication_rel_columns
+                    .keys()
+                    .map(|(_, table_id)| table_id.schema.as_str()),
+            )
+            .chain(
+                cache
+                    .subscription_relations
+                    .values()
+                    .flatten()
+                    .map(|rel| rel.relation.schema.as_str()),
+            )
+            .chain(
+                cache
                     .constraint_keys
                     .iter()
                     .map(|key| key.table_id.schema.as_str()),
@@ -609,6 +622,8 @@ impl AnalysisState {
                     parent_trigger_id: t.parent_trigger_id.clone(),
                     enabled_mode: t.enabled_mode,
                     generation: 0,
+                    update_of_columns: Vec::new(),
+                    when_columns: Vec::new(),
                 }),
             );
             graph.add_edge(DependencyEdge::new(
@@ -709,6 +724,21 @@ impl AnalysisState {
             asserted_pg_version_num: None,
             target_database: None,
             database_default_tablespace: cache.database_default_tablespace.clone(),
+            capability_bits: if baseline_available {
+                cache.capability_bits
+            } else {
+                0
+            },
+            logical_replication_slots: if baseline_available {
+                cache.logical_replication_slots.clone()
+            } else {
+                Vec::new()
+            },
+            subscription_relations: if baseline_available {
+                cache.subscription_relations.clone()
+            } else {
+                std::collections::BTreeMap::new()
+            },
             baseline_available,
             baseline_boundary_queries_complete,
             baseline_routine_dependencies_complete,
@@ -732,6 +762,11 @@ impl AnalysisState {
                 sequences,
                 extensions,
                 publications,
+                publication_rel_columns: if baseline_available {
+                    cache.publication_rel_columns
+                } else {
+                    std::collections::BTreeMap::new()
+                },
                 subscriptions,
                 roles: cache
                     .roles
@@ -771,7 +806,11 @@ impl AnalysisState {
                 lock_timeout: ScopedSetting::new(source_lock_timeout),
                 statement_timeout: ScopedSetting::new(source_statement_timeout),
                 check_function_bodies: ScopedSetting::new(true),
-                timezone_is_utc: ScopedSetting::new(false),
+                timezone_is_utc: ScopedSetting::new(if baseline_available {
+                    cache.server_timezone_is_utc.unwrap_or(false)
+                } else {
+                    false
+                }),
                 created_tablespaces: HashSet::new(),
                 tx_added_enum_values: HashMap::new(),
                 current_role,

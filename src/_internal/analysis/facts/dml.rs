@@ -54,6 +54,11 @@ pub(crate) enum DmlInsertSourceFact {
         projection_width: Option<usize>,
         first_row_values: Option<Vec<DmlValueExprFact>>,
         definitely_empty: bool,
+        source_relations: Vec<QualifiedName>,
+        has_where: bool,
+        where_expr_ir: Option<ExprIr>,
+        limit: Option<u64>,
+        has_grouping_or_distinct: bool,
     },
     Other,
 }

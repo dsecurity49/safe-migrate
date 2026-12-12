@@ -166,6 +166,116 @@ impl DbCache {
             );
         }
         let mut search_path = HashSet::new();
+        for ((pub_name, table_id), cols) in &self.publication_rel_columns {
+            if pub_name.is_empty() {
+                return Err(
+                    "publication_rel_columns contains an empty publication name".to_string()
+                );
+            }
+            validate_id("publication_rel_columns table identity", table_id, true)?;
+            if cols.is_empty() || cols.iter().any(String::is_empty) {
+                return Err(format!(
+                    "publication_rel_columns for '{}.{}' contains an empty column set or name",
+                    pub_name, table_id
+                ));
+            }
+            if !self.publications.contains_key(pub_name) {
+                return Err(format!(
+                    "publication_rel_columns references unknown publication '{}'",
+                    pub_name
+                ));
+            }
+        }
+        let mut seen_slot_names = HashSet::new();
+        for slot in &self.logical_replication_slots {
+            if slot.slot_name.is_empty() || slot.plugin.is_empty() || slot.slot_type.is_empty() {
+                return Err(
+                    "logical_replication_slots contains an entry with an empty slot_name, plugin, or slot_type"
+                        .to_string(),
+                );
+            }
+            if slot.slot_type != "logical" {
+                return Err(format!(
+                    "logical_replication_slots entry '{}' has non-logical slot_type '{}'",
+                    slot.slot_name, slot.slot_type
+                ));
+            }
+            if !seen_slot_names.insert(&slot.slot_name) {
+                return Err(format!(
+                    "logical_replication_slots contains duplicate slot_name '{}'",
+                    slot.slot_name
+                ));
+            }
+        }
+        for (sub_name, rels) in &self.subscription_relations {
+            if sub_name.is_empty() {
+                return Err(
+                    "subscription_relations contains an empty subscription name".to_string()
+                );
+            }
+            if !self.subscriptions.contains_key(sub_name) {
+                return Err(format!(
+                    "subscription_relations references unknown subscription '{}'",
+                    sub_name
+                ));
+            }
+            let mut seen_sub_rels = HashSet::new();
+            for rel in rels {
+                validate_id("subscription_relations target", &rel.relation, true)?;
+                if !matches!(rel.state.as_str(), "i" | "d" | "f" | "s" | "r") {
+                    return Err(format!(
+                        "subscription_relations for '{}' on '{}' has invalid sync state '{}'",
+                        sub_name, rel.relation, rel.state
+                    ));
+                }
+                if !seen_sub_rels.insert(&rel.relation) {
+                    return Err(format!(
+                        "subscription_relations for '{}' contains duplicate relation '{}'",
+                        sub_name, rel.relation
+                    ));
+                }
+            }
+        }
+        if !self.publication_rel_columns.is_empty()
+            && (self.capability_bits & CAPABILITY_PUB_REL_COLUMNS) == 0
+        {
+            return Err(
+                "publication_rel_columns populated without CAPABILITY_PUB_REL_COLUMNS bit"
+                    .to_string(),
+            );
+        }
+        if !self.logical_replication_slots.is_empty()
+            && (self.capability_bits & CAPABILITY_LOGICAL_SLOTS) == 0
+        {
+            return Err(
+                "logical_replication_slots populated without CAPABILITY_LOGICAL_SLOTS bit"
+                    .to_string(),
+            );
+        }
+        if !self.subscription_relations.is_empty()
+            && (self.capability_bits & CAPABILITY_SUB_RELS) == 0
+        {
+            return Err(
+                "subscription_relations populated without CAPABILITY_SUB_RELS bit".to_string(),
+            );
+        }
+        if self.server_timezone_is_utc.is_some()
+            && (self.capability_bits & CAPABILITY_SERVER_TIMEZONE) == 0
+        {
+            return Err(
+                "server_timezone_is_utc populated without CAPABILITY_SERVER_TIMEZONE bit"
+                    .to_string(),
+            );
+        }
+        if self
+            .relations
+            .values()
+            .any(|rel| rel.column_stats.values().any(|s| !s.is_empty()))
+            && (self.capability_bits & CAPABILITY_COLUMN_STATS) == 0
+        {
+            return Err("column_stats populated without CAPABILITY_COLUMN_STATS bit".to_string());
+        }
+
         for schema in &self.search_path {
             if schema.is_empty() {
                 return Err("cache search path contains an empty schema identity".to_string());
@@ -496,6 +606,63 @@ impl DbCache {
                             id, grantor
                         ));
                     }
+                }
+            }
+            for (col_name, stats) in &relation.column_stats {
+                if col_name.trim().is_empty() {
+                    return Err(format!(
+                        "relation '{}' column_stats contains an empty column name",
+                        id
+                    ));
+                }
+                if relation.columns_complete
+                    && !relation.columns.iter().any(|c| c.name == *col_name)
+                {
+                    return Err(format!(
+                        "relation '{}' column_stats references unknown column '{}'",
+                        id, col_name
+                    ));
+                }
+                if let Some(nf) = stats.null_frac
+                    && (!nf.is_finite() || !(0.0..=1.0).contains(&nf))
+                {
+                    return Err(format!(
+                        "relation '{}' column_stats for '{}' has invalid null_frac {}",
+                        id, col_name, nf
+                    ));
+                }
+                if let Some(nd) = stats.n_distinct
+                    && (!nd.is_finite() || nd < -1.0)
+                {
+                    return Err(format!(
+                        "relation '{}' column_stats for '{}' has invalid n_distinct {}",
+                        id, col_name, nd
+                    ));
+                }
+                if stats.most_common_vals.len() != stats.most_common_freqs.len() {
+                    return Err(format!(
+                        "relation '{}' column_stats for '{}' has mismatched MCV values ({}) and freqs ({})",
+                        id,
+                        col_name,
+                        stats.most_common_vals.len(),
+                        stats.most_common_freqs.len()
+                    ));
+                }
+                let mut mcv_sum = 0.0_f64;
+                for &freq in &stats.most_common_freqs {
+                    if !freq.is_finite() || !(0.0..=1.0).contains(&freq) {
+                        return Err(format!(
+                            "relation '{}' column_stats for '{}' has invalid MCV frequency {}",
+                            id, col_name, freq
+                        ));
+                    }
+                    mcv_sum += f64::from(freq);
+                }
+                if mcv_sum > 1.001 {
+                    return Err(format!(
+                        "relation '{}' column_stats for '{}' has MCV frequencies summing to {:.4} > 1.0",
+                        id, col_name, mcv_sum
+                    ));
                 }
             }
         }

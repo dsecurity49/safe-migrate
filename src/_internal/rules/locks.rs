@@ -284,6 +284,7 @@ fn lock_prediction_expected(mutation: &Mutation) -> bool {
         | Mutation::TimeoutSetting(_)
         | Mutation::ResetSettings(_)
         | Mutation::CheckTimeouts { .. }
+        | Mutation::Sleep { .. }
         | Mutation::BeginTransaction
         | Mutation::CommitTransaction
         | Mutation::CommitAndChain
@@ -805,19 +806,21 @@ fn predict_alter_table(
             ],
         }],
         AlterTableActionMutation::ValidateConstraint { constraint_name } => {
-            let escalated = state
+            let mut subject_mode = LockModeFact::ShareUpdateExclusive;
+            if state
                 .local
                 .compound_alter_access_exclusive_targets
                 .contains(subject)
-                || (state.in_transaction()
-                    && crate::_internal::rules::dml::DmlAfterAccessExclusiveLockRule::transaction_has_prior_activity_on(
-                        state, subject, false,
-                    ));
-            let subject_mode = if escalated {
-                LockModeFact::AccessExclusive
-            } else {
-                LockModeFact::ShareUpdateExclusive
-            };
+            {
+                subject_mode = LockModeFact::AccessExclusive;
+            } else if state.in_transaction()
+                && let Some(prior) = crate::_internal::rules::dml::DmlAfterAccessExclusiveLockRule::strongest_prior_lock_on(
+                    state, subject,
+                )
+                && prior.severity_rank() > subject_mode.severity_rank()
+            {
+                subject_mode = prior;
+            }
             let mut targets = vec![subject_target(subject_mode)];
             if is_foreign_key(state, subject, constraint_name)
                 && let Some(referenced) = foreign_key_target(state, subject, constraint_name)
@@ -968,12 +971,14 @@ fn predict_alter_table(
                     }
                 }
             }
-            for referencing in referencing_tables(state, subject) {
-                targets.push(LockTarget {
-                    relation: referencing,
-                    mode: LockModeFact::Share,
-                    role: LockTargetRole::Referencing,
-                });
+            if *mode == DetachPartitionMode::Immediate {
+                for referencing in referencing_tables(state, subject) {
+                    targets.push(LockTarget {
+                        relation: referencing,
+                        mode: LockModeFact::Share,
+                        role: LockTargetRole::Referencing,
+                    });
+                }
             }
             vec![LockPrediction {
                 object_kind: ObjectKind::Table,

@@ -117,6 +117,28 @@ impl Rule for ConcurrentInsideTransactionRule {
 
                     });
                 }
+                Mutation::AlterTable(alter) => {
+                    if let crate::_internal::analysis::mutations::AlterTableActionMutation::DetachPartition {
+                        child,
+                        mode: crate::_internal::analysis::facts::DetachPartitionMode::Concurrently,
+                    } = &alter.action
+                    {
+                        violations.push(Violation {
+                            source_range: None,
+                            rule_id: self.id(),
+                            object_kind: ObjectKind::Table,
+                            object_name: alter.id.to_string(),
+                            tier: self.default_tier(),
+                            reason: format!(
+                                "ALTER TABLE {} DETACH PARTITION {} CONCURRENTLY inside a transaction block",
+                                alter.id, child
+                            ),
+                            recipe: "Move DETACH PARTITION CONCURRENTLY outside of explicit transaction blocks.",
+                            dedup_key: Some(format!("{}_{}_{}", self.id(), alter.id, child)),
+                            sql: None,
+                        });
+                    }
+                }
                 _ => {}
             }
         }

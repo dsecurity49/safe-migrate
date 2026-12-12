@@ -321,7 +321,9 @@ impl Rule for SizeAwareAddColumnRule {
                 if has_wide_columns && tier != ViolationTier::Tier1 {
                     tier = ViolationTier::Tier1;
                 }
-                if is_serial && !is_volatile && tier == ViolationTier::Tier3 {
+                if (is_volatile && !is_domain_with_check && !is_stale && rows == 0)
+                    || (is_serial && !is_volatile && tier == ViolationTier::Tier3)
+                {
                     return violations;
                 }
 
@@ -866,7 +868,7 @@ impl Rule for ReversibilityRule {
                                 rule_id: "destructive-object-drop",
                                 object_kind: ObjectKind::Table,
                                 object_name: a.id.to_string(),
-                                tier: ViolationTier::Tier1,
+                                tier: ViolationTier::Tier3,
                                 reason: format!(
                                     "Disabling autovacuum (autovacuum_enabled = false) on {} risks severe table bloat and transaction ID wraparound outage",
                                     a.id
@@ -1118,18 +1120,50 @@ impl Rule for ReversibilityRule {
                         .cloned()
                         .collect();
                     dropped_baseline.sort();
+                    let drop_tier = if state.baseline_is_available()
+                        && !state.baseline_routine_dependencies_complete
+                    {
+                        ViolationTier::Tier2
+                    } else {
+                        ViolationTier::Tier3
+                    };
                     for id in dropped_baseline {
                         violations.push(Violation {
                             source_range: None,
                             rule_id: "destructive-object-drop",
                             object_kind: ObjectKind::Function,
                             object_name: id.to_string(),
-                            tier: ViolationTier::Tier2,
+                            tier: drop_tier.clone(),
                             reason: format!(
                                 "Dropping baseline routine {} may break application callers or external triggers",
                                 id
                             ),
                             recipe: "Verify all application callers and external jobs have stopped invoking this routine before dropping it.",
+                            dedup_key: None,
+                            sql: None,
+                        });
+                    }
+                }
+                Mutation::SetReloptions { id, attributes, .. } => {
+                    let disables_autovacuum = attributes.iter().any(|opt| {
+                        opt.name.eq_ignore_ascii_case("autovacuum_enabled")
+                            && opt.value.as_deref().is_some_and(|v| {
+                                crate::_internal::analysis::settings::parse_guc_boolean(v.trim())
+                                    == Some(false)
+                            })
+                    });
+                    if disables_autovacuum {
+                        violations.push(Violation {
+                            source_range: None,
+                            rule_id: "destructive-object-drop",
+                            object_kind: ObjectKind::MaterializedView,
+                            object_name: id.to_string(),
+                            tier: ViolationTier::Tier3,
+                            reason: format!(
+                                "Disabling autovacuum (autovacuum_enabled = false) on {} risks severe table bloat and transaction ID wraparound outage",
+                                id
+                            ),
+                            recipe: "Keep autovacuum enabled and tune per-table scale_factor/cost_limit instead of disabling autovacuum.",
                             dedup_key: None,
                             sql: None,
                         });
@@ -1389,16 +1423,10 @@ impl TypeChangeRewriteRule {
             }
             let old_is_bit = matches!(old_dt.canonical_name(), "bit" | "character")
                 && old_dt.canonical_name() == "bit";
-            if old_is_bit && new_kind == "varbit" {
-                if new_dt.raw_typmods().is_none() {
-                    return true;
-                }
-                if let (Some(old_n), Some(new_n)) =
-                    (parse_single_typmod(&old_dt), parse_single_typmod(&new_dt))
-                    && old_n <= new_n
-                {
-                    return true;
-                }
+            // PostgreSQL only skips heap rewrite for unbounded `bit(n) -> varbit`,
+            // never for bounded `bit(n) -> varbit(m)`.
+            if old_is_bit && new_kind == "varbit" && new_dt.raw_typmods().is_none() {
+                return true;
             }
             if old_kind == "varbit" && new_kind == "varbit" {
                 if new_dt.raw_typmods().is_none() {
@@ -1490,6 +1518,7 @@ impl Rule for TypeChangeRewriteRule {
                 ty,
                 has_using,
                 using_is_identity_cast,
+                has_collation,
             } = &alter.action
         {
             let pg_version = state.pg_version().conservative_num();
@@ -1499,12 +1528,33 @@ impl Rule for TypeChangeRewriteRule {
                     if rel.kind == crate::_internal::model::relation::RelationKind::ForeignTable {
                         return vec![];
                     }
+                    // PG 18 virtual generated columns are computed on read and do not rewrite the heap.
+                    if rel.generated_columns.get(column).is_some_and(|g| {
+                        g.kind == crate::_internal::model::relation::GeneratedColumnKind::Virtual
+                    }) {
+                        return vec![];
+                    }
                     let col_info = rel.columns.iter().find(|c| c.name == *column);
                     let old_ty = col_info.and_then(|col| col.data_type.as_ref());
+                    let collation_rebuilds_index = *has_collation
+                        && state.local.graph.edges().iter().any(|edge| {
+                            state.dependency_edge_is_current(edge)
+                                && state.local.graph.resolve_rename(&edge.referenced) == &alter.id
+                                && matches!(
+                                    &edge.kind,
+                                    crate::_internal::rules::DependencyKind::IndexOnRelation {
+                                        definition,
+                                        ..
+                                    } if definition.key_column_names().iter().any(|k| k == column)
+                                        || definition.included.iter().any(|k| matches!(&k.kind, crate::_internal::model::index::IndexKeyKind::Column(c) if c == column))
+                                )
+                        });
 
                     // A non-identity USING expression forces a full table rewrite; an identity cast
                     // (`USING col::target_type`) follows PostgreSQL's binary-coercible rewrite check.
-                    let safe = (!has_using || *using_is_identity_cast)
+                    // Changing a column's collation rebuilds any dependent index under AccessExclusiveLock.
+                    let safe = !collation_rebuilds_index
+                        && (!has_using || *using_is_identity_cast)
                         && old_ty
                             .map(|o| {
                                 // Identical type or identical domain (even with CHECK) is a metadata no-op.

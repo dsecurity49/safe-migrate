@@ -86,6 +86,7 @@ impl AnalysisState {
             casts: self.local.casts.clone(),
             extensions: self.local.extensions.clone(),
             publications: self.local.publications.clone(),
+            publication_rel_columns: self.local.publication_rel_columns.clone(),
             triggers: self.local.triggers.clone(),
             constraints: self.local.constraints.clone(),
             graph: self.local.graph.edges().to_vec(),
@@ -342,6 +343,16 @@ impl AnalysisState {
             id: id.clone(),
             previous,
         });
+    }
+
+    pub(super) fn snapshot_publication_rel_columns(&mut self) {
+        if !self.local.records_undo() {
+            return;
+        }
+        self.local
+            .push_undo(StateChange::PublicationRelColumnsSnapshot {
+                previous: self.local.publication_rel_columns.clone(),
+            });
     }
 
     pub(super) fn snapshot_publication(&mut self, name: &str) {

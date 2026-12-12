@@ -133,6 +133,7 @@ pub(super) struct ProvenanceCatalog {
     pub(super) metadata: crate::_internal::db::cache::CacheMetadata,
     pub(super) search_path: Vec<String>,
     pub(super) database_default_tablespace: Option<String>,
+    pub(super) server_timezone_is_utc: Option<bool>,
 }
 
 /// Read the server version, effective search path, and source settings, then
@@ -151,6 +152,18 @@ pub(super) fn load_provenance(
         .parse::<u32>()
         .context("PostgreSQL returned an invalid server_version_num")?;
     ensure_supported_postgres_version(pg_version_num)?;
+
+    let timezone_row = client
+        .query_one(
+            "SELECT CASE WHEN source = 'client' THEN COALESCE(boot_val, setting) ELSE setting END FROM pg_catalog.pg_settings WHERE name = 'TimeZone';",
+            &[],
+        )
+        .or_else(|_| client.query_one("SHOW TimeZone;", &[]))
+        .context("Failed to load TimeZone setting")?;
+    let timezone_setting: String = timezone_row.try_get(0).context("TimeZone field")?;
+    let server_timezone_is_utc = Some(crate::_internal::ast::visitor::AstVisitor::is_utc_timezone(
+        &timezone_setting,
+    ));
 
     let search_path_row = client
         .query_one("SHOW search_path;", &[])
@@ -238,5 +251,6 @@ pub(super) fn load_provenance(
         database_default_tablespace: row
             .try_get(5)
             .context("synchronization provenance default tablespace field")?,
+        server_timezone_is_utc,
     })
 }

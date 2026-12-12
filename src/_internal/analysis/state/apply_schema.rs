@@ -408,6 +408,18 @@ impl AnalysisState {
                 });
             }
 
+            if self
+                .local
+                .publication_rel_columns
+                .keys()
+                .any(|(_, tid)| dropped_schema_names.contains(&tid.schema))
+            {
+                self.snapshot_publication_rel_columns();
+                self.local
+                    .publication_rel_columns
+                    .retain(|(_, tid), _| !dropped_schema_names.contains(&tid.schema));
+            }
+
             self.snapshot_graph_full();
             let resolution_graph = self.local.graph.clone();
             self.local.graph.retain_edges(|edge| {
@@ -750,6 +762,25 @@ impl AnalysisState {
                     _ => {}
                 }
             }
+        }
+
+        if self
+            .local
+            .publication_rel_columns
+            .keys()
+            .any(|(_, tid)| tid.schema == old_name)
+        {
+            self.snapshot_publication_rel_columns();
+            self.local.publication_rel_columns =
+                std::mem::take(&mut self.local.publication_rel_columns)
+                    .into_iter()
+                    .map(|((pub_name, mut tid), cols)| {
+                        if tid.schema == old_name {
+                            tid.schema = new_name.to_string();
+                        }
+                        ((pub_name, tid), cols)
+                    })
+                    .collect();
         }
 
         self.local.constraints = std::mem::take(&mut self.local.constraints)

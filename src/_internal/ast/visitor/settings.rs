@@ -88,7 +88,7 @@ impl AstVisitor {
                                 ast::ConfigValue::ConfigValueName(name) => name
                                     .syntax()
                                     .first_token()
-                                    .map(|token| token.text().to_string()),
+                                    .map(|token| Self::resolve_identifier_token(token.text())),
                                 ast::ConfigValue::Literal(literal) => {
                                     Self::resolve_string_literal(&literal)
                                         .or_else(|| Some(literal.syntax().text().to_string()))
@@ -139,7 +139,7 @@ impl AstVisitor {
                         ast::ConfigValue::ConfigValueName(name) => name
                             .syntax()
                             .first_token()
-                            .map(|token| token.text().to_string())
+                            .map(|token| Self::resolve_identifier_token(token.text()))
                             .unwrap_or_default(),
                         ast::ConfigValue::Literal(literal) => {
                             Self::resolve_string_literal(&literal)
@@ -149,7 +149,8 @@ impl AstVisitor {
                     };
                     TimeoutSettingValue::Milliseconds(u64::from(Self::is_utc_timezone(&raw)))
                 } else {
-                    TimeoutSettingValue::Milliseconds(0)
+                    let raw = stz.syntax().text().to_string();
+                    TimeoutSettingValue::Milliseconds(u64::from(Self::is_utc_timezone(&raw)))
                 };
                 Some(StatementFact::SetTimeout {
                     setting: TimeoutSetting::TimeZone,
@@ -161,9 +162,26 @@ impl AstVisitor {
         }
     }
 
-    fn is_utc_timezone(raw: &str) -> bool {
-        let s = raw.trim().trim_matches('\'').trim().to_ascii_lowercase();
-        matches!(
+    pub(crate) fn is_utc_timezone(raw: &str) -> bool {
+        let trimmed = raw.trim();
+        // Handle `SET TIME ZONE INTERVAL '0' [HOUR TO MINUTE]` forms.
+        let lower_full = trimmed.to_ascii_lowercase();
+        if let Some(after_interval) = lower_full
+            .find("interval")
+            .map(|idx| lower_full[idx + "interval".len()..].trim())
+            && let Some(first_quote) = after_interval.find('\'')
+            && let Some(rest) = after_interval.get(first_quote + 1..)
+            && let Some(end_quote) = rest.find('\'')
+        {
+            let inner = rest[..end_quote].trim();
+            return Self::is_utc_timezone(inner);
+        }
+
+        let s = trimmed
+            .trim_matches(|c| c == '\'' || c == '"')
+            .trim()
+            .to_ascii_lowercase();
+        if matches!(
             s.as_str(),
             "utc"
                 | "etc/utc"
@@ -172,21 +190,57 @@ impl AstVisitor {
                 | "gmt0"
                 | "gmt+0"
                 | "gmt-0"
+                | "etc/gmt0"
+                | "etc/gmt+0"
+                | "etc/gmt-0"
+                | "utc0"
                 | "utc+0"
                 | "utc-0"
                 | "universal"
+                | "etc/universal"
                 | "uct"
+                | "etc/uct"
                 | "zulu"
+                | "etc/zulu"
+                | "greenwich"
+                | "etc/greenwich"
+                | "posix/utc"
+                | "posix/etc/utc"
+                | "posix/gmt"
+                | "posix/etc/gmt"
+                | "posix/gmt0"
+                | "posix/etc/gmt0"
+                | "posix/uct"
+                | "posix/etc/uct"
+                | "posix/universal"
+                | "posix/etc/universal"
+                | "posix/zulu"
+                | "posix/etc/zulu"
+                | "posix/greenwich"
+                | "posix/etc/greenwich"
+                | "<+00>-00"
+                | "<-00>+00"
+                | "<+00>0"
+                | "<-00>0"
                 | "z"
-                | "0"
-                | "+0"
-                | "-0"
-                | "00:00"
-                | "+00:00"
-                | "-00:00"
-                | "+00"
-                | "-00"
-        )
+        ) {
+            return true;
+        }
+        // Handle signed/unsigned numeric or HH:MM[:SS] zero offsets (including `+ 0`, `0.0`, `00:00:00`).
+        let compact: String = s.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+        let unsigned = compact
+            .strip_prefix('+')
+            .or_else(|| compact.strip_prefix('-'))
+            .unwrap_or(compact.as_str());
+        if matches!(
+            unsigned,
+            "0" | "00" | "00:00" | "0:00" | "00:00:00" | "0:00:00"
+        ) {
+            return true;
+        }
+        unsigned
+            .parse::<f64>()
+            .is_ok_and(|n| n.is_finite() && n == 0.0)
     }
 
     /// Extracts `SELECT [pg_catalog.]set_config(name, value, is_local)` when it sets a tracked GUC.

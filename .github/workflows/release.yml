@@ -97,6 +97,8 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
       - name: Download all packaged release assets
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -114,6 +116,42 @@ jobs:
           for checksum in *.sha256; do
             sha256sum --check "$checksum"
           done
+
+      - name: Compute attestation checksums for release archives and binaries
+        id: attestation-subjects
+        shell: bash
+        run: |
+          set -euo pipefail
+          extract_dir="${RUNNER_TEMP}/release-attestation-extract"
+          rm -rf "$extract_dir"
+          mkdir -p "$extract_dir"
+          checksums_file="${RUNNER_TEMP}/release-subject-checksums.txt"
+          : > "$checksums_file"
+          for archive in release-assets/*.tar.gz release-assets/*.zip; do
+            [ -f "$archive" ] || continue
+            base="$(basename "$archive")"
+            digest="$(sha256sum "$archive" | awk '{print $1}')"
+            printf '%s  %s\n' "$digest" "$base" >> "$checksums_file"
+            target_dir="${extract_dir}/${base%.*}"
+            mkdir -p "$target_dir"
+            case "$archive" in
+              *.tar.gz)
+                tar -xzf "$archive" -C "$target_dir"
+                ;;
+              *.zip)
+                unzip -q "$archive" -d "$target_dir"
+                ;;
+            esac
+            bin_path="$(find "$target_dir" -type f \( -name 'safe-migrate' -o -name 'safe-migrate.exe' \) | head -n 1)"
+            test -n "$bin_path"
+            bin_digest="$(sha256sum "$bin_path" | awk '{print $1}')"
+            printf '%s  %s/%s\n' "$bin_digest" "${base%.*}" "$(basename "$bin_path")" >> "$checksums_file"
+          done
+          {
+            echo 'checksums<<EOF'
+            cat "$checksums_file"
+            echo 'EOF'
+          } >> "$GITHUB_OUTPUT"
 
       - name: Refuse to alter a published release
         shell: bash
@@ -144,6 +182,11 @@ jobs:
           generate_release_notes: true
           fail_on_unmatched_files: true
           files: release-assets/*
+
+      - name: Attest build provenance for release archives and binaries
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-checksums: ${{ steps.attestation-subjects.outputs.checksums }}
 
       - name: Publish the complete release
         env:

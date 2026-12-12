@@ -507,10 +507,47 @@ impl AnalysisState {
                 (create_trigger.timing_event_mask & TriggerState::MASK_TRUNCATE) != 0;
             let has_transition_tables =
                 (create_trigger.timing_event_mask & TriggerState::MASK_TRANSITION_TABLES) != 0;
-            if has_transition_tables && !is_after {
-                return MutationResult::conflict(
-                    "transition table name can only be specified for AFTER triggers".to_string(),
-                );
+            if has_transition_tables {
+                if !is_after {
+                    return MutationResult::conflict(
+                        "transition table name can only be specified for AFTER triggers"
+                            .to_string(),
+                    );
+                }
+                let has_insert =
+                    (create_trigger.timing_event_mask & TriggerState::MASK_INSERT) != 0;
+                let has_update =
+                    (create_trigger.timing_event_mask & TriggerState::MASK_UPDATE) != 0;
+                let has_delete =
+                    (create_trigger.timing_event_mask & TriggerState::MASK_DELETE) != 0;
+                let event_count = (has_insert as u8)
+                    + (has_update as u8)
+                    + (has_delete as u8)
+                    + (has_truncate as u8);
+                if event_count > 1 {
+                    return MutationResult::conflict(
+                        "transition tables cannot be specified for triggers with more than one event"
+                            .to_string(),
+                    );
+                }
+                if !create_trigger.update_of_columns.is_empty() {
+                    return MutationResult::conflict(
+                        "transition tables cannot be specified for triggers with column lists"
+                            .to_string(),
+                    );
+                }
+                if create_trigger.has_old_table && !(has_update || has_delete) {
+                    return MutationResult::conflict(
+                        "OLD TABLE can only be specified for a DELETE or UPDATE trigger"
+                            .to_string(),
+                    );
+                }
+                if create_trigger.has_new_table && !(has_insert || has_update) {
+                    return MutationResult::conflict(
+                        "NEW TABLE can only be specified for an INSERT or UPDATE trigger"
+                            .to_string(),
+                    );
+                }
             }
             if has_truncate && create_trigger.row_level {
                 return MutationResult::conflict(format!(
@@ -614,6 +651,8 @@ impl AnalysisState {
                 parent_trigger_id: None,
                 enabled_mode: TriggerEnableMode::Origin,
                 generation,
+                update_of_columns: create_trigger.update_of_columns.clone(),
+                when_columns: create_trigger.when_columns.clone(),
             }),
         );
         self.snapshot_relation(&create_trigger.table);

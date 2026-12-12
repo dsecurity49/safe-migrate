@@ -344,6 +344,7 @@ pub(crate) enum StatementFact {
         using_columns: Option<Vec<String>>,
         check_columns: Option<Vec<String>>,
         using_always_true: bool,
+        check_always_true: bool,
         /// False when roles or policy expressions are present but not modeled.
         semantics_complete: bool,
     },
@@ -366,6 +367,8 @@ pub(crate) enum StatementFact {
         or_replace: bool,
         update_of_columns: Vec<String>,
         when_columns: Vec<String>,
+        has_old_table: bool,
+        has_new_table: bool,
     },
     DropTrigger {
         name: String,
@@ -495,6 +498,9 @@ pub(crate) enum StatementFact {
     SetTransaction,
     SetConstraints,
     OpaqueBlock,
+    Sleep {
+        function: String,
+    },
     Execute,
     /// Parsed SQL that changes PostgreSQL metadata but no schema state modeled
     /// by safe-migrate, such as `COMMENT ON`.
@@ -624,6 +630,19 @@ impl LockModeFact {
     /// Plain `SELECT` needs ACCESS SHARE; only ACCESS EXCLUSIVE conflicts.
     pub(crate) const fn blocks_reads(self) -> bool {
         matches!(self, Self::AccessExclusive)
+    }
+
+    pub(crate) const fn severity_rank(self) -> u8 {
+        match self {
+            Self::AccessShare => 1,
+            Self::RowShare => 2,
+            Self::RowExclusive => 3,
+            Self::ShareUpdateExclusive => 4,
+            Self::Share => 5,
+            Self::ShareRowExclusive => 6,
+            Self::Exclusive => 7,
+            Self::AccessExclusive => 8,
+        }
     }
 
     /// Ordinary DML needs ROW EXCLUSIVE; SHARE and stronger conflict with it.
@@ -1224,7 +1243,7 @@ pub(crate) enum AlterTableActionFact {
     AlterConstraint {
         name: Option<String>,
         deferrable: bool,
-        enforced_change: bool,
+        enforced: Option<bool>,
     },
     RenameConstraint {
         old_name: String,
@@ -1279,6 +1298,7 @@ pub(crate) enum AlterTableActionFact {
         ty: String,
         has_using: bool,
         using_is_identity_cast: bool,
+        has_collation: bool,
     },
     SetDefault {
         column: String,

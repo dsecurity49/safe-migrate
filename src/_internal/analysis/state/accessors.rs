@@ -259,10 +259,13 @@ impl AnalysisState {
         self.target_database.as_deref()
     }
 
-    /// The version in effect and where it came from. An observed cache version
-    /// always wins over a configured one.
+    /// The version in effect and where it came from. When an explicit
+    /// `assume_pg_version` is strictly older than the cached server version,
+    /// treat it as a conservative compatibility floor so version-gated checks
+    /// target the older PostgreSQL release.
     pub(crate) fn pg_version(&self) -> PgVersion {
         match (self.pg_version_num, self.asserted_pg_version_num) {
+            (Some(observed), Some(assumed)) if assumed < observed => PgVersion::Assumed(assumed),
             (Some(version), _) => PgVersion::Observed(version),
             (None, Some(version)) => PgVersion::Assumed(version),
             (None, None) => PgVersion::Unresolved,

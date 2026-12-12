@@ -1001,6 +1001,8 @@ fn stale_trigger_generation_does_not_block_schema_restrict() {
             parent_trigger_id: None,
             enabled_mode: crate::_internal::model::trigger::TriggerEnableMode::Origin,
             generation: 0,
+            update_of_columns: Vec::new(),
+            when_columns: Vec::new(),
         }),
     );
     state.local.graph.add_edge(DependencyEdge::new(

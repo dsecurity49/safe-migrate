@@ -173,6 +173,9 @@ pub(crate) enum Mutation {
     CheckTimeouts {
         subject: Option<(crate::_internal::report::violations::ObjectKind, String)>,
     },
+    Sleep {
+        function: String,
+    },
     BeginTransaction,
     CommitTransaction,
     CommitAndChain,
@@ -302,6 +305,7 @@ pub(crate) struct CreatePolicyMutation {
     pub using_columns: Option<Vec<String>>,
     pub check_columns: Option<Vec<String>>,
     pub using_always_true: bool,
+    pub check_always_true: bool,
     pub semantics_complete: bool,
 }
 
@@ -356,6 +360,8 @@ pub(crate) struct CreateTriggerMutation {
     pub or_replace: bool,
     pub update_of_columns: Vec<String>,
     pub when_columns: Vec<String>,
+    pub has_old_table: bool,
+    pub has_new_table: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1234,7 +1240,7 @@ pub(crate) enum AlterTableActionMutation {
     AlterConstraint {
         name: Option<String>,
         deferrable: bool,
-        enforced_change: bool,
+        enforced: Option<bool>,
     },
     RenameConstraint {
         old_name: String,
@@ -1289,6 +1295,7 @@ pub(crate) enum AlterTableActionMutation {
         ty: String,
         has_using: bool,
         using_is_identity_cast: bool,
+        has_collation: bool,
     },
     SetDefault {
         column: String,
@@ -1533,6 +1540,7 @@ pub(crate) struct DmlMutation {
     pub explicit_target_columns:
         Option<Vec<crate::_internal::analysis::facts::DmlTargetColumnFact>>,
     pub insert_source: Option<crate::_internal::analysis::facts::DmlInsertSourceFact>,
+    pub insert_source_relations: Vec<ObjectId>,
     pub overriding: Option<crate::_internal::analysis::facts::DmlOverridingKind>,
     pub on_conflict: Option<crate::_internal::analysis::facts::DmlOnConflictFact>,
     pub assignments: Vec<crate::_internal::analysis::facts::DmlAssignmentFact>,

@@ -61,11 +61,10 @@ impl AstVisitor {
                 let deferrable = ac.constraint_options().any(|option| {
                     matches!(option, ast::ConstraintOption::DeferrableConstraintOption(_))
                 });
-                let enforced_change = ac.constraint_options().any(|option| {
-                    matches!(
-                        option,
-                        ast::ConstraintOption::Enforced(_) | ast::ConstraintOption::NotEnforced(_)
-                    )
+                let enforced = ac.constraint_options().find_map(|option| match option {
+                    ast::ConstraintOption::Enforced(_) => Some(true),
+                    ast::ConstraintOption::NotEnforced(_) => Some(false),
+                    _ => None,
                 });
                 let name = ac
                     .constraint_name_ref()
@@ -75,7 +74,7 @@ impl AstVisitor {
                 actions.push(AlterTableActionFact::AlterConstraint {
                     name,
                     deferrable,
-                    enforced_change,
+                    enforced,
                 });
                 continue;
             }
@@ -910,11 +909,25 @@ impl AstVisitor {
                         }
                         false
                     });
+                let has_collation = st.syntax().children_with_tokens().any(|el| {
+                    if let Some(tok) = el.as_token() {
+                        tok.kind() == squawk_syntax::SyntaxKind::COLLATE_KW
+                    } else if let Some(node) = el.as_node() {
+                        !ast::UsingExpr::can_cast(node.kind())
+                            && (ast::Collate::can_cast(node.kind())
+                                || node
+                                    .descendants_with_tokens()
+                                    .any(|d| d.kind() == squawk_syntax::SyntaxKind::COLLATE_KW))
+                    } else {
+                        false
+                    }
+                });
                 Some(AlterTableActionFact::SetType {
                     column: col_name,
                     ty: target_ty,
                     has_using,
                     using_is_identity_cast,
+                    has_collation,
                 })
             }
             AlterColumnOption::SetDefault(sd) => Some(AlterTableActionFact::SetDefault {

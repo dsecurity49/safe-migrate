@@ -12,11 +12,15 @@ inputs:
     required: false
     default: ""
   cache:
-    description: Explicit trusted Cache V12 (12.0/12.1) path; disables managed GitHub cache restore and save.
+    description: Explicit trusted Cache V12 (12.0–12.4) path; disables managed GitHub cache restore and save.
     required: false
     default: ""
   config:
     description: Explicitly trusted safe-migrate TOML path. Empty uses built-in defaults and never reads workspace configuration.
+    required: false
+    default: ""
+  config-ref:
+    description: Optional trusted git ref (such as origin/main) from which to read config directly via git cat-file blob.
     required: false
     default: ""
   sync:
@@ -31,12 +35,20 @@ inputs:
     description: Logical managed-cache name; use different names for different target databases.
     required: false
     default: default
+  baseline-retention-days:
+    description: Retention period in days (1-90) for the encrypted durable baseline artifact fallback.
+    required: false
+    default: "30"
   encrypted-cache:
     description: Encrypt managed or explicit cache data; enabled by default. Disable only for a reviewed plaintext-cache workflow.
     required: false
     default: "true"
   no-cache:
     description: Explicit degraded SQL-only analysis with Tainted confidence; incompatible with cache, sync, and schemas.
+    required: false
+    default: "false"
+  changed-only:
+    description: Analyze only SQL migrations changed in pull_request or merge_group diffs; flags modified or deleted historical migrations.
     required: false
     default: "false"
   output-dir:
@@ -68,7 +80,7 @@ outputs:
     description: "Synchronization outcome: not-requested, refreshed, or failed."
     value: ${{ steps.analysis.outputs.sync-status }}
   baseline-source:
-    description: "Baseline source: synced, github-cache, explicit-file, or unavailable."
+    description: "Baseline source: synced, github-cache, github-artifact, explicit-file, or unavailable."
     value: ${{ steps.analysis.outputs.baseline-source }}
 
 runs:
@@ -83,11 +95,14 @@ runs:
         INPUT_PATH: ${{ inputs.path }}
         INPUT_CACHE: ${{ inputs.cache }}
         INPUT_CONFIG: ${{ inputs.config }}
+        INPUT_CONFIG_REF: ${{ inputs.config-ref }}
         INPUT_SYNC: ${{ inputs.sync }}
         INPUT_SCHEMAS: ${{ inputs.schemas }}
         INPUT_BASELINE: ${{ inputs.baseline }}
+        INPUT_BASELINE_RETENTION_DAYS: ${{ inputs.baseline-retention-days }}
         INPUT_ENCRYPTED_CACHE: ${{ inputs.encrypted-cache }}
         INPUT_NO_CACHE: ${{ inputs.no-cache }}
+        INPUT_CHANGED_ONLY: ${{ inputs.changed-only }}
         INPUT_OUTPUT_DIR: ${{ inputs.output-dir }}
         INPUT_ADVISORY: ${{ inputs.advisory }}
       run: |
@@ -109,7 +124,8 @@ runs:
           "$INPUT_SYNC" "$INPUT_NO_CACHE" "$INPUT_ENCRYPTED_CACHE" \
           "$key_available" "$INPUT_CACHE" "$INPUT_SCHEMAS" \
           "$INPUT_BASELINE" "$INPUT_MODE" "$INPUT_ADVISORY" \
-          "$INPUT_PATH" "$INPUT_CONFIG" "$INPUT_OUTPUT_DIR")"
+          "$INPUT_PATH" "$INPUT_CONFIG" "$INPUT_OUTPUT_DIR" \
+          "$INPUT_CHANGED_ONLY" "$INPUT_CONFIG_REF" "$INPUT_BASELINE_RETENTION_DAYS")"
         printf '%s\n' "analysis-mode=${analysis_mode}" >> "$GITHUB_OUTPUT"
 
         cache_format_version=12
@@ -159,11 +175,14 @@ runs:
           else
             cache_mode=plaintext
           fi
-          cache_prefix="safe-migrate-v${cache_format_version}-${RUNNER_OS}-${cache_mode}-${INPUT_BASELINE}-"
+          cache_prefix="safe-migrate-v${cache_format_version}-${cache_mode}-${INPUT_BASELINE}-"
+          legacy_cache_prefix="safe-migrate-v${cache_format_version}-${RUNNER_OS}-${cache_mode}-${INPUT_BASELINE}-"
           printf '%s\n' "cache-prefix=${cache_prefix}" >> "$GITHUB_OUTPUT"
+          printf '%s\n' "legacy-cache-prefix=${legacy_cache_prefix}" >> "$GITHUB_OUTPUT"
           printf '%s\n' \
             "cache-primary-key=${cache_prefix}${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" \
             >> "$GITHUB_OUTPUT"
+          printf '%s\n' "artifact-name=safe-migrate-baseline-${INPUT_BASELINE}" >> "$GITHUB_OUTPUT"
         fi
 
     - name: Resolve Action installation
@@ -185,12 +204,85 @@ runs:
           resolved="$(/bin/sh "$GITHUB_ACTION_PATH/scripts/action-resolve-version" \
             "$ACTION_REF" "$GITHUB_ACTION_PATH/Cargo.toml")"
         fi
-        if [ "$resolved" = source ]; then
-          printf '%s\n' 'install-mode=source' >> "$GITHUB_OUTPUT"
-          printf '%s\n' 'release-version=' >> "$GITHUB_OUTPUT"
+        case "$resolved" in
+          source)
+            printf '%s\n' 'install-mode=source' >> "$GITHUB_OUTPUT"
+            printf '%s\n' 'release-version=' >> "$GITHUB_OUTPUT"
+            ;;
+          attested:*)
+            printf '%s\n' 'install-mode=attested' >> "$GITHUB_OUTPUT"
+            printf '%s\n' "release-version=${resolved#attested:}" >> "$GITHUB_OUTPUT"
+            ;;
+          *)
+            printf '%s\n' 'install-mode=release' >> "$GITHUB_OUTPUT"
+            printf '%s\n' "release-version=${resolved}" >> "$GITHUB_OUTPUT"
+            ;;
+        esac
+
+    - name: Install attested release binary
+      id: attested-install
+      if: ${{ steps.action-install.outputs.install-mode == 'attested' }}
+      shell: bash
+      env:
+        ACTION_REF: ${{ github.action_ref }}
+        RELEASE_VERSION: ${{ steps.action-install.outputs.release-version }}
+        GH_TOKEN: ${{ github.token }}
+        DATABASE_URL: ""
+        SAFE_MIGRATE_CACHE_KEY: ""
+      run: |
+        set -euo pipefail
+        printf '%s\n' 'verified=false' >> "$GITHUB_OUTPUT"
+        printf '%s\n' 'binary=' >> "$GITHUB_OUTPUT"
+
+        python_bin=""; for _py in python3 python; do if command -v "$_py" >/dev/null 2>&1 && "$_py" -c "import sys" >/dev/null 2>&1; then python_bin="$_py"; break; fi; done
+        if ! command -v gh >/dev/null 2>&1 || [ -z "$python_bin" ]; then
+          echo "Attestation verification tools unavailable; falling back to source build." >&2
+          exit 0
+        fi
+
+        case "${RUNNER_OS}:${RUNNER_ARCH}" in
+          Linux:X64) target=x86_64-unknown-linux-gnu ;;
+          Linux:ARM64) target=aarch64-unknown-linux-gnu ;;
+          macOS:X64) target=x86_64-apple-darwin ;;
+          macOS:ARM64) target=aarch64-apple-darwin ;;
+          Windows:X64) target=x86_64-pc-windows-msvc ;;
+          *) exit 0 ;;
+        esac
+
+        install_root="${RUNNER_TEMP}/safe-migrate-action/attested"
+        rm -rf "$install_root"
+        mkdir -p "$install_root"
+
+        if ! /bin/sh "$GITHUB_ACTION_PATH/install.sh" \
+            --version "$RELEASE_VERSION" \
+            --target "$target" \
+            --install-dir "$install_root" \
+            --force >/dev/null 2>&1; then
+          rm -rf "$install_root"
+          echo "No prebuilt release found for ${RELEASE_VERSION}; falling back to source build." >&2
+          exit 0
+        fi
+
+        binary="${install_root}/safe-migrate"
+        if [ "$RUNNER_OS" = "Windows" ]; then
+          binary="${binary}.exe"
+        fi
+        attest_json="${RUNNER_TEMP}/safe-migrate-attestation.json"
+        rm -f "$attest_json"
+
+        if [ -x "$binary" ] && \
+            gh attestation verify "$binary" \
+              --repo dsecurity49/safe-migrate \
+              --signer-workflow dsecurity49/safe-migrate/.github/workflows/release.yml \
+              --format json > "$attest_json" 2>/dev/null && \
+            "$python_bin" "$GITHUB_ACTION_PATH/scripts/action-helpers.py" \
+              verify-attestation "$ACTION_REF" "$attest_json" 2>/dev/null; then
+          rm -f "$attest_json"
+          printf '%s\n' 'verified=true' >> "$GITHUB_OUTPUT"
+          printf '%s\n' "binary=${binary}" >> "$GITHUB_OUTPUT"
         else
-          printf '%s\n' 'install-mode=release' >> "$GITHUB_OUTPUT"
-          printf '%s\n' "release-version=${resolved}" >> "$GITHUB_OUTPUT"
+          rm -rf "$install_root" "$attest_json"
+          echo "SLSA attestation did not match commit ${ACTION_REF}; falling back to source build." >&2
         fi
 
     - name: Restore synchronized baseline
@@ -203,17 +295,52 @@ runs:
       with:
         path: ${{ steps.baseline.outputs.cache-transport-path }}
         key: ${{ steps.baseline.outputs.cache-primary-key }}
-        restore-keys: ${{ steps.baseline.outputs.cache-prefix }}
+        restore-keys: |
+          ${{ steps.baseline.outputs.cache-prefix }}
+          ${{ steps.baseline.outputs.legacy-cache-prefix }}
+
+    - name: Restore durable encrypted baseline artifact
+      id: restore-artifact
+      if: ${{ inputs.sync != 'true' && inputs.cache == '' && inputs.no-cache != 'true' && inputs.encrypted-cache == 'true' && steps.baseline.outputs.baseline-readable == 'true' && steps.restore-baseline.outputs.cache-matched-key == '' }}
+      shell: bash
+      env:
+        DATABASE_URL: ""
+        SAFE_MIGRATE_CACHE_KEY: ""
+        GITHUB_TOKEN: ${{ github.token }}
+        REPO_ID: ${{ github.repository_id }}
+        DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        ARTIFACT_NAME: ${{ steps.baseline.outputs.artifact-name }}
+        RESOLVED_CACHE: ${{ steps.baseline.outputs.cache-path }}
+      run: |
+        set -euo pipefail
+        python_bin=""; for _py in python3 python; do if command -v "$_py" >/dev/null 2>&1 && "$_py" -c "import sys" >/dev/null 2>&1; then python_bin="$_py"; break; fi; done
+        if [ -z "$python_bin" ] || [ -z "${REPO_ID:-}" ]; then
+          printf '%s\n' 'restored=false' >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+        diag_file="${RUNNER_TEMP}/safe-migrate-artifact-restore.log"
+        rm -f "$diag_file"
+        if "$python_bin" "$GITHUB_ACTION_PATH/scripts/action-helpers.py" \
+            restore-artifact \
+            "$GITHUB_REPOSITORY" "$REPO_ID" "$DEFAULT_BRANCH" "$ARTIFACT_NAME" "$RESOLVED_CACHE" \
+            2>"$diag_file"; then
+          printf '%s\n' 'restored=true' >> "$GITHUB_OUTPUT"
+        else
+          printf '%s\n' 'restored=false' >> "$GITHUB_OUTPUT"
+          if [ -s "$diag_file" ]; then
+            cat "$diag_file" >&2
+          fi
+        fi
 
     - name: Install Rust
-      if: ${{ steps.action-install.outputs.install-mode == 'source' }}
+      if: ${{ steps.action-install.outputs.install-mode == 'source' || (steps.action-install.outputs.install-mode == 'attested' && steps.attested-install.outputs.verified != 'true') }}
       uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable 2026-09-03
       env:
         DATABASE_URL: ""
         SAFE_MIGRATE_CACHE_KEY: ""
 
     - name: Cache source-build Cargo dependencies
-      if: ${{ steps.action-install.outputs.install-mode == 'source' }}
+      if: ${{ steps.action-install.outputs.install-mode == 'source' || (steps.action-install.outputs.install-mode == 'attested' && steps.attested-install.outputs.verified != 'true') }}
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       env:
         DATABASE_URL: ""
@@ -228,7 +355,7 @@ runs:
           safe-migrate-cargo-deps-${{ runner.os }}-${{ runner.arch }}-
 
     - name: Cache source-build target
-      if: ${{ steps.action-install.outputs.install-mode == 'source' }}
+      if: ${{ steps.action-install.outputs.install-mode == 'source' || (steps.action-install.outputs.install-mode == 'attested' && steps.attested-install.outputs.verified != 'true') }}
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       env:
         DATABASE_URL: ""
@@ -243,6 +370,8 @@ runs:
       env:
         INSTALL_MODE: ${{ steps.action-install.outputs.install-mode }}
         RELEASE_VERSION: ${{ steps.action-install.outputs.release-version }}
+        ATTESTED_VERIFIED: ${{ steps.attested-install.outputs.verified }}
+        ATTESTED_BINARY: ${{ steps.attested-install.outputs.binary }}
         CARGO_TARGET_DIR: ${{ runner.temp }}/safe-migrate-action-target
         DATABASE_URL: ""
         SAFE_MIGRATE_CACHE_KEY: ""
@@ -251,38 +380,42 @@ runs:
         install_root="${RUNNER_TEMP}/safe-migrate-action"
         mkdir -p "$install_root"
 
-        case "$INSTALL_MODE" in
-          source)
-            cargo install --path "$GITHUB_ACTION_PATH" --locked --root "$install_root/source"
-            binary="${install_root}/source/bin/safe-migrate"
-            ;;
-          release)
-            [ -n "$RELEASE_VERSION" ] || {
-              echo "Resolved release version is empty" >&2
+        if [ "$INSTALL_MODE" = "attested" ] && [ "$ATTESTED_VERIFIED" = "true" ]; then
+          binary="$ATTESTED_BINARY"
+        else
+          case "$INSTALL_MODE" in
+            source|attested)
+              cargo install --path "$GITHUB_ACTION_PATH" --locked --root "$install_root/source"
+              binary="${install_root}/source/bin/safe-migrate"
+              ;;
+            release)
+              [ -n "$RELEASE_VERSION" ] || {
+                echo "Resolved release version is empty" >&2
+                exit 1
+              }
+              case "${RUNNER_OS}:${RUNNER_ARCH}" in
+                Linux:X64) target=x86_64-unknown-linux-gnu ;;
+                Linux:ARM64) target=aarch64-unknown-linux-gnu ;;
+                macOS:X64) target=x86_64-apple-darwin ;;
+                macOS:ARM64) target=aarch64-apple-darwin ;;
+                Windows:X64) target=x86_64-pc-windows-msvc ;;
+                *) echo "Unsupported GitHub runner: ${RUNNER_OS}/${RUNNER_ARCH}" >&2; exit 1 ;;
+              esac
+              /bin/sh "$GITHUB_ACTION_PATH/install.sh" \
+                --version "$RELEASE_VERSION" \
+                --target "$target" \
+                --install-dir "$install_root" \
+                --force
+              binary="${install_root}/safe-migrate"
+              ;;
+            *)
+              echo "Unsupported Action installation mode: $INSTALL_MODE" >&2
               exit 1
-            }
-            case "${RUNNER_OS}:${RUNNER_ARCH}" in
-              Linux:X64) target=x86_64-unknown-linux-gnu ;;
-              Linux:ARM64) target=aarch64-unknown-linux-gnu ;;
-              macOS:X64) target=x86_64-apple-darwin ;;
-              macOS:ARM64) target=aarch64-apple-darwin ;;
-              Windows:X64) target=x86_64-pc-windows-msvc ;;
-              *) echo "Unsupported GitHub runner: ${RUNNER_OS}/${RUNNER_ARCH}" >&2; exit 1 ;;
-            esac
-            /bin/sh "$GITHUB_ACTION_PATH/install.sh" \
-              --version "$RELEASE_VERSION" \
-              --target "$target" \
-              --install-dir "$install_root" \
-              --force
-            binary="${install_root}/safe-migrate"
-            ;;
-          *)
-            echo "Unsupported Action installation mode: $INSTALL_MODE" >&2
-            exit 1
-            ;;
-        esac
-        if [ "$RUNNER_OS" = "Windows" ]; then
-          binary="${binary}.exe"
+              ;;
+          esac
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            binary="${binary}.exe"
+          fi
         fi
         [ -x "$binary" ] || { echo "Installed binary is not executable: $binary" >&2; exit 1; }
         printf '%s\n' "binary=${binary}" >> "$GITHUB_OUTPUT"
@@ -296,15 +429,23 @@ runs:
         INPUT_PATH: ${{ inputs.path }}
         INPUT_CACHE: ${{ inputs.cache }}
         INPUT_CONFIG: ${{ inputs.config }}
+        INPUT_CONFIG_REF: ${{ inputs.config-ref }}
         INPUT_SYNC: ${{ inputs.sync }}
         INPUT_SCHEMAS: ${{ inputs.schemas }}
         INPUT_ENCRYPTED_CACHE: ${{ inputs.encrypted-cache }}
         INPUT_NO_CACHE: ${{ inputs.no-cache }}
+        INPUT_CHANGED_ONLY: ${{ inputs.changed-only }}
         INPUT_OUTPUT_DIR: ${{ inputs.output-dir }}
         RESOLVED_CACHE: ${{ steps.baseline.outputs.cache-path }}
         RESTORED_CACHE_KEY: ${{ steps.restore-baseline.outputs.cache-matched-key }}
+        RESTORED_ARTIFACT: ${{ steps.restore-artifact.outputs.restored }}
         BASELINE_READABLE: ${{ steps.baseline.outputs.baseline-readable }}
         SAFE_MIGRATE_BINARY: ${{ steps.install.outputs.binary }}
+        GITHUB_TOKEN: ${{ github.token }}
+        PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+        MERGE_GROUP_HEAD_SHA: ${{ github.event.merge_group.head_sha }}
       run: |
         set -euo pipefail
 
@@ -339,8 +480,29 @@ runs:
         diagnostic_log="${INPUT_OUTPUT_DIR}/safe-migrate-diagnostics.log"
         : > "$diagnostic_log"
 
+        artifact_diag="${RUNNER_TEMP}/safe-migrate-artifact-restore.log"
+        if [ -s "$artifact_diag" ]; then
+          cat "$artifact_diag" >> "$diagnostic_log"
+        fi
+
         preflight_failed=false
-        if [ -n "$INPUT_CONFIG" ]; then
+        if [ -n "$INPUT_CONFIG_REF" ]; then
+          config_path="$(mktemp "${RUNNER_TEMP}/safe-migrate-trusted-config.XXXXXX")"
+          cleanup_files+=("$config_path")
+          set +e
+          /bin/sh "$GITHUB_ACTION_PATH/scripts/action-baseline" \
+            resolve-config-ref "$INPUT_CONFIG_REF" "$INPUT_CONFIG" "$config_path" \
+            2> >(tee -a "$diagnostic_log" >&2)
+          ref_status=$?
+          set -e
+          if [ "$ref_status" -eq 3 ]; then
+            echo "Config '$INPUT_CONFIG' not found on trusted ref '$INPUT_CONFIG_REF'; using built-in defaults." \
+              | tee -a "$diagnostic_log" >&2
+            : > "$config_path"
+          elif [ "$ref_status" -ne 0 ]; then
+            preflight_failed=true
+          fi
+        elif [ -n "$INPUT_CONFIG" ]; then
           config_path="$INPUT_CONFIG"
           if ! /bin/sh "$GITHUB_ACTION_PATH/scripts/action-baseline" \
               validate-config "$config_path" "$INPUT_ENCRYPTED_CACHE" "$INPUT_NO_CACHE" \
@@ -350,14 +512,13 @@ runs:
         else
           config_path="$(mktemp "${RUNNER_TEMP}/safe-migrate-default.XXXXXX")"
           cleanup_files+=("$config_path")
-          if [ "$INPUT_ENCRYPTED_CACHE" = true ]; then
-            printf '%s\n' 'cache_encryption = true' > "$config_path"
-          fi
         fi
 
         sync_status=not-requested
         if [ -n "$RESTORED_CACHE_KEY" ] && [ -f "$RESOLVED_CACHE" ]; then
           baseline_source=github-cache
+        elif [ "${RESTORED_ARTIFACT:-false}" = true ] && [ -f "$RESOLVED_CACHE" ]; then
+          baseline_source=github-artifact
         elif [ -n "$RESTORED_CACHE_KEY" ]; then
           baseline_source=unavailable
           echo "GitHub reported a cache match, but the baseline file was not restored." \
@@ -395,8 +556,8 @@ runs:
         elif [ "$INPUT_SYNC" = true ]; then
           mkdir -p "$(dirname -- "$RESOLVED_CACHE")"
           set +e
-          /bin/sh "$GITHUB_ACTION_PATH/scripts/action-baseline" sync \
-            "$binary" "$RESOLVED_CACHE" "$config_path" "$INPUT_SCHEMAS" \
+          env -u GITHUB_TOKEN /bin/sh "$GITHUB_ACTION_PATH/scripts/action-baseline" sync \
+            "$binary" "$RESOLVED_CACHE" "$config_path" "$INPUT_SCHEMAS" "$INPUT_ENCRYPTED_CACHE" \
             > >(tee -a "$diagnostic_log") \
             2> >(tee -a "$diagnostic_log" >&2)
           sync_exit=$?
@@ -413,37 +574,103 @@ runs:
         fi
 
         command=()
+        diff_short_circuit=false
+        diff_status=0
         if [ "$preflight_failed" != true ] && [ "$operational_failed" != true ]; then
-          case "$INPUT_MODE" in
-            sync-only)
-              ;;
-            lint)
-              command=(lint --file "$INPUT_PATH")
-              ;;
-            lint-chain)
-              command=(lint-chain --dir "$INPUT_PATH")
-              ;;
-            *)
-              echo "mode must be lint or lint-chain, got: $INPUT_MODE" \
+          changed_nul=""
+          if [ "$INPUT_CHANGED_ONLY" = true ] && [ "$INPUT_MODE" != sync-only ]; then
+            base_sha=""
+            head_sha=""
+            case "${GITHUB_EVENT_NAME:-}" in
+              pull_request|pull_request_target)
+                base_sha="${PR_BASE_SHA:-}"
+                head_sha="${PR_HEAD_SHA:-}"
+                ;;
+              merge_group)
+                base_sha="${MERGE_GROUP_BASE_SHA:-}"
+                head_sha="${MERGE_GROUP_HEAD_SHA:-}"
+                ;;
+            esac
+            python_bin=""; for _py in python3 python; do if command -v "$_py" >/dev/null 2>&1 && "$_py" -c "import sys" >/dev/null 2>&1; then python_bin="$_py"; break; fi; done
+            if [ -n "$base_sha" ] && [ -n "$head_sha" ] && [ -n "$python_bin" ]; then
+              changed_nul="$(mktemp "${RUNNER_TEMP}/safe-migrate-changed.XXXXXX")"
+              cleanup_files+=("$changed_nul")
+              set +e
+              diff_baseline_status=available
+              if [ "$INPUT_NO_CACHE" = true ] || [ "$baseline_source" = unavailable ]; then
+                diff_baseline_status=unavailable
+              fi
+              "$python_bin" "$GITHUB_ACTION_PATH/scripts/action-helpers.py" \
+                resolve-diff "$base_sha" "$head_sha" "$INPUT_PATH" \
+                "$changed_nul" "$json_report" "$markdown_report" "$diff_baseline_status" \
+                2> >(tee -a "$diagnostic_log" >&2)
+              diff_exit=$?
+              set -e
+              case "$diff_exit" in
+                0)
+                  ;;
+                2)
+                  diff_short_circuit=true
+                  diff_status=2
+                  ;;
+                3)
+                  diff_short_circuit=true
+                  diff_status=0
+                  ;;
+                4)
+                  changed_nul=""
+                  ;;
+                *)
+                  diff_short_circuit=true
+                  diff_status=1
+                  ;;
+              esac
+            else
+              echo "changed-only requested outside pull_request/merge_group context; running full analysis." \
                 | tee -a "$diagnostic_log" >&2
-              ;;
-          esac
+            fi
+          fi
+
+          if [ "$diff_short_circuit" != true ]; then
+            case "$INPUT_MODE" in
+              sync-only)
+                ;;
+              lint)
+                command=(lint --file "$INPUT_PATH")
+                ;;
+              lint-chain)
+                if [ -n "$changed_nul" ]; then
+                  command=(lint-chain --file-list-nul "$changed_nul")
+                else
+                  command=(lint-chain --dir "$INPUT_PATH")
+                fi
+                ;;
+              *)
+                echo "mode must be lint or lint-chain, got: $INPUT_MODE" \
+                  | tee -a "$diagnostic_log" >&2
+                ;;
+            esac
+          fi
         fi
 
         if [ "$INPUT_MODE" = sync-only ] && [ "$operational_failed" != true ]; then
           final_status=0
           json_report=
           markdown_report=
+        elif [ "$diff_short_circuit" = true ]; then
+          final_status="$diff_status"
         elif [ "${#command[@]}" -eq 0 ]; then
           final_status=1
         else
           command+=(--cache "$RESOLVED_CACHE" --config "$config_path" --no-auto-sync)
           if [ "$INPUT_NO_CACHE" = "true" ]; then
             command+=(--no-cache)
+          elif [ "$INPUT_ENCRYPTED_CACHE" = "true" ]; then
+            command+=(--encrypted-cache)
           fi
 
           set +e
-          env -u DATABASE_URL "$binary" "${command[@]}" --report-dir "$INPUT_OUTPUT_DIR" \
+          env -u DATABASE_URL -u GITHUB_TOKEN "$binary" "${command[@]}" --report-dir "$INPUT_OUTPUT_DIR" \
             >> "$diagnostic_log" 2> >(tee -a "$diagnostic_log" >&2)
           final_status=$?
           set -e
@@ -521,6 +748,19 @@ runs:
       with:
         path: ${{ steps.baseline.outputs.cache-transport-path }}
         key: ${{ steps.baseline.outputs.cache-primary-key }}
+
+    - name: Save durable encrypted baseline artifact
+      if: ${{ always() && inputs.cache == '' && inputs.encrypted-cache == 'true' && steps.analysis.outputs.sync-status == 'refreshed' }}
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      env:
+        DATABASE_URL: ""
+        SAFE_MIGRATE_CACHE_KEY: ""
+      with:
+        name: ${{ steps.baseline.outputs.artifact-name }}
+        path: ${{ steps.baseline.outputs.cache-path }}
+        retention-days: ${{ inputs.baseline-retention-days }}
+        if-no-files-found: error
+        overwrite: true
 
     - name: Publish summary and annotations
       if: ${{ always() }}

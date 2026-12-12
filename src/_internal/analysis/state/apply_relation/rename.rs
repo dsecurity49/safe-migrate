@@ -439,6 +439,26 @@ impl AnalysisState {
                 }
             }
         }
+        if self
+            .local
+            .publication_rel_columns
+            .keys()
+            .any(|(_, tid)| tid == &rename.old_id)
+        {
+            self.snapshot_publication_rel_columns();
+            self.local.publication_rel_columns =
+                std::mem::take(&mut self.local.publication_rel_columns)
+                    .into_iter()
+                    .map(|((pub_name, tid), cols)| {
+                        let mapped = if tid == rename.old_id {
+                            rename.new_id.clone()
+                        } else {
+                            tid
+                        };
+                        ((pub_name, mapped), cols)
+                    })
+                    .collect();
+        }
         if pending_validation_moves {
             self.local.pending_validation = std::mem::take(&mut self.local.pending_validation)
                 .into_iter()

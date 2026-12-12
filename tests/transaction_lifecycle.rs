@@ -1,6 +1,10 @@
 mod transaction_lifecycle_tests {
     use crate::common::*;
     use safe_migrate::_internal::analysis::state::AnalysisState;
+    use safe_migrate::_internal::ast::identifiers::ObjectId;
+    use safe_migrate::_internal::model::column::Column;
+    use safe_migrate::_internal::model::relation::{Persistence, RelationKind, RelationState};
+    use safe_migrate::_internal::report::violations::ViolationTier;
 
     #[test]
     fn test_txn_commit() {
@@ -667,5 +671,349 @@ mod transaction_lifecycle_tests {
         assert!(state.relation_is_present(&t1_id));
         assert!(!state.relation_is_present(&object_id("public", "t2")));
         assert_eq!(state.local.graph.edges()[0].referenced, t1_id);
+    }
+
+    #[test]
+    fn do_block_select_into_variable_does_not_create_phantom_table() {
+        let engine = setup_engine();
+        let mut cache = synced_cache();
+        let orders_id = ObjectId::new("public", "orders");
+        let mut orders = RelationState::new(
+            orders_id.clone(),
+            ObjectId::new("", "postgres"),
+            0,
+            Some(100_000),
+            RelationKind::Table,
+            Persistence::Permanent,
+            0,
+        );
+        orders.columns_complete = true;
+        orders.columns.push(Column::migration_created(
+            "id".to_string(),
+            Some("bigint".to_string()),
+            false,
+            None,
+        ));
+        cache.insert_baseline(orders_id, orders);
+        let mut state = AnalysisState::new(cache);
+
+        let violations = engine
+            .analyze(
+                "SET lock_timeout = '5s';
+             SET statement_timeout = '30s';
+             DO $$
+             DECLARE v_cnt int;
+             BEGIN
+               SELECT count(*) INTO v_cnt FROM orders;
+               SELECT count(*) INTO v_cnt FROM orders;
+               ALTER TABLE orders ADD COLUMN token uuid DEFAULT gen_random_uuid();
+             END $$;",
+                &mut state,
+            )
+            .unwrap();
+        assert!(
+            !violations.iter().any(|v| v.rule_id == "chain-conflict"),
+            "PL/pgSQL SELECT INTO variable must not trigger phantom table chain-conflict: {violations:#?}"
+        );
+        assert!(
+            violations
+                .iter()
+                .any(|v| v.rule_id == "size-aware-add-column" && v.tier == ViolationTier::Tier1),
+            "volatile ADD COLUMN after SELECT INTO inside DO must still fire Tier1: {violations:#?}"
+        );
+    }
+
+    #[test]
+    fn do_block_commit_clears_lock_before_perform_pg_sleep() {
+        let engine = setup_engine();
+        let mut cache = synced_cache();
+        let orders_id = ObjectId::new("public", "orders");
+        let mut orders = RelationState::new(
+            orders_id.clone(),
+            ObjectId::new("", "postgres"),
+            0,
+            Some(100),
+            RelationKind::Table,
+            Persistence::Permanent,
+            0,
+        );
+        orders.columns_complete = true;
+        orders.columns.push(Column::migration_created(
+            "id".to_string(),
+            Some("bigint".to_string()),
+            false,
+            None,
+        ));
+        orders.columns.push(Column::migration_created(
+            "status".to_string(),
+            Some("text".to_string()),
+            true,
+            None,
+        ));
+        cache.insert_baseline(orders_id, orders);
+        let mut state = AnalysisState::new(cache);
+
+        let violations = engine
+            .analyze(
+                "SET lock_timeout = '5s';
+             SET statement_timeout = '30s';
+             DO $$
+             BEGIN
+               UPDATE orders SET status = 'archived' WHERE id BETWEEN 1 AND 10;
+               COMMIT;
+               PERFORM pg_sleep(1);
+             END $$;",
+                &mut state,
+            )
+            .unwrap();
+        assert!(
+            !violations
+                .iter()
+                .any(|v| v.rule_id == "sleep-while-holding-lock"),
+            "COMMIT inside DO block releases row locks before PERFORM pg_sleep: {violations:#?}"
+        );
+    }
+
+    #[test]
+    fn pg_sleep_in_dml_cte_and_after_drop_table_halts_while_dropped_temp_table_is_safe() {
+        let engine = setup_engine();
+        let mut cache = synced_cache();
+        let orders_id = ObjectId::new("public", "orders");
+        let mut orders = RelationState::new(
+            orders_id.clone(),
+            ObjectId::new("", "postgres"),
+            0,
+            Some(5),
+            RelationKind::Table,
+            Persistence::Permanent,
+            0,
+        );
+        orders.columns_complete = true;
+        orders.columns.push(Column::migration_created(
+            "id".to_string(),
+            Some("bigint".to_string()),
+            false,
+            None,
+        ));
+        cache.insert_baseline(orders_id, orders);
+
+        let mut state1 = AnalysisState::new(cache.clone());
+        let v_drop = engine
+            .analyze(
+                "SET lock_timeout = '5s';
+             SET statement_timeout = '30s';
+             BEGIN;
+             DROP TABLE orders;
+             SELECT pg_sleep(10);
+             COMMIT;",
+                &mut state1,
+            )
+            .unwrap();
+        assert!(
+            v_drop
+                .iter()
+                .any(|v| v.rule_id == "sleep-while-holding-lock" && v.tier == ViolationTier::Tier1),
+            "DROP TABLE + pg_sleep must fire Tier1 sleep-while-holding-lock: {v_drop:#?}"
+        );
+
+        let mut state2 = AnalysisState::new(cache.clone());
+        let v_cte = engine
+            .analyze(
+                "SET lock_timeout = '5s';
+             SET statement_timeout = '30s';
+             BEGIN;
+             LOCK TABLE orders IN ACCESS EXCLUSIVE MODE;
+             WITH s AS (SELECT pg_sleep(10)) UPDATE orders SET id = id WHERE id = 1;
+             COMMIT;",
+                &mut state2,
+            )
+            .unwrap();
+        assert!(
+            v_cte
+                .iter()
+                .any(|v| v.rule_id == "sleep-while-holding-lock" && v.tier == ViolationTier::Tier1),
+            "pg_sleep inside DML CTE while holding table lock must fire Tier1: {v_cte:#?}"
+        );
+
+        let mut state3 = AnalysisState::new(cache);
+        let v_temp = engine
+            .analyze(
+                "SET lock_timeout = '5s';
+             SET statement_timeout = '30s';
+             BEGIN;
+             CREATE TEMP TABLE tmp_stage (id int);
+             INSERT INTO tmp_stage VALUES (1);
+             DROP TABLE tmp_stage;
+             SELECT pg_sleep(2);
+             COMMIT;",
+                &mut state3,
+            )
+            .unwrap();
+        assert!(
+            !v_temp
+                .iter()
+                .any(|v| v.rule_id == "sleep-while-holding-lock"),
+            "dropped TEMP table must not fire sleep-while-holding-lock: {v_temp:#?}"
+        );
+    }
+
+    #[test]
+    fn detach_partition_concurrently_inside_transaction_is_flagged_and_rejects_referencing_fk() {
+        let engine = setup_engine();
+        let mut state = setup_state();
+        engine
+            .analyze(
+                "CREATE TABLE events (id bigint PRIMARY KEY) PARTITION BY RANGE (id);
+                 CREATE TABLE events_p1 PARTITION OF events FOR VALUES FROM (1) TO (100);",
+                &mut state,
+            )
+            .unwrap();
+
+        let tx_violations = engine
+            .analyze(
+                "BEGIN;
+                 ALTER TABLE events DETACH PARTITION events_p1 CONCURRENTLY;
+                 ROLLBACK;",
+                &mut state,
+            )
+            .unwrap();
+        assert!(
+            tx_violations
+                .iter()
+                .any(|v| v.rule_id == "concurrent-in-transaction"),
+            "DETACH PARTITION CONCURRENTLY inside a transaction must fire concurrent-in-transaction: {tx_violations:#?}"
+        );
+
+        engine
+            .analyze(
+                "CREATE TABLE event_notes (event_id bigint REFERENCES events(id));",
+                &mut state,
+            )
+            .unwrap();
+        let fk_violations = engine
+            .analyze(
+                "ALTER TABLE events DETACH PARTITION events_p1 CONCURRENTLY;",
+                &mut state,
+            )
+            .unwrap();
+        assert!(
+            fk_violations.iter().any(|v| v.rule_id == "chain-conflict"),
+            "DETACH PARTITION CONCURRENTLY with referencing FK must conflict: {fk_violations:#?}"
+        );
+    }
+
+    fn large_table_with_cols(name: &str, rows: u64, cols: &[(&str, &str, bool)]) -> RelationState {
+        let mut rel = RelationState::new(
+            object_id("public", name),
+            object_id("public", "postgres"),
+            0,
+            Some(rows),
+            RelationKind::Table,
+            Persistence::Permanent,
+            1_700_000_000,
+        );
+        for (col_name, data_type, nullable) in cols {
+            rel.columns.push(Column::migration_created(
+                (*col_name).into(),
+                Some((*data_type).into()),
+                *nullable,
+                None,
+            ));
+        }
+        rel
+    }
+
+    #[test]
+    fn do_block_catches_volatile_add_column_and_perform_sleep() {
+        let engine = setup_engine();
+        let mut cache = synced_cache();
+        cache.insert_baseline(
+            object_id("public", "orders"),
+            large_table_with_cols("orders", 2_000_000, &[("id", "bigint", false)]),
+        );
+        let mut state = AnalysisState::new(cache);
+        engine
+            .analyze(
+                "SET lock_timeout = '5s'; SET statement_timeout = '30s';",
+                &mut state,
+            )
+            .unwrap();
+
+        let v = engine
+        .analyze(
+            "DO $$ BEGIN ALTER TABLE orders ADD COLUMN token uuid DEFAULT gen_random_uuid(); END $$;",
+            &mut state,
+        )
+        .unwrap();
+        assert!(
+            v.iter()
+                .any(|x| x.rule_id == "size-aware-add-column" && x.tier == ViolationTier::Tier1),
+            "DO block containing volatile ADD COLUMN must fire Tier1 size-aware-add-column: {v:#?}"
+        );
+
+        let mut tiny_cache = synced_cache();
+        tiny_cache.insert_baseline(
+            object_id("public", "tiny_cfg"),
+            large_table_with_cols("tiny_cfg", 5, &[("id", "bigint", false)]),
+        );
+        let mut tiny_state = AnalysisState::new(tiny_cache);
+        engine
+            .analyze(
+                "SET lock_timeout = '5s'; SET statement_timeout = '30s';",
+                &mut tiny_state,
+            )
+            .unwrap();
+        let v_sleep = engine
+        .analyze(
+            "DO $$ BEGIN ALTER TABLE tiny_cfg ADD COLUMN flag boolean; PERFORM pg_sleep(10); END $$;",
+            &mut tiny_state,
+        )
+        .unwrap();
+        assert!(
+            v_sleep
+                .iter()
+                .any(|x| x.rule_id == "sleep-while-holding-lock" && x.tier == ViolationTier::Tier1),
+            "DO block holding lock on tiny table across PERFORM pg_sleep must fire Tier1: {v_sleep:#?}"
+        );
+    }
+
+    #[test]
+    fn pg_sleep_in_transaction_holding_lock_on_tiny_table_halts() {
+        let engine = setup_engine();
+        let mut cache = synced_cache();
+        cache.insert_baseline(
+            object_id("public", "tiny_settings"),
+            large_table_with_cols("tiny_settings", 3, &[("id", "integer", false)]),
+        );
+        let mut state = AnalysisState::new(cache);
+        engine
+            .analyze(
+                "SET lock_timeout = '5s'; SET statement_timeout = '30s';",
+                &mut state,
+            )
+            .unwrap();
+
+        let v = engine
+            .analyze(
+                "BEGIN;
+             ALTER TABLE tiny_settings ADD COLUMN enabled boolean;
+             SELECT pg_sleep(5);
+             COMMIT;",
+                &mut state,
+            )
+            .unwrap();
+        assert!(
+            v.iter()
+                .any(|x| x.rule_id == "sleep-while-holding-lock" && x.tier == ViolationTier::Tier1),
+            "pg_sleep inside transaction holding lock on tiny table must HALT: {v:#?}"
+        );
+
+        let standalone = engine.analyze("SELECT pg_sleep(1);", &mut state).unwrap();
+        assert!(
+            !standalone
+                .iter()
+                .any(|x| x.rule_id == "sleep-while-holding-lock"),
+            "standalone pg_sleep outside transaction must not fire: {standalone:#?}"
+        );
     }
 }

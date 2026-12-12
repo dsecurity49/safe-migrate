@@ -477,6 +477,17 @@ impl AnalysisState {
             !matches!(edge.kind, DependencyKind::PublicationIncludes { .. })
                 || !dropped_relations.contains(&resolve(&edge.dependent))
         });
+        if self
+            .local
+            .publication_rel_columns
+            .keys()
+            .any(|(_, tid)| dropped_relations.contains(&resolve(tid)))
+        {
+            self.snapshot_publication_rel_columns();
+            self.local
+                .publication_rel_columns
+                .retain(|(_, tid), _| !dropped_relations.contains(&resolve(tid)));
+        }
 
         if incomplete_closure {
             // Everything the known closure reached is gone. A dependent loaded

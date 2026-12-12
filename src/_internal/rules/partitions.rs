@@ -40,8 +40,16 @@ impl Rule for PartitionLockRule {
             AlterTableActionMutation::AttachPartition { child, .. } => {
                 self.evaluate_attach(context, alter, child)
             }
-            AlterTableActionMutation::DetachPartition { .. } => {
-                self.evaluate_detach(context, alter)
+            AlterTableActionMutation::DetachPartition { mode, .. } => {
+                if matches!(
+                    mode,
+                    crate::_internal::analysis::facts::DetachPartitionMode::Concurrently
+                        | crate::_internal::analysis::facts::DetachPartitionMode::Finalize
+                ) {
+                    Vec::new()
+                } else {
+                    self.evaluate_detach(context, alter)
+                }
             }
             _ => Vec::new(),
         }
@@ -137,8 +145,9 @@ impl PartitionLockRule {
         let mut total = 0u64;
         let mut sources = Vec::new();
         let mut stale_leaves = Vec::new();
-        if !Self::child_has_validated_partition_bound_check(context, parent, child)
-            && accumulate_scan_rows(context, child, &mut total, &mut stale_leaves)
+        let child_lacks_check =
+            !Self::child_has_validated_partition_bound_check(context, parent, child);
+        if child_lacks_check && accumulate_scan_rows(context, child, &mut total, &mut stale_leaves)
         {
             sources.push(format!("partition {child}"));
         }
@@ -165,7 +174,19 @@ impl PartitionLockRule {
             ));
         }
 
-        let tier = self.tier_for(context, total, is_hash_partitioned);
+        let mut tier = self.tier_for(context, total, is_hash_partitioned);
+        let child_is_brand_new_empty = context
+            .pre_state()
+            .relations
+            .get(child)
+            .is_some_and(|r| r.generation > 0 && r.estimated_rows == Some(0));
+        if child_lacks_check
+            && !child_is_brand_new_empty
+            && total > 0
+            && tier == ViolationTier::Tier3
+        {
+            tier = ViolationTier::Tier2;
+        }
         if tier == ViolationTier::Tier3 {
             return violations;
         }

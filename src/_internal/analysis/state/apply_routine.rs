@@ -1321,7 +1321,27 @@ impl AnalysisState {
     /// Returns the first active index whose expression key or predicate invokes `fn_id`.
     pub(crate) fn index_depending_on_function(&self, fn_id: &ObjectId) -> Option<ObjectId> {
         use crate::_internal::model::index::{IndexKeyKind, IndexPredicate};
-        let bare_fn = fn_id.name.split('(').next().unwrap_or(&fn_id.name);
+        let (bare_fn, expected_arity) = if let Some((name, rest)) = fn_id.name.split_once('(') {
+            let params = rest.strip_suffix(')').unwrap_or(rest).trim();
+            let arity = if params.is_empty() {
+                0
+            } else {
+                let mut count = 1usize;
+                let mut depth = 0usize;
+                for ch in params.chars() {
+                    match ch {
+                        '(' => depth += 1,
+                        ')' => depth = depth.saturating_sub(1),
+                        ',' if depth == 0 => count += 1,
+                        _ => {}
+                    }
+                }
+                count
+            };
+            (name, Some(arity))
+        } else {
+            (fn_id.name.as_str(), None)
+        };
         self.local.graph.edges().iter().find_map(|e| {
             if !self.dependency_edge_is_current(e) {
                 return None;
@@ -1330,13 +1350,13 @@ impl AnalysisState {
                 let in_keys = definition.keys.iter().any(|k| match &k.kind {
                     IndexKeyKind::Expression(Some(expr))
                     | IndexKeyKind::CatalogExpression(expr) => {
-                        expr.calls_function(&fn_id.schema, bare_fn)
+                        expr.calls_function_with_arity(&fn_id.schema, bare_fn, expected_arity)
                     }
                     _ => false,
                 });
                 let in_pred = match &definition.predicate {
                     IndexPredicate::Parsed(expr) | IndexPredicate::Catalog(expr) => {
-                        expr.calls_function(&fn_id.schema, bare_fn)
+                        expr.calls_function_with_arity(&fn_id.schema, bare_fn, expected_arity)
                     }
                     _ => false,
                 };

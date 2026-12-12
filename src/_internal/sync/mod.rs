@@ -93,30 +93,50 @@ pub(crate) fn sync_cache_with_secrets(
 }
 
 fn connect_database(db_url: &str) -> Result<Client> {
-    let mut config = parse_database_config(db_url)?;
+    let (mut config, tls_options) = parse_database_config(db_url)?;
 
     apply_connection_safety_defaults(&mut config);
 
-    config
-        .connect(NoTls)
-        .context("Failed to connect to PostgreSQL")
+    let use_tls = tls_options
+        .sslmode
+        .is_some_and(tls::RequestedSslMode::requires_tls)
+        || !database_config_is_local(&config);
+    if use_tls {
+        let sslmode = tls_options
+            .sslmode
+            .unwrap_or(tls::RequestedSslMode::VerifyFull);
+        let connector = tls::build_rustls_connector(sslmode, tls_options.sslrootcert.as_deref())?;
+        config
+            .connect(connector)
+            .context("Failed to connect to PostgreSQL over TLS")
+    } else {
+        config
+            .connect(NoTls)
+            .context("Failed to connect to PostgreSQL")
+    }
 }
 
-fn parse_database_config(db_url: &str) -> Result<PostgresConfig> {
+fn parse_database_config(db_url: &str) -> Result<(PostgresConfig, tls::ParsedTlsOptions)> {
     if db_url.trim().is_empty() {
         anyhow::bail!("PostgreSQL connection string must not be empty or whitespace");
     }
-    let config: PostgresConfig = db_url
+    let (normalized_url, tls_options) = tls::extract_tls_options(db_url)?;
+    let config: PostgresConfig = normalized_url
         .parse()
         .context("Invalid PostgreSQL connection string")?;
 
     if !database_config_is_local(&config) {
-        anyhow::bail!(
-            "Remote DATABASE_URL connections are not supported by this build. Use an SSH tunnel and connect through localhost or a Unix socket."
-        );
+        let tls_required = tls_options
+            .sslmode
+            .is_some_and(tls::RequestedSslMode::requires_tls);
+        if !tls_required {
+            anyhow::bail!(
+                "Remote DATABASE_URL requires sslmode=require, verify-ca, or verify-full (pass sslrootcert=/path/to/ca.pem for private CAs)."
+            );
+        }
     }
 
-    Ok(config)
+    Ok((config, tls_options))
 }
 
 fn apply_connection_safety_defaults(config: &mut PostgresConfig) {
@@ -661,6 +681,7 @@ mod load_roles;
 mod load_routines;
 mod load_types;
 mod populate;
+mod tls;
 mod writer;
 use load_constraints::*;
 use load_dependencies::*;

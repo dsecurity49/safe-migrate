@@ -3,9 +3,10 @@ set -eu
 
 usage() {
     printf '%s\n' \
-        'usage: action-baseline validate <sync> <no-cache> <encrypted-cache> <key-available> <cache> <schemas> <baseline> <mode> <advisory> <path> <config> <output-dir>' \
+        'usage: action-baseline validate <sync> <no-cache> <encrypted-cache> <key-available> <cache> <schemas> <baseline> <mode> <advisory> <path> <config> <output-dir> [changed-only] [config-ref] [baseline-retention-days]' \
         '       action-baseline validate-config <config> <encrypted-cache> <no-cache>' \
-        '       action-baseline sync <binary> <cache> <config> <schemas>' >&2
+        '       action-baseline resolve-config-ref <config-ref> <config-path> <output-file>' \
+        '       action-baseline sync <binary> <cache> <config> <schemas> [encrypted-cache]' >&2
     exit 2
 }
 
@@ -35,10 +36,58 @@ validate_single_line() {
     esac
 }
 
+validate_relative_repo_path() {
+    name=$1
+    value=$2
+    [ -n "$value" ] || {
+        printf '%s must not be empty\n' "$name" >&2
+        exit 1
+    }
+    case "$value" in
+        /*|[A-Za-z]:[\\/]*|*\\*)
+            printf '%s must be a relative path inside the workspace\n' "$name" >&2
+            exit 1
+            ;;
+        .|..|./*|../*|*/.|*/..|*/./*|*/../*|*//*|*/)
+            printf '%s must not contain empty, dot, or parent path segments\n' "$name" >&2
+            exit 1
+            ;;
+    esac
+    old_ifs=$IFS
+    IFS=/
+    set -f
+    # Intentional IFS split after glob expansion is disabled.
+    # shellcheck disable=SC2086
+    set -- $value
+    set +f
+    IFS=$old_ifs
+    for segment do
+        case "$segment" in
+            ''|.|..)
+                printf '%s must not contain empty, dot, or parent path segments\n' "$name" >&2
+                exit 1
+                ;;
+        esac
+    done
+}
+
+git_fetch_shallow() {
+    refspec=$1
+    server_url=${GITHUB_SERVER_URL:-https://github.com}
+    server_url=${server_url%/}
+    header_key="http.${server_url}/.extraheader"
+    if [ -n "${GITHUB_TOKEN:-}" ] &&         ! git config --get "$header_key" >/dev/null 2>&1; then
+        basic_auth=$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 | tr -d '\r\n')
+        GIT_TERMINAL_PROMPT=0         GIT_CONFIG_COUNT=1         GIT_CONFIG_KEY_0="$header_key"         GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${basic_auth}"             git fetch --no-tags --depth=1 origin "$refspec" >/dev/null 2>&1 || true
+    else
+        GIT_TERMINAL_PROMPT=0             git fetch --no-tags --depth=1 origin "$refspec" >/dev/null 2>&1 || true
+    fi
+}
+
 command=${1-}
 case "$command" in
     validate)
-        [ "$#" -eq 13 ] || usage
+        [ "$#" -eq 13 ] || [ "$#" -eq 16 ] || usage
         sync=$2
         no_cache=$3
         encrypted_cache=$4
@@ -51,12 +100,16 @@ case "$command" in
         path=${11}
         config=${12}
         output_dir=${13}
+        changed_only=${14:-false}
+        config_ref=${15:-}
+        retention_days=${16:-30}
 
         validate_boolean sync "$sync"
         validate_boolean no-cache "$no_cache"
         validate_boolean encrypted-cache "$encrypted_cache"
         validate_boolean key-available "$key_available"
         validate_boolean advisory "$advisory"
+        validate_boolean changed-only "$changed_only"
         validate_single_line cache "$cache"
         validate_single_line schemas "$schemas"
         validate_single_line baseline "$baseline"
@@ -64,6 +117,36 @@ case "$command" in
         validate_single_line path "$path"
         validate_single_line config "$config"
         validate_single_line output-dir "$output_dir"
+        validate_single_line config-ref "$config_ref"
+        validate_single_line baseline-retention-days "$retention_days"
+
+        case "$retention_days" in
+            ''|*[!0-9]*)
+                printf 'baseline-retention-days must be an integer between 1 and 90, got: %s\n' \
+                    "$retention_days" >&2
+                exit 1
+                ;;
+        esac
+        if [ "$retention_days" -lt 1 ] || [ "$retention_days" -gt 90 ]; then
+            printf 'baseline-retention-days must be between 1 and 90, got: %s\n' \
+                "$retention_days" >&2
+            exit 1
+        fi
+
+        if [ -n "$config_ref" ]; then
+            [ -n "$config" ] || {
+                printf '%s\n' 'config-ref requires config to be set' >&2
+                exit 1
+            }
+            case "$config_ref" in
+                -*|*[[:space:]]*)
+                    printf 'config-ref must not start with - or contain whitespace: %s\n' \
+                        "$config_ref" >&2
+                    exit 1
+                    ;;
+            esac
+            validate_relative_repo_path config "$config"
+        fi
 
         case "$mode" in
             auto)
@@ -104,38 +187,7 @@ case "$command" in
                 exit 1
                 ;;
         esac
-        [ -n "$output_dir" ] || {
-            printf '%s\n' 'output-dir must not be empty' >&2
-            exit 1
-        }
-        case "$output_dir" in
-            /*|[A-Za-z]:[\\/]*|*\\*)
-                printf '%s\n' 'output-dir must be a relative path inside the workspace' >&2
-                exit 1
-                ;;
-            .|..|./*|../*|*/.|*/..|*/./*|*/../*|*//*|*/)
-                printf '%s\n' \
-                    'output-dir must not contain empty, dot, or parent path segments' >&2
-                exit 1
-                ;;
-        esac
-        old_ifs=$IFS
-        IFS=/
-        set -f
-        # Intentional IFS split after glob expansion is disabled.
-        # shellcheck disable=SC2086
-        set -- $output_dir
-        set +f
-        IFS=$old_ifs
-        for segment do
-            case "$segment" in
-                ''|.|..)
-                    printf '%s\n' \
-                        'output-dir must not contain empty, dot, or parent path segments' >&2
-                    exit 1
-                    ;;
-            esac
-        done
+        validate_relative_repo_path output-dir "$output_dir"
         output_cursor=.
         old_ifs=$IFS
         IFS=/
@@ -208,34 +260,131 @@ case "$command" in
                 "$config" >&2
             exit 1
         fi
-        encryption_true_pattern="^[[:space:]]*(cache_encryption|\"cache_encryption\"|'cache_encryption')[[:space:]]*=[[:space:]]*true([[:space:]]*(#.*)?)?$"
-        if [ "$no_cache" != true ] && [ "$encrypted_cache" = true ] && \
-            ! grep -Eq -- "$encryption_true_pattern" "$config"; then
-            printf '%s\n' \
-                'encrypted-cache requires cache_encryption = true in the explicit config' >&2
+        ;;
+    resolve-config-ref)
+        [ "$#" -eq 4 ] || usage
+        config_ref=$2
+        config_path=$3
+        output_file=$4
+
+        validate_single_line config-ref "$config_ref"
+        validate_single_line config "$config_path"
+        validate_single_line output-file "$output_file"
+        validate_relative_repo_path config "$config_path"
+
+        case "$config_ref" in
+            -*|*[[:space:]]*)
+                printf 'config-ref must not start with - or contain whitespace: %s\n' \
+                    "$config_ref" >&2
+                exit 1
+                ;;
+        esac
+
+        if ! commit_sha=$(git rev-parse --verify --end-of-options "${config_ref}^{commit}" 2>/dev/null); then
+            if printf '%s\n' "$config_ref" | grep -Eq '^[0-9a-f]{40}$'; then
+                git_fetch_shallow "$config_ref"
+            else
+                case "$config_ref" in
+                    origin/*)
+                        branch_name=${config_ref#origin/}
+                        if [ -n "$branch_name" ]; then
+                            git_fetch_shallow "refs/heads/${branch_name}:refs/remotes/origin/${branch_name}"
+                        fi
+                        ;;
+                    refs/remotes/origin/*)
+                        branch_name=${config_ref#refs/remotes/origin/}
+                        if [ -n "$branch_name" ]; then
+                            git_fetch_shallow "refs/heads/${branch_name}:refs/remotes/origin/${branch_name}"
+                        fi
+                        ;;
+                esac
+            fi
+            commit_sha=$(git rev-parse --verify --end-of-options "${config_ref}^{commit}" 2>/dev/null) || {
+                printf 'config-ref could not be resolved to a commit: %s\n' "$config_ref" >&2
+                exit 1
+            }
+        fi
+        printf '%s\n' "$commit_sha" | grep -Eq '^[0-9a-f]{40}$' || {
+            printf 'config-ref did not resolve to a 40-character commit SHA: %s\n' "$commit_sha" >&2
+            exit 1
+        }
+
+        # Inspect every path component in the git tree so symlinks and gitlinks are rejected.
+        prefix=''
+        old_ifs=$IFS
+        IFS=/
+        set -f
+        # Intentional IFS split after glob expansion is disabled.
+        # shellcheck disable=SC2086
+        set -- $config_path
+        set +f
+        IFS=$old_ifs
+        total_segments=$#
+        current_index=0
+        blob_oid=''
+        for segment do
+            current_index=$((current_index + 1))
+            if [ -z "$prefix" ]; then
+                prefix=$segment
+            else
+                prefix="${prefix}/${segment}"
+            fi
+            tree_entry=$(git --literal-pathspecs ls-tree -- "$commit_sha" "$prefix")
+            if [ -z "$tree_entry" ]; then
+                # File absent on trusted ref: caller falls back to built-in defaults.
+                exit 3
+            fi
+            entry_mode=$(printf '%s\n' "$tree_entry" | awk '{print $1}')
+            entry_type=$(printf '%s\n' "$tree_entry" | awk '{print $2}')
+            entry_oid=$(printf '%s\n' "$tree_entry" | awk '{print $3}')
+            if [ "$current_index" -lt "$total_segments" ]; then
+                if [ "$entry_mode" != "040000" ] || [ "$entry_type" != "tree" ]; then
+                    printf 'config-ref path component is not a directory (%s %s): %s\n' \
+                        "$entry_mode" "$entry_type" "$prefix" >&2
+                    exit 1
+                fi
+            else
+                case "${entry_mode}:${entry_type}" in
+                    100644:blob|100755:blob)
+                        blob_oid=$entry_oid
+                        ;;
+                    *)
+                        printf 'config-ref target must be a regular blob, got %s %s: %s\n' \
+                            "$entry_mode" "$entry_type" "$config_path" >&2
+                        exit 1
+                        ;;
+                esac
+            fi
+        done
+
+        [ -n "$blob_oid" ] || exit 3
+        blob_size=$(git cat-file -s "$blob_oid")
+        if [ "$blob_size" -gt 1048576 ]; then
+            printf 'config-ref blob exceeds 1 MiB limit (%s bytes): %s\n' \
+                "$blob_size" "$config_path" >&2
             exit 1
         fi
-        if [ "$no_cache" != true ] && [ "$encrypted_cache" != true ] && \
-            grep -Eq -- "$encryption_true_pattern" "$config"; then
-            printf '%s\n' \
-                'explicit config enables cache encryption; set encrypted-cache to true' >&2
-            exit 1
-        fi
+        git cat-file blob "$blob_oid" > "$output_file"
         ;;
     sync)
-        [ "$#" -eq 5 ] || usage
+        [ "$#" -eq 5 ] || [ "$#" -eq 6 ] || usage
         binary=$2
         cache=$3
         config=$4
         schemas=$5
+        encrypted_cache=${6:-false}
 
         validate_single_line cache "$cache"
         validate_single_line config "$config"
         validate_single_line schemas "$schemas"
+        validate_boolean encrypted-cache "$encrypted_cache"
 
         set -- "$binary" sync --out "$cache" --config "$config"
         if [ -n "$schemas" ]; then
             set -- "$@" --schemas "$schemas"
+        fi
+        if [ "$encrypted_cache" = true ]; then
+            set -- "$@" --encrypted-cache
         fi
         "$@"
         ;;

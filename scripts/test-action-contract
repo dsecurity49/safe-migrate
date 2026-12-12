@@ -6,11 +6,14 @@ repo_root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 resolver="$repo_root/scripts/action-resolve-version"
 gate="$repo_root/scripts/action-final-gate"
 baseline="$repo_root/scripts/action-baseline"
+helpers="$repo_root/scripts/action-helpers.py"
 manifest="$repo_root/action.yml"
 workflow="$repo_root/.github/workflows/ci.yml"
+release_workflow="$repo_root/.github/workflows/release.yml"
 
-test "$(/bin/sh "$resolver" v0.15.1 "$repo_root/Cargo.toml")" = v0.15.1
-test "$(/bin/sh "$resolver" 0123456789abcdef0123456789abcdef01234567 "$repo_root/Cargo.toml")" = source
+pkg_ver=$(sed -n 's/^version = "\([^"]*\)"/\1/p' "$repo_root/Cargo.toml" | head -n 1)
+test "$(/bin/sh "$resolver" "v${pkg_ver}" "$repo_root/Cargo.toml")" = "v${pkg_ver}"
+test "$(/bin/sh "$resolver" 0123456789abcdef0123456789abcdef01234567 "$repo_root/Cargo.toml")" = "attested:v${pkg_ver}"
 
 if /bin/sh "$resolver" main "$repo_root/Cargo.toml" >/dev/null 2>&1; then
   printf '%s\n' 'mutable Action branch reference was accepted' >&2
@@ -51,6 +54,9 @@ test "$(/bin/sh "$baseline" validate false false false false reviewed.cache '' d
   lint false "$migration_file" '' '-artifacts')" = lint
 test "$(/bin/sh "$baseline" validate false true true false '' '' default \
   lint false "$migration_file" '' "$output_dir")" = lint
+test "$(/bin/sh "$baseline" validate false false true true '' '' default \
+  lint-chain false "$migration_dir" 'safe-migrate.toml' "$output_dir" \
+  true 'origin/main' 45)" = lint-chain
 
 assert_baseline_rejected() {
   if /bin/sh "$baseline" validate "$@" >/dev/null 2>&1; then
@@ -107,25 +113,31 @@ assert_baseline_rejected false false false false "$line_feed_value" '' default \
   lint false "$migration_file" '' "$output_dir"
 assert_baseline_rejected false false false false '' '' default \
   lint false "$migration_file" "$carriage_return_value" "$output_dir"
+# New v0.16.0 input validations
+assert_baseline_rejected false false false false '' '' default \
+  lint false "$migration_file" '' "$output_dir" maybe '' 30
+assert_baseline_rejected false false false false '' '' default \
+  lint false "$migration_file" '' "$output_dir" false 'origin/main' 30
+assert_baseline_rejected false false false false '' '' default \
+  lint false "$migration_file" 'safe-migrate.toml' "$output_dir" false '--evil' 30
+assert_baseline_rejected false false false false '' '' default \
+  lint false "$migration_file" '../safe-migrate.toml' "$output_dir" false 'origin/main' 30
+assert_baseline_rejected false false false false '' '' default \
+  lint false "$migration_file" '' "$output_dir" false '' 0
+assert_baseline_rejected false false false false '' '' default \
+  lint false "$migration_file" '' "$output_dir" false '' 91
+assert_baseline_rejected false false false false '' '' default \
+  lint false "$migration_file" '' "$output_dir" false '' abc
 
+# validate-config: single safe-migrate.toml works with both plaintext and encrypted-cache
 plain_config="$tmp_dir/plain.toml"
 encrypted_config="$tmp_dir/encrypted.toml"
-quoted_encrypted_config="$tmp_dir/quoted-encrypted.toml"
 printf '%s\n' 'cache_encryption = false' > "$plain_config"
 printf '%s\n' 'cache_encryption = true # reviewed' > "$encrypted_config"
-printf '%s\n' '"cache_encryption" = true' > "$quoted_encrypted_config"
 /bin/sh "$baseline" validate-config "$plain_config" false false
+/bin/sh "$baseline" validate-config "$plain_config" true false
 /bin/sh "$baseline" validate-config "$encrypted_config" true false
-/bin/sh "$baseline" validate-config "$quoted_encrypted_config" true false
 /bin/sh "$baseline" validate-config "$plain_config" true true
-if /bin/sh "$baseline" validate-config "$plain_config" true false >/dev/null 2>&1; then
-  printf '%s\n' 'plaintext config was accepted for encrypted Action mode' >&2
-  exit 1
-fi
-if /bin/sh "$baseline" validate-config "$encrypted_config" false false >/dev/null 2>&1; then
-  printf '%s\n' 'encrypted config was accepted for plaintext Action mode' >&2
-  exit 1
-fi
 if /bin/sh "$baseline" validate-config "$tmp_dir/missing.toml" false false >/dev/null 2>&1; then
   printf '%s\n' 'missing explicit Action config was accepted' >&2
   exit 1
@@ -139,18 +151,275 @@ printf '%s\n' \
   > "$fake_binary"
 chmod +x "$fake_binary"
 ARGUMENT_LOG="$argument_log" /bin/sh "$baseline" sync \
-  "$fake_binary" "$tmp_dir/cache" "$tmp_dir/config" 'public,auth'
+  "$fake_binary" "$tmp_dir/cache" "$tmp_dir/config" 'public,auth' true
 printf '%s\n' \
   sync --out "$tmp_dir/cache" --config "$tmp_dir/config" \
-  --schemas 'public,auth' > "$tmp_dir/expected-arguments"
+  --schemas 'public,auth' --encrypted-cache > "$tmp_dir/expected-arguments"
 cmp "$tmp_dir/expected-arguments" "$argument_log"
+
+# Test resolve-config-ref and action-helpers.py resolve-diff in a real temp git repo
+git_repo="$tmp_dir/git-repo"
+mkdir -p "$git_repo/migrations" "$git_repo/cfg"
+(
+  cd "$git_repo"
+  git init -q
+  git config user.email "test@example.com"
+  git config user.name "Test"
+  printf '%s\n' 'stale_stats_days = 14' > cfg/safe-migrate.toml
+  ln -s cfg/safe-migrate.toml link.toml
+  printf '%s\n' 'CREATE TABLE base_t(id int);' > migrations/001_init.sql
+  printf '%s\n' 'CREATE OR REPLACE VIEW v AS SELECT 1;' > migrations/R__views.sql
+  git add cfg/safe-migrate.toml link.toml migrations/001_init.sql migrations/R__views.sql
+  git commit -q -m "base"
+  base_sha=$(git rev-parse HEAD)
+
+  # resolve-config-ref: valid blob
+  out_cfg="$tmp_dir/resolved.toml"
+  /bin/sh "$baseline" resolve-config-ref "$base_sha" cfg/safe-migrate.toml "$out_cfg"
+  grep -Fq 'stale_stats_days = 14' "$out_cfg"
+
+  # resolve-config-ref: absent file returns exit 3 (built-in defaults, never PR tree)
+  set +e
+  /bin/sh "$baseline" resolve-config-ref "$base_sha" missing.toml "$out_cfg"
+  absent_status=$?
+  set -e
+  test "$absent_status" -eq 3
+
+  # resolve-config-ref: symlink blob rejected with exit 1
+  if /bin/sh "$baseline" resolve-config-ref "$base_sha" link.toml "$out_cfg" >/dev/null 2>&1; then
+    printf '%s\n' 'symlink config-ref target was accepted' >&2
+    exit 1
+  fi
+
+  # Diff case 1: non-SQL change -> exit 3 (zero-migration early exit)
+  git checkout -q -b pr-noop "$base_sha"
+  printf '%s\n' 'hello' > README.md
+  git add README.md
+  git commit -q -m "docs"
+  noop_sha=$(git rev-parse HEAD)
+  set +e
+  python3 "$helpers" resolve-diff "$base_sha" "$noop_sha" migrations \
+    "$tmp_dir/noop.nul" "$tmp_dir/noop.json" "$tmp_dir/noop.md"
+  noop_exit=$?
+  set -e
+  test "$noop_exit" -eq 3
+  grep -Fq '"verdict": "SAFE"' "$tmp_dir/noop.json"
+  python3 "$repo_root/live_tests/report_schema.py" "$tmp_dir/noop.json"
+
+  # Diff case 2: added SQL + modified repeatable R__*.sql -> exit 0 + NUL list
+  git checkout -q -b pr-add "$base_sha"
+  printf '%s\n' 'CREATE TABLE t2(id int);' > migrations/002_add.sql
+  printf '%s\n' 'CREATE OR REPLACE VIEW v AS SELECT 2;' > migrations/R__views.sql
+  git add migrations/002_add.sql migrations/R__views.sql
+  git commit -q -m "add migration"
+  add_sha=$(git rev-parse HEAD)
+  python3 "$helpers" resolve-diff "$base_sha" "$add_sha" migrations \
+    "$tmp_dir/add.nul" "$tmp_dir/add.json" "$tmp_dir/add.md"
+  python3 - "$tmp_dir/add.nul" << 'PY'
+import sys
+paths = [p for p in open(sys.argv[1], "rb").read().split(b"\x00") if p]
+assert paths == [b"migrations/002_add.sql", b"migrations/R__views.sql"], paths
+PY
+
+  # Diff case 3: modified versioned migration -> exit 2 (IMMUTABLE_MIGRATION_MODIFIED)
+  git checkout -q -b pr-mod "$base_sha"
+  printf '%s\n' 'CREATE TABLE base_t(id bigint);' > migrations/001_init.sql
+  git add migrations/001_init.sql
+  git commit -q -m "edit historical"
+  mod_sha=$(git rev-parse HEAD)
+  set +e
+  python3 "$helpers" resolve-diff "$base_sha" "$mod_sha" migrations \
+    "$tmp_dir/mod.nul" "$tmp_dir/mod.json" "$tmp_dir/mod.md"
+  mod_exit=$?
+  set -e
+  test "$mod_exit" -eq 2
+  grep -Fq '"rule_id": "IMMUTABLE_MIGRATION_MODIFIED"' "$tmp_dir/mod.json"
+  python3 "$repo_root/live_tests/report_schema.py" "$tmp_dir/mod.json"
+
+  # Diff case 4: deleted versioned migration -> exit 2 (MIGRATION_DELETED)
+  git checkout -q -b pr-del "$base_sha"
+  git rm -q migrations/001_init.sql
+  git commit -q -m "delete historical"
+  del_sha=$(git rev-parse HEAD)
+  set +e
+  python3 "$helpers" resolve-diff "$base_sha" "$del_sha" migrations \
+    "$tmp_dir/del.nul" "$tmp_dir/del.json" "$tmp_dir/del.md"
+  del_exit=$?
+  set -e
+  test "$del_exit" -eq 2
+  grep -Fq '"rule_id": "MIGRATION_DELETED"' "$tmp_dir/del.json"
+
+  # Diff case 5: symlink added under migrations/ -> exit 1
+  git checkout -q -b pr-sym "$base_sha"
+  ln -s /etc/passwd migrations/003_evil.sql
+  git add migrations/003_evil.sql
+  git commit -q -m "symlink"
+  sym_sha=$(git rev-parse HEAD)
+  set +e
+  python3 "$helpers" resolve-diff "$base_sha" "$sym_sha" migrations \
+    "$tmp_dir/sym.nul" "$tmp_dir/sym.json" "$tmp_dir/sym.md" >/dev/null 2>&1
+  sym_exit=$?
+  set -e
+  test "$sym_exit" -eq 1
+
+  # Diff case 6: mode-only chmod +x on existing migration -> exit 3 (not modified)
+  git checkout -q -b pr-chmod "$base_sha"
+  chmod +x migrations/001_init.sql
+  git add migrations/001_init.sql
+  git commit -q -m "chmod only"
+  chmod_sha=$(git rev-parse HEAD)
+  set +e
+  python3 "$helpers" resolve-diff "$base_sha" "$chmod_sha" migrations     "$tmp_dir/chmod.nul" "$tmp_dir/chmod.json" "$tmp_dir/chmod.md" unavailable
+  chmod_exit=$?
+  set -e
+  test "$chmod_exit" -eq 3
+  grep -Fq '"status": "unavailable"' "$tmp_dir/chmod.json"
+  python3 "$repo_root/live_tests/report_schema.py" "$tmp_dir/chmod.json"
+)
+
+# Test bounded zip extraction & attestation verification in action-helpers.py
+python3 - "$helpers" "$tmp_dir" << 'PY'
+import importlib.util, io, json, os, sys, zipfile
+
+spec = importlib.util.spec_from_file_location("action_helpers", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+tmp = sys.argv[2]
+
+def make_zip(entries):
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for name, data, mode in entries:
+            info = zipfile.ZipInfo(name)
+            if mode is not None:
+                info.external_attr = mode << 16
+            zf.writestr(info, data)
+    return buf.getvalue()
+
+# Valid encrypted SMENC001 artifact
+dest = os.path.join(tmp, "restored.cache")
+mod.extract_bounded_baseline_zip(make_zip([("baseline-v12.cache", b"SMENC001ciphertext", 0o100644)]), dest)
+assert open(dest, "rb").read() == b"SMENC001ciphertext"
+
+# Plaintext artifact rejected
+for bad_entries in [
+    [("baseline-v12.cache", b"SMCACHE12plaintext", 0o100644)],
+    [("../baseline-v12.cache", b"SMENC001ciphertext", 0o100644)],
+    [("baseline-v12.cache", b"SMENC001a", 0o100644), ("extra.txt", b"b", 0o100644)],
+    [("baseline-v12.cache", b"SMENC001sym", 0o120777)],
+]:
+    try:
+        mod.extract_bounded_baseline_zip(make_zip(bad_entries), dest)
+        raise AssertionError(f"Expected rejection for {bad_entries}")
+    except ValueError:
+        pass
+
+# Attestation verification
+sha = "a" * 40
+attest_ok = os.path.join(tmp, "attest-ok.json")
+with open(attest_ok, "w", encoding="utf-8") as fh:
+    json.dump([{
+        "verificationResult": {
+            "signature": {
+                "certificate": {
+                    "sourceRepositoryDigest": sha,
+                    "sourceRepositoryIdentifier": "1258583294",
+                }
+            }
+        }
+    }], fh)
+assert mod.cmd_verify_attestation(["action-helpers.py", sha, attest_ok]) == 0
+assert mod.cmd_verify_attestation(["action-helpers.py", "b" * 40, attest_ok]) == 1
+assert mod.cmd_verify_attestation(["action-helpers.py", sha, attest_ok, "9999999999"]) == 1
+
+# restore-artifact: reject fork PR artifact on head_branch=main (head_repository_id mismatch)
+# and resolve empty default_branch via /repos/{repo}
+import http.server, threading
+
+valid_zip = make_zip([("baseline-v12.cache", b"SMENC001fromdefault", 0o100644)])
+fork_zip = make_zip([("baseline-v12.cache", b"SMENC001fromfork!!", 0o100644)])
+
+class MockGitHub(http.server.BaseHTTPRequestHandler):
+    def log_message(self, format, *args):
+        pass
+    def do_GET(self):
+        host = f"http://127.0.0.1:{self.server.server_port}"
+        if self.path == "/repos/org/repo":
+            body = json.dumps({"default_branch": "main"}).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(body)
+        elif self.path.startswith("/repos/org/repo/actions/artifacts"):
+            body = json.dumps({
+                "artifacts": [
+                    {
+                        "name": "safe-migrate-baseline-default",
+                        "expired": False,
+                        "created_at": "2026-12-09T12:00:00Z",
+                        "archive_download_url": f"{host}/download/fork.zip",
+                        "workflow_run": {
+                            "repository_id": 42,
+                            "head_repository_id": 9999,
+                            "head_branch": "main",
+                        },
+                    },
+                    {
+                        "name": "safe-migrate-baseline-default",
+                        "expired": False,
+                        "created_at": "2026-12-09T11:00:00Z",
+                        "archive_download_url": f"{host}/download/legit.zip",
+                        "workflow_run": {
+                            "repository_id": 42,
+                            "head_repository_id": 42,
+                            "head_branch": "main",
+                        },
+                    },
+                ]
+            }).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(body)
+        elif self.path == "/download/legit.zip":
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(valid_zip)
+        elif self.path == "/download/fork.zip":
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(fork_zip)
+        else:
+            self.send_response(404)
+            self.end_headers()
+
+server = http.server.HTTPServer(("127.0.0.1", 0), MockGitHub)
+thread = threading.Thread(target=server.serve_forever, daemon=True)
+thread.start()
+try:
+    os.environ["GITHUB_TOKEN"] = "test-token-value"
+    os.environ["GITHUB_API_URL"] = f"http://127.0.0.1:{server.server_port}"
+    restored_from_api = os.path.join(tmp, "restored-api.cache")
+    rc = mod.cmd_restore_artifact([
+        "action-helpers.py", "org/repo", "42", "", "safe-migrate-baseline-default", restored_from_api
+    ])
+    assert rc == 0, f"expected 0, got {rc}"
+    assert open(restored_from_api, "rb").read() == b"SMENC001fromdefault"
+finally:
+    server.shutdown()
+    server.server_close()
+PY
 
 grep -A4 '^  sync:$' "$manifest" | grep -F 'default: "false"' >/dev/null
 grep -A4 '^  baseline:$' "$manifest" | grep -F 'default: default' >/dev/null
+grep -A4 '^  baseline-retention-days:$' "$manifest" | grep -F 'default: "30"' >/dev/null
 grep -A4 '^  mode:$' "$manifest" | grep -F 'default: auto' >/dev/null
 grep -A5 '^  path:$' "$manifest" | grep -F 'required: false' >/dev/null
 grep -A4 '^  encrypted-cache:$' "$manifest" | grep -F 'default: "true"' >/dev/null
 grep -A4 '^  no-cache:$' "$manifest" | grep -F 'default: "false"' >/dev/null
+grep -A4 '^  changed-only:$' "$manifest" | grep -F 'default: "false"' >/dev/null
+grep -A4 '^  config-ref:$' "$manifest" | grep -F 'default: ""' >/dev/null
+grep -F 'Cache V12 (12.0–12.4)' "$manifest" >/dev/null
 grep -F 'cache_dir="$(mktemp -d "${cache_root}/invocation.XXXXXX")"' "$manifest" >/dev/null
 grep -F 'managed_root="${HOME}/.cache/safe-migrate-action"' "$manifest" >/dev/null
 grep -F 'baseline_root="${managed_root}/baselines"' "$manifest" >/dev/null
@@ -170,8 +439,12 @@ if grep -F 'rm -rf -- "$managed_root"' "$manifest" >/dev/null; then
 fi
 grep -F 'uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9' "$manifest" >/dev/null
 grep -F 'uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9' "$manifest" >/dev/null
+grep -F 'uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9' "$manifest" >/dev/null
+grep -F "inputs.encrypted-cache == 'true' && steps.analysis.outputs.sync-status == 'refreshed'" "$manifest" >/dev/null
+grep -F 'uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8' "$release_workflow" >/dev/null
 grep -F "inputs.sync != 'true'" "$manifest" >/dev/null
-grep -F 'cache_prefix="safe-migrate-v${cache_format_version}-${RUNNER_OS}-${cache_mode}-${INPUT_BASELINE}-"' "$manifest" >/dev/null
+grep -F 'cache_prefix="safe-migrate-v${cache_format_version}-${cache_mode}-${INPUT_BASELINE}-"' "$manifest" >/dev/null
+grep -F 'legacy_cache_prefix="safe-migrate-v${cache_format_version}-${RUNNER_OS}-${cache_mode}-${INPUT_BASELINE}-"' "$manifest" >/dev/null
 grep -F '[[ ! "$SAFE_MIGRATE_CACHE_KEY" =~ ^[0-9A-Fa-f]{64}$ ]]' "$manifest" >/dev/null
 test "$(grep -Ec '^[[:space:]]+SAFE_MIGRATE_CACHE_KEY: "[0-9A-Fa-f]{64}"$' "$workflow")" -eq 5
 if grep -Eq '^[[:space:]]+SAFE_MIGRATE_CACHE_KEY: [0-9A-Fa-f]{64}$' "$workflow"; then
@@ -181,6 +454,9 @@ fi
 grep -F 'cache-prefix=${cache_prefix}' "$manifest" >/dev/null
 grep -F 'sync-status=${sync_status}' "$manifest" >/dev/null
 grep -F 'baseline-source=${baseline_source}' "$manifest" >/dev/null
+grep -F 'baseline_source=github-artifact' "$manifest" >/dev/null
+grep -F 'command+=(--encrypted-cache)' "$manifest" >/dev/null
+grep -F 'lint-chain --file-list-nul "$changed_nul"' "$manifest" >/dev/null
 grep -F 'await core.summary.addRaw(markdown).write();' "$manifest" >/dev/null
 grep -F '.replace(/[\u0000-\u001f\u007f-\u009f]/g, character =>' "$manifest" >/dev/null
 grep -F 'core.error(message, properties);' "$manifest" >/dev/null
@@ -195,7 +471,7 @@ if python3 "$report_contract" "$stale_manifest" "$schema" >/dev/null 2>&1; then
   exit 1
 fi
 grep -F 'actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0' "$manifest" >/dev/null
-grep -F 'env -u DATABASE_URL' "$manifest" >/dev/null
+grep -F 'env -u DATABASE_URL -u GITHUB_TOKEN' "$manifest" >/dev/null
 grep -F "printf '::add-mask::%s\\n'" "$manifest" >/dev/null
 grep -F 'analysis-mode=${analysis_mode}' "$manifest" >/dev/null
 grep -F -- 'command+=(--cache "$RESOLVED_CACHE" --config "$config_path" --no-auto-sync)' "$manifest" >/dev/null

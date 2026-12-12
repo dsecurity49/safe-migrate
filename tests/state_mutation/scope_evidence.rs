@@ -965,11 +965,13 @@ fn subscription_publisher_operations_taint_and_slot_drops_obey_transaction_rules
         .analyze("BEGIN; DROP SUBSCRIPTION deferred; ROLLBACK;", &mut state)
         .unwrap();
     assert!(violations.iter().any(|violation| {
-        violation.rule_id == "chain-conflict"
-            && violation
-                .reason
-                .contains("cannot be dropped inside a transaction")
+        violation.rule_id == "concurrent-subscription-in-transaction"
+            && violation.reason.contains("transaction")
     }));
+    assert!(
+        !violations.iter().any(|v| v.rule_id == "chain-conflict"),
+        "subscription-in-transaction must not double-fire chain-conflict: {violations:?}"
+    );
     assert!(matches!(
         state.local.subscriptions.get("deferred"),
         Some(safe_migrate::_internal::model::replication::SubscriptionOverlay::Present(_))

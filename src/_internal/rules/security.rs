@@ -73,19 +73,25 @@ impl Rule for OverbroadGrantRule {
                 }
             }
             Mutation::CreatePolicy(create_pol)
-                if create_pol.permissive && create_pol.using_always_true =>
+                if create_pol.permissive
+                    && (create_pol.using_always_true || create_pol.check_always_true) =>
             {
+                let clause = if create_pol.using_always_true {
+                    "USING (true)"
+                } else {
+                    "WITH CHECK (true)"
+                };
                 violations.push(Violation {
                     source_range: None,
                     rule_id: self.id(),
                     object_kind: ObjectKind::Table,
                     object_name: create_pol.table.to_string(),
-                    tier: ViolationTier::Tier2,
+                    tier: ViolationTier::Tier1,
                     reason: format!(
-                        "Creating permissive RLS policy '{}' on {} with USING (true) grants unconditional row visibility to targeted roles",
-                        create_pol.name, create_pol.table
+                        "Creating permissive RLS policy '{}' on {} with always-true {} grants unconditional access to targeted roles",
+                        create_pol.name, create_pol.table, clause
                     ),
-                    recipe: "Restrict the USING predicate to the intended tenant or owner condition instead of USING (true).",
+                    recipe: "Restrict the USING / WITH CHECK predicate to the intended tenant or owner condition.",
                     dedup_key: None,
                     sql: None,
                 });
@@ -94,6 +100,9 @@ impl Rule for OverbroadGrantRule {
                 if let crate::_internal::analysis::facts::AlterPolicyActionFact::AlterOptions {
                     using_always_false,
                     using_always_true,
+                    check_always_true,
+                    has_using_clause,
+                    has_check_clause,
                     ..
                 } = &alter_pol.action
                 {
@@ -112,8 +121,33 @@ impl Rule for OverbroadGrantRule {
                             dedup_key: None,
                             sql: None,
                         });
-                    }
-                    if *using_always_true {
+                    } else if *using_always_true || *check_always_true {
+                        let clause = if *using_always_true {
+                            "USING (true)"
+                        } else {
+                            "WITH CHECK (true)"
+                        };
+                        violations.push(Violation {
+                            source_range: None,
+                            rule_id: self.id(),
+                            object_kind: ObjectKind::Table,
+                            object_name: alter_pol.table.to_string(),
+                            tier: ViolationTier::Tier1,
+                            reason: format!(
+                                "Altering RLS policy '{}' on {} to always-true {} widens access unconditionally for targeted roles",
+                                alter_pol.name, alter_pol.table, clause
+                            ),
+                            recipe: "Verify that widening this policy will not expose restricted rows or bypass write checks.",
+                            dedup_key: None,
+                            sql: None,
+                        });
+                    } else if (*has_using_clause || *has_check_clause)
+                        && context
+                            .pre_state()
+                            .relations
+                            .get(&alter_pol.table)
+                            .is_some_and(|rel| rel.row_security == Some(true))
+                    {
                         violations.push(Violation {
                             source_range: None,
                             rule_id: self.id(),
@@ -121,10 +155,10 @@ impl Rule for OverbroadGrantRule {
                             object_name: alter_pol.table.to_string(),
                             tier: ViolationTier::Tier2,
                             reason: format!(
-                                "Altering RLS policy '{}' on {} to USING (true) widens row visibility unconditionally for targeted roles",
+                                "Altering RLS policy '{}' predicate on {} while ROW LEVEL SECURITY is enabled may widen row visibility or write permissions",
                                 alter_pol.name, alter_pol.table
                             ),
-                            recipe: "Verify that widening this policy to USING (true) will not expose restricted rows.",
+                            recipe: "Verify the updated USING / WITH CHECK predicate does not expose cross-tenant rows or weaken write checks.",
                             dedup_key: None,
                             sql: None,
                         });

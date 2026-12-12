@@ -160,6 +160,593 @@ fn where_is_provably_nonselective_on_target(
     }
 }
 
+fn unquote_sql_literal(lit: &str) -> String {
+    let trimmed = lit.trim();
+    if let Some(inner) = trimmed
+        .strip_prefix('\'')
+        .and_then(|s| s.strip_suffix('\''))
+    {
+        inner.replace("''", "'")
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn parse_numeric_value(raw: &str) -> Option<f64> {
+    let s = unquote_sql_literal(raw);
+    s.trim().parse::<f64>().ok().filter(|v| v.is_finite())
+}
+
+fn extract_literal_text(expr: &ExprIr) -> Option<String> {
+    match strip_ir_casts(expr) {
+        ExprIr::Literal(lit) => Some(unquote_sql_literal(lit)),
+        ExprIr::UnaryOp { op, expr } if op.trim() == "-" => {
+            if let ExprIr::Literal(lit) = strip_ir_casts(expr) {
+                Some(format!("-{}", unquote_sql_literal(lit)))
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+fn column_is_numeric_type(col: &crate::_internal::model::column::Column) -> bool {
+    let Some(ty) = col.data_type.as_deref() else {
+        return true;
+    };
+    let low = ty.trim().to_ascii_lowercase();
+    matches!(
+        low.as_str(),
+        "smallint"
+            | "int2"
+            | "integer"
+            | "int"
+            | "int4"
+            | "bigint"
+            | "int8"
+            | "real"
+            | "float4"
+            | "double precision"
+            | "float8"
+            | "numeric"
+            | "decimal"
+            | "smallserial"
+            | "serial"
+            | "bigserial"
+            | "oid"
+    ) || low.starts_with("numeric(")
+        || low.starts_with("decimal(")
+}
+
+fn column_is_boolean_type(col: &crate::_internal::model::column::Column) -> bool {
+    col.data_type
+        .as_deref()
+        .is_some_and(|ty| matches!(ty.trim().to_ascii_lowercase().as_str(), "boolean" | "bool"))
+}
+
+fn parse_bool_stat_value(s: &str) -> Option<bool> {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "t" | "true" | "1" | "yes" | "y" | "on" => Some(true),
+        "f" | "false" | "0" | "no" | "n" | "off" => Some(false),
+        _ => None,
+    }
+}
+
+fn column_is_positive_sequence(
+    col: &crate::_internal::model::column::Column,
+    rel: &crate::_internal::model::relation::RelationState,
+) -> bool {
+    if !column_is_numeric_type(col) {
+        return false;
+    }
+    if rel.identity_columns.contains_key(&col.name) {
+        return true;
+    }
+    col.default_expr_text.as_deref().is_some_and(|d| {
+        let low = d.trim().to_ascii_lowercase();
+        low.starts_with("nextval(")
+    })
+}
+
+/// Estimate the cumulative fraction of histogram-covered rows `<= val` (0.0..=1.0).
+fn histogram_cdf(
+    col: &crate::_internal::model::column::Column,
+    bounds: &[String],
+    val: &str,
+) -> Option<f64> {
+    if bounds.len() < 2 {
+        return None;
+    }
+    let num_buckets = (bounds.len() - 1) as f64;
+    if column_is_numeric_type(col)
+        && let Some(target_num) = parse_numeric_value(val)
+    {
+        let parsed: Option<Vec<f64>> = bounds.iter().map(|b| parse_numeric_value(b)).collect();
+        if let Some(nums) = parsed {
+            if target_num <= nums[0] {
+                return Some(0.0);
+            }
+            if target_num >= *nums.last().unwrap() {
+                return Some(1.0);
+            }
+            for i in 0..nums.len() - 1 {
+                let lo = nums[i];
+                let hi = nums[i + 1];
+                if target_num <= hi {
+                    let frac = if (hi - lo).abs() < f64::EPSILON {
+                        0.5
+                    } else {
+                        ((target_num - lo) / (hi - lo)).clamp(0.0, 1.0)
+                    };
+                    return Some(((i as f64) + frac) / num_buckets);
+                }
+            }
+            return Some(1.0);
+        }
+    }
+    if compare_stat_value_for_col(col, val, &bounds[0]) != std::cmp::Ordering::Greater {
+        return Some(0.0);
+    }
+    if compare_stat_value_for_col(col, val, bounds.last().unwrap()) != std::cmp::Ordering::Less {
+        return Some(1.0);
+    }
+    for i in 0..bounds.len() - 1 {
+        if compare_stat_value_for_col(col, val, &bounds[i + 1]) != std::cmp::Ordering::Greater {
+            return Some(((i as f64) + 0.5) / num_buckets);
+        }
+    }
+    Some(1.0)
+}
+
+fn compare_stat_value_for_col(
+    col: &crate::_internal::model::column::Column,
+    a: &str,
+    b: &str,
+) -> std::cmp::Ordering {
+    if column_is_boolean_type(col)
+        && let (Some(ba), Some(bb)) = (parse_bool_stat_value(a), parse_bool_stat_value(b))
+    {
+        return ba.cmp(&bb);
+    }
+    if column_is_numeric_type(col) {
+        if let (Ok(ia), Ok(ib)) = (a.trim().parse::<i128>(), b.trim().parse::<i128>()) {
+            return ia.cmp(&ib);
+        }
+        if let (Some(na), Some(nb)) = (parse_numeric_value(a), parse_numeric_value(b)) {
+            return na.total_cmp(&nb);
+        }
+    }
+    a.cmp(b)
+}
+
+fn estimate_between_selectivity(
+    col: &crate::_internal::model::column::Column,
+    rel: &crate::_internal::model::relation::RelationState,
+    raw_lo: &str,
+    raw_hi: &str,
+    symmetric: bool,
+) -> Option<f64> {
+    let (lo, hi) = if symmetric
+        && compare_stat_value_for_col(col, raw_lo, raw_hi) == std::cmp::Ordering::Greater
+    {
+        (raw_hi, raw_lo)
+    } else {
+        (raw_lo, raw_hi)
+    };
+    if compare_stat_value_for_col(col, lo, hi) == std::cmp::Ordering::Greater {
+        return Some(0.0);
+    }
+    let stats = rel.column_stats.get(&col.name)?;
+    let null_frac = stats
+        .null_frac
+        .map(f64::from)
+        .unwrap_or(0.0)
+        .clamp(0.0, 1.0);
+    let non_null = (1.0_f64 - null_frac).max(0.0);
+    let mut mcv_match = 0.0;
+    let mut mcv_total = 0.0;
+    for (mv, &freq) in stats
+        .most_common_vals
+        .iter()
+        .zip(stats.most_common_freqs.iter())
+    {
+        let f = f64::from(freq).clamp(0.0, 1.0);
+        mcv_total += f;
+        if compare_stat_value_for_col(col, mv, lo) != std::cmp::Ordering::Less
+            && compare_stat_value_for_col(col, mv, hi) != std::cmp::Ordering::Greater
+        {
+            mcv_match += f;
+        }
+    }
+    if stats.histogram_bounds.len() < 2 {
+        if !stats.most_common_vals.is_empty() && mcv_total >= non_null - 0.05 {
+            return Some(mcv_match.clamp(0.0, 1.0));
+        }
+        return None;
+    }
+    let hist_weight = (non_null - mcv_total).max(0.0);
+    let cdf_lo = histogram_cdf(col, &stats.histogram_bounds, lo)?;
+    let cdf_hi = histogram_cdf(col, &stats.histogram_bounds, hi)?;
+    let hist_frac = (cdf_hi - cdf_lo).max(0.0).clamp(0.0, 1.0);
+    Some((mcv_match + hist_weight * hist_frac).clamp(0.0, 1.0))
+}
+
+fn estimate_range_selectivity(
+    col: &crate::_internal::model::column::Column,
+    rel: &crate::_internal::model::relation::RelationState,
+    op: &str,
+    val: &str,
+) -> Option<f64> {
+    let null_frac = rel
+        .column_stats
+        .get(&col.name)
+        .and_then(|s| s.null_frac)
+        .map(f64::from)
+        .unwrap_or(0.0)
+        .clamp(0.0, 1.0);
+    let non_null = (1.0_f64 - null_frac).max(0.0);
+
+    if let Some(stats) = rel.column_stats.get(&col.name) {
+        let mut mcv_match = 0.0;
+        let mut mcv_total = 0.0;
+        for (mv, &freq) in stats
+            .most_common_vals
+            .iter()
+            .zip(stats.most_common_freqs.iter())
+        {
+            let f = f64::from(freq).clamp(0.0, 1.0);
+            mcv_total += f;
+            let ord = compare_stat_value_for_col(col, mv, val);
+            let matches = match op {
+                ">" => ord == std::cmp::Ordering::Greater,
+                ">=" => ord != std::cmp::Ordering::Less,
+                "<" => ord == std::cmp::Ordering::Less,
+                "<=" => ord != std::cmp::Ordering::Greater,
+                _ => false,
+            };
+            if matches {
+                mcv_match += f;
+            }
+        }
+        if stats.histogram_bounds.len() >= 2 {
+            let hist_weight = (non_null - mcv_total).max(0.0);
+            if let Some(cdf) = histogram_cdf(col, &stats.histogram_bounds, val) {
+                let hist_frac = match op {
+                    ">" | ">=" => (1.0 - cdf).clamp(0.0, 1.0),
+                    "<" | "<=" => cdf.clamp(0.0, 1.0),
+                    _ => return None,
+                };
+                return Some((mcv_match + hist_weight * hist_frac).clamp(0.0, 1.0));
+            }
+        } else if !stats.most_common_vals.is_empty() && mcv_total >= non_null - 0.05 {
+            return Some(mcv_match.clamp(0.0, 1.0));
+        }
+    }
+
+    if column_is_positive_sequence(col, rel)
+        && let Some(num) = parse_numeric_value(val)
+    {
+        match op {
+            ">" if num <= 0.0 => return Some(non_null),
+            ">=" if num <= 1.0 => return Some(non_null),
+            "<" if num <= 1.0 => return Some(0.0),
+            "<=" if num <= 0.0 => return Some(0.0),
+            _ => {}
+        }
+    }
+    None
+}
+
+fn estimate_eq_selectivity(
+    col: &crate::_internal::model::column::Column,
+    rel: &crate::_internal::model::relation::RelationState,
+    val: &str,
+    rows: u64,
+) -> Option<f64> {
+    let stats = rel.column_stats.get(&col.name)?;
+    let null_frac = stats
+        .null_frac
+        .map(f64::from)
+        .unwrap_or(0.0)
+        .clamp(0.0, 1.0);
+    let mut mcv_total = 0.0;
+    for (mv, &freq) in stats
+        .most_common_vals
+        .iter()
+        .zip(stats.most_common_freqs.iter())
+    {
+        let f = f64::from(freq).clamp(0.0, 1.0);
+        mcv_total += f;
+        if compare_stat_value_for_col(col, mv, val) == std::cmp::Ordering::Equal {
+            return Some(f);
+        }
+    }
+    let nd_raw = stats.n_distinct.map(f64::from)?;
+    let nd = if nd_raw < 0.0 {
+        (-nd_raw * (rows as f64)).max(1.0)
+    } else if nd_raw > 0.0 {
+        nd_raw
+    } else {
+        return None;
+    };
+    let rem_freq = (1.0 - null_frac - mcv_total).max(0.0);
+    let rem_distinct = (nd - stats.most_common_vals.len() as f64).max(1.0);
+    Some((rem_freq / rem_distinct).clamp(0.0, 1.0))
+}
+
+fn flatten_and_conjuncts<'a>(expr: &'a ExprIr, out: &mut Vec<&'a ExprIr>) {
+    match strip_ir_casts(expr) {
+        ExprIr::BinaryOp { left, op, right } if op.trim().eq_ignore_ascii_case("AND") => {
+            flatten_and_conjuncts(left, out);
+            flatten_and_conjuncts(right, out);
+        }
+        other => out.push(other),
+    }
+}
+
+fn extract_range_bound(expr: &ExprIr) -> Option<(&str, &'static str, String)> {
+    let ExprIr::BinaryOp { left, op, right } = strip_ir_casts(expr) else {
+        return None;
+    };
+    let op_up = op.trim().to_ascii_uppercase();
+    if !matches!(op_up.as_str(), ">" | ">=" | "<" | "<=") {
+        return None;
+    }
+    match (strip_ir_casts(left), strip_ir_casts(right)) {
+        (ExprIr::ColumnRef(c), rhs) => {
+            let norm_op = match op_up.as_str() {
+                ">" => ">",
+                ">=" => ">=",
+                "<" => "<",
+                "<=" => "<=",
+                _ => return None,
+            };
+            Some((column_ref_tail(c), norm_op, extract_literal_text(rhs)?))
+        }
+        (lhs, ExprIr::ColumnRef(c)) => {
+            let flipped = match op_up.as_str() {
+                ">" => "<",
+                ">=" => "<=",
+                "<" => ">",
+                "<=" => ">=",
+                _ => return None,
+            };
+            Some((column_ref_tail(c), flipped, extract_literal_text(lhs)?))
+        }
+        _ => None,
+    }
+}
+
+fn estimate_null_test_selectivity(
+    col: &crate::_internal::model::column::Column,
+    rel: &crate::_internal::model::relation::RelationState,
+    is_not_null: bool,
+) -> Option<f64> {
+    let null_frac = if !col.is_nullable {
+        Some(0.0)
+    } else {
+        rel.column_stats
+            .get(&col.name)
+            .and_then(|s| s.null_frac)
+            .map(f64::from)
+    }?;
+    if is_not_null {
+        Some((1.0_f64 - null_frac).clamp(0.0, 1.0))
+    } else {
+        Some(null_frac.clamp(0.0, 1.0))
+    }
+}
+
+/// Estimate the fraction of rows in `rel` matched by `expr` (`0.0..=1.0`), using synced
+/// `pg_stats` (`histogram_bounds`, `most_common_vals`/`freqs`, `n_distinct`, `null_frac`)
+/// and positive-sequence heuristics. Returns `None` when selectivity cannot be bounded safely.
+fn estimate_predicate_selectivity(
+    expr: &ExprIr,
+    rel: &crate::_internal::model::relation::RelationState,
+    rows: u64,
+) -> Option<f64> {
+    if rows == 0 {
+        return Some(0.0);
+    }
+    match strip_ir_casts(expr) {
+        ExprIr::BinaryOp { left, op, right } => {
+            let op_up = op.trim().to_ascii_uppercase();
+            if op_up == "AND" {
+                let mut conjuncts = Vec::new();
+                flatten_and_conjuncts(expr, &mut conjuncts);
+                type RangeBound = (&'static str, String);
+                let mut range_bounds: std::collections::BTreeMap<
+                    &str,
+                    (Option<RangeBound>, Option<RangeBound>),
+                > = std::collections::BTreeMap::new();
+                let mut other_conjuncts: Vec<&ExprIr> = Vec::new();
+                for c in conjuncts {
+                    if let Some((col_name, rop, val)) = extract_range_bound(c)
+                        && let Some(col) = rel.get_column(col_name)
+                    {
+                        let entry = range_bounds.entry(col_name).or_insert((None, None));
+                        if matches!(rop, ">" | ">=") {
+                            let replace = entry.0.as_ref().is_none_or(|(_, prev)| {
+                                compare_stat_value_for_col(col, &val, prev)
+                                    == std::cmp::Ordering::Greater
+                            });
+                            if replace {
+                                entry.0 = Some((rop, val));
+                            }
+                        } else {
+                            let replace = entry.1.as_ref().is_none_or(|(_, prev)| {
+                                compare_stat_value_for_col(col, &val, prev)
+                                    == std::cmp::Ordering::Less
+                            });
+                            if replace {
+                                entry.1 = Some((rop, val));
+                            }
+                        }
+                    } else {
+                        other_conjuncts.push(c);
+                    }
+                }
+                let mut combined = 1.0_f64;
+                for (col_name, (lo_opt, hi_opt)) in range_bounds {
+                    let col = rel.get_column(col_name)?;
+                    let sel = match (lo_opt, hi_opt) {
+                        (Some((_, lo)), Some((_, hi))) => {
+                            estimate_between_selectivity(col, rel, &lo, &hi, false)?
+                        }
+                        (Some((rop, lo)), None) => estimate_range_selectivity(col, rel, rop, &lo)?,
+                        (None, Some((rop, hi))) => estimate_range_selectivity(col, rel, rop, &hi)?,
+                        (None, None) => 1.0,
+                    };
+                    combined *= sel;
+                }
+                for c in other_conjuncts {
+                    let sel = estimate_predicate_selectivity(c, rel, rows)?;
+                    combined *= sel;
+                }
+                return Some(combined.clamp(0.0, 1.0));
+            }
+            if op_up == "OR" {
+                return match (
+                    estimate_predicate_selectivity(left, rel, rows),
+                    estimate_predicate_selectivity(right, rel, rows),
+                ) {
+                    (Some(a), Some(b)) => Some((a + b - a * b).clamp(0.0, 1.0)),
+                    (Some(a), None) | (None, Some(a)) => Some(a),
+                    (None, None) => None,
+                };
+            }
+            if op_up == "IS" || op_up == "IS NOT" {
+                if let (ExprIr::ColumnRef(c), ExprIr::Literal(lit)) =
+                    (strip_ir_casts(left), strip_ir_casts(right))
+                {
+                    let col = rel.get_column(column_ref_tail(c))?;
+                    let lit_up = lit.trim().to_ascii_uppercase();
+                    if lit_up == "NULL" {
+                        return estimate_null_test_selectivity(col, rel, op_up == "IS NOT");
+                    }
+                    if matches!(lit_up.as_str(), "TRUE" | "FALSE") && column_is_boolean_type(col) {
+                        let target = if (op_up == "IS") == (lit_up == "TRUE") {
+                            "true"
+                        } else {
+                            "false"
+                        };
+                        return estimate_eq_selectivity(col, rel, target, rows);
+                    }
+                }
+                return None;
+            }
+            if op_up == "=" || op_up == "<>" || op_up == "!=" {
+                let (col_name, val) = match (strip_ir_casts(left), strip_ir_casts(right)) {
+                    (ExprIr::ColumnRef(c), rhs) => (column_ref_tail(c), extract_literal_text(rhs)?),
+                    (lhs, ExprIr::ColumnRef(c)) => (column_ref_tail(c), extract_literal_text(lhs)?),
+                    _ => return None,
+                };
+                let col = rel.get_column(col_name)?;
+                let eq_sel = estimate_eq_selectivity(col, rel, &val, rows)?;
+                if op_up == "=" {
+                    return Some(eq_sel);
+                }
+                let null_frac = rel
+                    .column_stats
+                    .get(&col.name)
+                    .and_then(|s| s.null_frac)
+                    .map(f64::from)
+                    .unwrap_or(0.0)
+                    .clamp(0.0, 1.0);
+                return Some((1.0 - null_frac - eq_sel).clamp(0.0, 1.0));
+            }
+            if matches!(op_up.as_str(), ">" | ">=" | "<" | "<=") {
+                let (col_name, eff_op, val) = extract_range_bound(expr)?;
+                let col = rel.get_column(col_name)?;
+                return estimate_range_selectivity(col, rel, eff_op, &val);
+            }
+            if op_up == "IN"
+                && let ExprIr::ColumnRef(c) = strip_ir_casts(left)
+                && let ExprIr::FunctionCall { args, .. } = strip_ir_casts(right)
+                && !args.is_empty()
+            {
+                let col = rel.get_column(column_ref_tail(c))?;
+                let mut sum = 0.0_f64;
+                for arg in args {
+                    let val = extract_literal_text(arg)?;
+                    sum += estimate_eq_selectivity(col, rel, &val, rows)?;
+                }
+                let non_null = estimate_null_test_selectivity(col, rel, true).unwrap_or(1.0);
+                return Some(sum.min(non_null).clamp(0.0, 1.0));
+            }
+            None
+        }
+        ExprIr::FunctionCall { name, args }
+            if matches!(
+                name.as_str(),
+                "<between>" | "<between_symmetric>" | "<not_between>" | "<not_between_symmetric>"
+            ) && args.len() == 3 =>
+        {
+            let ExprIr::ColumnRef(c) = strip_ir_casts(&args[0]) else {
+                return None;
+            };
+            let lo = extract_literal_text(&args[1])?;
+            let hi = extract_literal_text(&args[2])?;
+            let col = rel.get_column(column_ref_tail(c))?;
+            let symmetric = matches!(
+                name.as_str(),
+                "<between_symmetric>" | "<not_between_symmetric>"
+            );
+            let between_sel = estimate_between_selectivity(col, rel, &lo, &hi, symmetric)?;
+            if matches!(name.as_str(), "<not_between>" | "<not_between_symmetric>") {
+                let non_null = estimate_null_test_selectivity(col, rel, true).unwrap_or(1.0);
+                Some((non_null - between_sel).clamp(0.0, 1.0))
+            } else {
+                Some(between_sel)
+            }
+        }
+        ExprIr::FunctionCall { name, args }
+            if matches!(name.as_str(), "<isnull>" | "<notnull>") && args.len() == 1 =>
+        {
+            let ExprIr::ColumnRef(c) = strip_ir_casts(&args[0]) else {
+                return None;
+            };
+            let col = rel.get_column(column_ref_tail(c))?;
+            estimate_null_test_selectivity(col, rel, name == "<notnull>")
+        }
+        ExprIr::ColumnRef(c) => {
+            let col = rel.get_column(column_ref_tail(c))?;
+            if column_is_boolean_type(col) {
+                estimate_eq_selectivity(col, rel, "true", rows)
+            } else {
+                None
+            }
+        }
+        ExprIr::UnaryOp { op, expr } => {
+            let op_up = op.trim().to_ascii_uppercase();
+            if op_up == "NOT" {
+                if let ExprIr::ColumnRef(c) = strip_ir_casts(expr) {
+                    let col = rel.get_column(column_ref_tail(c))?;
+                    if column_is_boolean_type(col) {
+                        return estimate_eq_selectivity(col, rel, "false", rows);
+                    }
+                }
+                if let Some(inner) = estimate_predicate_selectivity(expr, rel, rows) {
+                    return Some((1.0 - inner).clamp(0.0, 1.0));
+                }
+                return None;
+            }
+            if let ExprIr::ColumnRef(c) = strip_ir_casts(expr) {
+                let col = rel.get_column(column_ref_tail(c))?;
+                if op_up == "IS NULL" {
+                    return estimate_null_test_selectivity(col, rel, false);
+                }
+                if op_up == "IS NOT NULL" {
+                    return estimate_null_test_selectivity(col, rel, true);
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
 pub(crate) struct UnboundedDmlRule;
 
 impl Rule for UnboundedDmlRule {
@@ -191,24 +778,166 @@ impl Rule for UnboundedDmlRule {
         let Mutation::Dml(dml) = context.mutation() else {
             return Vec::new();
         };
+        let tier1 = context.config().rule_tier1_threshold(self.id());
+        let tier2 = context.config().rule_tier2_threshold(self.id());
+        let rel = context.pre_state().relations.get(&dml.target_id);
+
+        if dml.kind == DmlKind::Insert {
+            if rel.is_some_and(|r| r.persistence == Persistence::Temporary) {
+                return Vec::new();
+            }
+            let Some(crate::_internal::analysis::facts::DmlInsertSourceFact::Select {
+                definitely_empty: false,
+                has_where,
+                where_expr_ir,
+                limit,
+                has_grouping_or_distinct,
+                ..
+            }) = &dml.insert_source
+            else {
+                return Vec::new();
+            };
+            if *has_grouping_or_distinct && limit.is_none() {
+                return Vec::new();
+            }
+            let best_src = dml
+                .insert_source_relations
+                .iter()
+                .filter_map(|src_id| {
+                    let src_rel = context.pre_state().relations.get(src_id)?;
+                    if src_rel.persistence == Persistence::Temporary {
+                        return None;
+                    }
+                    let src_rows = if src_rel.partition_type.is_some() {
+                        let leaf_sum: u64 = context
+                            .state()
+                            .local
+                            .graph
+                            .partition_descendants(src_id)
+                            .into_iter()
+                            .filter_map(|child_id| {
+                                let child = context.pre_state().relations.get(&child_id)?;
+                                if child.partition_type.is_some() {
+                                    None
+                                } else {
+                                    child.estimated_rows
+                                }
+                            })
+                            .sum();
+                        if leaf_sum > 0 {
+                            leaf_sum
+                        } else {
+                            src_rel.estimated_rows?
+                        }
+                    } else {
+                        src_rel.estimated_rows?
+                    };
+                    Some((src_id, src_rel, src_rows))
+                })
+                .max_by_key(|(_, _, r)| *r);
+            let Some((src_id, src_rel, src_rows)) = best_src else {
+                return Vec::new();
+            };
+            let base_rows = if !has_where {
+                if *has_grouping_or_distinct {
+                    return Vec::new();
+                }
+                src_rows
+            } else if dml.insert_source_relations.len() == 1
+                && let Some(expr) = where_expr_ir
+            {
+                let src_cols: Vec<String> =
+                    src_rel.columns.iter().map(|c| c.name.clone()).collect();
+                if where_is_provably_nonselective_on_target(expr, &src_cols, Some(src_rel)) {
+                    src_rows
+                } else if let Some(sel) = estimate_predicate_selectivity(expr, src_rel, src_rows) {
+                    (src_rows as f64 * sel).round() as u64
+                } else {
+                    return Vec::new();
+                }
+            } else {
+                return Vec::new();
+            };
+            let effective_rows = if let Some(lim) = limit {
+                base_rows.min(*lim)
+            } else {
+                base_rows
+            };
+            if effective_rows < tier2 {
+                return Vec::new();
+            }
+            let tier = if effective_rows >= tier1 {
+                ViolationTier::Tier1
+            } else {
+                ViolationTier::Tier2
+            };
+            return vec![Violation {
+                source_range: None,
+                rule_id: self.id(),
+                object_kind: ObjectKind::Table,
+                object_name: dml.target_id.to_string(),
+                tier,
+                reason: format!(
+                    "Bulk INSERT ... SELECT into \"{}\" copies ~{effective_rows} rows from \"{src_id}\" in one transaction, generating heavy WAL and holding locks",
+                    dml.target_id
+                ),
+                recipe: "Batch large INSERT ... SELECT backfills in bounded chunks (e.g. primary-key ranges or LIMIT batches) across separate transactions.",
+                dedup_key: None,
+                sql: None,
+            }];
+        }
+
         if !matches!(dml.kind, DmlKind::Update | DmlKind::Delete) || dml.where_is_const_false {
             return Vec::new();
         }
-        let rel = context.pre_state().relations.get(&dml.target_id);
         let has_selective_target_where = dml.has_where
             && !dml.predicate_target_columns.is_empty()
             && !dml.where_expr_ir.as_ref().is_some_and(|expr| {
                 where_is_provably_nonselective_on_target(expr, &dml.predicate_target_columns, rel)
             });
         if has_selective_target_where {
+            if let Some(rel) = rel
+                && rel.generation == 0
+                && rel.persistence != Persistence::Temporary
+                && let Some(rows) = rel.estimated_rows
+                && let Some(expr) = &dml.where_expr_ir
+                && let Some(sel) = estimate_predicate_selectivity(expr, rel, rows)
+            {
+                let estimated_affected = (rows as f64 * sel).round() as u64;
+                if estimated_affected >= tier2 {
+                    let tier = if estimated_affected >= tier1 {
+                        ViolationTier::Tier1
+                    } else {
+                        ViolationTier::Tier2
+                    };
+                    let op = match dml.kind {
+                        DmlKind::Update => "UPDATE",
+                        DmlKind::Delete => "DELETE",
+                        _ => unreachable!(),
+                    };
+                    let pct = (sel * 100.0).clamp(0.0, 100.0);
+                    return vec![Violation {
+                        source_range: None,
+                        rule_id: self.id(),
+                        object_kind: ObjectKind::Table,
+                        object_name: dml.target_id.to_string(),
+                        tier,
+                        reason: format!(
+                            "Large {op} on table \"{}\" matches ~{estimated_affected} of ~{rows} rows ({pct:.0}% selectivity), locking and rewriting a large portion of the table in one transaction",
+                            dml.target_id
+                        ),
+                        recipe: self.recipe(),
+                        dedup_key: None,
+                        sql: None,
+                    }];
+                }
+            }
             return Vec::new();
         }
         if rel.is_some_and(|r| r.generation > 0 || r.persistence == Persistence::Temporary) {
             return Vec::new();
         }
 
-        let tier1 = context.config().rule_tier1_threshold(self.id());
-        let tier2 = context.config().rule_tier2_threshold(self.id());
         let (tier, row_desc) = match rel.and_then(|r| r.estimated_rows) {
             Some(rows) if rows >= tier1 => (ViolationTier::Tier1, format!("~{rows} rows")),
             Some(rows) if rows >= tier2 => (ViolationTier::Tier2, format!("~{rows} rows")),
@@ -276,9 +1005,44 @@ impl UnindexedDmlScanRule {
                     || Self::branch_uses_supported_index(right, supported_index_cols)
             }
             other => {
-                let mut cols = Vec::new();
-                Self::collect_column_tails(other, &mut cols);
-                cols.iter().any(|col| supported_index_cols.contains(*col))
+                // Only treat a branch as indexed if an indexed column appears in a
+                // sargable position inside that branch (e.g. `abs(id) = 2` or `id <> 5`
+                // cannot use a B-tree index on `id`).
+                match other {
+                    ExprIr::BinaryOp { op, left, right } => {
+                        let op_up = op.trim().to_ascii_uppercase();
+                        if matches!(
+                            op_up.as_str(),
+                            "=" | "<"
+                                | "<="
+                                | ">"
+                                | ">="
+                                | "IN"
+                                | "BETWEEN"
+                                | "IS"
+                                | "IS NOT"
+                                | "LIKE"
+                        ) {
+                            let left_ok = matches!(strip_ir_casts(left), ExprIr::ColumnRef(c) if supported_index_cols.contains(column_ref_tail(c)));
+                            let right_ok = matches!(strip_ir_casts(right), ExprIr::ColumnRef(c) if supported_index_cols.contains(column_ref_tail(c)));
+                            left_ok || right_ok
+                        } else {
+                            false
+                        }
+                    }
+                    ExprIr::FunctionCall { name, args }
+                        if matches!(name.as_str(), "<between>" | "<between_symmetric>")
+                            && args.len() == 3 =>
+                    {
+                        matches!(strip_ir_casts(&args[0]), ExprIr::ColumnRef(c) if supported_index_cols.contains(column_ref_tail(c)))
+                    }
+                    ExprIr::ColumnRef(c) => supported_index_cols.contains(column_ref_tail(c)),
+                    _ => {
+                        let mut cols = Vec::new();
+                        Self::collect_column_tails(other, &mut cols);
+                        cols.iter().any(|col| supported_index_cols.contains(*col))
+                    }
+                }
             }
         }
     }
@@ -354,40 +1118,224 @@ impl Rule for UnindexedDmlScanRule {
             .iter()
             .map(String::as_str)
             .collect();
+        let target_cols: HashSet<&str> = rel.columns.iter().map(|c| c.name.as_str()).collect();
+        let composite_target_cols: HashSet<&str> = rel
+            .columns
+            .iter()
+            .filter(|c| {
+                c.data_type.as_deref().is_some_and(|ty| {
+                    let low = ty.trim().to_ascii_lowercase();
+                    !matches!(
+                        low.as_str(),
+                        "smallint"
+                            | "int2"
+                            | "integer"
+                            | "int"
+                            | "int4"
+                            | "bigint"
+                            | "int8"
+                            | "real"
+                            | "float4"
+                            | "double precision"
+                            | "float8"
+                            | "numeric"
+                            | "decimal"
+                            | "text"
+                            | "varchar"
+                            | "character varying"
+                            | "char"
+                            | "character"
+                            | "bpchar"
+                            | "boolean"
+                            | "bool"
+                            | "uuid"
+                            | "bytea"
+                            | "date"
+                            | "time"
+                            | "timetz"
+                            | "timestamp"
+                            | "timestamptz"
+                            | "timestamp without time zone"
+                            | "timestamp with time zone"
+                            | "interval"
+                            | "json"
+                            | "jsonb"
+                            | "inet"
+                            | "cidr"
+                            | "macaddr"
+                    ) && !low.starts_with("character varying(")
+                        && !low.starts_with("varchar(")
+                        && !low.starts_with("numeric(")
+                        && !low.starts_with("timestamp(")
+                })
+            })
+            .map(|c| c.name.as_str())
+            .collect();
         // A column wrapped in a cast (e.g. `id::text = '42'`) or function call (`abs(id) = 42`)
         // cannot use a plain column B-tree index; only bare column references are sargable.
+        // In multi-table DML (`DELETE ... USING` / `UPDATE ... FROM`), join predicates like
+        // `events.user_id = u.id` compare a target column against a joined relation's column
+        // (represented as `<field>(ColumnRef("u"), Literal("id"))` after target-alias
+        // normalization) and CAN use an index on `events.user_id` via nested-loop / index join.
+        fn expr_has_target_column_ref(
+            expr: &crate::_internal::analysis::expr_ir::ExprIr,
+            target_cols: &HashSet<&str>,
+            composite_target_cols: &HashSet<&str>,
+            has_from_or_using: bool,
+        ) -> bool {
+            use crate::_internal::analysis::expr_ir::ExprIr;
+            match expr {
+                ExprIr::ColumnRef(c) => {
+                    if has_from_or_using && !target_cols.is_empty() {
+                        target_cols.contains(c.as_str())
+                    } else {
+                        true
+                    }
+                }
+                ExprIr::FunctionCall { name, args } if name == "<field>" => {
+                    // Target table qualifiers were already stripped by `normalize_target_qualifier`.
+                    // A remaining `<field>` is only a target-table reference if its base is itself
+                    // a composite column of the target table (e.g. `(target_col).field`), not a
+                    // joined table/alias that happens to share a name with a scalar column.
+                    args.first().is_some_and(|base| match base {
+                        ExprIr::ColumnRef(c) => {
+                            if has_from_or_using {
+                                composite_target_cols.contains(c.as_str())
+                            } else {
+                                target_cols.contains(c.as_str())
+                            }
+                        }
+                        other => expr_has_target_column_ref(
+                            other,
+                            target_cols,
+                            composite_target_cols,
+                            has_from_or_using,
+                        ),
+                    })
+                }
+                ExprIr::BinaryOp { left, right, .. } => {
+                    expr_has_target_column_ref(
+                        left,
+                        target_cols,
+                        composite_target_cols,
+                        has_from_or_using,
+                    ) || expr_has_target_column_ref(
+                        right,
+                        target_cols,
+                        composite_target_cols,
+                        has_from_or_using,
+                    )
+                }
+                ExprIr::UnaryOp { expr, .. } | ExprIr::Cast { expr, .. } => {
+                    expr_has_target_column_ref(
+                        expr,
+                        target_cols,
+                        composite_target_cols,
+                        has_from_or_using,
+                    )
+                }
+                ExprIr::FunctionCall { args, .. } => args.iter().any(|a| {
+                    expr_has_target_column_ref(
+                        a,
+                        target_cols,
+                        composite_target_cols,
+                        has_from_or_using,
+                    )
+                }),
+                ExprIr::Literal(_) | ExprIr::Sentinel(_) | ExprIr::Omitted => false,
+            }
+        }
         fn collect_bare_sargable_cols(
             expr: &crate::_internal::analysis::expr_ir::ExprIr,
+            target_cols: &HashSet<&str>,
+            composite_target_cols: &HashSet<&str>,
+            has_from_or_using: bool,
             out: &mut HashSet<String>,
+            prefix_like_out: &mut HashSet<String>,
         ) {
             use crate::_internal::analysis::expr_ir::ExprIr;
             match expr {
                 ExprIr::BinaryOp { op, left, right } => {
                     let op_up = op.trim().to_ascii_uppercase();
                     if matches!(op_up.as_str(), "AND" | "OR") {
-                        collect_bare_sargable_cols(left, out);
-                        collect_bare_sargable_cols(right, out);
+                        collect_bare_sargable_cols(
+                            left,
+                            target_cols,
+                            composite_target_cols,
+                            has_from_or_using,
+                            out,
+                            prefix_like_out,
+                        );
+                        collect_bare_sargable_cols(
+                            right,
+                            target_cols,
+                            composite_target_cols,
+                            has_from_or_using,
+                            out,
+                            prefix_like_out,
+                        );
+                    } else if op_up == "LIKE" {
+                        if let (ExprIr::ColumnRef(c), ExprIr::Literal(lit)) =
+                            (left.as_ref(), right.as_ref())
+                        {
+                            let unquoted = lit
+                                .trim()
+                                .strip_prefix('\'')
+                                .and_then(|s| s.strip_suffix('\''))
+                                .unwrap_or("");
+                            if !unquoted.is_empty()
+                                && !unquoted.starts_with('%')
+                                && !unquoted.starts_with('_')
+                            {
+                                prefix_like_out.insert(c.clone());
+                            }
+                        }
                     } else if matches!(
                         op_up.as_str(),
-                        "=" | "<"
-                            | "<="
-                            | ">"
-                            | ">="
-                            | "IN"
-                            | "BETWEEN"
-                            | "IS"
-                            | "IS NOT"
-                            | "LIKE"
-                            | "ILIKE"
+                        "=" | "<" | "<=" | ">" | ">=" | "IN" | "BETWEEN" | "IS" | "IS NOT"
                     ) {
-                        if let ExprIr::ColumnRef(c) = left.as_ref() {
+                        if let ExprIr::ColumnRef(c) = left.as_ref()
+                            && !expr_has_target_column_ref(
+                                right,
+                                target_cols,
+                                composite_target_cols,
+                                has_from_or_using,
+                            )
+                        {
                             out.insert(c.clone());
                         }
-                        if let ExprIr::ColumnRef(c) = right.as_ref() {
+                        if let ExprIr::ColumnRef(c) = right.as_ref()
+                            && !expr_has_target_column_ref(
+                                left,
+                                target_cols,
+                                composite_target_cols,
+                                has_from_or_using,
+                            )
+                        {
                             out.insert(c.clone());
                         }
                     }
-                    // Arithmetic (+, -, *, /), inequality (<>, !=), and IS DISTINCT FROM are not B-tree sargable.
+                }
+                ExprIr::FunctionCall { name, args }
+                    if matches!(name.as_str(), "<between>" | "<between_symmetric>")
+                        && args.len() == 3 =>
+                {
+                    if let ExprIr::ColumnRef(c) = &args[0]
+                        && !expr_has_target_column_ref(
+                            &args[1],
+                            target_cols,
+                            composite_target_cols,
+                            has_from_or_using,
+                        )
+                        && !expr_has_target_column_ref(
+                            &args[2],
+                            target_cols,
+                            composite_target_cols,
+                            has_from_or_using,
+                        )
+                    {
+                        out.insert(c.clone());
+                    }
                 }
                 ExprIr::UnaryOp { op, expr } => {
                     let op_up = op.trim().to_ascii_uppercase();
@@ -405,13 +1353,24 @@ impl Rule for UnindexedDmlScanRule {
                         } = expr.as_ref()
                         && matches!(inner_op.trim(), "<" | "<=" | ">" | ">=")
                     {
-                        // PostgreSQL normalizes `NOT (col < x)` etc. to the inverse
-                        // B-tree sargable range operator (`col >= x`), while `NOT (col = x)`
-                        // becomes non-sargable `<>`.
-                        if let ExprIr::ColumnRef(c) = left.as_ref() {
+                        if let ExprIr::ColumnRef(c) = left.as_ref()
+                            && !expr_has_target_column_ref(
+                                right,
+                                target_cols,
+                                composite_target_cols,
+                                has_from_or_using,
+                            )
+                        {
                             out.insert(c.clone());
                         }
-                        if let ExprIr::ColumnRef(c) = right.as_ref() {
+                        if let ExprIr::ColumnRef(c) = right.as_ref()
+                            && !expr_has_target_column_ref(
+                                left,
+                                target_cols,
+                                composite_target_cols,
+                                has_from_or_using,
+                            )
+                        {
                             out.insert(c.clone());
                         }
                     }
@@ -426,14 +1385,42 @@ impl Rule for UnindexedDmlScanRule {
                 | ExprIr::Omitted => {}
             }
         }
+        let mut prefix_like_cols: HashSet<String> = HashSet::new();
         let sargable_cols: Option<HashSet<String>> = dml.where_expr_ir.as_ref().map(|ir| {
             let mut s = HashSet::new();
-            collect_bare_sargable_cols(ir, &mut s);
+            collect_bare_sargable_cols(
+                ir,
+                &target_cols,
+                &composite_target_cols,
+                dml.has_from_or_using,
+                &mut s,
+                &mut prefix_like_cols,
+            );
             s
         });
-        let col_is_sargable = |col: &str| -> bool {
-            pred_set.contains(col) && sargable_cols.as_ref().is_none_or(|s| s.contains(col))
+        let key_supports_prefix_like = |key: &crate::_internal::model::index::IndexKey| -> bool {
+            let has_pattern_ops = matches!(
+                &key.opclass,
+                crate::_internal::model::index::KeyOpclass::Explicit(name)
+                    if name.name.to_ascii_lowercase().contains("pattern_ops")
+            );
+            let has_c_collation = matches!(
+                &key.collation,
+                crate::_internal::model::index::KeyCollation::Resolved(name)
+                    if name.name.eq_ignore_ascii_case("C") || name.name.eq_ignore_ascii_case("POSIX")
+            );
+            has_pattern_ops || has_c_collation
         };
+        let col_is_sargable_for_key =
+            |col: &str, key: Option<&crate::_internal::model::index::IndexKey>| -> bool {
+                if !pred_set.contains(col) {
+                    return false;
+                }
+                if sargable_cols.as_ref().is_none_or(|s| s.contains(col)) {
+                    return true;
+                }
+                prefix_like_cols.contains(col) && key.is_some_and(key_supports_prefix_like)
+            };
 
         let mut supported_index_cols: HashSet<String> = HashSet::new();
         for edge in &context.pre_state().indexes {
@@ -459,7 +1446,7 @@ impl Rule for UnindexedDmlScanRule {
             }
             let key_names = definition.key_column_names();
             if let Some(first_key) = key_names.first()
-                && col_is_sargable(first_key.as_str())
+                && col_is_sargable_for_key(first_key.as_str(), definition.keys.first())
             {
                 supported_index_cols.insert(first_key.clone());
             }
@@ -469,7 +1456,7 @@ impl Rule for UnindexedDmlScanRule {
                     .as_deref()
                     .unwrap_or("btree")
                     .eq_ignore_ascii_case("btree")
-                && col_is_sargable(key_names[1].as_str())
+                && col_is_sargable_for_key(key_names[1].as_str(), definition.keys.get(1))
             {
                 supported_index_cols.insert(key_names[1].clone());
             }
@@ -914,7 +1901,7 @@ impl DmlAfterAccessExclusiveLockRule {
                             matching_ids.insert(old_id.clone());
                         }
                     }
-                    StateChange::TransactionTableActivity { id, is_dml }
+                    StateChange::TransactionTableActivity { id, is_dml, .. }
                         if *is_dml == expected_is_dml && matching_ids.contains(id) =>
                     {
                         return true;
@@ -924,6 +1911,39 @@ impl DmlAfterAccessExclusiveLockRule {
             }
         }
         false
+    }
+
+    /// Returns the strongest table lock mode already acquired on `table_id`
+    /// earlier in the current transaction (following any renames).
+    pub(crate) fn strongest_prior_lock_on(
+        state: &crate::_internal::analysis::state::AnalysisState,
+        table_id: &ObjectId,
+    ) -> Option<crate::_internal::analysis::facts::LockModeFact> {
+        let mut matching_ids = HashSet::from([table_id.clone()]);
+        let mut strongest: Option<crate::_internal::analysis::facts::LockModeFact> = None;
+        for frame in state.local.transactions.iter().rev() {
+            for change in frame.undo_log.iter().rev() {
+                match change {
+                    StateChange::RelationRename { old_id, new_id, .. } => {
+                        if matching_ids.remove(new_id) {
+                            matching_ids.insert(old_id.clone());
+                        }
+                    }
+                    StateChange::TransactionTableActivity {
+                        id,
+                        is_dml: false,
+                        lock_mode: Some(mode),
+                    } if matching_ids.contains(id)
+                        && strongest
+                            .is_none_or(|cur| mode.severity_rank() > cur.severity_rank()) =>
+                    {
+                        strongest = Some(*mode);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        strongest
     }
 }
 
@@ -1100,5 +2120,99 @@ impl Rule for DmlAfterAccessExclusiveLockRule {
         }
 
         violations
+    }
+}
+
+pub(crate) struct SleepWhileHoldingLockRule;
+
+impl Rule for SleepWhileHoldingLockRule {
+    fn id(&self) -> &'static str {
+        "sleep-while-holding-lock"
+    }
+
+    fn default_tier(&self) -> ViolationTier {
+        ViolationTier::Tier1
+    }
+
+    fn recipe(&self) -> &'static str {
+        "Never call pg_sleep() inside a transaction that holds table or row locks; commit the transaction before sleeping or move delays outside SQL transactions."
+    }
+
+    fn required_capabilities(&self) -> &'static [RuleCapability] {
+        &[RuleCapability::TransactionState]
+    }
+
+    fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
+        let Mutation::Sleep { function } = context.mutation() else {
+            return Vec::new();
+        };
+        if !context.state().in_transaction() {
+            return Vec::new();
+        }
+        let mut locked_tables: Vec<ObjectId> = Vec::new();
+        let mut dml_tables: Vec<ObjectId> = Vec::new();
+        for frame in &context.state().local.transactions {
+            for change in &frame.undo_log {
+                if let StateChange::TransactionTableActivity { id, is_dml, .. } = change {
+                    let is_temp_or_new = id.schema == "pg_temp"
+                        || matches!(
+                            context.state().local.relations.get(id),
+                            Some(crate::_internal::model::relation::RelationOverlay::Present(r))
+                                if r.persistence == Persistence::Temporary || r.generation > 0
+                        );
+                    if is_temp_or_new {
+                        continue;
+                    }
+                    if *is_dml {
+                        if !dml_tables.contains(id) {
+                            dml_tables.push(id.clone());
+                        }
+                    } else if !locked_tables.contains(id) {
+                        locked_tables.push(id.clone());
+                    }
+                }
+            }
+        }
+        if !locked_tables.is_empty() {
+            let names = locked_tables
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(", ");
+            return vec![Violation {
+                source_range: None,
+                rule_id: self.id(),
+                object_kind: ObjectKind::Table,
+                object_name: locked_tables[0].to_string(),
+                tier: ViolationTier::Tier1,
+                reason: format!(
+                    "Calling {function}() inside a transaction while holding a lock on {names} stalls all queued queries for the entire sleep duration, even on small tables"
+                ),
+                recipe: self.recipe(),
+                dedup_key: None,
+                sql: None,
+            }];
+        }
+        if !dml_tables.is_empty() {
+            let names = dml_tables
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(", ");
+            return vec![Violation {
+                source_range: None,
+                rule_id: self.id(),
+                object_kind: ObjectKind::Table,
+                object_name: dml_tables[0].to_string(),
+                tier: ViolationTier::Tier2,
+                reason: format!(
+                    "Calling {function}() inside a transaction while holding row locks on {names} prolongs lock contention"
+                ),
+                recipe: self.recipe(),
+                dedup_key: None,
+                sql: None,
+            }];
+        }
+        Vec::new()
     }
 }

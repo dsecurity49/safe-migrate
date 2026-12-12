@@ -2037,6 +2037,9 @@ impl AnalysisState {
             {
                 return Err(conflict);
             }
+            if let Some(default_expr) = &col.default {
+                self.validate_default_expr_calls(default_expr)?;
+            }
             let is_pk = col.is_primary_key || pk_columns.contains(col.name.as_str());
             if (col.not_null || is_pk) && !not_null_columns.contains(&col.name) {
                 not_null_columns.push(col.name.clone());
