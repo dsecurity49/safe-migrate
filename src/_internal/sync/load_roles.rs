@@ -155,7 +155,7 @@ pub(super) fn load_provenance(
 
     let has_savepoint = client.batch_execute("SAVEPOINT sm_tz_probe;").is_ok();
     let timezone_row = match client.query_one(
-        "SELECT CASE WHEN source = 'client' THEN COALESCE(boot_val, setting) ELSE setting END FROM pg_catalog.pg_settings WHERE name = 'TimeZone';",
+        "SELECT CASE WHEN source = 'client' THEN NULL ELSE setting END FROM pg_catalog.pg_settings WHERE name = 'TimeZone';",
         &[],
     ) {
         Ok(row) => {
@@ -177,10 +177,10 @@ pub(super) fn load_provenance(
                 .context("Failed to load TimeZone setting")?
         }
     };
-    let timezone_setting: String = timezone_row.try_get(0).context("TimeZone field")?;
-    let server_timezone_is_utc = Some(crate::_internal::ast::visitor::AstVisitor::is_utc_timezone(
-        &timezone_setting,
-    ));
+    let timezone_setting: Option<String> = timezone_row.try_get(0).context("TimeZone field")?;
+    let server_timezone_is_utc = timezone_setting
+        .as_deref()
+        .map(crate::_internal::ast::visitor::AstVisitor::is_utc_timezone);
 
     let search_path_row = client
         .query_one("SHOW search_path;", &[])

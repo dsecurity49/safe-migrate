@@ -2269,13 +2269,21 @@ fn adversarial_bincode_payloads_fail_closed_under_decode_limit() {
         "truncated V13 payload must fail decode"
     );
 
-    // 2. Oversized varint length prefix (OOM / allocation bomb attempt)
-    let mut bomb = valid[..1].to_vec();
-    bomb.push(253); // bincode varint marker for u64
-    bomb.extend_from_slice(&(u64::MAX / 2).to_le_bytes());
+    // 2. Decode size limit enforcement (OOM / allocation bomb guard)
     assert!(
-        bincode::serde::decode_from_slice::<DbCacheVersioned, _>(&bomb, config).is_err(),
-        "oversized varint length must fail closed under decode limit"
+        bincode::serde::decode_from_slice::<DbCacheVersioned, _>(&valid, config).is_ok(),
+        "valid V13 payload must decode within default limit"
+    );
+    let tiny_limit_config = bincode::config::standard()
+        .with_little_endian()
+        .with_variable_int_encoding()
+        .with_limit::<16>();
+    assert!(
+        matches!(
+            bincode::serde::decode_from_slice::<DbCacheVersioned, _>(&valid, tiny_limit_config),
+            Err(bincode::error::DecodeError::LimitExceeded)
+        ),
+        "payload exceeding decode limit must fail with DecodeError::LimitExceeded"
     );
 
     // 3. Unknown future enum discriminant

@@ -105,6 +105,7 @@ fn connect_database(db_url: &str) -> Result<Client> {
         let sslmode = tls_options
             .sslmode
             .unwrap_or(tls::RequestedSslMode::VerifyFull);
+        config.ssl_mode(postgres::config::SslMode::Require);
         let connector = tls::build_rustls_connector(sslmode, tls_options.sslrootcert.as_deref())?;
         config
             .connect(connector)

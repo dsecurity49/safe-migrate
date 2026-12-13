@@ -64,6 +64,10 @@ impl CastCatalogue {
         self.entries.values().cloned().collect()
     }
 
+    pub(crate) fn clear_cast_dependencies(&mut self) {
+        self.cast_dependencies.clear();
+    }
+
     /// True when the catalogue carries the full `pg_cast` entry map rather than
     /// an implicit-only subset.
     pub(crate) fn has_full_cast_coverage(&self) -> bool {
@@ -90,38 +94,36 @@ impl CastCatalogue {
                 ));
             }
         }
-        if self.full_coverage {
-            let mut derived_implicit: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-            for ((src, dst), entry) in &self.entries {
-                if src.trim().is_empty()
-                    || dst.trim().is_empty()
-                    || src != &entry.source
-                    || dst != &entry.target
-                {
-                    return Err("cast cache contains an inconsistent full-coverage entry".into());
-                }
-                if let CastEntryMethod::WithFunction(Some(func_id)) = &entry.method
-                    && (func_id.schema.is_empty()
-                        || func_id.name.is_empty()
-                        || func_id.inferred_schema)
-                {
-                    return Err(format!(
-                        "cast cache entry ({} AS {}) has invalid cast function identity '{}'",
-                        entry.source, entry.target, func_id
-                    ));
-                }
-                if entry.context == CastContextFact::Implicit {
-                    derived_implicit
-                        .entry(entry.source.clone())
-                        .or_default()
-                        .insert(entry.target.clone());
-                }
+        let mut derived_implicit: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for ((src, dst), entry) in &self.entries {
+            if src.trim().is_empty()
+                || dst.trim().is_empty()
+                || src != &entry.source
+                || dst != &entry.target
+            {
+                return Err("cast cache contains an inconsistent entry".into());
             }
-            if derived_implicit != self.implicit {
-                return Err(
-                    "cast cache full-coverage entries disagree with base implicit casts".into(),
-                );
+            if let CastEntryMethod::WithFunction(Some(func_id)) = &entry.method
+                && (func_id.schema.is_empty()
+                    || func_id.name.is_empty()
+                    || func_id.inferred_schema)
+            {
+                return Err(format!(
+                    "cast cache entry ({} AS {}) has invalid cast function identity '{}'",
+                    entry.source, entry.target, func_id
+                ));
             }
+            if entry.context == CastContextFact::Implicit {
+                derived_implicit
+                    .entry(entry.source.clone())
+                    .or_default()
+                    .insert(entry.target.clone());
+            }
+        }
+        if self.full_coverage && derived_implicit != self.implicit {
+            return Err(
+                "cast cache full-coverage entries disagree with base implicit casts".into(),
+            );
         }
         Ok(())
     }

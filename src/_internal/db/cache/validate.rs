@@ -626,7 +626,7 @@ impl DbCache {
                 }
             }
             for (col_name, stats) in &relation.column_stats {
-                if col_name.trim().is_empty() {
+                if col_name.is_empty() {
                     return Err(format!(
                         "relation '{}' column_stats contains an empty column name",
                         id

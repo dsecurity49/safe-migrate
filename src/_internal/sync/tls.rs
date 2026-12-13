@@ -82,7 +82,7 @@ fn extract_uri_tls_options(uri: &str) -> Result<(Zeroizing<String>, ParsedTlsOpt
             kept_params.push(pair.to_string());
             continue;
         };
-        let key = raw_k.trim().to_ascii_lowercase();
+        let key = percent_decode(raw_k).trim().to_ascii_lowercase();
         let val = percent_decode(raw_v);
         match key.as_str() {
             "sslmode" => {
@@ -163,11 +163,17 @@ fn extract_kv_tls_options(kv: &str) -> Result<(Zeroizing<String>, ParsedTlsOptio
             }
             s
         } else {
-            let val_start = i;
+            let mut s = String::new();
             while i < chars.len() && !chars[i].is_whitespace() {
-                i += 1;
+                if chars[i] == '\\' && i + 1 < chars.len() {
+                    s.push(chars[i + 1]);
+                    i += 2;
+                } else {
+                    s.push(chars[i]);
+                    i += 1;
+                }
             }
-            chars[val_start..i].iter().collect()
+            s
         };
 
         let key: String = chars[token_start..key_end].iter().collect();

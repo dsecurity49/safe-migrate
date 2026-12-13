@@ -222,7 +222,10 @@ pub(super) fn populate_cache_from_client(
         cache.logical_replication_slots = slots;
         cache.capability_bits |= crate::_internal::db::cache::CAPABILITY_LOGICAL_SLOTS;
     }
-    if let Some(sub_rels) = load_subscription_relations(client)? {
+    if subscriptions_loaded
+        && let Some(mut sub_rels) = load_subscription_relations(client)?
+    {
+        sub_rels.retain(|sub_name, _| cache.subscriptions.contains_key(sub_name));
         cache.subscription_relations = sub_rels;
         cache.capability_bits |= crate::_internal::db::cache::CAPABILITY_SUB_RELS;
     }

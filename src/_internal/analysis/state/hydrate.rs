@@ -857,6 +857,7 @@ impl AnalysisState {
 
     /// Populates `pg_depend`-equivalent cast dependencies from hydrated custom casts (`CREATE CAST`).
     fn hydrate_cast_dependencies(&mut self) {
+        self.local.casts.clear_cast_dependencies();
         if !self.local.casts.has_full_cast_coverage() {
             return;
         }
