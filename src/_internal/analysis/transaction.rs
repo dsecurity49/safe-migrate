@@ -145,6 +145,7 @@ pub(crate) enum StateChange {
     SubscriptionSnapshot {
         id: ObjectId,
         previous: Option<crate::_internal::model::replication::SubscriptionOverlay>,
+        previous_baseline_name: Option<String>,
     },
     RoleSnapshot {
         id: ObjectId,

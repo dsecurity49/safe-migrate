@@ -163,11 +163,20 @@ impl AnalysisState {
                         self.local.publications.remove(&id.name);
                     }
                 }
-                StateChange::SubscriptionSnapshot { id, previous } => {
+                StateChange::SubscriptionSnapshot {
+                    id,
+                    previous,
+                    previous_baseline_name,
+                } => {
                     if let Some(prev) = previous {
-                        self.local.subscriptions.insert(id.name, prev);
+                        self.local.subscriptions.insert(id.name.clone(), prev);
                     } else {
                         self.local.subscriptions.remove(&id.name);
+                    }
+                    if let Some(base) = previous_baseline_name {
+                        self.local.subscription_baseline_names.insert(id.name, base);
+                    } else {
+                        self.local.subscription_baseline_names.remove(&id.name);
                     }
                 }
                 StateChange::RoleSnapshot { id, previous } => {

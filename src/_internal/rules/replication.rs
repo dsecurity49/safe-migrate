@@ -195,9 +195,23 @@ fn table_publications<'a>(
 
 fn table_is_subscribed_locally(state: &AnalysisState, table_id: &ObjectId) -> bool {
     let resolved = state.local.graph.resolve_rename(table_id);
-    state.subscription_relations.values().any(|rels| {
-        rels.iter()
-            .any(|r| state.local.graph.resolve_rename(&r.relation) == resolved)
+    state.local.subscriptions.iter().any(|(sub_name, overlay)| {
+        if !matches!(
+            overlay,
+            crate::_internal::model::replication::SubscriptionOverlay::Present(_)
+        ) {
+            return false;
+        }
+        let Some(baseline_name) = state.local.subscription_baseline_names.get(sub_name) else {
+            return false;
+        };
+        state
+            .subscription_relations
+            .get(baseline_name)
+            .is_some_and(|rels| {
+                rels.iter()
+                    .any(|r| state.local.graph.resolve_rename(&r.relation) == resolved)
+            })
     })
 }
 
@@ -967,7 +981,7 @@ impl Rule for BanReplicaIdentityDowngradeRule {
                 let mut changed = true;
                 while changed {
                     changed = false;
-                    for edge in state.local.graph.edges() {
+                    for edge in &pre.indexes {
                         if matches!(edge.kind, DependencyKind::IndexPartitionOf)
                             && seen_idxs.contains(&edge.referenced)
                             && seen_idxs.insert(edge.dependent.clone())
@@ -1115,29 +1129,39 @@ impl Rule for ReplicatedTableBreakingDdlRule {
             }
             Mutation::Truncate(trunc) => {
                 let mut out = Vec::new();
+                let mut seen_targets: HashSet<ObjectId> = HashSet::new();
                 for target in &trunc.targets {
-                    let Some(rel) = pre.relations.get(&target.id) else {
-                        continue;
-                    };
-                    if !is_replicated_table_candidate(rel) || rel.generation > 0 {
-                        continue;
+                    let mut reached = vec![target.id.clone()];
+                    if !target.only {
+                        reached.extend(state.local.graph.partition_descendants(&target.id));
                     }
-                    let pubs = table_publications(state, pre, &target.id);
-                    if pubs.iter().any(|p| publication_publishes_op(p, "truncate")) {
-                        out.push(Violation {
-                            source_range: None,
-                            rule_id: Self::ID,
-                            object_kind: ObjectKind::Table,
-                            object_name: target.id.to_string(),
-                            tier: ViolationTier::Tier2,
-                            reason: format!(
-                                "TRUNCATE on published table '{}' replicates TRUNCATE to logical replication subscribers (which fails if subscribers have un-truncated FK dependents).",
-                                target.id
-                            ),
-                            recipe: Self::RECIPE,
-                            dedup_key: Some(format!("{}_truncate_{}", Self::ID, target.id)),
-                            sql: None,
-                        });
+                    for tid in reached {
+                        if !seen_targets.insert(tid.clone()) {
+                            continue;
+                        }
+                        let Some(rel) = pre.relations.get(&tid) else {
+                            continue;
+                        };
+                        if !is_replicated_table_candidate(rel) || rel.generation > 0 {
+                            continue;
+                        }
+                        let pubs = table_publications(state, pre, &tid);
+                        if pubs.iter().any(|p| publication_publishes_op(p, "truncate")) {
+                            out.push(Violation {
+                                source_range: None,
+                                rule_id: Self::ID,
+                                object_kind: ObjectKind::Table,
+                                object_name: tid.to_string(),
+                                tier: ViolationTier::Tier2,
+                                reason: format!(
+                                    "TRUNCATE on published table '{}' replicates TRUNCATE to logical replication subscribers (which fails if subscribers have un-truncated FK dependents).",
+                                    tid
+                                ),
+                                recipe: Self::RECIPE,
+                                dedup_key: Some(format!("{}_truncate_{}", Self::ID, tid)),
+                                sql: None,
+                            });
+                        }
                     }
                 }
                 out
@@ -1149,7 +1173,32 @@ impl Rule for ReplicatedTableBreakingDdlRule {
                 if !is_replicated_table_candidate(rel) {
                     return Vec::new();
                 }
-                let pubs = table_publications(state, pre, &rename.old_id);
+                let mut pubs = table_publications(state, pre, &rename.old_id);
+                if rename.old_id.schema != rename.new_id.schema {
+                    let current_schema = state.creation_schema().unwrap_or("public");
+                    for pub_state in pre.publications.values() {
+                        if pubs.iter().any(|p| p.name == pub_state.name) {
+                            continue;
+                        }
+                        let matches_old_schema = match &pub_state.scope {
+                            PublicationScope::AllTables { .. } => false,
+                            PublicationScope::Explicit(objects) => objects.iter().any(|obj| {
+                                match obj {
+                                    PublicationObjectFact::SchemaTables { schema, .. } => {
+                                        schema == &rename.old_id.schema
+                                    }
+                                    PublicationObjectFact::CurrentSchemaShorthand => {
+                                        rename.old_id.schema == current_schema
+                                    }
+                                    _ => false,
+                                }
+                            }),
+                        };
+                        if matches_old_schema {
+                            pubs.push(pub_state);
+                        }
+                    }
+                }
                 let subscribed = table_is_subscribed_locally(state, &rename.old_id);
                 if pubs.is_empty() && !subscribed {
                     return Vec::new();
@@ -1951,6 +2000,7 @@ impl Rule for UnboundedReplicaIdentityFullRule {
             let mut any_known = false;
             for child in children {
                 if let Some(child_rel) = pre.relations.get(&child)
+                    && child_rel.partition_type.is_none()
                     && let Some(r) = child_rel.estimated_rows
                 {
                     sum = sum.saturating_add(r);
@@ -2043,7 +2093,11 @@ impl Rule for ConcurrentSubscriptionInTransactionRule {
     }
 
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
-        if context.result().is_conflict() && !context.result().is_concurrent_transaction_conflict()
+        if matches!(
+            context.result(),
+            crate::_internal::analysis::state::MutationResult::NoOp
+        ) || (context.result().is_conflict()
+            && !context.result().is_concurrent_transaction_conflict())
         {
             return Vec::new();
         }
@@ -2232,7 +2286,13 @@ impl Rule for SubscriptionUncoordinatedTeardownRule {
                 .collect();
             let syncing_rel_count: usize = local_subs
                 .iter()
-                .filter_map(|sub_name| state.subscription_relations.get(*sub_name))
+                .filter_map(|sub_name| {
+                    state
+                        .local
+                        .subscription_baseline_names
+                        .get(*sub_name)
+                        .and_then(|base| state.subscription_relations.get(base))
+                })
                 .flat_map(|rels| rels.iter())
                 .filter(|rel| rel.state != "r")
                 .count();

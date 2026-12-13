@@ -97,6 +97,66 @@ fn strip_ir_casts(mut expr: &ExprIr) -> &ExprIr {
     expr
 }
 
+fn canonical_cast_type_name(raw: &str) -> String {
+    let trimmed = raw
+        .trim()
+        .trim_start_matches("pg_catalog.")
+        .to_ascii_lowercase();
+    let base = trimmed.split('(').next().unwrap_or(&trimmed).trim();
+    match base {
+        "int2" | "smallserial" => "smallint".to_string(),
+        "int" | "int4" | "serial" => "integer".to_string(),
+        "int8" | "bigserial" => "bigint".to_string(),
+        "float4" => "real".to_string(),
+        "float8" => "double precision".to_string(),
+        "decimal" => "numeric".to_string(),
+        "bool" => "boolean".to_string(),
+        "varchar" | "character varying" | "character" | "char" | "bpchar" => "text".to_string(),
+        "timestamptz" => "timestamp with time zone".to_string(),
+        "timestamp" => "timestamp without time zone".to_string(),
+        other => other.to_string(),
+    }
+}
+
+fn cast_preserves_comparison(
+    col: &crate::_internal::model::column::Column,
+    target_type: &str,
+) -> bool {
+    let Some(col_ty) = col.data_type.as_deref() else {
+        return false;
+    };
+    let from = canonical_cast_type_name(col_ty);
+    let to = canonical_cast_type_name(target_type);
+    if from == to {
+        return true;
+    }
+    // Widening exact numeric casts preserve equality and ordering.
+    matches!(
+        (from.as_str(), to.as_str()),
+        ("smallint", "integer" | "bigint" | "numeric" | "real" | "double precision")
+            | ("integer", "bigint" | "numeric" | "double precision")
+            | ("bigint", "numeric")
+            | ("real", "double precision")
+    )
+}
+
+fn extract_column_preserving_casts<'a>(
+    expr: &'a ExprIr,
+    rel: &'a crate::_internal::model::relation::RelationState,
+) -> Option<&'a crate::_internal::model::column::Column> {
+    match expr {
+        ExprIr::ColumnRef(c) => rel.get_column(column_ref_tail(c)),
+        ExprIr::Cast {
+            expr: inner,
+            target_type,
+        } => {
+            let col = extract_column_preserving_casts(inner, rel)?;
+            cast_preserves_comparison(col, target_type).then_some(col)
+        }
+        _ => None,
+    }
+}
+
 fn column_ref_tail(raw: &str) -> &str {
     raw.rsplit('.').next().unwrap_or(raw)
 }
@@ -326,16 +386,20 @@ fn estimate_between_selectivity(
     raw_lo: &str,
     raw_hi: &str,
     symmetric: bool,
+    lo_inclusive: bool,
+    hi_inclusive: bool,
 ) -> Option<f64> {
-    let (lo, hi) = if symmetric
+    let (lo, hi, lo_inc, hi_inc) = if symmetric
         && compare_stat_value_for_col(col, raw_lo, raw_hi) == std::cmp::Ordering::Greater
     {
-        (raw_hi, raw_lo)
+        (raw_hi, raw_lo, hi_inclusive, lo_inclusive)
     } else {
-        (raw_lo, raw_hi)
+        (raw_lo, raw_hi, lo_inclusive, hi_inclusive)
     };
-    if compare_stat_value_for_col(col, lo, hi) == std::cmp::Ordering::Greater {
-        return Some(0.0);
+    match compare_stat_value_for_col(col, lo, hi) {
+        std::cmp::Ordering::Greater => return Some(0.0),
+        std::cmp::Ordering::Equal if !lo_inc || !hi_inc => return Some(0.0),
+        _ => {}
     }
     let stats = rel.column_stats.get(&col.name)?;
     let null_frac = stats
@@ -353,9 +417,19 @@ fn estimate_between_selectivity(
     {
         let f = f64::from(freq).clamp(0.0, 1.0);
         mcv_total += f;
-        if compare_stat_value_for_col(col, mv, lo) != std::cmp::Ordering::Less
-            && compare_stat_value_for_col(col, mv, hi) != std::cmp::Ordering::Greater
-        {
+        let lo_ord = compare_stat_value_for_col(col, mv, lo);
+        let hi_ord = compare_stat_value_for_col(col, mv, hi);
+        let lo_ok = if lo_inc {
+            lo_ord != std::cmp::Ordering::Less
+        } else {
+            lo_ord == std::cmp::Ordering::Greater
+        };
+        let hi_ok = if hi_inc {
+            hi_ord != std::cmp::Ordering::Greater
+        } else {
+            hi_ord == std::cmp::Ordering::Less
+        };
+        if lo_ok && hi_ok {
             mcv_match += f;
         }
     }
@@ -485,7 +559,10 @@ fn flatten_and_conjuncts<'a>(expr: &'a ExprIr, out: &mut Vec<&'a ExprIr>) {
     }
 }
 
-fn extract_range_bound(expr: &ExprIr) -> Option<(&str, &'static str, String)> {
+fn extract_range_bound<'a>(
+    expr: &'a ExprIr,
+    rel: &'a crate::_internal::model::relation::RelationState,
+) -> Option<(&'a crate::_internal::model::column::Column, &'static str, String)> {
     let ExprIr::BinaryOp { left, op, right } = strip_ir_casts(expr) else {
         return None;
     };
@@ -493,29 +570,31 @@ fn extract_range_bound(expr: &ExprIr) -> Option<(&str, &'static str, String)> {
     if !matches!(op_up.as_str(), ">" | ">=" | "<" | "<=") {
         return None;
     }
-    match (strip_ir_casts(left), strip_ir_casts(right)) {
-        (ExprIr::ColumnRef(c), rhs) => {
-            let norm_op = match op_up.as_str() {
-                ">" => ">",
-                ">=" => ">=",
-                "<" => "<",
-                "<=" => "<=",
-                _ => return None,
-            };
-            Some((column_ref_tail(c), norm_op, extract_literal_text(rhs)?))
-        }
-        (lhs, ExprIr::ColumnRef(c)) => {
-            let flipped = match op_up.as_str() {
-                ">" => "<",
-                ">=" => "<=",
-                "<" => ">",
-                "<=" => ">=",
-                _ => return None,
-            };
-            Some((column_ref_tail(c), flipped, extract_literal_text(lhs)?))
-        }
-        _ => None,
+    if let Some(col) = extract_column_preserving_casts(left, rel)
+        && let Some(lit) = extract_literal_text(right)
+    {
+        let norm_op = match op_up.as_str() {
+            ">" => ">",
+            ">=" => ">=",
+            "<" => "<",
+            "<=" => "<=",
+            _ => return None,
+        };
+        return Some((col, norm_op, lit));
     }
+    if let Some(col) = extract_column_preserving_casts(right, rel)
+        && let Some(lit) = extract_literal_text(left)
+    {
+        let flipped = match op_up.as_str() {
+            ">" => "<",
+            ">=" => "<=",
+            "<" => ">",
+            "<=" => ">=",
+            _ => return None,
+        };
+        return Some((col, flipped, lit));
+    }
+    None
 }
 
 fn estimate_null_test_selectivity(
@@ -562,10 +641,8 @@ fn estimate_predicate_selectivity(
                 > = std::collections::BTreeMap::new();
                 let mut other_conjuncts: Vec<&ExprIr> = Vec::new();
                 for c in conjuncts {
-                    if let Some((col_name, rop, val)) = extract_range_bound(c)
-                        && let Some(col) = rel.get_column(col_name)
-                    {
-                        let entry = range_bounds.entry(col_name).or_insert((None, None));
+                    if let Some((col, rop, val)) = extract_range_bound(c, rel) {
+                        let entry = range_bounds.entry(col.name.as_str()).or_insert((None, None));
                         if matches!(rop, ">" | ">=") {
                             let replace = entry.0.as_ref().is_none_or(|(_, prev)| {
                                 compare_stat_value_for_col(col, &val, prev)
@@ -591,8 +668,16 @@ fn estimate_predicate_selectivity(
                 for (col_name, (lo_opt, hi_opt)) in range_bounds {
                     let col = rel.get_column(col_name)?;
                     let sel = match (lo_opt, hi_opt) {
-                        (Some((_, lo)), Some((_, hi))) => {
-                            estimate_between_selectivity(col, rel, &lo, &hi, false)?
+                        (Some((lo_op, lo)), Some((hi_op, hi))) => {
+                            estimate_between_selectivity(
+                                col,
+                                rel,
+                                &lo,
+                                &hi,
+                                false,
+                                lo_op == ">=",
+                                hi_op == "<=",
+                            )?
                         }
                         (Some((rop, lo)), None) => estimate_range_selectivity(col, rel, rop, &lo)?,
                         (None, Some((rop, hi))) => estimate_range_selectivity(col, rel, rop, &hi)?,
@@ -617,32 +702,39 @@ fn estimate_predicate_selectivity(
                 };
             }
             if op_up == "IS" || op_up == "IS NOT" {
-                if let (ExprIr::ColumnRef(c), ExprIr::Literal(lit)) =
-                    (strip_ir_casts(left), strip_ir_casts(right))
-                {
-                    let col = rel.get_column(column_ref_tail(c))?;
+                if let (Some(col), ExprIr::Literal(lit)) = (
+                    extract_column_preserving_casts(left, rel),
+                    strip_ir_casts(right),
+                ) {
                     let lit_up = lit.trim().to_ascii_uppercase();
                     if lit_up == "NULL" {
                         return estimate_null_test_selectivity(col, rel, op_up == "IS NOT");
                     }
                     if matches!(lit_up.as_str(), "TRUE" | "FALSE") && column_is_boolean_type(col) {
-                        let target = if (op_up == "IS") == (lit_up == "TRUE") {
-                            "true"
+                        let tested = if lit_up == "TRUE" { "true" } else { "false" };
+                        let tested_sel = estimate_eq_selectivity(col, rel, tested, rows)?;
+                        return if op_up == "IS" {
+                            Some(tested_sel)
                         } else {
-                            "false"
+                            // `IS NOT TRUE` matches FALSE and NULL; `IS NOT FALSE` matches TRUE and NULL.
+                            Some((1.0 - tested_sel).clamp(0.0, 1.0))
                         };
-                        return estimate_eq_selectivity(col, rel, target, rows);
                     }
                 }
                 return None;
             }
             if op_up == "=" || op_up == "<>" || op_up == "!=" {
-                let (col_name, val) = match (strip_ir_casts(left), strip_ir_casts(right)) {
-                    (ExprIr::ColumnRef(c), rhs) => (column_ref_tail(c), extract_literal_text(rhs)?),
-                    (lhs, ExprIr::ColumnRef(c)) => (column_ref_tail(c), extract_literal_text(lhs)?),
-                    _ => return None,
+                let (col, val) = if let Some(col) = extract_column_preserving_casts(left, rel)
+                    && let Some(val) = extract_literal_text(right)
+                {
+                    (col, val)
+                } else if let Some(col) = extract_column_preserving_casts(right, rel)
+                    && let Some(val) = extract_literal_text(left)
+                {
+                    (col, val)
+                } else {
+                    return None;
                 };
-                let col = rel.get_column(col_name)?;
                 let eq_sel = estimate_eq_selectivity(col, rel, &val, rows)?;
                 if op_up == "=" {
                     return Some(eq_sel);
@@ -657,16 +749,14 @@ fn estimate_predicate_selectivity(
                 return Some((1.0 - null_frac - eq_sel).clamp(0.0, 1.0));
             }
             if matches!(op_up.as_str(), ">" | ">=" | "<" | "<=") {
-                let (col_name, eff_op, val) = extract_range_bound(expr)?;
-                let col = rel.get_column(col_name)?;
+                let (col, eff_op, val) = extract_range_bound(expr, rel)?;
                 return estimate_range_selectivity(col, rel, eff_op, &val);
             }
             if op_up == "IN"
-                && let ExprIr::ColumnRef(c) = strip_ir_casts(left)
+                && let Some(col) = extract_column_preserving_casts(left, rel)
                 && let ExprIr::FunctionCall { args, .. } = strip_ir_casts(right)
                 && !args.is_empty()
             {
-                let col = rel.get_column(column_ref_tail(c))?;
                 let mut sum = 0.0_f64;
                 for arg in args {
                     let val = extract_literal_text(arg)?;
@@ -683,17 +773,15 @@ fn estimate_predicate_selectivity(
                 "<between>" | "<between_symmetric>" | "<not_between>" | "<not_between_symmetric>"
             ) && args.len() == 3 =>
         {
-            let ExprIr::ColumnRef(c) = strip_ir_casts(&args[0]) else {
-                return None;
-            };
+            let col = extract_column_preserving_casts(&args[0], rel)?;
             let lo = extract_literal_text(&args[1])?;
             let hi = extract_literal_text(&args[2])?;
-            let col = rel.get_column(column_ref_tail(c))?;
             let symmetric = matches!(
                 name.as_str(),
                 "<between_symmetric>" | "<not_between_symmetric>"
             );
-            let between_sel = estimate_between_selectivity(col, rel, &lo, &hi, symmetric)?;
+            let between_sel =
+                estimate_between_selectivity(col, rel, &lo, &hi, symmetric, true, true)?;
             if matches!(name.as_str(), "<not_between>" | "<not_between_symmetric>") {
                 let non_null = estimate_null_test_selectivity(col, rel, true).unwrap_or(1.0);
                 Some((non_null - between_sel).clamp(0.0, 1.0))
@@ -721,14 +809,71 @@ fn estimate_predicate_selectivity(
         ExprIr::UnaryOp { op, expr } => {
             let op_up = op.trim().to_ascii_uppercase();
             if op_up == "NOT" {
-                if let ExprIr::ColumnRef(c) = strip_ir_casts(expr) {
-                    let col = rel.get_column(column_ref_tail(c))?;
-                    if column_is_boolean_type(col) {
-                        return estimate_eq_selectivity(col, rel, "false", rows);
-                    }
+                if let Some(col) = extract_column_preserving_casts(expr, rel)
+                    && column_is_boolean_type(col)
+                {
+                    return estimate_eq_selectivity(col, rel, "false", rows);
                 }
-                if let Some(inner) = estimate_predicate_selectivity(expr, rel, rows) {
+                let inner = estimate_predicate_selectivity(expr, rel, rows)?;
+                // SQL 3-valued logic: `NOT (UNKNOWN)` is still `UNKNOWN`, not `TRUE`.
+                // Only take the full complement `1.0 - inner` when the inner predicate
+                // cannot return UNKNOWN, or subtract the known single-column NULL fraction.
+                let inner_cannot_be_unknown = match strip_ir_casts(expr) {
+                    ExprIr::BinaryOp { op, .. }
+                        if matches!(
+                            op.trim().to_ascii_uppercase().as_str(),
+                            "IS" | "IS NOT" | "IS DISTINCT FROM" | "IS NOT DISTINCT FROM"
+                        ) =>
+                    {
+                        true
+                    }
+                    ExprIr::FunctionCall { name, .. }
+                        if matches!(name.as_str(), "<isnull>" | "<notnull>") =>
+                    {
+                        true
+                    }
+                    ExprIr::UnaryOp { op, .. }
+                        if matches!(
+                            op.trim().to_ascii_uppercase().as_str(),
+                            "IS NULL" | "IS NOT NULL"
+                        ) =>
+                    {
+                        true
+                    }
+                    _ => false,
+                };
+                if inner_cannot_be_unknown {
                     return Some((1.0 - inner).clamp(0.0, 1.0));
+                }
+                if let Some(ref_cols) = expr.referenced_columns() {
+                    if ref_cols.len() == 1 {
+                        let col_name = column_ref_tail(ref_cols.iter().next().unwrap());
+                        let col = rel.get_column(col_name)?;
+                        let null_frac = if !col.is_nullable {
+                            0.0
+                        } else {
+                            rel.column_stats
+                                .get(&col.name)
+                                .and_then(|s| s.null_frac)
+                                .map(f64::from)?
+                                .clamp(0.0, 1.0)
+                        };
+                        return Some((1.0 - null_frac - inner).clamp(0.0, 1.0));
+                    }
+                    let all_non_null = !ref_cols.is_empty()
+                        && ref_cols.iter().all(|c| {
+                            rel.get_column(column_ref_tail(c)).is_some_and(|col| {
+                                !col.is_nullable
+                                    || rel
+                                        .column_stats
+                                        .get(&col.name)
+                                        .and_then(|s| s.null_frac)
+                                        .is_some_and(|nf| nf == 0.0)
+                            })
+                        });
+                    if all_non_null {
+                        return Some((1.0 - inner).clamp(0.0, 1.0));
+                    }
                 }
                 return None;
             }
@@ -1286,16 +1431,25 @@ impl Rule for UnindexedDmlScanRule {
                         if let (ExprIr::ColumnRef(c), ExprIr::Literal(lit)) =
                             (left.as_ref(), right.as_ref())
                         {
-                            let unquoted = lit
+                            if let Some(inner) = lit
                                 .trim()
                                 .strip_prefix('\'')
                                 .and_then(|s| s.strip_suffix('\''))
-                                .unwrap_or("");
-                            if !unquoted.is_empty()
-                                && !unquoted.starts_with('%')
-                                && !unquoted.starts_with('_')
                             {
-                                prefix_like_out.insert(c.clone());
+                                let unquoted = inner.replace("''", "'");
+                                if !unquoted.contains('%')
+                                    && !unquoted.contains('_')
+                                    && !unquoted.contains('\\')
+                                {
+                                    // Wildcard-free LIKE is equivalent to equality and can use
+                                    // a standard B-tree index without pattern_ops or C collation.
+                                    out.insert(c.clone());
+                                } else if !unquoted.is_empty()
+                                    && !unquoted.starts_with('%')
+                                    && !unquoted.starts_with('_')
+                                {
+                                    prefix_like_out.insert(c.clone());
+                                }
                             }
                         }
                     } else if matches!(
@@ -1452,11 +1606,11 @@ impl Rule for UnindexedDmlScanRule {
             ) {
                 continue;
             }
-            let key_names = definition.key_column_names();
-            if let Some(first_key) = key_names.first()
-                && col_is_sargable_for_key(first_key.as_str(), definition.keys.first())
+            if let Some(first_key) = definition.keys.first()
+                && let crate::_internal::model::index::IndexKeyKind::Column(col) = &first_key.kind
+                && col_is_sargable_for_key(col.as_str(), Some(first_key))
             {
-                supported_index_cols.insert(first_key.clone());
+                supported_index_cols.insert(col.clone());
             }
             let pg_version = context
                 .state()
@@ -1464,15 +1618,17 @@ impl Rule for UnindexedDmlScanRule {
                 .or_else(|| context.config().assume_pg_version.map(|v| v * 10_000))
                 .unwrap_or(160_000);
             if pg_version >= 180_000
-                && key_names.len() == 2
+                && definition.keys.len() == 2
                 && definition
                     .method
                     .as_deref()
                     .unwrap_or("btree")
                     .eq_ignore_ascii_case("btree")
-                && col_is_sargable_for_key(key_names[1].as_str(), definition.keys.get(1))
+                && let Some(second_key) = definition.keys.get(1)
+                && let crate::_internal::model::index::IndexKeyKind::Column(col) = &second_key.kind
+                && col_is_sargable_for_key(col.as_str(), Some(second_key))
             {
-                supported_index_cols.insert(key_names[1].clone());
+                supported_index_cols.insert(col.clone());
             }
             let is_hash = definition
                 .method
@@ -2207,6 +2363,29 @@ impl Rule for SleepWhileHoldingLockRule {
             return Vec::new();
         };
         if !context.state().in_transaction() {
+            if !context.state().local.statement_dml_targets.is_empty() {
+                let names = context
+                    .state()
+                    .local
+                    .statement_dml_targets
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                return vec![Violation {
+                    source_range: None,
+                    rule_id: self.id(),
+                    object_kind: ObjectKind::Table,
+                    object_name: context.state().local.statement_dml_targets[0].to_string(),
+                    tier: ViolationTier::Tier2,
+                    reason: format!(
+                        "Calling {function}() inside a DML statement while holding row locks on {names} prolongs lock contention"
+                    ),
+                    recipe: self.recipe(),
+                    dedup_key: None,
+                    sql: None,
+                }];
+            }
             return Vec::new();
         }
         let mut locked_tables: Vec<ObjectId> = Vec::new();

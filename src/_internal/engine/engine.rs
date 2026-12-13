@@ -952,6 +952,7 @@ impl SafeMigrateEngine {
                 StatementCheckpoint::capture(state, &mutations, force_full, transaction_control);
             let mut statement_failed = false;
             state.local.compound_alter_access_exclusive_targets.clear();
+            state.local.statement_dml_targets.clear();
             if !matches!(&stmt, squawk_syntax::ast::Stmt::Do(_)) {
                 state.local.compound_alter_access_exclusive_targets =
                     compute_compound_alter_targets(&mutations);
@@ -1316,6 +1317,7 @@ impl SafeMigrateEngine {
             }
 
             state.local.compound_alter_access_exclusive_targets.clear();
+            state.local.statement_dml_targets.clear();
             statement_checkpoint.finish(state);
 
             if !statement_failed

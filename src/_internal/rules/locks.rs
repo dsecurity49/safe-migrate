@@ -978,7 +978,10 @@ fn predict_alter_table(
                     }
                 }
             }
-            if *mode == DetachPartitionMode::Immediate {
+            if matches!(
+                *mode,
+                DetachPartitionMode::Immediate | DetachPartitionMode::Concurrently
+            ) {
                 for referencing in referencing_tables(state, subject) {
                     targets.push(LockTarget {
                         relation: referencing,

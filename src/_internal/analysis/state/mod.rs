@@ -277,6 +277,12 @@ pub(crate) struct LocalState {
     pub transaction_aborted: bool,
     pub pending_validation: HashSet<(ObjectId, String)>,
     pub not_enforced_constraints: HashSet<(ObjectId, String)>,
+    /// Maps each active subscription's current name to its original baseline name
+    /// (so `subscription_relations` rows survive renames and are not reused after drop/recreate).
+    pub subscription_baseline_names: HashMap<String, String>,
+    /// Non-temporary baseline tables modified by DML within the current autocommit statement
+    /// (cleared at statement boundaries for `sleep-while-holding-lock`).
+    pub statement_dml_targets: Vec<ObjectId>,
     pub compound_alter_access_exclusive_targets: HashSet<ObjectId>,
     pub generation_counter: u64,
 }

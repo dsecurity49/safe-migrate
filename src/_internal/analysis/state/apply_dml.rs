@@ -1228,16 +1228,18 @@ impl AnalysisState {
             }
         }
 
+        let is_temp_or_new = dml.target_id.schema == "pg_temp"
+            || rel.persistence == Persistence::Temporary
+            || rel.generation > 0;
         if self.in_transaction() {
-            let is_temp_or_new = dml.target_id.schema == "pg_temp"
-                || rel.persistence == Persistence::Temporary
-                || rel.generation > 0;
             self.local.push_undo(StateChange::TransactionTableActivity {
                 id: dml.target_id.clone(),
                 is_dml: true,
                 lock_mode: None,
                 is_temp_or_new,
             });
+        } else if !is_temp_or_new && !self.local.statement_dml_targets.contains(&dml.target_id) {
+            self.local.statement_dml_targets.push(dml.target_id.clone());
         }
 
         MutationResult::Applied

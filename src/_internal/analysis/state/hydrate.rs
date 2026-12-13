@@ -705,6 +705,11 @@ impl AnalysisState {
                 )
             })
             .collect();
+        let subscription_baseline_names: HashMap<String, String> = cache
+            .subscriptions
+            .keys()
+            .map(|name| (name.clone(), name.clone()))
+            .collect();
         let subscriptions = cache
             .subscriptions
             .into_iter()
@@ -839,6 +844,8 @@ impl AnalysisState {
                 transaction_aborted: false,
                 pending_validation: HashSet::new(),
                 not_enforced_constraints: HashSet::new(),
+                subscription_baseline_names,
+                statement_dml_targets: Vec::new(),
                 compound_alter_access_exclusive_targets: HashSet::new(),
                 generation_counter: 0,
             },

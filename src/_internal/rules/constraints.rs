@@ -47,7 +47,7 @@ impl Rule for BlockingConstraintRule {
         }
 
         if let Mutation::AlterTable(alter) = context.mutation() {
-            let (is_temp, mut is_stale, child_rows) =
+            let (is_temp, mut is_stale, _child_rows) =
                 match context.pre_state().relations.get(&alter.id) {
                     Some(rel) => {
                         // Only cache-backed relations have meaningful statistics age.
@@ -174,7 +174,7 @@ impl Rule for BlockingConstraintRule {
                         .get(&alter.id)
                         .and_then(|r| context.state().effective_estimated_rows(&alter.id, r));
                     let child_known_empty = child_eff == Some(0);
-                    let effective_child_rows = child_eff.unwrap_or(child_rows);
+                    let effective_child_rows = child_eff.unwrap_or(context.config().default_rows);
                     if child_known_empty {
                         0
                     } else {
@@ -186,7 +186,7 @@ impl Rule for BlockingConstraintRule {
                     .relations
                     .get(&alter.id)
                     .and_then(|r| context.state().effective_estimated_rows(&alter.id, r))
-                    .unwrap_or(child_rows),
+                    .unwrap_or(context.config().default_rows),
             };
 
             let tier1_threshold = context.config().rule_tier1_threshold(self.id());

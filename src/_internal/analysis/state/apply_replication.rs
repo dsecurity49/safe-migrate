@@ -643,6 +643,7 @@ impl AnalysisState {
             .local
             .current_role_known
             .then(|| self.local.current_role.clone());
+        self.local.subscription_baseline_names.remove(&name);
         self.local.subscriptions.insert(
             name.clone(),
             crate::_internal::model::replication::SubscriptionOverlay::Present(
@@ -976,6 +977,11 @@ impl AnalysisState {
                 unreachable!("subscription existence checked above");
             };
             subscription.name = to.clone();
+            if let Some(base) = self.local.subscription_baseline_names.remove(&s.name) {
+                self.local
+                    .subscription_baseline_names
+                    .insert(to.clone(), base);
+            }
             self.local.subscriptions.insert(
                 to,
                 crate::_internal::model::replication::SubscriptionOverlay::Present(subscription),
@@ -1027,6 +1033,7 @@ impl AnalysisState {
         }
         self.taint(EvidenceCode::UnmodeledState, EvidenceScope::Chain);
         self.snapshot_subscription(&s.name);
+        self.local.subscription_baseline_names.remove(&s.name);
         self.local.subscriptions.insert(
             s.name.clone(),
             crate::_internal::model::replication::SubscriptionOverlay::Dropped,

@@ -371,9 +371,11 @@ impl AnalysisState {
             return;
         }
         let previous = self.local.subscriptions.get(name).cloned();
+        let previous_baseline_name = self.local.subscription_baseline_names.get(name).cloned();
         self.local.push_undo(StateChange::SubscriptionSnapshot {
             id: ObjectId::new("", name),
             previous,
+            previous_baseline_name,
         });
     }
 
