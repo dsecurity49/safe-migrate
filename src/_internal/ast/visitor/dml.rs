@@ -231,6 +231,18 @@ impl AstVisitor {
             .any(|t| t.kind() == squawk_syntax::SyntaxKind::TIES_KW)
     }
 
+    fn select_has_limit_clause(sel: &ast::Select) -> bool {
+        sel.tail_clauses().any(|tail| match tail {
+            ast::SelectTailClause::LimitClause(lc) => matches!(
+                lc.limit_value(),
+                Some(ast::LimitValue::Expr(expr))
+                    if !expr.syntax().text().to_string().trim().eq_ignore_ascii_case("null")
+            ),
+            ast::SelectTailClause::FetchClause(_) => true,
+            _ => false,
+        })
+    }
+
     fn select_constant_limit(sel: &ast::Select) -> Option<u64> {
         for tail in sel.tail_clauses() {
             match tail {
@@ -470,7 +482,7 @@ impl AstVisitor {
                 continue;
             };
             // Only propagate CTE source relations when the CTE itself has no LIMIT/WHERE filter.
-            if Self::select_constant_limit(&sel).is_some()
+            if Self::select_has_limit_clause(&sel)
                 || sel.where_clause().is_some()
                 || sel.group_by_clause().is_some()
                 || Self::select_may_emit_row_on_empty_input(&sel)
@@ -501,6 +513,18 @@ impl AstVisitor {
         cte_names: &HashSet<String>,
     ) -> DmlInsertSourceFact {
         let cte_sources = Self::collect_cte_unbounded_sources(with_clause, cte_names);
+        let source = match source {
+            Some(ast::InsertSource::SelectVariant(mut variant)) => {
+                while let ast::SelectVariant::ParenSelect(ps) = variant {
+                    let Some(inner) = ps.select() else {
+                        return DmlInsertSourceFact::Other;
+                    };
+                    variant = inner;
+                }
+                Some(ast::InsertSource::SelectVariant(variant))
+            }
+            other => other,
+        };
         match source {
             Some(ast::InsertSource::DefaultValues(_)) => DmlInsertSourceFact::DefaultValues,
             Some(ast::InsertSource::SelectVariant(ast::SelectVariant::Values(values))) => {
@@ -611,6 +635,9 @@ impl AstVisitor {
                 }
             }
             Some(ast::InsertSource::SelectVariant(variant)) => {
+                if matches!(variant, ast::SelectVariant::CompoundSelect(_)) {
+                    return DmlInsertSourceFact::Other;
+                }
                 let mut source_relations = Vec::new();
                 Self::collect_select_variant_sources(
                     &variant,

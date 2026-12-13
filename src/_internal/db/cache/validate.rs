@@ -449,7 +449,7 @@ impl DbCache {
                     ));
                 }
                 if let Some(ref owner) = statistics.owner
-                    && (!owner.schema.is_empty() || owner.name.trim().is_empty())
+                    && (!owner.schema.is_empty() || owner.name.is_empty())
                 {
                     return Err(format!(
                         "cache statistics owner for '{}' has invalid owner identity",
@@ -716,7 +716,7 @@ impl DbCache {
                 ));
             }
             if let Some(ref owner) = function.owner
-                && (!owner.schema.is_empty() || owner.name.trim().is_empty())
+                && (!owner.schema.is_empty() || owner.name.is_empty())
             {
                 return Err(format!(
                     "cache routine metadata for '{}' has invalid owner identity",

@@ -127,6 +127,11 @@ enum Commands {
         report_dir: Option<PathBuf>,
     },
     /// Lint a chain of SQL migration files in order (state persists across files)
+    #[command(group(
+        clap::ArgGroup::new("chain_input")
+            .required(true)
+            .args(["dir", "files", "file_list_nul"])
+    ))]
     LintChain {
         /// Directory of .sql migration files (sorted lexicographically by filename)
         #[arg(short, long, conflicts_with_all = ["files", "file_list_nul"])]

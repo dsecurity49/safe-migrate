@@ -313,6 +313,7 @@ fn column_is_positive_sequence(
 
 /// Estimate the cumulative fraction of histogram-covered rows `<= val` (0.0..=1.0).
 fn histogram_cdf(
+    state: &crate::_internal::analysis::state::AnalysisState,
     col: &crate::_internal::model::column::Column,
     bounds: &[String],
     val: &str,
@@ -347,42 +348,98 @@ fn histogram_cdf(
             return Some(1.0);
         }
     }
-    if compare_stat_value_for_col(col, val, &bounds[0]) != std::cmp::Ordering::Greater {
+    if compare_stat_value_for_col(state, col, val, &bounds[0])? != std::cmp::Ordering::Greater {
         return Some(0.0);
     }
-    if compare_stat_value_for_col(col, val, bounds.last().unwrap()) != std::cmp::Ordering::Less {
+    if compare_stat_value_for_col(state, col, val, bounds.last().unwrap())?
+        != std::cmp::Ordering::Less
+    {
         return Some(1.0);
     }
     for i in 0..bounds.len() - 1 {
-        if compare_stat_value_for_col(col, val, &bounds[i + 1]) != std::cmp::Ordering::Greater {
+        if compare_stat_value_for_col(state, col, val, &bounds[i + 1])?
+            != std::cmp::Ordering::Greater
+        {
             return Some(((i as f64) + 0.5) / num_buckets);
         }
     }
     Some(1.0)
 }
 
+fn resolve_enum_variants<'a>(
+    state: &'a crate::_internal::analysis::state::AnalysisState,
+    col: &crate::_internal::model::column::Column,
+) -> Option<&'a [String]> {
+    let mut tid = col.type_id.clone().or_else(|| {
+        col.data_type
+            .as_deref()
+            .and_then(|dt| state.resolve_type_reference(dt))
+    })?;
+    for _ in 0..8 {
+        let ty = match state.local.types.get(&tid) {
+            Some(crate::_internal::model::types::TypeOverlay::Present(t)) => Some(t),
+            _ => None,
+        }?;
+        match &ty.kind {
+            crate::_internal::model::types::TypeKind::Enum { variants } => {
+                return Some(variants.as_slice());
+            }
+            crate::_internal::model::types::TypeKind::Domain {
+                base_type_id,
+                base_type,
+                ..
+            } => {
+                tid = base_type_id
+                    .clone()
+                    .or_else(|| state.resolve_type_reference(base_type))?;
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
 fn compare_stat_value_for_col(
+    state: &crate::_internal::analysis::state::AnalysisState,
     col: &crate::_internal::model::column::Column,
     a: &str,
     b: &str,
-) -> std::cmp::Ordering {
+) -> Option<std::cmp::Ordering> {
     if column_is_boolean_type(col)
         && let (Some(ba), Some(bb)) = (parse_bool_stat_value(a), parse_bool_stat_value(b))
     {
-        return ba.cmp(&bb);
+        return Some(ba.cmp(&bb));
     }
     if column_is_numeric_type(col) {
         if let (Ok(ia), Ok(ib)) = (a.trim().parse::<i128>(), b.trim().parse::<i128>()) {
-            return ia.cmp(&ib);
+            return Some(ia.cmp(&ib));
         }
         if let (Some(na), Some(nb)) = (parse_numeric_value(a), parse_numeric_value(b)) {
-            return na.total_cmp(&nb);
+            return Some(na.total_cmp(&nb));
         }
     }
-    a.cmp(b)
+    if let Some(variants) = resolve_enum_variants(state, col) {
+        let pa = variants.iter().position(|v| v == a)?;
+        let pb = variants.iter().position(|v| v == b)?;
+        return Some(pa.cmp(&pb));
+    }
+    let resolved_tid = col.type_id.clone().or_else(|| {
+        col.data_type
+            .as_deref()
+            .and_then(|dt| state.resolve_type_reference(dt))
+    });
+    if resolved_tid
+        .as_ref()
+        .is_some_and(|id| id.schema != "pg_catalog")
+    {
+        return None;
+    }
+    Some(a.cmp(b))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn estimate_between_selectivity(
+    state: &crate::_internal::analysis::state::AnalysisState,
     col: &crate::_internal::model::column::Column,
     rel: &crate::_internal::model::relation::RelationState,
     raw_lo: &str,
@@ -392,13 +449,13 @@ fn estimate_between_selectivity(
     hi_inclusive: bool,
 ) -> Option<f64> {
     let (lo, hi, lo_inc, hi_inc) = if symmetric
-        && compare_stat_value_for_col(col, raw_lo, raw_hi) == std::cmp::Ordering::Greater
+        && compare_stat_value_for_col(state, col, raw_lo, raw_hi)? == std::cmp::Ordering::Greater
     {
         (raw_hi, raw_lo, hi_inclusive, lo_inclusive)
     } else {
         (raw_lo, raw_hi, lo_inclusive, hi_inclusive)
     };
-    match compare_stat_value_for_col(col, lo, hi) {
+    match compare_stat_value_for_col(state, col, lo, hi)? {
         std::cmp::Ordering::Greater => return Some(0.0),
         std::cmp::Ordering::Equal if !lo_inc || !hi_inc => return Some(0.0),
         _ => {}
@@ -419,8 +476,8 @@ fn estimate_between_selectivity(
     {
         let f = f64::from(freq).clamp(0.0, 1.0);
         mcv_total += f;
-        let lo_ord = compare_stat_value_for_col(col, mv, lo);
-        let hi_ord = compare_stat_value_for_col(col, mv, hi);
+        let lo_ord = compare_stat_value_for_col(state, col, mv, lo)?;
+        let hi_ord = compare_stat_value_for_col(state, col, mv, hi)?;
         let lo_ok = if lo_inc {
             lo_ord != std::cmp::Ordering::Less
         } else {
@@ -442,13 +499,14 @@ fn estimate_between_selectivity(
         return None;
     }
     let hist_weight = (non_null - mcv_total).max(0.0);
-    let cdf_lo = histogram_cdf(col, &stats.histogram_bounds, lo)?;
-    let cdf_hi = histogram_cdf(col, &stats.histogram_bounds, hi)?;
+    let cdf_lo = histogram_cdf(state, col, &stats.histogram_bounds, lo)?;
+    let cdf_hi = histogram_cdf(state, col, &stats.histogram_bounds, hi)?;
     let hist_frac = (cdf_hi - cdf_lo).max(0.0).clamp(0.0, 1.0);
     Some((mcv_match + hist_weight * hist_frac).clamp(0.0, 1.0))
 }
 
 fn estimate_range_selectivity(
+    state: &crate::_internal::analysis::state::AnalysisState,
     col: &crate::_internal::model::column::Column,
     rel: &crate::_internal::model::relation::RelationState,
     op: &str,
@@ -473,7 +531,7 @@ fn estimate_range_selectivity(
         {
             let f = f64::from(freq).clamp(0.0, 1.0);
             mcv_total += f;
-            let ord = compare_stat_value_for_col(col, mv, val);
+            let ord = compare_stat_value_for_col(state, col, mv, val)?;
             let matches = match op {
                 ">" => ord == std::cmp::Ordering::Greater,
                 ">=" => ord != std::cmp::Ordering::Less,
@@ -487,7 +545,7 @@ fn estimate_range_selectivity(
         }
         if stats.histogram_bounds.len() >= 2 {
             let hist_weight = (non_null - mcv_total).max(0.0);
-            if let Some(cdf) = histogram_cdf(col, &stats.histogram_bounds, val) {
+            if let Some(cdf) = histogram_cdf(state, col, &stats.histogram_bounds, val) {
                 let hist_frac = match op {
                     ">" | ">=" => (1.0 - cdf).clamp(0.0, 1.0),
                     "<" | "<=" => cdf.clamp(0.0, 1.0),
@@ -515,6 +573,7 @@ fn estimate_range_selectivity(
 }
 
 fn estimate_eq_selectivity(
+    state: &crate::_internal::analysis::state::AnalysisState,
     col: &crate::_internal::model::column::Column,
     rel: &crate::_internal::model::relation::RelationState,
     val: &str,
@@ -534,7 +593,9 @@ fn estimate_eq_selectivity(
     {
         let f = f64::from(freq).clamp(0.0, 1.0);
         mcv_total += f;
-        if compare_stat_value_for_col(col, mv, val) == std::cmp::Ordering::Equal {
+        if compare_stat_value_for_col(state, col, mv, val) == Some(std::cmp::Ordering::Equal)
+            || mv == val
+        {
             return Some(f);
         }
     }
@@ -627,6 +688,7 @@ fn estimate_null_test_selectivity(
 /// `pg_stats` (`histogram_bounds`, `most_common_vals`/`freqs`, `n_distinct`, `null_frac`)
 /// and positive-sequence heuristics. Returns `None` when selectivity cannot be bounded safely.
 fn estimate_predicate_selectivity(
+    state: &crate::_internal::analysis::state::AnalysisState,
     expr: &ExprIr,
     rel: &crate::_internal::model::relation::RelationState,
     rows: u64,
@@ -652,18 +714,30 @@ fn estimate_predicate_selectivity(
                             .entry(col.name.as_str())
                             .or_insert((None, None));
                         if matches!(rop, ">" | ">=") {
-                            let replace = entry.0.as_ref().is_none_or(|(_, prev)| {
-                                compare_stat_value_for_col(col, &val, prev)
-                                    == std::cmp::Ordering::Greater
-                            });
+                            let replace = match entry.0.as_ref() {
+                                None => true,
+                                Some((prev_op, prev)) => {
+                                    match compare_stat_value_for_col(state, col, &val, prev)? {
+                                        std::cmp::Ordering::Greater => true,
+                                        std::cmp::Ordering::Equal => rop == ">" && *prev_op == ">=",
+                                        std::cmp::Ordering::Less => false,
+                                    }
+                                }
+                            };
                             if replace {
                                 entry.0 = Some((rop, val));
                             }
                         } else {
-                            let replace = entry.1.as_ref().is_none_or(|(_, prev)| {
-                                compare_stat_value_for_col(col, &val, prev)
-                                    == std::cmp::Ordering::Less
-                            });
+                            let replace = match entry.1.as_ref() {
+                                None => true,
+                                Some((prev_op, prev)) => {
+                                    match compare_stat_value_for_col(state, col, &val, prev)? {
+                                        std::cmp::Ordering::Less => true,
+                                        std::cmp::Ordering::Equal => rop == "<" && *prev_op == "<=",
+                                        std::cmp::Ordering::Greater => false,
+                                    }
+                                }
+                            };
                             if replace {
                                 entry.1 = Some((rop, val));
                             }
@@ -677,6 +751,7 @@ fn estimate_predicate_selectivity(
                     let col = rel.get_column(col_name)?;
                     let sel = match (lo_opt, hi_opt) {
                         (Some((lo_op, lo)), Some((hi_op, hi))) => estimate_between_selectivity(
+                            state,
                             col,
                             rel,
                             &lo,
@@ -685,22 +760,26 @@ fn estimate_predicate_selectivity(
                             lo_op == ">=",
                             hi_op == "<=",
                         )?,
-                        (Some((rop, lo)), None) => estimate_range_selectivity(col, rel, rop, &lo)?,
-                        (None, Some((rop, hi))) => estimate_range_selectivity(col, rel, rop, &hi)?,
+                        (Some((rop, lo)), None) => {
+                            estimate_range_selectivity(state, col, rel, rop, &lo)?
+                        }
+                        (None, Some((rop, hi))) => {
+                            estimate_range_selectivity(state, col, rel, rop, &hi)?
+                        }
                         (None, None) => 1.0,
                     };
                     combined *= sel;
                 }
                 for c in other_conjuncts {
-                    let sel = estimate_predicate_selectivity(c, rel, rows)?;
+                    let sel = estimate_predicate_selectivity(state, c, rel, rows)?;
                     combined *= sel;
                 }
                 return Some(combined.clamp(0.0, 1.0));
             }
             if op_up == "OR" {
                 return match (
-                    estimate_predicate_selectivity(left, rel, rows),
-                    estimate_predicate_selectivity(right, rel, rows),
+                    estimate_predicate_selectivity(state, left, rel, rows),
+                    estimate_predicate_selectivity(state, right, rel, rows),
                 ) {
                     (Some(a), Some(b)) => Some((a + b - a * b).clamp(0.0, 1.0)),
                     (Some(a), None) | (None, Some(a)) => Some(a),
@@ -718,7 +797,7 @@ fn estimate_predicate_selectivity(
                     }
                     if matches!(lit_up.as_str(), "TRUE" | "FALSE") && column_is_boolean_type(col) {
                         let tested = if lit_up == "TRUE" { "true" } else { "false" };
-                        let tested_sel = estimate_eq_selectivity(col, rel, tested, rows)?;
+                        let tested_sel = estimate_eq_selectivity(state, col, rel, tested, rows)?;
                         return if op_up == "IS" {
                             Some(tested_sel)
                         } else {
@@ -741,7 +820,7 @@ fn estimate_predicate_selectivity(
                 } else {
                     return None;
                 };
-                let eq_sel = estimate_eq_selectivity(col, rel, &val, rows)?;
+                let eq_sel = estimate_eq_selectivity(state, col, rel, &val, rows)?;
                 if op_up == "=" {
                     return Some(eq_sel);
                 }
@@ -756,7 +835,7 @@ fn estimate_predicate_selectivity(
             }
             if matches!(op_up.as_str(), ">" | ">=" | "<" | "<=") {
                 let (col, eff_op, val) = extract_range_bound(expr, rel)?;
-                return estimate_range_selectivity(col, rel, eff_op, &val);
+                return estimate_range_selectivity(state, col, rel, eff_op, &val);
             }
             if op_up == "IN"
                 && let Some(col) = extract_column_preserving_casts(left, rel)
@@ -766,7 +845,7 @@ fn estimate_predicate_selectivity(
                 let mut sum = 0.0_f64;
                 for arg in args {
                     let val = extract_literal_text(arg)?;
-                    sum += estimate_eq_selectivity(col, rel, &val, rows)?;
+                    sum += estimate_eq_selectivity(state, col, rel, &val, rows)?;
                 }
                 let non_null = estimate_null_test_selectivity(col, rel, true).unwrap_or(1.0);
                 return Some(sum.min(non_null).clamp(0.0, 1.0));
@@ -787,7 +866,7 @@ fn estimate_predicate_selectivity(
                 "<between_symmetric>" | "<not_between_symmetric>"
             );
             let between_sel =
-                estimate_between_selectivity(col, rel, &lo, &hi, symmetric, true, true)?;
+                estimate_between_selectivity(state, col, rel, &lo, &hi, symmetric, true, true)?;
             if matches!(name.as_str(), "<not_between>" | "<not_between_symmetric>") {
                 let non_null = estimate_null_test_selectivity(col, rel, true).unwrap_or(1.0);
                 Some((non_null - between_sel).clamp(0.0, 1.0))
@@ -807,7 +886,7 @@ fn estimate_predicate_selectivity(
         ExprIr::ColumnRef(c) => {
             let col = rel.get_column(column_ref_tail(c))?;
             if column_is_boolean_type(col) {
-                estimate_eq_selectivity(col, rel, "true", rows)
+                estimate_eq_selectivity(state, col, rel, "true", rows)
             } else {
                 None
             }
@@ -818,9 +897,9 @@ fn estimate_predicate_selectivity(
                 if let Some(col) = extract_column_preserving_casts(expr, rel)
                     && column_is_boolean_type(col)
                 {
-                    return estimate_eq_selectivity(col, rel, "false", rows);
+                    return estimate_eq_selectivity(state, col, rel, "false", rows);
                 }
-                let inner = estimate_predicate_selectivity(expr, rel, rows)?;
+                let inner = estimate_predicate_selectivity(state, expr, rel, rows)?;
                 // SQL 3-valued logic: `NOT (UNKNOWN)` is still `UNKNOWN`, not `TRUE`.
                 // Only take the full complement `1.0 - inner` when the inner predicate
                 // cannot return UNKNOWN, or subtract the known single-column NULL fraction.
@@ -989,10 +1068,9 @@ impl Rule for UnboundedDmlRule {
             let Some((src_id, src_rel, src_rows)) = best_src else {
                 return Vec::new();
             };
-            let base_rows = if !has_where {
-                if *has_grouping_or_distinct {
-                    return Vec::new();
-                }
+            let base_rows = if *has_grouping_or_distinct {
+                return Vec::new();
+            } else if !has_where {
                 src_rows
             } else if dml.insert_source_relations.len() == 1
                 && let Some(expr) = where_expr_ir
@@ -1001,7 +1079,9 @@ impl Rule for UnboundedDmlRule {
                     src_rel.columns.iter().map(|c| c.name.clone()).collect();
                 if where_is_provably_nonselective_on_target(expr, &src_cols, Some(src_rel)) {
                     src_rows
-                } else if let Some(sel) = estimate_predicate_selectivity(expr, src_rel, src_rows) {
+                } else if let Some(sel) =
+                    estimate_predicate_selectivity(context.state(), expr, src_rel, src_rows)
+                {
                     (src_rows as f64 * sel).round() as u64
                 } else {
                     return Vec::new();
@@ -1060,7 +1140,7 @@ impl Rule for UnboundedDmlRule {
                 && rel.persistence != Persistence::Temporary
                 && let Some(rows) = rel.estimated_rows
                 && let Some(expr) = &dml.where_expr_ir
-                && let Some(sel) = estimate_predicate_selectivity(expr, rel, rows)
+                && let Some(sel) = estimate_predicate_selectivity(context.state(), expr, rel, rows)
             {
                 let estimated_affected = (rows as f64 * sel).round() as u64;
                 if estimated_affected >= tier2 {

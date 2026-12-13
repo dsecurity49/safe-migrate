@@ -238,27 +238,7 @@ impl Rule for BlockingConstraintRule {
             } = &alter.action
             {
                 let mut related_targets = vec![alter.id.clone()];
-                // Walk partition ancestors (child -> parent -> root) and descendants.
-                let mut cur = alter.id.clone();
-                let mut depth = 0usize;
-                while depth < 16 {
-                    let parent = context.state().local.graph.edges().iter().find_map(|e| {
-                        if e.dependent == cur
-                            && matches!(
-                                e.kind,
-                                crate::_internal::analysis::graph::DependencyKind::PartitionOf
-                            )
-                        {
-                            Some(e.referenced.clone())
-                        } else {
-                            None
-                        }
-                    });
-                    let Some(p) = parent else { break };
-                    related_targets.push(p.clone());
-                    cur = p;
-                    depth += 1;
-                }
+                // Validating a partitioned table also acquires SHARE UPDATE EXCLUSIVE on its partitions.
                 for desc in context.state().local.graph.partition_descendants(&alter.id) {
                     related_targets.push(desc);
                 }

@@ -1210,20 +1210,35 @@ impl Rule for ReplicatedTableBreakingDdlRule {
                     return Vec::new();
                 }
                 if !subscribed {
-                    let is_leaf = !partition_ancestors(state, &rename.old_id).is_empty();
+                    let ancestors = partition_ancestors(state, &rename.old_id);
                     let is_partitioned_parent = rel.partition_type.is_some();
-                    if is_leaf
-                        && pubs
+                    let is_schema_move = rename.old_id.schema != rename.new_id.schema;
+                    let current_schema = state.creation_schema().unwrap_or("public");
+                    let any_pub_exposes_moved_table = pubs.iter().any(|p| {
+                        let ancestor_included = ancestors
                             .iter()
-                            .all(|p| publication_publishes_via_partition_root(p))
-                    {
-                        return Vec::new();
-                    }
-                    if is_partitioned_parent
-                        && pubs
-                            .iter()
-                            .all(|p| !publication_publishes_via_partition_root(p))
-                    {
+                            .any(|anc| publication_includes_table(state, p, anc));
+                        if !publication_publishes_via_partition_root(p) {
+                            if !is_partitioned_parent {
+                                true
+                            } else if is_schema_move && !ancestor_included {
+                                matches!(&p.scope, PublicationScope::Explicit(objs) if objs.iter().any(|obj| match obj {
+                                    PublicationObjectFact::SchemaTables { schema, .. } => {
+                                        schema == &rename.old_id.schema
+                                    }
+                                    PublicationObjectFact::CurrentSchemaShorthand => {
+                                        rename.old_id.schema == current_schema
+                                    }
+                                    _ => false,
+                                }))
+                            } else {
+                                false
+                            }
+                        } else {
+                            !ancestor_included
+                        }
+                    });
+                    if !any_pub_exposes_moved_table {
                         return Vec::new();
                     }
                 }

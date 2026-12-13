@@ -291,7 +291,29 @@ impl ExprVisitor {
     }
 
     fn convert_name_ref(nr: squawk_syntax::ast::NameRef) -> ExprIr {
+        let raw = nr.text().to_string();
         let name = crate::_internal::ast::visitor::AstVisitor::resolve_name_ref(&nr);
+        if !raw.trim_start().starts_with('"')
+            && matches!(
+                name.to_ascii_lowercase().as_str(),
+                "current_timestamp"
+                    | "current_date"
+                    | "current_time"
+                    | "localtime"
+                    | "localtimestamp"
+                    | "current_user"
+                    | "session_user"
+                    | "user"
+                    | "current_role"
+                    | "current_catalog"
+                    | "current_schema"
+            )
+        {
+            return ExprIr::FunctionCall {
+                name: name.to_ascii_lowercase(),
+                args: Vec::new(),
+            };
+        }
         ExprIr::ColumnRef(name)
     }
 

@@ -272,16 +272,55 @@ impl Rule for SizeAwareAddColumnRule {
             if requires_rewrite {
                 let (has_wide_columns, is_stale, rows) = match pre_state.relations.get(&alter.id) {
                     Some(rel) => {
-                        let wide = rel.columns.iter().any(|c| {
+                        let mut wide = rel.columns.iter().any(|c| {
                             c.avg_width.unwrap_or(0) >= config.toast_width_threshold_bytes
                         });
                         // Only cache-backed relations have meaningful statistics age.
-                        let stale = rel.is_stale() && state.baseline_relation_is_known(&alter.id);
-                        (
-                            wide,
-                            stale,
-                            rel.estimated_rows.unwrap_or(config.default_rows),
-                        )
+                        let mut stale =
+                            rel.is_stale() && state.baseline_relation_is_known(&alter.id);
+                        let effective_rows = if rel.partition_type.is_some() {
+                            let descendants = state.local.graph.partition_descendants(&alter.id);
+                            if descendants.is_empty() {
+                                rel.estimated_rows.unwrap_or(config.default_rows)
+                            } else {
+                                let mut leaf_sum = 0u64;
+                                let mut any_known = false;
+                                let mut any_unknown = false;
+                                for child_id in descendants {
+                                    if let Some(child) = pre_state.relations.get(&child_id)
+                                        && child.partition_type.is_none()
+                                    {
+                                        if let Some(r) = child.estimated_rows {
+                                            leaf_sum = leaf_sum.saturating_add(r);
+                                            any_known = true;
+                                        } else {
+                                            any_unknown = true;
+                                        }
+                                        if child.is_stale()
+                                            && state.baseline_relation_is_known(&child_id)
+                                        {
+                                            stale = true;
+                                        }
+                                        if child.columns.iter().any(|c| {
+                                            c.avg_width.unwrap_or(0)
+                                                >= config.toast_width_threshold_bytes
+                                        }) {
+                                            wide = true;
+                                        }
+                                    }
+                                }
+                                if any_unknown {
+                                    leaf_sum.max(config.default_rows)
+                                } else if any_known {
+                                    leaf_sum
+                                } else {
+                                    rel.estimated_rows.unwrap_or(config.default_rows)
+                                }
+                            }
+                        } else {
+                            rel.estimated_rows.unwrap_or(config.default_rows)
+                        };
+                        (wide, stale, effective_rows)
                     }
                     None => {
                         // Missing relation metadata uses the conservative fallback.
@@ -1536,7 +1575,10 @@ impl Rule for TypeChangeRewriteRule {
         {
             let pg_version = state.pg_version().conservative_num();
 
-            let (is_safe, rows, old_type_str) = match pre_state.relations.get(&alter.id) {
+            let (is_safe, collation_index_rebuild_only, rows, old_type_str) = match pre_state
+                .relations
+                .get(&alter.id)
+            {
                 Some(rel) => {
                     if rel.kind == crate::_internal::model::relation::RelationKind::ForeignTable {
                         return vec![];
@@ -1550,24 +1592,24 @@ impl Rule for TypeChangeRewriteRule {
                     let col_info = rel.columns.iter().find(|c| c.name == *column);
                     let old_ty = col_info.and_then(|col| col.data_type.as_ref());
                     let collation_rebuilds_index = *has_collation
-                        && state.local.graph.edges().iter().any(|edge| {
-                            state.dependency_edge_is_current(edge)
-                                && state.local.graph.resolve_rename(&edge.referenced) == &alter.id
-                                && matches!(
-                                    &edge.kind,
-                                    crate::_internal::rules::DependencyKind::IndexOnRelation {
-                                        definition,
-                                        ..
-                                    } if definition.key_column_names().iter().any(|k| k == column)
-                                        || definition.included.iter().any(|k| matches!(&k.kind, crate::_internal::model::index::IndexKeyKind::Column(c) if c == column))
-                                )
-                        });
+                            && state.local.graph.edges().iter().any(|edge| {
+                                state.dependency_edge_is_current(edge)
+                                    && state.local.graph.resolve_rename(&edge.referenced)
+                                        == &alter.id
+                                    && matches!(
+                                        &edge.kind,
+                                        crate::_internal::rules::DependencyKind::IndexOnRelation {
+                                            definition,
+                                            ..
+                                        } if definition.key_column_names().iter().any(|k| k == column)
+                                            || definition.included.iter().any(|k| matches!(&k.kind, crate::_internal::model::index::IndexKeyKind::Column(c) if c == column))
+                                    )
+                            });
 
                     // A non-identity USING expression forces a full table rewrite; an identity cast
                     // (`USING col::target_type`) follows PostgreSQL's binary-coercible rewrite check.
                     // Changing a column's collation rebuilds any dependent index under AccessExclusiveLock.
-                    let safe = !collation_rebuilds_index
-                        && (!has_using || *using_is_identity_cast)
+                    let type_safe = (!has_using || *using_is_identity_cast)
                         && old_ty
                             .map(|o| {
                                 // Identical type or identical domain (even with CHECK) is a metadata no-op.
@@ -1597,12 +1639,13 @@ impl Rule for TypeChangeRewriteRule {
                             })
                             .unwrap_or(false);
                     (
-                        safe,
+                        type_safe && !collation_rebuilds_index,
+                        type_safe && collation_rebuilds_index,
                         rel.estimated_rows.unwrap_or(config.default_rows),
                         old_ty.cloned().unwrap_or_else(|| "unknown".to_string()),
                     )
                 }
-                None => (false, config.default_rows, "unknown".to_string()),
+                None => (false, false, config.default_rows, "unknown".to_string()),
             };
 
             if !is_safe {
@@ -1617,7 +1660,22 @@ impl Rule for TypeChangeRewriteRule {
                     ViolationTier::Tier3
                 };
 
-                if is_type_change_lossy(&old_type_str, ty, state.builtin_types()) {
+                if collation_index_rebuild_only {
+                    violations.push(Violation {
+                        source_range: None,
+                        rule_id: self.id(),
+                        object_kind: ObjectKind::Table,
+                        object_name: alter.id.column_name(column),
+                        tier,
+                        reason: format!(
+                            "Changing column {}.{} collation rebuilds dependent indexes under ACCESS EXCLUSIVE lock",
+                            alter.id, column
+                        ),
+                        recipe: "Rebuilding indexes due to a collation change acquires ACCESS EXCLUSIVE lock on the table. Consider adding a new column with the target collation, backfilling, building a CONCURRENTLY index, and swapping columns.",
+                        dedup_key: None,
+                        sql: None,
+                    });
+                } else if is_type_change_lossy(&old_type_str, ty, state.builtin_types()) {
                     violations.push(Violation { source_range: None,
                         rule_id: self.id(),
 

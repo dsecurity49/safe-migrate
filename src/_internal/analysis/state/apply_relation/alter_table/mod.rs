@@ -2100,32 +2100,9 @@ impl AnalysisState {
     ) -> Result<(), MutationResult> {
         use crate::_internal::analysis::expr_ir::ExprIr;
         match expr {
-            ExprIr::ColumnRef(col) => {
-                // SQL-standard niladic value functions (e.g. CURRENT_TIMESTAMP, CURRENT_USER)
-                // lower as unquoted NameRef/ColumnRef in squawk_syntax.
-                if !col.starts_with('"')
-                    && matches!(
-                        col.to_ascii_lowercase().as_str(),
-                        "current_timestamp"
-                            | "current_date"
-                            | "current_time"
-                            | "localtime"
-                            | "localtimestamp"
-                            | "current_user"
-                            | "session_user"
-                            | "user"
-                            | "current_role"
-                            | "current_catalog"
-                            | "current_schema"
-                    )
-                {
-                    Ok(())
-                } else {
-                    Err(MutationResult::conflict(format!(
-                        "cannot use column reference \"{col}\" in DEFAULT expression"
-                    )))
-                }
-            }
+            ExprIr::ColumnRef(col) => Err(MutationResult::conflict(format!(
+                "cannot use column reference \"{col}\" in DEFAULT expression"
+            ))),
             ExprIr::Sentinel(s) if s.contains("subquery") => Err(MutationResult::conflict(
                 "cannot use subquery in DEFAULT expression".to_string(),
             )),
