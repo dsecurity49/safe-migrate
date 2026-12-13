@@ -1,4 +1,4 @@
-//! Output formatters (`Human`, `Compact`, `Json`, `Sarif`) for migration analysis findings and `NotEvaluated` notices.
+//! Output formatters (`Human`, `Json`, `Markdown`) for migration analysis findings and `NotEvaluated` notices.
 
 use crate::_internal::analysis::evidence::EvidenceRecord;
 use crate::_internal::analysis::outcome::AnalysisOutcome;
@@ -754,7 +754,7 @@ fn append_markdown_evidence(output: &mut String, evidence: &[EvidenceRecord]) {
         ));
         if let Some(location) = &record.location {
             output.push_str(&format!(
-                " ({} statement {})",
+                " (`{}` statement {})",
                 markdown_code(&location.file),
                 location.statement_index
             ));

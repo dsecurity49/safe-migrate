@@ -208,7 +208,8 @@ impl std::error::Error for Error {
 /// Validated PostgreSQL connection input for embedded synchronization.
 ///
 /// Its debug representation is always redacted. Connections must target
-/// localhost or a Unix socket, matching the CLI security boundary.
+/// localhost, a Unix socket, or a remote host using `rustls` TLS
+/// (`sslmode=require|verify-ca|verify-full`), matching the CLI security boundary.
 pub struct DatabaseUrl(String);
 
 impl DatabaseUrl {
@@ -216,8 +217,8 @@ impl DatabaseUrl {
     ///
     /// # Errors
     ///
-    /// Returns [`ErrorKind::Configuration`] for empty, malformed, or remote
-    /// connection strings.
+    /// Returns [`ErrorKind::Configuration`] for empty, malformed, or plaintext
+    /// remote connection strings.
     pub fn new(value: impl Into<String>) -> Result<Self, Error> {
         let mut value = value.into();
         if let Err(error) = crate::_internal::sync::validate_database_url(&value) {
@@ -252,12 +253,12 @@ impl Drop for DatabaseUrl {
 /// Validated 256-bit key for encrypted baseline caches.
 ///
 /// Key material is never exposed through formatting or serialization.
-pub struct CacheKey([u8; 32]);
+pub struct CacheKey(zeroize::Zeroizing<[u8; 32]>);
 
 impl CacheKey {
     /// Retain an already decoded 256-bit cache key.
     pub fn from_bytes(value: [u8; 32]) -> Self {
-        Self(value)
+        Self(zeroize::Zeroizing::new(value))
     }
 
     /// Decode a 64-character hexadecimal cache key.
@@ -1303,7 +1304,7 @@ pub struct BaselineInspection {
     pub path: Option<String>,
     /// On-disk cache format version, when a cache is present.
     pub format_version: Option<u32>,
-    /// Minor cache format version (e.g. `1` for V12.1), when a cache is present.
+    /// Minor cache format version (e.g. `0` for V13), when a cache is present.
     pub format_minor_version: Option<u32>,
     /// Whether the source cache was encrypted.
     pub encrypted: bool,
@@ -1590,9 +1591,9 @@ pub fn rule(config: &Config, rule_id: &str) -> Result<Rule, Error> {
 /// Synchronize PostgreSQL metadata into a cache that can later be loaded as a
 /// [`Baseline`].
 ///
-/// The connection is read from `DATABASE_URL` and must target localhost or a
-/// Unix socket. Encrypted caches read `SAFE_MIGRATE_CACHE_KEY` from the process
-/// environment.
+/// The connection is read from `DATABASE_URL` and must target localhost, a
+/// Unix socket, or a remote host over TLS (`sslmode=require|verify-ca|verify-full`).
+/// Encrypted caches read `SAFE_MIGRATE_CACHE_KEY` from the process environment.
 ///
 /// # Errors
 ///

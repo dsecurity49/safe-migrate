@@ -806,11 +806,17 @@ impl AnalysisState {
                 lock_timeout: ScopedSetting::new(source_lock_timeout),
                 statement_timeout: ScopedSetting::new(source_statement_timeout),
                 check_function_bodies: ScopedSetting::new(true),
-                timezone_is_utc: ScopedSetting::new(if baseline_available {
-                    cache.server_timezone_is_utc.unwrap_or(false)
-                } else {
-                    false
-                }),
+                timezone_is_utc: ScopedSetting::new(
+                    if baseline_available
+                        && (cache.capability_bits
+                            & crate::_internal::db::cache::CAPABILITY_SERVER_TIMEZONE)
+                            != 0
+                    {
+                        cache.server_timezone_is_utc.unwrap_or(false)
+                    } else {
+                        false
+                    },
+                ),
                 created_tablespaces: HashSet::new(),
                 tx_added_enum_values: HashMap::new(),
                 current_role,

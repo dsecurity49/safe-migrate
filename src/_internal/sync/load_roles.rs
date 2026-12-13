@@ -153,13 +153,28 @@ pub(super) fn load_provenance(
         .context("PostgreSQL returned an invalid server_version_num")?;
     ensure_supported_postgres_version(pg_version_num)?;
 
-    let timezone_row = client
-        .query_one(
-            "SELECT CASE WHEN source = 'client' THEN COALESCE(boot_val, setting) ELSE setting END FROM pg_catalog.pg_settings WHERE name = 'TimeZone';",
-            &[],
-        )
-        .or_else(|_| client.query_one("SHOW TimeZone;", &[]))
-        .context("Failed to load TimeZone setting")?;
+    client
+        .batch_execute("SAVEPOINT sm_tz_probe;")
+        .context("Failed to create savepoint for TimeZone query")?;
+    let timezone_row = match client.query_one(
+        "SELECT CASE WHEN source = 'client' THEN COALESCE(boot_val, setting) ELSE setting END FROM pg_catalog.pg_settings WHERE name = 'TimeZone';",
+        &[],
+    ) {
+        Ok(row) => {
+            client
+                .batch_execute("RELEASE SAVEPOINT sm_tz_probe;")
+                .context("Failed to release TimeZone savepoint")?;
+            row
+        }
+        Err(_) => {
+            client
+                .batch_execute("ROLLBACK TO SAVEPOINT sm_tz_probe; RELEASE SAVEPOINT sm_tz_probe;")
+                .context("Failed to roll back TimeZone savepoint")?;
+            client
+                .query_one("SHOW TimeZone;", &[])
+                .context("Failed to load TimeZone setting")?
+        }
+    };
     let timezone_setting: String = timezone_row.try_get(0).context("TimeZone field")?;
     let server_timezone_is_utc = Some(crate::_internal::ast::visitor::AstVisitor::is_utc_timezone(
         &timezone_setting,

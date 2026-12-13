@@ -2285,3 +2285,154 @@ fn adversarial_bincode_payloads_fail_closed_under_decode_limit() {
         "unknown enum discriminant must fail decode"
     );
 }
+
+#[test]
+fn validate_semantics_allows_omitted_subscriptions_coverage_when_empty() {
+    let mut cache = synced_cache();
+    let mut builder = CatalogCoverageBuilder::from_sync_scope(None);
+    for family in CatalogFamily::ALL {
+        if *family != CatalogFamily::Subscriptions {
+            builder.record(*family);
+        }
+    }
+    cache.coverage = builder.finish();
+    cache.subscriptions.clear();
+    assert!(
+        cache.validate_semantics().is_ok(),
+        "restricted-role sync without pg_subscription privilege must pass semantic validation when subscriptions is empty"
+    );
+
+    cache.subscriptions.insert(
+        "sub_a".to_string(),
+        crate::_internal::model::replication::SubscriptionState {
+            name: "sub_a".to_string(),
+            owner: Some("postgres".to_string()),
+            enabled: true,
+            slot_name: Some("sub_a".to_string()),
+            publications: vec!["pub_a".to_string()],
+            connection: crate::_internal::analysis::facts::ConnectionTarget::Redacted,
+            params: Default::default(),
+            generation: 0,
+        },
+    );
+    assert!(
+        cache.validate_semantics().is_err(),
+        "populated subscriptions without Subscriptions coverage must fail validation"
+    );
+}
+
+#[test]
+fn validate_semantics_rejects_nan_infinity_and_negative_zero_n_distinct() {
+    use crate::_internal::model::column::{Column, ColumnStatsCache};
+    use crate::_internal::model::relation::Persistence;
+
+    let mut base = synced_cache();
+    base.capability_bits |= CAPABILITY_COLUMN_STATS;
+    let rel_id = ObjectId::new("public", "items");
+    let mut rel = RelationState::new(
+        rel_id.clone(),
+        ObjectId::new("public", "postgres"),
+        0,
+        Some(100),
+        RelationKind::Table,
+        Persistence::Permanent,
+        0,
+    );
+    rel.columns.push(Column::migration_created(
+        "val".to_string(),
+        Some("integer".to_string()),
+        false,
+        None,
+    ));
+    rel.columns_complete = true;
+    base.relations.insert(rel_id.clone(), rel);
+
+    for bad_stats in [
+        ColumnStatsCache {
+            null_frac: Some(f32::NAN),
+            ..Default::default()
+        },
+        ColumnStatsCache {
+            null_frac: Some(f32::INFINITY),
+            ..Default::default()
+        },
+        ColumnStatsCache {
+            n_distinct: Some(f32::NEG_INFINITY),
+            ..Default::default()
+        },
+        ColumnStatsCache {
+            n_distinct: Some(-0.0_f32),
+            ..Default::default()
+        },
+        ColumnStatsCache {
+            most_common_vals: vec!["1".to_string()],
+            most_common_freqs: vec![f32::NAN],
+            ..Default::default()
+        },
+    ] {
+        let mut candidate = base.clone();
+        candidate
+            .relations
+            .get_mut(&rel_id)
+            .unwrap()
+            .column_stats
+            .insert("val".to_string(), bad_stats);
+        assert!(
+            candidate.validate_semantics().is_err(),
+            "non-finite or -0.0 column_stats must fail semantic validation"
+        );
+    }
+}
+
+#[test]
+fn adversarial_zstd_trailing_bytes_and_decompression_limit_fail_closed() {
+    use crate::api::{Baseline, Config};
+    let dir = tempfile::tempdir().unwrap();
+
+    // 1. Trailing garbage bytes after valid bincode payload inside zstd frame.
+    let bincode_cfg = bincode::config::standard().with_variable_int_encoding();
+    let mut raw = Vec::from(CACHE_MAGIC);
+    raw.extend_from_slice(
+        &bincode::serde::encode_to_vec(DbCacheVersioned::current(synced_cache()), bincode_cfg)
+            .unwrap(),
+    );
+    raw.extend_from_slice(b"TRAILING_GARBAGE");
+    let compressed = zstd::stream::encode_all(raw.as_slice(), 1).unwrap();
+    let trailing_path = dir.path().join("trailing.cache");
+    std::fs::write(&trailing_path, compressed).unwrap();
+    let err = Baseline::load(&trailing_path, &Config::default())
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("trailing") || err.contains("corrupt") || err.contains("Failed"),
+        "trailing bytes must fail closed, got: {err}"
+    );
+
+    // 2. Zstd decompression bomb exceeding MAX_CACHE_DECODE_BYTES (256 MiB).
+    let bomb_path = dir.path().join("bomb.cache");
+    {
+        let file = std::fs::File::create(&bomb_path).unwrap();
+        let mut encoder = zstd::stream::write::Encoder::new(file, 1).unwrap();
+        std::io::Write::write_all(&mut encoder, CACHE_MAGIC).unwrap();
+        let mut header = vec![17u8, 252u8];
+        header.extend_from_slice(&(260u32 * 1024 * 1024).to_le_bytes());
+        std::io::Write::write_all(&mut encoder, &header).unwrap();
+        let chunk = vec![0u8; 1024 * 1024];
+        for _ in 0..260 {
+            std::io::Write::write_all(&mut encoder, &chunk).unwrap();
+        }
+        encoder.finish().unwrap();
+    }
+    let err = Baseline::load(&bomb_path, &Config::default())
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("maximum")
+            || err.contains("256")
+            || err.contains("exceed")
+            || err.contains("limit")
+            || err.contains("decode")
+            || err.contains("corrupt"),
+        "zstd payload exceeding 256 MiB must fail closed, got: {err}"
+    );
+}

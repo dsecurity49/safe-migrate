@@ -2194,6 +2194,7 @@ impl Rule for SubscriptionUncoordinatedTeardownRule {
         });
         if any_unmatched_baseline_pub
             && ((state.capability_bits & CAPABILITY_LOGICAL_SLOTS) == 0
+                || (state.capability_bits & crate::_internal::db::cache::CAPABILITY_SUB_RELS) == 0
                 || !state.baseline_has_coverage(
                     crate::_internal::db::cache::CatalogFamily::Subscriptions,
                 ))

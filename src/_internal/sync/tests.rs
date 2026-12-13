@@ -743,3 +743,26 @@ fn test_v3_cache_requires_resync() {
         .unwrap_err();
     assert!(error.contains("unsupported"));
 }
+
+#[test]
+fn load_relations_pg_stats_lateral_query_handles_classic_inheritance() {
+    let source = include_str!("load_relations.rs");
+    assert!(
+        source.contains("LEFT JOIN LATERAL"),
+        "load_relations must use LEFT JOIN LATERAL for pg_stats"
+    );
+    assert!(
+        source.contains(
+            "EXISTS (
+                    SELECT 1 FROM pg_inherits inh WHERE inh.inhparent = c.oid"
+        ),
+        "load_relations must prefer s.inherited = true for both partitioned and classic-inherited parent tables"
+    );
+    assert!(
+        source.contains(
+            "s.inherited DESC
+            LIMIT 1"
+        ),
+        "load_relations must deterministically pick one pg_stats row via LIMIT 1"
+    );
+}

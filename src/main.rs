@@ -27,7 +27,36 @@ fn terminal_inline(value: &str) -> String {
     output
 }
 
-pub(crate) fn display_path(path: &Path) -> String {
+pub(crate) fn write_report_file_atomically(
+    dir: &Path,
+    dest: &Path,
+    contents: &[u8],
+    label: &str,
+) -> Result<()> {
+    if dest
+        .symlink_metadata()
+        .is_ok_and(|m| m.file_type().is_symlink())
+    {
+        return Err(anyhow::anyhow!(
+            "Refusing to write {label} to symlink destination: {}",
+            dest.display()
+        ));
+    }
+    let mut temp = tempfile::NamedTempFile::new_in(dir).with_context(|| {
+        format!(
+            "Failed to create temporary file for {label} in {}",
+            dir.display()
+        )
+    })?;
+    std::io::Write::write_all(&mut temp, contents)
+        .with_context(|| format!("Failed to write {label}: {}", dest.display()))?;
+    temp.persist(dest)
+        .map_err(|err| err.error)
+        .with_context(|| format!("Failed to persist {label}: {}", dest.display()))?;
+    Ok(())
+}
+
+fn display_path(path: &Path) -> String {
     terminal_inline(&path.display().to_string())
 }
 
@@ -537,7 +566,12 @@ fn resolve_chain_files(
         if entries.is_empty() {
             anyhow::bail!("No .sql migration files found in {}", display_path(dir));
         }
-        let paths = entries.into_iter().map(|entry| entry.path()).collect();
+        let mut paths = Vec::with_capacity(entries.len());
+        for entry in entries {
+            let path = entry.path();
+            validate_chain_file_path(&path, false)?;
+            paths.push(path);
+        }
         return Ok((paths, format!("in: {}", display_path(dir))));
     }
 
@@ -771,6 +805,10 @@ fn print_cache_inspection(cache_path: &Path, inspection: &BaselineInspection) {
         "      {:<20} {}",
         "Materialized views:", contents.materialized_views
     );
+    println!(
+        "      {:<20} {}",
+        "Foreign tables:", contents.foreign_tables
+    );
     println!("    {:<22} {}", "Columns:", contents.columns);
     println!("    {:<22} {}", "Indexes:", contents.indexes);
     println!("    {:<22} {}", "Constraints:", contents.constraints);
@@ -840,15 +878,29 @@ fn prepare_cache(
     no_auto_sync: bool,
 ) -> Result<PreparedCache> {
     let auto_sync = maybe_auto_sync(config, cache, no_cache, no_auto_sync);
-    let baseline = if !no_cache && cache.exists() {
-        Baseline::load(cache, config).map_err(anyhow::Error::new)?
-    } else {
-        if no_cache {
-            eprintln!("[ INFO ] --no-cache passed. Running with default worst-case assumptions.");
-        } else {
-            eprintln!("[ INFO ] No cache found. Running with default worst-case assumptions.");
-        }
+    let baseline = if no_cache {
+        eprintln!("[ INFO ] --no-cache passed. Running with default worst-case assumptions.");
         Baseline::unavailable()
+    } else {
+        match fs::symlink_metadata(cache) {
+            Ok(_) => Baseline::load(cache, config).map_err(anyhow::Error::new)?,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                if config.cache_encryption() {
+                    let raw_key = std::env::var("SAFE_MIGRATE_CACHE_KEY").with_context(|| {
+                        "SAFE_MIGRATE_CACHE_KEY must contain a 64-character hexadecimal key when cache_encryption is enabled"
+                    })?;
+                    let _ = api::CacheKey::from_hex(&raw_key).map_err(anyhow::Error::new)?;
+                }
+                eprintln!("[ INFO ] No cache found. Running with default worst-case assumptions.");
+                Baseline::unavailable()
+            }
+            Err(err) => {
+                return Err(anyhow::Error::new(err).context(format!(
+                    "Failed to inspect cache path {}",
+                    display_path(cache)
+                )));
+            }
+        }
     };
     let baseline_stale = baseline.is_stale(config.stale_stats_days());
     if baseline_stale {
@@ -902,8 +954,8 @@ fn maybe_auto_sync(
     }
 }
 
-/// Formats and prints the final [`AnalysisOutcome`] (human, compact, JSON, SARIF, or interactive TUI)
-/// and exits with code 1 when blocking violations or `--strict-confidence` failures occur.
+/// Formats and prints the final [`AnalysisOutcome`] (human, JSON, Markdown, report-dir, or interactive TUI)
+/// and exits with code 2 (`EXIT_BLOCKING_FINDINGS`) when blocking Tier 1 findings occur.
 fn finish_analysis(
     outcome: AnalysisOutcome,
     auto_sync: AutoSyncStatus,
@@ -930,36 +982,31 @@ fn finish_analysis(
             outcome.run_interactive().map_err(anyhow::Error::new)?;
         }
         OutputMode::Reports(dir) => {
+            if dir
+                .symlink_metadata()
+                .is_ok_and(|m| m.file_type().is_symlink())
+            {
+                return Err(anyhow::anyhow!(
+                    "Refusing to write reports into symlink directory: {}",
+                    dir.display()
+                ));
+            }
             fs::create_dir_all(&dir)
                 .with_context(|| format!("Failed to create report directory: {}", dir.display()))?;
             let json_path = dir.join("safe-migrate-report.json");
             let markdown_path = dir.join("safe-migrate-report.md");
-            if json_path
-                .symlink_metadata()
-                .is_ok_and(|m| m.file_type().is_symlink())
-            {
-                return Err(anyhow::anyhow!(
-                    "Refusing to write JSON report to symlink destination: {}",
-                    json_path.display()
-                ));
-            }
-            if markdown_path
-                .symlink_metadata()
-                .is_ok_and(|m| m.file_type().is_symlink())
-            {
-                return Err(anyhow::anyhow!(
-                    "Refusing to write Markdown report to symlink destination: {}",
-                    markdown_path.display()
-                ));
-            }
-            fs::write(&json_path, serde_json::to_string_pretty(&outcome.json())?)
-                .with_context(|| format!("Failed to write JSON report: {}", json_path.display()))?;
-            fs::write(&markdown_path, outcome.markdown()).with_context(|| {
-                format!(
-                    "Failed to write Markdown report: {}",
-                    markdown_path.display()
-                )
-            })?;
+            write_report_file_atomically(
+                &dir,
+                &json_path,
+                serde_json::to_string_pretty(&outcome.json())?.as_bytes(),
+                "JSON report",
+            )?;
+            write_report_file_atomically(
+                &dir,
+                &markdown_path,
+                outcome.markdown().as_bytes(),
+                "Markdown report",
+            )?;
             eprintln!("[ INFO ] Wrote reports to {}", display_path(&dir));
         }
     }

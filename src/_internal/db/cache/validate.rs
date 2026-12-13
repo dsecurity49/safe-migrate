@@ -288,6 +288,15 @@ impl DbCache {
             }
         }
         for family in CatalogFamily::ALL {
+            if *family == CatalogFamily::Subscriptions {
+                if !self.subscriptions.is_empty() && !self.coverage.has(*family) {
+                    return Err(
+                        "subscriptions populated without 'subscriptions' catalog coverage"
+                            .to_string(),
+                    );
+                }
+                continue;
+            }
             if !self.coverage.has(*family) {
                 return Err(format!(
                     "Cache coverage is missing the required '{}' catalog family",
