@@ -445,7 +445,11 @@ pub(super) fn snapshot_live_state(
                 name: constraint.name.clone(),
                 kind: normalize_constraint_kind(constraint.kind),
                 validated: constraint.validated,
-                definition: normalize_constraint_definition(constraint.definition.as_deref()),
+                definition: if constraint.kind == ConstraintKind::Exclusion {
+                    None
+                } else {
+                    normalize_constraint_definition(constraint.definition.as_deref())
+                },
                 backing_index: constraint
                     .backing_index
                     .as_ref()
@@ -985,7 +989,11 @@ pub(super) fn snapshot_simulator_state(
                 name: constraint.name.clone(),
                 kind: normalize_constraint_kind(constraint.kind),
                 validated: constraint.validated,
-                definition: normalize_constraint_definition(constraint.definition.as_deref()),
+                definition: if constraint.kind == ConstraintKind::Exclusion {
+                    None
+                } else {
+                    normalize_constraint_definition(constraint.definition.as_deref())
+                },
                 backing_index: constraint
                     .backing_index
                     .as_ref()
