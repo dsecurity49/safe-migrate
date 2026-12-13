@@ -467,12 +467,14 @@ fn e2e_replica_identity_column_mismatch_create_pub_and_alter_table() {
         "items",
         &["id", "tenant_id"],
     ));
-    cache.indexes.push(make_index(
-        "public",
-        "items_secret_uidx",
-        "items",
-        &["secret"],
-    ));
+    if let Some(items_rel) = cache.relations.get_mut(&ObjectId::new("public", "items"))
+        && let Some(secret_col) = items_rel.columns.iter_mut().find(|c| c.name == "secret")
+    {
+        secret_col.is_nullable = false;
+    }
+    let mut secret_idx = make_index("public", "items_secret_uidx", "items", &["secret"]);
+    secret_idx.definition.is_unique = true;
+    cache.indexes.push(secret_idx);
 
     let engine = SafeMigrateEngine::new(Config::default());
     let mut s1 = AnalysisState::new(cache.clone());
@@ -519,6 +521,10 @@ fn e2e_replica_identity_column_mismatch_create_pub_and_alter_table() {
             &mut s2,
         )
         .unwrap();
+    assert!(
+        !v2.iter().any(|v| v.rule_id == "chain-conflict"),
+        "valid unique NOT NULL index must not chain-conflict: {v2:?}"
+    );
     assert!(
         v2.iter()
             .any(|v| v.rule_id == "replica-identity-column-mismatch"),

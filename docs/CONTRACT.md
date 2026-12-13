@@ -178,7 +178,7 @@ TOML keys and effective values).
   and standby-aware runtime state), extensions and owned members, publications,
   redacted subscriptions (`subconninfo` is never read), logical replication
   slots, publication column lists, subscription relations, per-column
-  `pg_stats` selectivity summaries, and all built-in and user-defined casts
+  `pg_stats` selectivity summaries (which may include literal sample values from `most_common_vals` and `histogram_bounds`; use `--encrypted-cache` when caching production databases), and all built-in and user-defined casts
   (`IMPLICIT`, `AS ASSIGNMENT`, `EXPLICIT`, coercion method, and `castfunc`
   routine dependencies).
 

@@ -622,12 +622,38 @@ fn restricted_role_sync_degrades_gracefully_without_crashing() {
 
     // Build a connection URL using the restricted role on the same local host/port/db.
     let parsed: PostgresConfig = database_url.parse().expect("parse base DATABASE_URL");
-    let host = match parsed.get_hosts().first() {
-        Some(postgres::config::Host::Tcp(h)) => h.clone(),
-        _ => "127.0.0.1".to_string(),
-    };
+    let dbname = parsed.get_dbname().unwrap_or("safe_migrate");
     let port = parsed.get_ports().first().copied().unwrap_or(5432);
-    let restricted_url = format!("postgres://{ROLE}:sm_restricted_pw@{host}:{port}/safe_migrate");
+    let existing_query = database_url.split_once('?').map(|(_, q)| q).unwrap_or("");
+    let restricted_url = match parsed.get_hosts().first() {
+        #[cfg(unix)]
+        Some(postgres::config::Host::Unix(dir)) => {
+            let host_q = format!("host={}", dir.display());
+            if existing_query.is_empty() {
+                format!("postgres://{ROLE}:sm_restricted_pw@/{dbname}?{host_q}&port={port}")
+            } else {
+                format!(
+                    "postgres://{ROLE}:sm_restricted_pw@/{dbname}?{host_q}&port={port}&{existing_query}"
+                )
+            }
+        }
+        Some(postgres::config::Host::Tcp(h)) => {
+            if existing_query.is_empty() {
+                format!("postgres://{ROLE}:sm_restricted_pw@{h}:{port}/{dbname}")
+            } else {
+                format!("postgres://{ROLE}:sm_restricted_pw@{h}:{port}/{dbname}?{existing_query}")
+            }
+        }
+        _ => {
+            if existing_query.is_empty() {
+                format!("postgres://{ROLE}:sm_restricted_pw@127.0.0.1:{port}/{dbname}")
+            } else {
+                format!(
+                    "postgres://{ROLE}:sm_restricted_pw@127.0.0.1:{port}/{dbname}?{existing_query}"
+                )
+            }
+        }
+    };
 
     struct SlotRevokeGuard<'a> {
         client: &'a mut postgres::Client,

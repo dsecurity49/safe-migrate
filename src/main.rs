@@ -1101,7 +1101,8 @@ mod tests {
     #[test]
     fn resolve_chain_files_rejects_symlinks_and_parent_traversal() {
         let temp = tempfile::tempdir().expect("tempdir");
-        let real_sql = temp.path().join("001.sql");
+        let temp_root = temp.path().canonicalize().expect("canonicalize tempdir");
+        let real_sql = temp_root.join("001.sql");
         fs::write(&real_sql, "SELECT 1;").expect("write sql");
 
         let (resolved, _) =
@@ -1110,14 +1111,14 @@ mod tests {
 
         #[cfg(unix)]
         {
-            let link_sql = temp.path().join("link.sql");
+            let link_sql = temp_root.join("link.sql");
             std::os::unix::fs::symlink(&real_sql, &link_sql).expect("symlink");
             let err =
                 resolve_chain_files(None, &[link_sql], None).expect_err("symlink must be rejected");
             assert!(err.to_string().contains("symlink"));
         }
 
-        let traversal_list = temp.path().join("list.bin");
+        let traversal_list = temp_root.join("list.bin");
         fs::write(&traversal_list, b"../escape.sql\0").expect("write nul list");
         let err = resolve_chain_files(None, &[], Some(&traversal_list))
             .expect_err("parent dir traversal in --file-list-nul must be rejected");

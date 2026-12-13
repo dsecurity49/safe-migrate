@@ -157,9 +157,12 @@ fn eval_pg_versions(directives: &FixtureDirectives, default_ver: u32) -> Vec<u32
             versions.push(v);
         }
     }
-    if versions.is_empty() {
-        versions.push(default_ver);
-    }
+    assert!(
+        !versions.is_empty(),
+        "fixture pg-min ({:?}) / pg-max ({:?}) selected zero supported PG 14-18 versions",
+        directives.pg_min,
+        directives.pg_max
+    );
     versions
 }
 

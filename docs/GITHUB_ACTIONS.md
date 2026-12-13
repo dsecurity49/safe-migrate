@@ -175,7 +175,7 @@ jobs:
   with a single `safe-migrate.toml` locally (plaintext) and in CI (encrypted),
   because the Action passes `--encrypted-cache` directly to the CLI. To load
   `safe-migrate.toml` from a trusted branch rather than the PR working tree,
-  set `config-ref: ${{ github.event.pull_request.base.sha }}` (or `origin/main`
+  set `config: safe-migrate.toml` together with `config-ref: ${{ github.event.pull_request.base.sha }}` (or `origin/main`
   when `actions/checkout` fetches `main`; reads the blob directly via
   `git cat-file` and falls back to built-in defaults if absent).
 - **SHA-pinned binary fast path**: pinning `dsecurity49/safe-migrate@<40-char-sha>`

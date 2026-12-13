@@ -625,6 +625,7 @@ runs:
                   ;;
                 4)
                   changed_nul=""
+                  diff_status=1
                   ;;
                 *)
                   diff_short_circuit=true
