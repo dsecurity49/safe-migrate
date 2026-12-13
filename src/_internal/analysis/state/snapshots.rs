@@ -503,6 +503,15 @@ impl AnalysisState {
             .push_undo(StateChange::PendingValidationSnapshot { previous });
     }
 
+    pub(super) fn snapshot_not_enforced_constraints(&mut self) {
+        if !self.local.records_undo() {
+            return;
+        }
+        let previous = self.local.not_enforced_constraints.clone();
+        self.local
+            .push_undo(StateChange::NotEnforcedConstraintsSnapshot { previous });
+    }
+
     pub(super) fn snapshot_baseline_set_rename(
         &mut self,
         set: BaselineSet,

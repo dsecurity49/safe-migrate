@@ -20,6 +20,8 @@ pub(super) fn load_constraints(
             con.convalidated AS validated,
             CASE WHEN con.contype = 'c'
                  THEN pg_get_expr(con.conbin, con.conrelid, false)
+                 WHEN con.contype = 'x'
+                 THEN pg_get_constraintdef(con.oid)
                  ELSE NULL
             END AS definition,
             NULLIF(backing_n.nspname, '') AS backing_index_schema,

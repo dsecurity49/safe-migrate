@@ -582,7 +582,10 @@ impl AnalysisState {
             };
             let source_is_enum = is_enum_id(&old_type_id);
             let target_is_enum = is_enum_id(&new_type_id);
-            let different_enums = source_is_enum && target_is_enum && old_type_id != new_type_id;
+            let different_enums = source_is_enum
+                && target_is_enum
+                && old_type_id != new_type_id
+                && !self.local.casts.coerces_for_assignment(&old_b, &new_b);
             let non_auto_castable = (old_b != new_b
                 && (text_src && (non_text_target || target_is_enum) || incompatible_non_text))
                 || different_enums;
@@ -708,10 +711,18 @@ impl AnalysisState {
                 for ((table_id, _), constraint) in &self.local.constraints {
                     if table_id == &alter.id
                         && constraint.kind == ConstraintKind::Exclusion
-                        && constraint
-                            .definition
-                            .as_deref()
-                            .is_some_and(|def| def.contains("&&") && def.contains(column.as_str()))
+                        && constraint.definition.as_deref().is_some_and(|def| {
+                            let col_low = column.to_ascii_lowercase();
+                            let quoted = format!("\"{col_low}\"");
+                            def.split(',').any(|elem| {
+                                let el = elem.to_ascii_lowercase();
+                                el.contains("with &&")
+                                    && (el.contains(&quoted)
+                                        || el
+                                            .split(|c: char| !c.is_alphanumeric() && c != '_')
+                                            .any(|tok| tok == col_low))
+                            })
+                        })
                     {
                         return MutationResult::conflict(format!(
                             "operator does not exist: {ty} && {ty} (required by exclusion constraint \"{}\")",
@@ -2056,7 +2067,23 @@ impl AnalysisState {
                         name, alter.id
                     )));
                 }
-                if enforced.is_none() {
+                if let Some(target_enforced) = *enforced {
+                    let key = (alter.id.clone(), name.clone());
+                    let is_not_enforced = self.local.not_enforced_constraints.contains(&key);
+                    if target_enforced && !is_not_enforced {
+                        return Some(MutationResult::NoOp);
+                    }
+                    if !target_enforced && is_not_enforced {
+                        return Some(MutationResult::NoOp);
+                    }
+                    self.snapshot_not_enforced_constraints();
+                    if target_enforced {
+                        self.local.not_enforced_constraints.remove(&key);
+                    } else {
+                        self.local.not_enforced_constraints.insert(key);
+                        self.taint(EvidenceCode::UnsupportedSemantics, EvidenceScope::Chain);
+                    }
+                } else {
                     self.taint(EvidenceCode::UnsupportedSemantics, EvidenceScope::Chain);
                 }
                 return Some(MutationResult::Applied);
@@ -2170,7 +2197,22 @@ impl AnalysisState {
                         }
                     }
                 }
-                if self.database_default_tablespace.is_some() && !bare.starts_with('<') {
+                let schema_routines_authoritative = match schema_opt {
+                    Some(s) => {
+                        s.eq_ignore_ascii_case("pg_catalog")
+                            || self.baseline_coverage.has(
+                                crate::_internal::db::cache::CatalogFamily::Routines,
+                            ) && self.baseline_coverage.schema_scope.covers(s)
+                            || self.local.schemas.contains_key(s)
+                    }
+                    None => self
+                        .baseline_coverage
+                        .has(crate::_internal::db::cache::CatalogFamily::Routines),
+                };
+                if self.database_default_tablespace.is_some()
+                    && schema_routines_authoritative
+                    && !bare.starts_with('<')
+                {
                     let is_sql_special = matches!(
                         bare.as_str(),
                         "coalesce"
@@ -2337,6 +2379,7 @@ impl AnalysisState {
                     mode,
                     crate::_internal::analysis::facts::DetachPartitionMode::Concurrently
                 ) {
+                    let mut has_fk_ref = false;
                     for edge in self
                         .local
                         .graph
@@ -2347,10 +2390,7 @@ impl AnalysisState {
                         if matches!(edge.kind, DependencyKind::ForeignKey { .. })
                             && self.dependency_edge_is_current(edge)
                         {
-                            return Some(MutationResult::conflict(format!(
-                                "cannot detach a partition concurrently from '{}' because foreign key on '{}' references it",
-                                alter.id, edge.dependent
-                            )));
+                            has_fk_ref = true;
                         }
                         if matches!(edge.kind, DependencyKind::PartitionDetachPending) {
                             return Some(MutationResult::conflict(format!(
@@ -2371,6 +2411,9 @@ impl AnalysisState {
                                 alter.id
                             )));
                         }
+                    }
+                    if has_fk_ref {
+                        self.taint(EvidenceCode::UnmodeledState, EvidenceScope::Statement);
                     }
                 }
                 if let Err(result) = self.ensure_relation_target(
@@ -2815,15 +2858,6 @@ impl AnalysisState {
                     to_table, column
                 )));
             }
-            if let Some(column) = to_columns.iter().find(|column| {
-                parent.generated_columns.get(*column).is_some_and(|g| {
-                    g.kind == crate::_internal::model::relation::GeneratedColumnKind::Virtual
-                })
-            }) {
-                return Err(MutationResult::conflict(format!(
-                    "foreign key constraints referencing virtual generated columns are not supported (column \"{column}\")"
-                )));
-            }
             let target_keys = self.unique_keys_for_relation(to_table);
             let mut fk_evidence_unknown = target_keys.is_none();
             let referenced_columns = if to_columns.is_empty() {
@@ -2845,6 +2879,15 @@ impl AnalysisState {
             } else {
                 to_columns.clone()
             };
+            if let Some(column) = referenced_columns.iter().find(|column| {
+                parent.generated_columns.get(*column).is_some_and(|g| {
+                    g.kind == crate::_internal::model::relation::GeneratedColumnKind::Virtual
+                })
+            }) {
+                return Err(MutationResult::conflict(format!(
+                    "foreign key constraints referencing virtual generated columns are not supported (column \"{column}\")"
+                )));
+            }
             effective_fk_target_columns = Some(referenced_columns.clone());
             if let Some(keys) = target_keys.as_ref()
                 && !keys

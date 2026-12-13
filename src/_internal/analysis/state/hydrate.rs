@@ -838,6 +838,7 @@ impl AnalysisState {
                 statement_snapshot_ids: HashSet::new(),
                 transaction_aborted: false,
                 pending_validation: HashSet::new(),
+                not_enforced_constraints: HashSet::new(),
                 compound_alter_access_exclusive_targets: HashSet::new(),
                 generation_counter: 0,
             },
@@ -851,6 +852,17 @@ impl AnalysisState {
         }
         state.hydrate_range_type_references(&catalog_search_path);
         state.hydrate_statistics_expression_dependencies(&baseline_statistics_routines);
+        state.local.not_enforced_constraints = state
+            .local
+            .constraints
+            .iter()
+            .filter(|(_, c)| {
+                c.definition
+                    .as_deref()
+                    .is_some_and(|d| d.to_ascii_uppercase().contains("NOT ENFORCED"))
+            })
+            .map(|(k, _)| k.clone())
+            .collect();
         state.hydrate_cast_dependencies();
         state
     }

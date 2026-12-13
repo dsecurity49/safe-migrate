@@ -118,17 +118,25 @@ fn n003_pg18_not_null_constraint_not_valid_and_partition_propagation() {
         )
         .unwrap();
 
-    // Unvalidated NOT NULL must NOT mark the column NOT NULL immediately.
+    // In PG 18, NOT VALID NOT NULL sets attnotnull=true immediately (enforced on new writes)
+    // while keeping the constraint unvalidated until VALIDATE CONSTRAINT runs.
     let parent_cols = state
         .relation_columns(&ObjectId::new("public", "parent_nn"))
         .unwrap();
     assert!(
-        parent_cols
+        !parent_cols
             .iter()
             .find(|c| c.name == "val")
             .unwrap()
             .is_nullable,
-        "NOT VALID NOT NULL constraint must leave column nullable until VALIDATE"
+        "PG 18 NOT VALID NOT NULL constraint enforces NOT NULL on new writes immediately"
+    );
+    assert!(
+        state
+            .local
+            .pending_validation
+            .contains(&(ObjectId::new("public", "parent_nn"), "nn_val".to_string())),
+        "NOT VALID NOT NULL constraint must remain pending validation until VALIDATE"
     );
 
     // Validating marks parent and propagates NOT NULL to child partition.

@@ -295,6 +295,9 @@ impl AnalysisState {
                 StateChange::PendingValidationSnapshot { previous } => {
                     self.local.pending_validation = previous;
                 }
+                StateChange::NotEnforcedConstraintsSnapshot { previous } => {
+                    self.local.not_enforced_constraints = previous;
+                }
                 StateChange::TxAddedEnumValuesSnapshot { previous } => {
                     self.local.tx_added_enum_values = previous;
                 }
