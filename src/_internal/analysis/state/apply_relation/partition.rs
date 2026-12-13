@@ -261,7 +261,10 @@ impl AnalysisState {
             match current {
                 Expr::ParenExpr(paren) => current = paren.expr()?,
                 Expr::NameRef(name) => {
-                    return Some((name.text().to_string(), name.syntax().text().to_string()));
+                    return Some((
+                        crate::_internal::ast::visitor::AstVisitor::resolve_name_ref(&name),
+                        name.syntax().text().to_string(),
+                    ));
                 }
                 _ => return None,
             }

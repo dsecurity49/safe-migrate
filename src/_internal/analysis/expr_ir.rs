@@ -260,6 +260,16 @@ impl ExprIr {
                     false
                 }
             }
+            Self::FunctionCall { name, args } if name == "<field>" && args.len() == 2 => {
+                if let Self::Literal(field_name) = &mut args[1]
+                    && field_name == from
+                {
+                    *field_name = to.to_string();
+                    true
+                } else {
+                    false
+                }
+            }
             Self::FunctionCall { args, .. } => {
                 let mut changed = false;
                 for arg in args {
@@ -386,5 +396,29 @@ impl ExprIr {
                     || args.iter().any(Self::calls_non_immutable_builtin)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod field_rename_tests {
+    use super::*;
+
+    #[test]
+    fn rename_column_rewrites_qualified_field_without_renaming_table_qualifier() {
+        let mut expr = ExprIr::FunctionCall {
+            name: "<field>".into(),
+            args: vec![ExprIr::ColumnRef("id".into()), ExprIr::Literal("id".into())],
+        };
+        assert!(expr.rename_column("id", "user_id"));
+        assert_eq!(
+            expr,
+            ExprIr::FunctionCall {
+                name: "<field>".into(),
+                args: vec![
+                    ExprIr::ColumnRef("id".into()),
+                    ExprIr::Literal("user_id".into()),
+                ],
+            }
+        );
     }
 }

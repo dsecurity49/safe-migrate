@@ -1040,11 +1040,18 @@ impl AnalysisState {
         &mut self,
         ats: &crate::_internal::analysis::mutations::AlterTablespaceMutation,
     ) -> MutationResult {
-        if let crate::_internal::analysis::facts::AlterTablespaceActionFact::OwnerTo(owner) =
-            &ats.action
-            && let Err(result) = self.validate_role_facts(std::slice::from_ref(owner))
-        {
-            return result;
+        match &ats.action {
+            crate::_internal::analysis::facts::AlterTablespaceActionFact::OwnerTo(owner) => {
+                if let Err(result) = self.validate_role_facts(std::slice::from_ref(owner)) {
+                    return result;
+                }
+            }
+            crate::_internal::analysis::facts::AlterTablespaceActionFact::RenameTo(new_name)
+                if self.local.created_tablespaces.remove(&ats.name) =>
+            {
+                self.local.created_tablespaces.insert(new_name.clone());
+            }
+            _ => {}
         }
         self.taint(EvidenceCode::UnmodeledState, EvidenceScope::Chain);
         MutationResult::Applied
@@ -1062,6 +1069,7 @@ impl AnalysisState {
         if matches!(dts.name.as_str(), "pg_default" | "pg_global") {
             return MutationResult::conflict(format!("cannot drop tablespace \"{}\"", dts.name));
         }
+        self.local.created_tablespaces.remove(&dts.name);
         self.taint(EvidenceCode::UnmodeledState, EvidenceScope::Chain);
         MutationResult::Applied
     }

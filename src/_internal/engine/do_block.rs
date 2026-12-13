@@ -576,7 +576,16 @@ fn extract_single_quoted(input: &str, start: usize, escape_mode: bool) -> Option
             i += 1;
             if i < bytes.len() {
                 let ch = input[i..].chars().next()?;
-                out.push(ch);
+                match ch {
+                    'n' => out.push('\n'),
+                    'r' => out.push('\r'),
+                    't' => out.push('\t'),
+                    'b' => out.push('\x08'),
+                    'f' => out.push('\x0c'),
+                    '\\' => out.push('\\'),
+                    '\'' => out.push('\''),
+                    other => out.push(other),
+                }
                 i += ch.len_utf8();
             }
             continue;
@@ -621,4 +630,32 @@ fn extract_dollar_quoted(input: &str, start: usize) -> Option<(&str, usize)> {
     let rel_close = input[body_start..].find(tag)?;
     let body_end = body_start + rel_close;
     Some((&input[body_start..body_end], body_end + tag.len()))
+}
+
+#[cfg(test)]
+mod escape_decoding_tests {
+    use super::*;
+
+    #[test]
+    fn extract_do_block_body_decodes_e_string_escapes() {
+        let sql = r#"DO E'BEGIN\nDROP TABLE t;\nEND;';"#;
+        let body = extract_do_block_body(sql).expect("E-string DO body should extract");
+        assert!(
+            body.contains(
+                "BEGIN
+DROP TABLE t;
+END;"
+            ),
+            "got: {body:?}"
+        );
+        let extracted = extract_static_sql_statements(&body);
+        assert!(
+            extracted
+                .statements
+                .iter()
+                .any(|s| s.contains("DROP TABLE t")),
+            "decoded E-string statements must extract DROP TABLE t, got: {:?}",
+            extracted.statements
+        );
+    }
 }

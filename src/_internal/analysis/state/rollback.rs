@@ -295,6 +295,9 @@ impl AnalysisState {
                 StateChange::PendingValidationSnapshot { previous } => {
                     self.local.pending_validation = previous;
                 }
+                StateChange::TxAddedEnumValuesSnapshot { previous } => {
+                    self.local.tx_added_enum_values = previous;
+                }
                 StateChange::ConfidenceSnapshot { previous } => {
                     self.local.confidence = previous;
                 }

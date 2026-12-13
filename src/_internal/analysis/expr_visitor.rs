@@ -70,7 +70,7 @@ impl ExprVisitor {
             .descendants()
             .filter_map(NameRef::cast)
         {
-            if name.text() != from {
+            if crate::_internal::ast::visitor::AstVisitor::resolve_name_ref(&name) != from {
                 continue;
             }
             // A qualified callee contains NameRefs too, but none refer to columns.
@@ -92,9 +92,14 @@ impl ExprVisitor {
             if let Some(parent) = name.syntax().parent()
                 && let Some(field) = FieldExpr::cast(parent)
             {
-                let qualified_table = field.base().is_some_and(
-                    |base| matches!(base, Expr::NameRef(base) if base.text() == table),
-                );
+                let qualified_table = field.base().is_some_and(|base| {
+                    matches!(
+                        base,
+                        Expr::NameRef(base)
+                            if crate::_internal::ast::visitor::AstVisitor::resolve_name_ref(&base)
+                                == table
+                    )
+                });
                 let is_field = field
                     .field()
                     .is_some_and(|field| field.syntax() == name.syntax());
@@ -286,7 +291,7 @@ impl ExprVisitor {
     }
 
     fn convert_name_ref(nr: squawk_syntax::ast::NameRef) -> ExprIr {
-        let name = nr.text().to_string();
+        let name = crate::_internal::ast::visitor::AstVisitor::resolve_name_ref(&nr);
         ExprIr::ColumnRef(name)
     }
 
@@ -481,7 +486,11 @@ impl ExprVisitor {
         let args = vec![
             fe.base().map(Self::convert).unwrap_or(ExprIr::Omitted),
             fe.field()
-                .map(|f| ExprIr::Literal(f.text().to_string()))
+                .map(|f| {
+                    ExprIr::Literal(
+                        crate::_internal::ast::visitor::AstVisitor::resolve_name_ref(&f),
+                    )
+                })
                 .unwrap_or(ExprIr::Omitted),
         ];
         ExprIr::FunctionCall {

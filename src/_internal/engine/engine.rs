@@ -738,6 +738,10 @@ impl SafeMigrateEngine {
                     let extracted = super::do_block::extract_static_sql_statements(&body);
                     do_block_has_control_flow = extracted.has_control_flow;
                     let mut inner_mutations = Vec::new();
+                    let mut preview_state = state.clone();
+                    if !preview_state.in_transaction() {
+                        let _ = preview_state.apply(&Mutation::BeginTransaction, None);
+                    }
                     for inner_sql in extracted.statements {
                         let inner_parse = squawk_syntax::SourceFile::parse(&inner_sql);
                         if !inner_parse.errors().is_empty() {
@@ -750,13 +754,17 @@ impl SafeMigrateEngine {
                                 if let Some(sleep_fact) =
                                     AstVisitor::extract_sleep_in_syntax(inner_stmt.syntax())
                                 {
-                                    inner_mutations.extend(Resolver::resolve(&sleep_fact, state));
+                                    inner_mutations
+                                        .extend(Resolver::resolve(&sleep_fact, &preview_state));
                                 }
                                 continue;
                             }
                             if let Some(fact) = AstVisitor::extract(&inner_stmt) {
-                                let resolved = Resolver::resolve(&fact, state);
+                                let resolved = Resolver::resolve(&fact, &preview_state);
                                 let subject = resolved.iter().find_map(|m| m.primary_object());
+                                for m in &resolved {
+                                    let _ = preview_state.apply(m, None);
+                                }
                                 inner_mutations.extend(resolved);
                                 if squawk_linter::analyze::possibly_slow_stmt(&inner_stmt) {
                                     inner_mutations.push(Mutation::CheckTimeouts { subject });
@@ -766,7 +774,8 @@ impl SafeMigrateEngine {
                                 && let Some(sleep_fact) =
                                     AstVisitor::extract_sleep_in_syntax(inner_stmt.syntax())
                             {
-                                inner_mutations.extend(Resolver::resolve(&sleep_fact, state));
+                                inner_mutations
+                                    .extend(Resolver::resolve(&sleep_fact, &preview_state));
                             }
                         }
                     }
@@ -1338,11 +1347,17 @@ impl SafeMigrateEngine {
             }
             if pos + 1 < bytes.len() && bytes[pos] == b'/' && bytes[pos + 1] == b'*' {
                 pos += 2;
-                while pos + 1 < bytes.len() && !(bytes[pos] == b'*' && bytes[pos + 1] == b'/') {
-                    pos += 1;
-                }
-                if pos + 1 < bytes.len() {
-                    pos += 2;
+                let mut depth: usize = 1;
+                while pos + 1 < bytes.len() && depth > 0 {
+                    if bytes[pos] == b'/' && bytes[pos + 1] == b'*' {
+                        depth += 1;
+                        pos += 2;
+                    } else if bytes[pos] == b'*' && bytes[pos + 1] == b'/' {
+                        depth -= 1;
+                        pos += 2;
+                    } else {
+                        pos += 1;
+                    }
                 }
                 continue;
             }

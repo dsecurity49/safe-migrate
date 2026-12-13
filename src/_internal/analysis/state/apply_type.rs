@@ -1288,6 +1288,12 @@ impl AnalysisState {
                         };
                         variants.insert(insertion_index, new_value.clone());
                         if self.in_transaction() {
+                            let previous = self.local.tx_added_enum_values.clone();
+                            self.local.push_undo(
+                                crate::_internal::analysis::transaction::StateChange::TxAddedEnumValuesSnapshot {
+                                    previous,
+                                },
+                            );
                             self.local
                                 .tx_added_enum_values
                                 .entry(alter.id.clone())

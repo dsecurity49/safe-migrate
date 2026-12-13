@@ -598,6 +598,13 @@ impl AnalysisState {
             } = &edge.kind
                 && columns.len() == 1
                 && columns[0] == column
+                && matches!(
+                    self.local
+                        .constraints
+                        .get(&(dependent.clone(), constraint_name.clone())),
+                    Some(c)
+                        if c.kind == crate::_internal::model::constraint::ConstraintKind::NotNull
+                )
             {
                 Some((dependent.clone(), constraint_name.clone()))
             } else {
