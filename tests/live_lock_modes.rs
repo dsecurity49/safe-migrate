@@ -641,15 +641,33 @@ fn engine_lock_mode_and_table_rewrite_parity_matches_postgresql() {
     let schema = "sm_lock_parity";
     let trigger_name = "sm_lock_parity_rewrite_trg";
 
-    let cleanup = |c: &mut postgres::Client| {
-        let _ = c.batch_execute(&format!(
-            "DROP EVENT TRIGGER IF EXISTS {trigger_name};
-             DROP SCHEMA IF EXISTS {schema} CASCADE;"
-        ));
-    };
-    cleanup(&mut client);
+    struct LockParityCleanupGuard<'a> {
+        client: &'a mut postgres::Client,
+        schema: &'static str,
+        trigger_name: &'static str,
+    }
+    impl Drop for LockParityCleanupGuard<'_> {
+        fn drop(&mut self) {
+            let _ = self.client.batch_execute(&format!(
+                "DROP EVENT TRIGGER IF EXISTS {};
+                 DROP SCHEMA IF EXISTS {} CASCADE;",
+                self.trigger_name, self.schema
+            ));
+        }
+    }
 
-    client
+    let cleanup = LockParityCleanupGuard {
+        client: &mut client,
+        schema,
+        trigger_name,
+    };
+    let _ = cleanup.client.batch_execute(&format!(
+        "DROP EVENT TRIGGER IF EXISTS {trigger_name};
+         DROP SCHEMA IF EXISTS {schema} CASCADE;"
+    ));
+
+    cleanup
+        .client
         .batch_execute(&format!(
             "CREATE SCHEMA {schema};
              CREATE TABLE {schema}.rewrite_log (relid oid);
@@ -711,6 +729,45 @@ fn engine_lock_mode_and_table_rewrite_parity_matches_postgresql() {
         .get(0)
     }
 
+    let predicted_lock_mode = |sql: &str| -> Option<&'static str> {
+        use crate::_internal::analysis::facts::LockModeFact;
+        use crate::_internal::analysis::transaction::StateChange;
+        use crate::_internal::ast::identifiers::ObjectId;
+        let mut state = AnalysisState::new(baseline_cache.clone());
+        let wrapped = format!("BEGIN; {sql}");
+        engine
+            .analyze(&wrapped, &mut state)
+            .expect("analyze wrapped DDL");
+        let target = ObjectId::new(schema, "items");
+        let mut strongest: Option<LockModeFact> = None;
+        for frame in &state.local.transactions {
+            for change in &frame.undo_log {
+                if let StateChange::TransactionTableActivity {
+                    id,
+                    lock_mode: Some(mode),
+                    ..
+                } = change
+                    && id == &target
+                {
+                    strongest = Some(match strongest {
+                        Some(prev) if (prev as u8) >= (*mode as u8) => prev,
+                        _ => *mode,
+                    });
+                }
+            }
+        }
+        strongest.map(|m| match m {
+            LockModeFact::AccessShare => "AccessShareLock",
+            LockModeFact::RowShare => "RowShareLock",
+            LockModeFact::RowExclusive => "RowExclusiveLock",
+            LockModeFact::ShareUpdateExclusive => "ShareUpdateExclusiveLock",
+            LockModeFact::Share => "ShareLock",
+            LockModeFact::ShareRowExclusive => "ShareRowExclusiveLock",
+            LockModeFact::Exclusive => "ExclusiveLock",
+            LockModeFact::AccessExclusive => "AccessExclusiveLock",
+        })
+    };
+
     let probe_tx = |c: &mut postgres::Client,
                     sql: &str,
                     expected_lock: &str,
@@ -720,6 +777,12 @@ fn engine_lock_mode_and_table_rewrite_parity_matches_postgresql() {
         let before_node = read_relfilenode(&mut tx, schema);
         tx.batch_execute(sql).expect("execute DDL probe");
         assert_lock_mode(&mut tx, &format!("{schema}.items"), expected_lock, sql);
+        if let Some(sim_lock) = predicted_lock_mode(sql) {
+            assert_eq!(
+                sim_lock, expected_lock,
+                "engine predicted lock mode {sim_lock} disagrees with PostgreSQL {expected_lock} for: {sql}"
+            );
+        }
         let after_node = read_relfilenode(&mut tx, schema);
         let trigger_count: i64 = tx
             .query_one(&format!("SELECT count(*) FROM {schema}.rewrite_log"), &[])
@@ -742,7 +805,7 @@ fn engine_lock_mode_and_table_rewrite_parity_matches_postgresql() {
     let sql_fast_default =
         format!("ALTER TABLE {schema}.items ADD COLUMN tag text DEFAULT 'ok' NOT NULL;");
     probe_tx(
-        &mut client,
+        cleanup.client,
         &sql_fast_default,
         "AccessExclusiveLock",
         false,
@@ -761,7 +824,7 @@ fn engine_lock_mode_and_table_rewrite_parity_matches_postgresql() {
         "ALTER TABLE {schema}.items ADD COLUMN rnd double precision DEFAULT random() NOT NULL;"
     );
     probe_tx(
-        &mut client,
+        cleanup.client,
         &sql_volatile_default,
         "AccessExclusiveLock",
         true,
@@ -777,7 +840,13 @@ fn engine_lock_mode_and_table_rewrite_parity_matches_postgresql() {
 
     // 3. Widening varchar(50) -> varchar(200): PG metadata-only -> engine must not flag type-change-rewrite.
     let sql_widen = format!("ALTER TABLE {schema}.items ALTER COLUMN val TYPE varchar(200);");
-    probe_tx(&mut client, &sql_widen, "AccessExclusiveLock", false, false);
+    probe_tx(
+        cleanup.client,
+        &sql_widen,
+        "AccessExclusiveLock",
+        false,
+        false,
+    );
     let rules = analyze_rules(&sql_widen);
     assert!(
         !rules.iter().any(|r| r == "type-change-rewrite"),
@@ -788,7 +857,7 @@ fn engine_lock_mode_and_table_rewrite_parity_matches_postgresql() {
     let sql_rewrite_type =
         format!("ALTER TABLE {schema}.items ALTER COLUMN val TYPE integer USING val::integer;");
     probe_tx(
-        &mut client,
+        cleanup.client,
         &sql_rewrite_type,
         "AccessExclusiveLock",
         true,
@@ -802,7 +871,13 @@ fn engine_lock_mode_and_table_rewrite_parity_matches_postgresql() {
 
     // 5. Validated CHECK constraint: PG scans under AccessExclusiveLock -> engine flags blocking-constraint.
     let sql_check = format!("ALTER TABLE {schema}.items ADD CONSTRAINT chk_id CHECK (id > 0);");
-    probe_tx(&mut client, &sql_check, "AccessExclusiveLock", false, false);
+    probe_tx(
+        cleanup.client,
+        &sql_check,
+        "AccessExclusiveLock",
+        false,
+        false,
+    );
     let rules = analyze_rules(&sql_check);
     assert!(
         rules.iter().any(|r| r == "blocking-constraint"),
@@ -813,7 +888,7 @@ fn engine_lock_mode_and_table_rewrite_parity_matches_postgresql() {
     let sql_check_nv =
         format!("ALTER TABLE {schema}.items ADD CONSTRAINT chk_id_nv CHECK (id > 0) NOT VALID;");
     probe_tx(
-        &mut client,
+        cleanup.client,
         &sql_check_nv,
         "AccessExclusiveLock",
         false,
@@ -827,7 +902,7 @@ fn engine_lock_mode_and_table_rewrite_parity_matches_postgresql() {
 
     // 7. Non-concurrent CREATE INDEX: PG holds ShareLock -> engine flags require-concurrent-index.
     let sql_idx = format!("CREATE INDEX idx_items_code ON {schema}.items (code);");
-    probe_tx(&mut client, &sql_idx, "ShareLock", false, false);
+    probe_tx(cleanup.client, &sql_idx, "ShareLock", false, false);
     let rules = analyze_rules(&sql_idx);
     assert!(
         rules.iter().any(|r| r == "require-concurrent-index"),
@@ -837,7 +912,7 @@ fn engine_lock_mode_and_table_rewrite_parity_matches_postgresql() {
     // 8. CLUSTER: PG rewrites heap (relfilenode changes) WITHOUT firing table_rewrite event trigger.
     let sql_cluster = format!("CLUSTER {schema}.items USING items_pkey;");
     probe_tx(
-        &mut client,
+        cleanup.client,
         &sql_cluster,
         "AccessExclusiveLock",
         false,
@@ -854,7 +929,7 @@ fn engine_lock_mode_and_table_rewrite_parity_matches_postgresql() {
     // 9. ALTER TABLE ... SET UNLOGGED: PG fires table_rewrite AND changes relfilenode.
     let sql_unlogged = format!("ALTER TABLE {schema}.items SET UNLOGGED;");
     probe_tx(
-        &mut client,
+        cleanup.client,
         &sql_unlogged,
         "AccessExclusiveLock",
         true,
@@ -868,9 +943,12 @@ fn engine_lock_mode_and_table_rewrite_parity_matches_postgresql() {
 
     // 10. VACUUM FULL (cannot run inside a tx block): PG changes relfilenode WITHOUT firing table_rewrite.
     let sql_vac = format!("VACUUM FULL {schema}.items;");
-    let before_vac = read_relfilenode(&mut client, schema);
-    client.batch_execute(&sql_vac).expect("execute VACUUM FULL");
-    let after_vac = read_relfilenode(&mut client, schema);
+    let before_vac = read_relfilenode(cleanup.client, schema);
+    cleanup
+        .client
+        .batch_execute(&sql_vac)
+        .expect("execute VACUUM FULL");
+    let after_vac = read_relfilenode(cleanup.client, schema);
     assert_ne!(
         after_vac, before_vac,
         "VACUUM FULL must rewrite relfilenode"
@@ -881,5 +959,5 @@ fn engine_lock_mode_and_table_rewrite_parity_matches_postgresql() {
         "VACUUM FULL must flag vacuum-full: {rules:?}"
     );
 
-    cleanup(&mut client);
+    drop(cleanup);
 }

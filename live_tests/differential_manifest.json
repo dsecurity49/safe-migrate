@@ -13,55 +13,68 @@
       "excluded_fixtures": [
         {
           "fixture": "003_multi_cascade.sql",
-          "reason": "Requires a non-harness staging schema; dropping it adds no normalized state beyond the enabled public-schema case."
+          "reason": "Requires a non-harness staging schema; dropping it adds no normalized state beyond the enabled public-schema case.",
+          "kind": "environment_dependency"
         },
         {
           "fixture": "004_multi_cascade_if_exists.sql",
-          "reason": "Requires a non-harness staging schema; dropping it adds no normalized state beyond the enabled public-schema case."
+          "reason": "Requires a non-harness staging schema; dropping it adds no normalized state beyond the enabled public-schema case.",
+          "kind": "environment_dependency"
         },
         {
           "fixture": "005_cascade_quoted.sql",
-          "reason": "Requires a non-harness schema named My Schema and has no relation topology in the canonical baseline."
+          "reason": "Requires a non-harness schema named My Schema and has no relation topology in the canonical baseline.",
+          "kind": "baseline_conflict"
         },
         {
           "fixture": "006_cascade_if_exists_quoted.sql",
-          "reason": "The absent quoted schema produces no normalized state change."
+          "reason": "The absent quoted schema produces no normalized state change.",
+          "kind": "out_of_scope"
         },
         {
           "fixture": "007_multi_three_cascade.sql",
-          "reason": "Requires schema \"a\", which the canonical baseline does not contain, so live PostgreSQL rejects the fixture before any rule can be compared."
+          "reason": "Requires schema \"a\", which the canonical baseline does not contain, so live PostgreSQL rejects the fixture before any rule can be compared.",
+          "kind": "baseline_conflict"
         },
         {
           "fixture": "008_cascade_long_name.sql",
-          "reason": "Requires schema \"some_very_long_schema_name\", which the canonical baseline does not contain, so live PostgreSQL rejects the fixture before any rule can be compared."
+          "reason": "Requires schema \"some_very_long_schema_name\", which the canonical baseline does not contain, so live PostgreSQL rejects the fixture before any rule can be compared.",
+          "kind": "baseline_conflict"
         },
         {
           "fixture": "safe_001_no_cascade.sql",
-          "reason": "PostgreSQL correctly rejects dropping the populated public schema without CASCADE."
+          "reason": "PostgreSQL correctly rejects dropping the populated public schema without CASCADE.",
+          "kind": "expected_pg_rejection"
         },
         {
           "fixture": "safe_002_restrict.sql",
-          "reason": "PostgreSQL correctly rejects dropping the populated public schema with RESTRICT."
+          "reason": "PostgreSQL correctly rejects dropping the populated public schema with RESTRICT.",
+          "kind": "expected_pg_rejection"
         },
         {
           "fixture": "safe_005_drop_if_exists_no_cascade.sql",
-          "reason": "PostgreSQL correctly rejects dropping the populated public schema without CASCADE."
+          "reason": "PostgreSQL correctly rejects dropping the populated public schema without CASCADE.",
+          "kind": "expected_pg_rejection"
         },
         {
           "fixture": "safe_006_create_auth.sql",
-          "reason": "Requires a postgres role, while the differential matrix intentionally runs as its harness-specific safe_migrate role."
+          "reason": "Requires a postgres role, while the differential matrix intentionally runs as its harness-specific safe_migrate role.",
+          "kind": "out_of_scope"
         },
         {
           "fixture": "safe_007_multi_no_cascade.sql",
-          "reason": "PostgreSQL correctly rejects dropping the populated public schema without CASCADE."
+          "reason": "PostgreSQL correctly rejects dropping the populated public schema without CASCADE.",
+          "kind": "expected_pg_rejection"
         },
         {
           "fixture": "safe_008_multi_restrict.sql",
-          "reason": "PostgreSQL correctly rejects dropping the populated public schema with RESTRICT."
+          "reason": "PostgreSQL correctly rejects dropping the populated public schema with RESTRICT.",
+          "kind": "expected_pg_rejection"
         },
         {
           "fixture": "safe_009_drop_quoted_no_cascade.sql",
-          "reason": "Requires a non-harness quoted schema with no normalized topology."
+          "reason": "Requires a non-harness quoted schema with no normalized topology.",
+          "kind": "environment_dependency"
         }
       ],
       "schemas": [
@@ -114,11 +127,13 @@
       "excluded_fixtures": [
         {
           "fixture": "safe_005_create_table.sql",
-          "reason": "The cumulative canonical baseline contains sm_core.t for rule_18 drop/idempotency cases, so PostgreSQL correctly rejects this unqualified duplicate CREATE TABLE."
+          "reason": "The cumulative canonical baseline contains sm_core.t for rule_18 drop/idempotency cases, so PostgreSQL correctly rejects this unqualified duplicate CREATE TABLE.",
+          "kind": "duplicate"
         },
         {
           "fixture": "safe_010_add_column_default.sql",
-          "reason": "The cumulative canonical baseline contains test_table.status for the rule_06 filtered CTAS fixture; added-column defaults remain covered by rules 07 and 23."
+          "reason": "The cumulative canonical baseline contains test_table.status for the rule_06 filtered CTAS fixture; added-column defaults remain covered by rules 07 and 23.",
+          "kind": "baseline_conflict"
         }
       ],
       "schemas": [
@@ -183,31 +198,38 @@
       "excluded_fixtures": [
         {
           "fixture": "003_drop_seq_cascade.sql",
-          "reason": "Requires sequence \"myseq\", which the canonical baseline does not contain, so live PostgreSQL rejects the fixture before any rule can be compared."
+          "reason": "Requires sequence \"myseq\", which the canonical baseline does not contain, so live PostgreSQL rejects the fixture before any rule can be compared.",
+          "kind": "baseline_conflict"
         },
         {
           "fixture": "004_drop_domain_cascade.sql",
-          "reason": "Requires type \"mydomain\", which the canonical baseline does not contain, so live PostgreSQL rejects the fixture before any rule can be compared."
+          "reason": "Requires type \"mydomain\", which the canonical baseline does not contain, so live PostgreSQL rejects the fixture before any rule can be compared.",
+          "kind": "baseline_conflict"
         },
         {
           "fixture": "006_drop_proc_cascade.sql",
-          "reason": "Requires procedure p(), which the canonical baseline does not contain, so live PostgreSQL rejects the fixture before any rule can be compared."
+          "reason": "Requires procedure p(), which the canonical baseline does not contain, so live PostgreSQL rejects the fixture before any rule can be compared.",
+          "kind": "baseline_conflict"
         },
         {
           "fixture": "safe_003_drop_seq.sql",
-          "reason": "Requires sequence \"myseq\", which the canonical baseline does not contain, so live PostgreSQL rejects the fixture before any rule can be compared."
+          "reason": "Requires sequence \"myseq\", which the canonical baseline does not contain, so live PostgreSQL rejects the fixture before any rule can be compared.",
+          "kind": "baseline_conflict"
         },
         {
           "fixture": "safe_004_drop_func.sql",
-          "reason": "PostgreSQL rejects the fixture: cannot drop function f() because other objects depend on it. It cannot execute live, so there is nothing to compare the simulator against."
+          "reason": "PostgreSQL rejects the fixture: cannot drop function f() because other objects depend on it. It cannot execute live, so there is nothing to compare the simulator against.",
+          "kind": "expected_pg_rejection"
         },
         {
           "fixture": "safe_005_drop_proc.sql",
-          "reason": "Requires procedure p(), which the canonical baseline does not contain, so live PostgreSQL rejects the fixture before any rule can be compared."
+          "reason": "Requires procedure p(), which the canonical baseline does not contain, so live PostgreSQL rejects the fixture before any rule can be compared.",
+          "kind": "baseline_conflict"
         },
         {
           "fixture": "safe_007_drop_domain.sql",
-          "reason": "Requires type \"mydomain\", which the canonical baseline does not contain, so live PostgreSQL rejects the fixture before any rule can be compared."
+          "reason": "Requires type \"mydomain\", which the canonical baseline does not contain, so live PostgreSQL rejects the fixture before any rule can be compared.",
+          "kind": "baseline_conflict"
         }
       ],
       "schemas": [
@@ -256,71 +278,88 @@
       "excluded_fixtures": [
         {
           "fixture": "002_cascade_if_exists.sql",
-          "reason": "Duplicates the participating unqualified CASCADE outcome with IF EXISTS."
+          "reason": "Duplicates the participating unqualified CASCADE outcome with IF EXISTS.",
+          "kind": "duplicate"
         },
         {
           "fixture": "003_cascade_quoted.sql",
-          "reason": "Quoted lowercase test_table resolves to the same object and outcome as the participating unqualified fixture."
+          "reason": "Quoted lowercase test_table resolves to the same object and outcome as the participating unqualified fixture.",
+          "kind": "out_of_scope"
         },
         {
           "fixture": "004_cascade_multi.sql",
-          "reason": "Contains the same single DROP TABLE test_table CASCADE statement as the participating fixture."
+          "reason": "Contains the same single DROP TABLE test_table CASCADE statement as the participating fixture.",
+          "kind": "duplicate"
         },
         {
           "fixture": "005_cascade_again.sql",
-          "reason": "Contains the same single DROP TABLE test_table CASCADE statement as the participating fixture."
+          "reason": "Contains the same single DROP TABLE test_table CASCADE statement as the participating fixture.",
+          "kind": "duplicate"
         },
         {
           "fixture": "006_cascade_if_exists_multi.sql",
-          "reason": "Duplicates the participating unqualified CASCADE outcome with IF EXISTS."
+          "reason": "Duplicates the participating unqualified CASCADE outcome with IF EXISTS.",
+          "kind": "duplicate"
         },
         {
           "fixture": "008_cascade_upper.sql",
-          "reason": "Unquoted TEST_TABLE folds to test_table and duplicates the participating unqualified outcome."
+          "reason": "Unquoted TEST_TABLE folds to test_table and duplicates the participating unqualified outcome.",
+          "kind": "duplicate"
         },
         {
           "fixture": "009_cascade_temp.sql",
-          "reason": "Contains the same single DROP TABLE test_table CASCADE statement as the participating fixture."
+          "reason": "Contains the same single DROP TABLE test_table CASCADE statement as the participating fixture.",
+          "kind": "duplicate"
         },
         {
           "fixture": "010_cascade_long_name.sql",
-          "reason": "Contains the same single DROP TABLE test_table CASCADE statement as the participating fixture."
+          "reason": "Contains the same single DROP TABLE test_table CASCADE statement as the participating fixture.",
+          "kind": "duplicate"
         },
         {
           "fixture": "safe_001_no_cascade.sql",
-          "reason": "PostgreSQL rejects dropping public.test_table without CASCADE because the enterprise baseline has dependent foreign keys."
+          "reason": "PostgreSQL rejects dropping public.test_table without CASCADE because the enterprise baseline has dependent foreign keys.",
+          "kind": "baseline_conflict"
         },
         {
           "fixture": "safe_002_restrict.sql",
-          "reason": "PostgreSQL rejects dropping public.test_table with RESTRICT because the enterprise baseline has dependent foreign keys."
+          "reason": "PostgreSQL rejects dropping public.test_table with RESTRICT because the enterprise baseline has dependent foreign keys.",
+          "kind": "baseline_conflict"
         },
         {
           "fixture": "safe_003_alter_table.sql",
-          "reason": "Add-column state is covered by dedicated participating rules and does not exercise cascade behavior."
+          "reason": "Add-column state is covered by dedicated participating rules and does not exercise cascade behavior.",
+          "kind": "out_of_scope"
         },
         {
           "fixture": "safe_004_truncate.sql",
-          "reason": "TRUNCATE changes data rather than normalized schema topology."
+          "reason": "TRUNCATE changes data rather than normalized schema topology.",
+          "kind": "out_of_scope"
         },
         {
           "fixture": "safe_005_drop_if_exists_no_cascade.sql",
-          "reason": "PostgreSQL rejects dropping the existing public.test_table without CASCADE despite IF EXISTS."
+          "reason": "PostgreSQL rejects dropping the existing public.test_table without CASCADE despite IF EXISTS.",
+          "kind": "expected_pg_rejection"
         },
         {
           "fixture": "safe_006_drop_quoted_no_cascade.sql",
-          "reason": "PostgreSQL rejects dropping quoted public.test_table without CASCADE because dependencies exist."
+          "reason": "PostgreSQL rejects dropping quoted public.test_table without CASCADE because dependencies exist.",
+          "kind": "expected_pg_rejection"
         },
         {
           "fixture": "safe_007_drop_multi_no_cascade.sql",
-          "reason": "Requires absent baseline relations t1 and t2."
+          "reason": "Requires absent baseline relations t1 and t2.",
+          "kind": "baseline_conflict"
         },
         {
           "fixture": "safe_009_insert.sql",
-          "reason": "PostgreSQL rejects one value for multi-column public.test_table, and data writes are outside normalized schema state."
+          "reason": "PostgreSQL rejects one value for multi-column public.test_table, and data writes are outside normalized schema state.",
+          "kind": "expected_pg_rejection"
         },
         {
           "fixture": "safe_010_delete.sql",
-          "reason": "DELETE changes data rather than normalized schema topology."
+          "reason": "DELETE changes data rather than normalized schema topology.",
+          "kind": "out_of_scope"
         }
       ],
       "schemas": [
@@ -376,7 +415,8 @@
       "excluded_fixtures": [
         {
           "fixture": "002_rewrite_int_to_text.sql",
-          "reason": "PostgreSQL rejects changing the referenced integer primary key to text while enterprise-baseline integer foreign keys depend on its equality operators."
+          "reason": "PostgreSQL rejects changing the referenced integer primary key to text while enterprise-baseline integer foreign keys depend on its equality operators.",
+          "kind": "baseline_conflict"
         }
       ],
       "schemas": [
@@ -421,31 +461,38 @@
       "excluded_fixtures": [
         {
           "fixture": "001_volatile_random.sql",
-          "reason": "PostgreSQL cannot implicitly coerce random() double precision to integer."
+          "reason": "PostgreSQL cannot implicitly coerce random() double precision to integer.",
+          "kind": "expected_pg_rejection"
         },
         {
           "fixture": "002_volatile_now.sql",
-          "reason": "PostgreSQL cannot implicitly coerce random() double precision to integer."
+          "reason": "PostgreSQL cannot implicitly coerce random() double precision to integer.",
+          "kind": "expected_pg_rejection"
         },
         {
           "fixture": "004_volatile_clock.sql",
-          "reason": "PostgreSQL cannot coerce clock_timestamp() to integer."
+          "reason": "PostgreSQL cannot coerce clock_timestamp() to integer.",
+          "kind": "expected_pg_rejection"
         },
         {
           "fixture": "007_volatile_transaction_timestamp.sql",
-          "reason": "PostgreSQL cannot implicitly coerce random() double precision to integer."
+          "reason": "PostgreSQL cannot implicitly coerce random() double precision to integer.",
+          "kind": "expected_pg_rejection"
         },
         {
           "fixture": "008_volatile_statement_timestamp.sql",
-          "reason": "PostgreSQL cannot implicitly coerce random() double precision to integer."
+          "reason": "PostgreSQL cannot implicitly coerce random() double precision to integer.",
+          "kind": "expected_pg_rejection"
         },
         {
           "fixture": "009_volatile_uuid_generate.sql",
-          "reason": "The local PostgreSQL server does not provide uuid_generate_v4(); enabling uuid-ossp would be an environment-specific side effect."
+          "reason": "The local PostgreSQL server does not provide uuid_generate_v4(); enabling uuid-ossp would be an environment-specific side effect.",
+          "kind": "out_of_scope"
         },
         {
           "fixture": "safe_010_alter_set_default.sql",
-          "reason": "Requires column c in the canonical baseline, which conflicts with enabled add-column fixtures."
+          "reason": "Requires column c in the canonical baseline, which conflicts with enabled add-column fixtures.",
+          "kind": "baseline_conflict"
         }
       ],
       "schemas": [
@@ -485,43 +532,53 @@
       "excluded_fixtures": [
         {
           "fixture": "003_ctas_temp.sql",
-          "reason": "The simulator now places the relation in the session schema, but the harness projection does not include pg_temp, so live PostgreSQL reports it as absent."
+          "reason": "The simulator now places the relation in the session schema, but the harness projection does not include pg_temp, so live PostgreSQL reports it as absent.",
+          "kind": "out_of_scope"
         },
         {
           "fixture": "safe_001_create.sql",
-          "reason": "The cumulative canonical baseline contains sm_core.t for rule_18."
+          "reason": "The cumulative canonical baseline contains sm_core.t for rule_18.",
+          "kind": "baseline_conflict"
         },
         {
           "fixture": "safe_002_create_if_not_exists.sql",
-          "reason": "Already represented by rule_18 and produces no CTAS-specific state."
+          "reason": "Already represented by rule_18 and produces no CTAS-specific state.",
+          "kind": "out_of_scope"
         },
         {
           "fixture": "safe_003_create_temp.sql",
-          "reason": "The session temporary schema is outside the harness projection, so live PostgreSQL reports the relation as absent."
+          "reason": "The session temporary schema is outside the harness projection, so live PostgreSQL reports the relation as absent.",
+          "kind": "out_of_scope"
         },
         {
           "fixture": "safe_004_create_unlogged.sql",
-          "reason": "The cumulative canonical baseline contains sm_core.t for rule_18."
+          "reason": "The cumulative canonical baseline contains sm_core.t for rule_18.",
+          "kind": "baseline_conflict"
         },
         {
           "fixture": "safe_006_create_with_defaults.sql",
-          "reason": "The cumulative canonical baseline contains sm_core.t for rule_18."
+          "reason": "The cumulative canonical baseline contains sm_core.t for rule_18.",
+          "kind": "baseline_conflict"
         },
         {
           "fixture": "safe_007_create_like.sql",
-          "reason": "The cumulative canonical baseline contains sm_core.t for rule_18."
+          "reason": "The cumulative canonical baseline contains sm_core.t for rule_18.",
+          "kind": "baseline_conflict"
         },
         {
           "fixture": "safe_008_create_inherits.sql",
-          "reason": "The cumulative canonical baseline contains sm_core.t and inheritance topology is outside this rule's CTAS scope."
+          "reason": "The cumulative canonical baseline contains sm_core.t and inheritance topology is outside this rule's CTAS scope.",
+          "kind": "baseline_conflict"
         },
         {
           "fixture": "safe_009_create_partition_of.sql",
-          "reason": "public.test_table is not partitioned and PostgreSQL correctly rejects this fixture."
+          "reason": "public.test_table is not partitioned and PostgreSQL correctly rejects this fixture.",
+          "kind": "expected_pg_rejection"
         },
         {
           "fixture": "safe_010_create_with_constraints.sql",
-          "reason": "The cumulative canonical baseline contains sm_core.t for rule_18."
+          "reason": "The cumulative canonical baseline contains sm_core.t for rule_18.",
+          "kind": "baseline_conflict"
         }
       ],
       "schemas": [
@@ -566,71 +623,88 @@
       "excluded_fixtures": [
         {
           "fixture": "002_detach_partition.sql",
-          "reason": "Requires child to start attached, which conflicts with attach fixtures under the per-fixture canonical baseline."
+          "reason": "Requires child to start attached, which conflicts with attach fixtures under the per-fixture canonical baseline.",
+          "kind": "baseline_conflict"
         },
         {
           "fixture": "safe_012_detach_concurrently.sql",
-          "reason": "Requires child to start attached and PostgreSQL rejects DETACH CONCURRENTLY in transaction-like execution contexts."
+          "reason": "Requires child to start attached and PostgreSQL rejects DETACH CONCURRENTLY in transaction-like execution contexts.",
+          "kind": "expected_pg_rejection"
         },
         {
           "fixture": "005_attach_range.sql",
-          "reason": "Requires a RANGE parent and date-key-compatible child instead of the enabled LIST baseline."
+          "reason": "Requires a RANGE parent and date-key-compatible child instead of the enabled LIST baseline.",
+          "kind": "baseline_conflict"
         },
         {
           "fixture": "006_attach_hash.sql",
-          "reason": "Requires a HASH parent and users_0 child instead of the enabled LIST baseline."
+          "reason": "Requires a HASH parent and users_0 child instead of the enabled LIST baseline.",
+          "kind": "baseline_conflict"
         },
         {
           "fixture": "safe_013_detach_finalize.sql",
-          "reason": "Requires a prior concurrent detach pending finalization."
+          "reason": "Requires a prior concurrent detach pending finalization.",
+          "kind": "out_of_scope"
         },
         {
           "fixture": "009_attach_list_string.sql",
-          "reason": "Requires a text-key LIST parent and region_na child instead of the integer-key LIST baseline."
+          "reason": "Requires a text-key LIST parent and region_na child instead of the integer-key LIST baseline.",
+          "kind": "baseline_conflict"
         },
         {
           "fixture": "010_attach_range_int.sql",
-          "reason": "Requires a RANGE parent and logs_old child instead of the enabled LIST baseline."
+          "reason": "Requires a RANGE parent and logs_old child instead of the enabled LIST baseline.",
+          "kind": "baseline_conflict"
         },
         {
           "fixture": "011_detach_weekly.sql",
-          "reason": "Requires child to start attached, which conflicts with attach fixtures under the per-fixture canonical baseline."
+          "reason": "Requires child to start attached, which conflicts with attach fixtures under the per-fixture canonical baseline.",
+          "kind": "baseline_conflict"
         },
         {
           "fixture": "012_attach_range_monthly.sql",
-          "reason": "Requires a RANGE parent and metrics_current child instead of the enabled LIST baseline."
+          "reason": "Requires a RANGE parent and metrics_current child instead of the enabled LIST baseline.",
+          "kind": "baseline_conflict"
         },
         {
           "fixture": "safe_001_create_table.sql",
-          "reason": "The canonical enterprise baseline already contains sm_core.t on the active search path."
+          "reason": "The canonical enterprise baseline already contains sm_core.t on the active search path.",
+          "kind": "baseline_conflict"
         },
         {
           "fixture": "safe_002_add_column.sql",
-          "reason": "Add-column state is covered by dedicated participating rules and does not exercise partition topology."
+          "reason": "Add-column state is covered by dedicated participating rules and does not exercise partition topology.",
+          "kind": "out_of_scope"
         },
         {
           "fixture": "safe_003_drop_column.sql",
-          "reason": "PostgreSQL rejects dropping absent baseline column public.test_table.c."
+          "reason": "PostgreSQL rejects dropping absent baseline column public.test_table.c.",
+          "kind": "baseline_conflict"
         },
         {
           "fixture": "safe_004_rename_column.sql",
-          "reason": "Rename propagation is covered by dedicated participating rules and does not exercise partition topology."
+          "reason": "Rename propagation is covered by dedicated participating rules and does not exercise partition topology.",
+          "kind": "out_of_scope"
         },
         {
           "fixture": "safe_005_set_not_null.sql",
-          "reason": "Nullability state is covered by dedicated participating rules and does not exercise partition topology."
+          "reason": "Nullability state is covered by dedicated participating rules and does not exercise partition topology.",
+          "kind": "out_of_scope"
         },
         {
           "fixture": "safe_006_create_index.sql",
-          "reason": "Index topology is covered by dedicated participating rules and does not exercise partition topology."
+          "reason": "Index topology is covered by dedicated participating rules and does not exercise partition topology.",
+          "kind": "out_of_scope"
         },
         {
           "fixture": "safe_007_truncate.sql",
-          "reason": "TRUNCATE changes data rather than normalized partition topology."
+          "reason": "TRUNCATE changes data rather than normalized partition topology.",
+          "kind": "out_of_scope"
         },
         {
           "fixture": "safe_008_insert.sql",
-          "reason": "PostgreSQL rejects one value for multi-column public.test_table, and data writes are outside normalized schema state."
+          "reason": "PostgreSQL rejects one value for multi-column public.test_table, and data writes are outside normalized schema state.",
+          "kind": "expected_pg_rejection"
         }
       ],
       "schemas": [
@@ -679,27 +753,33 @@
       "excluded_fixtures": [
         {
           "fixture": "009_create_index_tablespace.sql",
-          "reason": "Requires a server-local fastspace tablespace and filesystem location, making it an environment-specific fixture."
+          "reason": "Requires a server-local fastspace tablespace and filesystem location, making it an environment-specific fixture.",
+          "kind": "environment_dependency"
         },
         {
           "fixture": "safe_004_alter_table.sql",
-          "reason": "Column state is outside this rule's index-focused comparison scope."
+          "reason": "Column state is outside this rule's index-focused comparison scope.",
+          "kind": "out_of_scope"
         },
         {
           "fixture": "safe_005_create_table.sql",
-          "reason": "The cumulative canonical baseline contains sm_core.t for rule_18."
+          "reason": "The cumulative canonical baseline contains sm_core.t for rule_18.",
+          "kind": "baseline_conflict"
         },
         {
           "fixture": "safe_006_drop_table.sql",
-          "reason": "PostgreSQL rejects dropping public.test_table without CASCADE because the enterprise baseline has dependent FKs and a trigger."
+          "reason": "PostgreSQL rejects dropping public.test_table without CASCADE because the enterprise baseline has dependent FKs and a trigger.",
+          "kind": "baseline_conflict"
         },
         {
           "fixture": "safe_007_select.sql",
-          "reason": "Data reads do not change normalized schema state."
+          "reason": "Data reads do not change normalized schema state.",
+          "kind": "out_of_scope"
         },
         {
           "fixture": "safe_008_insert.sql",
-          "reason": "Data writes do not change normalized schema state."
+          "reason": "Data writes do not change normalized schema state.",
+          "kind": "out_of_scope"
         }
       ],
       "schemas": [
@@ -756,47 +836,58 @@
       "excluded_fixtures": [
         {
           "fixture": "004_drop_index.sql",
-          "reason": "Requires index i in the canonical baseline, which conflicts with enabled create-index fixtures."
+          "reason": "Requires index i in the canonical baseline, which conflicts with enabled create-index fixtures.",
+          "kind": "baseline_conflict"
         },
         {
           "fixture": "005_drop_sequence.sql",
-          "reason": "Requires sequence \"s\", which the canonical baseline does not contain, so live PostgreSQL rejects the fixture before any rule can be compared."
+          "reason": "Requires sequence \"s\", which the canonical baseline does not contain, so live PostgreSQL rejects the fixture before any rule can be compared.",
+          "kind": "baseline_conflict"
         },
         {
           "fixture": "019_create_extension.sql",
-          "reason": "Missing IF NOT EXISTS; rule diagnostic fixture with no live state comparison."
+          "reason": "Missing IF NOT EXISTS; rule diagnostic fixture with no live state comparison.",
+          "kind": "out_of_scope"
         },
         {
           "fixture": "020_drop_extension.sql",
-          "reason": "Missing IF EXISTS; rule diagnostic fixture with no live state comparison."
+          "reason": "Missing IF EXISTS; rule diagnostic fixture with no live state comparison.",
+          "kind": "out_of_scope"
         },
         {
           "fixture": "009_drop_column.sql",
-          "reason": "Requires column c in the canonical baseline, which conflicts with add-column fixtures."
+          "reason": "Requires column c in the canonical baseline, which conflicts with add-column fixtures.",
+          "kind": "baseline_conflict"
         },
         {
           "fixture": "010_drop_policy.sql",
-          "reason": "Requires policy \"p\" for table \"t\", which the canonical baseline does not contain, so live PostgreSQL rejects the fixture before any rule can be compared."
+          "reason": "Requires policy \"p\" for table \"t\", which the canonical baseline does not contain, so live PostgreSQL rejects the fixture before any rule can be compared.",
+          "kind": "baseline_conflict"
         },
         {
           "fixture": "011_drop_trigger.sql",
-          "reason": "Requires trigger \"trg\" for table \"t\", which the canonical baseline does not contain, so live PostgreSQL rejects the fixture before any rule can be compared."
+          "reason": "Requires trigger \"trg\" for table \"t\", which the canonical baseline does not contain, so live PostgreSQL rejects the fixture before any rule can be compared.",
+          "kind": "baseline_conflict"
         },
         {
           "fixture": "012_drop_domain.sql",
-          "reason": "Requires type \"d\", which the canonical baseline does not contain, so live PostgreSQL rejects the fixture before any rule can be compared."
+          "reason": "Requires type \"d\", which the canonical baseline does not contain, so live PostgreSQL rejects the fixture before any rule can be compared.",
+          "kind": "baseline_conflict"
         },
         {
           "fixture": "017_drop_schema.sql",
-          "reason": "Requires schema \"s_unique\", which the canonical baseline does not contain, so live PostgreSQL rejects the fixture before any rule can be compared."
+          "reason": "Requires schema \"s_unique\", which the canonical baseline does not contain, so live PostgreSQL rejects the fixture before any rule can be compared.",
+          "kind": "baseline_conflict"
         },
         {
           "fixture": "safe_004_drop_index_if_exists.sql",
-          "reason": "Requires index i in the canonical baseline to produce a state change, which conflicts with enabled create-index fixtures."
+          "reason": "Requires index i in the canonical baseline to produce a state change, which conflicts with enabled create-index fixtures.",
+          "kind": "baseline_conflict"
         },
         {
           "fixture": "safe_009_drop_column_if_exists.sql",
-          "reason": "Requires column c in the canonical baseline to produce a state change, which conflicts with add-column fixtures."
+          "reason": "Requires column c in the canonical baseline to produce a state change, which conflicts with add-column fixtures.",
+          "kind": "baseline_conflict"
         }
       ],
       "schemas": [
@@ -842,27 +933,33 @@
       "excluded_fixtures": [
         {
           "fixture": "008_restrictive_to_role.sql",
-          "reason": "Requires server role role_admin, which is absent from the local PostgreSQL environment."
+          "reason": "Requires server role role_admin, which is absent from the local PostgreSQL environment.",
+          "kind": "out_of_scope"
         },
         {
           "fixture": "009_restrictive_multiple_roles.sql",
-          "reason": "Requires server roles admin and manager, which are absent from the local PostgreSQL environment."
+          "reason": "Requires server roles admin and manager, which are absent from the local PostgreSQL environment.",
+          "kind": "out_of_scope"
         },
         {
           "fixture": "012_restrictive_select_tenant.sql",
-          "reason": "PostgreSQL rejects bigint tenant_id = text current_setting(...) without an explicit cast; changing the enterprise tenant key type would be incorrect."
+          "reason": "PostgreSQL rejects bigint tenant_id = text current_setting(...) without an explicit cast; changing the enterprise tenant key type would be incorrect.",
+          "kind": "expected_pg_rejection"
         },
         {
           "fixture": "safe_002_create_table.sql",
-          "reason": "The cumulative canonical baseline contains sm_core.t for rule_18."
+          "reason": "The cumulative canonical baseline contains sm_core.t for rule_18.",
+          "kind": "baseline_conflict"
         },
         {
           "fixture": "safe_003_alter_table.sql",
-          "reason": "This is an unrelated column mutation already covered by rules 07, 08, 23, and 25."
+          "reason": "This is an unrelated column mutation already covered by rules 07, 08, 23, and 25.",
+          "kind": "out_of_scope"
         },
         {
           "fixture": "safe_008_create_index.sql",
-          "reason": "This is an unrelated index mutation already covered by rules 01, 10, 18, and 25."
+          "reason": "This is an unrelated index mutation already covered by rules 01, 10, 18, and 25.",
+          "kind": "out_of_scope"
         }
       ],
       "schemas": [
@@ -901,39 +998,48 @@
       "excluded_fixtures": [
         {
           "fixture": "001_create_table_volatile.sql",
-          "reason": "PostgreSQL cannot coerce random() double precision to a timestamp column default."
+          "reason": "PostgreSQL cannot coerce random() double precision to a timestamp column default.",
+          "kind": "expected_pg_rejection"
         },
         {
           "fixture": "002_add_col_volatile.sql",
-          "reason": "PostgreSQL cannot implicitly coerce random() double precision to an integer column default."
+          "reason": "PostgreSQL cannot implicitly coerce random() double precision to an integer column default.",
+          "kind": "expected_pg_rejection"
         },
         {
           "fixture": "003_set_default_volatile.sql",
-          "reason": "Requires column c in the canonical baseline, which conflicts with enabled add-column fixtures."
+          "reason": "Requires column c in the canonical baseline, which conflicts with enabled add-column fixtures.",
+          "kind": "baseline_conflict"
         },
         {
           "fixture": "006_set_default_volatile_now.sql",
-          "reason": "PostgreSQL cannot coerce random() double precision to the baseline timestamptz column."
+          "reason": "PostgreSQL cannot coerce random() double precision to the baseline timestamptz column.",
+          "kind": "baseline_conflict"
         },
         {
           "fixture": "safe_001_create_table_immutable.sql",
-          "reason": "The cumulative canonical baseline contains sm_core.t for rule_18."
+          "reason": "The cumulative canonical baseline contains sm_core.t for rule_18.",
+          "kind": "baseline_conflict"
         },
         {
           "fixture": "safe_003_set_default_immutable.sql",
-          "reason": "Requires column c in the canonical baseline, which conflicts with enabled add-column fixtures."
+          "reason": "Requires column c in the canonical baseline, which conflicts with enabled add-column fixtures.",
+          "kind": "baseline_conflict"
         },
         {
           "fixture": "safe_005_create_table_immutable_bool.sql",
-          "reason": "The cumulative canonical baseline contains sm_core.t for rule_18."
+          "reason": "The cumulative canonical baseline contains sm_core.t for rule_18.",
+          "kind": "baseline_conflict"
         },
         {
           "fixture": "safe_006_create_table_serial.sql",
-          "reason": "The cumulative canonical baseline contains sm_core.t for rule_18."
+          "reason": "The cumulative canonical baseline contains sm_core.t for rule_18.",
+          "kind": "baseline_conflict"
         },
         {
           "fixture": "safe_008_create_table_default_null.sql",
-          "reason": "The cumulative canonical baseline contains sm_core.t for rule_18."
+          "reason": "The cumulative canonical baseline contains sm_core.t for rule_18.",
+          "kind": "baseline_conflict"
         }
       ],
       "schemas": [
@@ -970,59 +1076,73 @@
       "excluded_fixtures": [
         {
           "fixture": "001_drop_unknown_table.sql",
-          "reason": "PostgreSQL rejects the unknown relation; this is a rule diagnostic case with no resulting live state."
+          "reason": "PostgreSQL rejects the unknown relation; this is a rule diagnostic case with no resulting live state.",
+          "kind": "expected_pg_rejection"
         },
         {
           "fixture": "002_drop_unknown_view.sql",
-          "reason": "PostgreSQL rejects the unknown view; this is a rule diagnostic case with no resulting live state."
+          "reason": "PostgreSQL rejects the unknown view; this is a rule diagnostic case with no resulting live state.",
+          "kind": "expected_pg_rejection"
         },
         {
           "fixture": "003_drop_unknown_seq.sql",
-          "reason": "PostgreSQL rejects the unknown sequence and sequence state is not normalized."
+          "reason": "PostgreSQL rejects the unknown sequence and sequence state is not normalized.",
+          "kind": "expected_pg_rejection"
         },
         {
           "fixture": "004_alter_unknown_table.sql",
-          "reason": "PostgreSQL rejects the unknown relation; this is a rule diagnostic case with no resulting live state."
+          "reason": "PostgreSQL rejects the unknown relation; this is a rule diagnostic case with no resulting live state.",
+          "kind": "expected_pg_rejection"
         },
         {
           "fixture": "005_drop_unknown_func.sql",
-          "reason": "PostgreSQL rejects the unknown function and function state is not normalized."
+          "reason": "PostgreSQL rejects the unknown function and function state is not normalized.",
+          "kind": "expected_pg_rejection"
         },
         {
           "fixture": "006_drop_unknown_index.sql",
-          "reason": "PostgreSQL rejects the unknown index; this is a rule diagnostic case with no resulting live state."
+          "reason": "PostgreSQL rejects the unknown index; this is a rule diagnostic case with no resulting live state.",
+          "kind": "expected_pg_rejection"
         },
         {
           "fixture": "007_drop_unknown_type.sql",
-          "reason": "Requires type \"unknown_type\", which the canonical baseline does not contain, so live PostgreSQL rejects the fixture before any rule can be compared."
+          "reason": "Requires type \"unknown_type\", which the canonical baseline does not contain, so live PostgreSQL rejects the fixture before any rule can be compared.",
+          "kind": "baseline_conflict"
         },
         {
           "fixture": "008_rename_unknown_table.sql",
-          "reason": "PostgreSQL rejects the unknown relation; this is a rule diagnostic case with no resulting live state."
+          "reason": "PostgreSQL rejects the unknown relation; this is a rule diagnostic case with no resulting live state.",
+          "kind": "expected_pg_rejection"
         },
         {
           "fixture": "009_alter_unknown_table_set_default.sql",
-          "reason": "PostgreSQL rejects the unknown relation; this is a rule diagnostic case with no resulting live state."
+          "reason": "PostgreSQL rejects the unknown relation; this is a rule diagnostic case with no resulting live state.",
+          "kind": "expected_pg_rejection"
         },
         {
           "fixture": "010_drop_unknown_extension.sql",
-          "reason": "PostgreSQL rejects the unknown extension; this is a rule diagnostic case with no resulting live state."
+          "reason": "PostgreSQL rejects the unknown extension; this is a rule diagnostic case with no resulting live state.",
+          "kind": "expected_pg_rejection"
         },
         {
           "fixture": "011_alter_unknown_extension.sql",
-          "reason": "PostgreSQL rejects the unknown extension; this is a rule diagnostic case with no resulting live state."
+          "reason": "PostgreSQL rejects the unknown extension; this is a rule diagnostic case with no resulting live state.",
+          "kind": "expected_pg_rejection"
         },
         {
           "fixture": "safe_001_drop_known_table.sql",
-          "reason": "PostgreSQL rejects dropping public.test_table without CASCADE because enterprise baseline dependencies exist."
+          "reason": "PostgreSQL rejects dropping public.test_table without CASCADE because enterprise baseline dependencies exist.",
+          "kind": "baseline_conflict"
         },
         {
           "fixture": "safe_006_select.sql",
-          "reason": "Data reads do not change normalized schema state."
+          "reason": "Data reads do not change normalized schema state.",
+          "kind": "out_of_scope"
         },
         {
           "fixture": "safe_007_insert.sql",
-          "reason": "Data writes do not change normalized schema state."
+          "reason": "Data writes do not change normalized schema state.",
+          "kind": "out_of_scope"
         }
       ],
       "schemas": [
@@ -1078,19 +1198,23 @@
       "excluded_fixtures": [
         {
           "fixture": "safe_001_create_trigger.sql",
-          "reason": "The canonical baseline contains trigger t so drop and table-rename propagation can be validated."
+          "reason": "The canonical baseline contains trigger t so drop and table-rename propagation can be validated.",
+          "kind": "baseline_conflict"
         },
         {
           "fixture": "safe_004_drop_column.sql",
-          "reason": "The canonical baseline intentionally omits column c so safe_003 can validate an independent ADD COLUMN."
+          "reason": "The canonical baseline intentionally omits column c so safe_003 can validate an independent ADD COLUMN.",
+          "kind": "baseline_conflict"
         },
         {
           "fixture": "safe_006_drop_table.sql",
-          "reason": "PostgreSQL correctly rejects DROP TABLE without CASCADE because public.child_table and sm_audit.change_requests depend on public.test_table."
+          "reason": "PostgreSQL correctly rejects DROP TABLE without CASCADE because public.child_table and sm_audit.change_requests depend on public.test_table.",
+          "kind": "expected_pg_rejection"
         },
         {
           "fixture": "safe_008_drop_constraint.sql",
-          "reason": "The canonical primary-key constraint is test_table_pkey, not the fixture-specific pk_id."
+          "reason": "The canonical primary-key constraint is test_table_pkey, not the fixture-specific pk_id.",
+          "kind": "out_of_scope"
         }
       ],
       "schemas": [
@@ -1138,27 +1262,33 @@
       "excluded_fixtures": [
         {
           "fixture": "safe_001_create_func.sql",
-          "reason": "The canonical baseline contains sm_core.f() to exercise volatility changes and trigger-function dependencies."
+          "reason": "The canonical baseline contains sm_core.f() to exercise volatility changes and trigger-function dependencies.",
+          "kind": "baseline_conflict"
         },
         {
           "fixture": "safe_002_create_table.sql",
-          "reason": "The cumulative canonical baseline contains sm_core.t for rule_18."
+          "reason": "The cumulative canonical baseline contains sm_core.t for rule_18.",
+          "kind": "baseline_conflict"
         },
         {
           "fixture": "safe_004_set_schema.sql",
-          "reason": "PostgreSQL correctly rejects moving sm_core.f() to public because public.f() is required by the schema-qualified fixtures."
+          "reason": "PostgreSQL correctly rejects moving sm_core.f() to public because public.f() is required by the schema-qualified fixtures.",
+          "kind": "expected_pg_rejection"
         },
         {
           "fixture": "safe_005_owner_to.sql",
-          "reason": "The local PostgreSQL beta instance has no postgres role; role ownership is outside normalized function state."
+          "reason": "The local PostgreSQL beta instance has no postgres role; role ownership is outside normalized function state.",
+          "kind": "out_of_scope"
         },
         {
           "fixture": "safe_008_drop_func.sql",
-          "reason": "PostgreSQL correctly rejects dropping sm_core.f() because trigger public.t depends on it."
+          "reason": "PostgreSQL correctly rejects dropping sm_core.f() because trigger public.t depends on it.",
+          "kind": "expected_pg_rejection"
         },
         {
           "fixture": "safe_012_alter_func_set_schema_args.sql",
-          "reason": "The fixture targets a non-harness schema named audit; the canonical owned schema is sm_audit."
+          "reason": "The fixture targets a non-harness schema named audit; the canonical owned schema is sm_audit.",
+          "kind": "environment_dependency"
         }
       ],
       "schemas": [
@@ -1210,15 +1340,18 @@
       "excluded_fixtures": [
         {
           "fixture": "007_set_access_method.sql",
-          "reason": "Table access method identity is not synchronized or normalized by the differential harness."
+          "reason": "Table access method identity is not synchronized or normalized by the differential harness.",
+          "kind": "out_of_scope"
         },
         {
           "fixture": "012_domain_validate.sql",
-          "reason": "Requires domain constraint \"chk_email\" which the canonical baseline does not contain, so live PostgreSQL rejects the fixture before any rule can be compared."
+          "reason": "Requires domain constraint \"chk_email\" which the canonical baseline does not contain, so live PostgreSQL rejects the fixture before any rule can be compared.",
+          "kind": "baseline_conflict"
         },
         {
           "fixture": "safe_010_drop_index.sql",
-          "reason": "DROP INDEX IF EXISTS idx is a no-op against the canonical baseline."
+          "reason": "DROP INDEX IF EXISTS idx is a no-op against the canonical baseline.",
+          "kind": "baseline_conflict"
         }
       ],
       "schemas": [
@@ -1326,55 +1459,68 @@
       "excluded_fixtures": [
         {
           "fixture": "001_drop_func.sql",
-          "reason": "PostgreSQL correctly rejects dropping sm_core.f() because trigger public.t depends on it."
+          "reason": "PostgreSQL correctly rejects dropping sm_core.f() because trigger public.t depends on it.",
+          "kind": "expected_pg_rejection"
         },
         {
           "fixture": "002_drop_func_if_exists.sql",
-          "reason": "The fixture does not contain IF EXISTS and PostgreSQL correctly rejects the dependent function drop without CASCADE."
+          "reason": "The fixture does not contain IF EXISTS and PostgreSQL correctly rejects the dependent function drop without CASCADE.",
+          "kind": "expected_pg_rejection"
         },
         {
           "fixture": "004_drop_func_restrict.sql",
-          "reason": "The fixture does not contain RESTRICT and PostgreSQL correctly rejects the dependent function drop without CASCADE."
+          "reason": "The fixture does not contain RESTRICT and PostgreSQL correctly rejects the dependent function drop without CASCADE.",
+          "kind": "expected_pg_rejection"
         },
         {
           "fixture": "010_drop_func_simple.sql",
-          "reason": "PostgreSQL correctly rejects dropping sm_core.f() because trigger public.t depends on it."
+          "reason": "PostgreSQL correctly rejects dropping sm_core.f() because trigger public.t depends on it.",
+          "kind": "expected_pg_rejection"
         },
         {
           "fixture": "011_drop_func_owner.sql",
-          "reason": "PostgreSQL correctly rejects dropping sm_core.f() because trigger public.t depends on it."
+          "reason": "PostgreSQL correctly rejects dropping sm_core.f() because trigger public.t depends on it.",
+          "kind": "expected_pg_rejection"
         },
         {
           "fixture": "safe_001_create_func.sql",
-          "reason": "The canonical baseline contains sm_core.f() for trigger dependency and volatility coverage."
+          "reason": "The canonical baseline contains sm_core.f() for trigger dependency and volatility coverage.",
+          "kind": "baseline_conflict"
         },
         {
           "fixture": "safe_002_create_table.sql",
-          "reason": "The cumulative canonical baseline contains sm_core.t."
+          "reason": "The cumulative canonical baseline contains sm_core.t.",
+          "kind": "baseline_conflict"
         },
         {
           "fixture": "safe_004_create_trigger.sql",
-          "reason": "The canonical baseline already contains trigger public.t using sm_core.f()."
+          "reason": "The canonical baseline already contains trigger public.t using sm_core.f().",
+          "kind": "baseline_conflict"
         },
         {
           "fixture": "safe_007_drop_index.sql",
-          "reason": "PostgreSQL rejects dropping absent index sm_core.i without IF EXISTS."
+          "reason": "PostgreSQL rejects dropping absent index sm_core.i without IF EXISTS.",
+          "kind": "expected_pg_rejection"
         },
         {
           "fixture": "safe_008_select.sql",
-          "reason": "Data reads do not change normalized schema state."
+          "reason": "Data reads do not change normalized schema state.",
+          "kind": "out_of_scope"
         },
         {
           "fixture": "safe_009_insert.sql",
-          "reason": "Data writes do not change normalized schema state."
+          "reason": "Data writes do not change normalized schema state.",
+          "kind": "out_of_scope"
         },
         {
           "fixture": "safe_010_update.sql",
-          "reason": "Data writes do not change normalized schema state."
+          "reason": "Data writes do not change normalized schema state.",
+          "kind": "out_of_scope"
         },
         {
           "fixture": "safe_011_delete.sql",
-          "reason": "Data writes do not change normalized schema state."
+          "reason": "Data writes do not change normalized schema state.",
+          "kind": "out_of_scope"
         }
       ],
       "schemas": [
@@ -1437,31 +1583,38 @@
       "excluded_fixtures": [
         {
           "fixture": "002_add_value_before.sql",
-          "reason": "Fixture assumes label d was committed by an earlier migration, but differential fixtures are intentionally rebuilt from baseline independently."
+          "reason": "Fixture assumes label d was committed by an earlier migration, but differential fixtures are intentionally rebuilt from baseline independently.",
+          "kind": "baseline_conflict"
         },
         {
           "fixture": "003_add_value_after.sql",
-          "reason": "Fixture assumes label e was committed by an earlier migration, but differential fixtures are intentionally rebuilt from baseline independently."
+          "reason": "Fixture assumes label e was committed by an earlier migration, but differential fixtures are intentionally rebuilt from baseline independently.",
+          "kind": "baseline_conflict"
         },
         {
           "fixture": "007_add_value_schema_qualified.sql",
-          "reason": "Fixture targets generic schema my_schema outside the harness-owned sm_* schema boundary."
+          "reason": "Fixture targets generic schema my_schema outside the harness-owned sm_* schema boundary.",
+          "kind": "out_of_scope"
         },
         {
           "fixture": "safe_003_create_table.sql",
-          "reason": "The cumulative canonical baseline already contains sm_core.t."
+          "reason": "The cumulative canonical baseline already contains sm_core.t.",
+          "kind": "baseline_conflict"
         },
         {
           "fixture": "safe_005_create_type.sql",
-          "reason": "The canonical baseline contains sm_core.my_enum as the prerequisite for ALTER TYPE fixtures."
+          "reason": "The canonical baseline contains sm_core.my_enum as the prerequisite for ALTER TYPE fixtures.",
+          "kind": "baseline_conflict"
         },
         {
           "fixture": "safe_007_select.sql",
-          "reason": "Data reads do not change normalized schema state."
+          "reason": "Data reads do not change normalized schema state.",
+          "kind": "out_of_scope"
         },
         {
           "fixture": "safe_009_alter_schema.sql",
-          "reason": "Fixture targets generic schema my_schema outside the harness-owned sm_* schema boundary."
+          "reason": "Fixture targets generic schema my_schema outside the harness-owned sm_* schema boundary.",
+          "kind": "out_of_scope"
         }
       ],
       "schemas": [
@@ -1506,59 +1659,73 @@
       "excluded_fixtures": [
         {
           "fixture": "001_attach_list_to_range.sql",
-          "reason": "The shared public.parent is the canonical LIST parent for rule 12; this fixture's filename assumes a conflicting RANGE baseline."
+          "reason": "The shared public.parent is the canonical LIST parent for rule 12; this fixture's filename assumes a conflicting RANGE baseline.",
+          "kind": "baseline_conflict"
         },
         {
           "fixture": "002_attach_range_to_list.sql",
-          "reason": "PostgreSQL rejects a FROM/TO partition bound for a LIST parent, so no resulting state exists to compare."
+          "reason": "PostgreSQL rejects a FROM/TO partition bound for a LIST parent, so no resulting state exists to compare.",
+          "kind": "expected_pg_rejection"
         },
         {
           "fixture": "003_attach_hash_to_list.sql",
-          "reason": "The shared public.parent is the canonical LIST parent for rule 12 and PostgreSQL rejects a hash bound for it."
+          "reason": "The shared public.parent is the canonical LIST parent for rule 12 and PostgreSQL rejects a hash bound for it.",
+          "kind": "expected_pg_rejection"
         },
         {
           "fixture": "004_attach_range_to_hash.sql",
-          "reason": "PostgreSQL rejects a FROM/TO partition bound for a HASH parent, so no resulting state exists to compare."
+          "reason": "PostgreSQL rejects a FROM/TO partition bound for a HASH parent, so no resulting state exists to compare.",
+          "kind": "expected_pg_rejection"
         },
         {
           "fixture": "005_attach_list_to_hash.sql",
-          "reason": "PostgreSQL rejects an IN partition bound for a HASH parent, so no resulting state exists to compare."
+          "reason": "PostgreSQL rejects an IN partition bound for a HASH parent, so no resulting state exists to compare.",
+          "kind": "expected_pg_rejection"
         },
         {
           "fixture": "006_attach_hash_to_range.sql",
-          "reason": "PostgreSQL rejects a hash partition bound for a RANGE parent, so no resulting state exists to compare."
+          "reason": "PostgreSQL rejects a hash partition bound for a RANGE parent, so no resulting state exists to compare.",
+          "kind": "expected_pg_rejection"
         },
         {
           "fixture": "007_attach_list_string_to_range.sql",
-          "reason": "PostgreSQL rejects an IN partition bound for a RANGE parent, so no resulting state exists to compare."
+          "reason": "PostgreSQL rejects an IN partition bound for a RANGE parent, so no resulting state exists to compare.",
+          "kind": "expected_pg_rejection"
         },
         {
           "fixture": "008_attach_range_to_list_multi.sql",
-          "reason": "PostgreSQL rejects a FROM/TO partition bound for a LIST parent, so no resulting state exists to compare."
+          "reason": "PostgreSQL rejects a FROM/TO partition bound for a LIST parent, so no resulting state exists to compare.",
+          "kind": "expected_pg_rejection"
         },
         {
           "fixture": "009_attach_hash_to_list_modulus.sql",
-          "reason": "PostgreSQL rejects a hash partition bound for a LIST parent, so no resulting state exists to compare."
+          "reason": "PostgreSQL rejects a hash partition bound for a LIST parent, so no resulting state exists to compare.",
+          "kind": "expected_pg_rejection"
         },
         {
           "fixture": "010_attach_list_to_hash_multi.sql",
-          "reason": "PostgreSQL rejects an IN partition bound for a HASH parent, so no resulting state exists to compare."
+          "reason": "PostgreSQL rejects an IN partition bound for a HASH parent, so no resulting state exists to compare.",
+          "kind": "expected_pg_rejection"
         },
         {
           "fixture": "011_attach_hash_to_range_modulus.sql",
-          "reason": "PostgreSQL rejects a hash partition bound for a RANGE parent, so no resulting state exists to compare."
+          "reason": "PostgreSQL rejects a hash partition bound for a RANGE parent, so no resulting state exists to compare.",
+          "kind": "expected_pg_rejection"
         },
         {
           "fixture": "012_attach_range_to_hash_wide.sql",
-          "reason": "PostgreSQL rejects a FROM/TO partition bound for a HASH parent, so no resulting state exists to compare."
+          "reason": "PostgreSQL rejects a FROM/TO partition bound for a HASH parent, so no resulting state exists to compare.",
+          "kind": "expected_pg_rejection"
         },
         {
           "fixture": "safe_002_create_table.sql",
-          "reason": "The cumulative canonical baseline already contains sm_core.t."
+          "reason": "The cumulative canonical baseline already contains sm_core.t.",
+          "kind": "baseline_conflict"
         },
         {
           "fixture": "safe_008_insert.sql",
-          "reason": "Data writes do not change normalized schema state."
+          "reason": "Data writes do not change normalized schema state.",
+          "kind": "out_of_scope"
         }
       ],
       "schemas": [
@@ -1619,23 +1786,28 @@
       "excluded_fixtures": [
         {
           "fixture": "009_grant_select_with_grant_option.sql",
-          "reason": "PostgreSQL rejects GRANT OPTION for PUBLIC (SQLSTATE 0LP01); the fixture is not executable against the live oracle."
+          "reason": "PostgreSQL rejects GRANT OPTION for PUBLIC (SQLSTATE 0LP01); the fixture is not executable against the live oracle.",
+          "kind": "expected_pg_rejection"
         },
         {
           "fixture": "safe_006_grant_select_columns.sql",
-          "reason": "Column-level ACLs live in pg_attribute.attacl and are intentionally distinct from relation ACL state."
+          "reason": "Column-level ACLs live in pg_attribute.attacl and are intentionally distinct from relation ACL state.",
+          "kind": "out_of_scope"
         },
         {
           "fixture": "safe_007_create_table.sql",
-          "reason": "The cumulative canonical baseline already contains sm_core.t."
+          "reason": "The cumulative canonical baseline already contains sm_core.t.",
+          "kind": "baseline_conflict"
         },
         {
           "fixture": "safe_008_grant_usage.sql",
-          "reason": "Schema ACLs are outside the v1 relation-privilege comparison scope."
+          "reason": "Schema ACLs are outside the v1 relation-privilege comparison scope.",
+          "kind": "out_of_scope"
         },
         {
           "fixture": "safe_009_grant_execute.sql",
-          "reason": "Function ACLs are outside the v1 relation-privilege comparison scope."
+          "reason": "Function ACLs are outside the v1 relation-privilege comparison scope.",
+          "kind": "out_of_scope"
         }
       ],
       "schemas": [
@@ -1679,23 +1851,28 @@
       "excluded_fixtures": [
         {
           "fixture": "safe_001_refresh_concurrently.sql",
-          "reason": "Fixture contains SELECT 1 rather than a materialized-view refresh and changes no normalized state."
+          "reason": "Fixture contains SELECT 1 rather than a materialized-view refresh and changes no normalized state.",
+          "kind": "out_of_scope"
         },
         {
           "fixture": "safe_002_create_matview.sql",
-          "reason": "The canonical baseline contains sm_core.mymatview with the unique index required by PostgreSQL for concurrent refresh."
+          "reason": "The canonical baseline contains sm_core.mymatview with the unique index required by PostgreSQL for concurrent refresh.",
+          "kind": "baseline_conflict"
         },
         {
           "fixture": "safe_004_create_table.sql",
-          "reason": "The cumulative canonical baseline already contains sm_core.t."
+          "reason": "The cumulative canonical baseline already contains sm_core.t.",
+          "kind": "baseline_conflict"
         },
         {
           "fixture": "safe_006_insert.sql",
-          "reason": "Data writes are outside the normalized schema-state comparison."
+          "reason": "Data writes are outside the normalized schema-state comparison.",
+          "kind": "out_of_scope"
         },
         {
           "fixture": "safe_008_select.sql",
-          "reason": "Data reads are outside the normalized schema-state comparison."
+          "reason": "Data reads are outside the normalized schema-state comparison.",
+          "kind": "out_of_scope"
         }
       ],
       "schemas": [
@@ -1986,55 +2163,68 @@
       "excluded_fixtures": [
         {
           "fixture": "001_chain.sql",
-          "reason": "PostgreSQL rejects the second incompatible duplicate column definition, leaving no committed resulting state."
+          "reason": "PostgreSQL rejects the second incompatible duplicate column definition, leaving no committed resulting state.",
+          "kind": "duplicate"
         },
         {
           "fixture": "001_conflict.sql",
-          "reason": "PostgreSQL rejects the second incompatible duplicate column definition, leaving no committed resulting state."
+          "reason": "PostgreSQL rejects the second incompatible duplicate column definition, leaving no committed resulting state.",
+          "kind": "duplicate"
         },
         {
           "fixture": "002_chain.sql",
-          "reason": "PostgreSQL rejects the second incompatible duplicate column definition, leaving no committed resulting state."
+          "reason": "PostgreSQL rejects the second incompatible duplicate column definition, leaving no committed resulting state.",
+          "kind": "duplicate"
         },
         {
           "fixture": "002_conflict.sql",
-          "reason": "PostgreSQL rejects the duplicate index name, leaving no committed resulting state."
+          "reason": "PostgreSQL rejects the duplicate index name, leaving no committed resulting state.",
+          "kind": "duplicate"
         },
         {
           "fixture": "003_chain.sql",
-          "reason": "PostgreSQL rejects the second incompatible duplicate column definition, leaving no committed resulting state."
+          "reason": "PostgreSQL rejects the second incompatible duplicate column definition, leaving no committed resulting state.",
+          "kind": "duplicate"
         },
         {
           "fixture": "003_conflict.sql",
-          "reason": "PostgreSQL rejects the duplicate table definition, leaving no committed resulting state."
+          "reason": "PostgreSQL rejects the duplicate table definition, leaving no committed resulting state.",
+          "kind": "duplicate"
         },
         {
           "fixture": "005_conflict.sql",
-          "reason": "Fixture requires a baseline column a while column b must remain absent; that topology conflicts with the shared canonical table shape."
+          "reason": "Fixture requires a baseline column a while column b must remain absent; that topology conflicts with the shared canonical table shape.",
+          "kind": "baseline_conflict"
         },
         {
           "fixture": "006_conflict.sql",
-          "reason": "Fixture requires baseline column c, while participating add-column chains require c to be absent."
+          "reason": "Fixture requires baseline column c, while participating add-column chains require c to be absent.",
+          "kind": "baseline_conflict"
         },
         {
           "fixture": "007_conflict.sql",
-          "reason": "PostgreSQL rejects the second incompatible duplicate column definition, leaving no committed resulting state."
+          "reason": "PostgreSQL rejects the second incompatible duplicate column definition, leaving no committed resulting state.",
+          "kind": "duplicate"
         },
         {
           "fixture": "008_conflict.sql",
-          "reason": "PostgreSQL rejects the second incompatible duplicate column definition, leaving no committed resulting state."
+          "reason": "PostgreSQL rejects the second incompatible duplicate column definition, leaving no committed resulting state.",
+          "kind": "duplicate"
         },
         {
           "fixture": "009_conflict.sql",
-          "reason": "Fixture requires baseline column c, while participating add-column chains require c to be absent."
+          "reason": "Fixture requires baseline column c, while participating add-column chains require c to be absent.",
+          "kind": "baseline_conflict"
         },
         {
           "fixture": "safe_008_insert.sql",
-          "reason": "Data writes are outside the normalized schema-state comparison."
+          "reason": "Data writes are outside the normalized schema-state comparison.",
+          "kind": "out_of_scope"
         },
         {
           "fixture": "safe_009_select.sql",
-          "reason": "Data reads are outside the normalized schema-state comparison."
+          "reason": "Data reads are outside the normalized schema-state comparison.",
+          "kind": "out_of_scope"
         }
       ],
       "schemas": [
@@ -2391,83 +2581,103 @@
       "excluded_fixtures": [
         {
           "fixture": "001_create_concurrently.sql",
-          "reason": "PostgreSQL rejects CREATE INDEX CONCURRENTLY inside the fixture's explicit transaction, leaving no successful resulting state."
+          "reason": "PostgreSQL rejects CREATE INDEX CONCURRENTLY inside the fixture's explicit transaction, leaving no successful resulting state.",
+          "kind": "expected_pg_rejection"
         },
         {
           "fixture": "001_txn.sql",
-          "reason": "PostgreSQL rejects CREATE INDEX CONCURRENTLY inside the fixture's explicit transaction, leaving no successful resulting state."
+          "reason": "PostgreSQL rejects CREATE INDEX CONCURRENTLY inside the fixture's explicit transaction, leaving no successful resulting state.",
+          "kind": "expected_pg_rejection"
         },
         {
           "fixture": "002_drop_concurrently.sql",
-          "reason": "PostgreSQL rejects DROP INDEX CONCURRENTLY inside the fixture's explicit transaction, leaving no successful resulting state."
+          "reason": "PostgreSQL rejects DROP INDEX CONCURRENTLY inside the fixture's explicit transaction, leaving no successful resulting state.",
+          "kind": "expected_pg_rejection"
         },
         {
           "fixture": "003_create_concurrently_unique.sql",
-          "reason": "PostgreSQL rejects CREATE INDEX CONCURRENTLY inside the fixture's explicit transaction, leaving no successful resulting state."
+          "reason": "PostgreSQL rejects CREATE INDEX CONCURRENTLY inside the fixture's explicit transaction, leaving no successful resulting state.",
+          "kind": "expected_pg_rejection"
         },
         {
           "fixture": "004_drop_concurrently_exists.sql",
-          "reason": "PostgreSQL rejects DROP INDEX CONCURRENTLY inside the fixture's explicit transaction, leaving no successful resulting state."
+          "reason": "PostgreSQL rejects DROP INDEX CONCURRENTLY inside the fixture's explicit transaction, leaving no successful resulting state.",
+          "kind": "expected_pg_rejection"
         },
         {
           "fixture": "005_create_concurrently_schema.sql",
-          "reason": "PostgreSQL rejects CREATE INDEX CONCURRENTLY inside the fixture's explicit transaction, leaving no successful resulting state."
+          "reason": "PostgreSQL rejects CREATE INDEX CONCURRENTLY inside the fixture's explicit transaction, leaving no successful resulting state.",
+          "kind": "expected_pg_rejection"
         },
         {
           "fixture": "006_drop_concurrently_schema.sql",
-          "reason": "PostgreSQL rejects DROP INDEX CONCURRENTLY inside the fixture's explicit transaction, leaving no successful resulting state."
+          "reason": "PostgreSQL rejects DROP INDEX CONCURRENTLY inside the fixture's explicit transaction, leaving no successful resulting state.",
+          "kind": "expected_pg_rejection"
         },
         {
           "fixture": "007_create_concurrently_where.sql",
-          "reason": "PostgreSQL rejects CREATE INDEX CONCURRENTLY inside the fixture's explicit transaction, leaving no successful resulting state."
+          "reason": "PostgreSQL rejects CREATE INDEX CONCURRENTLY inside the fixture's explicit transaction, leaving no successful resulting state.",
+          "kind": "expected_pg_rejection"
         },
         {
           "fixture": "008_drop_concurrently_cascade.sql",
-          "reason": "PostgreSQL rejects DROP INDEX CONCURRENTLY inside the fixture's explicit transaction, leaving no successful resulting state."
+          "reason": "PostgreSQL rejects DROP INDEX CONCURRENTLY inside the fixture's explicit transaction, leaving no successful resulting state.",
+          "kind": "expected_pg_rejection"
         },
         {
           "fixture": "009_create_concurrently_include.sql",
-          "reason": "PostgreSQL rejects CREATE INDEX CONCURRENTLY inside the fixture's explicit transaction, leaving no successful resulting state."
+          "reason": "PostgreSQL rejects CREATE INDEX CONCURRENTLY inside the fixture's explicit transaction, leaving no successful resulting state.",
+          "kind": "expected_pg_rejection"
         },
         {
           "fixture": "010_drop_concurrently_restrict.sql",
-          "reason": "PostgreSQL rejects DROP INDEX CONCURRENTLY inside the fixture's explicit transaction, leaving no successful resulting state."
+          "reason": "PostgreSQL rejects DROP INDEX CONCURRENTLY inside the fixture's explicit transaction, leaving no successful resulting state.",
+          "kind": "expected_pg_rejection"
         },
         {
           "fixture": "011_create_concurrently_multi.sql",
-          "reason": "PostgreSQL rejects CREATE INDEX CONCURRENTLY inside the fixture's explicit transaction, leaving no successful resulting state."
+          "reason": "PostgreSQL rejects CREATE INDEX CONCURRENTLY inside the fixture's explicit transaction, leaving no successful resulting state.",
+          "kind": "expected_pg_rejection"
         },
         {
           "fixture": "012_drop_concurrently_public.sql",
-          "reason": "PostgreSQL rejects DROP INDEX CONCURRENTLY inside the fixture's explicit transaction, leaving no successful resulting state."
+          "reason": "PostgreSQL rejects DROP INDEX CONCURRENTLY inside the fixture's explicit transaction, leaving no successful resulting state.",
+          "kind": "expected_pg_rejection"
         },
         {
           "fixture": "013_create_concurrently_covering.sql",
-          "reason": "PostgreSQL rejects CREATE INDEX CONCURRENTLY inside the fixture's explicit transaction, leaving no successful resulting state."
+          "reason": "PostgreSQL rejects CREATE INDEX CONCURRENTLY inside the fixture's explicit transaction, leaving no successful resulting state.",
+          "kind": "expected_pg_rejection"
         },
         {
           "fixture": "safe_002_drop_index.sql",
-          "reason": "Requires a baseline index named i, which conflicts with this rule's participating create-index fixtures."
+          "reason": "Requires a baseline index named i, which conflicts with this rule's participating create-index fixtures.",
+          "kind": "baseline_conflict"
         },
         {
           "fixture": "safe_004_drop_concurrently.sql",
-          "reason": "The absent index makes this IF EXISTS statement a no-op with no differential state."
+          "reason": "The absent index makes this IF EXISTS statement a no-op with no differential state.",
+          "kind": "out_of_scope"
         },
         {
           "fixture": "safe_006_drop_index_cascade.sql",
-          "reason": "Requires a baseline index named i, which conflicts with this rule's participating create-index fixtures."
+          "reason": "Requires a baseline index named i, which conflicts with this rule's participating create-index fixtures.",
+          "kind": "baseline_conflict"
         },
         {
           "fixture": "safe_010_drop_index_schema.sql",
-          "reason": "Requires a baseline index named public.i, which conflicts with this rule's participating create-index fixtures."
+          "reason": "Requires a baseline index named public.i, which conflicts with this rule's participating create-index fixtures.",
+          "kind": "baseline_conflict"
         },
         {
           "fixture": "safe_011_reindex.sql",
-          "reason": "Requires a baseline index named i, which conflicts with this rule's participating create-index fixtures."
+          "reason": "Requires a baseline index named i, which conflicts with this rule's participating create-index fixtures.",
+          "kind": "baseline_conflict"
         },
         {
           "fixture": "safe_012_create_table.sql",
-          "reason": "The canonical enterprise baseline already contains public.test_table."
+          "reason": "The canonical enterprise baseline already contains public.test_table.",
+          "kind": "baseline_conflict"
         }
       ],
       "schemas": [
@@ -2511,19 +2721,23 @@
       "excluded_fixtures": [
         {
           "fixture": "005_vacuum_full_schema.sql",
-          "reason": "Requires absent schema and relation my_schema.test_table; adding a duplicate enterprise table solely for maintenance syntax would not increase normalized state coverage."
+          "reason": "Requires absent schema and relation my_schema.test_table; adding a duplicate enterprise table solely for maintenance syntax would not increase normalized state coverage.",
+          "kind": "duplicate"
         },
         {
           "fixture": "007_vacuum_full_multiple.sql",
-          "reason": "Requires absent relations t1 and t2; equivalent single-table and whole-database maintenance outcomes are participating."
+          "reason": "Requires absent relations t1 and t2; equivalent single-table and whole-database maintenance outcomes are participating.",
+          "kind": "environment_dependency"
         },
         {
           "fixture": "safe_004_create_table.sql",
-          "reason": "The canonical enterprise baseline already contains sm_core.t on the active search path."
+          "reason": "The canonical enterprise baseline already contains sm_core.t on the active search path.",
+          "kind": "baseline_conflict"
         },
         {
           "fixture": "safe_009_vacuum_schema.sql",
-          "reason": "Requires absent schema and relation my_schema.test_table; the public.test_table maintenance control is participating."
+          "reason": "Requires absent schema and relation my_schema.test_table; the public.test_table maintenance control is participating.",
+          "kind": "out_of_scope"
         }
       ],
       "schemas": [
@@ -2576,27 +2790,33 @@
       "excluded_fixtures": [
         {
           "fixture": "002_execute.sql",
-          "reason": "PostgreSQL has no top-level EXECUTE string statement; EXECUTE is valid only in procedural or prepared-statement contexts."
+          "reason": "PostgreSQL has no top-level EXECUTE string statement; EXECUTE is valid only in procedural or prepared-statement contexts.",
+          "kind": "out_of_scope"
         },
         {
           "fixture": "003_prepare_transaction.sql",
-          "reason": "Requires an active transaction and server-level prepared-transaction support, and intentionally leaves connection-level state rather than normalized schema state."
+          "reason": "Requires an active transaction and server-level prepared-transaction support, and intentionally leaves connection-level state rather than normalized schema state.",
+          "kind": "environment_dependency"
         },
         {
           "fixture": "007_execute_format.sql",
-          "reason": "PostgreSQL rejects procedural EXECUTE and PL/pgSQL variables at top level."
+          "reason": "PostgreSQL rejects procedural EXECUTE and PL/pgSQL variables at top level.",
+          "kind": "expected_pg_rejection"
         },
         {
           "fixture": "009_set_constraints_named.sql",
-          "reason": "Requires a constraint named fk_constraint, which is absent from the canonical enterprise baseline."
+          "reason": "Requires a constraint named fk_constraint, which is absent from the canonical enterprise baseline.",
+          "kind": "baseline_conflict"
         },
         {
           "fixture": "safe_012_insert.sql",
-          "reason": "PostgreSQL rejects the single unqualified value because public.test_table has multiple non-generated columns."
+          "reason": "PostgreSQL rejects the single unqualified value because public.test_table has multiple non-generated columns.",
+          "kind": "expected_pg_rejection"
         },
         {
           "fixture": "safe_008_drop_table.sql",
-          "reason": "PostgreSQL rejects dropping public.test_table without CASCADE because the enterprise baseline has cross-table dependencies."
+          "reason": "PostgreSQL rejects dropping public.test_table without CASCADE because the enterprise baseline has cross-table dependencies.",
+          "kind": "baseline_conflict"
         }
       ],
       "schemas": [
@@ -2646,63 +2866,78 @@
       "excluded_fixtures": [
         {
           "fixture": "001_drop_db.sql",
-          "reason": "Database mydb is not harness-owned, DROP DATABASE cannot be rollback-isolated, and database existence is outside normalized schema state."
+          "reason": "Database mydb is not harness-owned, DROP DATABASE cannot be rollback-isolated, and database existence is outside normalized schema state.",
+          "kind": "environment_dependency"
         },
         {
           "fixture": "002_drop_db_if_exists.sql",
-          "reason": "Database mydb is not harness-owned; IF EXISTS does not make destructive execution safe when a local database with that name may exist."
+          "reason": "Database mydb is not harness-owned; IF EXISTS does not make destructive execution safe when a local database with that name may exist.",
+          "kind": "environment_dependency"
         },
         {
           "fixture": "003_drop_db_force.sql",
-          "reason": "Database mydb is not harness-owned and FORCE may terminate unrelated local sessions; this connection-level behavior is intentionally nondifferentiable."
+          "reason": "Database mydb is not harness-owned and FORCE may terminate unrelated local sessions; this connection-level behavior is intentionally nondifferentiable.",
+          "kind": "environment_dependency"
         },
         {
           "fixture": "004_drop_db_force_if_exists.sql",
-          "reason": "Database mydb is not harness-owned and FORCE may terminate unrelated local sessions; IF EXISTS does not make execution safe."
+          "reason": "Database mydb is not harness-owned and FORCE may terminate unrelated local sessions; IF EXISTS does not make execution safe.",
+          "kind": "environment_dependency"
         },
         {
           "fixture": "005_drop_db_quoted.sql",
-          "reason": "Database My-DB is not harness-owned, DROP DATABASE cannot be rollback-isolated, and database existence is outside normalized schema state."
+          "reason": "Database My-DB is not harness-owned, DROP DATABASE cannot be rollback-isolated, and database existence is outside normalized schema state.",
+          "kind": "environment_dependency"
         },
         {
           "fixture": "006_drop_db_quoted_force.sql",
-          "reason": "Database My-DB is not harness-owned and FORCE may terminate unrelated local sessions."
+          "reason": "Database My-DB is not harness-owned and FORCE may terminate unrelated local sessions.",
+          "kind": "environment_dependency"
         },
         {
           "fixture": "007_drop_db_multi_word.sql",
-          "reason": "Database my_database is not harness-owned, DROP DATABASE cannot be rollback-isolated, and database existence is outside normalized schema state."
+          "reason": "Database my_database is not harness-owned, DROP DATABASE cannot be rollback-isolated, and database existence is outside normalized schema state.",
+          "kind": "environment_dependency"
         },
         {
           "fixture": "008_drop_db_temp.sql",
-          "reason": "Database temp_db is not harness-owned, DROP DATABASE cannot be rollback-isolated, and database existence is outside normalized schema state."
+          "reason": "Database temp_db is not harness-owned, DROP DATABASE cannot be rollback-isolated, and database existence is outside normalized schema state.",
+          "kind": "environment_dependency"
         },
         {
           "fixture": "009_drop_db_mixed_case.sql",
-          "reason": "PostgreSQL folds MyDataBase to mydatabase, which is not harness-owned; database existence is outside normalized schema state."
+          "reason": "PostgreSQL folds MyDataBase to mydatabase, which is not harness-owned; database existence is outside normalized schema state.",
+          "kind": "environment_dependency"
         },
         {
           "fixture": "safe_001_create_db.sql",
-          "reason": "CREATE DATABASE cannot run inside rollback isolation and would create non-normalized connection-level state using a non-harness-owned name."
+          "reason": "CREATE DATABASE cannot run inside rollback isolation and would create non-normalized connection-level state using a non-harness-owned name.",
+          "kind": "environment_dependency"
         },
         {
           "fixture": "safe_002_alter_db.sql",
-          "reason": "Requires non-harness-owned database mydb and mutates connection-level state outside normalized schema comparison."
+          "reason": "Requires non-harness-owned database mydb and mutates connection-level state outside normalized schema comparison.",
+          "kind": "environment_dependency"
         },
         {
           "fixture": "safe_003_create_table.sql",
-          "reason": "The canonical enterprise baseline already contains sm_core.t on the active search path."
+          "reason": "The canonical enterprise baseline already contains sm_core.t on the active search path.",
+          "kind": "baseline_conflict"
         },
         {
           "fixture": "safe_006_alter_db_owner.sql",
-          "reason": "Requires non-harness-owned database mydb and role postgres, which is not the local PostgreSQL role used by this beta environment."
+          "reason": "Requires non-harness-owned database mydb and role postgres, which is not the local PostgreSQL role used by this beta environment.",
+          "kind": "environment_dependency"
         },
         {
           "fixture": "safe_007_create_db_options.sql",
-          "reason": "CREATE DATABASE cannot be rollback-isolated, uses a non-harness-owned name, and requests an environment-specific locale."
+          "reason": "CREATE DATABASE cannot be rollback-isolated, uses a non-harness-owned name, and requests an environment-specific locale.",
+          "kind": "environment_dependency"
         },
         {
           "fixture": "safe_008_insert.sql",
-          "reason": "PostgreSQL rejects one value for baseline sm_core.t because it has two non-generated columns."
+          "reason": "PostgreSQL rejects one value for baseline sm_core.t because it has two non-generated columns.",
+          "kind": "baseline_conflict"
         }
       ],
       "schemas": [
@@ -2874,14 +3109,11 @@
     },
     {
       "rule_dir": "rule_33_set-storage-lock",
-      "enabled": false,
-      "fixtures": [],
-      "excluded_fixtures": [
-        {
-          "fixture": "001_set_storage.sql",
-          "reason": "Column storage strategy is not synchronized or normalized by the differential harness."
-        }
+      "enabled": true,
+      "fixtures": [
+        "001_set_storage.sql"
       ],
+      "excluded_fixtures": [],
       "schemas": [
         "public",
         "sm_identity",
@@ -2962,7 +3194,8 @@
       "excluded_fixtures": [
         {
           "fixture": "001_explicit_access_exclusive.sql",
-          "reason": "LOCK TABLE acquires a transient lock and does not alter persistent catalog state."
+          "reason": "LOCK TABLE acquires a transient lock and does not alter persistent catalog state.",
+          "kind": "out_of_scope"
         }
       ]
     },
@@ -3042,15 +3275,18 @@
       "excluded_fixtures": [
         {
           "fixture": "001_update_without_where.sql",
-          "reason": "DML statement verified by live_dml_oracle EXPLAIN parity; does not mutate catalog state."
+          "reason": "DML statement verified by live_dml_oracle EXPLAIN parity; does not mutate catalog state.",
+          "kind": "out_of_scope"
         },
         {
           "fixture": "002_delete_without_where.sql",
-          "reason": "DML statement verified by live_dml_oracle EXPLAIN parity; does not mutate catalog state."
+          "reason": "DML statement verified by live_dml_oracle EXPLAIN parity; does not mutate catalog state.",
+          "kind": "out_of_scope"
         },
         {
           "fixture": "safe_001_pk_point_update.sql",
-          "reason": "DML statement verified by live_dml_oracle EXPLAIN parity; does not mutate catalog state."
+          "reason": "DML statement verified by live_dml_oracle EXPLAIN parity; does not mutate catalog state.",
+          "kind": "out_of_scope"
         }
       ]
     },
@@ -3078,11 +3314,13 @@
       "excluded_fixtures": [
         {
           "fixture": "001_update_unindexed_col.sql",
-          "reason": "DML scan plan verified by live_dml_oracle EXPLAIN parity; does not mutate catalog state."
+          "reason": "DML scan plan verified by live_dml_oracle EXPLAIN parity; does not mutate catalog state.",
+          "kind": "out_of_scope"
         },
         {
           "fixture": "safe_001_update_indexed_col.sql",
-          "reason": "DML scan plan verified by live_dml_oracle EXPLAIN parity; does not mutate catalog state."
+          "reason": "DML scan plan verified by live_dml_oracle EXPLAIN parity; does not mutate catalog state.",
+          "kind": "out_of_scope"
         }
       ]
     },
@@ -3110,11 +3348,13 @@
       "excluded_fixtures": [
         {
           "fixture": "001_delete_parent_unindexed_fk.sql",
-          "reason": "FK cascade scan verified by live_dml_oracle EXPLAIN parity; does not mutate catalog state."
+          "reason": "FK cascade scan verified by live_dml_oracle EXPLAIN parity; does not mutate catalog state.",
+          "kind": "out_of_scope"
         },
         {
           "fixture": "safe_001_delete_leaf_table.sql",
-          "reason": "DML statement does not mutate catalog state."
+          "reason": "DML statement does not mutate catalog state.",
+          "kind": "out_of_scope"
         }
       ]
     },
@@ -3142,11 +3382,13 @@
       "excluded_fixtures": [
         {
           "fixture": "001_delete_cascades_to_large_child.sql",
-          "reason": "Cascading delete blast radius verified by live_dml_oracle; does not mutate catalog state."
+          "reason": "Cascading delete blast radius verified by live_dml_oracle; does not mutate catalog state.",
+          "kind": "out_of_scope"
         },
         {
           "fixture": "safe_001_delete_leaf_table.sql",
-          "reason": "DML statement does not mutate catalog state."
+          "reason": "DML statement does not mutate catalog state.",
+          "kind": "out_of_scope"
         }
       ]
     },
@@ -3176,7 +3418,8 @@
       "excluded_fixtures": [
         {
           "fixture": "safe_001_dml_only.sql",
-          "reason": "DML statement does not mutate catalog state."
+          "reason": "DML statement does not mutate catalog state.",
+          "kind": "out_of_scope"
         }
       ]
     },
@@ -3206,7 +3449,8 @@
       "excluded_fixtures": [
         {
           "fixture": "001_alter_then_pg_sleep.sql",
-          "reason": "Calls pg_sleep(1) inside transaction; sleep latency does not alter catalog state."
+          "reason": "Calls pg_sleep(1) inside transaction; sleep latency does not alter catalog state.",
+          "kind": "out_of_scope"
         }
       ]
     },
@@ -3314,7 +3558,8 @@
       "excluded_fixtures": [
         {
           "fixture": "001_drop_row_filter_column.sql",
-          "reason": "Dropping a row-filter column on PG 15+ is verified in live_cdc_oracle against live PG SQLSTATEs."
+          "reason": "Dropping a row-filter column on PG 15+ is verified in live_cdc_oracle against live PG SQLSTATEs.",
+          "kind": "out_of_scope"
         }
       ],
       "fixture_min_pg_version": {
@@ -3347,7 +3592,8 @@
       "excluded_fixtures": [
         {
           "fixture": "001_pub_col_list_omits_pk.sql",
-          "reason": "PG 15+ publication column list mismatch is verified in live_cdc_oracle with runtime UPDATE SQLSTATE 42P10."
+          "reason": "PG 15+ publication column list mismatch is verified in live_cdc_oracle with runtime UPDATE SQLSTATE 42P10.",
+          "kind": "out_of_scope"
         }
       ],
       "fixture_min_pg_version": {
@@ -3404,11 +3650,13 @@
       "excluded_fixtures": [
         {
           "fixture": "001_create_sub_in_tx.sql",
-          "reason": "CREATE SUBSCRIPTION inside tx SQLSTATE 25001 is verified live in live_cdc_oracle."
+          "reason": "CREATE SUBSCRIPTION inside tx SQLSTATE 25001 is verified live in live_cdc_oracle.",
+          "kind": "environment_dependency"
         },
         {
           "fixture": "safe_001_create_sub_outside_tx.sql",
-          "reason": "Disconnected subscription round-trip is verified in live_catalog_sync."
+          "reason": "Disconnected subscription round-trip is verified in live_catalog_sync.",
+          "kind": "environment_dependency"
         }
       ]
     },
@@ -3438,7 +3686,8 @@
       "excluded_fixtures": [
         {
           "fixture": "001_drop_pub_with_sub.sql",
-          "reason": "Active logical slot / subscription teardown is verified live in live_cdc_oracle."
+          "reason": "Active logical slot / subscription teardown is verified live in live_cdc_oracle.",
+          "kind": "environment_dependency"
         }
       ]
     },

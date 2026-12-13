@@ -129,7 +129,6 @@ struct ExpectedLiveError {
 
 #[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
-#[allow(dead_code)]
 enum ExclusionKind {
     ExpectedPgRejection,
     OutOfScope,
@@ -143,9 +142,7 @@ enum ExclusionKind {
 struct FixtureExclusion {
     fixture: String,
     reason: String,
-    #[serde(default)]
-    #[allow(dead_code)]
-    kind: Option<ExclusionKind>,
+    kind: ExclusionKind,
 }
 
 /// Verifies inline `-- expect:` and `-- forbid:` rule directives against the live-synced
@@ -365,6 +362,7 @@ struct NormalizedIndex {
     has_expression_keys: bool,
     has_predicate: bool,
     is_unique: bool,
+    is_replica_identity: bool,
     nulls_not_distinct: Option<bool>,
     is_immediate: bool,
     is_valid: bool,
@@ -1738,6 +1736,32 @@ fn validate_manifest(manifest: &DifferentialManifest, path: &Path) {
             "differential manifest mismatch for {}: unlisted={unlisted:?}, missing={missing:?}",
             rule.rule_dir
         );
+
+        for exclusion in &rule.excluded_fixtures {
+            // Exercise ExclusionKind so every variant stays auditable and typed.
+            let _kind: ExclusionKind = exclusion.kind;
+        }
+        for fixture in &rule.fixtures {
+            let fixture_path = rule_dir.join(fixture);
+            let sql = fs::read_to_string(&fixture_path).unwrap_or_else(|e| {
+                panic!(
+                    "failed to read included fixture {}: {e}",
+                    fixture_path.display()
+                )
+            });
+            let statements = split_fixture_statements(&sql).unwrap_or_else(|e| {
+                panic!(
+                    "failed to split included fixture {}/{}: {e}",
+                    rule.rule_dir, fixture
+                )
+            });
+            assert!(
+                !statements.is_empty(),
+                "included differential fixture {}/{} produced zero SQL statements",
+                rule.rule_dir,
+                fixture
+            );
+        }
     }
 
     assert_eq!(
@@ -2165,23 +2189,55 @@ fn mr_sync_equivalence_matches_live_postgresql_catalog() {
         .expect("parse server_version_num");
 
     let schema = "sm_mr_sync_equiv";
+    let schema_b = "sm_mr_sync_equiv_b";
     let pub_name = "sm_mr_sync_pub";
-    let cleanup = |c: &mut Client| {
-        let _ = c.batch_execute(&format!(
-            "DROP PUBLICATION IF EXISTS {pub_name};
-             DROP CAST IF EXISTS ({schema}.mr_src AS {schema}.mr_dst);
-             DROP SCHEMA IF EXISTS {schema} CASCADE;"
-        ));
+    let role_name = "sm_mr_sync_role";
+    struct MrCleanupGuard<'a> {
+        client: &'a mut Client,
+        schema: &'static str,
+        schema_b: &'static str,
+        pub_name: &'static str,
+        role_name: &'static str,
+    }
+    impl Drop for MrCleanupGuard<'_> {
+        fn drop(&mut self) {
+            let _ = self.client.batch_execute(&format!(
+                "DROP PUBLICATION IF EXISTS {};
+                 DROP CAST IF EXISTS ({}.mr_src AS {}.mr_dst);
+                 DROP SCHEMA IF EXISTS {} CASCADE;
+                 DROP SCHEMA IF EXISTS {} CASCADE;
+                 DROP ROLE IF EXISTS {};",
+                self.pub_name, self.schema, self.schema, self.schema_b, self.schema, self.role_name
+            ));
+        }
+    }
+    let cleanup = MrCleanupGuard {
+        client: &mut client,
+        schema,
+        schema_b,
+        pub_name,
+        role_name,
     };
-    cleanup(&mut client);
+    let _ = cleanup.client.batch_execute(&format!(
+        "DROP PUBLICATION IF EXISTS {pub_name};
+         DROP CAST IF EXISTS ({schema}.mr_src AS {schema}.mr_dst);
+         DROP SCHEMA IF EXISTS {schema_b} CASCADE;
+         DROP SCHEMA IF EXISTS {schema} CASCADE;
+         DROP ROLE IF EXISTS {role_name};"
+    ));
 
-    client
-        .batch_execute(&format!("CREATE SCHEMA {schema};"))
-        .expect("create MR schema");
+    cleanup
+        .client
+        .batch_execute(&format!(
+            "CREATE SCHEMA {schema};
+             CREATE SCHEMA {schema_b};"
+        ))
+        .expect("create MR schemas");
 
+    let schema_scope = vec![schema.to_string(), schema_b.to_string()];
     let sync_schema = |url: &str| -> DbCache {
         let f = tempfile::NamedTempFile::new().expect("temp cache file");
-        sync_cache_with_database_url(f.path(), Some(&[schema.to_string()]), false, url)
+        sync_cache_with_database_url(f.path(), Some(&schema_scope), false, url)
             .expect("sync_cache_with_database_url");
         let raw = std::fs::read(f.path()).expect("read synced cache");
         let bytes = zstd::stream::decode_all(raw.as_slice()).expect("decompress cache");
@@ -2196,12 +2252,13 @@ fn mr_sync_equivalence_matches_live_postgresql_catalog() {
     let baseline = sync_schema(&database_url);
 
     let pub_ddl = if pg_ver >= 150_000 {
-        format!("CREATE PUBLICATION {pub_name} FOR TABLE {schema}.items (id, name);")
+        format!("CREATE PUBLICATION {pub_name} FOR TABLE ONLY {schema}.items (id, name);")
     } else {
-        format!("CREATE PUBLICATION {pub_name} FOR TABLE {schema}.items;")
+        format!("CREATE PUBLICATION {pub_name} FOR TABLE ONLY {schema}.items;")
     };
     let migration_sql = format!(
-        "CREATE TYPE {schema}.mr_src AS (v int);
+        "CREATE ROLE {role_name} NOLOGIN;
+         CREATE TYPE {schema}.mr_src AS (v int);
          CREATE TYPE {schema}.mr_dst AS (v int);
          CREATE CAST ({schema}.mr_src AS {schema}.mr_dst) WITH INOUT AS ASSIGNMENT;
          CREATE TABLE {schema}.items (
@@ -2209,13 +2266,19 @@ fn mr_sync_equivalence_matches_live_postgresql_catalog() {
              name text NOT NULL,
              note text
          );
+         ALTER TABLE {schema}.items ENABLE ROW LEVEL SECURITY;
+         CREATE POLICY items_sel_pol ON {schema}.items FOR SELECT TO {role_name} USING (id > 0);
+         CREATE TABLE {schema_b}.child_items (
+             extra text
+         ) INHERITS ({schema}.items);
          CREATE UNIQUE INDEX items_name_uidx ON {schema}.items (name);
          ALTER TABLE {schema}.items REPLICA IDENTITY USING INDEX items_name_uidx;
          CREATE STATISTICS {schema}.items_stats (dependencies) ON id, name FROM {schema}.items;
          {pub_ddl}"
     );
 
-    client
+    cleanup
+        .client
         .batch_execute(&migration_sql)
         .expect("apply MR-Sync-Equivalence DDL on live PG");
     let engine = SafeMigrateEngine::new(crate::api::Config::default());
@@ -2229,13 +2292,14 @@ fn mr_sync_equivalence_matches_live_postgresql_catalog() {
         ComparisonScope::Columns,
         ComparisonScope::Indexes,
         ComparisonScope::Constraints,
+        ComparisonScope::Policies,
+        ComparisonScope::Roles,
         ComparisonScope::Types,
         ComparisonScope::Publications,
         ComparisonScope::ExtendedStatistics,
         ComparisonScope::Casts,
     ];
-    let schema_scope = vec![schema.to_string()];
-    let live_norm = snapshot::snapshot_live_state(&mut client, &schema_scope, &scopes, false)
+    let live_norm = snapshot::snapshot_live_state(cleanup.client, &schema_scope, &scopes, false)
         .expect("snapshot live PG state");
     let sim_norm = snapshot::snapshot_simulator_state(&sim_state, &schema_scope, &scopes);
     let mismatches = snapshot::compare_states(
@@ -2245,7 +2309,7 @@ fn mr_sync_equivalence_matches_live_postgresql_catalog() {
         &live_norm,
         &sim_norm,
     );
-    cleanup(&mut client);
+    drop(cleanup);
     assert!(
         mismatches.is_empty(),
         "MR-Sync-Equivalence mismatches on PG {pg_ver}: {mismatches:#?}"

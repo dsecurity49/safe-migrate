@@ -219,6 +219,20 @@ fn cdc_publisher_rules_match_live_postgresql_sqlstates_and_catalog() {
             .any(|s| s.slot_name == SLOT && s.plugin == "pgoutput"),
         "synced V13 cache must contain the live pgoutput logical replication slot"
     );
+    if pg_ver >= 180_000 {
+        let gen_pub = baseline
+            .publications
+            .get("sm_cdc_pub_gen")
+            .expect("PG 18 synced cache must contain sm_cdc_pub_gen");
+        assert!(
+            gen_pub
+                .params
+                .iter()
+                .any(|p| p.name == "publish_generated_columns"),
+            "PG 18 sm_cdc_pub_gen must sync publish_generated_columns param: {:?}",
+            gen_pub.params
+        );
+    }
 
     let engine = SafeMigrateEngine::new(Config::default());
     let analyze_rules = |sql: &str| -> Vec<String> {
@@ -247,9 +261,31 @@ fn cdc_publisher_rules_match_live_postgresql_sqlstates_and_catalog() {
         assert_eq!(
             err.as_db_error().map(|e| e.code().code()),
             Some("55000"),
-            "expected SQLSTATE 55000 for published table without replica identity"
+            "expected SQLSTATE 55000 for UPDATE on published table without replica identity"
         );
-        tx.rollback().expect("rollback no-pk probe");
+        tx.rollback().expect("rollback no-pk UPDATE probe");
+
+        // DELETE also fails with SQLSTATE 55000 on published table without replica identity.
+        let mut tx_del = cleanup
+            .client
+            .transaction()
+            .expect("begin no-pk DELETE probe");
+        tx_del
+            .batch_execute(&format!(
+                "ALTER PUBLICATION sm_cdc_pub_main ADD TABLE {SCHEMA}.no_pk_events;"
+            ))
+            .expect("add no_pk_events to publication for DELETE");
+        let del_err = tx_del
+            .batch_execute(&format!(
+                "DELETE FROM {SCHEMA}.no_pk_events WHERE payload = 'seed_row';"
+            ))
+            .expect_err("PG must reject DELETE on published table without replica identity");
+        assert_eq!(
+            del_err.as_db_error().map(|e| e.code().code()),
+            Some("55000"),
+            "expected SQLSTATE 55000 for DELETE on published table without replica identity"
+        );
+        tx_del.rollback().expect("rollback no-pk DELETE probe");
 
         let rules = analyze_rules(&format!(
             "ALTER PUBLICATION sm_cdc_pub_main ADD TABLE {SCHEMA}.no_pk_events;"
@@ -284,6 +320,58 @@ fn cdc_publisher_rules_match_live_postgresql_sqlstates_and_catalog() {
             "expected SQLSTATE {expected_downgrade_sqlstate} after REPLICA IDENTITY NOTHING"
         );
         tx.rollback().expect("rollback downgrade probe");
+
+        // ON CONFLICT DO UPDATE also fails on a published table with REPLICA IDENTITY NOTHING.
+        let mut tx_upsert = cleanup
+            .client
+            .transaction()
+            .expect("begin upsert downgrade probe");
+        tx_upsert
+            .batch_execute(&format!(
+                "ALTER TABLE {SCHEMA}.orders REPLICA IDENTITY NOTHING;"
+            ))
+            .expect("set replica identity nothing for upsert");
+        let upsert_err = tx_upsert
+            .batch_execute(&format!(
+                "INSERT INTO {SCHEMA}.orders (id, tenant_id, note) VALUES (1, 1, 'upsert')
+                 ON CONFLICT (id) DO UPDATE SET note = EXCLUDED.note;"
+            ))
+            .expect_err("PG must reject ON CONFLICT DO UPDATE after REPLICA IDENTITY NOTHING");
+        assert_eq!(
+            upsert_err.as_db_error().map(|e| e.code().code()),
+            Some(expected_downgrade_sqlstate),
+            "expected SQLSTATE {expected_downgrade_sqlstate} for ON CONFLICT DO UPDATE"
+        );
+        tx_upsert
+            .rollback()
+            .expect("rollback upsert downgrade probe");
+
+        // PG 15+ MERGE UPDATE also fails on a published table with REPLICA IDENTITY NOTHING.
+        if pg_ver >= 150_000 {
+            let mut tx_merge = cleanup
+                .client
+                .transaction()
+                .expect("begin MERGE downgrade probe");
+            tx_merge
+                .batch_execute(&format!(
+                    "ALTER TABLE {SCHEMA}.orders REPLICA IDENTITY NOTHING;"
+                ))
+                .expect("set replica identity nothing for MERGE");
+            let merge_err = tx_merge
+                .batch_execute(&format!(
+                    "MERGE INTO {SCHEMA}.orders AS t
+                     USING (VALUES (1, 'merged')) AS s(id, note)
+                     ON t.id = s.id
+                     WHEN MATCHED THEN UPDATE SET note = s.note;"
+                ))
+                .expect_err("PG 15+ must reject MERGE UPDATE after REPLICA IDENTITY NOTHING");
+            assert_eq!(
+                merge_err.as_db_error().map(|e| e.code().code()),
+                Some(expected_downgrade_sqlstate),
+                "expected SQLSTATE {expected_downgrade_sqlstate} for MERGE UPDATE"
+            );
+            tx_merge.rollback().expect("rollback MERGE downgrade probe");
+        }
 
         let rules = analyze_rules(&format!(
             "ALTER TABLE {SCHEMA}.orders REPLICA IDENTITY NOTHING;"
@@ -337,6 +425,57 @@ fn cdc_publisher_rules_match_live_postgresql_sqlstates_and_catalog() {
             "expected replica-identity-column-mismatch, got: {rules_col:?}"
         );
 
+        // Live PG 15+ rejects DROP COLUMN referenced by a publication row filter without CASCADE (2BP01).
+        {
+            let mut tx_rf = cleanup
+                .client
+                .transaction()
+                .expect("begin row-filter DROP COLUMN probe");
+            let rf_err = tx_rf
+                .batch_execute(&format!(
+                    "ALTER TABLE {SCHEMA}.orders DROP COLUMN tenant_id;"
+                ))
+                .expect_err("PG 15+ must reject DROP COLUMN referenced by publication row filter");
+            assert_eq!(
+                rf_err.as_db_error().map(|e| e.code().code()),
+                Some("2BP01"),
+                "expected SQLSTATE 2BP01 for DROP COLUMN referenced by publication row filter"
+            );
+            tx_rf
+                .rollback()
+                .expect("rollback row-filter DROP COLUMN probe");
+
+            // With CASCADE, PG drops the column and evicts the publication membership/filter.
+            let mut tx_rf_cas = cleanup
+                .client
+                .transaction()
+                .expect("begin row-filter CASCADE probe");
+            tx_rf_cas
+                .batch_execute(&format!(
+                    "ALTER TABLE {SCHEMA}.orders DROP COLUMN tenant_id CASCADE;"
+                ))
+                .expect("DROP COLUMN CASCADE must succeed");
+            let remaining_filter: Option<String> = tx_rf_cas
+                .query_opt(
+                    &format!(
+                        "SELECT rowfilter FROM pg_publication_tables
+                         WHERE pubname = 'sm_cdc_pub_filter'
+                           AND schemaname = '{SCHEMA}'
+                           AND tablename = 'orders'"
+                    ),
+                    &[],
+                )
+                .expect("query pg_publication_tables after CASCADE")
+                .and_then(|row| row.get::<_, Option<String>>(0));
+            assert!(
+                remaining_filter.is_none(),
+                "DROP COLUMN CASCADE must evict row filter from pg_publication_tables, got: {remaining_filter:?}"
+            );
+            tx_rf_cas
+                .rollback()
+                .expect("rollback row-filter CASCADE probe");
+        }
+
         let rules_rf = analyze_rules(&format!(
             "ALTER TABLE {SCHEMA}.orders DROP COLUMN tenant_id;"
         ));
@@ -346,6 +485,49 @@ fn cdc_publisher_rules_match_live_postgresql_sqlstates_and_catalog() {
                 .any(|r| r == "publication-row-filter-eviction"),
             "expected publication-row-filter-eviction, got: {rules_rf:?}"
         );
+    }
+
+    // 5b. Stale REPLICA IDENTITY USING INDEX after DROP INDEX: PG leaves relreplident='i' with
+    //     no valid replica identity index and rejects subsequent UPDATEs with SQLSTATE 55000/42P10.
+    {
+        let mut tx_stale = cleanup
+            .client
+            .transaction()
+            .expect("begin stale relreplident probe");
+        tx_stale
+            .batch_execute(&format!(
+                "CREATE UNIQUE INDEX orders_note_uidx ON {SCHEMA}.orders (note);
+                 ALTER TABLE {SCHEMA}.orders REPLICA IDENTITY USING INDEX orders_note_uidx;
+                 DROP INDEX {SCHEMA}.orders_note_uidx;"
+            ))
+            .expect("create, bind, and drop replica identity index");
+        let replident: i8 = tx_stale
+            .query_one(
+                &format!(
+                    "SELECT relreplident FROM pg_class WHERE oid = '{SCHEMA}.orders'::regclass"
+                ),
+                &[],
+            )
+            .expect("read relreplident")
+            .get(0);
+        assert_eq!(
+            replident as u8 as char, 'i',
+            "PG leaves relreplident = 'i' after dropping the replica identity index"
+        );
+        let stale_err = tx_stale
+            .batch_execute(&format!(
+                "UPDATE {SCHEMA}.orders SET note = 'after_drop' WHERE id = 1;"
+            ))
+            .expect_err("PG must reject UPDATE after dropping replica identity index");
+        let expected_stale = if pg_ver >= 150_000 { "42P10" } else { "55000" };
+        assert_eq!(
+            stale_err.as_db_error().map(|e| e.code().code()),
+            Some(expected_stale),
+            "expected SQLSTATE {expected_stale} after dropping replica identity index"
+        );
+        tx_stale
+            .rollback()
+            .expect("rollback stale relreplident probe");
     }
 
     // 6. unbounded-replica-identity-full on large published table (15,000 rows).
@@ -447,6 +629,29 @@ fn restricted_role_sync_degrades_gracefully_without_crashing() {
     let port = parsed.get_ports().first().copied().unwrap_or(5432);
     let restricted_url = format!("postgres://{ROLE}:sm_restricted_pw@{host}:{port}/safe_migrate");
 
+    struct SlotRevokeGuard<'a> {
+        client: &'a mut postgres::Client,
+    }
+    impl Drop for SlotRevokeGuard<'_> {
+        fn drop(&mut self) {
+            let _ = self.client.batch_execute(
+                "GRANT SELECT ON pg_catalog.pg_replication_slots TO PUBLIC;
+                 DROP PUBLICATION IF EXISTS sm_cdc_restricted_pub;",
+            );
+        }
+    }
+    cleanup
+        .client
+        .batch_execute(&format!(
+            "DROP PUBLICATION IF EXISTS sm_cdc_restricted_pub;
+             CREATE PUBLICATION sm_cdc_restricted_pub FOR TABLE {SCHEMA}.items;
+             REVOKE SELECT ON pg_catalog.pg_replication_slots FROM PUBLIC;"
+        ))
+        .expect("revoke pg_replication_slots SELECT from PUBLIC");
+    let _revoke_guard = SlotRevokeGuard {
+        client: cleanup.client,
+    };
+
     let cache = sync_v13_cache(&restricted_url, &[SCHEMA.to_string()]);
     assert!(
         cache
@@ -455,5 +660,23 @@ fn restricted_role_sync_degrades_gracefully_without_crashing() {
                 SCHEMA, "items"
             )),
         "restricted role must still sync accessible schema relations cleanly"
+    );
+    assert_eq!(
+        cache.capability_bits & CAPABILITY_LOGICAL_SLOTS,
+        0,
+        "restricted role without pg_replication_slots access must clear CAPABILITY_LOGICAL_SLOTS"
+    );
+    let engine = SafeMigrateEngine::new(Config::default());
+    let mut state = AnalysisState::new(cache);
+    engine
+        .analyze("DROP PUBLICATION sm_cdc_restricted_pub;", &mut state)
+        .expect("analyze DROP PUBLICATION under restricted cache");
+    assert!(
+        state
+            .not_evaluated()
+            .iter()
+            .any(|ne| ne.rule_id == "subscription-uncoordinated-teardown"),
+        "DROP PUBLICATION under restricted cache must mark subscription-uncoordinated-teardown not_evaluated: {:?}",
+        state.not_evaluated()
     );
 }

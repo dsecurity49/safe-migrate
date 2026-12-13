@@ -21,3 +21,7 @@ fi
 . "$repository_root/scripts/lib/run-exact-test.sh"
 
 run_exact_test "scripts/live-catalog-sync" internal_tests::live_catalog_sync::live_sync_preserves_routine_and_replication_catalogs_without_connection_secrets
+run_exact_test "scripts/live-catalog-sync" internal_tests::live_catalog_sync::scoped_dependency_identity_includes_routine_signature
+run_exact_test "scripts/live-catalog-sync" internal_tests::live_catalog_sync::scoped_table_without_external_dependents_stays_evaluated
+run_exact_test "scripts/live-catalog-sync" internal_tests::live_catalog_sync::trigger_parent_edges_require_tgparentid
+run_exact_test "scripts/live-catalog-sync" internal_tests::live_catalog_sync::foreign_table_view_dependencies_are_synchronized

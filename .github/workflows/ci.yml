@@ -254,16 +254,39 @@ jobs:
         run: scripts/live-connected-subscription
 
       - name: Verify CDC publisher rules and restricted-role sync against PostgreSQL
-        run: cargo test --locked --lib live_cdc_oracle -- --ignored --test-threads=1
+        shell: sh
+        run: |
+          . ./scripts/lib/run-exact-test.sh
+          run_exact_test "ci:live_cdc_oracle" internal_tests::live_cdc_oracle::cdc_publisher_rules_match_live_postgresql_sqlstates_and_catalog --test-threads=1
+          run_exact_test "ci:live_cdc_oracle" internal_tests::live_cdc_oracle::restricted_role_sync_degrades_gracefully_without_crashing --test-threads=1
 
       - name: Verify DML scan and FK cascade rules against live PostgreSQL EXPLAIN plans
-        run: cargo test --locked --lib live_dml_oracle -- --ignored --test-threads=1
+        shell: sh
+        run: |
+          . ./scripts/lib/run-exact-test.sh
+          run_exact_test "ci:live_dml_oracle" internal_tests::live_dml_oracle::dml_rules_match_live_postgresql_explain_plans --test-threads=1
 
       - name: Verify lock-mode and table-rewrite parity with PostgreSQL
-        run: cargo test --locked --lib live_lock_modes -- --ignored --test-threads=1
+        shell: sh
+        run: |
+          . ./scripts/lib/run-exact-test.sh
+          run_exact_test "ci:live_lock_modes" internal_tests::live_lock_modes::constraint_lock_modes_match_postgresql --test-threads=1
+          run_exact_test "ci:live_lock_modes" internal_tests::live_lock_modes::engine_lock_mode_and_table_rewrite_parity_matches_postgresql --test-threads=1
+          run_exact_test "ci:live_lock_modes" internal_tests::live_lock_modes::index_and_refresh_lock_modes_match_postgresql --test-threads=1
+          run_exact_test "ci:live_lock_modes" internal_tests::live_lock_modes::table_ddl_lock_modes_match_postgresql --test-threads=1
 
       - name: Verify partition-bound parity oracle against PostgreSQL
-        run: cargo test --locked --lib live_parity_oracle -- --include-ignored --test-threads=1
+        shell: sh
+        run: |
+          . ./scripts/lib/run-exact-test.sh
+          run_exact_test "ci:live_parity_oracle" internal_tests::live_parity_oracle::partition_bounds_parity_oracle_live --test-threads=1
+
+      - name: Verify sync equivalence and interrupted partition detach against PostgreSQL
+        shell: sh
+        run: |
+          . ./scripts/lib/run-exact-test.sh
+          run_exact_test "ci:mr_sync_equivalence" internal_tests::live_differential_harness::mr_sync_equivalence_matches_live_postgresql_catalog --test-threads=1
+          run_exact_test "ci:live_interrupted_partition_detach_finalize" internal_tests::live_differential_harness::live_interrupted_partition_detach_finalize --test-threads=1
 
       - name: Compare simulator state with PostgreSQL
         shell: bash

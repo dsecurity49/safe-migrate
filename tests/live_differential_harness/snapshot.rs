@@ -572,6 +572,12 @@ pub(super) fn snapshot_live_state(
 
     if scope.contains(&ComparisonScope::Indexes) {
         for index in cache.indexes {
+            let expected_ri = format!("USING INDEX {}", index.index_id.name);
+            let is_replica_identity = cache
+                .relations
+                .get(&index.table_id)
+                .and_then(|rel| rel.replica_identity.as_deref())
+                == Some(expected_ri.as_str());
             state.indexes.insert(NormalizedIndex {
                 index: qualified_name(&index.index_id.schema, &index.index_id.name),
                 table: qualified_name(&index.table_id.schema, &index.table_id.name),
@@ -585,6 +591,7 @@ pub(super) fn snapshot_live_state(
                 has_expression_keys: index.definition.has_expression_keys(),
                 has_predicate: index.definition.has_predicate(),
                 is_unique: index.definition.unique,
+                is_replica_identity,
                 nulls_not_distinct: index.definition.nulls_not_distinct,
                 is_immediate: index.is_immediate,
                 is_valid: index.definition.valid,
@@ -1117,6 +1124,15 @@ pub(super) fn snapshot_simulator_state(
                 is_immediate,
                 ..
             } if scope.contains(&ComparisonScope::Indexes) => {
+                let expected_ri = format!("USING INDEX {}", edge.dependent.name);
+                let is_replica_identity =
+                    state
+                        .get_relation(&edge.referenced)
+                        .and_then(|overlay| match overlay {
+                            RelationOverlay::Present(rel) => rel.replica_identity.as_deref(),
+                            _ => None,
+                        })
+                        == Some(expected_ri.as_str());
                 projection.indexes.insert(NormalizedIndex {
                     index: qualified_name(&edge.dependent.schema, &edge.dependent.name),
                     table: qualified_name(&edge.referenced.schema, &edge.referenced.name),
@@ -1129,6 +1145,7 @@ pub(super) fn snapshot_simulator_state(
                     has_expression_keys: definition.has_expression_keys(),
                     has_predicate: definition.has_predicate(),
                     is_unique: definition.unique,
+                    is_replica_identity,
                     nulls_not_distinct: definition.nulls_not_distinct,
                     is_immediate: *is_immediate,
                     is_valid: definition.valid,

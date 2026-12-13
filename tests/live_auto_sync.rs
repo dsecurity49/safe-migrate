@@ -83,15 +83,15 @@ fn run_auto_sync_case(
     decoder
         .read_to_end(&mut payload)
         .expect("read decoded cache payload");
-    let v7_payload = payload
+    let v13_payload = payload
         .strip_prefix(CACHE_MAGIC)
-        .expect("auto-sync must write a V8 cache");
+        .expect("auto-sync must write a V13 cache");
     let config = bincode::config::standard().with_variable_int_encoding();
     let (versioned, bytes_read): (DbCacheVersioned, usize) =
-        bincode::serde::decode_from_slice(v7_payload, config).expect("decode V8 cache");
-    assert_eq!(bytes_read, v7_payload.len());
+        bincode::serde::decode_from_slice(v13_payload, config).expect("decode V13 cache");
+    assert_eq!(bytes_read, v13_payload.len());
     let Ok(cache) = versioned.into_cache() else {
-        panic!("auto-sync must encode the V8 cache variant");
+        panic!("auto-sync must encode the V13 cache variant");
     };
     assert_eq!(cache.metadata.source_role.as_deref(), Some(expected_role));
     assert_eq!(
