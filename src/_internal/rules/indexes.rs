@@ -64,15 +64,17 @@ impl Rule for ConcurrentIndexRule {
                 let (is_temp, is_stale, rows, tx_depth, confirmed_empty) =
                     match context.pre_state().relations.get(&create.table) {
                         Some(rel) => {
+                            let eff_rows =
+                                context.state().effective_estimated_rows(&create.table, rel);
                             let stale = rel.is_stale()
                                 && context.state().baseline_relation_is_known(&create.table);
                             let empty = context.state().baseline_is_available()
-                                && rel.estimated_rows == Some(0)
+                                && eff_rows == Some(0)
                                 && (rel.generation > 0 || !stale);
                             (
                                 rel.persistence == Persistence::Temporary,
                                 stale,
-                                rel.estimated_rows.unwrap_or(context.config().default_rows),
+                                eff_rows.unwrap_or(context.config().default_rows),
                                 rel.created_at_tx_depth,
                                 empty,
                             )

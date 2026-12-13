@@ -529,6 +529,12 @@ impl Rule for ReversibilityRule {
     fn recipe(&self) -> &'static str {
         "This operation is irreversible. Ensure backups are available."
     }
+    fn evaluates_when_unresolved(
+        &self,
+        _transition: &crate::_internal::rules::TransitionRecord<'_>,
+    ) -> bool {
+        true
+    }
 
     /// Flags irreversible data-destroying operations (`DROP TABLE`, `DROP COLUMN`, `TRUNCATE`,
     /// `DROP SCHEMA`, `DROP SEQUENCE`, `DROP TYPE`, `DROP VIEW`, `DROP MATERIALIZED VIEW`, `DROP DATABASE`, `DROP OWNED`).
@@ -1471,6 +1477,13 @@ impl Rule for TypeChangeRewriteRule {
 
     fn required_capabilities(&self) -> &'static [RuleCapability] {
         BASELINE_STATS_CAPABILITIES
+    }
+
+    fn evaluates_when_unresolved(
+        &self,
+        _transition: &crate::_internal::rules::TransitionRecord<'_>,
+    ) -> bool {
+        true
     }
 
     /// Flags `ALTER TABLE ... ALTER COLUMN ... TYPE` changes that are not binary-coercible in PostgreSQL

@@ -101,6 +101,12 @@ pub(crate) fn for_mutation(
             reads.publications.require_all();
             if let Some(parent) = &create.partition_of {
                 reads.relations.insert(parent.clone());
+                for default in state.default_partitions_of(parent) {
+                    reads.relations.insert(default.clone());
+                    for relation in state.partition_scan_relations(&default) {
+                        reads.relations.insert(relation);
+                    }
+                }
             }
         }
         Mutation::AlterTable(alter) => {

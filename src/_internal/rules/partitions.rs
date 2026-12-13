@@ -558,16 +558,8 @@ impl Rule for PartitionStrategyMismatchRule {
                         .to_string()
                 };
                 let parent_kind = normalized(&parent_type);
-                let child_kind = context
-                    .pre_state()
-                    .relations
-                    .get(child)
-                    .and_then(|rel| rel.partition_type.as_deref())
-                    .map(normalized);
                 let bound_kind = strategy.as_deref().map(normalized);
-                let mismatch_kind = child_kind
-                    .filter(|kind| kind != &parent_kind)
-                    .or_else(|| bound_kind.filter(|kind| kind != &parent_kind));
+                let mismatch_kind = bound_kind.filter(|kind| kind != &parent_kind);
 
                 if let Some(part_type) = mismatch_kind {
                     violations.push(Violation {

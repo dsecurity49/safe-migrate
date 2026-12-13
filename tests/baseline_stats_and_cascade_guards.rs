@@ -984,9 +984,26 @@ fn partition_strategy_mismatch_fires_on_mismatch() {
 
     let mut state = AnalysisState::new(cache);
 
-    let v = engine
+    // Valid multi-level sub-partitioning: RANGE parent attaching a LIST sub-partitioned child
+    // with RANGE bounds (FOR VALUES FROM .. TO ..) must NOT fire partition-strategy-mismatch.
+    let v_sub = engine
         .analyze(
             "ALTER TABLE parent ATTACH PARTITION child FOR VALUES FROM (1) TO (10);",
+            &mut state.clone(),
+        )
+        .unwrap();
+    assert!(
+        !v_sub
+            .iter()
+            .any(|v| v.rule_id == "partition-strategy-mismatch"),
+        "Valid PostgreSQL sub-partitioning (RANGE parent + LIST child with RANGE bounds) must not fire partition-strategy-mismatch. Got: {:?}",
+        v_sub.iter().map(|v| v.rule_id).collect::<Vec<_>>()
+    );
+
+    // Mismatched FOR VALUES IN (...) bound on a RANGE parent MUST fire partition-strategy-mismatch.
+    let v = engine
+        .analyze(
+            "ALTER TABLE parent ATTACH PARTITION child FOR VALUES IN (1, 2);",
             &mut state,
         )
         .unwrap();
@@ -994,7 +1011,7 @@ fn partition_strategy_mismatch_fires_on_mismatch() {
     let rule_violations: Vec<&str> = v.iter().map(|v| v.rule_id).collect();
     assert!(
         v.iter().any(|v| v.rule_id == "partition-strategy-mismatch"),
-        "Expected partition-strategy-mismatch violation when strategies differ. Got: {:?}",
+        "Expected partition-strategy-mismatch violation when FOR VALUES bound disagrees with parent strategy. Got: {:?}",
         rule_violations
     );
 }

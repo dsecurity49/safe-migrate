@@ -605,20 +605,27 @@ fn predict_locks(
                     role: LockTargetRole::Subject,
                 }];
                 if truncate.cascade {
-                    let resolved = state.local.graph.resolve_rename(&target.id).clone();
-                    for edge in state.local.graph.edges() {
-                        if matches!(
-                            edge.kind,
-                            crate::_internal::analysis::graph::DependencyKind::ForeignKey { .. }
-                        ) && state.local.graph.resolve_rename(&edge.referenced) == &resolved
-                        {
-                            let dep = state.local.graph.resolve_rename(&edge.dependent).clone();
-                            if !targets.iter().any(|t| t.relation == dep) {
-                                targets.push(LockTarget {
-                                    relation: dep,
-                                    mode: LockModeFact::AccessExclusive,
-                                    role: LockTargetRole::Subject,
-                                });
+                    let mut worklist = std::collections::VecDeque::new();
+                    let mut visited = std::collections::HashSet::new();
+                    let root = state.local.graph.resolve_rename(&target.id).clone();
+                    visited.insert(root.clone());
+                    worklist.push_back(root);
+                    while let Some(current) = worklist.pop_front() {
+                        for edge in state.local.graph.edges() {
+                            if matches!(
+                                edge.kind,
+                                crate::_internal::analysis::graph::DependencyKind::ForeignKey { .. }
+                            ) && state.local.graph.resolve_rename(&edge.referenced) == &current
+                            {
+                                let dep = state.local.graph.resolve_rename(&edge.dependent).clone();
+                                if visited.insert(dep.clone()) {
+                                    targets.push(LockTarget {
+                                        relation: dep.clone(),
+                                        mode: LockModeFact::AccessExclusive,
+                                        role: LockTargetRole::Subject,
+                                    });
+                                    worklist.push_back(dep);
+                                }
                             }
                         }
                     }

@@ -658,6 +658,46 @@ impl AnalysisState {
         self.local.statement_timeout.effective
     }
 
+    /// Returns the effective estimated row count for `table`, aggregating
+    /// non-partitioned leaf descendants when `rel` is a partitioned parent
+    /// (whose own `pg_class.reltuples` is reported as `0` by PostgreSQL).
+    pub(crate) fn effective_estimated_rows(
+        &self,
+        table: &ObjectId,
+        rel: &crate::_internal::model::relation::RelationState,
+    ) -> Option<u64> {
+        if rel.partition_type.is_none() {
+            return rel.estimated_rows;
+        }
+        let leaves = self.local.graph.partition_descendants(table);
+        if leaves.is_empty() {
+            return rel.estimated_rows;
+        }
+        let mut sum = 0u64;
+        let mut any_known = false;
+        let mut any_unknown = false;
+        for leaf_id in leaves {
+            if let Some(RelationOverlay::Present(leaf)) = self.local.relations.get(&leaf_id)
+                && leaf.partition_type.is_none()
+            {
+                match leaf.estimated_rows {
+                    Some(n) => {
+                        sum = sum.saturating_add(n);
+                        any_known = true;
+                    }
+                    None => any_unknown = true,
+                }
+            }
+        }
+        if any_known {
+            Some(sum.max(rel.estimated_rows.unwrap_or(0)))
+        } else if any_unknown {
+            None
+        } else {
+            rel.estimated_rows
+        }
+    }
+
     pub(crate) fn effective_timezone_is_utc(&self) -> bool {
         self.local.timezone_is_utc.effective
     }

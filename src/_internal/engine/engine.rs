@@ -826,7 +826,11 @@ impl SafeMigrateEngine {
                     if let Mutation::AlterTable(alter) = m {
                         let entry = alter_counts.entry(alter.id.clone()).or_insert((0, false));
                         entry.0 += 1;
-                        if AnalysisState::alter_table_action_takes_strong_lock(&alter.action) {
+                        if AnalysisState::alter_table_strong_lock_mode(&alter.action)
+                            == Some(
+                                crate::_internal::analysis::facts::LockModeFact::AccessExclusive,
+                            )
+                        {
                             entry.1 = true;
                         }
                     }

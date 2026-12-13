@@ -168,48 +168,25 @@ impl Rule for BlockingConstraintRule {
                             context.config().default_rows
                         }
                     };
-                    let child_known_empty = context
+                    let child_eff = context
                         .pre_state()
                         .relations
                         .get(&alter.id)
-                        .is_some_and(|r| r.estimated_rows == Some(0));
+                        .and_then(|r| context.state().effective_estimated_rows(&alter.id, r));
+                    let child_known_empty = child_eff == Some(0);
+                    let effective_child_rows = child_eff.unwrap_or(child_rows);
                     if child_known_empty {
                         0
                     } else {
-                        std::cmp::max(child_rows, parent_rows)
+                        std::cmp::max(effective_child_rows, parent_rows)
                     }
                 }
-                AlterTableActionMutation::ValidateConstraint { .. } => {
-                    // Partitioned parents report 0 rows in pg_class; aggregate leaf partitions.
-                    if context
-                        .pre_state()
-                        .relations
-                        .get(&alter.id)
-                        .is_some_and(|r| r.partition_type.is_some())
-                    {
-                        let leaves = context.state().local.graph.partition_descendants(&alter.id);
-                        if leaves.is_empty() {
-                            child_rows
-                        } else {
-                            let mut sum = 0u64;
-                            for leaf_id in leaves {
-                                if let Some(
-                                    crate::_internal::model::relation::RelationOverlay::Present(
-                                        leaf,
-                                    ),
-                                ) = context.state().local.relations.get(&leaf_id)
-                                    && leaf.partition_type.is_none()
-                                {
-                                    sum = sum.saturating_add(leaf.estimated_rows.unwrap_or(0));
-                                }
-                            }
-                            sum.max(child_rows)
-                        }
-                    } else {
-                        child_rows
-                    }
-                }
-                _ => child_rows,
+                _ => context
+                    .pre_state()
+                    .relations
+                    .get(&alter.id)
+                    .and_then(|r| context.state().effective_estimated_rows(&alter.id, r))
+                    .unwrap_or(child_rows),
             };
 
             let tier1_threshold = context.config().rule_tier1_threshold(self.id());

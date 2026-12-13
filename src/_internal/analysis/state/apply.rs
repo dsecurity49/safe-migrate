@@ -17,6 +17,7 @@ impl AnalysisState {
         use crate::_internal::analysis::facts::LockModeFact;
         match action {
             AlterTableActionMutation::ValidateConstraint { .. }
+            | AlterTableActionMutation::AttachPartition { .. }
             | AlterTableActionMutation::SetStatistics { .. }
             | AlterTableActionMutation::SetTableOptions { .. }
             | AlterTableActionMutation::ResetTableOptions { .. }
@@ -28,7 +29,11 @@ impl AnalysisState {
                     | crate::_internal::analysis::facts::DetachPartitionMode::Finalize,
                 ..
             } => None,
-            AlterTableActionMutation::AddForeignKey { .. } => Some(LockModeFact::ShareRowExclusive),
+            AlterTableActionMutation::AddForeignKey { .. }
+            | AlterTableActionMutation::EnableTrigger { .. }
+            | AlterTableActionMutation::DisableTrigger { .. }
+            | AlterTableActionMutation::SetTriggerMode { .. }
+            | AlterTableActionMutation::SetRuleMode { .. } => Some(LockModeFact::ShareRowExclusive),
             _ => Some(LockModeFact::AccessExclusive),
         }
     }
@@ -103,7 +108,7 @@ impl AnalysisState {
                         Some(crate::_internal::analysis::mutations::ReindexTargetMutation::Table(id)),
                     concurrently: false,
                 } => {
-                    record_lock(id.clone(), LockModeFact::AccessExclusive);
+                    record_lock(id.clone(), LockModeFact::Share);
                 }
                 Mutation::RefreshMaterializedView(rmv) if !rmv.concurrently => {
                     record_lock(rmv.id.clone(), LockModeFact::AccessExclusive);

@@ -1450,7 +1450,13 @@ impl Rule for UnindexedDmlScanRule {
             {
                 supported_index_cols.insert(first_key.clone());
             }
-            if key_names.len() == 2
+            let pg_version = context
+                .state()
+                .pg_version_num
+                .or_else(|| context.config().assume_pg_version.map(|v| v * 10_000))
+                .unwrap_or(160_000);
+            if pg_version >= 180_000
+                && key_names.len() == 2
                 && definition
                     .method
                     .as_deref()
@@ -1460,10 +1466,13 @@ impl Rule for UnindexedDmlScanRule {
             {
                 supported_index_cols.insert(key_names[1].clone());
             }
-            let is_non_btree = definition
+            let is_hash = definition
                 .method
                 .as_deref()
-                .is_some_and(|m| !m.eq_ignore_ascii_case("btree"));
+                .is_some_and(|m| m.eq_ignore_ascii_case("hash"));
+            let is_non_btree = definition.method.as_deref().is_some_and(|m| {
+                !m.eq_ignore_ascii_case("btree") && !m.eq_ignore_ascii_case("hash")
+            });
             let where_calls_fn = dml.where_expr_ir.as_ref().is_some_and(|expr| {
                 fn has_fn_call(e: &crate::_internal::analysis::expr_ir::ExprIr) -> bool {
                     match e {
@@ -1482,7 +1491,40 @@ impl Rule for UnindexedDmlScanRule {
                 }
                 has_fn_call(expr)
             });
-            if is_non_btree || (definition.has_expression_keys() && where_calls_fn) {
+            if is_hash {
+                let where_has_range = dml.where_expr_ir.as_ref().is_some_and(|expr| {
+                    fn has_range_op(e: &crate::_internal::analysis::expr_ir::ExprIr) -> bool {
+                        match e {
+                            crate::_internal::analysis::expr_ir::ExprIr::BinaryOp {
+                                op,
+                                left,
+                                right,
+                            } => {
+                                matches!(
+                                    op.as_str(),
+                                    "<" | "<=" | ">" | ">=" | "BETWEEN" | "NOT BETWEEN"
+                                ) || has_range_op(left)
+                                    || has_range_op(right)
+                            }
+                            crate::_internal::analysis::expr_ir::ExprIr::UnaryOp {
+                                expr, ..
+                            }
+                            | crate::_internal::analysis::expr_ir::ExprIr::Cast { expr, .. } => {
+                                has_range_op(expr)
+                            }
+                            _ => false,
+                        }
+                    }
+                    has_range_op(expr)
+                });
+                if !where_has_range {
+                    for c in dependency_columns {
+                        if pred_set.contains(c.as_str()) {
+                            supported_index_cols.insert(c.clone());
+                        }
+                    }
+                }
+            } else if is_non_btree || (definition.has_expression_keys() && where_calls_fn) {
                 for c in dependency_columns {
                     if pred_set.contains(c.as_str()) {
                         supported_index_cols.insert(c.clone());
@@ -2036,6 +2078,15 @@ impl Rule for DmlAfterAccessExclusiveLockRule {
             Mutation::CreateRule(r) => (vec![r.table.clone()], false),
             Mutation::AlterRule(r) => (vec![r.table.clone()], false),
             Mutation::DropRule(r) => (vec![r.table.clone()], false),
+            Mutation::DropTable(dt) => (dt.ids.clone(), false),
+            Mutation::Reindex {
+                target:
+                    Some(crate::_internal::analysis::mutations::ReindexTargetMutation::Table(id)),
+                concurrently: false,
+            } => (vec![id.clone()], false),
+            Mutation::RefreshMaterializedView(rmv) if !rmv.concurrently => {
+                (vec![rmv.id.clone()], false)
+            }
             Mutation::Truncate(tr) => (tr.targets.iter().map(|t| t.id.clone()).collect(), false),
             Mutation::Rename(r) => (vec![r.old_id.clone(), r.new_id.clone()], false),
             Mutation::LockTable(lt) if lt.mode.blocks_writes() => {
@@ -2084,7 +2135,7 @@ impl Rule for DmlAfterAccessExclusiveLockRule {
             if rel.generation > 0 || rel.persistence == Persistence::Temporary {
                 continue;
             }
-            let Some(rows) = rel.estimated_rows else {
+            let Some(rows) = context.state().effective_estimated_rows(table_id, rel) else {
                 continue;
             };
             if rows < tier2 {
