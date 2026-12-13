@@ -556,3 +556,4 @@ CREATE INDEX audit_events_tenant_created_idx ON sm_audit.audit_events (tenant_id
 
 -- Deliberately non-public: unqualified fixtures must follow live PostgreSQL resolution.
 SET search_path TO sm_core, public;
+ANALYZE public.child_table;

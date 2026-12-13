@@ -255,7 +255,21 @@ fn offline_cached_fixture_corpus_matches_rule_contract() {
                             ));
                         }
                     } else if is_safe {
-                        if fired_ids.contains(dir_rule.as_str()) {
+                        // Pending-detach FINALIZE fixtures require a live crashed DETACH CONCURRENTLY
+                        // state seeded by live_differential_harness; against the static frozen cache,
+                        // DETACH ... FINALIZE must report chain-conflict.
+                        let requires_live_pending_detach = matches!(
+                            fname,
+                            "safe_052_crashed_detach_finalize.sql"
+                                | "safe_053_cancelled_detach_finalize.sql"
+                        );
+                        if requires_live_pending_detach {
+                            if !fired_ids.contains("chain-conflict") {
+                                failures.push(format!(
+                                    "{label} (PG {pg_ver}): expected chain-conflict without live pending-detach setup (got {fired_ids:?})"
+                                ));
+                            }
+                        } else if fired_ids.contains(dir_rule.as_str()) {
                             failures.push(format!(
                                 "{label} (PG {pg_ver}): safe fixture unexpectedly fired '{dir_rule}' (got {fired_ids:?})"
                             ));
