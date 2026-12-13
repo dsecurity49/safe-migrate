@@ -104,9 +104,7 @@ impl CastCatalogue {
                 return Err("cast cache contains an inconsistent entry".into());
             }
             if let CastEntryMethod::WithFunction(Some(func_id)) = &entry.method
-                && (func_id.schema.is_empty()
-                    || func_id.name.is_empty()
-                    || func_id.inferred_schema)
+                && (func_id.schema.is_empty() || func_id.name.is_empty() || func_id.inferred_schema)
             {
                 return Err(format!(
                     "cast cache entry ({} AS {}) has invalid cast function identity '{}'",

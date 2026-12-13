@@ -538,10 +538,16 @@ fn selectivity_flags_wide_indexed_predicates_and_allows_narrow_ranges() {
     // Fresh baseline: WHERE status = 'active' matches 95% (~1.9M rows) via MCV -> Tier1 HALT.
     let mut state_mcv = AnalysisState::new(cache.clone());
     let _ = engine
-        .analyze("SET lock_timeout = '5s'; SET statement_timeout = '30s';", &mut state_mcv)
+        .analyze(
+            "SET lock_timeout = '5s'; SET statement_timeout = '30s';",
+            &mut state_mcv,
+        )
         .unwrap();
     let mcv_wide = engine
-        .analyze("DELETE FROM events WHERE status = 'active';", &mut state_mcv)
+        .analyze(
+            "DELETE FROM events WHERE status = 'active';",
+            &mut state_mcv,
+        )
         .unwrap();
     assert!(
         mcv_wide
@@ -553,7 +559,10 @@ fn selectivity_flags_wide_indexed_predicates_and_allows_narrow_ranges() {
     // Fresh baseline: WHERE id BETWEEN 1 AND 1000 matches ~1000 rows -> SAFE.
     let mut state_narrow = AnalysisState::new(cache);
     let _ = engine
-        .analyze("SET lock_timeout = '5s'; SET statement_timeout = '30s';", &mut state_narrow)
+        .analyze(
+            "SET lock_timeout = '5s'; SET statement_timeout = '30s';",
+            &mut state_narrow,
+        )
         .unwrap();
     let narrow = engine
         .analyze(

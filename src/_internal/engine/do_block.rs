@@ -191,7 +191,7 @@ fn extract_static_sql_inner(
             s,
             out,
             is_cond,
-                has_exception_handler,
+            has_exception_handler,
             seg_conditional,
             depth,
         );
@@ -233,7 +233,7 @@ fn collect_statements_from_segment(
                 &inner_sql,
                 out,
                 is_cond,
-                        has_exception_handler,
+                has_exception_handler,
                 conditional,
                 depth + 1,
             );

@@ -1182,8 +1182,8 @@ impl Rule for ReplicatedTableBreakingDdlRule {
                         }
                         let matches_old_schema = match &pub_state.scope {
                             PublicationScope::AllTables { .. } => false,
-                            PublicationScope::Explicit(objects) => objects.iter().any(|obj| {
-                                match obj {
+                            PublicationScope::Explicit(objects) => {
+                                objects.iter().any(|obj| match obj {
                                     PublicationObjectFact::SchemaTables { schema, .. } => {
                                         schema == &rename.old_id.schema
                                     }
@@ -1191,8 +1191,8 @@ impl Rule for ReplicatedTableBreakingDdlRule {
                                         rename.old_id.schema == current_schema
                                     }
                                     _ => false,
-                                }
-                            }),
+                                })
+                            }
                         };
                         if matches_old_schema {
                             pubs.push(pub_state);

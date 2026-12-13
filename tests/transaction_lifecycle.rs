@@ -901,7 +901,10 @@ mod transaction_lifecycle_tests {
             "DETACH PARTITION CONCURRENTLY with referencing FK should not hard-conflict when rows are unknown: {fk_violations:#?}"
         );
         assert!(
-            !matches!(state.confidence(), crate::_internal::analysis::state::Confidence::Exact),
+            !matches!(
+                state.confidence(),
+                crate::_internal::analysis::state::Confidence::Exact
+            ),
             "DETACH PARTITION CONCURRENTLY with referencing FK must taint confidence for the runtime row check"
         );
     }

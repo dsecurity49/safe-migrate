@@ -1318,7 +1318,10 @@ impl AnalysisState {
             .collect()
     }
 
-    fn function_call_arity_range<'a>(&self, fn_id: &'a ObjectId) -> (&'a str, Option<(usize, Option<usize>)>) {
+    fn function_call_arity_range<'a>(
+        &self,
+        fn_id: &'a ObjectId,
+    ) -> (&'a str, Option<(usize, Option<usize>)>) {
         if let Some(FunctionOverlay::Present(fn_state)) = self.local.functions.get(fn_id) {
             let max_args = fn_state.arg_types.len();
             let has_variadic = fn_state
@@ -1361,7 +1364,8 @@ impl AnalysisState {
 
     /// Returns the first active index whose expression key or predicate invokes `fn_id`.
     pub(crate) fn index_depending_on_function(&self, fn_id: &ObjectId) -> Option<ObjectId> {
-        self.index_depending_on_function_checked(fn_id).map(|(id, _)| id)
+        self.index_depending_on_function_checked(fn_id)
+            .map(|(id, _)| id)
     }
 
     /// Returns `(index_id, is_ambiguous_overload)` for the first active index whose

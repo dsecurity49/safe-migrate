@@ -2200,9 +2200,10 @@ impl AnalysisState {
                 let schema_routines_authoritative = match schema_opt {
                     Some(s) => {
                         s.eq_ignore_ascii_case("pg_catalog")
-                            || self.baseline_coverage.has(
-                                crate::_internal::db::cache::CatalogFamily::Routines,
-                            ) && self.baseline_coverage.schema_scope.covers(s)
+                            || self
+                                .baseline_coverage
+                                .has(crate::_internal::db::cache::CatalogFamily::Routines)
+                                && self.baseline_coverage.schema_scope.covers(s)
                             || self.local.schemas.contains_key(s)
                     }
                     None => self

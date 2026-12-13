@@ -558,8 +558,10 @@ pub(crate) fn for_mutation(
                 }
             }
             for edge in state.local.graph.edges() {
-                if matches!(edge.kind, crate::_internal::analysis::graph::DependencyKind::IndexOnRelation { .. })
-                    && ri_targets.contains(&edge.referenced)
+                if matches!(
+                    edge.kind,
+                    crate::_internal::analysis::graph::DependencyKind::IndexOnRelation { .. }
+                ) && ri_targets.contains(&edge.referenced)
                 {
                     reads.indexes.insert(edge.dependent.clone());
                 }
