@@ -332,8 +332,7 @@ CREATE TABLE public.filtered_orders (
 DO $pub_filter$
 BEGIN
     IF current_setting('server_version_num')::int >= 150000 THEN
-        CREATE PUBLICATION mypub_filter
-            FOR TABLE public.filtered_orders (id, note, status) WHERE (id > 0);
+        EXECUTE 'CREATE PUBLICATION mypub_filter FOR TABLE public.filtered_orders (id, note, status) WHERE (id > 0)';
     END IF;
 END
 $pub_filter$;
