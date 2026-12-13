@@ -54,8 +54,6 @@ def _write_synthetic_report(
             "tier1": tier1,
             "tier2": tier2,
             "tier3": tier3,
-            "not_evaluated": 0,
-            "skipped": 0,
         },
         "evidence": [],
         "not_evaluated": [],
@@ -274,7 +272,7 @@ def cmd_resolve_diff(argv: list) -> int:
                 violations.append(
                     {
                         "rule_id": "IMMUTABLE_MIGRATION_MODIFIED",
-                        "object_kind": "migration",
+                        "object_kind": "Opaque",
                         "object_name": rel_path,
                         "tier": "Tier1",
                         "reason": (
@@ -294,7 +292,7 @@ def cmd_resolve_diff(argv: list) -> int:
                 violations.append(
                     {
                         "rule_id": "MIGRATION_DELETED",
-                        "object_kind": "migration",
+                        "object_kind": "Opaque",
                         "object_name": rel_path,
                         "tier": "Tier1",
                         "reason": (
@@ -525,6 +523,13 @@ def cmd_restore_artifact(argv: list) -> int:
     candidates.sort(key=lambda a: a.get("created_at") or "", reverse=True)
     download_url = candidates[0].get("archive_download_url")
     if not download_url:
+        return 1
+    parsed_dl = urllib.parse.urlparse(download_url)
+    if (parsed_dl.scheme, parsed_dl.netloc) != (api_origin.scheme, api_origin.netloc):
+        print(
+            f"Refusing artifact download URL from unexpected origin: {parsed_dl.scheme}://{parsed_dl.netloc}",
+            file=sys.stderr,
+        )
         return 1
 
     opener = urllib.request.build_opener(_StripAuthRedirectHandler())

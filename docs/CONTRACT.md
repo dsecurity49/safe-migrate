@@ -19,7 +19,7 @@ boundaries, and GitHub Action guarantees.
 - **Configuration**: loads `safe-migrate.toml` from the working directory if
   present, or `--config <path>` (which must exist). Unknown keys or rule IDs
   exit `1`.
-- **Auto-sync**: when `auto_sync = true` in TOML, `lint` and `lint-chain`
+- **Auto-sync**: when `auto_sync = true` in TOML, `lint` and `lint-chain` (supports `--dir`, repeated `--file`, and `--file-list-nul`)
   attempt an in-place refresh before analysis unless `--no-auto-sync` or
   `--no-cache` is passed. If refresh fails, a readable V13 cache is reused with
   `auto_sync: "failed"`; otherwise analysis degrades to no baseline (`Tainted`).
@@ -193,3 +193,8 @@ TOML keys and effective values).
 | Casts | `CREATE CAST` / `DROP CAST` across all contexts, `WITH FUNCTION` 1–3 arg signature and binary-coercibility checks, `WITHOUT FUNCTION` physical layout checks, pseudo-type rejection, and `castfunc` / type drop dependencies. | Unsynced cast lookups when running with `--no-cache`. |
 | Grants, roles & replication | Table/schema/type/routine grants, `SET ROLE` membership walks, publication table membership, and disconnected subscriptions. | `GRANT ... ON ALL TABLES IN SCHEMA`, policy USING/WITH CHECK expression rewrites, publication edits on partitioned tables without `ONLY`, and connected subscription DDL. |
 | Timeouts | `require-lock-timeout` and `require-statement-timeout` track session, `SET LOCAL`, `RESET`, `RESET ALL`, `SET ... FROM CURRENT`, savepoint, and transaction lifecycles. | Unknown baseline timeouts when running with `--no-cache`. |
+
+## Encrypted Cache & Remote TLS
+
+- `--encrypted-cache` requires `SAFE_MIGRATE_CACHE_KEY` (64-char hex AES-256-GCM key) and writes/reads authenticated `SMENC1` envelopes around Cache V13 (`SMCACHE13`).
+- Remote `sync` connections require TLS (`sslmode=require|verify-ca|verify-full`, with optional `sslrootcert=<path>`).

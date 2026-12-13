@@ -283,7 +283,8 @@ runs:
           printf '%s\n' "binary=${binary}" >> "$GITHUB_OUTPUT"
         else
           if [ -s "$attest_err" ]; then
-            echo "::warning::SLSA attestation verification failed for ${ACTION_REF}: $(head -n 3 "$attest_err" | tr '\n' ' ')" >&2
+            safe_err=$(head -c 200 "$attest_err" | tr '\r\n' '  ' | tr -cd '[:print:]' | sed 's/%/%25/g')
+            echo "::warning::SLSA attestation verification failed for ${ACTION_REF}: ${safe_err}"
           fi
           rm -rf "$install_root" "$attest_json" "$attest_err"
           echo "SLSA attestation did not match commit ${ACTION_REF}; falling back to source build." >&2

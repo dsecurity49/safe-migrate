@@ -63,13 +63,12 @@ safe-migrate init cache-key --set-github-secret
 2. Trigger **Refresh safe-migrate baseline** once from the **Actions** tab so
    the encrypted baseline exists before making the PR check required.
 
-> **Upgrading across cache minor versions (e.g. `v0.15.x` → `v0.16.0`):**
-> Update and rebase PR workflows to the new Action tag *before* running the
-> baseline refresh workflow (and temporarily pause any `schedule:` trigger on
-> the refresh workflow until rebases finish)—or isolate cache keys by setting
-> the same versioned `baseline` input (for example `baseline: prod-v12-4`) on
-> both the refresh workflow and the rebased PR workflows—so older PR runs do
-> not restore a newer cache minor version.
+> **Upgrading across cache format versions (e.g. `v0.15.x` V12 → `v0.16.0` V13):**
+> `v0.16.0` bumps the cache format to V13 (`SMCACHE13`) and isolates cache keys
+> with `enableCrossOsArchive: true`. Update and rebase PR workflows to the new
+> Action tag *before* running the baseline refresh workflow (or set an explicit
+> versioned `baseline` input such as `baseline: prod-v13` on both workflows) so
+> refreshed baselines and PR checks stay aligned.
 
 ## Workflow examples
 
