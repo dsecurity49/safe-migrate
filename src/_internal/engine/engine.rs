@@ -688,12 +688,12 @@ impl SafeMigrateEngine {
                             let entry = alter_counts.entry(alter.id.clone()).or_insert((0, false));
                             entry.0 += 1;
                             if AnalysisState::alter_table_strong_lock_mode(&alter.action)
-                                == Some(
-                                    crate::_internal::analysis::facts::LockModeFact::AccessExclusive,
-                                )
-                            {
-                                entry.1 = true;
-                            }
+                            == Some(
+                                crate::_internal::analysis::facts::LockModeFact::AccessExclusive,
+                            )
+                        {
+                            entry.1 = true;
+                        }
                         }
                     }
                     alter_counts
@@ -897,8 +897,10 @@ impl SafeMigrateEngine {
                                 // PostgreSQL automatically starts a replacement transaction
                                 // after an inner COMMIT/ROLLBACK in a top-level DO block.
                                 if is_tx_end {
-                                    inner_mutations
-                                        .push((Mutation::BeginTransaction, DoMutationMeta::plain()));
+                                    inner_mutations.push((
+                                        Mutation::BeginTransaction,
+                                        DoMutationMeta::plain(),
+                                    ));
                                 }
                             }
                         }
@@ -1271,12 +1273,11 @@ impl SafeMigrateEngine {
                 }
                 if meta_cond_end
                     && let Some(mut cp) = conditional_checkpoint.take()
+                    && let Err(error) = cp.restore(state)
                 {
-                    if let Err(error) = cp.restore(state) {
-                        return Err(vec![format!(
-                            "failed to restore speculative DO branch state: {error}"
-                        )]);
-                    }
+                    return Err(vec![format!(
+                        "failed to restore speculative DO branch state: {error}"
+                    )]);
                 }
                 if meta_is_inner_commit && !started_in_transaction {
                     // Advance recovery boundary across completed inner COMMIT so a

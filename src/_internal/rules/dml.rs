@@ -133,8 +133,10 @@ fn cast_preserves_comparison(
     // Widening exact numeric casts preserve equality and ordering.
     matches!(
         (from.as_str(), to.as_str()),
-        ("smallint", "integer" | "bigint" | "numeric" | "real" | "double precision")
-            | ("integer", "bigint" | "numeric" | "double precision")
+        (
+            "smallint",
+            "integer" | "bigint" | "numeric" | "real" | "double precision"
+        ) | ("integer", "bigint" | "numeric" | "double precision")
             | ("bigint", "numeric")
             | ("real", "double precision")
     )
@@ -562,7 +564,11 @@ fn flatten_and_conjuncts<'a>(expr: &'a ExprIr, out: &mut Vec<&'a ExprIr>) {
 fn extract_range_bound<'a>(
     expr: &'a ExprIr,
     rel: &'a crate::_internal::model::relation::RelationState,
-) -> Option<(&'a crate::_internal::model::column::Column, &'static str, String)> {
+) -> Option<(
+    &'a crate::_internal::model::column::Column,
+    &'static str,
+    String,
+)> {
     let ExprIr::BinaryOp { left, op, right } = strip_ir_casts(expr) else {
         return None;
     };
@@ -642,7 +648,9 @@ fn estimate_predicate_selectivity(
                 let mut other_conjuncts: Vec<&ExprIr> = Vec::new();
                 for c in conjuncts {
                     if let Some((col, rop, val)) = extract_range_bound(c, rel) {
-                        let entry = range_bounds.entry(col.name.as_str()).or_insert((None, None));
+                        let entry = range_bounds
+                            .entry(col.name.as_str())
+                            .or_insert((None, None));
                         if matches!(rop, ">" | ">=") {
                             let replace = entry.0.as_ref().is_none_or(|(_, prev)| {
                                 compare_stat_value_for_col(col, &val, prev)
@@ -668,17 +676,15 @@ fn estimate_predicate_selectivity(
                 for (col_name, (lo_opt, hi_opt)) in range_bounds {
                     let col = rel.get_column(col_name)?;
                     let sel = match (lo_opt, hi_opt) {
-                        (Some((lo_op, lo)), Some((hi_op, hi))) => {
-                            estimate_between_selectivity(
-                                col,
-                                rel,
-                                &lo,
-                                &hi,
-                                false,
-                                lo_op == ">=",
-                                hi_op == "<=",
-                            )?
-                        }
+                        (Some((lo_op, lo)), Some((hi_op, hi))) => estimate_between_selectivity(
+                            col,
+                            rel,
+                            &lo,
+                            &hi,
+                            false,
+                            lo_op == ">=",
+                            hi_op == "<=",
+                        )?,
                         (Some((rop, lo)), None) => estimate_range_selectivity(col, rel, rop, &lo)?,
                         (None, Some((rop, hi))) => estimate_range_selectivity(col, rel, rop, &hi)?,
                         (None, None) => 1.0,
@@ -1430,26 +1436,24 @@ impl Rule for UnindexedDmlScanRule {
                     } else if op_up == "LIKE" {
                         if let (ExprIr::ColumnRef(c), ExprIr::Literal(lit)) =
                             (left.as_ref(), right.as_ref())
-                        {
-                            if let Some(inner) = lit
+                            && let Some(inner) = lit
                                 .trim()
                                 .strip_prefix('\'')
                                 .and_then(|s| s.strip_suffix('\''))
+                        {
+                            let unquoted = inner.replace("''", "'");
+                            if !unquoted.contains('%')
+                                && !unquoted.contains('_')
+                                && !unquoted.contains('\\')
                             {
-                                let unquoted = inner.replace("''", "'");
-                                if !unquoted.contains('%')
-                                    && !unquoted.contains('_')
-                                    && !unquoted.contains('\\')
-                                {
-                                    // Wildcard-free LIKE is equivalent to equality and can use
-                                    // a standard B-tree index without pattern_ops or C collation.
-                                    out.insert(c.clone());
-                                } else if !unquoted.is_empty()
-                                    && !unquoted.starts_with('%')
-                                    && !unquoted.starts_with('_')
-                                {
-                                    prefix_like_out.insert(c.clone());
-                                }
+                                // Wildcard-free LIKE is equivalent to equality and can use
+                                // a standard B-tree index without pattern_ops or C collation.
+                                out.insert(c.clone());
+                            } else if !unquoted.is_empty()
+                                && !unquoted.starts_with('%')
+                                && !unquoted.starts_with('_')
+                            {
+                                prefix_like_out.insert(c.clone());
                             }
                         }
                     } else if matches!(

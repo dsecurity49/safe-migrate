@@ -1651,13 +1651,13 @@ mod state_machine_guards_tests {
             other => panic!("expected t_nn_auto present, got {other:?}"),
         };
         assert!(
-            rel_auto
+            !rel_auto
                 .columns
                 .iter()
                 .find(|c| c.name == "label")
                 .unwrap()
                 .is_nullable,
-            "PG18 NOT VALID NOT NULL must leave column nullable until validated"
+            "PG18 NOT VALID NOT NULL sets attnotnull immediately while remaining unvalidated"
         );
         assert!(
             st_auto.local.constraints.iter().any(|((tbl, name), c)| tbl

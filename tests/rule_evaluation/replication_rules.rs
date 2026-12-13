@@ -473,7 +473,7 @@ fn e2e_replica_identity_column_mismatch_create_pub_and_alter_table() {
         secret_col.is_nullable = false;
     }
     let mut secret_idx = make_index("public", "items_secret_uidx", "items", &["secret"]);
-    secret_idx.definition.is_unique = true;
+    secret_idx.definition.unique = true;
     cache.indexes.push(secret_idx);
 
     let engine = SafeMigrateEngine::new(Config::default());

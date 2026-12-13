@@ -1125,7 +1125,7 @@ impl AnalysisState {
         for object in objects {
             if let PublicationObjectFact::Table {
                 name,
-                only: false,
+                include_partitions: false,
                 columns: None,
                 row_filter: None,
                 ..
