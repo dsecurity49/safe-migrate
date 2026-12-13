@@ -8,7 +8,8 @@
 
 pub(crate) struct DoBlockExtraction {
     pub statements: Vec<String>,
-    pub has_control_flow: bool,
+    pub statement_is_conditional: Vec<bool>,
+    pub has_exception_handler: bool,
 }
 
 /// Extract the body text of a PL/pgSQL `DO [LANGUAGE plpgsql] $$ ... $$` or `DO '...'` statement.
@@ -98,18 +99,29 @@ fn read_language_name(raw_sql: &str, start: usize) -> Option<(String, usize)> {
 /// headers, rewrites `PERFORM` to `SELECT`, and unwraps static `EXECUTE '<sql>'` literals.
 pub(crate) fn extract_static_sql_statements(body: &str) -> DoBlockExtraction {
     let mut out = Vec::new();
-    let mut has_control_flow = false;
-    extract_static_sql_inner(body, &mut out, &mut has_control_flow, 0);
+    let mut is_cond = Vec::new();
+    let mut has_exception_handler = false;
+    extract_static_sql_inner(
+        body,
+        &mut out,
+        &mut is_cond,
+        &mut has_exception_handler,
+        false,
+        0,
+    );
     DoBlockExtraction {
         statements: out,
-        has_control_flow,
+        statement_is_conditional: is_cond,
+        has_exception_handler,
     }
 }
 
 fn extract_static_sql_inner(
     body: &str,
     out: &mut Vec<String>,
-    has_control_flow: &mut bool,
+    is_cond: &mut Vec<bool>,
+    has_exception_handler: &mut bool,
+    parent_conditional: bool,
     depth: usize,
 ) {
     if depth > 4 {
@@ -118,6 +130,8 @@ fn extract_static_sql_inner(
     let cleaned = strip_comments_preserving_literals(body);
     let raw_segments = split_top_level_semicolons(&cleaned);
     let mut in_declare_section = false;
+    let mut branch_depth: usize = 0;
+    let mut in_exception = false;
 
     for seg in raw_segments {
         let mut s = seg.trim();
@@ -152,23 +166,51 @@ fn extract_static_sql_inner(
             }
         }
 
-        collect_statements_from_segment(s, out, has_control_flow, depth);
+        let sb = s.as_bytes();
+        if starts_with_kw(sb, 0, b"END") {
+            let after_end = s[b"END".len()..].trim();
+            if starts_with_kw(after_end.as_bytes(), 0, b"IF")
+                || starts_with_kw(after_end.as_bytes(), 0, b"CASE")
+            {
+                branch_depth = branch_depth.saturating_sub(1);
+            } else if after_end.is_empty() || !starts_with_kw(after_end.as_bytes(), 0, b"LOOP") {
+                in_exception = false;
+            }
+            continue;
+        }
+        if starts_with_kw(sb, 0, b"IF") || starts_with_kw(sb, 0, b"CASE") {
+            branch_depth += 1;
+        }
+        if starts_with_kw(sb, 0, b"EXCEPTION") {
+            *has_exception_handler = true;
+            in_exception = true;
+        }
+
+        let seg_conditional = parent_conditional || branch_depth > 0 || in_exception;
+        collect_statements_from_segment(
+            s,
+            out,
+            is_cond,
+                has_exception_handler,
+            seg_conditional,
+            depth,
+        );
     }
 }
 
 fn collect_statements_from_segment(
     segment: &str,
     out: &mut Vec<String>,
-    has_control_flow: &mut bool,
+    is_cond: &mut Vec<bool>,
+    has_exception_handler: &mut bool,
+    seg_conditional: bool,
     depth: usize,
 ) {
     if depth > 4 {
         return;
     }
     let (s, peeled_branch) = peel_plpgsql_prefixes(segment);
-    if peeled_branch {
-        *has_control_flow = true;
-    }
+    let conditional = seg_conditional || peeled_branch;
     if s.is_empty() {
         return;
     }
@@ -178,6 +220,7 @@ fn collect_statements_from_segment(
         let rest = s[b"PERFORM".len()..].trim();
         if !rest.is_empty() {
             out.push(format!("SELECT {rest};"));
+            is_cond.push(conditional);
         }
         return;
     }
@@ -186,13 +229,21 @@ fn collect_statements_from_segment(
     if starts_with_kw(s.as_bytes(), 0, b"EXECUTE") {
         let rest = s[b"EXECUTE".len()..].trim();
         if let Some(inner_sql) = extract_execute_static_literal(rest) {
-            extract_static_sql_inner(&inner_sql, out, has_control_flow, depth + 1);
+            extract_static_sql_inner(
+                &inner_sql,
+                out,
+                is_cond,
+                        has_exception_handler,
+                conditional,
+                depth + 1,
+            );
             return;
         }
     }
 
     if starts_with_sql_statement_kw(s) {
         out.push(format!("{s};"));
+        is_cond.push(conditional);
     }
 }
 
@@ -473,7 +524,7 @@ fn find_top_level_kw_after<'a>(input: &'a str, kw: &[u8]) -> Option<&'a str> {
 }
 
 fn is_ident_cont(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || b == b'_' || b == b'$'
+    b >= 0x80 || b.is_ascii_alphanumeric() || b == b'_' || b == b'$'
 }
 
 fn preceded_by_ident(bytes: &[u8], i: usize) -> bool {

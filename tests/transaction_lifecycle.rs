@@ -897,8 +897,12 @@ mod transaction_lifecycle_tests {
             )
             .unwrap();
         assert!(
-            fk_violations.iter().any(|v| v.rule_id == "chain-conflict"),
-            "DETACH PARTITION CONCURRENTLY with referencing FK must conflict: {fk_violations:#?}"
+            !fk_violations.iter().any(|v| v.rule_id == "chain-conflict"),
+            "DETACH PARTITION CONCURRENTLY with referencing FK should not hard-conflict when rows are unknown: {fk_violations:#?}"
+        );
+        assert!(
+            !matches!(state.confidence(), crate::_internal::analysis::state::Confidence::Exact),
+            "DETACH PARTITION CONCURRENTLY with referencing FK must taint confidence for the runtime row check"
         );
     }
 

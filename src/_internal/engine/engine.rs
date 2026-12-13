@@ -659,8 +659,54 @@ impl SafeMigrateEngine {
             // holds `(schema_name, optional_auth_role_override)` so embedded elements
             // execute with `s` prepended to `search_path` and `current_role` switched
             // to the authorization role, then restored on both success and failure.
+            struct DoMutationMeta {
+                is_conditional: bool,
+                conditional_group_start: bool,
+                conditional_group_end: bool,
+                is_inner_tx_commit: bool,
+                compound_alter_targets: HashSet<crate::_internal::ast::identifiers::ObjectId>,
+            }
+            impl DoMutationMeta {
+                fn plain() -> Self {
+                    Self {
+                        is_conditional: false,
+                        conditional_group_start: false,
+                        conditional_group_end: false,
+                        is_inner_tx_commit: false,
+                        compound_alter_targets: HashSet::new(),
+                    }
+                }
+            }
+            let compute_compound_alter_targets =
+                |muts: &[Mutation]| -> HashSet<crate::_internal::ast::identifiers::ObjectId> {
+                    let mut alter_counts: std::collections::HashMap<
+                        crate::_internal::ast::identifiers::ObjectId,
+                        (usize, bool),
+                    > = std::collections::HashMap::new();
+                    for m in muts {
+                        if let Mutation::AlterTable(alter) = m {
+                            let entry = alter_counts.entry(alter.id.clone()).or_insert((0, false));
+                            entry.0 += 1;
+                            if AnalysisState::alter_table_strong_lock_mode(&alter.action)
+                                == Some(
+                                    crate::_internal::analysis::facts::LockModeFact::AccessExclusive,
+                                )
+                            {
+                                entry.1 = true;
+                            }
+                        }
+                    }
+                    alter_counts
+                        .into_iter()
+                        .filter_map(|(id, (count, has_strong))| {
+                            (count >= 2 && has_strong).then_some(id)
+                        })
+                        .collect()
+                };
+
             let mut embedded_schema_ctx: Option<(String, Option<(String, bool)>)> = None;
-            let mut do_block_has_control_flow = false;
+            let mut do_block_has_exception_handler = false;
+            let mut do_mutation_meta: Vec<DoMutationMeta> = Vec::new();
             let mut mutations = if let Some(reason) = syntax_version_conflict {
                 vec![Mutation::Opaque(
                     crate::_internal::analysis::mutations::OpaqueMutation::SyntaxConflict(reason),
@@ -727,22 +773,29 @@ impl SafeMigrateEngine {
                 let mut ms = vec![Mutation::Opaque(
                     crate::_internal::analysis::mutations::OpaqueMutation::DoBlock,
                 )];
+                do_mutation_meta.push(DoMutationMeta::plain());
                 let is_normalized_execute = stmt_text
                     .trim_start()
                     .get(..7)
                     .is_some_and(|prefix| prefix.eq_ignore_ascii_case("EXECUTE"));
                 let raw_do = stmt.syntax().text().to_string();
+                let outer_in_tx = state.in_transaction();
                 if !is_normalized_execute
                     && let Some(body) = super::do_block::extract_do_block_body(&raw_do)
                 {
                     let extracted = super::do_block::extract_static_sql_statements(&body);
-                    do_block_has_control_flow = extracted.has_control_flow;
-                    let mut inner_mutations = Vec::new();
+                    do_block_has_exception_handler = extracted.has_exception_handler;
+                    let mut inner_mutations: Vec<(Mutation, DoMutationMeta)> = Vec::new();
                     let mut preview_state = state.clone();
                     if !preview_state.in_transaction() {
                         let _ = preview_state.apply(&Mutation::BeginTransaction, None);
                     }
-                    for inner_sql in extracted.statements {
+                    for (stmt_i, inner_sql) in extracted.statements.into_iter().enumerate() {
+                        let is_cond = extracted
+                            .statement_is_conditional
+                            .get(stmt_i)
+                            .copied()
+                            .unwrap_or(false);
                         let inner_parse = squawk_syntax::SourceFile::parse(&inner_sql);
                         if !inner_parse.errors().is_empty() {
                             continue;
@@ -754,38 +807,117 @@ impl SafeMigrateEngine {
                                 if let Some(sleep_fact) =
                                     AstVisitor::extract_sleep_in_syntax(inner_stmt.syntax())
                                 {
-                                    inner_mutations
-                                        .extend(Resolver::resolve(&sleep_fact, &preview_state));
+                                    let resolved = Resolver::resolve(&sleep_fact, &preview_state);
+                                    let len = resolved.len();
+                                    for (idx, m) in resolved.into_iter().enumerate() {
+                                        inner_mutations.push((
+                                            m,
+                                            DoMutationMeta {
+                                                is_conditional: is_cond,
+                                                conditional_group_start: is_cond && idx == 0,
+                                                conditional_group_end: is_cond && idx + 1 == len,
+                                                is_inner_tx_commit: false,
+                                                compound_alter_targets: HashSet::new(),
+                                            },
+                                        ));
+                                    }
                                 }
                                 continue;
                             }
+                            let mut stmt_muts: Vec<Mutation> = Vec::new();
                             if let Some(fact) = AstVisitor::extract(&inner_stmt) {
                                 let resolved = Resolver::resolve(&fact, &preview_state);
                                 let subject = resolved.iter().find_map(|m| m.primary_object());
-                                for m in &resolved {
-                                    let _ = preview_state.apply(m, None);
+                                for m in resolved {
+                                    // PostgreSQL rejects COMMIT/ROLLBACK inside a DO block
+                                    // when entered from an explicit outer transaction.
+                                    if outer_in_tx
+                                        && matches!(
+                                            m,
+                                            Mutation::CommitTransaction
+                                                | Mutation::RollbackTransaction
+                                        )
+                                    {
+                                        stmt_muts.push(Mutation::Opaque(
+                                            crate::_internal::analysis::mutations::OpaqueMutation::SyntaxConflict(
+                                                "COMMIT/ROLLBACK is not allowed inside a DO block within an explicit transaction".to_string(),
+                                            ),
+                                        ));
+                                        continue;
+                                    }
+                                    if !is_cond {
+                                        let _ = preview_state.apply(&m, None);
+                                        if !outer_in_tx
+                                            && matches!(
+                                                m,
+                                                Mutation::CommitTransaction
+                                                    | Mutation::RollbackTransaction
+                                            )
+                                        {
+                                            let _ = preview_state
+                                                .apply(&Mutation::BeginTransaction, None);
+                                        }
+                                    }
+                                    stmt_muts.push(m);
                                 }
-                                inner_mutations.extend(resolved);
                                 if squawk_linter::analyze::possibly_slow_stmt(&inner_stmt) {
-                                    inner_mutations.push(Mutation::CheckTimeouts { subject });
+                                    stmt_muts.push(Mutation::CheckTimeouts { subject });
                                 }
                             }
                             if AstVisitor::stmt_executes_embedded_sleep(&inner_stmt)
                                 && let Some(sleep_fact) =
                                     AstVisitor::extract_sleep_in_syntax(inner_stmt.syntax())
                             {
-                                inner_mutations
-                                    .extend(Resolver::resolve(&sleep_fact, &preview_state));
+                                stmt_muts.extend(Resolver::resolve(&sleep_fact, &preview_state));
+                            }
+                            if stmt_muts.is_empty() {
+                                continue;
+                            }
+                            let compound_targets = compute_compound_alter_targets(&stmt_muts);
+                            let len = stmt_muts.len();
+                            for (idx, m) in stmt_muts.into_iter().enumerate() {
+                                let is_tx_end = !outer_in_tx
+                                    && !is_cond
+                                    && matches!(
+                                        m,
+                                        Mutation::CommitTransaction | Mutation::RollbackTransaction
+                                    );
+                                let is_inner_commit =
+                                    is_tx_end && matches!(m, Mutation::CommitTransaction);
+                                inner_mutations.push((
+                                    m,
+                                    DoMutationMeta {
+                                        is_conditional: is_cond,
+                                        conditional_group_start: is_cond && idx == 0,
+                                        conditional_group_end: is_cond && idx + 1 == len,
+                                        is_inner_tx_commit: is_inner_commit,
+                                        compound_alter_targets: compound_targets.clone(),
+                                    },
+                                ));
+                                // PostgreSQL automatically starts a replacement transaction
+                                // after an inner COMMIT/ROLLBACK in a top-level DO block.
+                                if is_tx_end {
+                                    inner_mutations
+                                        .push((Mutation::BeginTransaction, DoMutationMeta::plain()));
+                                }
                             }
                         }
                     }
                     if !inner_mutations.is_empty() {
-                        if !state.in_transaction() {
+                        if !outer_in_tx {
                             ms.push(Mutation::BeginTransaction);
-                            ms.extend(inner_mutations);
+                            do_mutation_meta.push(DoMutationMeta::plain());
+                            for (m, meta) in inner_mutations {
+                                ms.push(m);
+                                do_mutation_meta.push(meta);
+                            }
                             ms.push(Mutation::CommitTransaction);
+                            do_mutation_meta.push(DoMutationMeta::plain());
                         } else {
-                            ms.extend(inner_mutations);
+                            for (m, meta) in inner_mutations {
+                                ms.push(m);
+                                do_mutation_meta.push(meta);
+                            }
                         }
                     }
                 }
@@ -809,6 +941,9 @@ impl SafeMigrateEngine {
                 // have no subject, so they are never mistaken for one.
                 let subject = mutations.iter().find_map(|m| m.primary_object());
                 mutations.push(Mutation::CheckTimeouts { subject });
+                if !do_mutation_meta.is_empty() {
+                    do_mutation_meta.push(DoMutationMeta::plain());
+                }
             }
             let started_in_transaction = state.in_transaction();
             let transaction_control = mutations.iter().any(is_transaction_control);
@@ -818,31 +953,8 @@ impl SafeMigrateEngine {
             let mut statement_failed = false;
             state.local.compound_alter_access_exclusive_targets.clear();
             if !matches!(&stmt, squawk_syntax::ast::Stmt::Do(_)) {
-                let mut alter_counts: std::collections::HashMap<
-                    crate::_internal::ast::identifiers::ObjectId,
-                    (usize, bool),
-                > = std::collections::HashMap::new();
-                for m in &mutations {
-                    if let Mutation::AlterTable(alter) = m {
-                        let entry = alter_counts.entry(alter.id.clone()).or_insert((0, false));
-                        entry.0 += 1;
-                        if AnalysisState::alter_table_strong_lock_mode(&alter.action)
-                            == Some(
-                                crate::_internal::analysis::facts::LockModeFact::AccessExclusive,
-                            )
-                        {
-                            entry.1 = true;
-                        }
-                    }
-                }
-                for (id, (count, has_strong)) in alter_counts {
-                    if count >= 2 && has_strong {
-                        state
-                            .local
-                            .compound_alter_access_exclusive_targets
-                            .insert(id);
-                    }
-                }
+                state.local.compound_alter_access_exclusive_targets =
+                    compute_compound_alter_targets(&mutations);
             }
 
             let saved_embedded_role = embedded_schema_ctx.as_ref().map(|_| {
@@ -852,7 +964,36 @@ impl SafeMigrateEngine {
                 )
             });
             let mut embedded_ctx_active = false;
+            let mut conditional_checkpoint: Option<StatementCheckpoint> = None;
+            let mut skip_conditional_group = false;
             for (mutation_idx, mutation) in mutations.into_iter().enumerate() {
+                let meta_is_cond = do_mutation_meta
+                    .get(mutation_idx)
+                    .is_some_and(|m| m.is_conditional);
+                let meta_cond_start = do_mutation_meta
+                    .get(mutation_idx)
+                    .is_some_and(|m| m.conditional_group_start);
+                let meta_cond_end = do_mutation_meta
+                    .get(mutation_idx)
+                    .is_some_and(|m| m.conditional_group_end);
+                let meta_is_inner_commit = do_mutation_meta
+                    .get(mutation_idx)
+                    .is_some_and(|m| m.is_inner_tx_commit);
+                if let Some(meta) = do_mutation_meta.get(mutation_idx) {
+                    state.local.compound_alter_access_exclusive_targets =
+                        meta.compound_alter_targets.clone();
+                }
+                if meta_cond_start {
+                    skip_conditional_group = false;
+                    conditional_checkpoint =
+                        Some(StatementCheckpoint::capture(state, &[], true, true));
+                }
+                if skip_conditional_group && meta_is_cond {
+                    if meta_cond_end {
+                        skip_conditional_group = false;
+                    }
+                    continue;
+                }
                 let pre_cascade = match &mutation {
                     Mutation::DropTable(d) if d.cascade => {
                         Some(state.cascade_for_relations(&d.ids))
@@ -878,13 +1019,28 @@ impl SafeMigrateEngine {
                     crate::_internal::analysis::state::MutationResult::Conflict(_)
                 );
                 if statement_failed {
+                    if meta_is_cond {
+                        if let Some(mut cp) = conditional_checkpoint.take()
+                            && let Err(error) = cp.restore(state)
+                        {
+                            return Err(vec![format!(
+                                "failed to restore conditional DO branch state: {error}"
+                            )]);
+                        }
+                        statement_failed = false;
+                        skip_conditional_group = !meta_cond_end;
+                        continue;
+                    }
                     let transaction_aborted = state.transaction_is_aborted();
                     if let Err(error) = statement_checkpoint.restore(state) {
                         return Err(vec![format!(
                             "failed to restore PostgreSQL statement atomicity: {error}"
                         )]);
                     }
-                    if transaction_aborted && state.in_transaction() && !do_block_has_control_flow {
+                    if transaction_aborted
+                        && state.in_transaction()
+                        && !do_block_has_exception_handler
+                    {
                         state.mark_transaction_aborted();
                     }
                     if matches!(&stmt, squawk_syntax::ast::Stmt::Do(_)) {
@@ -895,7 +1051,7 @@ impl SafeMigrateEngine {
                             None,
                         );
                     }
-                    if !do_block_has_control_flow {
+                    if !do_block_has_exception_handler {
                         statement_violations.clear();
                         statement_warned_keys.clear();
                     }
@@ -1111,6 +1267,23 @@ impl SafeMigrateEngine {
 
                 if statement_failed {
                     break;
+                }
+                if meta_cond_end
+                    && let Some(mut cp) = conditional_checkpoint.take()
+                {
+                    if let Err(error) = cp.restore(state) {
+                        return Err(vec![format!(
+                            "failed to restore speculative DO branch state: {error}"
+                        )]);
+                    }
+                }
+                if meta_is_inner_commit && !started_in_transaction {
+                    // Advance recovery boundary across completed inner COMMIT so a
+                    // later error inside the DO block does not roll back durable changes.
+                    warned_keys.extend(std::mem::take(&mut statement_warned_keys));
+                    all_violations.extend(std::mem::take(&mut statement_violations));
+                    statement_checkpoint.finish(state);
+                    statement_checkpoint = StatementCheckpoint::capture(state, &[], true, true);
                 }
                 if mutation_idx == 0
                     && let Some((ref schema_name, ref auth_override)) = embedded_schema_ctx

@@ -41,6 +41,8 @@ fn add_publication_scope_footprint(
         crate::_internal::analysis::facts::PublicationScope::AllTables { .. } => {
             reads.relations.require_all();
             reads.sequences.require_all();
+            reads.constraints.require_all();
+            reads.indexes.require_all();
         }
         crate::_internal::analysis::facts::PublicationScope::Explicit(objects) => {
             add_publication_objects_footprint(state, objects, reads);
@@ -59,6 +61,9 @@ fn add_publication_objects_footprint(
             crate::_internal::analysis::facts::PublicationObjectFact::Table { name, .. } => {
                 let table_id = state.resolve_relation_id(name);
                 add_relation_ri_footprint(state, &table_id, reads);
+                for child in state.local.graph.partition_descendants(&table_id) {
+                    add_relation_ri_footprint(state, &child, reads);
+                }
                 for (seq_id, overlay) in &state.local.sequences {
                     if let crate::_internal::model::sequence::SequenceOverlay::Present(seq) =
                         overlay
@@ -81,6 +86,8 @@ fn add_publication_objects_footprint(
     if needs_schema_scan {
         reads.relations.require_all();
         reads.sequences.require_all();
+        reads.constraints.require_all();
+        reads.indexes.require_all();
     }
 }
 
@@ -117,12 +124,7 @@ pub(crate) fn for_mutation(
                     reads.relations.insert(to_table.clone());
                 }
                 AlterTableActionMutation::AttachPartition { child, .. } => {
-                    reads.relations.insert(child.clone());
-                    for (table_id, name) in state.local.constraints.keys() {
-                        if table_id == child {
-                            reads.constraints.insert((table_id.clone(), name.clone()));
-                        }
-                    }
+                    add_relation_ri_footprint(state, child, &mut reads);
                     for relation in state.partition_scan_relations(child) {
                         reads.relations.insert(relation);
                     }
@@ -133,9 +135,19 @@ pub(crate) fn for_mutation(
                         }
                     }
                 }
-                AlterTableActionMutation::AddPrimaryKeyConstraint { .. }
-                | AlterTableActionMutation::SetReplicaIdentity { .. } => {
+                AlterTableActionMutation::SetPersistence {
+                    persistence: crate::_internal::model::relation::Persistence::Permanent,
+                } => {
                     add_relation_ri_footprint(state, &alter.id, &mut reads);
+                }
+                AlterTableActionMutation::AddPrimaryKeyConstraint { .. } => {
+                    add_relation_ri_footprint(state, &alter.id, &mut reads);
+                }
+                AlterTableActionMutation::SetReplicaIdentity { .. } => {
+                    add_relation_ri_footprint(state, &alter.id, &mut reads);
+                    for child in state.local.graph.partition_descendants(&alter.id) {
+                        reads.relations.insert(child);
+                    }
                 }
                 AlterTableActionMutation::DropColumn { .. } => {
                     reads.publication_rel_columns.require_all();
@@ -194,6 +206,14 @@ pub(crate) fn for_mutation(
             reads.publications.require_all();
             for target in &truncate.targets {
                 reads.relations.insert(target.id.clone());
+                if !target.only {
+                    for child in state.local.graph.partition_descendants(&target.id) {
+                        reads.relations.insert(child);
+                    }
+                    for child in state.inherited_descendants(&target.id) {
+                        reads.relations.insert(child);
+                    }
+                }
             }
         }
         Mutation::DropIndex(drop) => {
@@ -524,15 +544,31 @@ pub(crate) fn for_mutation(
         }
         Mutation::Dml(dml) => {
             reads.publications.require_all();
-            add_relation_ri_footprint(state, &dml.target_id, &mut reads);
+            let mut ri_targets: HashSet<crate::_internal::ast::identifiers::ObjectId> =
+                HashSet::from([dml.target_id.clone()]);
+            for child in state.local.graph.partition_descendants(&dml.target_id) {
+                ri_targets.insert(child);
+            }
+            for tid in &ri_targets {
+                reads.relations.insert(tid.clone());
+            }
+            for (table_id, name) in state.local.constraints.keys() {
+                if ri_targets.contains(table_id) {
+                    reads.constraints.insert((table_id.clone(), name.clone()));
+                }
+            }
+            for edge in state.local.graph.edges() {
+                if matches!(edge.kind, crate::_internal::analysis::graph::DependencyKind::IndexOnRelation { .. })
+                    && ri_targets.contains(&edge.referenced)
+                {
+                    reads.indexes.insert(edge.dependent.clone());
+                }
+            }
             for src_id in &dml.insert_source_relations {
                 reads.relations.insert(src_id.clone());
                 for child in state.local.graph.partition_descendants(src_id) {
                     reads.relations.insert(child);
                 }
-            }
-            for child in state.local.graph.partition_descendants(&dml.target_id) {
-                add_relation_ri_footprint(state, &child, &mut reads);
             }
             let can_cascade_or_check_parent_fk = matches!(
                 dml.kind,
