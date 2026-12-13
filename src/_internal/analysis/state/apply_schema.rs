@@ -398,10 +398,10 @@ impl AnalysisState {
                                 .iter()
                                 .map(|object| match object {
                                     PublicationObjectFact::Table { name, .. } => {
-                                        let schema_dropped = name
-                                            .schema
-                                            .as_ref()
-                                            .is_some_and(|s| dropped_schema_names.contains(&s.resolve()));
+                                        let schema_dropped =
+                                            name.schema.as_ref().is_some_and(|s| {
+                                                dropped_schema_names.contains(&s.resolve())
+                                            });
                                         if schema_dropped {
                                             return false;
                                         }
@@ -548,7 +548,7 @@ impl AnalysisState {
 use crate::_internal::model::extension::ExtensionOverlay;
 
 impl AnalysisState {
-    pub(super) fn schema_is_present(&self, name: &str) -> bool {
+    pub(crate) fn schema_is_present(&self, name: &str) -> bool {
         matches!(
             self.local.schemas.get(name),
             Some(SchemaOverlay::Present(_))
