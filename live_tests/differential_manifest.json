@@ -404,7 +404,7 @@
         "safe_001_widen_varchar.sql",
         "safe_002_widen_int.sql",
         "safe_003_widen_varchar_limit.sql",
-        "safe_004_json_to_jsonb.sql",
+        "safe_004_widen_varchar_to_text.sql",
         "safe_005_varchar_to_text.sql",
         "safe_006_widen_numeric.sql",
         "safe_007_add_column.sql",
@@ -3039,7 +3039,8 @@
         "001_reindex.sql"
       ],
       "fixtures": [
-        "001_reindex.sql"
+        "001_reindex.sql",
+        "safe_001_reindex_concurrently.sql"
       ],
       "schemas": [
         "public",
@@ -3111,7 +3112,8 @@
       "rule_dir": "rule_33_set-storage-lock",
       "enabled": true,
       "fixtures": [
-        "001_set_storage.sql"
+        "001_set_storage.sql",
+        "safe_001_set_storage_new_table.sql"
       ],
       "excluded_fixtures": [],
       "schemas": [

@@ -1,0 +1,1 @@
+REINDEX TABLE CONCURRENTLY test_table;
