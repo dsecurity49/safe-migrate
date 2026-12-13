@@ -75,6 +75,25 @@ impl AnalysisState {
                 .collect(),
             _ => Vec::new(),
         };
+        let pre_drop_temp_or_new: std::collections::HashSet<
+            crate::_internal::ast::identifiers::ObjectId,
+        > = match mutation {
+            Mutation::DropTable(dt) => dt
+                .ids
+                .iter()
+                .filter(|id| {
+                    id.schema == "pg_temp"
+                        || matches!(
+                            self.local.relations.get(*id),
+                            Some(crate::_internal::model::relation::RelationOverlay::Present(r))
+                                if r.persistence == crate::_internal::model::relation::Persistence::Temporary
+                                    || r.generation > 0
+                        )
+                })
+                .cloned()
+                .collect(),
+            _ => std::collections::HashSet::new(),
+        };
         let result = self.apply_inner(mutation, precomputed_cascade);
         if matches!(result, MutationResult::Conflict(_)) && !self.local.transactions.is_empty() {
             self.local.transaction_aborted = true;
@@ -185,10 +204,19 @@ impl AnalysisState {
                 _ => {}
             }
             for (id, mode) in recorded_locks {
+                let is_temp_or_new = pre_drop_temp_or_new.contains(&id)
+                    || id.schema == "pg_temp"
+                    || matches!(
+                        self.local.relations.get(&id),
+                        Some(crate::_internal::model::relation::RelationOverlay::Present(r))
+                            if r.persistence == crate::_internal::model::relation::Persistence::Temporary
+                                || r.generation > 0
+                    );
                 self.local.push_undo(StateChange::TransactionTableActivity {
                     id,
                     is_dml: false,
                     lock_mode: Some(mode),
+                    is_temp_or_new,
                 });
             }
         }

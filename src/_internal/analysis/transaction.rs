@@ -204,6 +204,7 @@ pub(crate) enum StateChange {
         id: ObjectId,
         is_dml: bool,
         lock_mode: Option<crate::_internal::analysis::facts::LockModeFact>,
+        is_temp_or_new: bool,
     },
 }
 

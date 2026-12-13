@@ -1318,10 +1318,25 @@ impl AnalysisState {
             .collect()
     }
 
-    /// Returns the first active index whose expression key or predicate invokes `fn_id`.
-    pub(crate) fn index_depending_on_function(&self, fn_id: &ObjectId) -> Option<ObjectId> {
-        use crate::_internal::model::index::{IndexKeyKind, IndexPredicate};
-        let (bare_fn, expected_arity) = if let Some((name, rest)) = fn_id.name.split_once('(') {
+    fn function_call_arity_range<'a>(&self, fn_id: &'a ObjectId) -> (&'a str, Option<(usize, Option<usize>)>) {
+        if let Some(FunctionOverlay::Present(fn_state)) = self.local.functions.get(fn_id) {
+            let max_args = fn_state.arg_types.len();
+            let has_variadic = fn_state
+                .parameters
+                .iter()
+                .any(|p| p.mode == crate::_internal::model::function::ParameterMode::Variadic);
+            let min_args = max_args.saturating_sub(fn_state.default_count as usize);
+            let bare = fn_id
+                .name
+                .split_once('(')
+                .map(|(n, _)| n)
+                .unwrap_or(fn_id.name.as_str());
+            return (
+                bare,
+                Some((min_args, if has_variadic { None } else { Some(max_args) })),
+            );
+        }
+        if let Some((name, rest)) = fn_id.name.split_once('(') {
             let params = rest.strip_suffix(')').unwrap_or(rest).trim();
             let arity = if params.is_empty() {
                 0
@@ -1338,11 +1353,26 @@ impl AnalysisState {
                 }
                 count
             };
-            (name, Some(arity))
+            (name, Some((arity, Some(arity))))
         } else {
             (fn_id.name.as_str(), None)
-        };
-        self.local.graph.edges().iter().find_map(|e| {
+        }
+    }
+
+    /// Returns the first active index whose expression key or predicate invokes `fn_id`.
+    pub(crate) fn index_depending_on_function(&self, fn_id: &ObjectId) -> Option<ObjectId> {
+        self.index_depending_on_function_checked(fn_id).map(|(id, _)| id)
+    }
+
+    /// Returns `(index_id, is_ambiguous_overload)` for the first active index whose
+    /// expression key or predicate invokes `fn_id`.
+    pub(crate) fn index_depending_on_function_checked(
+        &self,
+        fn_id: &ObjectId,
+    ) -> Option<(ObjectId, bool)> {
+        use crate::_internal::model::index::{IndexKeyKind, IndexPredicate};
+        let (bare_fn, arity_range) = self.function_call_arity_range(fn_id);
+        let idx_id = self.local.graph.edges().iter().find_map(|e| {
             if !self.dependency_edge_is_current(e) {
                 return None;
             }
@@ -1350,13 +1380,13 @@ impl AnalysisState {
                 let in_keys = definition.keys.iter().any(|k| match &k.kind {
                     IndexKeyKind::Expression(Some(expr))
                     | IndexKeyKind::CatalogExpression(expr) => {
-                        expr.calls_function_with_arity(&fn_id.schema, bare_fn, expected_arity)
+                        expr.calls_function_with_arity(&fn_id.schema, bare_fn, arity_range)
                     }
                     _ => false,
                 });
                 let in_pred = match &definition.predicate {
                     IndexPredicate::Parsed(expr) | IndexPredicate::Catalog(expr) => {
-                        expr.calls_function_with_arity(&fn_id.schema, bare_fn, expected_arity)
+                        expr.calls_function_with_arity(&fn_id.schema, bare_fn, arity_range)
                     }
                     _ => false,
                 };
@@ -1365,7 +1395,31 @@ impl AnalysisState {
                 }
             }
             None
-        })
+        })?;
+        // Check if another active overload with the same schema and bare name also
+        // accepts calls in an overlapping arity range; if so, the expression-level
+        // dependency cannot be attributed solely to `fn_id` without argument types.
+        let ambiguous = self.local.functions.iter().any(|(other_id, overlay)| {
+            if other_id == fn_id
+                || other_id.schema != fn_id.schema
+                || !matches!(overlay, FunctionOverlay::Present(_))
+            {
+                return false;
+            }
+            let (other_bare, other_range) = self.function_call_arity_range(other_id);
+            if other_bare != bare_fn {
+                return false;
+            }
+            match (arity_range, other_range) {
+                (Some((min_a, max_a)), Some((min_b, max_b))) => {
+                    let a_hi = max_a.unwrap_or(usize::MAX);
+                    let b_hi = max_b.unwrap_or(usize::MAX);
+                    min_a <= b_hi && min_b <= a_hi
+                }
+                _ => true,
+            }
+        });
+        Some((idx_id, ambiguous))
     }
 
     /// Drop routines by identity, honoring dependencies and CASCADE.

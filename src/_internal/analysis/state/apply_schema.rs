@@ -389,35 +389,75 @@ impl AnalysisState {
             self.local
                 .pending_validation
                 .retain(|(table, _)| !dropped_schema_names.contains(&table.schema));
-            for overlay in self.local.publications.values_mut() {
-                let PublicationOverlay::Present(publication) = overlay else {
-                    continue;
+            let pub_names: Vec<String> = self.local.publications.keys().cloned().collect();
+            for pub_name in pub_names {
+                let keep_flags: Option<Vec<bool>> = match self.local.publications.get(&pub_name) {
+                    Some(PublicationOverlay::Present(publication)) => match &publication.scope {
+                        PublicationScope::Explicit(objects) => Some(
+                            objects
+                                .iter()
+                                .map(|object| match object {
+                                    PublicationObjectFact::Table { name, .. } => {
+                                        let schema_dropped = name
+                                            .schema
+                                            .as_ref()
+                                            .is_some_and(|s| dropped_schema_names.contains(&s.resolve()));
+                                        if schema_dropped {
+                                            return false;
+                                        }
+                                        let tid = self.resolve_relation_id(name);
+                                        let resolved = self.local.graph.resolve_rename(&tid);
+                                        !all_dropped_relations.contains(resolved)
+                                            && !dropped_schema_names.contains(&resolved.schema)
+                                    }
+                                    PublicationObjectFact::SchemaTables { schema, .. } => {
+                                        !dropped_schema_names.contains(schema)
+                                    }
+                                    _ => true,
+                                })
+                                .collect(),
+                        ),
+                        _ => None,
+                    },
+                    _ => None,
                 };
-                let PublicationScope::Explicit(objects) = &mut publication.scope else {
-                    continue;
-                };
-                objects.retain(|object| match object {
-                    PublicationObjectFact::Table { name, .. } => name
-                        .schema
-                        .as_ref()
-                        .is_none_or(|schema| !dropped_schema_names.contains(&schema.resolve())),
-                    PublicationObjectFact::SchemaTables { schema, .. } => {
-                        !dropped_schema_names.contains(schema)
-                    }
-                    _ => true,
-                });
+                if let Some(flags) = keep_flags
+                    && let Some(PublicationOverlay::Present(publication)) =
+                        self.local.publications.get_mut(&pub_name)
+                    && let PublicationScope::Explicit(objects) = &mut publication.scope
+                {
+                    let mut idx = 0usize;
+                    objects.retain(|_| {
+                        let keep = flags.get(idx).copied().unwrap_or(true);
+                        idx += 1;
+                        keep
+                    });
+                }
             }
 
+            let prc_should_drop = |tid: &ObjectId| {
+                let resolved = self.local.graph.resolve_rename(tid);
+                dropped_schema_names.contains(&tid.schema)
+                    || dropped_schema_names.contains(&resolved.schema)
+                    || all_dropped_relations.contains(resolved)
+            };
             if self
                 .local
                 .publication_rel_columns
                 .keys()
-                .any(|(_, tid)| dropped_schema_names.contains(&tid.schema))
+                .any(|(_, tid)| prc_should_drop(tid))
             {
+                let drop_keys: HashSet<(String, ObjectId)> = self
+                    .local
+                    .publication_rel_columns
+                    .keys()
+                    .filter(|(_, tid)| prc_should_drop(tid))
+                    .cloned()
+                    .collect();
                 self.snapshot_publication_rel_columns();
                 self.local
                     .publication_rel_columns
-                    .retain(|(_, tid), _| !dropped_schema_names.contains(&tid.schema));
+                    .retain(|k, _| !drop_keys.contains(k));
             }
 
             self.snapshot_graph_full();

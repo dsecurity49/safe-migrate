@@ -148,6 +148,44 @@ impl AnalysisState {
             }
         }
 
+        // 3b. Update trigger UPDATE OF and WHEN column metadata for renamed columns.
+        let affected_triggers: Vec<ObjectId> = self
+            .local
+            .triggers
+            .iter()
+            .filter_map(|(trig_id, overlay)| {
+                let crate::_internal::model::trigger::TriggerOverlay::Present(trig) = overlay
+                else {
+                    return None;
+                };
+                if table_set.contains(&trig.table_id)
+                    && (trig.update_of_columns.iter().any(|c| c == from)
+                        || trig.when_columns.iter().any(|c| c == from))
+                {
+                    Some(trig_id.clone())
+                } else {
+                    None
+                }
+            })
+            .collect();
+        for trig_id in &affected_triggers {
+            self.snapshot_trigger(trig_id);
+            if let Some(crate::_internal::model::trigger::TriggerOverlay::Present(trig)) =
+                self.local.triggers.get_mut(trig_id)
+            {
+                for col in &mut trig.update_of_columns {
+                    if col == from {
+                        *col = to.to_string();
+                    }
+                }
+                for col in &mut trig.when_columns {
+                    if col == from {
+                        *col = to.to_string();
+                    }
+                }
+            }
+        }
+
         // 4. Mutate graph payloads in a single pass and record the delta for rollback.
         if let Some(delta) = self
             .local

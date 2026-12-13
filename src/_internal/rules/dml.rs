@@ -896,7 +896,15 @@ impl Rule for UnboundedDmlRule {
                 where_is_provably_nonselective_on_target(expr, &dml.predicate_target_columns, rel)
             });
         if has_selective_target_where {
-            if let Some(rel) = rel
+            let pre_rel = context.pre_state().relations.get(&dml.target_id).or(rel);
+            let only_on_inheritance_parent = dml.only
+                && pre_rel.is_some_and(|r| r.partition_type.is_none())
+                && !context
+                    .state()
+                    .inherited_descendants(&dml.target_id)
+                    .is_empty();
+            if let Some(rel) = pre_rel
+                && !only_on_inheritance_parent
                 && rel.generation == 0
                 && rel.persistence != Persistence::Temporary
                 && let Some(rows) = rel.estimated_rows
@@ -1975,6 +1983,7 @@ impl DmlAfterAccessExclusiveLockRule {
                         id,
                         is_dml: false,
                         lock_mode: Some(mode),
+                        ..
                     } if matching_ids.contains(id)
                         && strongest
                             .is_none_or(|cur| mode.severity_rank() > cur.severity_rank()) =>
@@ -2204,8 +2213,15 @@ impl Rule for SleepWhileHoldingLockRule {
         let mut dml_tables: Vec<ObjectId> = Vec::new();
         for frame in &context.state().local.transactions {
             for change in &frame.undo_log {
-                if let StateChange::TransactionTableActivity { id, is_dml, .. } = change {
-                    let is_temp_or_new = id.schema == "pg_temp"
+                if let StateChange::TransactionTableActivity {
+                    id,
+                    is_dml,
+                    is_temp_or_new: recorded_temp_or_new,
+                    ..
+                } = change
+                {
+                    let is_temp_or_new = *recorded_temp_or_new
+                        || id.schema == "pg_temp"
                         || matches!(
                             context.state().local.relations.get(id),
                             Some(crate::_internal::model::relation::RelationOverlay::Present(r))

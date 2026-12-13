@@ -1330,6 +1330,58 @@ impl AnalysisState {
             }
         }
 
+        if let AlterTypeActionMutation::RenameValue {
+            old_value,
+            new_value,
+        } = &alter.action
+        {
+            let affected: Vec<(ObjectId, Vec<String>)> = self
+                .local
+                .relations
+                .iter()
+                .filter_map(|(rel_id, overlay)| {
+                    let RelationOverlay::Present(rel) = overlay else {
+                        return None;
+                    };
+                    if rel.column_stats.is_empty() {
+                        return None;
+                    }
+                    let cols: Vec<String> = rel
+                        .columns
+                        .iter()
+                        .filter(|col| {
+                            col.type_id
+                                .as_ref()
+                                .map(|tid| self.local.graph.resolve_rename(tid))
+                                == Some(&alter.id)
+                                && rel.column_stats.contains_key(&col.name)
+                        })
+                        .map(|col| col.name.clone())
+                        .collect();
+                    (!cols.is_empty()).then(|| (rel_id.clone(), cols))
+                })
+                .collect();
+            for (rel_id, cols) in affected {
+                self.snapshot_relation(&rel_id);
+                if let Some(RelationOverlay::Present(rel)) = self.local.relations.get_mut(&rel_id) {
+                    for col_name in cols {
+                        if let Some(stats) = rel.column_stats.get_mut(&col_name) {
+                            for v in &mut stats.most_common_vals {
+                                if v == old_value {
+                                    *v = new_value.clone();
+                                }
+                            }
+                            for v in &mut stats.histogram_bounds {
+                                if v == old_value {
+                                    *v = new_value.clone();
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // Synchronize typed tables with composite alterations
         if !typed_tables.is_empty() {
             match &alter.action {
@@ -1487,6 +1539,7 @@ impl AnalysisState {
                             col.data_type = Some(data_type.clone());
                             col.type_id = resolved_attr_type_id.clone();
                             col.type_modifier = typmod;
+                            rel.column_stats.remove(name);
                         }
                     }
                 }

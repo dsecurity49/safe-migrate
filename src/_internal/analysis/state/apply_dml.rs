@@ -1194,20 +1194,49 @@ impl AnalysisState {
                 .any(|a| matches!(a, DmlMergeActionFact::Insert { .. })),
             _ => false,
         };
-        if may_insert_rows && rel.generation > 0 && rel.estimated_rows == Some(0) {
+        let may_modify_rows = match dml.kind {
+            DmlKind::Insert => may_insert_rows,
+            DmlKind::Update | DmlKind::Delete => !dml.where_is_const_false,
+            DmlKind::Merge => true,
+        };
+        let needs_row_update = may_insert_rows && rel.estimated_rows == Some(0);
+        let needs_stats_invalidation =
+            may_modify_rows && rel.generation == 0 && !rel.column_stats.is_empty();
+        if needs_row_update || needs_stats_invalidation {
             self.snapshot_relation(&dml.target_id);
             if let Some(RelationOverlay::Present(target_rel)) =
                 self.local.relations.get_mut(&dml.target_id)
             {
-                target_rel.estimated_rows = Some(1);
+                if needs_row_update {
+                    target_rel.estimated_rows = if target_rel.generation > 0 {
+                        Some(1)
+                    } else {
+                        None
+                    };
+                }
+                if needs_stats_invalidation {
+                    if dml.kind == DmlKind::Update && !dml.assignments.is_empty() {
+                        for assign in &dml.assignments {
+                            for col in &assign.columns {
+                                target_rel.column_stats.remove(&col.name);
+                            }
+                        }
+                    } else {
+                        target_rel.column_stats.clear();
+                    }
+                }
             }
         }
 
         if self.in_transaction() {
+            let is_temp_or_new = dml.target_id.schema == "pg_temp"
+                || rel.persistence == Persistence::Temporary
+                || rel.generation > 0;
             self.local.push_undo(StateChange::TransactionTableActivity {
                 id: dml.target_id.clone(),
                 is_dml: true,
                 lock_mode: None,
+                is_temp_or_new,
             });
         }
 

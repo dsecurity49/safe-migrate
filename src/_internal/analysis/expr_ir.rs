@@ -43,7 +43,7 @@ impl ExprIr {
         &self,
         schema: &str,
         bare_name: &str,
-        expected_arity: Option<usize>,
+        arity_range: Option<(usize, Option<usize>)>,
     ) -> bool {
         let qual = format!(
             "{}.{}",
@@ -55,19 +55,21 @@ impl ExprIr {
             ExprIr::FunctionCall { name, args } => {
                 let low = name.to_ascii_lowercase();
                 if (low == bare || low == qual)
-                    && expected_arity.is_none_or(|arity| args.len() == arity)
+                    && arity_range.is_none_or(|(min_a, max_a)| {
+                        args.len() >= min_a && max_a.is_none_or(|m| args.len() <= m)
+                    })
                 {
                     return true;
                 }
                 args.iter()
-                    .any(|a| a.calls_function_with_arity(schema, bare_name, expected_arity))
+                    .any(|a| a.calls_function_with_arity(schema, bare_name, arity_range))
             }
             ExprIr::BinaryOp { left, right, .. } => {
-                left.calls_function_with_arity(schema, bare_name, expected_arity)
-                    || right.calls_function_with_arity(schema, bare_name, expected_arity)
+                left.calls_function_with_arity(schema, bare_name, arity_range)
+                    || right.calls_function_with_arity(schema, bare_name, arity_range)
             }
             ExprIr::UnaryOp { expr, .. } | ExprIr::Cast { expr, .. } => {
-                expr.calls_function_with_arity(schema, bare_name, expected_arity)
+                expr.calls_function_with_arity(schema, bare_name, arity_range)
             }
             _ => false,
         }

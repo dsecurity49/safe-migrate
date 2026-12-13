@@ -603,18 +603,6 @@ impl AnalysisState {
         }
         let creates_slot = connects_to_publisher
             && Self::subscription_boolean_option(params, "create_slot") != Some(false);
-        if !self.local.transactions.is_empty() && connects_to_publisher && creates_slot {
-            return MutationResult::Conflict(ConflictKind::ConcurrentInTransaction);
-        }
-        self.snapshot_subscription(&name);
-        self.snapshot_generation_counter();
-        self.local.generation_counter += 1;
-        let generation = self.local.generation_counter;
-
-        if connects_to_publisher {
-            self.taint(EvidenceCode::UnmodeledState, EvidenceScope::Chain);
-        }
-
         let enabled = connects_to_publisher
             && Self::subscription_boolean_option(params, "enabled") != Some(false);
         let slot_name = match Self::subscription_option(params, "slot_name") {
@@ -627,6 +615,17 @@ impl AnalysisState {
                 "subscription '{}' with slot_name NONE must disable enabled and create_slot",
                 name
             ));
+        }
+        if !self.local.transactions.is_empty() && connects_to_publisher && creates_slot {
+            return MutationResult::Conflict(ConflictKind::ConcurrentInTransaction);
+        }
+        self.snapshot_subscription(&name);
+        self.snapshot_generation_counter();
+        self.local.generation_counter += 1;
+        let generation = self.local.generation_counter;
+
+        if connects_to_publisher {
+            self.taint(EvidenceCode::UnmodeledState, EvidenceScope::Chain);
         }
         let mut unique_publications = HashSet::new();
         if !s
@@ -1117,7 +1116,14 @@ impl AnalysisState {
         };
         let mut normalized: Vec<PublicationObjectFact> = Vec::new();
         for object in objects {
-            if let PublicationObjectFact::Table { name, .. } = object
+            if let PublicationObjectFact::Table {
+                name,
+                only: false,
+                columns: None,
+                row_filter: None,
+                ..
+            } = object
+                && name.schema.is_none()
                 && normalized
                     .iter()
                     .any(|prior| matches!(prior, PublicationObjectFact::SchemaTables { .. }))

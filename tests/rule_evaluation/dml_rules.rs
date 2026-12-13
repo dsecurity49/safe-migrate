@@ -503,7 +503,7 @@ fn selectivity_flags_wide_indexed_predicates_and_allows_narrow_ranges() {
         dependency_columns_known: true,
         is_immediate: true,
     });
-    let mut state = AnalysisState::new(cache);
+    let mut state = AnalysisState::new(cache.clone());
     engine
         .analyze(
             "SET lock_timeout = '5s'; SET statement_timeout = '30s';",
@@ -524,9 +524,24 @@ fn selectivity_flags_wide_indexed_predicates_and_allows_narrow_ranges() {
         "WHERE id > 0 matching 2M rows must fire Tier1 unbounded-dml: {wide:#?}"
     );
 
-    // WHERE status = 'active' matches 95% (~1.9M rows) via MCV -> Tier1 HALT.
-    let mcv_wide = engine
+    // Prior UPDATE mutated `status`, so baseline `status` stats must be invalidated.
+    let after_mutation = engine
         .analyze("DELETE FROM events WHERE status = 'active';", &mut state)
+        .unwrap();
+    assert!(
+        !after_mutation
+            .iter()
+            .any(|v| v.rule_id == "unbounded-dml" && v.tier == ViolationTier::Tier1),
+        "stale status MCV stats must not fire after prior UPDATE mutated status: {after_mutation:#?}"
+    );
+
+    // Fresh baseline: WHERE status = 'active' matches 95% (~1.9M rows) via MCV -> Tier1 HALT.
+    let mut state_mcv = AnalysisState::new(cache.clone());
+    let _ = engine
+        .analyze("SET lock_timeout = '5s'; SET statement_timeout = '30s';", &mut state_mcv)
+        .unwrap();
+    let mcv_wide = engine
+        .analyze("DELETE FROM events WHERE status = 'active';", &mut state_mcv)
         .unwrap();
     assert!(
         mcv_wide
@@ -535,11 +550,15 @@ fn selectivity_flags_wide_indexed_predicates_and_allows_narrow_ranges() {
         "WHERE status = 'active' (95% MCV) must fire Tier1 unbounded-dml: {mcv_wide:#?}"
     );
 
-    // WHERE id BETWEEN 1 AND 1000 matches ~1000 rows -> SAFE.
+    // Fresh baseline: WHERE id BETWEEN 1 AND 1000 matches ~1000 rows -> SAFE.
+    let mut state_narrow = AnalysisState::new(cache);
+    let _ = engine
+        .analyze("SET lock_timeout = '5s'; SET statement_timeout = '30s';", &mut state_narrow)
+        .unwrap();
     let narrow = engine
         .analyze(
             "UPDATE events SET status = 'archived' WHERE id BETWEEN 1 AND 1000;",
-            &mut state,
+            &mut state_narrow,
         )
         .unwrap();
     assert!(
