@@ -770,7 +770,7 @@ impl SafeMigrateEngine {
                                     inner_mutations.push(Mutation::CheckTimeouts { subject });
                                 }
                             }
-                            if !matches!(&inner_stmt, squawk_syntax::ast::Stmt::Select(_))
+                            if AstVisitor::stmt_executes_embedded_sleep(&inner_stmt)
                                 && let Some(sleep_fact) =
                                     AstVisitor::extract_sleep_in_syntax(inner_stmt.syntax())
                             {
@@ -797,7 +797,7 @@ impl SafeMigrateEngine {
                         crate::_internal::analysis::mutations::OpaqueMutation::UnsupportedStatement,
                     )],
                 };
-                if !matches!(&stmt, squawk_syntax::ast::Stmt::Select(_))
+                if AstVisitor::stmt_executes_embedded_sleep(&stmt)
                     && let Some(sleep_fact) = AstVisitor::extract_sleep_in_syntax(stmt.syntax())
                 {
                     ms.extend(Resolver::resolve(&sleep_fact, state));

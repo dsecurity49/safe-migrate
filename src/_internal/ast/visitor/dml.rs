@@ -211,24 +211,24 @@ impl AstVisitor {
 
     /// Returns true when a `SELECT` query has a literal `LIMIT 0` or `FETCH FIRST 0 ROWS ONLY`,
     /// meaning it produces zero rows at runtime.
-    fn parse_constant_u64_expr(raw: &str) -> Option<u64> {
-        let mut s = raw.trim();
-        loop {
-            let stripped = s
-                .strip_prefix('(')
-                .and_then(|inner| inner.strip_suffix(')'))
-                .map(str::trim);
-            if let Some(inner) = stripped {
-                s = inner;
-                continue;
-            }
-            if let Some((lhs, _)) = s.split_once("::") {
-                s = lhs.trim();
-                continue;
-            }
-            break;
+    fn parse_constant_u64_expr(expr: &ast::Expr) -> Option<u64> {
+        match expr {
+            ast::Expr::ParenExpr(p) => p
+                .expr()
+                .and_then(|inner| Self::parse_constant_u64_expr(&inner)),
+            ast::Expr::CastExpr(c) => c
+                .expr()
+                .and_then(|inner| Self::parse_constant_u64_expr(&inner)),
+            ast::Expr::Literal(lit) => lit.syntax().text().to_string().trim().parse::<u64>().ok(),
+            _ => None,
         }
-        s.parse::<u64>().ok()
+    }
+
+    fn fetch_clause_has_with_ties(fc: &ast::FetchClause) -> bool {
+        fc.syntax()
+            .descendants_with_tokens()
+            .filter_map(|e| e.into_token())
+            .any(|t| t.kind() == squawk_syntax::SyntaxKind::TIES_KW)
     }
 
     fn select_constant_limit(sel: &ast::Select) -> Option<u64> {
@@ -236,18 +236,18 @@ impl AstVisitor {
             match tail {
                 ast::SelectTailClause::LimitClause(lc) => {
                     if let Some(ast::LimitValue::Expr(expr)) = lc.limit_value()
-                        && let Some(n) =
-                            Self::parse_constant_u64_expr(&expr.syntax().text().to_string())
+                        && let Some(n) = Self::parse_constant_u64_expr(&expr)
                     {
                         return Some(n);
                     }
                 }
                 ast::SelectTailClause::FetchClause(fc) => {
-                    if let Some(n) = fc
-                        .syntax()
-                        .children()
-                        .find_map(ast::Expr::cast)
-                        .and_then(|e| Self::parse_constant_u64_expr(&e.syntax().text().to_string()))
+                    if !Self::fetch_clause_has_with_ties(&fc)
+                        && let Some(n) = fc
+                            .syntax()
+                            .children()
+                            .find_map(ast::Expr::cast)
+                            .and_then(|e| Self::parse_constant_u64_expr(&e))
                     {
                         return Some(n);
                     }
@@ -369,7 +369,21 @@ impl AstVisitor {
                 if let Some(from) = sel.from_clause() {
                     for item in from.items() {
                         Self::collect_scope_item(&item, &mut scope);
-                        for sub in item.syntax().descendants().filter_map(ast::Select::cast) {
+                        fn collect_immediate_selects(
+                            node: &squawk_syntax::SyntaxNode,
+                            out: &mut Vec<ast::Select>,
+                        ) {
+                            for child in node.children() {
+                                if let Some(sub) = ast::Select::cast(child.clone()) {
+                                    out.push(sub);
+                                } else {
+                                    collect_immediate_selects(&child, out);
+                                }
+                            }
+                        }
+                        let mut direct_subs = Vec::new();
+                        collect_immediate_selects(item.syntax(), &mut direct_subs);
+                        for sub in direct_subs {
                             if sub.syntax() != sel.syntax()
                                 && Self::select_constant_limit(&sub).is_none()
                                 && sub.where_clause().is_none()
@@ -442,11 +456,17 @@ impl AstVisitor {
         let Some(wc) = with_clause else {
             return map;
         };
+        let is_recursive = wc.recursive_token().is_some();
+        let mut seen_ctes: HashSet<String> = HashSet::new();
         for cte in wc.with_tables() {
             let Some(name) = cte.name().map(|n| Self::resolve_ast_identifier(&n)) else {
                 continue;
             };
+            if is_recursive {
+                seen_ctes.insert(name.clone());
+            }
             let Some(ast::WithQuery::Select(sel)) = cte.query() else {
+                seen_ctes.insert(name);
                 continue;
             };
             // Only propagate CTE source relations when the CTE itself has no LIMIT/WHERE filter.
@@ -455,17 +475,18 @@ impl AstVisitor {
                 || sel.group_by_clause().is_some()
                 || Self::select_may_emit_row_on_empty_input(&sel)
             {
+                seen_ctes.insert(name);
                 continue;
             }
             let mut srcs = Vec::new();
-            let empty_prev = HashSet::new();
             Self::collect_select_variant_sources(
                 &ast::SelectVariant::Select(sel),
-                &empty_prev,
+                &seen_ctes,
                 &map,
                 &mut srcs,
             );
             let _ = cte_names;
+            seen_ctes.insert(name.clone());
             if !srcs.is_empty() {
                 map.insert(name, srcs);
             }

@@ -1339,7 +1339,7 @@ impl Resolver {
                                     },
                                 ) => source_relations
                                     .iter()
-                                    .map(|qn| state.resolve_relation_id(qn))
+                                    .map(|qn| Self::resolve_relation_lookup_name(qn, state))
                                     .collect(),
                                 _ => Vec::new(),
                             },

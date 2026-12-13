@@ -133,7 +133,7 @@ impl AstVisitor {
                     if op_up == "OR" {
                         eval_always_true(left) || eval_always_true(right)
                     } else if op_up == "=" {
-                        matches!((left.as_ref(), right.as_ref()), (ExprIr::Literal(a), ExprIr::Literal(b)) if a.trim() == b.trim())
+                        matches!((left.as_ref(), right.as_ref()), (ExprIr::Literal(a), ExprIr::Literal(b)) if a.trim() == b.trim() && !a.trim().eq_ignore_ascii_case("null"))
                     } else {
                         false
                     }
@@ -313,8 +313,18 @@ impl AstVisitor {
         let mut has_new_table = false;
         if let Some(ref_node) = node.referencing() {
             timing_event_mask |= TriggerState::MASK_TRANSITION_TABLES;
-            let ref_upper = ref_node.syntax().text().to_string().to_ascii_uppercase();
-            let words: Vec<&str> = ref_upper.split_whitespace().collect();
+            let words: Vec<String> = ref_node
+                .syntax()
+                .descendants_with_tokens()
+                .filter_map(|e| e.into_token())
+                .filter(|t| {
+                    !matches!(
+                        t.kind(),
+                        squawk_syntax::SyntaxKind::WHITESPACE | squawk_syntax::SyntaxKind::COMMENT
+                    )
+                })
+                .map(|t| t.text().to_ascii_uppercase())
+                .collect();
             for pair in words.windows(2) {
                 if pair[0] == "OLD" && (pair[1] == "TABLE" || pair[1] == "AS") {
                     has_old_table = true;

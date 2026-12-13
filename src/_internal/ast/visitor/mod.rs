@@ -207,6 +207,26 @@ impl AstVisitor {
         matches!(scope, Some(ast::SetScope::LocalScope(_)))
     }
 
+    /// True when a non-SELECT statement actually evaluates its embedded expressions at runtime
+    /// (excluding stored definitions such as CREATE VIEW, CREATE FUNCTION, CREATE POLICY, etc.).
+    pub(crate) fn stmt_executes_embedded_sleep(stmt: &Stmt) -> bool {
+        match stmt {
+            Stmt::Insert(_)
+            | Stmt::Update(_)
+            | Stmt::Delete(_)
+            | Stmt::Merge(_)
+            | Stmt::Call(_)
+            | Stmt::CreateTableAs(_)
+            | Stmt::Copy(_) => true,
+            Stmt::CreateMaterializedView(mv) => !mv
+                .syntax()
+                .descendants_with_tokens()
+                .filter_map(|e| e.into_token())
+                .any(|t| t.kind() == squawk_syntax::SyntaxKind::NO_KW),
+            _ => false,
+        }
+    }
+
     /// Detect `pg_sleep`, `pg_sleep_for`, or `pg_sleep_until` calls anywhere inside a statement's syntax tree.
     pub(crate) fn extract_sleep_in_syntax(
         syntax: &squawk_syntax::SyntaxNode,

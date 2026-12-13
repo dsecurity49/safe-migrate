@@ -200,7 +200,7 @@ impl ExprIr {
         match self {
             Self::FunctionCall { name, args } if name == "<field>" => {
                 if let [Self::ColumnRef(tbl), Self::Literal(col)] = args.as_slice()
-                    && tbl.eq_ignore_ascii_case(target_alias)
+                    && tbl == target_alias
                 {
                     return Self::ColumnRef(col.clone());
                 }
@@ -213,7 +213,7 @@ impl ExprIr {
                 ] = args.as_slice()
                     && inner_name == "<field>"
                     && let [Self::ColumnRef(_schema), Self::Literal(tbl)] = inner_args.as_slice()
-                    && tbl.eq_ignore_ascii_case(target_alias)
+                    && tbl == target_alias
                 {
                     return Self::ColumnRef(col.clone());
                 }

@@ -823,7 +823,7 @@ mod transaction_lifecycle_tests {
              SET statement_timeout = '30s';
              BEGIN;
              LOCK TABLE orders IN ACCESS EXCLUSIVE MODE;
-             WITH s AS (SELECT pg_sleep(10)) UPDATE orders SET id = id WHERE id = 1;
+             WITH s AS MATERIALIZED (SELECT pg_sleep(10)) UPDATE orders SET id = id WHERE id = 1;
              COMMIT;",
                 &mut state2,
             )
