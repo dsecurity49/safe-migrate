@@ -534,7 +534,7 @@ jobs:
           SAFE_MIGRATE_CACHE_KEY: "1111111111111111111111111111111111111111111111111111111111111111"
         with:
           mode: lint
-          path: live_tests/rule_01_irreversible-migration/safe_002_add_col.sql
+          path: ${{ steps.sync_fixture.outputs.migration }}
           config: safe-migrate.toml
           baseline: action-smoke
           encrypted-cache: "true"
