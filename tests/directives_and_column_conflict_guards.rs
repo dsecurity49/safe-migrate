@@ -622,7 +622,7 @@ fn reindex_reports_the_kind_of_object_it_targets() {
             object_id("public", "reindex_test"),
             ObjectId::new("public", "postgres"),
             0,
-            Some(1),
+            Some(100_000),
             RelationKind::Table,
             Persistence::Permanent,
             0,

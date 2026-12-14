@@ -28,7 +28,7 @@ use crate::_internal::rules::replication::{
     SubscriptionUncoordinatedTeardownRule, UnboundedReplicaIdentityFullRule,
     UnreplicatedSequenceWarningRule,
 };
-use crate::_internal::rules::security::OverbroadGrantRule;
+use crate::_internal::rules::security::{OverbroadGrantRule, SecurityDefinerWithoutSearchPathRule};
 use crate::_internal::rules::timeouts::{RequireLockTimeoutRule, RequireStatementTimeoutRule};
 use crate::_internal::rules::transactions::{
     AlterTypeAddValueRule, ConcurrentInsideTransactionRule, LockTableRule, VacuumFullRule,
@@ -315,6 +315,13 @@ pub(crate) static PRIMARY_RULES: &[RuleDescriptor] = &[
         "Flags broad public privileges.",
         "access control",
         OverbroadGrantRule
+    ),
+    descriptor!(
+        "security-definer-without-search-path",
+        "SECURITY DEFINER without search_path",
+        "Flags SECURITY DEFINER functions and procedures that do not explicitly pin SET search_path.",
+        "access control",
+        SecurityDefinerWithoutSearchPathRule
     ),
     descriptor!(
         "schema-drift",

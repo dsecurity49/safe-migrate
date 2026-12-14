@@ -64,18 +64,20 @@ impl AnalysisState {
             && objects.iter().any(|obj| {
                 matches!(
                     obj,
-                    crate::_internal::analysis::facts::PublicationObjectFact::Table {
-                        columns: Some(_),
-                        ..
-                    } | crate::_internal::analysis::facts::PublicationObjectFact::Table {
-                        row_filter: Some(_),
-                        ..
-                    }
+                    crate::_internal::analysis::facts::PublicationObjectFact::SchemaTables { .. } | crate::_internal::analysis::facts::PublicationObjectFact::CurrentSchemaShorthand
+                        | crate::_internal::analysis::facts::PublicationObjectFact::Table {
+                            columns: Some(_),
+                            ..
+                        }
+                        | crate::_internal::analysis::facts::PublicationObjectFact::Table {
+                            row_filter: Some(_),
+                            ..
+                        }
                 )
             })
         {
             return MutationResult::conflict(format!(
-                "publication column lists and row filters require PostgreSQL 15 or later, but the baseline reports {version}"
+                "publication FOR TABLES IN SCHEMA, column lists, and row filters require PostgreSQL 15 or later, but the baseline reports {version}"
             ));
         }
         if let Err(reason) = self.validate_publication_scope(&scope) {

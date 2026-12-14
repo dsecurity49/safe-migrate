@@ -94,8 +94,10 @@ impl PartitionLockRule {
             return Vec::new();
         }
         let mut violations = Vec::new();
-        let tier = self.tier_for(context, total, is_hash_partitioned);
-        if tier == ViolationTier::Tier3 {
+        let mut tier = self.tier_for(context, total, is_hash_partitioned);
+        if total > 0 && tier == ViolationTier::Tier3 {
+            tier = ViolationTier::Tier2;
+        } else if tier == ViolationTier::Tier3 {
             return violations;
         }
         let reason = format!(
@@ -253,7 +255,7 @@ impl PartitionLockRule {
         };
         let Some(raw_clauses) = context
             .state()
-            .synthesize_partition_check_clauses(strategy, bound, &keys, child_rel)
+            .synthesize_partition_check_clauses_for_implication(strategy, bound, &keys, child_rel)
         else {
             return false;
         };
@@ -285,9 +287,10 @@ impl PartitionLockRule {
             return false;
         }
         required_clauses.iter().all(|req| {
-            proven_conjuncts
-                .iter()
-                .any(|prov| Self::expr_ir_implies_bound(prov, req))
+            Self::column_not_null_implies(child_rel, req)
+                || proven_conjuncts
+                    .iter()
+                    .any(|prov| Self::expr_ir_implies_bound(prov, req))
         })
     }
 
@@ -330,6 +333,80 @@ impl PartitionLockRule {
         }
     }
 
+    fn extract_not_null_target(
+        expr: &crate::_internal::analysis::expr_ir::ExprIr,
+    ) -> Option<&crate::_internal::analysis::expr_ir::ExprIr> {
+        use crate::_internal::analysis::expr_ir::ExprIr;
+        match expr {
+            ExprIr::FunctionCall { name, args } if name == "<notnull>" && args.len() == 1 => {
+                Some(&args[0])
+            }
+            ExprIr::UnaryOp { op, expr } if op.eq_ignore_ascii_case("IS NOT NULL") => {
+                Some(expr.as_ref())
+            }
+            ExprIr::BinaryOp { left, op, right }
+                if op.eq_ignore_ascii_case("IS NOT")
+                    && matches!(
+                        right.as_ref(),
+                        ExprIr::Literal(lit) if lit.trim().eq_ignore_ascii_case("NULL")
+                    ) =>
+            {
+                Some(left.as_ref())
+            }
+            _ => None,
+        }
+    }
+
+    fn column_not_null_implies(
+        child_rel: &crate::_internal::model::relation::RelationState,
+        required: &crate::_internal::analysis::expr_ir::ExprIr,
+    ) -> bool {
+        let req_norm = Self::strip_expr_ir_casts(required);
+        if let Some(crate::_internal::analysis::expr_ir::ExprIr::ColumnRef(col)) =
+            Self::extract_not_null_target(&req_norm)
+        {
+            let tail = col.rsplit('.').next().unwrap_or(col);
+            return child_rel.get_column(tail).is_some_and(|c| !c.is_nullable);
+        }
+        false
+    }
+
+    fn extract_comparison_parts(
+        expr: &crate::_internal::analysis::expr_ir::ExprIr,
+    ) -> Option<(
+        &crate::_internal::analysis::expr_ir::ExprIr,
+        &'static str,
+        &str,
+    )> {
+        use crate::_internal::analysis::expr_ir::ExprIr;
+        let ExprIr::BinaryOp { left, op, right } = expr else {
+            return None;
+        };
+        if let ExprIr::Literal(lit) = right.as_ref() {
+            let norm = match op.as_str() {
+                "=" => "=",
+                "<" => "<",
+                "<=" => "<=",
+                ">" => ">",
+                ">=" => ">=",
+                _ => return None,
+            };
+            return Some((left.as_ref(), norm, lit.as_str()));
+        }
+        if let ExprIr::Literal(lit) = left.as_ref() {
+            let flipped = match op.as_str() {
+                "=" => "=",
+                "<" => ">",
+                "<=" => ">=",
+                ">" => "<",
+                ">=" => "<=",
+                _ => return None,
+            };
+            return Some((right.as_ref(), flipped, lit.as_str()));
+        }
+        None
+    }
+
     fn expr_ir_implies_bound(
         proven: &crate::_internal::analysis::expr_ir::ExprIr,
         required: &crate::_internal::analysis::expr_ir::ExprIr,
@@ -338,23 +415,59 @@ impl PartitionLockRule {
         if *proven == req_norm {
             return true;
         }
-        if let crate::_internal::analysis::expr_ir::ExprIr::FunctionCall { name, args } = &req_norm
-            && name == "<notnull>"
-            && args.len() == 1
+        if let Some(target_expr) = Self::extract_not_null_target(&req_norm)
             && let crate::_internal::analysis::expr_ir::ExprIr::BinaryOp { left, op, right } =
                 proven
             && matches!(op.as_str(), "=" | "<" | "<=" | ">" | ">=" | "IS NOT")
         {
-            return (**left == args[0]
+            return (left.as_ref() == target_expr
                 && matches!(
                     **right,
                     crate::_internal::analysis::expr_ir::ExprIr::Literal(_)
                 ))
-                || (**right == args[0]
+                || (right.as_ref() == target_expr
                     && matches!(
                         **left,
                         crate::_internal::analysis::expr_ir::ExprIr::Literal(_)
                     ));
+        }
+        if let (Some((p_lhs, p_op, p_lit)), Some((r_lhs, r_op, r_lit))) = (
+            Self::extract_comparison_parts(proven),
+            Self::extract_comparison_parts(&req_norm),
+        ) && p_lhs == r_lhs
+        {
+            // Compare normalized UTC instants for `timestamptz` (and ISO dates/timestamps),
+            // so `CHECK (created_at >= '2026-11-30 16:00:00-08')` matches `'2026-12-01 00:00:00+00'`.
+            let ord = if let (Some(pt), Some(rt)) = (
+                crate::_internal::rules::temporal::parse_pg_temporal_utc_micros(p_lit, true),
+                crate::_internal::rules::temporal::parse_pg_temporal_utc_micros(r_lit, true),
+            ) {
+                Some(pt.cmp(&rt))
+            } else if let (Some(pt), Some(rt)) = (
+                crate::_internal::rules::temporal::parse_pg_temporal_utc_micros(p_lit, false),
+                crate::_internal::rules::temporal::parse_pg_temporal_utc_micros(r_lit, false),
+            ) {
+                Some(pt.cmp(&rt))
+            } else {
+                None
+            };
+            if let Some(ord) = ord {
+                use std::cmp::Ordering;
+                return match (p_op, r_op) {
+                    (">=", ">=") => ord != Ordering::Less,
+                    (">", ">=") | (">", ">") => ord != Ordering::Less,
+                    (">=", ">") => ord == Ordering::Greater,
+                    ("<=", "<=") => ord != Ordering::Greater,
+                    ("<", "<=") | ("<", "<") => ord != Ordering::Greater,
+                    ("<=", "<") => ord == Ordering::Less,
+                    ("=", "=") => ord == Ordering::Equal,
+                    ("=", ">=") => ord != Ordering::Less,
+                    ("=", ">") => ord == Ordering::Greater,
+                    ("=", "<=") => ord != Ordering::Greater,
+                    ("=", "<") => ord == Ordering::Less,
+                    _ => false,
+                };
+            }
         }
         false
     }

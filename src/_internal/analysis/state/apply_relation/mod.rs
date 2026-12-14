@@ -313,10 +313,11 @@ fn predicate_column_name(predicate: &str) -> Option<String> {
 /// non-negative and quoted otherwise, smallint/bigint/real/double always
 /// quoted, numeric quoted unless it looks like a float literal, and
 /// text-like/uuid/ISO-date values quoted with a `::type` cast.
-fn deparse_partition_literal(
+fn deparse_partition_literal_inner(
     data_type: &str,
     raw: &str,
     catalogue: &BuiltinTypeCatalogue,
+    allow_timestamptz: bool,
 ) -> Option<String> {
     let decoded = decode_sql_literal(raw)?;
     let parsed = ParsedDataType::parse(data_type, catalogue);
@@ -379,9 +380,11 @@ fn deparse_partition_literal(
     } else if matches!(
         typname,
         "text" | "name" | "varchar" | "bpchar" | "timestamp"
-    ) {
-        // `timestamptz` is deliberately absent: how it renders depends on the
-        // session TimeZone setting, so a concrete bound would be fabricated.
+    ) || (allow_timestamptz && typname == "timestamptz")
+    {
+        // `timestamptz` is deliberately absent when `allow_timestamptz` is false:
+        // catalog synthesis depends on session TimeZone, whereas partition-bound
+        // CHECK implication compares normalized UTC instants.
         Some(format!("'{}'::{}", decoded.replace('\'', "''"), parsed))
     } else {
         None
@@ -915,9 +918,17 @@ impl AnalysisState {
         truncate: &TruncateMutation,
     ) -> MutationResult {
         for target in &truncate.targets {
+            if let Some(RelationOverlay::Present(rel)) = self.local.relations.get(&target.id)
+                && rel.kind == RelationKind::ForeignTable
+            {
+                return MutationResult::conflict(format!(
+                    "cannot truncate foreign table \"{}\"",
+                    target.id
+                ));
+            }
             if let Err(result) = self.ensure_relation_target(
                 &target.id,
-                |kind| kind.is_table_like(),
+                |kind| kind.is_table_like() && *kind != RelationKind::ForeignTable,
                 format!("truncated relation '{}' does not exist", target.id),
                 format!("truncated relation '{}' is not a table", target.id),
             ) {

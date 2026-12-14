@@ -8,7 +8,7 @@ fn opaque_statement_outcome_has_typed_location_aware_evidence() {
     let outcome = engine
         .analyze_outcome_with_locations(
             "migrations/001.sql".to_string(),
-            "DO $$ BEGIN NULL; END $$;".to_string(),
+            "DO $$ BEGIN EXECUTE format('SELECT %s', 1); END $$;".to_string(),
             &mut state,
         )
         .expect("DO block should parse");

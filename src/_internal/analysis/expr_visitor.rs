@@ -262,6 +262,10 @@ impl ExprVisitor {
                 .unwrap_or(ExprIr::Sentinel("<paren>".into())),
             Expr::CaseExpr(ce) => Self::convert_case_expr(ce),
             Expr::ArrayExpr(ae) => Self::convert_array_expr(ae),
+            Expr::TupleExpr(te) => ExprIr::FunctionCall {
+                name: "<tuple>".into(),
+                args: te.exprs().map(Self::convert).collect(),
+            },
             Expr::BetweenExpr(be) => Self::convert_between_expr(be),
             Expr::IndexExpr(ie) => Self::convert_index_expr(ie),
             Expr::SliceExpr(se) => Self::convert_slice_expr(se),
@@ -282,7 +286,6 @@ impl ExprVisitor {
                     right: Box::new(ExprIr::Literal(right)),
                 }
             }
-            _ => ExprIr::Sentinel("<complex>".into()),
         }
     }
 

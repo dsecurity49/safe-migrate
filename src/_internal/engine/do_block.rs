@@ -10,6 +10,7 @@ pub(crate) struct DoBlockExtraction {
     pub statements: Vec<String>,
     pub statement_is_conditional: Vec<bool>,
     pub has_exception_handler: bool,
+    pub has_opaque_plpgsql: bool,
 }
 
 /// Extract the body text of a PL/pgSQL `DO [LANGUAGE plpgsql] $$ ... $$` or `DO '...'` statement.
@@ -101,11 +102,13 @@ pub(crate) fn extract_static_sql_statements(body: &str) -> DoBlockExtraction {
     let mut out = Vec::new();
     let mut is_cond = Vec::new();
     let mut has_exception_handler = false;
+    let mut has_opaque_plpgsql = false;
     extract_static_sql_inner(
         body,
         &mut out,
         &mut is_cond,
         &mut has_exception_handler,
+        &mut has_opaque_plpgsql,
         false,
         0,
     );
@@ -113,6 +116,7 @@ pub(crate) fn extract_static_sql_statements(body: &str) -> DoBlockExtraction {
         statements: out,
         statement_is_conditional: is_cond,
         has_exception_handler,
+        has_opaque_plpgsql,
     }
 }
 
@@ -121,6 +125,7 @@ fn extract_static_sql_inner(
     out: &mut Vec<String>,
     is_cond: &mut Vec<bool>,
     has_exception_handler: &mut bool,
+    has_opaque_plpgsql: &mut bool,
     parent_conditional: bool,
     depth: usize,
 ) {
@@ -180,9 +185,11 @@ fn extract_static_sql_inner(
         }
         if starts_with_kw(sb, 0, b"IF") || starts_with_kw(sb, 0, b"CASE") {
             branch_depth += 1;
+            *has_opaque_plpgsql = true;
         }
         if starts_with_kw(sb, 0, b"EXCEPTION") {
             *has_exception_handler = true;
+            *has_opaque_plpgsql = true;
             in_exception = true;
         }
 
@@ -192,10 +199,31 @@ fn extract_static_sql_inner(
             out,
             is_cond,
             has_exception_handler,
+            has_opaque_plpgsql,
             seg_conditional,
             depth,
         );
     }
+}
+
+fn is_benign_plpgsql_statement(s: &str) -> bool {
+    let trimmed = s.trim();
+    if trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("NULL")
+        || trimmed.eq_ignore_ascii_case("RETURN")
+    {
+        return true;
+    }
+    if starts_with_kw(trimmed.as_bytes(), 0, b"RAISE") {
+        let rest = trimmed[b"RAISE".len()..].trim_start();
+        let rb = rest.as_bytes();
+        return starts_with_kw(rb, 0, b"NOTICE")
+            || starts_with_kw(rb, 0, b"INFO")
+            || starts_with_kw(rb, 0, b"DEBUG")
+            || starts_with_kw(rb, 0, b"LOG")
+            || starts_with_kw(rb, 0, b"WARNING");
+    }
+    false
 }
 
 fn collect_statements_from_segment(
@@ -203,6 +231,7 @@ fn collect_statements_from_segment(
     out: &mut Vec<String>,
     is_cond: &mut Vec<bool>,
     has_exception_handler: &mut bool,
+    has_opaque_plpgsql: &mut bool,
     seg_conditional: bool,
     depth: usize,
 ) {
@@ -234,16 +263,21 @@ fn collect_statements_from_segment(
                 out,
                 is_cond,
                 has_exception_handler,
+                has_opaque_plpgsql,
                 conditional,
                 depth + 1,
             );
             return;
         }
+        *has_opaque_plpgsql = true;
+        return;
     }
 
     if starts_with_sql_statement_kw(s) {
         out.push(format!("{s};"));
         is_cond.push(conditional);
+    } else if !is_benign_plpgsql_statement(s) {
+        *has_opaque_plpgsql = true;
     }
 }
 

@@ -62,6 +62,46 @@ impl AnalysisState {
             return result;
         }
         if let AlterTableActionMutation::SetType { column, ty, .. } = &alter.action {
+            // PG 15+: altering the data type of a column referenced in a publication WHERE row filter fails with 0A000.
+            if self.pg_version().conservative_num() >= 150_000 {
+                let resolved_table = self.local.graph.resolve_rename(&alter.id).clone();
+                let mut targets = HashSet::from([resolved_table.clone()]);
+                targets.extend(self.local.graph.partition_descendants(&resolved_table));
+                targets.extend(self.inherited_descendants(&resolved_table));
+                for pub_overlay in self.local.publications.values() {
+                    if let crate::_internal::model::replication::PublicationOverlay::Present(
+                        pub_state,
+                    ) = pub_overlay
+                        && let crate::_internal::analysis::facts::PublicationScope::Explicit(
+                            objects,
+                        ) = &pub_state.scope
+                    {
+                        for obj in objects {
+                            if let crate::_internal::analysis::facts::PublicationObjectFact::Table {
+                                name: tbl_name,
+                                row_filter: Some(rf),
+                                ..
+                            } = obj
+                            {
+                                let pub_tid = self.resolve_relation_id(tbl_name);
+                                let resolved_pub_tid = self.local.graph.resolve_rename(&pub_tid);
+                                if targets.contains(resolved_pub_tid)
+                                    && crate::_internal::rules::replication::row_filter_columns(
+                                        rf,
+                                        &resolved_pub_tid.name,
+                                    )
+                                    .contains(column)
+                                {
+                                    return MutationResult::conflict(format!(
+                                        "cannot alter type of column \"{}\" used by publication \"{}\" WHERE clause",
+                                        column, pub_state.name
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             let mut targets = vec![alter.id.clone()];
             if !alter.only {
                 targets.extend(self.inherited_descendants(&alter.id));
@@ -162,6 +202,25 @@ impl AnalysisState {
                 "GENERATED ... VIRTUAL columns require PostgreSQL 18 or later, but the baseline reports {version}"
             ));
         }
+        if matches!(
+            alter.action,
+            AlterTableActionMutation::AddColumn {
+                generation: crate::_internal::analysis::facts::ColumnGeneration::IdentityAlways
+                    | crate::_internal::analysis::facts::ColumnGeneration::IdentityByDefault,
+                ..
+            }
+        ) && let Some(version) = self.pg_version().num()
+            && version < 170_000
+            && matches!(
+                self.local.relations.get(&alter.id),
+                Some(RelationOverlay::Present(r)) if r.partition_type.is_some()
+            )
+        {
+            return MutationResult::conflict(format!(
+                "adding an IDENTITY column to partitioned table '{}' requires PostgreSQL 17 or later, but the baseline reports {version}",
+                alter.id
+            ));
+        }
         // `ALTER TABLE` is overloaded for views, materialized views and foreign
         // tables, but PostgreSQL admits each action only for specific relkinds
         // (`ATSimplePermissions`).  A partitioned table is a table for the
@@ -225,16 +284,11 @@ impl AnalysisState {
                 ));
             }
         }
-        // Cluster 4: Unknown tablespace on ALTER TABLE ... SET TABLESPACE
-        if let AlterTableActionMutation::SetTablespace { tablespace } = &alter.action
-            && self.database_default_tablespace.is_some()
-            && !tablespace.eq_ignore_ascii_case("pg_default")
-            && !tablespace.eq_ignore_ascii_case("pg_global")
-            && self.database_default_tablespace.as_deref() != Some(tablespace.as_str())
-            && !self.local.created_tablespaces.contains(tablespace)
-        {
-            return MutationResult::conflict(format!("tablespace '{}' does not exist", tablespace));
-        }
+        // Note: Cache V13 does not inventory all cluster `pg_tablespace` entries (only
+        // `database_default_tablespace` and per-relation `reltablespace`), so `ALTER TABLE ...
+        // SET TABLESPACE` targeting a custom cluster tablespace (e.g. a newly provisioned NVMe
+        // tablespace with 0 tables yet) must not be rejected as a conflict; let
+        // `table-rewrite-access-method` evaluate its table-rewrite lock impact instead.
         // Wave 4: ADD CONSTRAINT ... UNIQUE NULLS NOT DISTINCT requires PostgreSQL 15+
         if let AlterTableActionMutation::AddUniqueConstraint {
             nulls_not_distinct: true,
@@ -1768,6 +1822,27 @@ impl AnalysisState {
                     return Some(MutationResult::conflict(format!(
                         "cannot add valid NOT NULL constraint on column \"{column}\": constraint \"{existing_name}\" is NOT VALID"
                     )));
+                }
+                if *not_valid {
+                    let already_valid_not_null = self
+                        .local
+                        .relations
+                        .get(&alter.id)
+                        .and_then(|ov| match ov {
+                            RelationOverlay::Present(rel) => rel.get_column(column),
+                            RelationOverlay::Dropped => None,
+                        })
+                        .is_some_and(|col| !col.is_nullable)
+                        && !self
+                            .not_null_constraint_for_column(&alter.id, column)
+                            .and_then(|(tbl, cname)| self.local.constraints.get(&(tbl, cname)))
+                            .is_some_and(|c| !c.validated);
+                    if already_valid_not_null {
+                        return Some(MutationResult::conflict(format!(
+                            "cannot add NOT VALID NOT NULL constraint on column \"{column}\" of relation \"{}\": column is already NOT NULL",
+                            alter.id
+                        )));
+                    }
                 }
             }
             AlterTableActionMutation::AddCheckConstraint {

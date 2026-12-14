@@ -1238,8 +1238,21 @@ impl AnalysisState {
                 lock_mode: None,
                 is_temp_or_new,
             });
-        } else if !is_temp_or_new && !self.local.statement_dml_targets.contains(&dml.target_id) {
-            self.local.statement_dml_targets.push(dml.target_id.clone());
+        } else if !is_temp_or_new {
+            if !self.local.statement_dml_targets.contains(&dml.target_id) {
+                self.local.statement_dml_targets.push(dml.target_id.clone());
+            }
+            if !self.local.script_dml_targets.contains(&dml.target_id) {
+                let locked_len = self.local.script_locked_tables.len();
+                let dml_len = self.local.script_dml_targets.len();
+                if self.local.statement_undo_log.is_some() {
+                    self.local.push_undo(StateChange::ScriptActivityTruncate {
+                        locked_len,
+                        dml_len,
+                    });
+                }
+                self.local.script_dml_targets.push(dml.target_id.clone());
+            }
         }
 
         MutationResult::Applied

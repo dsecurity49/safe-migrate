@@ -518,3 +518,83 @@ impl Rule for OverbroadGrantRule {
         violations
     }
 }
+
+pub(crate) struct SecurityDefinerWithoutSearchPathRule;
+
+impl SecurityDefinerWithoutSearchPathRule {
+    fn has_security_definer(options: &[crate::_internal::analysis::facts::FuncOptionFact]) -> bool {
+        let mut is_definer = false;
+        for opt in options {
+            if let crate::_internal::analysis::facts::FuncOptionFact::Security(sec) = opt {
+                is_definer = matches!(
+                    sec,
+                    crate::_internal::analysis::facts::SecurityKind::Definer
+                );
+            }
+        }
+        is_definer
+    }
+
+    fn sets_search_path(options: &[crate::_internal::analysis::facts::FuncOptionFact]) -> bool {
+        let mut has_search_path = false;
+        for opt in options {
+            match opt {
+                crate::_internal::analysis::facts::FuncOptionFact::Set { name, .. }
+                    if name.eq_ignore_ascii_case("search_path") =>
+                {
+                    has_search_path = true;
+                }
+                crate::_internal::analysis::facts::FuncOptionFact::Reset(name)
+                    if name.eq_ignore_ascii_case("search_path")
+                        || name.eq_ignore_ascii_case("all") =>
+                {
+                    has_search_path = false;
+                }
+                _ => {}
+            }
+        }
+        has_search_path
+    }
+}
+
+impl Rule for SecurityDefinerWithoutSearchPathRule {
+    fn id(&self) -> &'static str {
+        "security-definer-without-search-path"
+    }
+
+    fn default_tier(&self) -> ViolationTier {
+        ViolationTier::Tier2
+    }
+
+    fn recipe(&self) -> &'static str {
+        "Add SET search_path = pg_catalog, pg_temp (or an explicit safe schema list) to SECURITY DEFINER functions and procedures to prevent search_path privilege escalation."
+    }
+
+    fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
+        if context.result().is_noop() {
+            return Vec::new();
+        }
+        let (kind, name, options) = match context.mutation() {
+            Mutation::CreateFunction(f) => (ObjectKind::Function, f.id.to_string(), &f.options),
+            Mutation::CreateProcedure(p) => (ObjectKind::Function, p.id.to_string(), &p.options),
+            _ => return Vec::new(),
+        };
+        if Self::has_security_definer(options) && !Self::sets_search_path(options) {
+            return vec![Violation {
+                source_range: None,
+                rule_id: self.id(),
+                object_kind: kind,
+                object_name: name.clone(),
+                tier: self.default_tier(),
+                reason: format!(
+                    "SECURITY DEFINER routine '{}' does not pin SET search_path, allowing callers to hijack unqualified object resolution",
+                    name
+                ),
+                recipe: self.recipe(),
+                dedup_key: None,
+                sql: None,
+            }];
+        }
+        Vec::new()
+    }
+}

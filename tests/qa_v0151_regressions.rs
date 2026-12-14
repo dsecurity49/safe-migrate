@@ -409,8 +409,8 @@ fn n007_collation_change_on_indexed_column_flags_type_change_rewrite() {
         .unwrap();
     assert!(
         v.iter()
-            .any(|x| x.rule_id == "type-change-rewrite" && x.tier == ViolationTier::Tier1),
-        "Collation change on indexed 500k column must emit Tier1 type-change-rewrite: {v:?}"
+            .any(|x| x.rule_id == "indexed-collation-rebuild" && x.tier == ViolationTier::Tier1),
+        "Collation change on indexed 500k column must emit Tier1 indexed-collation-rebuild: {v:?}"
     );
 }
 

@@ -1,0 +1,1 @@
+CREATE FUNCTION public.fn_admin_helper() RETURNS int LANGUAGE sql SECURITY DEFINER AS $$ SELECT 1; $$;

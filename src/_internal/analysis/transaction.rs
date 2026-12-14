@@ -210,6 +210,10 @@ pub(crate) enum StateChange {
         lock_mode: Option<crate::_internal::analysis::facts::LockModeFact>,
         is_temp_or_new: bool,
     },
+    ScriptActivityTruncate {
+        locked_len: usize,
+        dml_len: usize,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -515,6 +515,7 @@ impl Rule for CreateTableAsSelectRule {
         }
         if let Mutation::CreateTable(c) = mutation
             && c.as_select
+            && !c.with_no_data
         {
             return vec![Violation {
                 source_range: None,
@@ -1341,7 +1342,7 @@ pub(crate) struct TypeChangeRewriteRule;
 impl TypeChangeRewriteRule {
     /// True when PostgreSQL can change the type without rewriting the table:
     /// same identity or compatible text/numeric widening.
-    fn is_type_change_safe(
+    pub(crate) fn is_type_change_safe(
         old_type: &str,
         new_type: &str,
         pg_version: u32,
@@ -1663,12 +1664,12 @@ impl Rule for TypeChangeRewriteRule {
                 if collation_index_rebuild_only {
                     violations.push(Violation {
                         source_range: None,
-                        rule_id: self.id(),
+                        rule_id: "indexed-collation-rebuild",
                         object_kind: ObjectKind::Table,
                         object_name: alter.id.column_name(column),
                         tier,
                         reason: format!(
-                            "Changing column {}.{} collation rebuilds dependent indexes under ACCESS EXCLUSIVE lock",
+                            "Changing column {}.{} collation rebuilds dependent indexes under ACCESS EXCLUSIVE lock (no table heap rewrite)",
                             alter.id, column
                         ),
                         recipe: "Rebuilding indexes due to a collation change acquires ACCESS EXCLUSIVE lock on the table. Consider adding a new column with the target collation, backfilling, building a CONCURRENTLY index, and swapping columns.",

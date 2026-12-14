@@ -784,6 +784,8 @@ impl SafeMigrateEngine {
                     && let Some(body) = super::do_block::extract_do_block_body(&raw_do)
                 {
                     let extracted = super::do_block::extract_static_sql_statements(&body);
+                    let is_benign_only_do =
+                        !extracted.has_opaque_plpgsql && extracted.statements.is_empty();
                     do_block_has_exception_handler = extracted.has_exception_handler;
                     let mut inner_mutations: Vec<(Mutation, DoMutationMeta)> = Vec::new();
                     let mut preview_state = state.clone();
@@ -905,7 +907,10 @@ impl SafeMigrateEngine {
                             }
                         }
                     }
-                    if !inner_mutations.is_empty() {
+                    if is_benign_only_do {
+                        ms.clear();
+                        do_mutation_meta.clear();
+                    } else if !inner_mutations.is_empty() {
                         if !outer_in_tx {
                             ms.push(Mutation::BeginTransaction);
                             do_mutation_meta.push(DoMutationMeta::plain());

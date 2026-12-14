@@ -16,6 +16,7 @@ pub(crate) mod policies;
 pub(crate) mod registry;
 pub(crate) mod replication;
 pub(crate) mod security;
+pub(crate) mod temporal;
 pub(crate) mod timeouts;
 pub(crate) mod transactions;
 pub(crate) mod triggers;

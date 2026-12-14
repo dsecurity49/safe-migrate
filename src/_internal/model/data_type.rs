@@ -230,9 +230,24 @@ impl ParsedDataType {
         let mut text = Self::fold_unquoted_identifier_case(raw.trim());
 
         let mut array_dimensions = 0;
-        while let Some(stripped) = text.strip_suffix("[]") {
-            array_dimensions += 1;
-            text = stripped.trim().to_string();
+        loop {
+            if let Some(stripped) = text.strip_suffix("[]") {
+                array_dimensions += 1;
+                text = stripped.trim().to_string();
+                continue;
+            }
+            if let Some(prefix) = text.strip_suffix(']')
+                && let Some(open) = prefix.rfind('[')
+                && prefix[open + 1..]
+                    .trim()
+                    .chars()
+                    .all(|c| c.is_ascii_digit())
+            {
+                array_dimensions += 1;
+                text = prefix[..open].trim().to_string();
+                continue;
+            }
+            break;
         }
 
         // rfind so nested parens in unusual type expressions don't truncate the typmod.

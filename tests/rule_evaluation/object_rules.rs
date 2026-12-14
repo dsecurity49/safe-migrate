@@ -124,7 +124,12 @@ fn test_rule_opaque_sql() {
     let engine = setup_engine();
     let mut state = setup_state();
 
-    let v = engine.analyze("DO $$ BEGIN END $$;", &mut state).unwrap();
+    let v = engine
+        .analyze(
+            "DO $$ BEGIN EXECUTE format('SELECT %s', 1); END $$;",
+            &mut state,
+        )
+        .unwrap();
 
     assert!(
         v.iter()
@@ -258,7 +263,7 @@ fn test_earlier_taint_lowers_certainty_of_later_findings_only() {
         .analyze_chain_with_locations(
             &[(
                 "001.sql".to_string(),
-                "DROP DATABASE mydb; DO $$ BEGIN END $$; DROP TABLE t CASCADE;".to_string(),
+                "DROP DATABASE mydb; DO $$ BEGIN EXECUTE format('SELECT %s', 1); END $$; DROP TABLE t CASCADE;".to_string(),
             )],
             &mut state,
         )

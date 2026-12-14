@@ -366,7 +366,7 @@ fn collect_expr_ir_columns(ir: &ExprIr, table_name: &str, out: &mut BTreeSet<Str
     }
 }
 
-fn row_filter_columns(rf: &PublicationRowFilter, table_name: &str) -> BTreeSet<String> {
+pub(crate) fn row_filter_columns(rf: &PublicationRowFilter, table_name: &str) -> BTreeSet<String> {
     let mut cols = BTreeSet::new();
     match rf {
         PublicationRowFilter::Parsed(ir) => collect_expr_ir_columns(ir, table_name, &mut cols),
@@ -548,12 +548,20 @@ impl Rule for PublicationMissingReplicaIdentityRule {
                 }) {
                     return Vec::new();
                 }
+                let only_all_tables = pubs
+                    .iter()
+                    .all(|p| matches!(p.scope, PublicationScope::AllTables { .. }));
+                let tier = if only_all_tables {
+                    ViolationTier::Tier3
+                } else {
+                    ViolationTier::Tier1
+                };
                 return vec![Violation {
                     source_range: None,
                     rule_id: Self::ID,
                     object_kind: ObjectKind::Table,
                     object_name: ct.id.to_string(),
-                    tier: ViolationTier::Tier1,
+                    tier,
                     reason: format!(
                         "Newly created table '{}' is covered by a publication publishing UPDATE/DELETE but has no PRIMARY KEY or REPLICA IDENTITY (SQLSTATE 55000).",
                         ct.id
@@ -1336,12 +1344,21 @@ impl Rule for ReplicatedTableBreakingDdlRule {
                                 Self::column_is_replicated(state, &pubs, &alter.id, name)
                             };
                         if is_replicated {
+                            let only_all_tables = !subscribed
+                                && pubs
+                                    .iter()
+                                    .all(|p| matches!(p.scope, PublicationScope::AllTables { .. }));
+                            let tier = if only_all_tables {
+                                ViolationTier::Tier3
+                            } else {
+                                ViolationTier::Tier1
+                            };
                             vec![Violation {
                                 source_range: None,
                                 rule_id: Self::ID,
                                 object_kind: ObjectKind::Table,
                                 object_name: format!("{}.{}", alter.id, name),
-                                tier: ViolationTier::Tier1,
+                                tier,
                                 reason: format!(
                                     "Adding replicated column '{}' on published table '{}' stalls logical replication subscribers with missing replicated column (SQLSTATE 55000) unless added to subscribers first.",
                                     name, alter.id
@@ -1400,18 +1417,47 @@ impl Rule for ReplicatedTableBreakingDdlRule {
                             Vec::new()
                         }
                     }
-                    AlterTableActionMutation::SetType { column, .. } => {
+                    AlterTableActionMutation::SetType {
+                        column,
+                        ty,
+                        has_using,
+                        using_is_identity_cast,
+                        has_collation,
+                    } => {
                         if !subscribed && existing_col_is_unreplicated_generated(column) {
                             return Vec::new();
                         }
                         if subscribed || Self::column_is_replicated(state, &pubs, &alter.id, column)
                         {
+                            let only_all_tables = !subscribed
+                                && pubs
+                                    .iter()
+                                    .all(|p| matches!(p.scope, PublicationScope::AllTables { .. }));
+                            let is_safe_metadata_widening = (!*has_using || *using_is_identity_cast)
+                                && !*has_collation
+                                && rel
+                                    .get_column(column)
+                                    .and_then(|c| c.data_type.as_deref())
+                                    .is_some_and(|old_ty| {
+                                        crate::_internal::rules::destructive::TypeChangeRewriteRule::is_type_change_safe(
+                                            old_ty,
+                                            ty,
+                                            state.pg_version().conservative_num(),
+                                            state.builtin_types(),
+                                            state.effective_timezone_is_utc(),
+                                        )
+                                    });
+                            let tier = if only_all_tables && is_safe_metadata_widening {
+                                ViolationTier::Tier3
+                            } else {
+                                ViolationTier::Tier2
+                            };
                             vec![Violation {
                                 source_range: None,
                                 rule_id: Self::ID,
                                 object_kind: ObjectKind::Table,
                                 object_name: format!("{}.{}", alter.id, column),
-                                tier: ViolationTier::Tier2,
+                                tier,
                                 reason: format!(
                                     "Changing type of replicated column '{}.{}' can cause subscriber apply failures (SQLSTATE 22P02/22003) if subscriber types are not updated first.",
                                     alter.id, column
@@ -1478,7 +1524,9 @@ impl Rule for PublicationRowFilterEvictionRule {
         };
         if !matches!(
             alter.action,
-            AlterTableActionMutation::DropColumn { .. } | AlterTableActionMutation::SetType { .. }
+            AlterTableActionMutation::DropColumn { .. }
+                | AlterTableActionMutation::SetType { .. }
+                | AlterTableActionMutation::RenameColumn { .. }
         ) {
             return None;
         }
@@ -1503,9 +1551,12 @@ impl Rule for PublicationRowFilterEvictionRule {
         let Mutation::AlterTable(alter) = context.mutation() else {
             return Vec::new();
         };
-        let (name, is_set_type, cascade) = match &alter.action {
-            AlterTableActionMutation::DropColumn { name, cascade, .. } => (name, false, *cascade),
-            AlterTableActionMutation::SetType { column, .. } => (column, true, false),
+        let (name, is_set_type, is_rename, cascade) = match &alter.action {
+            AlterTableActionMutation::DropColumn { name, cascade, .. } => {
+                (name, false, false, *cascade)
+            }
+            AlterTableActionMutation::SetType { column, .. } => (column, true, false, false),
+            AlterTableActionMutation::RenameColumn { from, .. } => (from, false, true, false),
             _ => return Vec::new(),
         };
         let pre = context.pre_state();
@@ -1596,7 +1647,12 @@ impl Rule for PublicationRowFilterEvictionRule {
         let pub_list = matching_pubs.join(", ");
         let reason = if is_set_type {
             format!(
-                "Changing type of column '{}.{}' is rejected (SQLSTATE 0A000) because publication(s) {} reference it in a row filter or column list.",
+                "Changing type of column '{}.{}' is rejected (SQLSTATE 0A000) because publication(s) {} reference it in a row filter.",
+                alter.id, name, pub_list
+            )
+        } else if is_rename {
+            format!(
+                "Renaming column '{}.{}' affects publication(s) {} that reference it in a row filter or column list and can break subscriber synchronization.",
                 alter.id, name, pub_list
             )
         } else if cascade {

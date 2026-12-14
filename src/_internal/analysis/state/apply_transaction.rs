@@ -22,6 +22,8 @@ impl AnalysisState {
     }
 
     pub(super) fn apply_commit_transaction(&mut self, chain: bool) -> MutationResult {
+        self.local.script_locked_tables.clear();
+        self.local.script_dml_targets.clear();
         if chain && self.local.transactions.is_empty() {
             self.taint(EvidenceCode::TransactionStateUnknown, EvidenceScope::Chain);
             return MutationResult::conflict(
@@ -97,6 +99,8 @@ impl AnalysisState {
     }
 
     pub(super) fn apply_rollback_transaction(&mut self, chain: bool) -> MutationResult {
+        self.local.script_locked_tables.clear();
+        self.local.script_dml_targets.clear();
         if chain && self.local.transactions.is_empty() {
             self.taint(EvidenceCode::TransactionStateUnknown, EvidenceScope::Chain);
             return MutationResult::conflict(

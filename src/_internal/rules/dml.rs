@@ -287,6 +287,88 @@ fn column_is_boolean_type(col: &crate::_internal::model::column::Column) -> bool
         .is_some_and(|ty| matches!(ty.trim().to_ascii_lowercase().as_str(), "boolean" | "bool"))
 }
 
+fn column_is_temporal_type(col: &crate::_internal::model::column::Column) -> bool {
+    let Some(ty) = col.data_type.as_deref() else {
+        return false;
+    };
+    let low = ty.trim().to_ascii_lowercase();
+    let base = low.split('(').next().unwrap_or(&low).trim();
+    matches!(
+        base,
+        "date"
+            | "timestamp"
+            | "timestamptz"
+            | "timestamp without time zone"
+            | "timestamp with time zone"
+    )
+}
+
+fn column_is_timestamptz_type(col: &crate::_internal::model::column::Column) -> bool {
+    let Some(ty) = col.data_type.as_deref() else {
+        return false;
+    };
+    let low = ty.trim().to_ascii_lowercase();
+    let base = low.split('(').next().unwrap_or(&low).trim();
+    matches!(base, "timestamptz" | "timestamp with time zone")
+}
+
+/// Evaluate a temporal literal or current-time expression (`now()`, `current_timestamp`,
+/// `current_date`, and `now() +/- interval '...'`) into UTC microseconds using the
+/// deterministic baseline synchronization timestamp.
+fn eval_temporal_expr_micros(
+    state: &crate::_internal::analysis::state::AnalysisState,
+    expr: &ExprIr,
+) -> Option<i64> {
+    match strip_ir_casts(expr) {
+        ExprIr::FunctionCall { name, args } if args.is_empty() => {
+            let low = name
+                .trim()
+                .trim_start_matches("pg_catalog.")
+                .to_ascii_lowercase();
+            match low.as_str() {
+                "now"
+                | "current_timestamp"
+                | "transaction_timestamp"
+                | "statement_timestamp"
+                | "clock_timestamp"
+                | "localtimestamp" => {
+                    let secs = i64::try_from(state.baseline_created_at_unix_secs?).ok()?;
+                    secs.checked_mul(1_000_000)
+                }
+                "current_date" => {
+                    let secs = i64::try_from(state.baseline_created_at_unix_secs?).ok()?;
+                    let day_secs = secs.div_euclid(86_400) * 86_400;
+                    day_secs.checked_mul(1_000_000)
+                }
+                _ => None,
+            }
+        }
+        ExprIr::BinaryOp { left, op, right } if matches!(op.trim(), "+" | "-") => {
+            let base = eval_temporal_expr_micros(state, left)?;
+            let delta = extract_literal_text(right)
+                .and_then(|s| crate::_internal::rules::temporal::parse_pg_interval_micros(&s))?;
+            if op.trim() == "+" {
+                base.checked_add(delta)
+            } else {
+                base.checked_sub(delta)
+            }
+        }
+        _ => None,
+    }
+}
+
+fn format_synthetic_temporal_micros(micros: i64) -> String {
+    format!("__sm_epoch_us:{micros}")
+}
+
+fn parse_temporal_stat_micros(raw: &str, require_tz: bool) -> Option<i64> {
+    if let Some(rest) = raw.strip_prefix("__sm_epoch_us:") {
+        return rest.parse::<i64>().ok();
+    }
+    crate::_internal::rules::temporal::parse_pg_temporal_utc_micros(raw, require_tz)
+        .or_else(|| crate::_internal::rules::temporal::parse_pg_temporal_utc_micros(raw, false))
+}
+
 fn parse_bool_stat_value(s: &str) -> Option<bool> {
     match s.trim().to_ascii_lowercase().as_str() {
         "t" | "true" | "1" | "yes" | "y" | "on" => Some(true),
@@ -346,6 +428,37 @@ fn histogram_cdf(
                 }
             }
             return Some(1.0);
+        }
+    }
+    if column_is_temporal_type(col) {
+        let req_tz = column_is_timestamptz_type(col);
+        if let Some(target_us) = parse_temporal_stat_micros(val, req_tz) {
+            let parsed: Option<Vec<i64>> = bounds
+                .iter()
+                .map(|b| parse_temporal_stat_micros(b, req_tz))
+                .collect();
+            if let Some(ts) = parsed {
+                if target_us <= ts[0] {
+                    return Some(0.0);
+                }
+                if target_us >= *ts.last().unwrap() {
+                    return Some(1.0);
+                }
+                for i in 0..ts.len() - 1 {
+                    let lo = ts[i];
+                    let hi = ts[i + 1];
+                    if target_us <= hi {
+                        let span = (hi - lo) as f64;
+                        let frac = if span <= 0.0 {
+                            0.5
+                        } else {
+                            ((target_us - lo) as f64 / span).clamp(0.0, 1.0)
+                        };
+                        return Some(((i as f64) + frac) / num_buckets);
+                    }
+                }
+                return Some(1.0);
+            }
         }
     }
     if compare_stat_value_for_col(state, col, val, &bounds[0])? != std::cmp::Ordering::Greater {
@@ -416,6 +529,15 @@ fn compare_stat_value_for_col(
         }
         if let (Some(na), Some(nb)) = (parse_numeric_value(a), parse_numeric_value(b)) {
             return Some(na.total_cmp(&nb));
+        }
+    }
+    if column_is_temporal_type(col) {
+        let req_tz = column_is_timestamptz_type(col);
+        if let (Some(ta), Some(tb)) = (
+            parse_temporal_stat_micros(a, req_tz),
+            parse_temporal_stat_micros(b, req_tz),
+        ) {
+            return Some(ta.cmp(&tb));
         }
     }
     if let Some(variants) = resolve_enum_variants(state, col) {
@@ -622,7 +744,24 @@ fn flatten_and_conjuncts<'a>(expr: &'a ExprIr, out: &mut Vec<&'a ExprIr>) {
     }
 }
 
+fn extract_bound_value(
+    state: &crate::_internal::analysis::state::AnalysisState,
+    col: &crate::_internal::model::column::Column,
+    expr: &ExprIr,
+) -> Option<String> {
+    if let Some(lit) = extract_literal_text(expr) {
+        return Some(lit);
+    }
+    if column_is_temporal_type(col)
+        && let Some(micros) = eval_temporal_expr_micros(state, expr)
+    {
+        return Some(format_synthetic_temporal_micros(micros));
+    }
+    None
+}
+
 fn extract_range_bound<'a>(
+    state: &crate::_internal::analysis::state::AnalysisState,
     expr: &'a ExprIr,
     rel: &'a crate::_internal::model::relation::RelationState,
 ) -> Option<(
@@ -638,7 +777,7 @@ fn extract_range_bound<'a>(
         return None;
     }
     if let Some(col) = extract_column_preserving_casts(left, rel)
-        && let Some(lit) = extract_literal_text(right)
+        && let Some(lit) = extract_bound_value(state, col, right)
     {
         let norm_op = match op_up.as_str() {
             ">" => ">",
@@ -650,7 +789,7 @@ fn extract_range_bound<'a>(
         return Some((col, norm_op, lit));
     }
     if let Some(col) = extract_column_preserving_casts(right, rel)
-        && let Some(lit) = extract_literal_text(left)
+        && let Some(lit) = extract_bound_value(state, col, left)
     {
         let flipped = match op_up.as_str() {
             ">" => "<",
@@ -709,7 +848,7 @@ fn estimate_predicate_selectivity(
                 > = std::collections::BTreeMap::new();
                 let mut other_conjuncts: Vec<&ExprIr> = Vec::new();
                 for c in conjuncts {
-                    if let Some((col, rop, val)) = extract_range_bound(c, rel) {
+                    if let Some((col, rop, val)) = extract_range_bound(state, c, rel) {
                         let entry = range_bounds
                             .entry(col.name.as_str())
                             .or_insert((None, None));
@@ -834,21 +973,31 @@ fn estimate_predicate_selectivity(
                 return Some((1.0 - null_frac - eq_sel).clamp(0.0, 1.0));
             }
             if matches!(op_up.as_str(), ">" | ">=" | "<" | "<=") {
-                let (col, eff_op, val) = extract_range_bound(expr, rel)?;
+                let (col, eff_op, val) = extract_range_bound(state, expr, rel)?;
                 return estimate_range_selectivity(state, col, rel, eff_op, &val);
             }
             if op_up == "IN"
                 && let Some(col) = extract_column_preserving_casts(left, rel)
-                && let ExprIr::FunctionCall { args, .. } = strip_ir_casts(right)
-                && !args.is_empty()
             {
+                let rhs = strip_ir_casts(right);
                 let mut sum = 0.0_f64;
-                for arg in args {
-                    let val = extract_literal_text(arg)?;
-                    sum += estimate_eq_selectivity(state, col, rel, &val, rows)?;
+                let mut matched = false;
+                if let ExprIr::FunctionCall { args, .. } = rhs
+                    && !args.is_empty()
+                {
+                    for arg in args {
+                        let val = extract_literal_text(arg)?;
+                        sum += estimate_eq_selectivity(state, col, rel, &val, rows)?;
+                    }
+                    matched = true;
+                } else if let Some(val) = extract_literal_text(rhs) {
+                    sum = estimate_eq_selectivity(state, col, rel, &val, rows)?;
+                    matched = true;
                 }
-                let non_null = estimate_null_test_selectivity(col, rel, true).unwrap_or(1.0);
-                return Some(sum.min(non_null).clamp(0.0, 1.0));
+                if matched {
+                    let non_null = estimate_null_test_selectivity(col, rel, true).unwrap_or(1.0);
+                    return Some(sum.min(non_null).clamp(0.0, 1.0));
+                }
             }
             None
         }
@@ -1118,6 +1267,109 @@ impl Rule for UnboundedDmlRule {
             }];
         }
 
+        if dml.kind == DmlKind::Merge {
+            if rel.is_some_and(|r| r.generation > 0 || r.persistence == Persistence::Temporary) {
+                return Vec::new();
+            }
+            let has_mutating_action = dml
+                .merge_actions
+                .iter()
+                .any(|a| !matches!(a, DmlMergeActionFact::DoNothing));
+            if !has_mutating_action {
+                return Vec::new();
+            }
+            let has_insert = dml
+                .merge_actions
+                .iter()
+                .any(|a| matches!(a, DmlMergeActionFact::Insert { .. }));
+            let Some(crate::_internal::analysis::facts::DmlInsertSourceFact::Select {
+                definitely_empty: false,
+                has_where,
+                where_expr_ir,
+                limit,
+                has_grouping_or_distinct,
+                ..
+            }) = &dml.insert_source
+            else {
+                return Vec::new();
+            };
+            if *has_grouping_or_distinct && limit.is_none() {
+                return Vec::new();
+            }
+            let best_src = dml
+                .insert_source_relations
+                .iter()
+                .filter_map(|src_id| {
+                    let src_rel = context.pre_state().relations.get(src_id)?;
+                    if src_rel.persistence == Persistence::Temporary {
+                        return None;
+                    }
+                    let src_rows = context.state().effective_estimated_rows(src_id, src_rel)?;
+                    Some((src_id, src_rel, src_rows))
+                })
+                .max_by_key(|(_, _, r)| *r);
+            let Some((src_id, src_rel, src_rows)) = best_src else {
+                return Vec::new();
+            };
+            let base_src_rows = if *has_grouping_or_distinct {
+                return Vec::new();
+            } else if !has_where {
+                src_rows
+            } else if dml.insert_source_relations.len() == 1
+                && let Some(expr) = where_expr_ir
+            {
+                let src_cols: Vec<String> =
+                    src_rel.columns.iter().map(|c| c.name.clone()).collect();
+                if where_is_provably_nonselective_on_target(expr, &src_cols, Some(src_rel)) {
+                    src_rows
+                } else if let Some(sel) =
+                    estimate_predicate_selectivity(context.state(), expr, src_rel, src_rows)
+                {
+                    (src_rows as f64 * sel).round() as u64
+                } else {
+                    return Vec::new();
+                }
+            } else {
+                return Vec::new();
+            };
+            let bounded_src = if let Some(lim) = limit {
+                base_src_rows.min(*lim)
+            } else {
+                base_src_rows
+            };
+            let effective_rows = if has_insert {
+                bounded_src
+            } else if let Some(target_rows) =
+                rel.and_then(|r| context.state().effective_estimated_rows(&dml.target_id, r))
+            {
+                bounded_src.min(target_rows)
+            } else {
+                bounded_src
+            };
+            if effective_rows < tier2 {
+                return Vec::new();
+            }
+            let tier = if effective_rows >= tier1 {
+                ViolationTier::Tier1
+            } else {
+                ViolationTier::Tier2
+            };
+            return vec![Violation {
+                source_range: None,
+                rule_id: self.id(),
+                object_kind: ObjectKind::Table,
+                object_name: dml.target_id.to_string(),
+                tier,
+                reason: format!(
+                    "Unbounded MERGE into \"{}\" using \"{src_id}\" may mutate ~{effective_rows} rows in one transaction, holding row locks and generating heavy WAL",
+                    dml.target_id
+                ),
+                recipe: "Batch large MERGE operations across bounded key ranges or LIMIT chunks in separate transactions.",
+                dedup_key: None,
+                sql: None,
+            }];
+        }
+
         if !matches!(dml.kind, DmlKind::Update | DmlKind::Delete) || dml.where_is_const_false {
             return Vec::new();
         }
@@ -1262,8 +1514,14 @@ impl UnindexedDmlScanRule {
                                 | "IS NOT"
                                 | "LIKE"
                         ) {
-                            let left_ok = matches!(strip_ir_casts(left), ExprIr::ColumnRef(c) if supported_index_cols.contains(column_ref_tail(c)));
-                            let right_ok = matches!(strip_ir_casts(right), ExprIr::ColumnRef(c) if supported_index_cols.contains(column_ref_tail(c)));
+                            let mut left_cols = Vec::new();
+                            let mut right_cols = Vec::new();
+                            Self::collect_column_tails(left, &mut left_cols);
+                            Self::collect_column_tails(right, &mut right_cols);
+                            let left_ok = right_cols.is_empty()
+                                && matches!(strip_ir_casts(left), ExprIr::ColumnRef(c) if supported_index_cols.contains(column_ref_tail(c)));
+                            let right_ok = left_cols.is_empty()
+                                && matches!(strip_ir_casts(right), ExprIr::ColumnRef(c) if supported_index_cols.contains(column_ref_tail(c)));
                             left_ok || right_ok
                         } else {
                             false
@@ -2464,6 +2722,52 @@ impl Rule for SleepWhileHoldingLockRule {
                     tier: ViolationTier::Tier2,
                     reason: format!(
                         "Calling {function}() inside a DML statement while holding row locks on {names} prolongs lock contention"
+                    ),
+                    recipe: self.recipe(),
+                    dedup_key: None,
+                    sql: None,
+                }];
+            }
+            if !context.state().local.script_locked_tables.is_empty() {
+                let names = context
+                    .state()
+                    .local
+                    .script_locked_tables
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                return vec![Violation {
+                    source_range: None,
+                    rule_id: self.id(),
+                    object_kind: ObjectKind::Table,
+                    object_name: context.state().local.script_locked_tables[0].to_string(),
+                    tier: ViolationTier::Tier1,
+                    reason: format!(
+                        "Calling {function}() after DDL/LOCK statements on {names} without an intervening COMMIT holds table locks if the migration runner wraps the file in an implicit transaction"
+                    ),
+                    recipe: self.recipe(),
+                    dedup_key: None,
+                    sql: None,
+                }];
+            }
+            if !context.state().local.script_dml_targets.is_empty() {
+                let names = context
+                    .state()
+                    .local
+                    .script_dml_targets
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                return vec![Violation {
+                    source_range: None,
+                    rule_id: self.id(),
+                    object_kind: ObjectKind::Table,
+                    object_name: context.state().local.script_dml_targets[0].to_string(),
+                    tier: ViolationTier::Tier2,
+                    reason: format!(
+                        "Calling {function}() after DML on {names} without an intervening COMMIT holds row locks if the migration runner wraps the file in an implicit transaction"
                     ),
                     recipe: self.recipe(),
                     dedup_key: None,

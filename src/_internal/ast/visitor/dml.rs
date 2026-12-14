@@ -1436,6 +1436,58 @@ impl AstVisitor {
         }))
     }
 
+    /// Extract the `USING` source of a `MERGE INTO` statement as a [`DmlInsertSourceFact`]
+    /// so `UnboundedDmlRule` can size bulk merges against source and target row counts.
+    fn extract_merge_using_source_fact(
+        item: &ast::FromListItem,
+        with_clause: Option<ast::WithClause>,
+        cte_names: &HashSet<String>,
+    ) -> Option<DmlInsertSourceFact> {
+        let cte_sources = Self::collect_cte_unbounded_sources(with_clause.clone(), cte_names);
+        match item {
+            ast::FromListItem::FromItem(ast::FromItem::RelationFromItem(rel)) => {
+                let qn = rel
+                    .relation_name_ref()
+                    .and_then(|n| n.path_ref())
+                    .and_then(|p| Self::path_ref_to_qualified_name(&p))?;
+                let source_relations =
+                    if qn.schema.is_none() && cte_names.contains(&qn.name.resolve()) {
+                        cte_sources
+                            .get(&qn.name.resolve())
+                            .cloned()
+                            .unwrap_or_default()
+                    } else {
+                        vec![qn]
+                    };
+                if source_relations.is_empty() {
+                    return None;
+                }
+                Some(DmlInsertSourceFact::Select {
+                    definitely_empty: false,
+                    projection_width: None,
+                    first_row_values: None,
+                    source_relations,
+                    has_where: false,
+                    where_expr_ir: None,
+                    limit: None,
+                    has_grouping_or_distinct: false,
+                })
+            }
+            ast::FromListItem::FromItem(ast::FromItem::ParenFromItem(paren)) => {
+                let sv = paren
+                    .syntax()
+                    .children()
+                    .find_map(ast::SelectVariant::cast)?;
+                Some(Self::extract_insert_source_fact(
+                    Some(ast::InsertSource::SelectVariant(sv)),
+                    with_clause,
+                    cte_names,
+                ))
+            }
+            _ => None,
+        }
+    }
+
     /// Extract a `DmlFact` from a `MERGE INTO ...` statement, collecting all `WHEN` branch actions.
     pub(super) fn extract_merge_dml(merge: &ast::Merge) -> Option<StatementFact> {
         let cte_dml_facts = Self::extract_with_clause_dml_facts(merge.with_clause());
@@ -1563,13 +1615,20 @@ impl AstVisitor {
             })
             .unwrap_or_default();
 
+        let merge_source = merge
+            .using_on_clause()
+            .and_then(|u| u.from_list_item())
+            .and_then(|item| {
+                Self::extract_merge_using_source_fact(&item, merge.with_clause(), &cte_names)
+            });
+
         Some(StatementFact::Dml(DmlFact {
             kind: DmlKind::Merge,
             target: rel_qname,
             only,
             target_is_cte,
             explicit_target_columns: None,
-            insert_source: None,
+            insert_source: merge_source,
             overriding: None,
             on_conflict: None,
             assignments: Vec::new(),

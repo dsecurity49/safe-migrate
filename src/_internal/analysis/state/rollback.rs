@@ -339,6 +339,13 @@ impl AnalysisState {
                     self.local.casts = previous;
                 }
                 StateChange::TransactionTableActivity { .. } => {}
+                StateChange::ScriptActivityTruncate {
+                    locked_len,
+                    dml_len,
+                } => {
+                    self.local.script_locked_tables.truncate(locked_len);
+                    self.local.script_dml_targets.truncate(dml_len);
+                }
             }
         }
         if self.not_evaluated.iter().any(|entry| {

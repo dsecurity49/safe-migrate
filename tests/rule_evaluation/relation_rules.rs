@@ -2625,3 +2625,344 @@ fn autovacuum_enabled_false_is_advisory_tier3() {
         "autovacuum_enabled = false must not be HALT or WARN: {violations:#?}"
     );
 }
+
+#[test]
+fn attach_partition_with_validated_timestamptz_check_across_timezones_is_safe() {
+    use safe_migrate::_internal::model::column::Column;
+    use safe_migrate::_internal::model::constraint::{ConstraintKind, ConstraintState};
+    use safe_migrate::_internal::model::relation::{Persistence, RelationKind, RelationState};
+
+    let engine = setup_engine();
+    let mut cache = crate::common::synced_cache();
+    let mut parent = RelationState::new(
+        object_id("public", "events"),
+        object_id("public", "postgres"),
+        0,
+        Some(500_000),
+        RelationKind::Table,
+        Persistence::Permanent,
+        0,
+    );
+    parent.partition_type = Some("RANGE".to_string());
+    parent.partition_keys = vec![("created_at".to_string(), "created_at".to_string())];
+    parent.columns = vec![Column::migration_created(
+        "created_at".to_string(),
+        Some("timestamp with time zone".to_string()),
+        false,
+        None,
+    )];
+    cache.insert_baseline(object_id("public", "events"), parent);
+
+    let mut child = RelationState::new(
+        object_id("public", "events_2026_12"),
+        object_id("public", "postgres"),
+        0,
+        Some(100_000),
+        RelationKind::Table,
+        Persistence::Permanent,
+        0,
+    );
+    child.columns = vec![Column::migration_created(
+        "created_at".to_string(),
+        Some("timestamp with time zone".to_string()),
+        false,
+        None,
+    )];
+    cache.insert_baseline(object_id("public", "events_2026_12"), child);
+
+    // Server in -08 renders the UTC +00 bounds shifted by 8 hours.
+    cache.constraints.push(ConstraintState {
+        table_id: object_id("public", "events_2026_12"),
+        name: "chk_events_2026_12".to_string(),
+        kind: ConstraintKind::Check,
+        validated: true,
+        definition: Some(
+            "((created_at >= '2026-11-30 16:00:00-08'::timestamp with time zone) AND (created_at < '2026-12-31 16:00:00-08'::timestamp with time zone))"
+                .to_string(),
+        ),
+        backing_index: None,
+    });
+
+    let mut state = AnalysisState::new(cache);
+    let sql = "
+        SET lock_timeout = '2s';
+        SET statement_timeout = '30s';
+        ALTER TABLE public.events ATTACH PARTITION public.events_2026_12
+            FOR VALUES FROM ('2026-12-01 00:00:00+00') TO ('2027-01-01 00:00:00+00');
+    ";
+    let violations = engine.analyze(sql, &mut state).unwrap();
+    assert!(
+        !violations
+            .iter()
+            .any(|v| v.rule_id == "blocking-partition-mutation"),
+        "pre-validated timestamptz CHECK constraint implying partition bounds must suppress blocking-partition-mutation: {violations:#?}"
+    );
+}
+
+#[test]
+fn unbounded_merge_into_flags_large_source_and_allows_small_values() {
+    use safe_migrate::_internal::model::column::Column;
+    use safe_migrate::_internal::model::relation::{Persistence, RelationKind, RelationState};
+
+    let engine = setup_engine();
+    let mut cache = crate::common::synced_cache();
+    cache.pg_version_num = Some(160_000);
+
+    let mut orders = RelationState::new(
+        object_id("public", "orders"),
+        object_id("public", "postgres"),
+        0,
+        Some(250_000),
+        RelationKind::Table,
+        Persistence::Permanent,
+        0,
+    );
+    orders.columns = vec![
+        Column::migration_created("id".to_string(), Some("bigint".to_string()), false, None),
+        Column::migration_created("status".to_string(), Some("text".to_string()), false, None),
+    ];
+    cache.insert_baseline(object_id("public", "orders"), orders);
+
+    let mut payments = RelationState::new(
+        object_id("public", "payments"),
+        object_id("public", "postgres"),
+        0,
+        Some(250_000),
+        RelationKind::Table,
+        Persistence::Permanent,
+        0,
+    );
+    payments.columns = vec![Column::migration_created(
+        "order_id".to_string(),
+        Some("bigint".to_string()),
+        false,
+        None,
+    )];
+    cache.insert_baseline(object_id("public", "payments"), payments);
+
+    let mut state = AnalysisState::new(cache.clone());
+    let large_sql = "
+        MERGE INTO public.orders o
+        USING public.payments p ON o.id = p.order_id
+        WHEN MATCHED THEN UPDATE SET status = 'settled';
+    ";
+    let large_violations = engine.analyze(large_sql, &mut state).unwrap();
+    assert!(
+        large_violations
+            .iter()
+            .any(|v| v.rule_id == "unbounded-dml" && v.tier == ViolationTier::Tier1),
+        "large MERGE INTO must emit Tier1 unbounded-dml: {large_violations:#?}"
+    );
+
+    let mut small_state = AnalysisState::new(cache);
+    let small_sql = "
+        MERGE INTO public.orders o
+        USING (VALUES (1::bigint, 'settled'::text)) AS v(order_id, status)
+        ON o.id = v.order_id
+        WHEN MATCHED THEN UPDATE SET status = v.status;
+    ";
+    let small_violations = engine.analyze(small_sql, &mut small_state).unwrap();
+    assert!(
+        !small_violations
+            .iter()
+            .any(|v| v.rule_id == "unbounded-dml"),
+        "single-row VALUES MERGE must not emit unbounded-dml: {small_violations:#?}"
+    );
+}
+
+#[test]
+fn unbounded_dml_evaluates_now_and_interval_against_timestamp_histogram() {
+    use safe_migrate::_internal::model::column::{Column, ColumnStatsCache};
+    use safe_migrate::_internal::model::relation::{Persistence, RelationKind, RelationState};
+
+    let engine = setup_engine();
+    let mut cache = crate::common::synced_cache();
+    // Baseline synced at 2026-12-14 00:00:00 UTC (1797206400).
+    cache.metadata.created_at_unix_secs = Some(1_797_206_400);
+
+    let mut orders = RelationState::new(
+        object_id("public", "orders"),
+        object_id("public", "postgres"),
+        0,
+        Some(250_000),
+        RelationKind::Table,
+        Persistence::Permanent,
+        0,
+    );
+    orders.columns = vec![
+        Column::migration_created("id".to_string(), Some("bigint".to_string()), false, None),
+        Column::migration_created(
+            "total".to_string(),
+            Some("numeric".to_string()),
+            false,
+            None,
+        ),
+        Column::migration_created(
+            "created_at".to_string(),
+            Some("timestamp with time zone".to_string()),
+            false,
+            None,
+        ),
+    ];
+    orders.column_stats.insert(
+        "created_at".to_string(),
+        ColumnStatsCache {
+            null_frac: Some(0.0),
+            n_distinct: Some(-1.0),
+            most_common_vals: Vec::new(),
+            most_common_freqs: Vec::new(),
+            histogram_bounds: vec![
+                "2025-12-14 00:00:00+00".to_string(),
+                "2026-06-14 00:00:00+00".to_string(),
+                "2026-12-14 00:00:00+00".to_string(),
+            ],
+        },
+    );
+    cache.insert_baseline(object_id("public", "orders"), orders);
+
+    let mut state1 = AnalysisState::new(cache.clone());
+    let v_all = engine
+        .analyze(
+            "UPDATE public.orders SET total = total * 1.05 WHERE created_at < now();",
+            &mut state1,
+        )
+        .unwrap();
+    assert!(
+        v_all
+            .iter()
+            .any(|v| v.rule_id == "unbounded-dml" && v.tier == ViolationTier::Tier1),
+        "WHERE created_at < now() matching 100% of 250k rows must emit Tier1 unbounded-dml: {v_all:#?}"
+    );
+
+    let mut state2 = AnalysisState::new(cache);
+    let v_recent = engine
+        .analyze(
+            "UPDATE public.orders SET total = total * 1.05 WHERE created_at >= now() - interval '1 day';",
+            &mut state2,
+        )
+        .unwrap();
+    assert!(
+        !v_recent.iter().any(|v| v.rule_id == "unbounded-dml"),
+        "selective 1-day window (~0.3% of 250k rows) must not emit unbounded-dml: {v_recent:#?}"
+    );
+}
+
+#[test]
+fn alter_table_set_tablespace_custom_cluster_tablespace_scales_by_size_without_conflict() {
+    use safe_migrate::_internal::model::relation::{Persistence, RelationKind, RelationState};
+
+    let engine = setup_engine();
+    let mut cache = crate::common::synced_cache();
+    cache.database_default_tablespace = Some("pg_default".to_string());
+    cache.insert_baseline(
+        object_id("public", "orders"),
+        RelationState::new(
+            object_id("public", "orders"),
+            object_id("public", "postgres"),
+            0,
+            Some(250_000),
+            RelationKind::Table,
+            Persistence::Permanent,
+            0,
+        ),
+    );
+    cache.insert_baseline(
+        object_id("public", "empty_staging"),
+        RelationState::new(
+            object_id("public", "empty_staging"),
+            object_id("public", "postgres"),
+            0,
+            Some(0),
+            RelationKind::Table,
+            Persistence::Permanent,
+            0,
+        ),
+    );
+
+    let mut state1 = AnalysisState::new(cache.clone());
+    let v_big = engine
+        .analyze(
+            "ALTER TABLE public.orders SET TABLESPACE fast_nvme_ssd;",
+            &mut state1,
+        )
+        .unwrap();
+    assert!(
+        !v_big.iter().any(|v| v.rule_id == "chain-conflict"),
+        "custom cluster tablespace must not emit chain-conflict on ALTER TABLE SET TABLESPACE: {v_big:#?}"
+    );
+    assert!(
+        v_big
+            .iter()
+            .any(|v| v.rule_id == "table-rewrite-access-method" && v.tier == ViolationTier::Tier1),
+        "SET TABLESPACE on 250k-row table must emit Tier1 table-rewrite-access-method: {v_big:#?}"
+    );
+
+    let mut state2 = AnalysisState::new(cache);
+    let v_empty = engine
+        .analyze(
+            "SET lock_timeout = '2s'; SET statement_timeout = '30s'; ALTER TABLE public.empty_staging SET TABLESPACE fast_nvme_ssd;",
+            &mut state2,
+        )
+        .unwrap();
+    assert!(
+        !v_empty
+            .iter()
+            .any(|v| matches!(v.tier, ViolationTier::Tier1)),
+        "SET TABLESPACE on empty table with timeouts must not HALT: {v_empty:#?}"
+    );
+}
+
+#[test]
+fn require_concurrent_reindex_scales_tier_on_synced_empty_and_tiny_tables() {
+    use safe_migrate::_internal::model::relation::{Persistence, RelationKind, RelationState};
+
+    let engine = setup_engine();
+    let mut cache = crate::common::synced_cache();
+    cache.insert_baseline(
+        object_id("public", "empty_staging"),
+        RelationState::new(
+            object_id("public", "empty_staging"),
+            object_id("public", "postgres"),
+            0,
+            Some(0),
+            RelationKind::Table,
+            Persistence::Permanent,
+            0,
+        ),
+    );
+    cache.insert_baseline(
+        object_id("public", "orders"),
+        RelationState::new(
+            object_id("public", "orders"),
+            object_id("public", "postgres"),
+            0,
+            Some(250_000),
+            RelationKind::Table,
+            Persistence::Permanent,
+            0,
+        ),
+    );
+
+    let mut state1 = AnalysisState::new(cache.clone());
+    let v_empty = engine
+        .analyze(
+            "SET lock_timeout = '2s'; SET statement_timeout = '30s'; REINDEX TABLE public.empty_staging;",
+            &mut state1,
+        )
+        .unwrap();
+    let reidx_empty = v_empty
+        .iter()
+        .find(|v| v.rule_id == "require-concurrent-reindex")
+        .expect("should still report require-concurrent-reindex on empty table");
+    assert_eq!(reidx_empty.tier, ViolationTier::Tier3);
+
+    let mut state2 = AnalysisState::new(cache);
+    let v_big = engine
+        .analyze("REINDEX TABLE public.orders;", &mut state2)
+        .unwrap();
+    let reidx_big = v_big
+        .iter()
+        .find(|v| v.rule_id == "require-concurrent-reindex")
+        .expect("should report require-concurrent-reindex on large table");
+    assert_eq!(reidx_big.tier, ViolationTier::Tier1);
+}

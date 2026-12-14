@@ -325,6 +325,7 @@ impl RequireConcurrentReindexRule {
             ReindexTargetMutation::Index(_) => ObjectKind::Index,
         };
         let target_name = target.object_name();
+        let tier = Self::tier_for_target(context, target);
 
         vec![Violation {
             source_range: None,
@@ -332,7 +333,7 @@ impl RequireConcurrentReindexRule {
 
             object_kind,
             object_name: target_name.clone(),
-            tier: ViolationTier::Tier1,
+            tier,
             reason: format!("Synchronous REINDEX on {target_name}"),
             recipe: RequireConcurrentReindexRule.recipe(),
             dedup_key: Some(format!(
@@ -342,5 +343,51 @@ impl RequireConcurrentReindexRule {
             )),
             sql: None,
         }]
+    }
+
+    /// Size-scale `REINDEX TABLE` / `REINDEX INDEX` against synced baseline row counts so
+    /// empty or tiny tables emit `Tier3` instead of `Tier1`, while keeping `Tier1` for large
+    /// tables, schemas, databases, unknown counts, and migration-created tables.
+    fn tier_for_target(context: &RuleContext<'_>, target: &ReindexTargetMutation) -> ViolationTier {
+        if !context.state().baseline_is_available() {
+            return ViolationTier::Tier1;
+        }
+        let table_id = match target {
+            ReindexTargetMutation::Table(id) => Some(id.clone()),
+            ReindexTargetMutation::Index(idx_id) => context
+                .pre_state()
+                .indexes
+                .iter()
+                .find(|edge| &edge.dependent == idx_id)
+                .map(|edge| edge.referenced.clone()),
+            ReindexTargetMutation::Schema(_)
+            | ReindexTargetMutation::Database(_)
+            | ReindexTargetMutation::System(_) => None,
+        };
+        let Some(table_id) = table_id else {
+            return ViolationTier::Tier1;
+        };
+        let Some(rel) = context.pre_state().relations.get(&table_id) else {
+            return ViolationTier::Tier1;
+        };
+        if rel.generation > 0 {
+            return ViolationTier::Tier1;
+        }
+        let Some(rows) = context.state().effective_estimated_rows(&table_id, rel) else {
+            return ViolationTier::Tier1;
+        };
+        let tier1 = context
+            .config()
+            .rule_tier1_threshold(RequireConcurrentReindexRule.id());
+        let tier2 = context
+            .config()
+            .rule_tier2_threshold(RequireConcurrentReindexRule.id());
+        if rows >= tier1 {
+            ViolationTier::Tier1
+        } else if rows >= tier2 {
+            ViolationTier::Tier2
+        } else {
+            ViolationTier::Tier3
+        }
     }
 }

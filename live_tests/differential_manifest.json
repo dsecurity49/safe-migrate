@@ -520,7 +520,7 @@
       "fixtures": [
         "001_ctas.sql",
         "002_ctas_with_columns.sql",
-        "004_ctas_no_data.sql",
+        "safe_004_ctas_no_data.sql",
         "005_ctas_if_not_exists.sql",
         "006_ctas_unlogged.sql",
         "007_ctas_join.sql",
@@ -2778,6 +2778,7 @@
         "011_select.sql",
         "safe_004_create_index.sql",
         "safe_013_update.sql",
+        "safe_014_benign_do_raise_notice.sql",
         "safe_014_delete.sql",
         "safe_015_comment_on.sql"
       ],
@@ -3716,6 +3717,21 @@
       "fixtures": [
         "001_add_serial_on_published_table.sql",
         "safe_001_add_serial_on_unpublished_table.sql"
+      ],
+      "excluded_fixtures": []
+    },
+    {
+      "rule_dir": "rule_53_security-definer-without-search-path",
+      "enabled": true,
+      "schemas": [
+        "public"
+      ],
+      "scope": [
+        "functions"
+      ],
+      "fixtures": [
+        "001_security_definer_missing_search_path.sql",
+        "safe_001_security_definer_with_search_path.sql"
       ],
       "excluded_fixtures": []
     }

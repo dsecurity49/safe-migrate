@@ -723,12 +723,24 @@ impl AnalysisState {
             })
             .collect();
 
+        let created_tablespaces: HashSet<String> = relations
+            .values()
+            .filter_map(|overlay| match overlay {
+                RelationOverlay::Present(rel) => rel.tablespace.clone(),
+                RelationOverlay::Dropped => None,
+            })
+            .collect();
+
         let mut state = Self {
             pg_version_num: cache.pg_version_num,
             not_evaluated: Vec::new(),
             asserted_pg_version_num: None,
             target_database: None,
             database_default_tablespace: cache.database_default_tablespace.clone(),
+            baseline_created_at_unix_secs: baseline_available
+                .then_some(())
+                .and(cache.metadata.created_at_unix_secs)
+                .filter(|&ts| ts > 0),
             capability_bits: if baseline_available {
                 cache.capability_bits
             } else {
@@ -822,7 +834,7 @@ impl AnalysisState {
                         false
                     },
                 ),
-                created_tablespaces: HashSet::new(),
+                created_tablespaces,
                 tx_added_enum_values: HashMap::new(),
                 current_role,
                 current_role_known,
@@ -846,6 +858,8 @@ impl AnalysisState {
                 not_enforced_constraints: HashSet::new(),
                 subscription_baseline_names,
                 statement_dml_targets: Vec::new(),
+                script_locked_tables: Vec::new(),
+                script_dml_targets: Vec::new(),
                 compound_alter_access_exclusive_targets: HashSet::new(),
                 generation_counter: 0,
             },

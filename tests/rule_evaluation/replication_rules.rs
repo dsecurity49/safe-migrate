@@ -328,7 +328,7 @@ fn e2e_replicated_table_breaking_ddl_and_virtual_generated_skip() {
     assert!(
             v2.iter()
                 .any(|v| v.rule_id == "replicated-table-breaking-ddl"
-                    && v.tier == ViolationTier::Tier1),
+                    && v.tier == ViolationTier::Tier3),
             "{v2:?}"
         );
 
@@ -864,9 +864,9 @@ fn e2e_replicated_nullable_add_column_and_unlogged_skip() {
         .unwrap();
     assert!(
         v_perm.iter().any(|v| {
-            v.rule_id == "replicated-table-breaking-ddl" && v.tier == ViolationTier::Tier1
+            v.rule_id == "replicated-table-breaking-ddl" && v.tier == ViolationTier::Tier3
         }),
-        "nullable ADD COLUMN on published table must flag Tier1: {v_perm:?}"
+        "nullable ADD COLUMN on FOR ALL TABLES publication must flag Tier3 advisory: {v_perm:?}"
     );
 
     let mut s_unlogged = AnalysisState::new(cache);

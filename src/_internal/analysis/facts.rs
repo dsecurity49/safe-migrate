@@ -228,6 +228,7 @@ pub(crate) enum StatementFact {
         name: QualifiedName,
         if_not_exists: bool,
         as_select: bool,
+        with_no_data: bool,
         persistence: PersistenceFact,
         on_commit: Option<OnCommitFact>,
         columns: Vec<ColumnFact>,

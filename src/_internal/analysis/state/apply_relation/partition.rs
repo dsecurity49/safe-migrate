@@ -373,6 +373,29 @@ impl AnalysisState {
         keys: &[(String, String)],
         relation: &RelationState,
     ) -> Option<Vec<String>> {
+        self.synthesize_partition_check_clauses_inner(strategy, bound, keys, relation, false)
+    }
+
+    /// Rebuild partition bound CHECK predicates for static implication proofs, including
+    /// `timestamptz` bounds whose instants are compared in UTC.
+    pub(crate) fn synthesize_partition_check_clauses_for_implication(
+        &self,
+        strategy: &str,
+        bound: &str,
+        keys: &[(String, String)],
+        relation: &RelationState,
+    ) -> Option<Vec<String>> {
+        self.synthesize_partition_check_clauses_inner(strategy, bound, keys, relation, true)
+    }
+
+    fn synthesize_partition_check_clauses_inner(
+        &self,
+        strategy: &str,
+        bound: &str,
+        keys: &[(String, String)],
+        relation: &RelationState,
+        allow_timestamptz: bool,
+    ) -> Option<Vec<String>> {
         if keys.is_empty() {
             return None;
         }
@@ -438,17 +461,19 @@ impl AnalysisState {
                 for (i, datum) in lower_datums.iter().take(k_lower).enumerate() {
                     let mut and_clauses = Vec::new();
                     for (j, prev) in lower_datums.iter().take(i).enumerate() {
-                        let literal = deparse_partition_literal(
+                        let literal = deparse_partition_literal_inner(
                             column_types[j],
                             &prev.text,
                             self.builtin_types(),
+                            allow_timestamptz,
                         )?;
                         and_clauses.push(format!("({} = {})", comparison_lefts[j], literal));
                     }
-                    let literal = deparse_partition_literal(
+                    let literal = deparse_partition_literal_inner(
                         column_types[i],
                         &datum.text,
                         self.builtin_types(),
+                        allow_timestamptz,
                     )?;
                     if i == k_lower - 1 {
                         and_clauses.push(format!("({} >= {})", comparison_lefts[i], literal));
@@ -489,17 +514,19 @@ impl AnalysisState {
                 for (i, datum) in upper_datums.iter().take(k_upper).enumerate() {
                     let mut and_clauses = Vec::new();
                     for (j, prev) in upper_datums.iter().take(i).enumerate() {
-                        let literal = deparse_partition_literal(
+                        let literal = deparse_partition_literal_inner(
                             column_types[j],
                             &prev.text,
                             self.builtin_types(),
+                            allow_timestamptz,
                         )?;
                         and_clauses.push(format!("({} = {})", comparison_lefts[j], literal));
                     }
-                    let literal = deparse_partition_literal(
+                    let literal = deparse_partition_literal_inner(
                         column_types[i],
                         &datum.text,
                         self.builtin_types(),
+                        allow_timestamptz,
                     )?;
                     if i == k_upper - 1 && is_maxvalue {
                         and_clauses.push(format!("({} <= {})", comparison_lefts[i], literal));
@@ -551,8 +578,12 @@ impl AnalysisState {
             let value_check = match non_null_datums.as_slice() {
                 [single] => {
                     let parsed = ParsedDataType::parse(column_type, self.builtin_types());
-                    let literal =
-                        deparse_partition_literal(column_type, &single.text, self.builtin_types())?;
+                    let literal = deparse_partition_literal_inner(
+                        column_type,
+                        &single.text,
+                        self.builtin_types(),
+                        allow_timestamptz,
+                    )?;
                     if parsed.is_named("bool") {
                         if literal == "true" {
                             key.clone()

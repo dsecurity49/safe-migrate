@@ -57,6 +57,8 @@ mod offline_fixture_runner;
 mod performance_scenarios_file;
 #[path = "../tests/qa_v0151_regressions.rs"]
 mod qa_v0151_regressions;
+#[path = "../tests/qa_v0160_regressions.rs"]
+mod qa_v0160_regressions;
 #[path = "../tests/resolver_namespaces.rs"]
 mod resolver_namespaces;
 #[path = "../tests/reversibility.rs"]

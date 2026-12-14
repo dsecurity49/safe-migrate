@@ -283,6 +283,11 @@ pub(crate) struct LocalState {
     /// Non-temporary baseline tables modified by DML within the current autocommit statement
     /// (cleared at statement boundaries for `sleep-while-holding-lock`).
     pub statement_dml_targets: Vec<ObjectId>,
+    /// Non-temporary baseline tables locked by prior DDL/LOCK statements outside an explicit
+    /// `BEGIN;` block (migration runners commonly wrap files in an implicit transaction).
+    pub script_locked_tables: Vec<ObjectId>,
+    /// Non-temporary baseline tables modified by prior DML statements outside an explicit `BEGIN;`.
+    pub script_dml_targets: Vec<ObjectId>,
     pub compound_alter_access_exclusive_targets: HashSet<ObjectId>,
     pub generation_counter: u64,
 }
@@ -398,6 +403,8 @@ pub(crate) struct AnalysisState {
     target_database: Option<String>,
     /// Default tablespace of the synchronized database (`pg_database.dattablespace`).
     pub database_default_tablespace: Option<String>,
+    /// Unix timestamp (seconds) when the baseline cache was synchronized.
+    pub baseline_created_at_unix_secs: Option<u64>,
     pub capability_bits: u64,
     pub logical_replication_slots: Vec<crate::_internal::db::cache::LogicalReplicationSlotCache>,
     pub subscription_relations:

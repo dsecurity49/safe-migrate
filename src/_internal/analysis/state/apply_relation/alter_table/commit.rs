@@ -553,6 +553,7 @@ impl AnalysisState {
                 from_columns,
                 to_columns,
                 not_valid,
+                not_enforced,
                 on_delete_cascade,
                 on_update_cascade,
                 ..
@@ -582,6 +583,12 @@ impl AnalysisState {
                     self.snapshot_pending_validation();
                     self.local
                         .pending_validation
+                        .insert((alter.id.clone(), constraint_name.clone()));
+                }
+                if *not_enforced {
+                    self.snapshot_not_enforced_constraints();
+                    self.local
+                        .not_enforced_constraints
                         .insert((alter.id.clone(), constraint_name.clone()));
                 }
                 if (*on_delete_cascade || *on_update_cascade)
@@ -690,6 +697,16 @@ impl AnalysisState {
                     self.snapshot_pending_validation();
                     self.local
                         .pending_validation
+                        .remove(&(alter.id.clone(), name.clone()));
+                }
+                if self
+                    .local
+                    .not_enforced_constraints
+                    .contains(&(alter.id.clone(), name.clone()))
+                {
+                    self.snapshot_not_enforced_constraints();
+                    self.local
+                        .not_enforced_constraints
                         .remove(&(alter.id.clone(), name.clone()));
                 }
                 if self
@@ -1150,6 +1167,7 @@ impl AnalysisState {
                 columns,
                 columns_complete,
                 not_valid,
+                not_enforced,
                 ..
             } => {
                 let constraint_name = constraint_name.clone().unwrap_or_else(|| {
@@ -1177,6 +1195,12 @@ impl AnalysisState {
                     self.snapshot_pending_validation();
                     self.local
                         .pending_validation
+                        .insert((alter.id.clone(), constraint_name.clone()));
+                }
+                if *not_enforced {
+                    self.snapshot_not_enforced_constraints();
+                    self.local
+                        .not_enforced_constraints
                         .insert((alter.id.clone(), constraint_name.clone()));
                 }
                 if !relation_columns_known || !columns_complete {

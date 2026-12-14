@@ -363,16 +363,24 @@ impl Rule for BlockingConstraintRule {
                     not_valid: false,
                     ..
                 } => {
-                    let has_fast_path = context
-                        .pre_state()
-                        .relations
-                        .get(&alter.id)
-                        .map(|r| {
-                            r.get_column(column)
-                                .map(|c| !c.is_nullable)
-                                .unwrap_or(false)
-                        })
-                        .unwrap_or(false)
+                    let has_unvalidated_not_null = context.pre_state().constraints.iter().any(
+                        |((table_id, _), constraint)| {
+                            table_id == &alter.id
+                                && constraint.kind == ConstraintKind::NotNull
+                                && !constraint.validated
+                        },
+                    );
+                    let has_fast_path = (!has_unvalidated_not_null
+                        && context
+                            .pre_state()
+                            .relations
+                            .get(&alter.id)
+                            .map(|r| {
+                                r.get_column(column)
+                                    .map(|c| !c.is_nullable)
+                                    .unwrap_or(false)
+                            })
+                            .unwrap_or(false))
                         || context.pre_state().constraints.iter().any(
                             |((table_id, _), constraint)| {
                                 table_id == &alter.id

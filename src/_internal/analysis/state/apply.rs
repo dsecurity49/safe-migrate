@@ -100,8 +100,7 @@ impl AnalysisState {
         } else if matches!(
             result,
             MutationResult::Applied | MutationResult::Unresolved(_)
-        ) && self.in_transaction()
-        {
+        ) {
             use crate::_internal::analysis::facts::LockModeFact;
             let mut recorded_locks: Vec<(
                 crate::_internal::ast::identifiers::ObjectId,
@@ -212,12 +211,24 @@ impl AnalysisState {
                             if r.persistence == crate::_internal::model::relation::Persistence::Temporary
                                 || r.generation > 0
                     );
-                self.local.push_undo(StateChange::TransactionTableActivity {
-                    id,
-                    is_dml: false,
-                    lock_mode: Some(mode),
-                    is_temp_or_new,
-                });
+                if self.in_transaction() {
+                    self.local.push_undo(StateChange::TransactionTableActivity {
+                        id,
+                        is_dml: false,
+                        lock_mode: Some(mode),
+                        is_temp_or_new,
+                    });
+                } else if !is_temp_or_new && !self.local.script_locked_tables.contains(&id) {
+                    let locked_len = self.local.script_locked_tables.len();
+                    let dml_len = self.local.script_dml_targets.len();
+                    if self.local.statement_undo_log.is_some() {
+                        self.local.push_undo(StateChange::ScriptActivityTruncate {
+                            locked_len,
+                            dml_len,
+                        });
+                    }
+                    self.local.script_locked_tables.push(id);
+                }
             }
         }
         // Keep the derived dependency indexes inside their invariant boundary

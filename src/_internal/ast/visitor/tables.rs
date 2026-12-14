@@ -116,6 +116,7 @@ impl AstVisitor {
             name,
             if_not_exists: node.if_not_exists().is_some(),
             as_select: false,
+            with_no_data: false,
             persistence,
             on_commit,
             columns,
@@ -168,6 +169,9 @@ impl AstVisitor {
             name: Self::path_to_qualified_name(&path)?,
             if_not_exists: node.if_not_exists().is_some(),
             as_select: true,
+            with_no_data: node
+                .data_option()
+                .is_some_and(|option| matches!(option, ast::DataOption::WithNoData(_))),
             persistence,
             on_commit,
             columns: Vec::new(),
@@ -224,6 +228,7 @@ impl AstVisitor {
             name: Self::path_to_qualified_name(&name)?,
             if_not_exists: false,
             as_select: true,
+            with_no_data: false,
             persistence,
             on_commit: None,
             columns: Vec::new(),
