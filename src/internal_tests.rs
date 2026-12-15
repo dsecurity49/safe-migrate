@@ -55,6 +55,8 @@ mod metamorphic_invariants;
 mod offline_fixture_runner;
 #[path = "../tests/performance_scenarios.rs"]
 mod performance_scenarios_file;
+#[path = "../tests/pg18_constraints_and_replication.rs"]
+mod pg18_constraints_and_replication;
 #[path = "../tests/qa_v0151_regressions.rs"]
 mod qa_v0151_regressions;
 #[path = "../tests/qa_v0160_regressions.rs"]

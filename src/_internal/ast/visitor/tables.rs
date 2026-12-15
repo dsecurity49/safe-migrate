@@ -398,6 +398,18 @@ impl AstVisitor {
                             .map(crate::_internal::analysis::expr_visitor::ExprVisitor::convert)
                             .map(Self::expr_columns_with_completeness)
                             .unwrap_or((Vec::new(), false));
+                        let not_enforced = check
+                            .constraint_options()
+                            .any(|option| matches!(option, ast::ConstraintOption::NotEnforced(_)));
+                        let has_enforced_clause = not_enforced
+                            || check
+                                .constraint_options()
+                                .any(|option| matches!(option, ast::ConstraintOption::Enforced(_)));
+                        let no_inherit = check
+                            .syntax()
+                            .descendants_with_tokens()
+                            .filter_map(|e| e.into_token())
+                            .any(|t| t.kind() == SyntaxKind::INHERIT_KW);
                         table_constraints.push(TableConstraintFact::Check {
                             constraint_name: check
                                 .constraint_name_clause()
@@ -408,6 +420,9 @@ impl AstVisitor {
                             definition: check.expr()?.syntax().text().to_string(),
                             columns,
                             columns_complete,
+                            no_inherit,
+                            not_enforced,
+                            has_enforced_clause,
                         });
                     }
                     if let Some(fact) = Self::extract_column_fact(&col) {
@@ -607,10 +622,9 @@ impl AstVisitor {
                 Some(ast::GeneratedKind::Stored(_)) => {
                     crate::_internal::analysis::facts::ColumnGeneration::GeneratedStored
                 }
-                Some(ast::GeneratedKind::Virtual(_)) => {
+                Some(ast::GeneratedKind::Virtual(_)) | None => {
                     crate::_internal::analysis::facts::ColumnGeneration::GeneratedVirtual
                 }
-                None => return None,
             }
         } else {
             crate::_internal::analysis::facts::ColumnGeneration::Ordinary
@@ -713,6 +727,18 @@ impl AstVisitor {
                     .map(crate::_internal::analysis::expr_visitor::ExprVisitor::convert)
                     .map(Self::expr_columns_with_completeness)
                     .unwrap_or((Vec::new(), false));
+                let not_enforced = check
+                    .constraint_options()
+                    .any(|option| matches!(option, ast::ConstraintOption::NotEnforced(_)));
+                let has_enforced_clause = not_enforced
+                    || check
+                        .constraint_options()
+                        .any(|option| matches!(option, ast::ConstraintOption::Enforced(_)));
+                let no_inherit = check
+                    .syntax()
+                    .descendants_with_tokens()
+                    .filter_map(|e| e.into_token())
+                    .any(|t| t.kind() == SyntaxKind::INHERIT_KW);
                 Some(TableConstraintFact::Check {
                     constraint_name: check
                         .constraint_name_clause()
@@ -723,6 +749,31 @@ impl AstVisitor {
                     definition: check.expr()?.syntax().text().to_string(),
                     columns,
                     columns_complete,
+                    no_inherit,
+                    not_enforced,
+                    has_enforced_clause,
+                })
+            }
+            TableConstraint::NotNullConstraint(nn) => {
+                let column = nn
+                    .column_name_ref()?
+                    .syntax()
+                    .first_token()
+                    .map(|t| Self::resolve_identifier_token(t.text()))?;
+                let constraint_name = nn
+                    .constraint_name_clause()
+                    .and_then(|cn| cn.constraint_name())
+                    .and_then(|cn| cn.ident_token())
+                    .map(|t| Self::resolve_identifier_token(t.text()));
+                let no_inherit = nn
+                    .syntax()
+                    .descendants_with_tokens()
+                    .filter_map(|e| e.into_token())
+                    .any(|t| t.kind() == SyntaxKind::INHERIT_KW);
+                Some(TableConstraintFact::NotNull {
+                    constraint_name,
+                    column,
+                    no_inherit,
                 })
             }
             TableConstraint::ExcludeConstraint(exclude) => {
@@ -797,6 +848,13 @@ impl AstVisitor {
                                 if matches!(ou.ref_action(), Some(ast::RefAction::Cascade(_)))
                         )
                     });
+                    let not_enforced = rc
+                        .constraint_options()
+                        .any(|option| matches!(option, ast::ConstraintOption::NotEnforced(_)));
+                    let has_enforced_clause = not_enforced
+                        || rc
+                            .constraint_options()
+                            .any(|option| matches!(option, ast::ConstraintOption::Enforced(_)));
                     Some(FkFact {
                         constraint_name: rc
                             .constraint_name_clause()
@@ -812,6 +870,8 @@ impl AstVisitor {
                             .unwrap_or_default(),
                         on_delete_cascade,
                         on_update_cascade,
+                        not_enforced,
+                        has_enforced_clause,
                     })
                 } else {
                     None
@@ -851,6 +911,13 @@ impl AstVisitor {
                         if matches!(ou.ref_action(), Some(ast::RefAction::Cascade(_)))
                 )
             });
+            let not_enforced = fkc
+                .constraint_options()
+                .any(|option| matches!(option, ast::ConstraintOption::NotEnforced(_)));
+            let has_enforced_clause = not_enforced
+                || fkc
+                    .constraint_options()
+                    .any(|option| matches!(option, ast::ConstraintOption::Enforced(_)));
             return Some(FkFact {
                 constraint_name,
                 references,
@@ -858,6 +925,8 @@ impl AstVisitor {
                 to_columns,
                 on_delete_cascade,
                 on_update_cascade,
+                not_enforced,
+                has_enforced_clause,
             });
         }
         None

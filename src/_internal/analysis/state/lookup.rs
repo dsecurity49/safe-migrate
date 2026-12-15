@@ -208,18 +208,6 @@ impl AnalysisState {
                 .retain(|(table_id, name)| !should_remove(table_id, name));
         }
 
-        let not_enforced_changed = self
-            .local
-            .not_enforced_constraints
-            .iter()
-            .any(|(table_id, name)| should_remove(table_id, name));
-        if not_enforced_changed {
-            self.snapshot_not_enforced_constraints();
-            self.local
-                .not_enforced_constraints
-                .retain(|(table_id, name)| !should_remove(table_id, name));
-        }
-
         if self
             .baseline_foreign_keys
             .iter()

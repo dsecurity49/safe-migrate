@@ -777,6 +777,7 @@ fn predict_alter_table(
             constraint_name,
             columns,
             using_index: Some(index),
+            ..
         } => {
             // PostgreSQL adds NOT NULL to each indexed column that is still
             // nullable, which scans the table. Resolved columns with no

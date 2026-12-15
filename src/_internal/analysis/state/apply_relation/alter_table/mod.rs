@@ -191,6 +191,22 @@ impl AnalysisState {
         }
         if matches!(
             alter.action,
+            AlterTableActionMutation::AddUniqueConstraint {
+                without_overlaps: true,
+                ..
+            } | AlterTableActionMutation::AddPrimaryKeyConstraint {
+                without_overlaps: true,
+                ..
+            }
+        ) && let Some(version) = self.pg_version().num()
+            && version < 180_000
+        {
+            return MutationResult::conflict(format!(
+                "WITHOUT OVERLAPS temporal constraints require PostgreSQL 18 or later, but the baseline reports {version}"
+            ));
+        }
+        if matches!(
+            alter.action,
             AlterTableActionMutation::AddColumn {
                 generation: crate::_internal::analysis::facts::ColumnGeneration::GeneratedVirtual,
                 ..
@@ -1761,6 +1777,12 @@ impl AnalysisState {
                         name, alter.id
                     )));
                 };
+                if !constraint.enforced {
+                    return Some(MutationResult::conflict(format!(
+                        "cannot validate constraint \"{name}\" on relation \"{}\" because it is NOT ENFORCED",
+                        alter.id
+                    )));
+                }
                 // PostgreSQL returns without a scan when the constraint is
                 // already valid.
                 if constraint.validated {
@@ -1839,7 +1861,14 @@ impl AnalysisState {
                 constraint_name,
                 column,
                 not_valid,
+                no_inherit,
             } => {
+                if *no_inherit && relation.partition_type.is_some() {
+                    return Some(MutationResult::conflict(format!(
+                        "cannot define NOT NULL constraint with NO INHERIT on partitioned table \"{}\"",
+                        alter.id
+                    )));
+                }
                 if let Some(name) = constraint_name
                     && self
                         .local
@@ -2021,6 +2050,7 @@ impl AnalysisState {
                 constraint_name,
                 columns,
                 using_index,
+                ..
             } => {
                 if using_index.is_none() {
                     if columns.is_empty() {
@@ -2185,7 +2215,7 @@ impl AnalysisState {
                 }
                 if let Some(target_enforced) = *enforced {
                     let key = (alter.id.clone(), name.clone());
-                    let is_not_enforced = self.local.not_enforced_constraints.contains(&key);
+                    let is_not_enforced = !existing.enforced;
                     if target_enforced && !is_not_enforced {
                         return Some(MutationResult::NoOp);
                     }
@@ -2195,12 +2225,60 @@ impl AnalysisState {
                     self.snapshot_constraint(&alter.id, name);
                     if let Some(c) = self.local.constraints.get_mut(&key) {
                         c.enforced = target_enforced;
+                        // Switching NOT ENFORCED -> ENFORCED validates the FK in PG 18;
+                        // switching ENFORCED -> NOT ENFORCED marks it unvalidated.
+                        c.validated = target_enforced;
                     }
-                    self.snapshot_not_enforced_constraints();
-                    if target_enforced {
-                        self.local.not_enforced_constraints.remove(&key);
-                    } else {
-                        self.local.not_enforced_constraints.insert(key);
+                    let parent_fk_sig = self.local.graph.edges().iter().find_map(|edge| {
+                        if edge.dependent != alter.id {
+                            return None;
+                        }
+                        if let DependencyKind::ForeignKey {
+                            constraint_name: Some(cname),
+                            from_columns,
+                            to_columns,
+                            ..
+                        } = &edge.kind
+                            && cname == name
+                        {
+                            Some((
+                                edge.referenced.clone(),
+                                from_columns.clone(),
+                                to_columns.clone(),
+                            ))
+                        } else {
+                            None
+                        }
+                    });
+                    if let Some((ref_table, from_cols, to_cols)) = parent_fk_sig {
+                        let descendants = self.local.graph.partition_descendants(&alter.id);
+                        let mut child_targets: Vec<(ObjectId, String)> = Vec::new();
+                        for pid in descendants {
+                            for edge in self.local.graph.edges() {
+                                if edge.dependent == pid
+                                    && edge.referenced == ref_table
+                                    && let DependencyKind::ForeignKey {
+                                        constraint_name: Some(cname),
+                                        from_columns,
+                                        to_columns,
+                                        ..
+                                    } = &edge.kind
+                                    && *from_columns == from_cols
+                                    && *to_columns == to_cols
+                                {
+                                    child_targets.push((pid.clone(), cname.clone()));
+                                }
+                            }
+                        }
+                        for (pid, child_name) in child_targets {
+                            self.snapshot_constraint(&pid, &child_name);
+                            if let Some(c) = self.local.constraints.get_mut(&(pid, child_name)) {
+                                c.enforced = target_enforced;
+                                c.validated = target_enforced;
+                            }
+                        }
+                    }
+                    if !target_enforced {
                         self.taint(EvidenceCode::UnsupportedSemantics, EvidenceScope::Chain);
                     }
                 } else {

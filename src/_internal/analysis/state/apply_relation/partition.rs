@@ -1446,6 +1446,11 @@ impl AnalysisState {
                 ),
                 _ => (false, false),
             };
+        let parent_enforced = self
+            .local
+            .constraints
+            .get(&(parent_edge.dependent.clone(), parent_name.clone()))
+            .is_none_or(|c| c.enforced);
         let already_present = existing.iter().any(|edge| match &edge.kind {
             DependencyKind::ForeignKey {
                 constraint_name,
@@ -1461,11 +1466,16 @@ impl AnalysisState {
                         ),
                         _ => (false, false),
                     };
+                let child_enforced = constraint_name
+                    .as_ref()
+                    .and_then(|cname| self.local.constraints.get(&(child.clone(), cname.clone())))
+                    .is_none_or(|c| c.enforced);
                 edge.referenced == parent_edge.referenced
                     && child_from_columns == from_columns
                     && child_to_columns == to_columns
                     && child_is_cascade == parent_is_cascade
                     && child_is_update_cascade == parent_is_update_cascade
+                    && child_enforced == parent_enforced
             }
             _ => false,
         });
@@ -1516,12 +1526,6 @@ impl AnalysisState {
             self.snapshot_pending_validation();
             self.local
                 .pending_validation
-                .insert((child.clone(), constraint_name.clone()));
-        }
-        if !enforced {
-            self.snapshot_not_enforced_constraints();
-            self.local
-                .not_enforced_constraints
                 .insert((child.clone(), constraint_name.clone()));
         }
         self.snapshot_graph();

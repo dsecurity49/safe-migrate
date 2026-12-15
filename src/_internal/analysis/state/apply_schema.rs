@@ -838,22 +838,6 @@ impl AnalysisState {
                 (table, name)
             })
             .collect();
-        if self
-            .local
-            .not_enforced_constraints
-            .iter()
-            .any(|(table, _)| table.schema == old_name)
-        {
-            self.snapshot_not_enforced_constraints();
-            self.local.not_enforced_constraints =
-                std::mem::take(&mut self.local.not_enforced_constraints)
-                    .into_iter()
-                    .map(|(mut table, name)| {
-                        Self::remap_schema_id(&mut table, old_name, new_name);
-                        (table, name)
-                    })
-                    .collect();
-        }
 
         self.local.graph.remap_schema_namespace(old_name, new_name);
         // Collation names are embedded in type and index definitions, so they

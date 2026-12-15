@@ -114,14 +114,11 @@ impl Rule for BlockingConstraintRule {
                 return violations;
             }
             if let AlterTableActionMutation::SetGeneratedExpression { column, .. } = &alter.action
-                && context
-                    .pre_state()
-                    .relations
-                    .get(&alter.id)
-                    .and_then(|rel| rel.generated_columns.get(column))
-                    .is_some_and(|g| {
-                        g.kind == crate::_internal::model::relation::GeneratedColumnKind::Virtual
-                    })
+                && let Some(rel) = context.pre_state().relations.get(&alter.id)
+                && rel.generated_columns.get(column).is_some_and(|g| {
+                    g.kind == crate::_internal::model::relation::GeneratedColumnKind::Virtual
+                })
+                && rel.get_column(column).is_none_or(|c| c.is_nullable)
             {
                 return violations;
             }
@@ -146,47 +143,67 @@ impl Rule for BlockingConstraintRule {
                 }
             }
 
-            let max_locked_rows = match &alter.action {
-                AlterTableActionMutation::AddForeignKey { to_table, .. } => {
-                    // Foreign keys can lock both sides; classify by the larger table.
-                    // Require statistics for both endpoints before using the
-                    // size-based tier; a missing parent estimate must not be
-                    // silently replaced by the default child estimate.
-                    let parent_rows = match context.pre_state().relations.get(to_table) {
-                        Some(parent_rel) => {
-                            if parent_rel.is_stale()
-                                && context.state().baseline_relation_is_known(to_table)
-                            {
-                                is_stale = true;
-                            }
-                            parent_rel
-                                .estimated_rows
-                                .unwrap_or(context.config().default_rows)
-                        }
-                        None => {
-                            is_stale = true;
-                            context.config().default_rows
-                        }
-                    };
-                    let child_eff = context
-                        .pre_state()
-                        .relations
-                        .get(&alter.id)
-                        .and_then(|r| context.state().effective_estimated_rows(&alter.id, r));
-                    let child_known_empty = child_eff == Some(0);
-                    let effective_child_rows = child_eff.unwrap_or(context.config().default_rows);
-                    if child_known_empty {
-                        0
+            let fk_parent_table: Option<crate::_internal::ast::identifiers::ObjectId> = match &alter
+                .action
+            {
+                AlterTableActionMutation::AddForeignKey { to_table, .. } => Some(to_table.clone()),
+                AlterTableActionMutation::AlterConstraint {
+                    name: Some(cname),
+                    enforced: Some(true),
+                    ..
+                } => context.state().local.graph.edges().iter().find_map(|edge| {
+                    if edge.dependent == alter.id
+                        && let crate::_internal::analysis::graph::DependencyKind::ForeignKey {
+                            constraint_name: Some(ecname),
+                            ..
+                        } = &edge.kind
+                        && ecname == cname
+                    {
+                        Some(edge.referenced.clone())
                     } else {
-                        std::cmp::max(effective_child_rows, parent_rows)
+                        None
                     }
+                }),
+                _ => None,
+            };
+            let max_locked_rows = if let Some(to_table) = fk_parent_table.as_ref() {
+                // Foreign keys can lock both sides; classify by the larger table.
+                let parent_rows = match context.pre_state().relations.get(to_table) {
+                    Some(parent_rel) => {
+                        if parent_rel.is_stale()
+                            && context.state().baseline_relation_is_known(to_table)
+                        {
+                            is_stale = true;
+                        }
+                        context
+                            .state()
+                            .effective_estimated_rows(to_table, parent_rel)
+                            .unwrap_or(context.config().default_rows)
+                    }
+                    None => {
+                        is_stale = true;
+                        context.config().default_rows
+                    }
+                };
+                let child_eff = context
+                    .pre_state()
+                    .relations
+                    .get(&alter.id)
+                    .and_then(|r| context.state().effective_estimated_rows(&alter.id, r));
+                let child_known_empty = child_eff == Some(0);
+                let effective_child_rows = child_eff.unwrap_or(context.config().default_rows);
+                if child_known_empty {
+                    0
+                } else {
+                    std::cmp::max(effective_child_rows, parent_rows)
                 }
-                _ => context
+            } else {
+                context
                     .pre_state()
                     .relations
                     .get(&alter.id)
                     .and_then(|r| context.state().effective_estimated_rows(&alter.id, r))
-                    .unwrap_or(context.config().default_rows),
+                    .unwrap_or(context.config().default_rows)
             };
 
             let tier1_threshold = context.config().rule_tier1_threshold(self.id());
@@ -544,7 +561,7 @@ impl Rule for BlockingConstraintRule {
                         object_name: alter.id.to_string(),
                         tier,
                         reason,
-                        recipe: FOREIGN_KEY_CONSTRAINT_RECIPE,
+                        recipe: "Switching a NOT ENFORCED foreign key to ENFORCED scans and validates all rows under an ACCESS EXCLUSIVE lock; add a new NOT VALID foreign key, VALIDATE CONSTRAINT it separately, and drop the NOT ENFORCED constraint instead.",
                         dedup_key: None,
                         sql: None,
                     });
@@ -625,21 +642,45 @@ impl Rule for BlockingConstraintRule {
                     });
                 }
                 AlterTableActionMutation::SetGeneratedExpression { column, .. } => {
-                    let mut reason = format!(
-                        "Changing stored generated expression on {}.{} rewrites the entire table under an ACCESS EXCLUSIVE lock",
-                        alter.id, column
-                    );
+                    let is_virtual = context
+                        .pre_state()
+                        .relations
+                        .get(&alter.id)
+                        .and_then(|rel| rel.generated_columns.get(column))
+                        .is_some_and(|g| {
+                            g.kind
+                                == crate::_internal::model::relation::GeneratedColumnKind::Virtual
+                        });
+                    let (rule_id, mut reason, recipe) = if is_virtual {
+                        (
+                            self.id(),
+                            format!(
+                                "Changing expression of NOT NULL virtual generated column {}.{} scans the table under an ACCESS EXCLUSIVE lock to verify no NULL values are produced",
+                                alter.id, column
+                            ),
+                            "Drop NOT NULL or schedule during a low-traffic window before updating the expression of a NOT NULL virtual generated column.",
+                        )
+                    } else {
+                        (
+                            "table-rewrite-access-method",
+                            format!(
+                                "Changing stored generated expression on {}.{} rewrites the entire table under an ACCESS EXCLUSIVE lock",
+                                alter.id, column
+                            ),
+                            "Updating the expression of a STORED generated column rewrites the entire table under an ACCESS EXCLUSIVE lock.",
+                        )
+                    };
                     if is_stale {
                         reason.push_str(" [WARNING: Based on offline/stale statistics]");
                     }
                     violations.push(Violation {
                         source_range: None,
-                        rule_id: "table-rewrite-access-method",
+                        rule_id,
                         object_kind: ObjectKind::Table,
                         object_name: alter.id.to_string(),
                         tier,
                         reason,
-                        recipe: "Updating the expression of a STORED generated column rewrites the entire table under an ACCESS EXCLUSIVE lock.",
+                        recipe,
                         dedup_key: None,
                         sql: None,
                     });

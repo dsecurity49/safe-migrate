@@ -215,6 +215,8 @@ impl Resolver {
                 to_columns: foreign_key.to_columns.clone(),
                 on_delete_cascade: foreign_key.on_delete_cascade,
                 on_update_cascade: foreign_key.on_update_cascade,
+                not_enforced: foreign_key.not_enforced,
+                has_enforced_clause: foreign_key.has_enforced_clause,
             })
             .collect();
         let is_temporary = matches!(persistence, PersistenceMutation::Temporary);
@@ -444,6 +446,7 @@ impl Resolver {
                     columns,
                     using_index,
                     nulls_not_distinct,
+                    without_overlaps,
                 } => AlterTableActionMutation::AddUniqueConstraint {
                     constraint_name: constraint_name.clone(),
                     columns: columns.clone(),
@@ -451,17 +454,20 @@ impl Resolver {
                         .as_ref()
                         .map(|name| Self::resolve_constraint_index_name(name, &id)),
                     nulls_not_distinct: *nulls_not_distinct,
+                    without_overlaps: *without_overlaps,
                 },
                 AlterTableActionFact::AddPrimaryKeyConstraint {
                     constraint_name,
                     columns,
                     using_index,
+                    without_overlaps,
                 } => AlterTableActionMutation::AddPrimaryKeyConstraint {
                     constraint_name: constraint_name.clone(),
                     columns: columns.clone(),
                     using_index: using_index
                         .as_ref()
                         .map(|name| Self::resolve_constraint_index_name(name, &id)),
+                    without_overlaps: *without_overlaps,
                 },
                 AlterTableActionFact::AddExcludeConstraint {
                     constraint_name,
@@ -481,10 +487,12 @@ impl Resolver {
                     constraint_name,
                     column,
                     not_valid,
+                    no_inherit,
                 } => AlterTableActionMutation::AddNotNullConstraint {
                     constraint_name: constraint_name.clone(),
                     column: column.clone(),
                     not_valid: *not_valid,
+                    no_inherit: *no_inherit,
                 },
                 AlterTableActionFact::DropNotNull { column } => {
                     AlterTableActionMutation::DropNotNull {

@@ -574,7 +574,7 @@ impl AnalysisState {
                         table_id: alter.id.clone(),
                         name: constraint_name.clone(),
                         kind: ConstraintKind::ForeignKey,
-                        validated: !not_valid,
+                        validated: !*not_valid && !*not_enforced,
                         enforced: !*not_enforced,
                         definition: None,
                         backing_index: None,
@@ -584,12 +584,6 @@ impl AnalysisState {
                     self.snapshot_pending_validation();
                     self.local
                         .pending_validation
-                        .insert((alter.id.clone(), constraint_name.clone()));
-                }
-                if *not_enforced {
-                    self.snapshot_not_enforced_constraints();
-                    self.local
-                        .not_enforced_constraints
                         .insert((alter.id.clone(), constraint_name.clone()));
                 }
                 if (*on_delete_cascade || *on_update_cascade)
@@ -700,16 +694,7 @@ impl AnalysisState {
                         .pending_validation
                         .remove(&(alter.id.clone(), name.clone()));
                 }
-                if self
-                    .local
-                    .not_enforced_constraints
-                    .contains(&(alter.id.clone(), name.clone()))
-                {
-                    self.snapshot_not_enforced_constraints();
-                    self.local
-                        .not_enforced_constraints
-                        .remove(&(alter.id.clone(), name.clone()));
-                }
+
                 if self
                     .baseline_foreign_keys
                     .contains(&(alter.id.clone(), name.clone()))
@@ -865,16 +850,6 @@ impl AnalysisState {
                             self.snapshot_pending_validation();
                             self.local
                                 .pending_validation
-                                .remove(&(child.clone(), cname.clone()));
-                        }
-                        if self
-                            .local
-                            .not_enforced_constraints
-                            .contains(&(child.clone(), cname.clone()))
-                        {
-                            self.snapshot_not_enforced_constraints();
-                            self.local
-                                .not_enforced_constraints
                                 .remove(&(child.clone(), cname.clone()));
                         }
                         if self
@@ -1051,19 +1026,6 @@ impl AnalysisState {
                         .insert((alter.id.clone(), new_name.clone()));
                 }
                 if self
-                    .local
-                    .not_enforced_constraints
-                    .contains(&(alter.id.clone(), old_name.clone()))
-                {
-                    self.snapshot_not_enforced_constraints();
-                    self.local
-                        .not_enforced_constraints
-                        .remove(&(alter.id.clone(), old_name.clone()));
-                    self.local
-                        .not_enforced_constraints
-                        .insert((alter.id.clone(), new_name.clone()));
-                }
-                if self
                     .baseline_foreign_keys
                     .contains(&(alter.id.clone(), old_name.clone()))
                 {
@@ -1100,6 +1062,7 @@ impl AnalysisState {
                 constraint_name,
                 column,
                 not_valid,
+                no_inherit,
             } => {
                 let name = constraint_name.clone().unwrap_or_else(|| {
                     self.next_generated_constraint_name_avoiding(
@@ -1139,7 +1102,7 @@ impl AnalysisState {
                         is_primary: false,
                     },
                 ));
-                if !alter.only {
+                if !alter.only && !*no_inherit {
                     let mut descendants = self.local.graph.partition_descendants(&alter.id);
                     for inh in self.inherited_descendants(&alter.id) {
                         if !descendants.contains(&inh) {
@@ -1212,7 +1175,7 @@ impl AnalysisState {
                         table_id: alter.id.clone(),
                         name: constraint_name.clone(),
                         kind: ConstraintKind::Check,
-                        validated: !not_valid,
+                        validated: !*not_valid && !*not_enforced,
                         enforced: !*not_enforced,
                         definition: Some(definition.clone()),
                         backing_index: None,
@@ -1222,12 +1185,6 @@ impl AnalysisState {
                     self.snapshot_pending_validation();
                     self.local
                         .pending_validation
-                        .insert((alter.id.clone(), constraint_name.clone()));
-                }
-                if *not_enforced {
-                    self.snapshot_not_enforced_constraints();
-                    self.local
-                        .not_enforced_constraints
                         .insert((alter.id.clone(), constraint_name.clone()));
                 }
                 if !relation_columns_known || !columns_complete {
@@ -1420,6 +1377,7 @@ impl AnalysisState {
                 constraint_name,
                 columns,
                 using_index,
+                ..
             } => {
                 let constraint_name = constraint_name
                     .clone()

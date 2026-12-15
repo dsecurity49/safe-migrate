@@ -39,14 +39,15 @@ fn is_replicated_table_candidate(rel: &RelationState) -> bool {
 }
 
 fn publication_publishes_op(publication: &PublicationState, op: &str) -> bool {
-    publication.params.iter().any(|p| {
-        p.name == "publish"
-            && p.value
-                .as_deref()
-                .unwrap_or("")
-                .split(',')
-                .any(|part| part.trim().eq_ignore_ascii_case(op))
-    })
+    let Some(param) = publication.params.iter().find(|p| p.name == "publish") else {
+        return true;
+    };
+    param
+        .value
+        .as_deref()
+        .unwrap_or("")
+        .split(',')
+        .any(|part| part.trim().eq_ignore_ascii_case(op))
 }
 
 fn publication_publishes_generated_stored(publication: &PublicationState) -> bool {
@@ -820,15 +821,64 @@ impl Rule for BanReplicaIdentityDowngradeRule {
                         vec![alter.id.clone()]
                     };
                     let parent_constraint = pre.constraints.get(&(alter.id.clone(), name.clone()));
+                    // Parse a PG UNIQUE (...) column list respecting quoted identifiers
+                    // (including embedded commas, uppercase, and escaped "" quotes).
                     let extract_unique_cols = |def: &str| -> Option<Vec<String>> {
                         let start = def.find('(')?;
-                        let end = def[start + 1..].find(')')?;
-                        let cols: Vec<String> = def[start + 1..start + 1 + end]
-                            .split(',')
-                            .map(|c| c.trim().trim_matches('"').to_ascii_lowercase())
-                            .filter(|c| !c.is_empty())
-                            .collect();
-                        (!cols.is_empty()).then_some(cols)
+                        let rest = &def[start + 1..];
+                        let mut cols = Vec::new();
+                        let mut chars = rest.chars().peekable();
+                        let mut current = String::new();
+                        let mut in_quotes = false;
+                        let mut was_quoted = false;
+                        let mut closed = false;
+                        while let Some(ch) = chars.next() {
+                            if in_quotes {
+                                if ch == '"' {
+                                    if chars.peek() == Some(&'"') {
+                                        chars.next();
+                                        current.push('"');
+                                    } else {
+                                        in_quotes = false;
+                                    }
+                                } else {
+                                    current.push(ch);
+                                }
+                            } else {
+                                match ch {
+                                    '"' => {
+                                        in_quotes = true;
+                                        was_quoted = true;
+                                    }
+                                    ',' => {
+                                        let trimmed = current.trim();
+                                        if !trimmed.is_empty() {
+                                            cols.push(if was_quoted {
+                                                trimmed.to_string()
+                                            } else {
+                                                trimmed.to_ascii_lowercase()
+                                            });
+                                        }
+                                        current.clear();
+                                        was_quoted = false;
+                                    }
+                                    ')' => {
+                                        let trimmed = current.trim();
+                                        if !trimmed.is_empty() {
+                                            cols.push(if was_quoted {
+                                                trimmed.to_string()
+                                            } else {
+                                                trimmed.to_ascii_lowercase()
+                                            });
+                                        }
+                                        closed = true;
+                                        break;
+                                    }
+                                    _ => current.push(ch),
+                                }
+                            }
+                        }
+                        (closed && !cols.is_empty()).then_some(cols)
                     };
                     let parent_cols: Option<Vec<String>> = parent_constraint
                         .and_then(|pc| pc.definition.as_deref())
@@ -871,9 +921,9 @@ impl Rule for BanReplicaIdentityDowngradeRule {
                                     pre.constraints.iter().any(|((ctid, cname), c)| {
                                         ctid == &tid
                                             && c.kind == ConstraintKind::Unique
-                                            && c.backing_index
-                                                .as_ref()
-                                                .is_some_and(|bi| bi.name == idx_name)
+                                            && c.backing_index.as_ref().is_some_and(|bi| {
+                                                bi.schema == tid.schema && bi.name == idx_name
+                                            })
                                             && parent_cols.as_ref().is_some_and(|pcols| {
                                                 c.definition
                                                     .as_deref()
@@ -1315,6 +1365,30 @@ impl Rule for ReplicatedTableBreakingDdlRule {
                 {
                     return Vec::new();
                 }
+                // In PG 18, an explicit publication column list naming a stored generated
+                // column publishes it even when publish_generated_columns = 'none'.
+                let pub_replicates_stored_generated =
+                    |p: &PublicationState, col_name: &str| -> bool {
+                        if let PublicationScope::Explicit(objects) = &p.scope {
+                            for obj in objects {
+                                if let PublicationObjectFact::Table {
+                                    name: tbl_name,
+                                    columns: Some(col_list),
+                                    ..
+                                } = obj
+                                {
+                                    let obj_tid = state.resolve_relation_id(tbl_name);
+                                    if state.local.graph.resolve_rename(&obj_tid)
+                                        == state.local.graph.resolve_rename(&alter.id)
+                                    {
+                                        return col_list.iter().any(|c| c == col_name);
+                                    }
+                                }
+                            }
+                        }
+                        publication_publishes_generated_stored(p)
+                            && Self::column_is_replicated(state, &[p], &alter.id, col_name)
+                    };
                 let existing_col_is_unreplicated_generated = |col_name: &str| -> bool {
                     rel.columns
                         .iter()
@@ -1322,15 +1396,9 @@ impl Rule for ReplicatedTableBreakingDdlRule {
                         .is_some_and(|c| {
                             c.generated == Some(true)
                                 && (state.pg_version().conservative_num() < 180_000
-                                    || !pubs.iter().any(|p| {
-                                        publication_publishes_generated_stored(p)
-                                            && Self::column_is_replicated(
-                                                state,
-                                                &[p],
-                                                &alter.id,
-                                                col_name,
-                                            )
-                                    }))
+                                    || !pubs
+                                        .iter()
+                                        .any(|p| pub_replicates_stored_generated(p, col_name)))
                         })
                 };
                 match &alter.action {
@@ -1363,15 +1431,9 @@ impl Rule for ReplicatedTableBreakingDdlRule {
                         let is_replicated =
                             if matches!(generation, ColumnGeneration::GeneratedStored) {
                                 state.pg_version().conservative_num() >= 180_000
-                                    && pubs.iter().any(|p| {
-                                        publication_publishes_generated_stored(p)
-                                            && Self::column_is_replicated(
-                                                state,
-                                                &[p],
-                                                &alter.id,
-                                                name,
-                                            )
-                                    })
+                                    && pubs
+                                        .iter()
+                                        .any(|p| pub_replicates_stored_generated(p, name))
                             } else {
                                 Self::column_is_replicated(state, &pubs, &alter.id, name)
                             };
@@ -1566,19 +1628,53 @@ impl Rule for ReplicatedTableBreakingDdlRule {
                     }
                     crate::_internal::analysis::facts::AlterPublicationActionFact::SetObjects(
                         PublicationScope::Explicit(new_objs),
-                    ) => {
-                        if let PublicationScope::Explicit(old_objs) = &pub_state.scope {
-                            let mut new_tables: HashSet<ObjectId> = HashSet::new();
+                    ) => match &pub_state.scope {
+                        PublicationScope::AllTables { .. } => {
+                            out.push(Violation {
+                                    source_range: None,
+                                    rule_id: Self::ID,
+                                    object_kind: ObjectKind::Publication,
+                                    object_name: p.name.clone(),
+                                    tier: ViolationTier::Tier1,
+                                    reason: format!(
+                                        "Replacing publication '{}' from FOR ALL TABLES to an explicit object list stops replicating all other tables to logical replication subscribers.",
+                                        p.name
+                                    ),
+                                    recipe: Self::RECIPE,
+                                    dedup_key: Some(format!(
+                                        "{}_pub_set_narrow_all_{}",
+                                        Self::ID,
+                                        p.name
+                                    )),
+                                    sql: None,
+                                });
+                        }
+                        PublicationScope::Explicit(old_objs) => {
+                            let mut new_tables: std::collections::HashMap<
+                                ObjectId,
+                                (
+                                    &Option<Vec<String>>,
+                                    &Option<
+                                        crate::_internal::analysis::facts::PublicationRowFilter,
+                                    >,
+                                ),
+                            > = std::collections::HashMap::new();
                             let mut new_schemas: HashSet<String> = HashSet::new();
                             for obj in new_objs {
                                 match obj {
-                                    PublicationObjectFact::Table { name, .. } => {
+                                    PublicationObjectFact::Table {
+                                        name,
+                                        columns,
+                                        row_filter,
+                                        ..
+                                    } => {
                                         new_tables.insert(
                                             state
                                                 .local
                                                 .graph
                                                 .resolve_rename(&state.resolve_relation_id(name))
                                                 .clone(),
+                                            (columns, row_filter),
                                         );
                                     }
                                     PublicationObjectFact::SchemaTables { schema, .. } => {
@@ -1592,14 +1688,57 @@ impl Rule for ReplicatedTableBreakingDdlRule {
                             }
                             for old_obj in old_objs {
                                 let retained = match old_obj {
-                                    PublicationObjectFact::Table { name, .. } => {
+                                    PublicationObjectFact::Table {
+                                        name,
+                                        columns: old_cols,
+                                        row_filter: old_rf,
+                                        ..
+                                    } => {
                                         let tid = state
                                             .local
                                             .graph
                                             .resolve_rename(&state.resolve_relation_id(name))
                                             .clone();
-                                        new_tables.contains(&tid)
-                                            || new_schemas.contains(&tid.schema)
+                                        if let Some((new_cols, new_rf)) = new_tables.get(&tid) {
+                                            let cols_removed = match (old_cols, *new_cols) {
+                                                (Some(oc), Some(nc)) => {
+                                                    oc.iter().any(|c| !nc.contains(c))
+                                                }
+                                                (None, Some(nc)) => {
+                                                    pre.relations.get(&tid).is_none_or(|rel| {
+                                                        rel.columns
+                                                            .iter()
+                                                            .any(|c| !nc.contains(&c.name))
+                                                    })
+                                                }
+                                                _ => false,
+                                            };
+                                            if cols_removed || *new_rf != old_rf {
+                                                let obj_name = tid.to_string();
+                                                out.push(Violation {
+                                                        source_range: None,
+                                                        rule_id: Self::ID,
+                                                        object_kind: ObjectKind::Table,
+                                                        object_name: obj_name.clone(),
+                                                        tier: ViolationTier::Tier2,
+                                                        reason: format!(
+                                                            "Changing column list or row filter for table '{obj_name}' in publication '{}' alters replicated data shape for existing subscribers.",
+                                                            p.name
+                                                        ),
+                                                        recipe: Self::RECIPE,
+                                                        dedup_key: Some(format!(
+                                                            "{}_pub_set_filter_{}_{}",
+                                                            Self::ID,
+                                                            p.name,
+                                                            obj_name
+                                                        )),
+                                                        sql: None,
+                                                    });
+                                            }
+                                            true
+                                        } else {
+                                            new_schemas.contains(&tid.schema)
+                                        }
                                     }
                                     PublicationObjectFact::SchemaTables { schema, .. } => {
                                         new_schemas.contains(schema)
@@ -1616,25 +1755,101 @@ impl Rule for ReplicatedTableBreakingDdlRule {
                                     continue;
                                 };
                                 out.push(Violation {
+                                        source_range: None,
+                                        rule_id: Self::ID,
+                                        object_kind: kind,
+                                        object_name: obj_name.clone(),
+                                        tier: ViolationTier::Tier1,
+                                        reason: format!(
+                                            "Replacing publication '{}' object list removes {label}, stopping replication of its changes to logical replication subscribers.",
+                                            p.name
+                                        ),
+                                        recipe: Self::RECIPE,
+                                        dedup_key: Some(format!(
+                                            "{}_pub_set_remove_{}_{}",
+                                            Self::ID,
+                                            p.name,
+                                            obj_name
+                                        )),
+                                        sql: None,
+                                    });
+                            }
+                        }
+                    },
+                    crate::_internal::analysis::facts::AlterPublicationActionFact::SetOptions(
+                        options,
+                    ) => {
+                        let ops = ["insert", "update", "delete", "truncate"];
+                        if let Some(new_pub_opt) = options
+                            .iter()
+                            .rev()
+                            .find(|o| o.name.eq_ignore_ascii_case("publish"))
+                        {
+                            let new_ops: HashSet<String> = new_pub_opt
+                                .value
+                                .as_deref()
+                                .unwrap_or("")
+                                .split(',')
+                                .map(|s| s.trim().trim_matches('\'').to_ascii_lowercase())
+                                .filter(|s| !s.is_empty())
+                                .collect();
+                            let removed: Vec<&str> = ops
+                                .iter()
+                                .copied()
+                                .filter(|op| {
+                                    publication_publishes_op(pub_state, op)
+                                        && !new_ops.contains(*op)
+                                })
+                                .collect();
+                            if !removed.is_empty() {
+                                out.push(Violation {
                                     source_range: None,
                                     rule_id: Self::ID,
-                                    object_kind: kind,
-                                    object_name: obj_name.clone(),
+                                    object_kind: ObjectKind::Publication,
+                                    object_name: p.name.clone(),
                                     tier: ViolationTier::Tier1,
                                     reason: format!(
-                                        "Replacing publication '{}' object list removes {label}, stopping replication of its changes to logical replication subscribers.",
-                                        p.name
+                                        "Updating publication '{}' publish option stops replicating {} operations to logical replication subscribers.",
+                                        p.name,
+                                        removed.join(", ")
                                     ),
                                     recipe: Self::RECIPE,
                                     dedup_key: Some(format!(
-                                        "{}_pub_set_remove_{}_{}",
+                                        "{}_pub_set_opts_publish_{}",
                                         Self::ID,
-                                        p.name,
-                                        obj_name
+                                        p.name
                                     )),
                                     sql: None,
                                 });
                             }
+                        }
+                        if let Some(new_gen_opt) = options
+                            .iter()
+                            .rev()
+                            .find(|o| o.name.eq_ignore_ascii_case("publish_generated_columns"))
+                            && publication_publishes_generated_stored(pub_state)
+                            && new_gen_opt.value.as_deref().is_some_and(|v| {
+                                v.trim().trim_matches('\'').eq_ignore_ascii_case("none")
+                            })
+                        {
+                            out.push(Violation {
+                                source_range: None,
+                                rule_id: Self::ID,
+                                object_kind: ObjectKind::Publication,
+                                object_name: p.name.clone(),
+                                tier: ViolationTier::Tier2,
+                                reason: format!(
+                                    "Setting publish_generated_columns = 'none' on publication '{}' stops replicating stored generated columns to logical replication subscribers.",
+                                    p.name
+                                ),
+                                recipe: Self::RECIPE,
+                                dedup_key: Some(format!(
+                                    "{}_pub_set_opts_gen_{}",
+                                    Self::ID,
+                                    p.name
+                                )),
+                                sql: None,
+                            });
                         }
                     }
                     _ => {}
@@ -1828,9 +2043,14 @@ impl Rule for PublicationRowFilterEvictionRule {
                                 && columns
                                     .as_ref()
                                     .is_some_and(|cols| cols.iter().any(|c| c == name));
-                            let in_rf = row_filter.as_ref().is_some_and(|rf| {
-                                row_filter_columns(rf, &resolved_pub_tid.name).contains(name)
-                            });
+                            let omitted_by_col_list = is_rename
+                                && columns
+                                    .as_ref()
+                                    .is_some_and(|cols| !cols.iter().any(|c| c == name));
+                            let in_rf = !omitted_by_col_list
+                                && row_filter.as_ref().is_some_and(|rf| {
+                                    row_filter_columns(rf, &resolved_pub_tid.name).contains(name)
+                                });
                             if (in_cols || in_rf) && !matching_pubs.contains(&pub_state.name) {
                                 matching_pubs.push(pub_state.name.clone());
                             }

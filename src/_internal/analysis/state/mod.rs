@@ -276,7 +276,6 @@ pub(crate) struct LocalState {
     pub statement_snapshot_ids: HashSet<ObjectId>,
     pub transaction_aborted: bool,
     pub pending_validation: HashSet<(ObjectId, String)>,
-    pub not_enforced_constraints: HashSet<(ObjectId, String)>,
     /// Maps each active subscription's current name to its original baseline name
     /// (so `subscription_relations` rows survive renames and are not reused after drop/recreate).
     pub subscription_baseline_names: HashMap<String, String>,

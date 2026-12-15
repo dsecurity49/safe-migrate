@@ -1113,6 +1113,8 @@ pub(crate) struct FkFact {
     pub to_columns: Vec<String>,
     pub on_delete_cascade: bool,
     pub on_update_cascade: bool,
+    pub not_enforced: bool,
+    pub has_enforced_clause: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1134,6 +1136,14 @@ pub(crate) enum TableConstraintFact {
         definition: String,
         columns: Vec<String>,
         columns_complete: bool,
+        no_inherit: bool,
+        not_enforced: bool,
+        has_enforced_clause: bool,
+    },
+    NotNull {
+        constraint_name: Option<String>,
+        column: String,
+        no_inherit: bool,
     },
     Exclude {
         constraint_name: Option<String>,
@@ -1272,11 +1282,13 @@ pub(crate) enum AlterTableActionFact {
         columns: Vec<String>,
         using_index: Option<QualifiedName>,
         nulls_not_distinct: bool,
+        without_overlaps: bool,
     },
     AddPrimaryKeyConstraint {
         constraint_name: Option<String>,
         columns: Vec<String>,
         using_index: Option<QualifiedName>,
+        without_overlaps: bool,
     },
     AddExcludeConstraint {
         constraint_name: Option<String>,
@@ -1290,6 +1302,7 @@ pub(crate) enum AlterTableActionFact {
         constraint_name: Option<String>,
         column: String,
         not_valid: bool,
+        no_inherit: bool,
     },
     DropNotNull {
         column: String,

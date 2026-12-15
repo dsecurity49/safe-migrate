@@ -855,7 +855,6 @@ impl AnalysisState {
                 statement_snapshot_ids: HashSet::new(),
                 transaction_aborted: false,
                 pending_validation: HashSet::new(),
-                not_enforced_constraints: HashSet::new(),
                 subscription_baseline_names,
                 statement_dml_targets: Vec::new(),
                 script_locked_tables: Vec::new(),
@@ -873,13 +872,6 @@ impl AnalysisState {
         }
         state.hydrate_range_type_references(&catalog_search_path);
         state.hydrate_statistics_expression_dependencies(&baseline_statistics_routines);
-        state.local.not_enforced_constraints = state
-            .local
-            .constraints
-            .iter()
-            .filter(|(_, c)| !c.enforced)
-            .map(|(k, _)| k.clone())
-            .collect();
         state.hydrate_cast_dependencies();
         state
     }

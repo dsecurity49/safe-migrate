@@ -161,6 +161,28 @@ pub(crate) fn for_mutation(
                         add_relation_ri_footprint(state, &child, &mut reads);
                     }
                 }
+                AlterTableActionMutation::SetType { .. }
+                | AlterTableActionMutation::RenameColumn { .. } => {
+                    reads.publication_rel_columns.require_all();
+                }
+                AlterTableActionMutation::AlterConstraint {
+                    name: Some(cname),
+                    enforced: Some(true),
+                    ..
+                } => {
+                    reads.constraints.insert((alter.id.clone(), cname.clone()));
+                    for edge in state.local.graph.edges() {
+                        if edge.dependent == alter.id
+                            && let crate::_internal::analysis::graph::DependencyKind::ForeignKey {
+                                constraint_name: Some(ecname),
+                                ..
+                            } = &edge.kind
+                            && ecname == cname
+                        {
+                            reads.relations.insert(edge.referenced.clone());
+                        }
+                    }
+                }
                 AlterTableActionMutation::DetachPartition { child, .. } => {
                     reads.relations.insert(child.clone());
                 }
@@ -610,7 +632,7 @@ pub(crate) fn for_mutation(
                 >::new();
                 let mut fk_children_by_parent = std::collections::HashMap::<
                     crate::_internal::ast::identifiers::ObjectId,
-                    Vec<crate::_internal::ast::identifiers::ObjectId>,
+                    Vec<(crate::_internal::ast::identifiers::ObjectId, Option<String>)>,
                 >::new();
                 for edge in state.local.graph.edges() {
                     match &edge.kind {
@@ -623,12 +645,13 @@ pub(crate) fn for_mutation(
                                 .push(edge.dependent.clone());
                         }
                         crate::_internal::analysis::graph::DependencyKind::ForeignKey {
+                            constraint_name,
                             ..
                         } => {
                             fk_children_by_parent
                                 .entry(edge.referenced.clone())
                                 .or_default()
-                                .push(edge.dependent.clone());
+                                .push((edge.dependent.clone(), constraint_name.clone()));
                         }
                         _ => {}
                     }
@@ -647,8 +670,11 @@ pub(crate) fn for_mutation(
                         }
                     }
                     if let Some(children) = fk_children_by_parent.get(&curr) {
-                        for child_id in children {
+                        for (child_id, cname) in children {
                             reads.relations.insert(child_id.clone());
+                            if let Some(cname) = cname {
+                                reads.constraints.insert((child_id.clone(), cname.clone()));
+                            }
                             if visited.insert(child_id.clone()) {
                                 queue.push_back(child_id.clone());
                             }

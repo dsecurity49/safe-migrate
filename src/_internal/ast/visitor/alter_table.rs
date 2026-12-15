@@ -138,6 +138,7 @@ impl AstVisitor {
                                             constraint_name,
                                             columns: vec![name.clone()],
                                             using_index,
+                                            without_overlaps: false,
                                         },
                                     );
                                 }
@@ -162,6 +163,7 @@ impl AstVisitor {
                                             columns: vec![name.clone()],
                                             using_index,
                                             nulls_not_distinct,
+                                            without_overlaps: false,
                                         },
                                     );
                                 }
@@ -321,8 +323,7 @@ impl AstVisitor {
                                     generation = match generated.generated_as() {
                                         Some(ast::GeneratedAs::GeneratedStored(stored)) => match stored.generated_kind() {
                                             Some(ast::GeneratedKind::Stored(_)) => crate::_internal::analysis::facts::ColumnGeneration::GeneratedStored,
-                                            Some(ast::GeneratedKind::Virtual(_)) => crate::_internal::analysis::facts::ColumnGeneration::GeneratedVirtual,
-                                            None => return None,
+                                            Some(ast::GeneratedKind::Virtual(_)) | None => crate::_internal::analysis::facts::ColumnGeneration::GeneratedVirtual,
                                         },
                                         _ => unreachable!("guard requires a generated expression"),
                                     };
@@ -1227,11 +1228,16 @@ impl AstVisitor {
                     .syntax()
                     .descendants()
                     .any(|n| ast::NullsNotDistinct::cast(n).is_some());
+                let without_overlaps = unique
+                    .syntax()
+                    .descendants()
+                    .any(|n| n.kind() == SyntaxKind::WITHOUT_OVERLAPS);
                 Some(AlterTableActionFact::AddUniqueConstraint {
                     constraint_name,
                     columns,
                     using_index,
                     nulls_not_distinct,
+                    without_overlaps,
                 })
             }
             ast::Constraint::PrimaryKeyConstraint(primary_key) => {
@@ -1250,10 +1256,15 @@ impl AstVisitor {
                     .and_then(|params| params.column_list())
                     .map(Self::extract_constraint_column_list_names)
                     .unwrap_or_default();
+                let without_overlaps = primary_key
+                    .syntax()
+                    .descendants()
+                    .any(|n| n.kind() == SyntaxKind::WITHOUT_OVERLAPS);
                 Some(AlterTableActionFact::AddPrimaryKeyConstraint {
                     constraint_name,
                     columns,
                     using_index,
+                    without_overlaps,
                 })
             }
             ast::Constraint::NotNullConstraint(nn) => {
@@ -1270,10 +1281,16 @@ impl AstVisitor {
                 let not_valid = nn
                     .constraint_options()
                     .any(|option| matches!(option, ast::ConstraintOption::NotValid(_)));
+                let no_inherit = nn
+                    .syntax()
+                    .descendants_with_tokens()
+                    .filter_map(|e| e.into_token())
+                    .any(|t| t.kind() == SyntaxKind::INHERIT_KW);
                 Some(AlterTableActionFact::AddNotNullConstraint {
                     constraint_name,
                     column,
                     not_valid,
+                    no_inherit,
                 })
             }
             ast::Constraint::ExcludeConstraint(exclusion) => {

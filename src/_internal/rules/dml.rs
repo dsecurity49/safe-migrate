@@ -2186,6 +2186,15 @@ impl Rule for UnindexedFkCascadeScanRule {
                 }
 
                 let child_id = &edge.dependent;
+                if let Some(cname) = constraint_name
+                    && context
+                        .pre_state()
+                        .constraints
+                        .get(&(child_id.clone(), cname.clone()))
+                        .is_some_and(|c| !c.enforced)
+                {
+                    continue;
+                }
                 let Some(child_rel) = context.pre_state().relations.get(child_id) else {
                     continue;
                 };
@@ -2340,6 +2349,14 @@ impl Rule for CascadingDeleteBlastRadiusRule {
                     continue;
                 };
                 let child_id = &edge.dependent;
+                if context
+                    .pre_state()
+                    .constraints
+                    .get(&(child_id.clone(), cname.clone()))
+                    .is_some_and(|c| !c.enforced)
+                {
+                    continue;
+                }
                 let Some(child_rel) = context.pre_state().relations.get(child_id) else {
                     continue;
                 };

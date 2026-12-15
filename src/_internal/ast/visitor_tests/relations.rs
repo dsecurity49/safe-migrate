@@ -167,6 +167,7 @@ fn create_table_preserves_table_check_and_exclusion_constraint_names() {
                 definition: _,
                 columns: check_columns,
                 columns_complete: check_complete,
+                ..
             },
             TableConstraintFact::Exclude {
                 constraint_name: Some(exclude),

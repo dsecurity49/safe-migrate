@@ -163,6 +163,14 @@ impl RuleCapability {
                         } = &edge.kind
                         {
                             let child_id = &edge.dependent;
+                            if let Some(cname) = constraint_name
+                                && pre_state
+                                    .constraints
+                                    .get(&(child_id.clone(), cname.clone()))
+                                    .is_some_and(|c| !c.enforced)
+                            {
+                                continue;
+                            }
                             targets.push(child_id.clone());
                             if is_delete
                                 && let Some(cname) = constraint_name

@@ -774,6 +774,8 @@ pub(crate) struct FkMutation {
     pub to_columns: Vec<String>,
     pub on_delete_cascade: bool,
     pub on_update_cascade: bool,
+    pub not_enforced: bool,
+    pub has_enforced_clause: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1269,11 +1271,13 @@ pub(crate) enum AlterTableActionMutation {
         columns: Vec<String>,
         using_index: Option<ObjectId>,
         nulls_not_distinct: bool,
+        without_overlaps: bool,
     },
     AddPrimaryKeyConstraint {
         constraint_name: Option<String>,
         columns: Vec<String>,
         using_index: Option<ObjectId>,
+        without_overlaps: bool,
     },
     AddExcludeConstraint {
         constraint_name: Option<String>,
@@ -1287,6 +1291,7 @@ pub(crate) enum AlterTableActionMutation {
         constraint_name: Option<String>,
         column: String,
         not_valid: bool,
+        no_inherit: bool,
     },
     DropNotNull {
         column: String,
