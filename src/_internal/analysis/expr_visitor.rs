@@ -294,7 +294,7 @@ impl ExprVisitor {
     }
 
     fn convert_name_ref(nr: squawk_syntax::ast::NameRef) -> ExprIr {
-        let raw = nr.text().to_string();
+        let raw = nr.syntax().text().to_string();
         let name = crate::_internal::ast::visitor::AstVisitor::resolve_name_ref(&nr);
         if !raw.trim_start().starts_with('"')
             && matches!(

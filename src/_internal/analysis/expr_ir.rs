@@ -379,6 +379,7 @@ impl ExprIr {
                         | "transaction_timestamp"
                         | "current_setting"
                         | "current_user"
+                        | "current_role"
                         | "session_user"
                         | "user"
                         | "current_schema"

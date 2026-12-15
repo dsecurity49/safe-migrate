@@ -768,13 +768,54 @@ impl AnalysisState {
                         && constraint.definition.as_deref().is_some_and(|def| {
                             let col_low = column.to_ascii_lowercase();
                             let quoted = format!("\"{col_low}\"");
-                            def.split(',').any(|elem| {
+                            // Extract the top-level parenthesized element list of `EXCLUDE ... (...)`.
+                            let inner = def
+                                .find('(')
+                                .and_then(|start| {
+                                    let mut depth = 0usize;
+                                    for (idx, ch) in def[start..].char_indices() {
+                                        match ch {
+                                            '(' => depth += 1,
+                                            ')' => {
+                                                depth = depth.saturating_sub(1);
+                                                if depth == 0 {
+                                                    return Some(&def[start + 1..start + idx]);
+                                                }
+                                            }
+                                            _ => {}
+                                        }
+                                    }
+                                    None
+                                })
+                                .unwrap_or(def);
+                            // Split exclusion elements only at top-level commas (outside nested parens).
+                            let mut elems = Vec::new();
+                            let mut depth = 0usize;
+                            let mut elem_start = 0usize;
+                            for (idx, ch) in inner.char_indices() {
+                                match ch {
+                                    '(' => depth += 1,
+                                    ')' => depth = depth.saturating_sub(1),
+                                    ',' if depth == 0 => {
+                                        elems.push(&inner[elem_start..idx]);
+                                        elem_start = idx + 1;
+                                    }
+                                    _ => {}
+                                }
+                            }
+                            elems.push(&inner[elem_start..]);
+                            elems.into_iter().any(|elem| {
                                 let el = elem.to_ascii_lowercase();
-                                el.contains("with &&")
-                                    && (el.contains(&quoted)
-                                        || el
-                                            .split(|c: char| !c.is_alphanumeric() && c != '_')
-                                            .any(|tok| tok == col_low))
+                                let Some(with_pos) = el.find("with &&") else {
+                                    return false;
+                                };
+                                let lhs = el[..with_pos]
+                                    .trim()
+                                    .trim_matches(|c| c == '(' || c == ')')
+                                    .trim();
+                                // Only match when the column itself is the direct operand of `WITH &&`,
+                                // not an argument inside a function call like `int4range(a, b) WITH &&`.
+                                lhs == col_low || lhs == quoted
                             })
                         })
                     {

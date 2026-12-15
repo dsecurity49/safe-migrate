@@ -67,6 +67,7 @@ pub struct Config {
     pub(crate) auto_sync: bool,
     pub(crate) cache_encryption: bool,
     pub(crate) allow_inline_suppressions: bool,
+    pub(crate) assume_in_transaction: bool,
     pub(crate) rules: BTreeMap<String, RuleConfig>,
     pub(crate) assume_pg_version: Option<u32>,
     /// The database the migrations are applied to. Analysis runs offline, so
@@ -89,6 +90,7 @@ impl Default for Config {
             auto_sync: false,
             cache_encryption: false,
             allow_inline_suppressions: false,
+            assume_in_transaction: false,
             assume_pg_version: None,
             target_database: None,
             disabled_rules: BTreeSet::new(),
@@ -248,6 +250,19 @@ impl Config {
     /// your review workflow. The recommended default is `false`.
     pub fn with_allow_inline_suppressions(mut self, allow: bool) -> Self {
         self.allow_inline_suppressions = allow;
+        self
+    }
+
+    /// Return whether each migration file is assumed to execute inside an
+    /// implicit transaction block (for runners like Flyway, Liquibase, Goose,
+    /// or ActiveRecord).
+    pub fn assume_in_transaction(&self) -> bool {
+        self.assume_in_transaction
+    }
+
+    /// Assume each migration file runs inside an implicit transaction block.
+    pub fn with_assume_in_transaction(mut self, enabled: bool) -> Self {
+        self.assume_in_transaction = enabled;
         self
     }
 

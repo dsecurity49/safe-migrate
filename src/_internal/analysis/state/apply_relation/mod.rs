@@ -918,17 +918,9 @@ impl AnalysisState {
         truncate: &TruncateMutation,
     ) -> MutationResult {
         for target in &truncate.targets {
-            if let Some(RelationOverlay::Present(rel)) = self.local.relations.get(&target.id)
-                && rel.kind == RelationKind::ForeignTable
-            {
-                return MutationResult::conflict(format!(
-                    "cannot truncate foreign table \"{}\"",
-                    target.id
-                ));
-            }
             if let Err(result) = self.ensure_relation_target(
                 &target.id,
-                |kind| kind.is_table_like() && *kind != RelationKind::ForeignTable,
+                |kind| kind.is_table_like(),
                 format!("truncated relation '{}' does not exist", target.id),
                 format!("truncated relation '{}' is not a table", target.id),
             ) {

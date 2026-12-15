@@ -3724,6 +3724,7 @@
       "rule_dir": "rule_53_security-definer-without-search-path",
       "enabled": true,
       "schemas": [
+        "sm_core",
         "public"
       ],
       "scope": [

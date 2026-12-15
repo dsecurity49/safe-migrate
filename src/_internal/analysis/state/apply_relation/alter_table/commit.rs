@@ -867,6 +867,16 @@ impl AnalysisState {
                                 .remove(&(child.clone(), cname.clone()));
                         }
                         if self
+                            .local
+                            .not_enforced_constraints
+                            .contains(&(child.clone(), cname.clone()))
+                        {
+                            self.snapshot_not_enforced_constraints();
+                            self.local
+                                .not_enforced_constraints
+                                .remove(&(child.clone(), cname.clone()));
+                        }
+                        if self
                             .baseline_constraints
                             .contains(&(child.clone(), cname.clone()))
                         {
@@ -1037,6 +1047,19 @@ impl AnalysisState {
                         .remove(&(alter.id.clone(), old_name.clone()));
                     self.local
                         .pending_validation
+                        .insert((alter.id.clone(), new_name.clone()));
+                }
+                if self
+                    .local
+                    .not_enforced_constraints
+                    .contains(&(alter.id.clone(), old_name.clone()))
+                {
+                    self.snapshot_not_enforced_constraints();
+                    self.local
+                        .not_enforced_constraints
+                        .remove(&(alter.id.clone(), old_name.clone()));
+                    self.local
+                        .not_enforced_constraints
                         .insert((alter.id.clone(), new_name.clone()));
                 }
                 if self

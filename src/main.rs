@@ -110,6 +110,10 @@ enum Commands {
         #[arg(long)]
         no_auto_sync: bool,
 
+        /// Assume the migration executes inside an implicit transaction block
+        #[arg(long)]
+        assume_in_transaction: bool,
+
         /// Output results in JSON format for CI/CD integration
         #[arg(long, conflicts_with_all = ["interactive", "markdown"])]
         json: bool,
@@ -163,6 +167,10 @@ enum Commands {
         /// Skip automatic synchronization configured in TOML for this run
         #[arg(long)]
         no_auto_sync: bool,
+
+        /// Assume each migration file executes inside an implicit transaction block
+        #[arg(long)]
+        assume_in_transaction: bool,
 
         /// Output results in JSON format for CI/CD integration
         #[arg(long, conflicts_with_all = ["interactive", "markdown"])]
@@ -286,6 +294,7 @@ fn run() -> Result<()> {
             no_cache,
             encrypted_cache,
             no_auto_sync,
+            assume_in_transaction,
             json,
             markdown,
             interactive,
@@ -297,6 +306,7 @@ fn run() -> Result<()> {
             no_cache,
             encrypted_cache,
             no_auto_sync,
+            assume_in_transaction,
             OutputMode::from_flags(json, markdown, interactive, report_dir),
             cli.no_color,
         ),
@@ -309,6 +319,7 @@ fn run() -> Result<()> {
             no_cache,
             encrypted_cache,
             no_auto_sync,
+            assume_in_transaction,
             json,
             markdown,
             interactive,
@@ -322,6 +333,7 @@ fn run() -> Result<()> {
             no_cache,
             encrypted_cache,
             no_auto_sync,
+            assume_in_transaction,
             OutputMode::from_flags(json, markdown, interactive, report_dir),
             cli.no_color,
         ),
@@ -465,6 +477,7 @@ fn run_lint(
     no_cache: bool,
     encrypted_cache: bool,
     no_auto_sync: bool,
+    assume_in_transaction: bool,
     output_mode: OutputMode,
     no_color: bool,
 ) -> Result<()> {
@@ -473,6 +486,9 @@ fn run_lint(
     let mut config = load_config(config_path)?;
     if encrypted_cache {
         config = config.with_cache_encryption(true);
+    }
+    if assume_in_transaction {
+        config = config.with_assume_in_transaction(true);
     }
     let PreparedCache {
         baseline,
@@ -637,6 +653,7 @@ fn run_lint_chain(
     no_cache: bool,
     encrypted_cache: bool,
     no_auto_sync: bool,
+    assume_in_transaction: bool,
     output_mode: OutputMode,
     no_color: bool,
 ) -> Result<()> {
@@ -653,6 +670,9 @@ fn run_lint_chain(
     let mut config = load_config(config_path)?;
     if encrypted_cache {
         config = config.with_cache_encryption(true);
+    }
+    if assume_in_transaction {
+        config = config.with_assume_in_transaction(true);
     }
     let PreparedCache {
         baseline,

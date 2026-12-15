@@ -820,20 +820,34 @@ impl Rule for BanReplicaIdentityDowngradeRule {
                         vec![alter.id.clone()]
                     };
                     let parent_constraint = pre.constraints.get(&(alter.id.clone(), name.clone()));
-                    let parent_cols: Option<Vec<String>> =
-                        state.local.graph.edges().iter().find_map(|e| {
-                            if state.local.graph.resolve_rename(&e.dependent) == &alter.id
-                                && let DependencyKind::ConstraintOnRelation {
-                                    constraint_name,
-                                    columns,
-                                    ..
-                                } = &e.kind
-                                && constraint_name == name
-                            {
-                                Some(columns.clone())
-                            } else {
-                                None
-                            }
+                    let extract_unique_cols = |def: &str| -> Option<Vec<String>> {
+                        let start = def.find('(')?;
+                        let end = def[start + 1..].find(')')?;
+                        let cols: Vec<String> = def[start + 1..start + 1 + end]
+                            .split(',')
+                            .map(|c| c.trim().trim_matches('"').to_ascii_lowercase())
+                            .filter(|c| !c.is_empty())
+                            .collect();
+                        (!cols.is_empty()).then_some(cols)
+                    };
+                    let parent_cols: Option<Vec<String>> = parent_constraint
+                        .and_then(|pc| pc.definition.as_deref())
+                        .and_then(extract_unique_cols)
+                        .or_else(|| {
+                            state.local.graph.edges().iter().find_map(|e| {
+                                if state.local.graph.resolve_rename(&e.dependent) == &alter.id
+                                    && let DependencyKind::ConstraintOnRelation {
+                                        constraint_name,
+                                        columns,
+                                        ..
+                                    } = &e.kind
+                                    && constraint_name == name
+                                {
+                                    Some(columns.clone())
+                                } else {
+                                    None
+                                }
+                            })
                         });
                     let mut out = Vec::new();
                     for tid in targets {
@@ -861,17 +875,24 @@ impl Rule for BanReplicaIdentityDowngradeRule {
                                                 .as_ref()
                                                 .is_some_and(|bi| bi.name == idx_name)
                                             && parent_cols.as_ref().is_some_and(|pcols| {
-                                                state.local.graph.edges().iter().any(|e| {
-                                                    state.local.graph.resolve_rename(&e.dependent) == &tid
-                                                        && matches!(
-                                                            &e.kind,
-                                                            DependencyKind::ConstraintOnRelation {
-                                                                constraint_name,
-                                                                columns,
-                                                                ..
-                                                            } if constraint_name == cname && columns == pcols
-                                                        )
-                                                })
+                                                c.definition
+                                                    .as_deref()
+                                                    .and_then(extract_unique_cols)
+                                                    .as_ref()
+                                                    == Some(pcols)
+                                                    || state.local.graph.edges().iter().any(|e| {
+                                                        state.local.graph.resolve_rename(&e.dependent)
+                                                            == &tid
+                                                            && matches!(
+                                                                &e.kind,
+                                                                DependencyKind::ConstraintOnRelation {
+                                                                    constraint_name,
+                                                                    columns,
+                                                                    ..
+                                                                } if constraint_name == cname
+                                                                    && columns == pcols
+                                                            )
+                                                    })
                                             })
                                     })
                                 })
@@ -1230,15 +1251,26 @@ impl Rule for ReplicatedTableBreakingDdlRule {
                             if !is_partitioned_parent {
                                 true
                             } else if is_schema_move && !ancestor_included {
-                                matches!(&p.scope, PublicationScope::Explicit(objs) if objs.iter().any(|obj| match obj {
-                                    PublicationObjectFact::SchemaTables { schema, .. } => {
-                                        schema == &rename.old_id.schema
-                                    }
-                                    PublicationObjectFact::CurrentSchemaShorthand => {
-                                        rename.old_id.schema == current_schema
-                                    }
-                                    _ => false,
-                                }))
+                                matches!(&p.scope, PublicationScope::Explicit(objs) if {
+                                    let explicitly_named = objs.iter().any(|obj| {
+                                        matches!(
+                                            obj,
+                                            PublicationObjectFact::Table { name, .. }
+                                                if state.local.graph.resolve_rename(&state.resolve_relation_id(name))
+                                                    == state.local.graph.resolve_rename(&rename.old_id)
+                                        )
+                                    });
+                                    !explicitly_named
+                                        && objs.iter().any(|obj| match obj {
+                                            PublicationObjectFact::SchemaTables { schema, .. } => {
+                                                schema == &rename.old_id.schema
+                                            }
+                                            PublicationObjectFact::CurrentSchemaShorthand => {
+                                                rename.old_id.schema == current_schema
+                                            }
+                                            _ => false,
+                                        })
+                                })
                             } else {
                                 false
                             }
@@ -1473,6 +1505,142 @@ impl Rule for ReplicatedTableBreakingDdlRule {
                     _ => Vec::new(),
                 }
             }
+            Mutation::AlterPublication(p) => {
+                if context.result().is_noop() || context.result().is_conflict() {
+                    return Vec::new();
+                }
+                let Some(pub_state) = pre.publications.get(&p.name) else {
+                    return Vec::new();
+                };
+                let current_schema = state.creation_schema().unwrap_or("public");
+                let describe_obj =
+                    |obj: &PublicationObjectFact| -> Option<(ObjectKind, String, String)> {
+                        match obj {
+                            PublicationObjectFact::Table { name, .. } => {
+                                let tid = state.resolve_relation_id(name);
+                                let s = tid.to_string();
+                                Some((ObjectKind::Table, s.clone(), format!("table '{s}'")))
+                            }
+                            PublicationObjectFact::SchemaTables { schema, .. } => Some((
+                                ObjectKind::Schema,
+                                schema.clone(),
+                                format!("tables in schema '{schema}'"),
+                            )),
+                            PublicationObjectFact::CurrentSchemaShorthand => Some((
+                                ObjectKind::Schema,
+                                current_schema.to_string(),
+                                format!("tables in schema '{current_schema}'"),
+                            )),
+                            PublicationObjectFact::Unknown => None,
+                        }
+                    };
+                let mut out = Vec::new();
+                match &p.action {
+                    crate::_internal::analysis::facts::AlterPublicationActionFact::DropObjects(
+                        removals,
+                    ) => {
+                        for obj in removals {
+                            let Some((kind, obj_name, label)) = describe_obj(obj) else {
+                                continue;
+                            };
+                            out.push(Violation {
+                                source_range: None,
+                                rule_id: Self::ID,
+                                object_kind: kind,
+                                object_name: obj_name.clone(),
+                                tier: ViolationTier::Tier1,
+                                reason: format!(
+                                    "Removing {label} from publication '{}' stops replicating its changes to logical replication subscribers until subscriptions are updated.",
+                                    p.name
+                                ),
+                                recipe: Self::RECIPE,
+                                dedup_key: Some(format!(
+                                    "{}_pub_drop_{}_{}",
+                                    Self::ID,
+                                    p.name,
+                                    obj_name
+                                )),
+                                sql: None,
+                            });
+                        }
+                    }
+                    crate::_internal::analysis::facts::AlterPublicationActionFact::SetObjects(
+                        PublicationScope::Explicit(new_objs),
+                    ) => {
+                        if let PublicationScope::Explicit(old_objs) = &pub_state.scope {
+                            let mut new_tables: HashSet<ObjectId> = HashSet::new();
+                            let mut new_schemas: HashSet<String> = HashSet::new();
+                            for obj in new_objs {
+                                match obj {
+                                    PublicationObjectFact::Table { name, .. } => {
+                                        new_tables.insert(
+                                            state
+                                                .local
+                                                .graph
+                                                .resolve_rename(&state.resolve_relation_id(name))
+                                                .clone(),
+                                        );
+                                    }
+                                    PublicationObjectFact::SchemaTables { schema, .. } => {
+                                        new_schemas.insert(schema.clone());
+                                    }
+                                    PublicationObjectFact::CurrentSchemaShorthand => {
+                                        new_schemas.insert(current_schema.to_string());
+                                    }
+                                    PublicationObjectFact::Unknown => {}
+                                }
+                            }
+                            for old_obj in old_objs {
+                                let retained = match old_obj {
+                                    PublicationObjectFact::Table { name, .. } => {
+                                        let tid = state
+                                            .local
+                                            .graph
+                                            .resolve_rename(&state.resolve_relation_id(name))
+                                            .clone();
+                                        new_tables.contains(&tid)
+                                            || new_schemas.contains(&tid.schema)
+                                    }
+                                    PublicationObjectFact::SchemaTables { schema, .. } => {
+                                        new_schemas.contains(schema)
+                                    }
+                                    PublicationObjectFact::CurrentSchemaShorthand => {
+                                        new_schemas.contains(current_schema)
+                                    }
+                                    PublicationObjectFact::Unknown => true,
+                                };
+                                if retained {
+                                    continue;
+                                }
+                                let Some((kind, obj_name, label)) = describe_obj(old_obj) else {
+                                    continue;
+                                };
+                                out.push(Violation {
+                                    source_range: None,
+                                    rule_id: Self::ID,
+                                    object_kind: kind,
+                                    object_name: obj_name.clone(),
+                                    tier: ViolationTier::Tier1,
+                                    reason: format!(
+                                        "Replacing publication '{}' object list removes {label}, stopping replication of its changes to logical replication subscribers.",
+                                        p.name
+                                    ),
+                                    recipe: Self::RECIPE,
+                                    dedup_key: Some(format!(
+                                        "{}_pub_set_remove_{}_{}",
+                                        Self::ID,
+                                        p.name,
+                                        obj_name
+                                    )),
+                                    sql: None,
+                                });
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                out
+            }
             _ => Vec::new(),
         }
     }
@@ -1573,6 +1741,38 @@ impl Rule for PublicationRowFilterEvictionRule {
                     && cols.contains(name))
                 {
                     return false;
+                }
+                if is_rename {
+                    // Renaming a column referenced only in a WHERE row filter (omitted from an
+                    // explicit column list) does not break subscriber column mapping.
+                    if let Some(pub_state) = pre.publications.get(pub_name)
+                        && let PublicationScope::Explicit(objects) = &pub_state.scope
+                    {
+                        let mut found_obj = false;
+                        let mut omitted_by_col_list = false;
+                        for obj in objects {
+                            if let PublicationObjectFact::Table {
+                                name: tbl_name,
+                                columns: Some(col_list),
+                                ..
+                            } = obj
+                            {
+                                let obj_tid = state.resolve_relation_id(tbl_name);
+                                if state.local.graph.resolve_rename(&obj_tid)
+                                    == state.local.graph.resolve_rename(tid)
+                                {
+                                    found_obj = true;
+                                    if !col_list.iter().any(|c| c == name) {
+                                        omitted_by_col_list = true;
+                                    }
+                                }
+                            }
+                        }
+                        if found_obj && omitted_by_col_list {
+                            return false;
+                        }
+                    }
+                    return true;
                 }
                 if !is_set_type {
                     return true;

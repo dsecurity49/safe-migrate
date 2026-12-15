@@ -471,6 +471,25 @@ impl AnalysisState {
                 })
                 .collect();
         }
+        if self
+            .local
+            .not_enforced_constraints
+            .iter()
+            .any(|(table, _)| *table == rename.old_id)
+        {
+            self.snapshot_not_enforced_constraints();
+            self.local.not_enforced_constraints =
+                std::mem::take(&mut self.local.not_enforced_constraints)
+                    .into_iter()
+                    .map(|(table, name)| {
+                        if table == rename.old_id {
+                            (rename.new_id.clone(), name)
+                        } else {
+                            (table, name)
+                        }
+                    })
+                    .collect();
+        }
         self.local.graph.add_edge(DependencyEdge::new(
             rename.old_id.clone(),
             rename.new_id.clone(),

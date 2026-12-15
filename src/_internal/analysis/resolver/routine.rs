@@ -43,6 +43,7 @@ impl Resolver {
                     name,
                     value,
                     from_current_or_default,
+                    ..
                 } if name.eq_ignore_ascii_case("search_path") => {
                     let st = modified.get_or_insert_with(|| state.clone());
                     if *from_current_or_default {

@@ -12,7 +12,7 @@ use crate::_internal::analysis::facts::{
     RoutineRelationReferenceFact, StatementFact,
 };
 use crate::_internal::ast::identifiers::{Ident, QualifiedName};
-use squawk_syntax::ast::{self, AstNode};
+use squawk_syntax::ast::{self, AstNode, HasSelectTail};
 use squawk_syntax::{SyntaxKind, SyntaxNode};
 use std::collections::HashSet;
 
@@ -231,6 +231,18 @@ impl AstVisitor {
             .any(|t| t.kind() == squawk_syntax::SyntaxKind::TIES_KW)
     }
 
+    fn select_has_distinct(sel: &ast::Select) -> bool {
+        sel.select_clause().is_some_and(|sc| {
+            sc.syntax()
+                .children()
+                .any(|n| ast::DistinctClause::can_cast(n.kind()))
+                || sc.syntax().children_with_tokens().any(|el| {
+                    el.as_token()
+                        .is_some_and(|tok| tok.text().eq_ignore_ascii_case("DISTINCT"))
+                })
+        })
+    }
+
     fn select_has_limit_clause(sel: &ast::Select) -> bool {
         sel.tail_clauses().any(|tail| match tail {
             ast::SelectTailClause::LimitClause(lc) => matches!(
@@ -416,9 +428,13 @@ impl AstVisitor {
                         let resolved = qname.name.resolve();
                         if bare && cte_names.contains(&resolved) {
                             if let Some(mapped) = cte_sources.get(&resolved) {
-                                out.extend(mapped.iter().cloned());
+                                for m in mapped {
+                                    if out.len() < 64 && !out.contains(m) {
+                                        out.push(m.clone());
+                                    }
+                                }
                             }
-                        } else {
+                        } else if out.len() < 64 && !out.contains(&qname) {
                             out.push(qname);
                         }
                     }
@@ -448,9 +464,13 @@ impl AstVisitor {
                     let resolved = qname.name.resolve();
                     if bare && cte_names.contains(&resolved) {
                         if let Some(mapped) = cte_sources.get(&resolved) {
-                            out.extend(mapped.iter().cloned());
+                            for m in mapped {
+                                if out.len() < 64 && !out.contains(m) {
+                                    out.push(m.clone());
+                                }
+                            }
                         }
-                    } else {
+                    } else if out.len() < 64 && !out.contains(&qname) {
                         out.push(qname);
                     }
                 }
@@ -481,10 +501,11 @@ impl AstVisitor {
                 seen_ctes.insert(name);
                 continue;
             };
-            // Only propagate CTE source relations when the CTE itself has no LIMIT/WHERE filter.
+            // Only propagate CTE source relations when the CTE itself has no LIMIT/WHERE/DISTINCT filter.
             if Self::select_has_limit_clause(&sel)
                 || sel.where_clause().is_some()
                 || sel.group_by_clause().is_some()
+                || Self::select_has_distinct(&sel)
                 || Self::select_may_emit_row_on_empty_input(&sel)
             {
                 seen_ctes.insert(name);
@@ -516,6 +537,12 @@ impl AstVisitor {
         let source = match source {
             Some(ast::InsertSource::SelectVariant(mut variant)) => {
                 while let ast::SelectVariant::ParenSelect(ps) = variant {
+                    if ps.limit_clause().is_some()
+                        || ps.fetch_clause().is_some()
+                        || ps.offset_clause().is_some()
+                    {
+                        return DmlInsertSourceFact::Other;
+                    }
                     let Some(inner) = ps.select() else {
                         return DmlInsertSourceFact::Other;
                     };
@@ -608,12 +635,7 @@ impl AstVisitor {
                     }
                 });
                 let limit = Self::select_constant_limit(&sel);
-                let has_distinct = sel.select_clause().is_some_and(|sc| {
-                    sc.syntax().children_with_tokens().any(|el| {
-                        el.as_token()
-                            .is_some_and(|tok| tok.text().eq_ignore_ascii_case("DISTINCT"))
-                    })
-                });
+                let has_distinct = Self::select_has_distinct(&sel);
                 let has_join = sel.from_clause().is_some_and(|fc| {
                     fc.items().count() > 1
                         || fc

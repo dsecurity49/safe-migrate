@@ -144,12 +144,14 @@ impl PartitionLockRule {
             return Vec::new();
         }
 
-        let mut total = 0u64;
+        let mut child_total = 0u64;
+        let mut default_total = 0u64;
         let mut sources = Vec::new();
         let mut stale_leaves = Vec::new();
         let child_lacks_check =
             !Self::child_has_validated_partition_bound_check(context, parent, child);
-        if child_lacks_check && accumulate_scan_rows(context, child, &mut total, &mut stale_leaves)
+        if child_lacks_check
+            && accumulate_scan_rows(context, child, &mut child_total, &mut stale_leaves)
         {
             sources.push(format!("partition {child}"));
         }
@@ -157,10 +159,11 @@ impl PartitionLockRule {
             if &default == child {
                 continue;
             }
-            if accumulate_scan_rows(context, &default, &mut total, &mut stale_leaves) {
+            if accumulate_scan_rows(context, &default, &mut default_total, &mut stale_leaves) {
                 sources.push(format!("default partition {default}"));
             }
         }
+        let total = child_total.saturating_add(default_total);
         if sources.is_empty() {
             return Vec::new();
         }
@@ -182,11 +185,9 @@ impl PartitionLockRule {
             .relations
             .get(child)
             .is_some_and(|r| r.generation > 0 && r.estimated_rows == Some(0));
-        if child_lacks_check
-            && !child_is_brand_new_empty
-            && total > 0
-            && tier == ViolationTier::Tier3
-        {
+        let promotes_child = child_lacks_check && !child_is_brand_new_empty && child_total > 0;
+        let promotes_default = default_total > 0;
+        if (promotes_child || promotes_default) && tier == ViolationTier::Tier3 {
             tier = ViolationTier::Tier2;
         }
         if tier == ViolationTier::Tier3 {
@@ -290,7 +291,7 @@ impl PartitionLockRule {
             Self::column_not_null_implies(child_rel, req)
                 || proven_conjuncts
                     .iter()
-                    .any(|prov| Self::expr_ir_implies_bound(prov, req))
+                    .any(|prov| Self::expr_ir_implies_bound(context.state(), child_rel, prov, req))
         })
     }
 
@@ -408,6 +409,8 @@ impl PartitionLockRule {
     }
 
     fn expr_ir_implies_bound(
+        state: &crate::_internal::analysis::state::AnalysisState,
+        child_rel: &crate::_internal::model::relation::RelationState,
         proven: &crate::_internal::analysis::expr_ir::ExprIr,
         required: &crate::_internal::analysis::expr_ir::ExprIr,
     ) -> bool {
@@ -415,39 +418,55 @@ impl PartitionLockRule {
         if *proven == req_norm {
             return true;
         }
-        if let Some(target_expr) = Self::extract_not_null_target(&req_norm)
-            && let crate::_internal::analysis::expr_ir::ExprIr::BinaryOp { left, op, right } =
-                proven
-            && matches!(op.as_str(), "=" | "<" | "<=" | ">" | ">=" | "IS NOT")
-        {
-            return (left.as_ref() == target_expr
-                && matches!(
-                    **right,
-                    crate::_internal::analysis::expr_ir::ExprIr::Literal(_)
-                ))
-                || (right.as_ref() == target_expr
-                    && matches!(
-                        **left,
-                        crate::_internal::analysis::expr_ir::ExprIr::Literal(_)
-                    ));
-        }
+        // Note: SQL CHECK constraints treat UNKNOWN (NULL comparisons like `k >= 0`) as
+        // satisfied, so only an explicit `IS NOT NULL` proves non-nullability.
         if let (Some((p_lhs, p_op, p_lit)), Some((r_lhs, r_op, r_lit))) = (
             Self::extract_comparison_parts(proven),
             Self::extract_comparison_parts(&req_norm),
         ) && p_lhs == r_lhs
         {
-            // Compare normalized UTC instants for `timestamptz` (and ISO dates/timestamps),
-            // so `CHECK (created_at >= '2026-11-30 16:00:00-08')` matches `'2026-12-01 00:00:00+00'`.
-            let ord = if let (Some(pt), Some(rt)) = (
-                crate::_internal::rules::temporal::parse_pg_temporal_utc_micros(p_lit, true),
-                crate::_internal::rules::temporal::parse_pg_temporal_utc_micros(r_lit, true),
-            ) {
-                Some(pt.cmp(&rt))
-            } else if let (Some(pt), Some(rt)) = (
-                crate::_internal::rules::temporal::parse_pg_temporal_utc_micros(p_lit, false),
-                crate::_internal::rules::temporal::parse_pg_temporal_utc_micros(r_lit, false),
-            ) {
-                Some(pt.cmp(&rt))
+            // Determine the partition key's SQL type before applying temporal ordering so
+            // text columns are never compared as timestamps and timestamptz vs naive
+            // timestamp semantics are respected.
+            let col_type_low =
+                if let crate::_internal::analysis::expr_ir::ExprIr::ColumnRef(col) = p_lhs {
+                    child_rel
+                        .get_column(col)
+                        .and_then(|c| c.data_type.as_deref())
+                        .map(|dt| dt.trim().to_ascii_lowercase())
+                } else {
+                    None
+                };
+            let is_timestamptz = col_type_low.as_deref().is_some_and(|dt| {
+                dt.contains("timestamp with time zone") || dt.contains("timestamptz")
+            });
+            let is_naive_temporal = !is_timestamptz
+                && col_type_low.as_deref().is_some_and(|dt| {
+                    dt == "date"
+                        || dt.starts_with("timestamp")
+                        || dt.contains("timestamp without time zone")
+                });
+            let ord = if is_timestamptz {
+                let require_tz = !state.effective_timezone_is_utc();
+                match (
+                    crate::_internal::rules::temporal::parse_pg_temporal_utc_micros(
+                        p_lit, require_tz,
+                    ),
+                    crate::_internal::rules::temporal::parse_pg_temporal_utc_micros(
+                        r_lit, require_tz,
+                    ),
+                ) {
+                    (Some(pt), Some(rt)) => Some(pt.cmp(&rt)),
+                    _ => None,
+                }
+            } else if is_naive_temporal {
+                match (
+                    crate::_internal::rules::temporal::parse_pg_naive_timestamp_micros(p_lit),
+                    crate::_internal::rules::temporal::parse_pg_naive_timestamp_micros(r_lit),
+                ) {
+                    (Some(pt), Some(rt)) => Some(pt.cmp(&rt)),
+                    _ => None,
+                }
             } else {
                 None
             };

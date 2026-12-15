@@ -364,8 +364,8 @@ fn v16_11_pg18_edge_catalog_conflicts_and_array_domain() {
         .analyze("TRUNCATE TABLE public.ft_csv;", &mut s1)
         .unwrap();
     assert!(
-        v1.iter().any(|x| x.rule_id == "chain-conflict"),
-        "TRUNCATE foreign table must emit chain-conflict: {v1:?}"
+        !v1.iter().any(|x| x.rule_id == "chain-conflict"),
+        "PG 14+ supports FDW TRUNCATE on foreign tables without unconditional chain-conflict: {v1:?}"
     );
 
     let mut s2 = AnalysisState::new(cache.clone());
@@ -447,5 +447,233 @@ fn v16_12_and_cross_version_diffs() {
     assert!(
         v_sarg.iter().any(|x| x.rule_id == "unindexed-dml-scan"),
         "WHERE val = val + 0 must be flagged as non-sargable unindexed-dml-scan: {v_sarg:?}"
+    );
+}
+
+#[test]
+fn assume_in_transaction_catches_c24_and_c39() {
+    let mut cache = synced_cache();
+    let t = make_table("orders", &[("id", "bigint", false)], 50_000);
+    cache.relations.insert(t.id.clone(), t);
+
+    // Default (autocommit): CREATE INDEX CONCURRENTLY is allowed
+    let default_engine = setup_engine();
+    let mut s_default = AnalysisState::new(cache.clone());
+    let v_default = default_engine
+        .analyze(
+            "CREATE INDEX CONCURRENTLY idx_orders_id ON public.orders (id);",
+            &mut s_default,
+        )
+        .unwrap();
+    assert!(
+        !v_default
+            .iter()
+            .any(|v| v.rule_id == "concurrent-in-transaction"),
+        "Autocommit mode must allow CREATE INDEX CONCURRENTLY: {v_default:?}"
+    );
+
+    // --assume-in-transaction: C24 (CREATE INDEX CONCURRENTLY) is Tier1
+    let tx_engine = crate::_internal::engine::engine::SafeMigrateEngine::new(
+        crate::api::Config::default().with_assume_in_transaction(true),
+    );
+    let mut s_c24 = AnalysisState::new(cache.clone());
+    let v_c24 = tx_engine
+        .analyze(
+            "CREATE INDEX CONCURRENTLY idx_orders_id ON public.orders (id);",
+            &mut s_c24,
+        )
+        .unwrap();
+    assert!(
+        v_c24
+            .iter()
+            .any(|v| v.rule_id == "concurrent-in-transaction" && v.tier == ViolationTier::Tier1),
+        "assume_in_transaction must flag CREATE INDEX CONCURRENTLY as Tier1: {v_c24:?}"
+    );
+
+    // --assume-in-transaction: C39 (ALTER TYPE ADD VALUE + use in same migration)
+    let mut s_c39 = AnalysisState::new(cache);
+    let v_c39 = tx_engine
+        .analyze(
+            "CREATE TYPE public.order_status AS ENUM ('open');
+             ALTER TYPE public.order_status ADD VALUE 'refunded';
+             CREATE TABLE public.refund_log (s public.order_status DEFAULT 'refunded');",
+            &mut s_c39,
+        )
+        .unwrap();
+    assert!(
+        v_c39
+            .iter()
+            .any(|v| v.rule_id == "alter-type-add-value-txn"),
+        "assume_in_transaction must flag ALTER TYPE ADD VALUE: {v_c39:?}"
+    );
+    assert!(
+        v_c39.iter().any(|v| v.rule_id == "chain-conflict"),
+        "assume_in_transaction must flag same-transaction enum use: {v_c39:?}"
+    );
+}
+
+#[test]
+fn publication_drop_and_set_removal_catches_c40() {
+    let mut cache = synced_cache();
+    let t1 = make_table(
+        "orders",
+        &[("id", "bigint", false), ("note", "text", true)],
+        10_000,
+    );
+    let t2 = make_table("payments", &[("id", "bigint", false)], 10_000);
+    cache.relations.insert(t1.id.clone(), t1);
+    cache.relations.insert(t2.id.clone(), t2);
+
+    let engine = setup_engine();
+
+    // C40: ALTER PUBLICATION ... DROP TABLE -> Tier1 replicated-table-breaking-ddl
+    let mut s_drop = AnalysisState::new(cache.clone());
+    engine
+        .analyze(
+            "CREATE PUBLICATION app_pub FOR TABLE public.orders, public.payments;",
+            &mut s_drop,
+        )
+        .unwrap();
+    let v_drop = engine
+        .analyze(
+            "ALTER PUBLICATION app_pub DROP TABLE public.orders;",
+            &mut s_drop,
+        )
+        .unwrap();
+    assert!(
+        v_drop
+            .iter()
+            .any(|v| v.rule_id == "replicated-table-breaking-ddl"
+                && v.tier == ViolationTier::Tier1),
+        "DROP TABLE from publication must emit Tier1 replicated-table-breaking-ddl: {v_drop:?}"
+    );
+
+    // SET TABLE removing payments -> Tier1 replicated-table-breaking-ddl
+    let mut s_set = AnalysisState::new(cache.clone());
+    engine
+        .analyze(
+            "CREATE PUBLICATION app_pub FOR TABLE public.orders, public.payments;",
+            &mut s_set,
+        )
+        .unwrap();
+    let v_set = engine
+        .analyze(
+            "ALTER PUBLICATION app_pub SET TABLE public.orders;",
+            &mut s_set,
+        )
+        .unwrap();
+    assert!(
+        v_set
+            .iter()
+            .any(|v| v.rule_id == "replicated-table-breaking-ddl"
+                && v.tier == ViolationTier::Tier1),
+        "SET TABLE removing an existing table must emit Tier1 replicated-table-breaking-ddl: {v_set:?}"
+    );
+
+    // SET TABLE retaining both tables (only adding column list) -> no removal violation
+    let mut s_keep = AnalysisState::new(cache);
+    engine
+        .analyze(
+            "CREATE PUBLICATION app_pub FOR TABLE public.orders, public.payments;",
+            &mut s_keep,
+        )
+        .unwrap();
+    let v_keep = engine
+        .analyze(
+            "ALTER PUBLICATION app_pub SET TABLE public.orders (id, note), public.payments;",
+            &mut s_keep,
+        )
+        .unwrap();
+    assert!(
+        !v_keep
+            .iter()
+            .any(|v| v.rule_id == "replicated-table-breaking-ddl"),
+        "SET TABLE retaining all published tables must not emit removal violation: {v_keep:?}"
+    );
+}
+
+#[test]
+fn matview_refresh_scales_with_source_table_size_c31() {
+    let mut cache = synced_cache();
+    let src = make_table("events", &[("id", "bigint", false)], 1_000_000);
+    cache.relations.insert(src.id.clone(), src);
+
+    let engine = setup_engine();
+    let mut state = AnalysisState::new(cache);
+    engine
+        .analyze(
+            "CREATE MATERIALIZED VIEW public.daily_summary AS SELECT count(*) AS cnt FROM public.events;",
+            &mut state,
+        )
+        .unwrap();
+    let v = engine
+        .analyze(
+            "REFRESH MATERIALIZED VIEW public.daily_summary;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        v.iter()
+            .any(|x| x.rule_id == "blocking-mat-view-refresh" && x.tier == ViolationTier::Tier1),
+        "Small matview over 1M-row source table must escalate to Tier1 blocking-mat-view-refresh: {v:?}"
+    );
+}
+
+#[test]
+fn coderabbit_fixes_regression_suite() {
+    // [29] Multibyte UTF-8 literal in temporal parser must not panic
+    let mut cache = synced_cache();
+    let t = make_table("t_utf8", &[("label", "text", false)], 100_000);
+    cache.relations.insert(t.id.clone(), t);
+    let engine = setup_engine();
+    let mut s_utf8 = AnalysisState::new(cache.clone());
+    let _ = engine
+        .analyze(
+            "ALTER TABLE public.t_utf8 ADD CONSTRAINT chk_utf8 CHECK (label = '2026-01-01 00:00:0é');",
+            &mut s_utf8,
+        )
+        .unwrap();
+
+    // [16] RAISE NOTICE with function call expression stays opaque
+    let mut s_raise = AnalysisState::new(cache.clone());
+    let v_raise = engine
+        .analyze(
+            "DO $$ BEGIN RAISE NOTICE '%', pg_sleep(1); END $$;",
+            &mut s_raise,
+        )
+        .unwrap();
+    assert!(
+        v_raise.iter().any(|v| v.rule_id == "opaque-dynamic-sql"),
+        "RAISE NOTICE with expression argument must remain opaque: {v_raise:?}"
+    );
+
+    // [27] & [28] SET search_path TO DEFAULT and ALTER FUNCTION SECURITY DEFINER
+    let mut s_sec = AnalysisState::new(cache.clone());
+    let v_sec = engine
+        .analyze(
+            "CREATE FUNCTION public.fn_def() RETURNS int LANGUAGE sql SECURITY DEFINER SET search_path TO DEFAULT AS $$ SELECT 1; $$;",
+            &mut s_sec,
+        )
+        .unwrap();
+    assert!(
+        v_sec
+            .iter()
+            .any(|v| v.rule_id == "security-definer-without-search-path"),
+        "SET search_path TO DEFAULT must not count as pinned: {v_sec:?}"
+    );
+
+    let mut s_alt = AnalysisState::new(cache);
+    let v_alt = engine
+        .analyze(
+            "CREATE FUNCTION public.fn_inv() RETURNS int LANGUAGE sql AS $$ SELECT 1; $$;
+             ALTER FUNCTION public.fn_inv() SECURITY DEFINER;",
+            &mut s_alt,
+        )
+        .unwrap();
+    assert!(
+        v_alt
+            .iter()
+            .any(|v| v.rule_id == "security-definer-without-search-path"),
+        "ALTER FUNCTION ... SECURITY DEFINER without SET search_path must warn: {v_alt:?}"
     );
 }

@@ -153,9 +153,22 @@ fn extract_static_sql_inner(
 
         if starts_with_kw(s.as_bytes(), 0, b"DECLARE") {
             if let Some(after_begin) = find_top_level_kw_after(s, b"BEGIN") {
+                let decl_part = &s[..s.len() - after_begin.len()];
+                if decl_part.contains(":=")
+                    || decl_part.contains('=')
+                    || decl_part.to_ascii_uppercase().contains(" DEFAULT ")
+                {
+                    *has_opaque_plpgsql = true;
+                }
                 in_declare_section = false;
                 s = after_begin.trim();
             } else {
+                if s.contains(":=")
+                    || s.contains('=')
+                    || s.to_ascii_uppercase().contains(" DEFAULT ")
+                {
+                    *has_opaque_plpgsql = true;
+                }
                 in_declare_section = true;
                 continue;
             }
@@ -164,9 +177,22 @@ fn extract_static_sql_inner(
                 in_declare_section = false;
                 s = s[b"BEGIN".len()..].trim();
             } else if let Some(after_begin) = find_top_level_kw_after(s, b"BEGIN") {
+                let decl_part = &s[..s.len() - after_begin.len()];
+                if decl_part.contains(":=")
+                    || decl_part.contains('=')
+                    || decl_part.to_ascii_uppercase().contains(" DEFAULT ")
+                {
+                    *has_opaque_plpgsql = true;
+                }
                 in_declare_section = false;
                 s = after_begin.trim();
             } else {
+                if s.contains(":=")
+                    || s.contains('=')
+                    || s.to_ascii_uppercase().contains(" DEFAULT ")
+                {
+                    *has_opaque_plpgsql = true;
+                }
                 continue;
             }
         }
@@ -217,11 +243,41 @@ fn is_benign_plpgsql_statement(s: &str) -> bool {
     if starts_with_kw(trimmed.as_bytes(), 0, b"RAISE") {
         let rest = trimmed[b"RAISE".len()..].trim_start();
         let rb = rest.as_bytes();
-        return starts_with_kw(rb, 0, b"NOTICE")
-            || starts_with_kw(rb, 0, b"INFO")
-            || starts_with_kw(rb, 0, b"DEBUG")
-            || starts_with_kw(rb, 0, b"LOG")
-            || starts_with_kw(rb, 0, b"WARNING");
+        let kw_len = if starts_with_kw(rb, 0, b"NOTICE") {
+            Some(b"NOTICE".len())
+        } else if starts_with_kw(rb, 0, b"INFO") {
+            Some(b"INFO".len())
+        } else if starts_with_kw(rb, 0, b"DEBUG") {
+            Some(b"DEBUG".len())
+        } else if starts_with_kw(rb, 0, b"LOG") {
+            Some(b"LOG".len())
+        } else if starts_with_kw(rb, 0, b"WARNING") {
+            Some(b"WARNING".len())
+        } else {
+            None
+        };
+        if let Some(len) = kw_len {
+            // Only a bare string literal message (no format args `, expr` or `USING`) is guaranteed
+            // side-effect free; `RAISE NOTICE '%', pg_sleep(1)` executes the argument expression.
+            let msg = rest[len..].trim();
+            if msg.len() >= 2 && msg.starts_with('\'') && msg.ends_with('\'') {
+                let inner = &msg[1..msg.len() - 1];
+                let mut chars = inner.chars().peekable();
+                let mut clean_single_literal = true;
+                while let Some(c) = chars.next() {
+                    if c == '\'' {
+                        if chars.peek() == Some(&'\'') {
+                            chars.next();
+                        } else {
+                            clean_single_literal = false;
+                            break;
+                        }
+                    }
+                }
+                return clean_single_literal;
+            }
+        }
+        return false;
     }
     false
 }
@@ -238,7 +294,10 @@ fn collect_statements_from_segment(
     if depth > 4 {
         return;
     }
-    let (s, peeled_branch) = peel_plpgsql_prefixes(segment);
+    let (s, peeled_branch, peeled_opaque_header) = peel_plpgsql_prefixes(segment);
+    if peeled_opaque_header {
+        *has_opaque_plpgsql = true;
+    }
     let conditional = seg_conditional || peeled_branch;
     if s.is_empty() {
         return;
@@ -281,12 +340,13 @@ fn collect_statements_from_segment(
     }
 }
 
-fn peel_plpgsql_prefixes(mut s: &str) -> (&str, bool) {
+fn peel_plpgsql_prefixes(mut s: &str) -> (&str, bool, bool) {
     let mut saw_branch = false;
+    let mut saw_opaque_header = false;
     loop {
         s = s.trim();
         if s.is_empty() {
-            return ("", saw_branch);
+            return ("", saw_branch, saw_opaque_header);
         }
         if let Some(rest) = s.strip_prefix("<<")
             && let Some(end) = rest.find(">>")
@@ -296,7 +356,7 @@ fn peel_plpgsql_prefixes(mut s: &str) -> (&str, bool) {
         }
         let b = s.as_bytes();
         if starts_with_kw(b, 0, b"END") {
-            return ("", saw_branch);
+            return ("", saw_branch, saw_opaque_header);
         }
         if starts_with_kw(b, 0, b"BEGIN") {
             s = s[b"BEGIN".len()..].trim();
@@ -318,7 +378,7 @@ fn peel_plpgsql_prefixes(mut s: &str) -> (&str, bool) {
                 s = after_then.trim();
                 continue;
             }
-            return ("", saw_branch);
+            return ("", saw_branch, saw_opaque_header);
         }
         if starts_with_kw(b, 0, b"CASE") {
             saw_branch = true;
@@ -327,7 +387,7 @@ fn peel_plpgsql_prefixes(mut s: &str) -> (&str, bool) {
                 s = after_then.trim();
                 continue;
             }
-            return ("", saw_branch);
+            return ("", saw_branch, saw_opaque_header);
         }
         if starts_with_kw(b, 0, b"IF")
             || starts_with_kw(b, 0, b"ELSIF")
@@ -339,19 +399,20 @@ fn peel_plpgsql_prefixes(mut s: &str) -> (&str, bool) {
                 s = after_then.trim();
                 continue;
             }
-            return ("", saw_branch);
+            return ("", saw_branch, saw_opaque_header);
         }
         if starts_with_kw(b, 0, b"FOR")
             || starts_with_kw(b, 0, b"FOREACH")
             || starts_with_kw(b, 0, b"WHILE")
         {
+            saw_opaque_header = true;
             if let Some(after_loop) = find_top_level_kw_after(s, b"LOOP") {
                 s = after_loop.trim();
                 continue;
             }
-            return ("", saw_branch);
+            return ("", saw_branch, saw_opaque_header);
         }
-        return (s, saw_branch);
+        return (s, saw_branch, saw_opaque_header);
     }
 }
 

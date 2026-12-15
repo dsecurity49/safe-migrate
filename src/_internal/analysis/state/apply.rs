@@ -62,7 +62,7 @@ impl AnalysisState {
         }
 
         let drop_index_tables: Vec<ObjectId> = match mutation {
-            Mutation::DropIndex(di) if !di.concurrently && self.in_transaction() => di
+            Mutation::DropIndex(di) if !di.concurrently => di
                 .ids
                 .iter()
                 .filter_map(|idx_id| {

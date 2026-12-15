@@ -66,20 +66,43 @@ impl Rule for MaterializedViewRefreshRule {
                     });
                 }
 
+                let source_max_rows = context
+                    .state()
+                    .local
+                    .graph
+                    .view_referenced_relations(&refresh.id)
+                    .into_iter()
+                    .filter_map(|ref_id| {
+                        context
+                            .pre_state()
+                            .relations
+                            .get(&ref_id)
+                            .and_then(|r| r.estimated_rows)
+                    })
+                    .max()
+                    .unwrap_or(0);
+                let effective_rows = rows.max(source_max_rows);
+
                 let tier1_threshold = context.config().rule_tier1_threshold(self.id());
                 let tier2_threshold = context.config().rule_tier2_threshold(self.id());
 
-                let tier = if rows >= tier1_threshold {
+                let tier = if effective_rows >= tier1_threshold {
                     ViolationTier::Tier1
-                } else if rows >= tier2_threshold {
+                } else if effective_rows >= tier2_threshold {
                     ViolationTier::Tier2
                 } else {
                     ViolationTier::Tier3
                 };
 
                 if tier != ViolationTier::Tier3 {
-                    let mut reason =
-                        format!("Blocking materialized view refresh on {}", refresh.id);
+                    let mut reason = if source_max_rows > rows {
+                        format!(
+                            "Blocking materialized view refresh on {} (queries source relation with ~{} rows under AccessExclusiveLock)",
+                            refresh.id, source_max_rows
+                        )
+                    } else {
+                        format!("Blocking materialized view refresh on {}", refresh.id)
+                    };
                     if is_stale {
                         reason.push_str(" [WARNING: Based on offline/stale statistics]");
                     }

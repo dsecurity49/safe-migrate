@@ -37,12 +37,30 @@ fn unquote_literal(raw: &str) -> &str {
 /// When `require_timezone` is `true`, only literals carrying an explicit timezone (`Z` or
 /// `[+-]HH[:MM[:SS]]`) are accepted so `timestamptz` comparisons never depend on session TZ.
 pub(crate) fn parse_pg_temporal_utc_micros(raw: &str, require_timezone: bool) -> Option<i64> {
+    parse_pg_temporal_inner(raw, require_timezone, true)
+}
+
+/// Parse a PostgreSQL `date` or `timestamp without time zone` literal into civil microseconds
+/// since `1970-01-01 00:00:00`, ignoring any trailing timezone offset just like PostgreSQL's
+/// `timestamp_in`.
+pub(crate) fn parse_pg_naive_timestamp_micros(raw: &str) -> Option<i64> {
+    parse_pg_temporal_inner(raw, false, false)
+}
+
+fn parse_pg_temporal_inner(
+    raw: &str,
+    require_timezone: bool,
+    apply_tz_offset: bool,
+) -> Option<i64> {
     let s = unquote_literal(raw).trim();
-    if s.len() < 10 {
-        return None;
-    }
     let bytes = s.as_bytes();
-    if bytes[4] != b'-' || bytes[7] != b'-' {
+    if bytes.len() < 10
+        || bytes[4] != b'-'
+        || bytes[7] != b'-'
+        || !bytes[0..4].iter().all(u8::is_ascii_digit)
+        || !bytes[5..7].iter().all(u8::is_ascii_digit)
+        || !bytes[8..10].iter().all(u8::is_ascii_digit)
+    {
         return None;
     }
     let year: i64 = s[0..4].parse().ok()?;
@@ -62,11 +80,14 @@ pub(crate) fn parse_pg_temporal_utc_micros(raw: &str, require_timezone: bool) ->
         .strip_prefix('T')
         .or_else(|| rest.strip_prefix('t'))
         .unwrap_or(rest);
-    if time_part.len() < 8 {
-        return None;
-    }
     let tb = time_part.as_bytes();
-    if tb[2] != b':' || tb[5] != b':' {
+    if tb.len() < 8
+        || tb[2] != b':'
+        || tb[5] != b':'
+        || !tb[0..2].iter().all(u8::is_ascii_digit)
+        || !tb[3..5].iter().all(u8::is_ascii_digit)
+        || !tb[6..8].iter().all(u8::is_ascii_digit)
+    {
         return None;
     }
     let hour: i64 = time_part[0..2].parse().ok()?;
@@ -125,10 +146,11 @@ pub(crate) fn parse_pg_temporal_utc_micros(raw: &str, require_timezone: bool) ->
         return None;
     };
 
+    let effective_offset = if apply_tz_offset { tz_offset_secs } else { 0 };
     let total_secs = days
         .checked_mul(SECS_PER_DAY)?
         .checked_add(hour * 3600 + min * 60 + sec)?
-        .checked_sub(tz_offset_secs)?;
+        .checked_sub(effective_offset)?;
     total_secs
         .checked_mul(MICROS_PER_SEC)?
         .checked_add(frac_micros)

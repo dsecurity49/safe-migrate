@@ -361,12 +361,15 @@ fn format_synthetic_temporal_micros(micros: i64) -> String {
     format!("__sm_epoch_us:{micros}")
 }
 
-fn parse_temporal_stat_micros(raw: &str, require_tz: bool) -> Option<i64> {
+fn parse_temporal_stat_micros(raw: &str, is_timestamptz: bool) -> Option<i64> {
     if let Some(rest) = raw.strip_prefix("__sm_epoch_us:") {
         return rest.parse::<i64>().ok();
     }
-    crate::_internal::rules::temporal::parse_pg_temporal_utc_micros(raw, require_tz)
-        .or_else(|| crate::_internal::rules::temporal::parse_pg_temporal_utc_micros(raw, false))
+    if is_timestamptz {
+        crate::_internal::rules::temporal::parse_pg_temporal_utc_micros(raw, true)
+    } else {
+        crate::_internal::rules::temporal::parse_pg_naive_timestamp_micros(raw)
+    }
 }
 
 fn parse_bool_stat_value(s: &str) -> Option<bool> {

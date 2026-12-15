@@ -621,6 +621,7 @@ impl AnalysisState {
                     name,
                     value,
                     from_current_or_default,
+                    ..
                 } => {
                     let key = name.to_ascii_lowercase();
                     if key == "transaction_timeout"
@@ -761,6 +762,7 @@ impl AnalysisState {
                     name,
                     value,
                     from_current_or_default,
+                    ..
                 } if name.eq_ignore_ascii_case("check_function_bodies") => {
                     if *from_current_or_default {
                         enabled = self.local.check_function_bodies.effective;

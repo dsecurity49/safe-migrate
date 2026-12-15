@@ -589,6 +589,29 @@ impl DependencyGraph {
         self.edges.len() >= Self::CASCADE_INDEX_MIN_EDGES
     }
 
+    /// Returns all relations transitively referenced by a view or materialized
+    /// view via `ViewDependency` edges (resolved through renames).
+    pub(crate) fn view_referenced_relations(&self, view_id: &ObjectId) -> Vec<ObjectId> {
+        let root = self.resolve_rename(view_id).clone();
+        let mut visited = HashSet::from([root.clone()]);
+        let mut queue = std::collections::VecDeque::from([root]);
+        let mut out = Vec::new();
+        while let Some(current) = queue.pop_front() {
+            for edge in &self.edges {
+                if matches!(edge.kind, DependencyKind::ViewDependency { .. })
+                    && self.resolve_rename(&edge.dependent) == &current
+                {
+                    let referenced = self.resolve_rename(&edge.referenced).clone();
+                    if visited.insert(referenced.clone()) {
+                        out.push(referenced.clone());
+                        queue.push_back(referenced);
+                    }
+                }
+            }
+        }
+        out
+    }
+
     // Dependency lookups follow the current end of a rename chain.
     #[cfg(test)]
     pub(crate) fn is_referenced_by_view(&self, id: &ObjectId) -> Vec<&ObjectId> {

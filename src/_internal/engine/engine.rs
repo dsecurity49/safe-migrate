@@ -455,6 +455,11 @@ impl SafeMigrateEngine {
             );
         }
 
+        let opened_implicit_tx = self.config.assume_in_transaction() && !state.in_transaction();
+        if opened_implicit_tx {
+            let _ = state.apply(&Mutation::BeginTransaction, None);
+        }
+
         for (statement_offset, stmt) in parsed.tree().stmts().enumerate() {
             state.set_evidence_location(Some(EvidenceLocation {
                 file: filename.to_string(),
@@ -1336,6 +1341,10 @@ impl SafeMigrateEngine {
 
             warned_keys.extend(statement_warned_keys);
             all_violations.extend(statement_violations);
+        }
+
+        if opened_implicit_tx && state.in_transaction() {
+            let _ = state.apply(&Mutation::CommitTransaction, None);
         }
 
         state.set_evidence_location(None);

@@ -120,6 +120,11 @@ pub(crate) fn for_mutation(
             reads.relations.insert(alter.id.clone());
             reads.publications.require_all();
             match &alter.action {
+                AlterTableActionMutation::AddColumn { .. } => {
+                    for child in state.local.graph.partition_descendants(&alter.id) {
+                        reads.relations.insert(child);
+                    }
+                }
                 AlterTableActionMutation::AddForeignKey { to_table, .. } => {
                     reads.relations.insert(to_table.clone());
                 }
@@ -181,6 +186,9 @@ pub(crate) fn for_mutation(
         }
         Mutation::RefreshMaterializedView(refresh) => {
             reads.relations.insert(refresh.id.clone());
+            for referenced in state.local.graph.view_referenced_relations(&refresh.id) {
+                reads.relations.insert(referenced);
+            }
         }
         Mutation::DropTable(drop) => {
             reads.publications.require_all();
