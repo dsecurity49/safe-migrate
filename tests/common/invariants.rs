@@ -180,16 +180,6 @@ pub(crate) fn assert_state_invariants(state: &AnalysisState) {
             "constraint belongs to a dropped relation"
         );
     }
-    for key in &local.pending_validation {
-        let constraint = local
-            .constraints
-            .get(key)
-            .expect("pending validation must reference a known constraint");
-        assert!(
-            !constraint.validated,
-            "validated constraint cannot be pending"
-        );
-    }
 
     for edge in local.graph.edges() {
         match &edge.kind {

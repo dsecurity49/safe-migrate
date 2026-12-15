@@ -745,6 +745,17 @@ pub(super) fn load_triggers(
             (t.tgtype & 8) <> 0 AS on_delete,
             (t.tgtype & 16) <> 0 AS on_update,
             (t.tgtype & 32) <> 0 AS on_truncate,
+            (t.tgoldtable IS NOT NULL OR t.tgnewtable IS NOT NULL) AS has_transition_tables,
+            COALESCE(
+                ARRAY(
+                    SELECT a.attname::text
+                    FROM unnest(t.tgattr) WITH ORDINALITY AS u(attnum, ord)
+                    JOIN pg_attribute a ON a.attrelid = t.tgrelid AND a.attnum = u.attnum
+                    ORDER BY u.ord
+                ),
+                ARRAY[]::text[]
+            ) AS update_of_columns,
+            CASE WHEN t.tgqual IS NOT NULL THEN pg_get_triggerdef(t.oid) END AS trigger_def,
             pn.nspname AS parent_table_schema,
             pc.relname AS parent_table_name,
             pt.tgname AS parent_trigger_name,
@@ -816,6 +827,35 @@ pub(super) fn load_triggers(
         {
             mask |= TriggerState::MASK_TRUNCATE;
         }
+        if row
+            .try_get::<_, bool>("has_transition_tables")
+            .context("trigger has_transition_tables")?
+        {
+            mask |= TriggerState::MASK_TRANSITION_TABLES;
+        }
+        let update_of_columns: Vec<String> = row
+            .try_get("update_of_columns")
+            .context("trigger update_of_columns")?;
+        let when_columns = row
+            .try_get::<_, Option<String>>("trigger_def")
+            .context("trigger definition")?
+            .map(|def| {
+                let parsed = squawk_syntax::SourceFile::parse(&def);
+                parsed
+                    .tree()
+                    .stmts()
+                    .next()
+                    .and_then(|stmt| crate::_internal::ast::visitor::AstVisitor::extract(&stmt))
+                    .and_then(|fact| match fact {
+                        crate::_internal::analysis::facts::StatementFact::CreateTrigger {
+                            when_columns,
+                            ..
+                        } => Some(when_columns),
+                        _ => None,
+                    })
+                    .unwrap_or_default()
+            })
+            .unwrap_or_default();
         let table_id = ObjectId::new(&table_schema, &table_name);
         let composite_key = ObjectId::new(&table_schema, format!("{table_name}\0{trigger_name}"));
         timing_events.insert(composite_key, mask);
@@ -847,6 +887,8 @@ pub(super) fn load_triggers(
                 &enabled_mode,
             )
             .ok_or_else(|| anyhow::anyhow!("unknown pg_trigger.tgenabled value {enabled_mode}"))?,
+            update_of_columns,
+            when_columns,
         });
     }
     Ok((triggers, timing_events))

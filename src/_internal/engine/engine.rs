@@ -467,13 +467,95 @@ impl SafeMigrateEngine {
             }));
             let mut stmt_ignores = HashMap::new();
 
-            let mut prev = stmt.syntax().prev_sibling_or_token();
-            while let Some(element) = prev {
-                if element.as_node().is_some() {
-                    break;
+            let is_trivia =
+                |kind: SyntaxKind| matches!(kind, SyntaxKind::WHITESPACE | SyntaxKind::COMMENT);
+            let first_non_trivia = stmt
+                .syntax()
+                .descendants_with_tokens()
+                .filter_map(|it| it.into_token())
+                .find(|t| !is_trivia(t.kind()));
+            let last_non_trivia = stmt
+                .syntax()
+                .descendants_with_tokens()
+                .filter_map(|it| it.into_token())
+                .filter(|t| !is_trivia(t.kind()))
+                .last();
+
+            if let Some(ref first_tok) = first_non_trivia {
+                let mut leading_tokens = Vec::new();
+                let mut has_prev_non_trivia = false;
+                let mut cur = first_tok.prev_token();
+                while let Some(tok) = cur {
+                    if !is_trivia(tok.kind()) {
+                        has_prev_non_trivia = true;
+                        break;
+                    }
+                    leading_tokens.push(tok.clone());
+                    cur = tok.prev_token();
                 }
-                if let Some(token) = element.as_token()
-                    && token.kind() == SyntaxKind::COMMENT
+                leading_tokens.reverse();
+                // Skip trivia on the previous statement's line so its trailing
+                // comment does not leak into this statement.
+                let mut past_prev_line = !has_prev_non_trivia;
+                for tok in leading_tokens {
+                    if !past_prev_line {
+                        if tok.text().contains('\n') {
+                            past_prev_line = true;
+                        }
+                        continue;
+                    }
+                    if tok.kind() == SyntaxKind::COMMENT {
+                        let mut dummy = HashMap::new();
+                        Self::parse_directives(
+                            tok.text(),
+                            tok.text_range(),
+                            &mut dummy,
+                            &mut stmt_ignores,
+                        );
+                    }
+                }
+            }
+
+            if let Some(ref last_tok) = last_non_trivia {
+                let mut cur = last_tok.next_token();
+                let mut saw_semicolon = last_tok.kind() == SyntaxKind::SEMICOLON;
+                while let Some(tok) = cur {
+                    if tok.kind() == SyntaxKind::SEMICOLON && !saw_semicolon {
+                        saw_semicolon = true;
+                        cur = tok.next_token();
+                        continue;
+                    }
+                    if !is_trivia(tok.kind()) {
+                        break;
+                    }
+                    if tok.kind() == SyntaxKind::COMMENT {
+                        let mut dummy = HashMap::new();
+                        Self::parse_directives(
+                            tok.text(),
+                            tok.text_range(),
+                            &mut dummy,
+                            &mut stmt_ignores,
+                        );
+                    }
+                    if tok.text().contains('\n') {
+                        break;
+                    }
+                    cur = tok.next_token();
+                }
+            }
+
+            if let (Some(first_tok), Some(last_tok)) = (&first_non_trivia, &last_non_trivia) {
+                let body_start = first_tok.text_range().start();
+                let body_end = last_tok.text_range().end();
+                for token in stmt
+                    .syntax()
+                    .descendants_with_tokens()
+                    .filter_map(|it| it.into_token())
+                    .filter(|token| {
+                        token.kind() == SyntaxKind::COMMENT
+                            && token.text_range().start() >= body_start
+                            && token.text_range().end() <= body_end
+                    })
                 {
                     let mut dummy = HashMap::new();
                     Self::parse_directives(
@@ -483,22 +565,6 @@ impl SafeMigrateEngine {
                         &mut stmt_ignores,
                     );
                 }
-                prev = element.prev_sibling_or_token();
-            }
-
-            for token in stmt
-                .syntax()
-                .descendants_with_tokens()
-                .filter_map(|it| it.into_token())
-                .filter(|token| token.kind() == SyntaxKind::COMMENT)
-            {
-                let mut dummy = HashMap::new();
-                Self::parse_directives(
-                    token.text(),
-                    token.text_range(),
-                    &mut dummy,
-                    &mut stmt_ignores,
-                );
             }
 
             // Capture raw statement text for sql field on violations (strip leading comments)
@@ -1345,8 +1411,44 @@ impl SafeMigrateEngine {
                 state.apply_implicit_commit_actions();
             }
 
+            if !self.config.allow_inline_suppressions && !stmt_ignores.is_empty() {
+                let mut sorted_stmt_ignores: Vec<_> = stmt_ignores.iter().collect();
+                sorted_stmt_ignores.sort_by(|(a_id, a_r), (b_id, b_r)| {
+                    a_r.start().cmp(&b_r.start()).then(a_id.cmp(b_id))
+                });
+                for (rule_id, &range) in sorted_stmt_ignores {
+                    Self::record_inline_suppression_disabled(
+                        rule_id,
+                        range,
+                        stmt_text.trim(),
+                        &warned_keys,
+                        &mut statement_warned_keys,
+                        &mut statement_violations,
+                    );
+                }
+            }
+
             warned_keys.extend(statement_warned_keys);
             all_violations.extend(statement_violations);
+        }
+
+        if !self.config.allow_inline_suppressions && !file_ignores.is_empty() {
+            let mut sorted_file_ignores: Vec<_> = file_ignores.iter().collect();
+            sorted_file_ignores.sort_by(|(a_id, a_r), (b_id, b_r)| {
+                a_r.start().cmp(&b_r.start()).then(a_id.cmp(b_id))
+            });
+            let mut file_warned = HashSet::new();
+            for (rule_id, &range) in sorted_file_ignores {
+                Self::record_inline_suppression_disabled(
+                    rule_id,
+                    range,
+                    "",
+                    &warned_keys,
+                    &mut file_warned,
+                    &mut all_violations,
+                );
+            }
+            warned_keys.extend(file_warned);
         }
 
         if opened_implicit_tx && state.in_transaction() {
@@ -1510,9 +1612,9 @@ impl SafeMigrateEngine {
                     .strip_prefix('(')
                     .and_then(|s| s.find(')').map(|e| &s[..e]))
                 {
-                    file_ignores
-                        .entry(inner.trim().to_string())
-                        .or_insert(range);
+                    for rule in inner.split(',').map(str::trim).filter(|r| !r.is_empty()) {
+                        file_ignores.entry(rule.to_string()).or_insert(range);
+                    }
                 }
             } else if let Some(rest) = after.strip_prefix("ignore") {
                 let rest = rest.trim_start();
@@ -1520,9 +1622,9 @@ impl SafeMigrateEngine {
                     .strip_prefix('(')
                     .and_then(|s| s.find(')').map(|e| &s[..e]))
                 {
-                    stmt_ignores
-                        .entry(inner.trim().to_string())
-                        .or_insert(range);
+                    for rule in inner.split(',').map(str::trim).filter(|r| !r.is_empty()) {
+                        stmt_ignores.entry(rule.to_string()).or_insert(range);
+                    }
                 }
             }
 

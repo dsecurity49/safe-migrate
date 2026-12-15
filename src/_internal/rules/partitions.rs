@@ -284,9 +284,6 @@ impl PartitionLockRule {
                 Self::collect_normalized_conjuncts(&ir, &mut proven_conjuncts);
             }
         }
-        if proven_conjuncts.is_empty() {
-            return false;
-        }
         required_clauses.iter().all(|req| {
             Self::column_not_null_implies(child_rel, req)
                 || proven_conjuncts

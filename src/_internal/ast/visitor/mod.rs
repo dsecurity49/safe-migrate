@@ -218,11 +218,9 @@ impl AstVisitor {
             | Stmt::Call(_)
             | Stmt::CreateTableAs(_)
             | Stmt::Copy(_) => true,
-            Stmt::CreateMaterializedView(mv) => !mv
-                .syntax()
-                .descendants_with_tokens()
-                .filter_map(|e| e.into_token())
-                .any(|t| t.kind() == squawk_syntax::SyntaxKind::NO_KW),
+            Stmt::CreateMaterializedView(mv) => {
+                !matches!(mv.data_option(), Some(ast::DataOption::WithNoData(_)))
+            }
             _ => false,
         }
     }

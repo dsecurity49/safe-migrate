@@ -32,6 +32,9 @@ impl Rule for MaterializedViewRefreshRule {
         let mut violations = Vec::new();
 
         if let Mutation::RefreshMaterializedView(refresh) = context.mutation() {
+            if refresh.with_no_data {
+                return violations;
+            }
             if !refresh.concurrently {
                 let (is_temp, is_stale, rows) = match context.pre_state().relations.get(&refresh.id)
                 {

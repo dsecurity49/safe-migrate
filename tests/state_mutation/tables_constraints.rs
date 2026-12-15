@@ -1226,7 +1226,6 @@ fn foreign_key_not_valid_then_validate_updates_constraint_state() {
         .expect("foreign key should be recorded");
     assert_eq!(constraint.kind, ConstraintKind::ForeignKey);
     assert!(!constraint.validated);
-    assert!(state.local.pending_validation.contains(&key));
 
     engine
         .analyze(
@@ -1235,7 +1234,6 @@ fn foreign_key_not_valid_then_validate_updates_constraint_state() {
         )
         .unwrap();
     assert!(state.local.constraints[&key].validated);
-    assert!(!state.local.pending_validation.contains(&key));
 }
 
 #[test]

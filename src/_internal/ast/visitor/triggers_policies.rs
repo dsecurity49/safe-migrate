@@ -239,12 +239,9 @@ impl AstVisitor {
             }
         };
         let is_instead = node.rule_do().is_some_and(|d| d.instead_token().is_some());
-        let is_do_nothing = node.rule_do().is_some_and(|d| {
-            d.syntax().descendants_with_tokens().any(|el| {
-                el.into_token()
-                    .is_some_and(|t| t.kind() == SyntaxKind::NOTHING_KW)
-            })
-        });
+        let is_do_nothing = node
+            .rule_do()
+            .is_some_and(|d| matches!(d.rule_action(), Some(ast::RuleAction::Nothing(_))));
         let has_where = rule_on.where_clause().is_some();
         Some(StatementFact::CreateRule(CreateRuleFact {
             name,
@@ -586,7 +583,7 @@ impl AstVisitor {
                 Self::extract_attribute_options(so.attribute_list())?,
             ),
             ast::AlterTablespaceAction::ResetOptions(ro) => {
-                AlterTablespaceActionFact::ResetOptions(Self::extract_attribute_options(
+                AlterTablespaceActionFact::ResetOptions(Self::extract_attribute_options_raw(
                     ro.attribute_list(),
                 )?)
             }

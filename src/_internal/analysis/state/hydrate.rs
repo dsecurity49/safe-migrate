@@ -622,8 +622,8 @@ impl AnalysisState {
                     parent_trigger_id: t.parent_trigger_id.clone(),
                     enabled_mode: t.enabled_mode,
                     generation: 0,
-                    update_of_columns: Vec::new(),
-                    when_columns: Vec::new(),
+                    update_of_columns: t.update_of_columns.clone(),
+                    when_columns: t.when_columns.clone(),
                 }),
             );
             graph.add_edge(DependencyEdge::new(
@@ -854,7 +854,6 @@ impl AnalysisState {
                 statement_undo_log: None,
                 statement_snapshot_ids: HashSet::new(),
                 transaction_aborted: false,
-                pending_validation: HashSet::new(),
                 subscription_baseline_names,
                 statement_dml_targets: Vec::new(),
                 script_locked_tables: Vec::new(),

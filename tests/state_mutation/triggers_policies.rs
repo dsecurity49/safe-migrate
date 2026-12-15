@@ -127,6 +127,8 @@ fn test_state_hydrates_and_disables_trigger() {
         row_level: true,
         parent_trigger_id: None,
         enabled_mode: TriggerEnableMode::Origin,
+        update_of_columns: Vec::new(),
+        when_columns: Vec::new(),
     });
     let mut state = crate::_internal::analysis::state::AnalysisState::new(cache);
 

@@ -1226,7 +1226,7 @@ impl AstVisitor {
             predicate_target_columns: Vec::new(),
             referenced_relations,
             multi_table_scope: false,
-            has_returning: false,
+            has_returning: insert.returning_clause().is_some(),
             cte_dml_facts,
         }))
     }
@@ -1340,7 +1340,7 @@ impl AstVisitor {
             predicate_target_columns,
             referenced_relations,
             multi_table_scope,
-            has_returning: false,
+            has_returning: update.returning_clause().is_some(),
             cte_dml_facts,
         }))
     }
@@ -1453,7 +1453,7 @@ impl AstVisitor {
             predicate_target_columns,
             referenced_relations,
             multi_table_scope,
-            has_returning: false,
+            has_returning: delete.returning_clause().is_some(),
             cte_dml_facts,
         }))
     }

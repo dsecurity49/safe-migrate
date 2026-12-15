@@ -272,11 +272,12 @@ impl AstVisitor {
                                             has_enforced_clause,
                                             has_subquery,
                                             is_deferrable,
-                                            no_inherit: cc
-                                                .syntax()
-                                                .descendants_with_tokens()
-                                                .filter_map(|e| e.into_token())
-                                                .any(|t| t.kind() == SyntaxKind::INHERIT_KW),
+                                            no_inherit: cc.constraint_options().any(|option| {
+                                                matches!(
+                                                    option,
+                                                    ast::ConstraintOption::NoInherit(_)
+                                                )
+                                            }),
                                         },
                                     );
                                 }
@@ -876,7 +877,9 @@ impl AstVisitor {
                                 if ch == '"' {
                                     out.push('"');
                                     if in_quote && chars.peek() == Some(&'"') {
-                                        out.push(chars.next().unwrap());
+                                        if let Some(next_ch) = chars.next() {
+                                            out.push(next_ch);
+                                        }
                                     } else {
                                         in_quote = !in_quote;
                                     }
@@ -977,7 +980,7 @@ impl AstVisitor {
                 };
                 Some(AlterTableActionFact::SetIdentityGeneration {
                     column: col_name,
-                    generation,
+                    generation: Some(generation),
                 })
             }
             AlterColumnOption::SetGeneratedOptions(opts) => {
@@ -996,7 +999,13 @@ impl AstVisitor {
                 }
                 Some(AlterTableActionFact::SetIdentityGeneration {
                     column: col_name,
-                    generation: generation?,
+                    generation,
+                })
+            }
+            AlterColumnOption::Restart(_) | AlterColumnOption::SetSequenceOption(_) => {
+                Some(AlterTableActionFact::SetIdentityGeneration {
+                    column: col_name,
+                    generation: None,
                 })
             }
             AlterColumnOption::SetExpression(se) => Some(AlterTableActionFact::SetExpression {
@@ -1202,10 +1211,8 @@ impl AstVisitor {
                     has_subquery,
                     is_deferrable,
                     no_inherit: cc
-                        .syntax()
-                        .descendants_with_tokens()
-                        .filter_map(|e| e.into_token())
-                        .any(|t| t.kind() == SyntaxKind::INHERIT_KW),
+                        .constraint_options()
+                        .any(|option| matches!(option, ast::ConstraintOption::NoInherit(_))),
                 })
             }
             ast::Constraint::UniqueConstraint(unique) => {
@@ -1282,10 +1289,8 @@ impl AstVisitor {
                     .constraint_options()
                     .any(|option| matches!(option, ast::ConstraintOption::NotValid(_)));
                 let no_inherit = nn
-                    .syntax()
-                    .descendants_with_tokens()
-                    .filter_map(|e| e.into_token())
-                    .any(|t| t.kind() == SyntaxKind::INHERIT_KW);
+                    .constraint_options()
+                    .any(|option| matches!(option, ast::ConstraintOption::NoInherit(_)));
                 Some(AlterTableActionFact::AddNotNullConstraint {
                     constraint_name,
                     column,

@@ -851,29 +851,35 @@ impl Rule for BanReplicaIdentityDowngradeRule {
                                         was_quoted = true;
                                     }
                                     ',' => {
-                                        let trimmed = current.trim();
-                                        if !trimmed.is_empty() {
-                                            cols.push(if was_quoted {
-                                                trimmed.to_string()
-                                            } else {
-                                                trimmed.to_ascii_lowercase()
-                                            });
+                                        if was_quoted {
+                                            if !current.is_empty() {
+                                                cols.push(std::mem::take(&mut current));
+                                            }
+                                        } else {
+                                            let trimmed = current.trim();
+                                            if !trimmed.is_empty() {
+                                                cols.push(trimmed.to_ascii_lowercase());
+                                            }
+                                            current.clear();
                                         }
-                                        current.clear();
                                         was_quoted = false;
                                     }
                                     ')' => {
-                                        let trimmed = current.trim();
-                                        if !trimmed.is_empty() {
-                                            cols.push(if was_quoted {
-                                                trimmed.to_string()
-                                            } else {
-                                                trimmed.to_ascii_lowercase()
-                                            });
+                                        if was_quoted {
+                                            if !current.is_empty() {
+                                                cols.push(std::mem::take(&mut current));
+                                            }
+                                        } else {
+                                            let trimmed = current.trim();
+                                            if !trimmed.is_empty() {
+                                                cols.push(trimmed.to_ascii_lowercase());
+                                            }
+                                            current.clear();
                                         }
                                         closed = true;
                                         break;
                                     }
+                                    c if c.is_whitespace() && was_quoted => {}
                                     _ => current.push(ch),
                                 }
                             }

@@ -90,7 +90,6 @@ impl AnalysisState {
             triggers: self.local.triggers.clone(),
             constraints: self.local.constraints.clone(),
             graph: self.local.graph.edges().to_vec(),
-            pending_validation: self.local.pending_validation.clone(),
             baseline_relations: self.baseline_relations.clone(),
             baseline_indexes: self.baseline_indexes.clone(),
             baseline_foreign_keys: self.baseline_foreign_keys.clone(),
@@ -545,15 +544,6 @@ impl AnalysisState {
         let previous = self.local.generation_counter;
         self.local
             .push_undo(StateChange::GenerationCounterSnapshot { previous });
-    }
-
-    pub(super) fn snapshot_pending_validation(&mut self) {
-        if !self.local.records_undo() {
-            return;
-        }
-        let previous = self.local.pending_validation.clone();
-        self.local
-            .push_undo(StateChange::PendingValidationSnapshot { previous });
     }
 
     pub(super) fn snapshot_baseline_set_rename(

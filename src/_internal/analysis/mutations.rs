@@ -1319,7 +1319,7 @@ pub(crate) enum AlterTableActionMutation {
     },
     SetIdentityGeneration {
         column: String,
-        generation: crate::_internal::analysis::facts::ColumnGeneration,
+        generation: Option<crate::_internal::analysis::facts::ColumnGeneration>,
     },
     SetGeneratedExpression {
         column: String,

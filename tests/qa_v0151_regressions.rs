@@ -132,11 +132,13 @@ fn n003_pg18_not_null_constraint_not_valid_and_partition_propagation() {
         "PG 18 NOT VALID NOT NULL constraint enforces NOT NULL on new writes immediately"
     );
     assert!(
-        state
+        !state
             .local
-            .pending_validation
-            .contains(&(ObjectId::new("public", "parent_nn"), "nn_val".to_string())),
-        "NOT VALID NOT NULL constraint must remain pending validation until VALIDATE"
+            .constraints
+            .get(&(ObjectId::new("public", "parent_nn"), "nn_val".to_string()))
+            .expect("nn_val constraint should exist")
+            .validated,
+        "NOT VALID NOT NULL constraint must remain unvalidated until VALIDATE"
     );
 
     // Validating marks parent and propagates NOT NULL to child partition.

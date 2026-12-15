@@ -174,6 +174,10 @@ pub(crate) struct TriggerCache {
     #[serde(default)]
     pub parent_trigger_id: Option<ObjectId>,
     pub enabled_mode: TriggerEnableMode,
+    #[serde(default)]
+    pub update_of_columns: Vec<String>,
+    #[serde(default)]
+    pub when_columns: Vec<String>,
 }
 
 /// A normalized `pg_rewrite`/`pg_depend` view edge.

@@ -86,25 +86,11 @@ impl AstVisitor {
             None => (Vec::new(), Vec::new(), Vec::new(), Vec::new()),
         };
 
-        let tablespace = {
-            let mut found = None;
-            let mut saw_kw = false;
-            for elem in node.syntax().descendants_with_tokens() {
-                if let Some(tok) = elem.into_token() {
-                    if tok.kind() == SyntaxKind::WHITESPACE {
-                        continue;
-                    }
-                    if saw_kw {
-                        found = Some(Self::resolve_identifier_token(tok.text()));
-                        break;
-                    }
-                    if tok.kind() == SyntaxKind::TABLESPACE_KW {
-                        saw_kw = true;
-                    }
-                }
-            }
-            found
-        };
+        let tablespace = node
+            .tablespace_clause()
+            .and_then(|clause| clause.tablespace_ref())
+            .and_then(|tr| tr.syntax().first_token())
+            .map(|tok| Self::resolve_identifier_token(tok.text()));
         let options = node
             .syntax()
             .children()
@@ -188,8 +174,17 @@ impl AstVisitor {
             select_source: None,
             select_outputs: Vec::new(),
             select_projection_complete: false,
-            tablespace: None,
-            options: Vec::new(),
+            tablespace: node
+                .tablespace_clause()
+                .and_then(|clause| clause.tablespace_ref())
+                .and_then(|tr| tr.syntax().first_token())
+                .map(|tok| Self::resolve_identifier_token(tok.text())),
+            options: match node.table_params() {
+                Some(ast::TableParams::WithParams(params)) => {
+                    Self::extract_attribute_list(params.attribute_list())
+                }
+                _ => Vec::new(),
+            },
         })
     }
 
@@ -406,10 +401,8 @@ impl AstVisitor {
                                 .constraint_options()
                                 .any(|option| matches!(option, ast::ConstraintOption::Enforced(_)));
                         let no_inherit = check
-                            .syntax()
-                            .descendants_with_tokens()
-                            .filter_map(|e| e.into_token())
-                            .any(|t| t.kind() == SyntaxKind::INHERIT_KW);
+                            .constraint_options()
+                            .any(|option| matches!(option, ast::ConstraintOption::NoInherit(_)));
                         table_constraints.push(TableConstraintFact::Check {
                             constraint_name: check
                                 .constraint_name_clause()
@@ -735,10 +728,8 @@ impl AstVisitor {
                         .constraint_options()
                         .any(|option| matches!(option, ast::ConstraintOption::Enforced(_)));
                 let no_inherit = check
-                    .syntax()
-                    .descendants_with_tokens()
-                    .filter_map(|e| e.into_token())
-                    .any(|t| t.kind() == SyntaxKind::INHERIT_KW);
+                    .constraint_options()
+                    .any(|option| matches!(option, ast::ConstraintOption::NoInherit(_)));
                 Some(TableConstraintFact::Check {
                     constraint_name: check
                         .constraint_name_clause()
@@ -766,10 +757,8 @@ impl AstVisitor {
                     .and_then(|cn| cn.ident_token())
                     .map(|t| Self::resolve_identifier_token(t.text()));
                 let no_inherit = nn
-                    .syntax()
-                    .descendants_with_tokens()
-                    .filter_map(|e| e.into_token())
-                    .any(|t| t.kind() == SyntaxKind::INHERIT_KW);
+                    .constraint_options()
+                    .any(|option| matches!(option, ast::ConstraintOption::NoInherit(_)));
                 Some(TableConstraintFact::NotNull {
                     constraint_name,
                     column,
@@ -886,7 +875,7 @@ impl AstVisitor {
             let constraint_name = fkc
                 .constraint_name_clause()
                 .and_then(|cn| cn.constraint_name())
-                .and_then(|cn| cn.ident_token())
+                .and_then(|cn| cn.syntax().first_token())
                 .map(|t| Self::resolve_identifier_token(t.text()));
             let path = fkc
                 .table_name_ref()
@@ -954,7 +943,8 @@ impl AstVisitor {
             .filter_map(ast::ForeignKeyColumnList::cast)
             .map(|list| {
                 list.column_name_refs()
-                    .filter_map(|column| column.ident_token())
+                    // Squawk's pg_name keeps legal keyword names as keyword tokens.
+                    .filter_map(|column| column.syntax().first_token())
                     .map(|token| Self::resolve_identifier_token(token.text()))
                     .collect()
             })

@@ -558,7 +558,9 @@ fn strip_comments_preserving_literals(input: &str) -> String {
                 out.push(' ');
             }
             _ => {
-                let ch = input[i..].chars().next().unwrap();
+                let Some(ch) = input[i..].chars().next() else {
+                    break;
+                };
                 out.push(ch);
                 i += ch.len_utf8();
             }

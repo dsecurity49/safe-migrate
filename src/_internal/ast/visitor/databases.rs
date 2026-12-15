@@ -127,7 +127,10 @@ impl AstVisitor {
                         .config_parameter_ref()
                         .and_then(|cpr| cpr.path_ref())
                         .and_then(|pr| Self::path_ref_to_qualified_name(&pr))
-                        .map(|qn| qn.name.resolve())
+                        .map(|qn| match qn.schema {
+                            Some(schema) => format!("{}.{}", schema.resolve(), qn.name.resolve()),
+                            None => qn.name.resolve(),
+                        })
                         .unwrap_or_default(),
                 }
             }
@@ -137,7 +140,10 @@ impl AstVisitor {
                         .config_parameter_ref()
                         .and_then(|cpr| cpr.path_ref())
                         .and_then(|pr| Self::path_ref_to_qualified_name(&pr))
-                        .map(|qn| qn.name.resolve()),
+                        .map(|qn| match qn.schema {
+                            Some(schema) => format!("{}.{}", schema.resolve(), qn.name.resolve()),
+                            None => qn.name.resolve(),
+                        }),
                 }
             }
             AlterDatabaseAction::RefreshCollationVersion(_) => {

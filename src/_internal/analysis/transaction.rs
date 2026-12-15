@@ -33,7 +33,6 @@ pub(crate) struct NamespaceSnapshot {
     pub constraints:
         HashMap<(ObjectId, String), crate::_internal::model::constraint::ConstraintState>,
     pub graph: Vec<DependencyEdge>,
-    pub pending_validation: HashSet<(ObjectId, String)>,
     pub baseline_relations: HashSet<ObjectId>,
     pub baseline_indexes: HashSet<ObjectId>,
     pub baseline_foreign_keys: HashSet<(ObjectId, String)>,
@@ -111,9 +110,6 @@ pub(crate) enum StateChange {
     },
     GenerationCounterSnapshot {
         previous: u64,
-    },
-    PendingValidationSnapshot {
-        previous: HashSet<(ObjectId, String)>,
     },
     CreatedTablespacesSnapshot {
         previous: HashSet<String>,

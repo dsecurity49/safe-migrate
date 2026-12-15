@@ -1176,7 +1176,6 @@ dependencies = [
  "serde_json",
  "squawk-lexer",
  "squawk-linter",
- "squawk-parser",
  "squawk-rowan",
  "squawk-syntax",
  "tempfile",

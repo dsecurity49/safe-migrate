@@ -64,7 +64,6 @@ impl AnalysisState {
                     self.local.triggers = snapshot.triggers;
                     self.local.constraints = snapshot.constraints;
                     self.local.graph.replace_edges(snapshot.graph);
-                    self.local.pending_validation = snapshot.pending_validation;
                     self.baseline_relations = snapshot.baseline_relations;
                     self.baseline_indexes = snapshot.baseline_indexes;
                     self.baseline_foreign_keys = snapshot.baseline_foreign_keys;
@@ -302,9 +301,6 @@ impl AnalysisState {
                 }
                 StateChange::GenerationCounterSnapshot { previous } => {
                     self.local.generation_counter = previous;
-                }
-                StateChange::PendingValidationSnapshot { previous } => {
-                    self.local.pending_validation = previous;
                 }
                 StateChange::CreatedTablespacesSnapshot { previous } => {
                     self.local.created_tablespaces = previous;

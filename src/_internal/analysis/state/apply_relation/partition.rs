@@ -1522,12 +1522,6 @@ impl AnalysisState {
                 backing_index: None,
             },
         );
-        if !validated {
-            self.snapshot_pending_validation();
-            self.local
-                .pending_validation
-                .insert((child.clone(), constraint_name.clone()));
-        }
         self.snapshot_graph();
         self.local.graph.add_edge(DependencyEdge::new(
             child.clone(),

@@ -196,18 +196,6 @@ impl AnalysisState {
             self.local.constraints.remove(&(table_id, name));
         }
 
-        let pending_changed = self
-            .local
-            .pending_validation
-            .iter()
-            .any(|(table_id, name)| should_remove(table_id, name));
-        if pending_changed {
-            self.snapshot_pending_validation();
-            self.local
-                .pending_validation
-                .retain(|(table_id, name)| !should_remove(table_id, name));
-        }
-
         if self
             .baseline_foreign_keys
             .iter()

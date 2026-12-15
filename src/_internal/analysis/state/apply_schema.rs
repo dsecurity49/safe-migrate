@@ -386,9 +386,6 @@ impl AnalysisState {
 
             self.remove_dropped_constraints(&all_dropped_relations, &cascade.dropped_constraints);
 
-            self.local
-                .pending_validation
-                .retain(|(table, _)| !dropped_schema_names.contains(&table.schema));
             let pub_names: Vec<String> = self.local.publications.keys().cloned().collect();
             for pub_name in pub_names {
                 let keep_flags: Option<Vec<bool>> = match self.local.publications.get(&pub_name) {
@@ -832,13 +829,6 @@ impl AnalysisState {
                     Self::remap_schema_id(backing_index, old_name, new_name);
                 }
                 ((table, name), constraint)
-            })
-            .collect();
-        self.local.pending_validation = std::mem::take(&mut self.local.pending_validation)
-            .into_iter()
-            .map(|(mut table, name)| {
-                Self::remap_schema_id(&mut table, old_name, new_name);
-                (table, name)
             })
             .collect();
 

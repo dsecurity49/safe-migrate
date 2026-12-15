@@ -1330,7 +1330,7 @@ pub(crate) enum AlterTableActionFact {
     },
     SetIdentityGeneration {
         column: String,
-        generation: ColumnGeneration,
+        generation: Option<ColumnGeneration>,
     },
     SetExpression {
         column: String,

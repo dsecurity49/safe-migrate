@@ -406,7 +406,10 @@ impl AnalysisState {
                     column_state.default_expr_text = None;
                 }
             }
-            AlterTableActionMutation::SetIdentityGeneration { column, generation } => {
+            AlterTableActionMutation::SetIdentityGeneration {
+                column,
+                generation: Some(generation),
+            } => {
                 rel.identity_columns.insert(
                     column.clone(),
                     match generation {
@@ -420,6 +423,9 @@ impl AnalysisState {
                     },
                 );
             }
+            AlterTableActionMutation::SetIdentityGeneration {
+                generation: None, ..
+            } => {}
             AlterTableActionMutation::SetStorage { column, mode } => {
                 rel.apply_column_action(&ColumnAction::SetStorage {
                     name: column.clone(),
@@ -581,12 +587,6 @@ impl AnalysisState {
                         backing_index: None,
                     },
                 );
-                if *not_valid {
-                    self.snapshot_pending_validation();
-                    self.local
-                        .pending_validation
-                        .insert((alter.id.clone(), constraint_name.clone()));
-                }
                 if (*on_delete_cascade || *on_update_cascade)
                     && let Some(RelationOverlay::Present(r)) =
                         self.local.relations.get_mut(&alter.id)
@@ -684,16 +684,6 @@ impl AnalysisState {
                             col.is_nullable = true;
                         }
                     }
-                }
-                if self
-                    .local
-                    .pending_validation
-                    .contains(&(alter.id.clone(), name.clone()))
-                {
-                    self.snapshot_pending_validation();
-                    self.local
-                        .pending_validation
-                        .remove(&(alter.id.clone(), name.clone()));
                 }
 
                 if self
@@ -842,16 +832,6 @@ impl AnalysisState {
                             {
                                 rel.clear_index_settings(&idx.name);
                             }
-                        }
-                        if self
-                            .local
-                            .pending_validation
-                            .contains(&(child.clone(), cname.clone()))
-                        {
-                            self.snapshot_pending_validation();
-                            self.local
-                                .pending_validation
-                                .remove(&(child.clone(), cname.clone()));
                         }
                         if self
                             .baseline_constraints
@@ -1014,19 +994,6 @@ impl AnalysisState {
                     }
                 }
                 if self
-                    .local
-                    .pending_validation
-                    .contains(&(alter.id.clone(), old_name.clone()))
-                {
-                    self.snapshot_pending_validation();
-                    self.local
-                        .pending_validation
-                        .remove(&(alter.id.clone(), old_name.clone()));
-                    self.local
-                        .pending_validation
-                        .insert((alter.id.clone(), new_name.clone()));
-                }
-                if self
                     .baseline_foreign_keys
                     .contains(&(alter.id.clone(), old_name.clone()))
                 {
@@ -1087,12 +1054,6 @@ impl AnalysisState {
                         backing_index: None,
                     },
                 );
-                if *not_valid {
-                    self.snapshot_pending_validation();
-                    self.local
-                        .pending_validation
-                        .insert((alter.id.clone(), name.clone()));
-                }
                 self.snapshot_graph();
                 self.local.graph.add_edge(DependencyEdge::new(
                     alter.id.clone(),
@@ -1132,12 +1093,6 @@ impl AnalysisState {
                                 backing_index: None,
                             },
                         );
-                        if *not_valid {
-                            self.snapshot_pending_validation();
-                            self.local
-                                .pending_validation
-                                .insert((pid.clone(), name.clone()));
-                        }
                         self.snapshot_graph();
                         self.local.graph.add_edge(DependencyEdge::new(
                             pid.clone(),
@@ -1182,12 +1137,6 @@ impl AnalysisState {
                         backing_index: None,
                     },
                 );
-                if *not_valid {
-                    self.snapshot_pending_validation();
-                    self.local
-                        .pending_validation
-                        .insert((alter.id.clone(), constraint_name.clone()));
-                }
                 if !relation_columns_known || !columns_complete {
                     self.taint(
                         EvidenceCode::CatalogCoverageIncomplete,
@@ -1278,27 +1227,7 @@ impl AnalysisState {
                                 child_c.validated = true;
                             }
                         }
-                        if self
-                            .local
-                            .pending_validation
-                            .contains(&(pid.clone(), constraint_name.clone()))
-                        {
-                            self.snapshot_pending_validation();
-                            self.local
-                                .pending_validation
-                                .remove(&(pid.clone(), constraint_name.clone()));
-                        }
                     }
-                }
-                if self
-                    .local
-                    .pending_validation
-                    .contains(&(alter.id.clone(), constraint_name.clone()))
-                {
-                    self.snapshot_pending_validation();
-                    self.local
-                        .pending_validation
-                        .remove(&(alter.id.clone(), constraint_name.clone()));
                 }
             }
             _ => {}

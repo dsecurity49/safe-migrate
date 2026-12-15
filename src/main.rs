@@ -111,8 +111,20 @@ enum Commands {
         no_auto_sync: bool,
 
         /// Assume the migration executes inside an implicit transaction block
-        #[arg(long)]
+        #[arg(long, conflicts_with = "no_assume_in_transaction")]
         assume_in_transaction: bool,
+
+        /// Disable implicit transaction block assumption (overrides assume_in_transaction = true in TOML)
+        #[arg(long, conflicts_with = "assume_in_transaction")]
+        no_assume_in_transaction: bool,
+
+        /// Assume a specific PostgreSQL version number (e.g. 160000 for PG 16)
+        #[arg(long)]
+        assume_pg_version: Option<u32>,
+
+        /// Target database name for database-qualified operations such as REINDEX DATABASE
+        #[arg(long)]
+        target_database: Option<String>,
 
         /// Output results in JSON format for CI/CD integration
         #[arg(long, conflicts_with_all = ["interactive", "markdown"])]
@@ -169,8 +181,20 @@ enum Commands {
         no_auto_sync: bool,
 
         /// Assume each migration file executes inside an implicit transaction block
-        #[arg(long)]
+        #[arg(long, conflicts_with = "no_assume_in_transaction")]
         assume_in_transaction: bool,
+
+        /// Disable implicit transaction block assumption (overrides assume_in_transaction = true in TOML)
+        #[arg(long, conflicts_with = "assume_in_transaction")]
+        no_assume_in_transaction: bool,
+
+        /// Assume a specific PostgreSQL version number (e.g. 160000 for PG 16)
+        #[arg(long)]
+        assume_pg_version: Option<u32>,
+
+        /// Target database name for database-qualified operations such as REINDEX DATABASE
+        #[arg(long)]
+        target_database: Option<String>,
 
         /// Output results in JSON format for CI/CD integration
         #[arg(long, conflicts_with_all = ["interactive", "markdown"])]
@@ -295,6 +319,9 @@ fn run() -> Result<()> {
             encrypted_cache,
             no_auto_sync,
             assume_in_transaction,
+            no_assume_in_transaction,
+            assume_pg_version,
+            target_database,
             json,
             markdown,
             interactive,
@@ -307,6 +334,9 @@ fn run() -> Result<()> {
             encrypted_cache,
             no_auto_sync,
             assume_in_transaction,
+            no_assume_in_transaction,
+            assume_pg_version,
+            target_database.as_deref(),
             OutputMode::from_flags(json, markdown, interactive, report_dir),
             cli.no_color,
         ),
@@ -320,6 +350,9 @@ fn run() -> Result<()> {
             encrypted_cache,
             no_auto_sync,
             assume_in_transaction,
+            no_assume_in_transaction,
+            assume_pg_version,
+            target_database,
             json,
             markdown,
             interactive,
@@ -334,6 +367,9 @@ fn run() -> Result<()> {
             encrypted_cache,
             no_auto_sync,
             assume_in_transaction,
+            no_assume_in_transaction,
+            assume_pg_version,
+            target_database.as_deref(),
             OutputMode::from_flags(json, markdown, interactive, report_dir),
             cli.no_color,
         ),
@@ -478,9 +514,13 @@ fn run_lint(
     encrypted_cache: bool,
     no_auto_sync: bool,
     assume_in_transaction: bool,
+    no_assume_in_transaction: bool,
+    assume_pg_version: Option<u32>,
+    target_database: Option<&str>,
     output_mode: OutputMode,
     no_color: bool,
 ) -> Result<()> {
+    validate_chain_file_path(file, false)?;
     let sql = fs::read_to_string(file)
         .with_context(|| format!("Failed to read migration file: {}", file.display()))?;
     let mut config = load_config(config_path)?;
@@ -489,6 +529,14 @@ fn run_lint(
     }
     if assume_in_transaction {
         config = config.with_assume_in_transaction(true);
+    } else if no_assume_in_transaction {
+        config = config.with_assume_in_transaction(false);
+    }
+    if let Some(version) = assume_pg_version {
+        config = config.with_assumed_postgres_version(version);
+    }
+    if let Some(database) = target_database {
+        config = config.with_target_database(database);
     }
     let PreparedCache {
         baseline,
@@ -654,6 +702,9 @@ fn run_lint_chain(
     encrypted_cache: bool,
     no_auto_sync: bool,
     assume_in_transaction: bool,
+    no_assume_in_transaction: bool,
+    assume_pg_version: Option<u32>,
+    target_database: Option<&str>,
     output_mode: OutputMode,
     no_color: bool,
 ) -> Result<()> {
@@ -673,6 +724,14 @@ fn run_lint_chain(
     }
     if assume_in_transaction {
         config = config.with_assume_in_transaction(true);
+    } else if no_assume_in_transaction {
+        config = config.with_assume_in_transaction(false);
+    }
+    if let Some(version) = assume_pg_version {
+        config = config.with_assumed_postgres_version(version);
+    }
+    if let Some(database) = target_database {
+        config = config.with_target_database(database);
     }
     let PreparedCache {
         baseline,
@@ -911,9 +970,11 @@ fn prepare_cache(
             Ok(_) => Baseline::load(cache, config).map_err(anyhow::Error::new)?,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
                 if config.cache_encryption() {
-                    let raw_key = std::env::var("SAFE_MIGRATE_CACHE_KEY").with_context(|| {
-                        "SAFE_MIGRATE_CACHE_KEY must contain a 64-character hexadecimal key when cache_encryption is enabled"
-                    })?;
+                    let raw_key = zeroize::Zeroizing::new(
+                        std::env::var("SAFE_MIGRATE_CACHE_KEY").with_context(|| {
+                            "SAFE_MIGRATE_CACHE_KEY must contain a 64-character hexadecimal key when cache_encryption is enabled"
+                        })?,
+                    );
                     let _ = api::CacheKey::from_hex(&raw_key).map_err(anyhow::Error::new)?;
                 }
                 eprintln!("[ INFO ] No cache found. Running with default worst-case assumptions.");

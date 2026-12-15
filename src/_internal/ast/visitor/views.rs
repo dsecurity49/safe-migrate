@@ -1948,7 +1948,7 @@ impl AstVisitor {
             let text = n.text().to_string();
             let upper = text.to_uppercase();
             let is_quoted = n.is_quoted();
-            let clean_text = Self::identifier_from_token(&text).text;
+            let clean_text = Self::resolve_identifier_token(&text);
 
             if !is_quoted && keywords.contains(&upper.as_str()) {
                 continue;

@@ -11,6 +11,8 @@ pub(crate) fn live_database_test_lock() -> LiveDatabaseGuard {
 
 #[path = "../tests/aborted_transaction_and_not_null_check_guards.rs"]
 mod aborted_transaction_and_not_null_check_guards;
+#[path = "../tests/ast_suppression_and_lock_hardening.rs"]
+mod ast_suppression_and_lock_hardening;
 #[path = "../tests/baseline_stats_and_cascade_guards.rs"]
 mod baseline_stats_and_cascade_guards;
 #[path = "../tests/cascade_and_alter_table_semantics.rs"]

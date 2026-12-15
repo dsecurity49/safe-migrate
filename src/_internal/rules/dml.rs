@@ -415,7 +415,7 @@ fn histogram_cdf(
             if target_num <= nums[0] {
                 return Some(0.0);
             }
-            if target_num >= *nums.last().unwrap() {
+            if target_num >= *nums.last()? {
                 return Some(1.0);
             }
             for i in 0..nums.len() - 1 {
@@ -444,7 +444,7 @@ fn histogram_cdf(
                 if target_us <= ts[0] {
                     return Some(0.0);
                 }
-                if target_us >= *ts.last().unwrap() {
+                if target_us >= *ts.last()? {
                     return Some(1.0);
                 }
                 for i in 0..ts.len() - 1 {
@@ -467,9 +467,7 @@ fn histogram_cdf(
     if compare_stat_value_for_col(state, col, val, &bounds[0])? != std::cmp::Ordering::Greater {
         return Some(0.0);
     }
-    if compare_stat_value_for_col(state, col, val, bounds.last().unwrap())?
-        != std::cmp::Ordering::Less
-    {
+    if compare_stat_value_for_col(state, col, val, bounds.last()?)? != std::cmp::Ordering::Less {
         return Some(1.0);
     }
     for i in 0..bounds.len() - 1 {
@@ -1098,7 +1096,7 @@ fn estimate_predicate_selectivity(
                 }
                 if let Some(ref_cols) = expr.referenced_columns() {
                     if ref_cols.len() == 1 {
-                        let col_name = column_ref_tail(ref_cols.iter().next().unwrap());
+                        let col_name = column_ref_tail(ref_cols.iter().next()?);
                         let col = rel.get_column(col_name)?;
                         let null_frac = if !col.is_nullable {
                             0.0

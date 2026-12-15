@@ -1276,6 +1276,8 @@ fn current_cache_rejects_trigger_in_a_different_schema_than_table() {
         row_level: true,
         parent_trigger_id: None,
         enabled_mode: TriggerEnableMode::Origin,
+        update_of_columns: Vec::new(),
+        when_columns: Vec::new(),
     });
 
     let error = DbCacheVersioned::current(cache).into_cache().unwrap_err();

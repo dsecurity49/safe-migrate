@@ -30,7 +30,15 @@ impl AstVisitor {
         if let Some(value) = role_ref.role_ref_value() {
             match value {
                 squawk_syntax::ast::RoleRefValue::RoleNameRef(r) => {
-                    if let Some(token) = r.ident_token() {
+                    if let Some(token) = r.ident_token().or_else(|| {
+                        r.syntax()
+                            .descendants_with_tokens()
+                            .filter_map(|x| x.into_token())
+                            .find(|t| {
+                                t.kind() != SyntaxKind::WHITESPACE
+                                    && t.kind() != SyntaxKind::COMMENT
+                            })
+                    }) {
                         return crate::_internal::analysis::facts::RoleFact::Named {
                             name: Self::resolve_identifier_token(token.text()),
                             via_legacy_group_syntax,
@@ -52,7 +60,11 @@ impl AstVisitor {
             .syntax()
             .descendants_with_tokens()
             .filter_map(|x| x.into_token())
-            .find(|t| t.kind() != SyntaxKind::WHITESPACE && t.kind() != SyntaxKind::COMMENT)
+            .find(|t| {
+                t.kind() != SyntaxKind::WHITESPACE
+                    && t.kind() != SyntaxKind::COMMENT
+                    && t.kind() != SyntaxKind::GROUP_KW
+            })
         {
             let name = Self::resolve_identifier_token(token.text());
             return crate::_internal::analysis::facts::RoleFact::Named {

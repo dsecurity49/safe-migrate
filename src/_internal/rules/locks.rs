@@ -552,7 +552,11 @@ fn predict_locks(
                 object_kind: ObjectKind::MaterializedView,
                 object_name: refresh.id.to_string(),
                 operation: "Refreshing a materialized view without CONCURRENTLY",
-                work: LockWork::MetadataOnly,
+                work: if refresh.with_no_data {
+                    LockWork::MetadataOnly
+                } else {
+                    LockWork::TableRewrite
+                },
                 targets: vec![LockTarget {
                     relation: refresh.id.clone(),
                     mode: LockModeFact::AccessExclusive,
@@ -896,6 +900,7 @@ fn predict_alter_table(
                 targets: vec![subject_target(LockModeFact::AccessExclusive)],
             }]
         }
+        // Rewrite cost is reported by TypeChangeRewriteRule; keep lock-risk focused on lock mode.
         AlterTableActionMutation::SetType { .. } => vec![LockPrediction {
             object_kind: ObjectKind::Table,
             object_name: subject.to_string(),
@@ -936,7 +941,7 @@ fn predict_alter_table(
                 object_kind: ObjectKind::Table,
                 object_name: subject.to_string(),
                 operation: "Attaching a partition",
-                work: LockWork::MetadataOnly,
+                work: LockWork::TableScan,
                 targets,
             }]
         }
