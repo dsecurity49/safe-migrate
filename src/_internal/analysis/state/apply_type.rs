@@ -363,6 +363,7 @@ impl AnalysisState {
                     owner: None,
                     dependent_extensions: std::collections::BTreeSet::new(),
                     support_function: None,
+                    config: Vec::new(),
                 }
             };
 

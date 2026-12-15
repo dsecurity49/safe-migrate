@@ -540,46 +540,112 @@ impl SecurityDefinerWithoutSearchPathRule {
         is_definer
     }
 
-    fn sets_search_path(options: &[crate::_internal::analysis::facts::FuncOptionFact]) -> bool {
-        let mut has_search_path = false;
-        for opt in options {
-            match opt {
-                crate::_internal::analysis::facts::FuncOptionFact::Set {
-                    name, is_default, ..
-                } if name.eq_ignore_ascii_case("search_path") => {
-                    has_search_path = !*is_default;
-                }
-                crate::_internal::analysis::facts::FuncOptionFact::Reset(name)
-                    if name.eq_ignore_ascii_case("search_path")
-                        || name.eq_ignore_ascii_case("all") =>
-                {
-                    has_search_path = false;
-                }
-                _ => {}
+    fn is_safe_pinned_search_path(raw: &str) -> bool {
+        let trimmed = raw.trim().trim_matches('\'').trim();
+        if trimmed.is_empty() || trimmed == r#""""# {
+            return true;
+        }
+        for entry in trimmed.split(',') {
+            let schema = entry
+                .trim()
+                .trim_matches('"')
+                .trim_matches('\'')
+                .trim()
+                .to_ascii_lowercase();
+            if schema == "public" || schema == "$user" {
+                return false;
             }
         }
-        has_search_path
+        true
     }
 
-    fn unpins_search_path(options: &[crate::_internal::analysis::facts::FuncOptionFact]) -> bool {
-        let mut unpinned = false;
+    fn sets_safe_search_path(
+        options: &[crate::_internal::analysis::facts::FuncOptionFact],
+    ) -> bool {
+        let mut safe_search_path = false;
         for opt in options {
             match opt {
                 crate::_internal::analysis::facts::FuncOptionFact::Set {
-                    name, is_default, ..
+                    name,
+                    value,
+                    from_current_or_default,
+                    is_default,
                 } if name.eq_ignore_ascii_case("search_path") => {
-                    unpinned = *is_default;
+                    safe_search_path = !*is_default
+                        && !*from_current_or_default
+                        && value
+                            .as_deref()
+                            .is_some_and(Self::is_safe_pinned_search_path);
                 }
                 crate::_internal::analysis::facts::FuncOptionFact::Reset(name)
                     if name.eq_ignore_ascii_case("search_path")
                         || name.eq_ignore_ascii_case("all") =>
                 {
-                    unpinned = true;
+                    safe_search_path = false;
                 }
                 _ => {}
             }
         }
-        unpinned
+        safe_search_path
+    }
+
+    fn modifies_search_path(options: &[crate::_internal::analysis::facts::FuncOptionFact]) -> bool {
+        options.iter().any(|opt| match opt {
+            crate::_internal::analysis::facts::FuncOptionFact::Set { name, .. } => {
+                name.eq_ignore_ascii_case("search_path")
+            }
+            crate::_internal::analysis::facts::FuncOptionFact::Reset(name) => {
+                name.eq_ignore_ascii_case("search_path") || name.eq_ignore_ascii_case("all")
+            }
+            _ => false,
+        })
+    }
+
+    fn evaluate_alter_routine_options(
+        &self,
+        context: &RuleContext<'_>,
+        id: &crate::_internal::ast::identifiers::ObjectId,
+        options: &[crate::_internal::analysis::facts::FuncOptionFact],
+        stmt_label: &str,
+        fallback_kind: ObjectKind,
+    ) -> Vec<Violation> {
+        let func = match context.state().local.functions.get(id) {
+            Some(crate::_internal::model::function::FunctionOverlay::Present(f)) => Some(f),
+            _ => None,
+        };
+        let is_definer_now = func.is_some_and(|f| {
+            f.security == crate::_internal::model::function::SecurityMode::Definer
+        });
+        let has_safe_pin_now = func
+            .and_then(|f| f.search_path_config())
+            .is_some_and(Self::is_safe_pinned_search_path);
+        let touches_security_or_path =
+            Self::has_security_definer(options) || Self::modifies_search_path(options);
+
+        if is_definer_now && touches_security_or_path && !has_safe_pin_now {
+            let object_kind = match func.map(|f| f.routine_kind) {
+                Some(crate::_internal::model::function::RoutineKind::Procedure) => {
+                    ObjectKind::Procedure
+                }
+                Some(_) => ObjectKind::Function,
+                None => fallback_kind,
+            };
+            return vec![Violation {
+                source_range: None,
+                rule_id: self.id(),
+                object_kind,
+                object_name: id.to_string(),
+                tier: self.default_tier(),
+                reason: format!(
+                    "{stmt_label} leaves SECURITY DEFINER routine '{}' without a safe pinned SET search_path",
+                    id
+                ),
+                recipe: self.recipe(),
+                dedup_key: None,
+                sql: None,
+            }];
+        }
+        Vec::new()
     }
 }
 
@@ -602,7 +668,9 @@ impl Rule for SecurityDefinerWithoutSearchPathRule {
         }
         match context.mutation() {
             Mutation::CreateFunction(f) => {
-                if Self::has_security_definer(&f.options) && !Self::sets_search_path(&f.options) {
+                if Self::has_security_definer(&f.options)
+                    && !Self::sets_safe_search_path(&f.options)
+                {
                     return vec![Violation {
                         source_range: None,
                         rule_id: self.id(),
@@ -610,7 +678,7 @@ impl Rule for SecurityDefinerWithoutSearchPathRule {
                         object_name: f.id.to_string(),
                         tier: self.default_tier(),
                         reason: format!(
-                            "SECURITY DEFINER routine '{}' does not pin SET search_path, allowing callers to hijack unqualified object resolution",
+                            "SECURITY DEFINER routine '{}' does not pin a safe SET search_path, allowing callers to hijack unqualified object resolution",
                             f.id
                         ),
                         recipe: self.recipe(),
@@ -620,15 +688,17 @@ impl Rule for SecurityDefinerWithoutSearchPathRule {
                 }
             }
             Mutation::CreateProcedure(p) => {
-                if Self::has_security_definer(&p.options) && !Self::sets_search_path(&p.options) {
+                if Self::has_security_definer(&p.options)
+                    && !Self::sets_safe_search_path(&p.options)
+                {
                     return vec![Violation {
                         source_range: None,
                         rule_id: self.id(),
-                        object_kind: ObjectKind::Function,
+                        object_kind: ObjectKind::Procedure,
                         object_name: p.id.to_string(),
                         tier: self.default_tier(),
                         reason: format!(
-                            "SECURITY DEFINER routine '{}' does not pin SET search_path, allowing callers to hijack unqualified object resolution",
+                            "SECURITY DEFINER routine '{}' does not pin a safe SET search_path, allowing callers to hijack unqualified object resolution",
                             p.id
                         ),
                         recipe: self.recipe(),
@@ -642,31 +712,13 @@ impl Rule for SecurityDefinerWithoutSearchPathRule {
                     options,
                 ) = &f.action
                 {
-                    let is_definer_now = matches!(
-                        context.state().local.functions.get(&f.id),
-                        Some(crate::_internal::model::function::FunctionOverlay::Present(func))
-                            if func.security == crate::_internal::model::function::SecurityMode::Definer
+                    return self.evaluate_alter_routine_options(
+                        context,
+                        &f.id,
+                        options,
+                        "ALTER FUNCTION",
+                        ObjectKind::Function,
                     );
-                    let switched_to_definer =
-                        Self::has_security_definer(options) && !Self::sets_search_path(options);
-                    let unpinned_existing_definer =
-                        is_definer_now && Self::unpins_search_path(options);
-                    if switched_to_definer || unpinned_existing_definer {
-                        return vec![Violation {
-                            source_range: None,
-                            rule_id: self.id(),
-                            object_kind: ObjectKind::Function,
-                            object_name: f.id.to_string(),
-                            tier: self.default_tier(),
-                            reason: format!(
-                                "ALTER FUNCTION leaves SECURITY DEFINER routine '{}' without a pinned SET search_path",
-                                f.id
-                            ),
-                            recipe: self.recipe(),
-                            dedup_key: None,
-                            sql: None,
-                        }];
-                    }
                 }
             }
             Mutation::AlterProcedure(p) => {
@@ -674,31 +726,27 @@ impl Rule for SecurityDefinerWithoutSearchPathRule {
                     options,
                 ) = &p.action
                 {
-                    let is_definer_now = matches!(
-                        context.state().local.functions.get(&p.id),
-                        Some(crate::_internal::model::function::FunctionOverlay::Present(func))
-                            if func.security == crate::_internal::model::function::SecurityMode::Definer
+                    return self.evaluate_alter_routine_options(
+                        context,
+                        &p.id,
+                        options,
+                        "ALTER PROCEDURE",
+                        ObjectKind::Procedure,
                     );
-                    let switched_to_definer =
-                        Self::has_security_definer(options) && !Self::sets_search_path(options);
-                    let unpinned_existing_definer =
-                        is_definer_now && Self::unpins_search_path(options);
-                    if switched_to_definer || unpinned_existing_definer {
-                        return vec![Violation {
-                            source_range: None,
-                            rule_id: self.id(),
-                            object_kind: ObjectKind::Function,
-                            object_name: p.id.to_string(),
-                            tier: self.default_tier(),
-                            reason: format!(
-                                "ALTER PROCEDURE leaves SECURITY DEFINER routine '{}' without a pinned SET search_path",
-                                p.id
-                            ),
-                            recipe: self.recipe(),
-                            dedup_key: None,
-                            sql: None,
-                        }];
-                    }
+                }
+            }
+            Mutation::AlterRoutine(r) => {
+                if let crate::_internal::analysis::facts::AlterFunctionAction::OptionsChange(
+                    options,
+                ) = &r.action
+                {
+                    return self.evaluate_alter_routine_options(
+                        context,
+                        &r.id,
+                        options,
+                        "ALTER ROUTINE",
+                        ObjectKind::Function,
+                    );
                 }
             }
             _ => {}

@@ -416,6 +416,7 @@ impl AnalysisState {
                     }),
                 dependent_extensions: std::collections::BTreeSet::new(),
                 support_function: None,
+                config: Vec::new(),
             }),
         );
         self.record_aggregate_dependencies(aggregate, resolved_finalfunc_id.as_ref());

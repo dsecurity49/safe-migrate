@@ -42,6 +42,7 @@ pub(super) fn load_routines(
             END AS aggregate_direct_count,
             l.lanname AS language,
             p.prosecdef AS security_definer,
+            COALESCE(p.proconfig, ARRAY[]::text[]) AS proconfig,
             owner_ns.nspname AS internal_owner_schema,
             owner_t.typname AS internal_owner_name,
             pg_catalog.pg_get_userbyid(p.proowner) AS owner_name,
@@ -214,6 +215,9 @@ pub(super) fn load_routines(
                         .max(0) as u32,
                     volatility,
                     language: row.try_get("language").context("routine language")?,
+                    config: row
+                        .try_get::<_, Vec<String>>("proconfig")
+                        .context("routine proconfig")?,
                     security: if security_definer {
                         crate::_internal::model::function::SecurityMode::Definer
                     } else {

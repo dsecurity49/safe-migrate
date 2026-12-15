@@ -766,3 +766,10 @@ fn load_relations_pg_stats_lateral_query_handles_classic_inheritance() {
         "load_relations must deterministically pick one pg_stats row via LIMIT 1"
     );
 }
+
+#[test]
+fn parse_pg_array_text_respects_custom_type_delimiter() {
+    let raw = "{(2,2),(1,1);(4,4),(3,3)}";
+    let elems = super::load_relations::parse_pg_array_text_with_delim(raw, ';');
+    assert_eq!(elems, vec!["(2,2),(1,1)", "(4,4),(3,3)"]);
+}

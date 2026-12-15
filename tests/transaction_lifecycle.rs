@@ -60,23 +60,23 @@ mod transaction_lifecycle_tests {
     }
 
     #[test]
-    fn concurrent_materialized_view_refresh_is_reported_inside_transaction() {
+    fn concurrent_materialized_view_refresh_is_allowed_inside_transaction() {
         let engine = setup_engine();
         let mut state = setup_state();
 
         let violations = engine
             .analyze(
-                "CREATE MATERIALIZED VIEW users_mv AS SELECT 1 AS id; BEGIN; REFRESH MATERIALIZED VIEW CONCURRENTLY users_mv; ROLLBACK;",
+                "CREATE MATERIALIZED VIEW users_mv AS SELECT 1 AS id; CREATE UNIQUE INDEX users_mv_id_idx ON users_mv (id); BEGIN; REFRESH MATERIALIZED VIEW CONCURRENTLY users_mv; COMMIT;",
                 &mut state,
             )
             .unwrap();
 
-        assert!(violations.iter().any(|violation| {
-            violation.rule_id == "concurrent-in-transaction"
-                && violation
-                    .reason
-                    .contains("REFRESH MATERIALIZED VIEW CONCURRENTLY")
-        }));
+        assert!(
+            !violations
+                .iter()
+                .any(|violation| violation.rule_id == "concurrent-in-transaction"),
+            "PostgreSQL allows REFRESH MATERIALIZED VIEW CONCURRENTLY inside a transaction block: {violations:?}"
+        );
         assert!(state.local.transactions.is_empty());
     }
 

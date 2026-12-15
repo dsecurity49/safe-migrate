@@ -200,6 +200,7 @@ pub(super) fn load_relations_and_columns(
             NULLIF(a.attidentity::text, '') AS identity_generation,
             s.null_frac::real AS stat_null_frac,
             s.n_distinct::real AS stat_n_distinct,
+            column_type.typdelim::text AS type_delim,
             s.most_common_vals::text AS stat_mcv_vals,
             s.most_common_freqs AS stat_mcv_freqs,
             s.histogram_bounds::text AS stat_histogram_bounds
@@ -351,10 +352,15 @@ pub(super) fn load_relations_and_columns(
         let n_distinct: Option<f32> = row
             .try_get("stat_n_distinct")
             .context("column stat_n_distinct")?;
+        let type_delim: char = row
+            .try_get::<_, Option<String>>("type_delim")
+            .context("column type_delim")?
+            .and_then(|s| s.chars().next())
+            .unwrap_or(',');
         let mcv_vals = row
             .try_get::<_, Option<String>>("stat_mcv_vals")
             .context("column stat_mcv_vals")?
-            .map(|raw| parse_pg_array_text(&raw))
+            .map(|raw| parse_pg_array_text_with_delim(&raw, type_delim))
             .unwrap_or_default();
         let mcv_freqs: Vec<f32> = row
             .try_get::<_, Option<Vec<f32>>>("stat_mcv_freqs")
@@ -363,7 +369,7 @@ pub(super) fn load_relations_and_columns(
         let histogram_bounds = row
             .try_get::<_, Option<String>>("stat_histogram_bounds")
             .context("column stat_histogram_bounds")?
-            .map(|raw| parse_pg_array_text(&raw))
+            .map(|raw| parse_pg_array_text_with_delim(&raw, type_delim))
             .unwrap_or_default();
         let mut col_stats = crate::_internal::model::column::ColumnStatsCache {
             null_frac,
@@ -887,7 +893,13 @@ pub(super) fn load_inheritances(
 }
 
 /// Parse a PostgreSQL text-formatted array literal (`{1,2,3}`, `[0:2]={a,b}`, or `{"a,b","c\"d"}`) into element strings.
+#[allow(dead_code)]
 pub(crate) fn parse_pg_array_text(raw: &str) -> Vec<String> {
+    parse_pg_array_text_with_delim(raw, ',')
+}
+
+/// Parse a PostgreSQL text-formatted array literal using `pg_type.typdelim` (`;` for `box`, `,` for most types).
+pub(crate) fn parse_pg_array_text_with_delim(raw: &str, delim: char) -> Vec<String> {
     let mut trimmed = raw.trim();
     if trimmed.starts_with('[')
         && let Some(eq_brace) = trimmed.find("]={")
@@ -902,9 +914,9 @@ pub(crate) fn parse_pg_array_text(raw: &str) -> Vec<String> {
     }
     let mut out = Vec::new();
     let mut chars = inner.chars().peekable();
-    let mut trailing_comma = false;
+    let mut trailing_delim = false;
     while chars.peek().is_some() {
-        trailing_comma = false;
+        trailing_delim = false;
         if chars.peek() == Some(&'"') {
             chars.next();
             let mut item = String::new();
@@ -920,16 +932,16 @@ pub(crate) fn parse_pg_array_text(raw: &str) -> Vec<String> {
                 }
             }
             out.push(item);
-            if chars.peek() == Some(&',') {
+            if chars.peek() == Some(&delim) {
                 chars.next();
-                trailing_comma = true;
+                trailing_delim = true;
             }
         } else {
             let mut item = String::new();
             while let Some(&c) = chars.peek() {
-                if c == ',' {
+                if c == delim {
                     chars.next();
-                    trailing_comma = true;
+                    trailing_delim = true;
                     break;
                 }
                 item.push(c);
@@ -938,7 +950,7 @@ pub(crate) fn parse_pg_array_text(raw: &str) -> Vec<String> {
             out.push(item);
         }
     }
-    if trailing_comma {
+    if trailing_delim {
         out.push(String::new());
     }
     out

@@ -1037,48 +1037,51 @@ impl AnalysisState {
             }
         };
         let parameters = Self::routine_parameters(&function.params, function.return_type.as_ref());
-        self.local.functions.insert(
-            function.id.clone(),
-            FunctionOverlay::Present(FunctionState {
-                id: function.id.clone(),
-                internal_type_owner,
-                routine_kind,
-                arg_types: parameters
-                    .iter()
-                    .filter(|parameter| parameter.mode.is_input())
-                    .map(|parameter| parameter.ty.clone())
-                    .collect(),
-                arg_type_ids: parameters
-                    .iter()
-                    .filter(|parameter| parameter.mode.is_input())
-                    .map(|parameter| self.resolve_type_reference(&parameter.ty))
-                    .collect(),
-                return_type: Self::render_routine_return_type(function.return_type.as_ref()),
-                return_type_id: function.return_type.as_ref().and_then(|return_type| {
-                    match return_type {
-                        RetTypeFact::Scalar { ty, .. } => self.resolve_type_reference(ty),
-                        RetTypeFact::Table(_) => None,
-                    }
-                }),
-                returns_set: Self::routine_declares_setof(function.return_type.as_ref()),
-                parameters,
-                default_count: Self::routine_default_count(
-                    &function.params,
-                    function.return_type.as_ref(),
-                ),
-                volatility,
-                language,
-                security,
-                aggregate: None,
-                owner: existing_owner.unwrap_or_else(|| {
-                    self.local
-                        .current_role_known
-                        .then(|| ObjectId::new("", &self.local.current_role))
-                }),
-                dependent_extensions: std::collections::BTreeSet::new(),
-                support_function: support_functions.last().cloned(),
+        let session_search_path = self.local.search_path_template.join(", ");
+        let mut func_state = FunctionState {
+            id: function.id.clone(),
+            internal_type_owner,
+            routine_kind,
+            arg_types: parameters
+                .iter()
+                .filter(|parameter| parameter.mode.is_input())
+                .map(|parameter| parameter.ty.clone())
+                .collect(),
+            arg_type_ids: parameters
+                .iter()
+                .filter(|parameter| parameter.mode.is_input())
+                .map(|parameter| self.resolve_type_reference(&parameter.ty))
+                .collect(),
+            return_type: Self::render_routine_return_type(function.return_type.as_ref()),
+            return_type_id: function.return_type.as_ref().and_then(
+                |return_type| match return_type {
+                    RetTypeFact::Scalar { ty, .. } => self.resolve_type_reference(ty),
+                    RetTypeFact::Table(_) => None,
+                },
+            ),
+            returns_set: Self::routine_declares_setof(function.return_type.as_ref()),
+            parameters,
+            default_count: Self::routine_default_count(
+                &function.params,
+                function.return_type.as_ref(),
+            ),
+            volatility,
+            language,
+            security,
+            aggregate: None,
+            owner: existing_owner.unwrap_or_else(|| {
+                self.local
+                    .current_role_known
+                    .then(|| ObjectId::new("", &self.local.current_role))
             }),
-        );
+            dependent_extensions: std::collections::BTreeSet::new(),
+            support_function: support_functions.last().cloned(),
+            config: Vec::new(),
+        };
+        func_state.apply_config_options(&function.options, &session_search_path);
+        self.local
+            .functions
+            .insert(function.id.clone(), FunctionOverlay::Present(func_state));
         self.record_routine_body_dependencies(&function.id, &function.body_dependencies);
         for support_id in support_functions {
             self.local.graph.add_edge(DependencyEdge::new(
@@ -1154,6 +1157,7 @@ impl AnalysisState {
                         Err(result) => return result,
                     };
                 self.snapshot_function(&function.id);
+                let session_search_path = self.local.search_path_template.join(", ");
                 if let Some(FunctionOverlay::Present(existing)) =
                     self.local.functions.get_mut(&function.id)
                 {
@@ -1169,11 +1173,6 @@ impl AnalysisState {
                             FuncOptionFact::Language(language) => {
                                 existing.language = language.clone();
                             }
-                            // `SECURITY DEFINER` is stored so the state stays
-                            // faithful to the definition, but no rule reads it:
-                            // privilege escalation is a runtime property, not a
-                            // schema transition, so there is nothing to
-                            // conclude from it during analysis.
                             FuncOptionFact::Security(security) => {
                                 existing.security = match security {
                                     SecurityKind::Invoker => SecurityMode::Invoker,
@@ -1183,6 +1182,7 @@ impl AnalysisState {
                             _ => {}
                         }
                     }
+                    existing.apply_config_options(options, &session_search_path);
                 }
                 if options
                     .iter()
@@ -1827,57 +1827,60 @@ impl AnalysisState {
         let procedure_declares_outputs = procedure_parameters
             .iter()
             .any(|parameter| parameter.mode.is_output());
-        self.local.functions.insert(
-            procedure.id.clone(),
-            FunctionOverlay::Present(FunctionState {
-                id: procedure.id.clone(),
-                // PostgreSQL only auto-creates range constructors, never a
-                // procedure or aggregate, so neither can be type-owned.
-                internal_type_owner: None,
-                routine_kind: RoutineKind::Procedure,
-                arg_types: procedure_parameters
-                    .iter()
-                    .filter(|parameter| parameter.mode.is_input())
-                    .map(|parameter| parameter.ty.clone())
-                    .collect(),
-                arg_type_ids: procedure_parameters
-                    .iter()
-                    .filter(|parameter| parameter.mode.is_input())
-                    .map(|parameter| self.resolve_type_reference(&parameter.ty))
-                    .collect(),
-                // `prorettype` is `void` unless the procedure declares output
-                // parameters, which PostgreSQL records as `record`.
-                return_type: if procedure_declares_outputs {
-                    "record"
-                } else {
-                    "void"
-                }
-                .to_string(),
-                return_type_id: None,
-                returns_set: false,
-                parameters: procedure_parameters,
-                default_count: Self::routine_default_count(&procedure.params, None),
-                volatility,
-                language,
-                security,
-                aggregate: None,
-                owner: self
-                    .local
-                    .functions
-                    .get(&procedure.id)
-                    .and_then(|overlay| match overlay {
-                        FunctionOverlay::Present(existing) => Some(existing.owner.clone()),
-                        FunctionOverlay::Dropped => None,
-                    })
-                    .unwrap_or_else(|| {
-                        self.local
-                            .current_role_known
-                            .then(|| ObjectId::new("", &self.local.current_role))
-                    }),
-                dependent_extensions: std::collections::BTreeSet::new(),
-                support_function: None,
-            }),
-        );
+        let session_search_path = self.local.search_path_template.join(", ");
+        let mut proc_state = FunctionState {
+            id: procedure.id.clone(),
+            // PostgreSQL only auto-creates range constructors, never a
+            // procedure or aggregate, so neither can be type-owned.
+            internal_type_owner: None,
+            routine_kind: RoutineKind::Procedure,
+            arg_types: procedure_parameters
+                .iter()
+                .filter(|parameter| parameter.mode.is_input())
+                .map(|parameter| parameter.ty.clone())
+                .collect(),
+            arg_type_ids: procedure_parameters
+                .iter()
+                .filter(|parameter| parameter.mode.is_input())
+                .map(|parameter| self.resolve_type_reference(&parameter.ty))
+                .collect(),
+            // `prorettype` is `void` unless the procedure declares output
+            // parameters, which PostgreSQL records as `record`.
+            return_type: if procedure_declares_outputs {
+                "record"
+            } else {
+                "void"
+            }
+            .to_string(),
+            return_type_id: None,
+            returns_set: false,
+            parameters: procedure_parameters,
+            default_count: Self::routine_default_count(&procedure.params, None),
+            volatility,
+            language,
+            security,
+            aggregate: None,
+            owner: self
+                .local
+                .functions
+                .get(&procedure.id)
+                .and_then(|overlay| match overlay {
+                    FunctionOverlay::Present(existing) => Some(existing.owner.clone()),
+                    FunctionOverlay::Dropped => None,
+                })
+                .unwrap_or_else(|| {
+                    self.local
+                        .current_role_known
+                        .then(|| ObjectId::new("", &self.local.current_role))
+                }),
+            dependent_extensions: std::collections::BTreeSet::new(),
+            support_function: None,
+            config: Vec::new(),
+        };
+        proc_state.apply_config_options(&procedure.options, &session_search_path);
+        self.local
+            .functions
+            .insert(procedure.id.clone(), FunctionOverlay::Present(proc_state));
         self.record_routine_body_dependencies(&procedure.id, &procedure.body_dependencies);
         MutationResult::Applied
     }
@@ -1947,6 +1950,7 @@ impl AnalysisState {
                     return result;
                 }
                 self.snapshot_function(&procedure.id);
+                let session_search_path = self.local.search_path_template.join(", ");
                 if let Some(FunctionOverlay::Present(existing)) =
                     self.local.functions.get_mut(&procedure.id)
                 {
@@ -1964,6 +1968,7 @@ impl AnalysisState {
                             _ => {}
                         }
                     }
+                    existing.apply_config_options(options, &session_search_path);
                 }
                 if options.iter().any(Self::function_option_unmodeled) {
                     self.taint(EvidenceCode::UnsupportedSemantics, EvidenceScope::Chain);

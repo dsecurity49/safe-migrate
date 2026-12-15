@@ -261,7 +261,7 @@ pub(super) fn load_generated_column_dependencies(
          AND source_a.attnum <> a.attnum
         WHERE a.attnum > 0
           AND NOT a.attisdropped
-          AND a.attgenerated = 's'
+          AND a.attgenerated IN ('s', 'v')
           AND c.relkind IN ('r', 'p', 'f')
           AND n.nspname NOT IN ('pg_catalog', 'information_schema')
           {schema_filter_with_fk}

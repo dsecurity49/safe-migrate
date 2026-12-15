@@ -4,9 +4,7 @@
 //! be dropped, reordered, or change type/typmod), view reloptions (`security_barrier`, `security_invoker`,
 //! `check_option`), and `REFRESH MATERIALIZED VIEW CONCURRENTLY` unique-index requirements.
 
-use super::{
-    AnalysisState, CascadeResult, ConflictKind, MutationResult, ObjectLookup, RelationOverlay,
-};
+use super::{AnalysisState, CascadeResult, MutationResult, ObjectLookup, RelationOverlay};
 use crate::_internal::analysis::evidence::{EvidenceCode, EvidenceScope};
 use crate::_internal::analysis::graph::{DependencyEdge, DependencyKind};
 use crate::_internal::analysis::mutations::{
@@ -1021,15 +1019,13 @@ impl AnalysisState {
         MutationResult::Applied
     }
 
-    /// Refresh a materialized view, enforcing `CONCURRENTLY`'s transaction,
-    /// populated-state, and usable-unique-index preconditions.
+    /// Refresh a materialized view, enforcing `CONCURRENTLY`'s populated-state
+    /// and usable-unique-index preconditions (PostgreSQL permits `CONCURRENTLY`
+    /// inside an explicit transaction block).
     pub(super) fn apply_refresh_materialized_view(
         &mut self,
         refresh: &RefreshMaterializedViewMutation,
     ) -> MutationResult {
-        if refresh.concurrently && self.in_transaction() {
-            return MutationResult::Conflict(ConflictKind::ConcurrentInTransaction);
-        }
         match self.relation_lookup(&refresh.id, |kind| *kind == RelationKind::MaterializedView) {
             RelationLookup::Present => {
                 if refresh.concurrently {

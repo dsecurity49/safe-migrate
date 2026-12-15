@@ -1505,6 +1505,7 @@ fn range_type_routine_and_opclass_references_hydrate_from_baseline_cache() {
             owner: None,
             dependent_extensions: std::collections::BTreeSet::new(),
             support_function: None,
+            config: Vec::new(),
         },
     );
 

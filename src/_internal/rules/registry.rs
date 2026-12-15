@@ -498,6 +498,10 @@ const SECONDARY_RULES: &[SecondaryRule] = &[
         id: "destructive-object-drop",
         title: "Destructive object or constraint drop",
     },
+    SecondaryRule {
+        id: "indexed-collation-rebuild",
+        title: "Indexed collation rebuild",
+    },
 ];
 
 /// The user-facing title of any rule id a report may carry.

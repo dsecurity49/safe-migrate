@@ -2451,3 +2451,87 @@ fn adversarial_zstd_trailing_bytes_and_decompression_limit_fail_closed() {
         "zstd payload exceeding 256 MiB must fail closed, got: {err}"
     );
 }
+
+#[test]
+fn validate_semantics_allows_foreign_table_check_and_not_null_constraints() {
+    let mut cache = synced_cache();
+    let ft_id = ObjectId::new("public", "remote_events");
+    let mut rel = table(ft_id.clone(), &["id"]);
+    rel.kind = RelationKind::ForeignTable;
+    cache.relations.insert(ft_id.clone(), rel);
+    cache.constraints.push(ConstraintState {
+        table_id: ft_id.clone(),
+        name: "remote_events_id_check".to_string(),
+        kind: ConstraintKind::Check,
+        validated: true,
+        enforced: true,
+        definition: Some("CHECK ((id > 0))".to_string()),
+        backing_index: None,
+    });
+    cache.constraints.push(ConstraintState {
+        table_id: ft_id,
+        name: "remote_events_id_not_null".to_string(),
+        kind: ConstraintKind::NotNull,
+        validated: true,
+        enforced: true,
+        definition: None,
+        backing_index: None,
+    });
+    assert!(
+        cache.validate_semantics().is_ok(),
+        "foreign table CHECK and NOT NULL constraints must validate cleanly: {:?}",
+        cache.validate_semantics()
+    );
+}
+
+#[test]
+fn validate_semantics_preserves_mixed_case_publication_columns_and_scoped_cross_schema_refs() {
+    use crate::_internal::analysis::facts::{PublicationObjectFact, PublicationScope};
+    use crate::_internal::ast::identifiers::{Ident, QualifiedName};
+    use crate::_internal::model::replication::PublicationState;
+
+    let scope = vec!["app".to_string()];
+    let mut cache = DbCache::new();
+    cache.metadata.schemas = Some(scope.clone());
+    cache.search_path = scope.clone();
+    cache.coverage = fully_covering(Some(&scope));
+    cache.schemas.insert(
+        "app".to_string(),
+        crate::_internal::model::schema::SchemaState {
+            name: "app".to_string(),
+            owner: ObjectId::new("", "postgres"),
+            generation: 0,
+        },
+    );
+
+    let tbl_id = ObjectId::new("app", "typed_items");
+    let mut tbl = table(tbl_id.clone(), &["Id", "id"]);
+    tbl.of_type = Some(ObjectId::new("shared_types", "item_row"));
+    cache.relations.insert(tbl_id, tbl);
+
+    cache.publications.insert(
+        "p_case".to_string(),
+        PublicationState {
+            name: "p_case".to_string(),
+            owner: None,
+            scope: PublicationScope::Explicit(vec![PublicationObjectFact::Table {
+                name: QualifiedName::new(
+                    Some(Ident::new("app", false)),
+                    Ident::new("typed_items", false),
+                ),
+                only: false,
+                include_partitions: false,
+                columns: Some(vec!["Id".to_string(), "id".to_string()]),
+                row_filter: None,
+            }]),
+            params: Vec::new(),
+            generation: 0,
+        },
+    );
+
+    assert!(
+        cache.validate_semantics().is_ok(),
+        "mixed-case publication columns and out-of-scope OF type must validate cleanly: {:?}",
+        cache.validate_semantics()
+    );
+}

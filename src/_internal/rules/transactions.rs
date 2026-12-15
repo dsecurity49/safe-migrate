@@ -18,7 +18,7 @@ impl Rule for ConcurrentInsideTransactionRule {
         ViolationTier::Tier1
     }
     fn recipe(&self) -> &'static str {
-        "PostgreSQL does not allow concurrent operations (CREATE INDEX CONCURRENTLY, DROP INDEX CONCURRENTLY, REFRESH MATERIALIZED VIEW CONCURRENTLY, REINDEX CONCURRENTLY) inside a transaction block (BEGIN/COMMIT)."
+        "PostgreSQL does not allow concurrent operations (CREATE INDEX CONCURRENTLY, DROP INDEX CONCURRENTLY, REINDEX CONCURRENTLY, DETACH PARTITION CONCURRENTLY) inside a transaction block (BEGIN/COMMIT)."
     }
 
     fn required_capabilities(&self) -> &'static [RuleCapability] {
@@ -66,24 +66,6 @@ impl Rule for ConcurrentInsideTransactionRule {
 
                         });
                     }
-                }
-                Mutation::RefreshMaterializedView(refresh) if refresh.concurrently => {
-                    violations.push(Violation {
-                        source_range: None,
-                        rule_id: self.id(),
-
-                        object_kind: ObjectKind::MaterializedView,
-                        object_name: refresh.id.to_string(),
-                        tier: self.default_tier(),
-                        reason: format!(
-                            "REFRESH MATERIALIZED VIEW CONCURRENTLY on {} inside a transaction block",
-                            refresh.id
-                        ),
-                        recipe: self.recipe(),
-                        dedup_key: Some(format!("{}_{}", self.id(), refresh.id)),
-                        sql: None,
-
-                    });
                 }
                 Mutation::Reindex { target, concurrently: true }
                     // REINDEX SYSTEM does not support CONCURRENTLY at all, so it

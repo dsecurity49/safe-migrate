@@ -520,6 +520,12 @@ impl DbCache {
             if let Some(type_id) = &relation.of_type {
                 validate_id("typed-table composite type identity", type_id, true)?;
                 let Some(type_state) = self.types.get(type_id) else {
+                    let omitted_schema = self.metadata.schemas.as_ref().is_some_and(|schemas| {
+                        !schemas.iter().any(|schema| schema == &type_id.schema)
+                    });
+                    if omitted_schema {
+                        continue;
+                    }
                     return Err(format!(
                         "typed table '{}' references missing composite type '{}'",
                         id, type_id
@@ -1062,9 +1068,7 @@ impl DbCache {
                 crate::_internal::analysis::facts::PublicationScope::AllTables { except } => {
                     let mut seen = HashSet::new();
                     for table in except {
-                        let resolved =
-                            crate::_internal::ast::identifiers::Ident::new(table, false).resolve();
-                        if resolved.is_empty() || !seen.insert(resolved) {
+                        if table.is_empty() || !seen.insert(table.as_str()) {
                             return Err(format!(
                                 "publication '{}' has an empty or duplicate EXCEPT table",
                                 name
@@ -1097,10 +1101,7 @@ impl DbCache {
                                 if let Some(columns) = columns {
                                     let mut column_names = HashSet::new();
                                     for column in columns {
-                                        let resolved =
-                                            crate::_internal::ast::identifiers::Ident::new(column, false)
-                                                .resolve();
-                                        if resolved.is_empty() || !column_names.insert(resolved) {
+                                        if column.is_empty() || !column_names.insert(column.as_str()) {
                                             return Err(format!(
                                                 "publication '{}' contains an empty or duplicate table column",
                                                 name
@@ -1425,7 +1426,13 @@ impl DbCache {
                     constraint.table_id, constraint.name
                 ));
             };
-            if !matches!(relation.kind, RelationKind::Table) {
+            let allowed_target = matches!(relation.kind, RelationKind::Table)
+                || (matches!(relation.kind, RelationKind::ForeignTable)
+                    && matches!(
+                        constraint.kind,
+                        ConstraintKind::Check | ConstraintKind::NotNull
+                    ));
+            if !allowed_target {
                 return Err(format!(
                     "constraint '{}.{}' targets a non-table relation",
                     constraint.table_id, constraint.name
@@ -1500,7 +1507,10 @@ impl DbCache {
                     key.table_id, key.constraint_name
                 ));
             };
-            if !matches!(relation.kind, RelationKind::Table) {
+            if !matches!(
+                relation.kind,
+                RelationKind::Table | RelationKind::ForeignTable
+            ) {
                 return Err(format!(
                     "constraint key '{}.{}' targets a non-table relation",
                     key.table_id, key.constraint_name
@@ -1748,10 +1758,15 @@ impl DbCache {
                     ));
                 }
                 if !trigger_keys.contains(parent_id) {
-                    return Err(format!(
-                        "trigger '{}' references missing parent trigger '{}'",
-                        trigger.trigger_id, parent_id
-                    ));
+                    let omitted_schema = self.metadata.schemas.as_ref().is_some_and(|schemas| {
+                        !schemas.iter().any(|schema| schema == &parent_id.schema)
+                    });
+                    if !omitted_schema {
+                        return Err(format!(
+                            "trigger '{}' references missing parent trigger '{}'",
+                            trigger.trigger_id, parent_id
+                        ));
+                    }
                 }
             }
         }

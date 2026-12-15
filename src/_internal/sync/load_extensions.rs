@@ -80,8 +80,8 @@ pub(super) fn load_extensions(
                     FROM unnest(p.proargtypes::oid[]) WITH ORDINALITY AS u(t, n)
                     ORDER BY n
                 )::text[] AS routine_arg_types,
-                conn.nspname AS constraint_schema,
-                conrel.relname AS constraint_table,
+                COALESCE(conn.nspname, contypn.nspname) AS constraint_schema,
+                COALESCE(conrel.relname, contyp.typname) AS constraint_table,
                 con.conname AS constraint_name,
                 tgn.nspname AS trigger_schema,
                 tgrel.relname AS trigger_table,
@@ -118,6 +118,8 @@ pub(super) fn load_extensions(
               ON d.classid = 'pg_constraint'::regclass AND con.oid = d.objid
             LEFT JOIN pg_class conrel ON conrel.oid = con.conrelid
             LEFT JOIN pg_namespace conn ON conn.oid = conrel.relnamespace
+            LEFT JOIN pg_type contyp ON contyp.oid = con.contypid
+            LEFT JOIN pg_namespace contypn ON contypn.oid = contyp.typnamespace
             LEFT JOIN pg_trigger tg
               ON d.classid = 'pg_trigger'::regclass AND tg.oid = d.objid
             LEFT JOIN pg_class tgrel ON tgrel.oid = tg.tgrelid
@@ -224,15 +226,18 @@ pub(super) fn load_extensions(
                 )
             }
             "pg_constraint" => {
-                let schema: String = row
+                let schema: Option<String> = row
                     .try_get("constraint_schema")
                     .context("extension member constraint schema")?;
-                let table: String = row
+                let table: Option<String> = row
                     .try_get("constraint_table")
                     .context("extension member constraint table")?;
-                let name: String = row
+                let name: Option<String> = row
                     .try_get("constraint_name")
                     .context("extension member constraint name")?;
+                let (Some(schema), Some(table), Some(name)) = (schema, table, name) else {
+                    continue;
+                };
                 (
                     crate::_internal::model::extension::ExtensionMemberKind::Constraint,
                     ObjectId::new(schema.clone(), format!("{table}.{name}")),

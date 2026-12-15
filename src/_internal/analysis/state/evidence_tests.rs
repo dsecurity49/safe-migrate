@@ -774,9 +774,13 @@ fn concurrent_index_drop_rejects_transaction_and_cascade_forms() {
             with_no_data: false,
         },
     );
-    assert!(matches!(
+    // PostgreSQL allows REFRESH MATERIALIZED VIEW CONCURRENTLY inside a
+    // transaction block; on an unsynced baseline it is unresolved, not a tx conflict.
+    assert!(!matches!(
         refresh_state.apply(&concurrent_refresh, None),
-        MutationResult::Conflict(_)
+        MutationResult::Conflict(
+            crate::_internal::analysis::state::ConflictKind::ConcurrentInTransaction
+        )
     ));
 
     let partitioned_table = ObjectId::new("public", "events");

@@ -364,10 +364,23 @@ impl Rule for BlockingConstraintRule {
                     ..
                 } => {
                     let has_unvalidated_not_null = context.pre_state().constraints.iter().any(
-                        |((table_id, _), constraint)| {
+                        |((table_id, cname), constraint)| {
                             table_id == &alter.id
                                 && constraint.kind == ConstraintKind::NotNull
                                 && !constraint.validated
+                                && context.state().local.graph.edges().iter().any(|edge| {
+                                    context.state().local.graph.resolve_rename(&edge.dependent)
+                                        == &alter.id
+                                        && matches!(
+                                            &edge.kind,
+                                            crate::_internal::analysis::graph::DependencyKind::ConstraintOnRelation {
+                                                constraint_name,
+                                                columns,
+                                                ..
+                                            } if constraint_name == cname
+                                                && columns.iter().any(|c| c == column)
+                                        )
+                                })
                         },
                     );
                     let has_fast_path = (!has_unvalidated_not_null
@@ -840,12 +853,9 @@ fn expr_ir_proves_not_null(
             _ => false,
         }
     };
-    let is_non_null_literal = |e: &ExprIr| -> bool {
-        match strip_expr_casts(e) {
-            ExprIr::Literal(lit) => !lit.trim().eq_ignore_ascii_case("null"),
-            _ => false,
-        }
-    };
+    // Under SQL three-valued logic, comparisons like `col > 0` evaluate to
+    // UNKNOWN on NULL, which satisfies CHECK constraints; only `IS NOT NULL`
+    // (or boolean combinations proving it) guarantees non-nullability.
     match strip_expr_casts(expr) {
         ExprIr::BinaryOp { left, op, right } => {
             if op.eq_ignore_ascii_case("AND") {
@@ -858,9 +868,6 @@ fn expr_ir_proves_not_null(
                         strip_expr_casts(right),
                         ExprIr::Literal(lit) if lit.trim().eq_ignore_ascii_case("null")
                     )
-            } else if matches!(op.as_str(), "=" | "<>" | "!=" | "<" | "<=" | ">" | ">=") {
-                (is_target_col(left) && is_non_null_literal(right))
-                    || (is_target_col(right) && is_non_null_literal(left))
             } else {
                 false
             }
