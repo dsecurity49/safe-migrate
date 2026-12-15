@@ -67,6 +67,7 @@ impl AnalysisState {
                 name: name.clone(),
                 kind: ConstraintKind::Check,
                 validated: true,
+                enforced: true,
                 definition: Some(definition),
                 backing_index: None,
             },
@@ -1108,6 +1109,7 @@ impl AnalysisState {
                     name: cloned_name.clone(),
                     kind: parent_constraint.kind,
                     validated: true,
+                    enforced: true,
                     definition: None,
                     backing_index: Some(child_index),
                 },
@@ -1474,11 +1476,13 @@ impl AnalysisState {
             return;
         };
         let generation = child_relation.generation;
-        let validated = self
+        let (validated, enforced) = self
             .local
             .constraints
             .get(&(parent_edge.dependent.clone(), parent_name.clone()))
-            .is_none_or(|constraint| constraint.validated);
+            .map_or((true, true), |constraint| {
+                (constraint.validated, constraint.enforced)
+            });
         let constraint_name = self.partition_clone_constraint_name(child, parent_name);
         if parent_is_cascade || parent_is_update_cascade {
             self.snapshot_relation(child);
@@ -1503,6 +1507,7 @@ impl AnalysisState {
                 name: constraint_name.clone(),
                 kind: ConstraintKind::ForeignKey,
                 validated,
+                enforced,
                 definition: None,
                 backing_index: None,
             },
@@ -1511,6 +1516,12 @@ impl AnalysisState {
             self.snapshot_pending_validation();
             self.local
                 .pending_validation
+                .insert((child.clone(), constraint_name.clone()));
+        }
+        if !enforced {
+            self.snapshot_not_enforced_constraints();
+            self.local
+                .not_enforced_constraints
                 .insert((child.clone(), constraint_name.clone()));
         }
         self.snapshot_graph();

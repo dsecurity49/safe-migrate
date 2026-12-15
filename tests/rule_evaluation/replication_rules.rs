@@ -458,6 +458,7 @@ fn e2e_replica_identity_column_mismatch_create_pub_and_alter_table() {
         name: "items_pkey".to_string(),
         kind: ConstraintKind::PrimaryKey,
         validated: true,
+        enforced: true,
         definition: None,
         backing_index: Some(ObjectId::new("public", "items_pkey")),
     });
@@ -795,6 +796,7 @@ fn e2e_ban_downgrade_unique_constraint_backing_replica_identity() {
         name: "accounts_code_key".to_string(),
         kind: ConstraintKind::Unique,
         validated: true,
+        enforced: true,
         definition: None,
         backing_index: Some(ObjectId::new("public", "accounts_code_key")),
     });
@@ -991,6 +993,7 @@ fn e2e_replica_identity_mismatch_on_alter_pub_set_options_and_drop_pk() {
         name: "docs_pkey".to_string(),
         kind: ConstraintKind::PrimaryKey,
         validated: true,
+        enforced: true,
         definition: None,
         backing_index: Some(ObjectId::new("public", "docs_pkey")),
     });

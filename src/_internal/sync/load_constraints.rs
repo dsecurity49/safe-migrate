@@ -9,7 +9,13 @@ pub(super) fn load_constraints(
     client: &mut impl GenericClient,
     schema_values: &Option<Vec<String>>,
     schema_filter_with_fk: &str,
+    pg_version_num: u32,
 ) -> Result<Vec<crate::_internal::model::constraint::ConstraintState>> {
+    let enforced_col = if pg_version_num >= 180_000 {
+        "con.conenforced"
+    } else {
+        "TRUE"
+    };
     let query = format!(
         "
         SELECT
@@ -18,6 +24,7 @@ pub(super) fn load_constraints(
             con.conname AS constraint_name,
             con.contype::text AS constraint_type,
             con.convalidated AS validated,
+            {enforced_col} AS enforced,
             CASE WHEN con.contype = 'c'
                  THEN pg_get_expr(con.conbin, con.conrelid, false)
                  WHEN con.contype = 'x'
@@ -87,6 +94,9 @@ pub(super) fn load_constraints(
                 validated: row
                     .try_get("validated")
                     .context("constraint validation state")?,
+                enforced: row
+                    .try_get("enforced")
+                    .context("constraint enforcement state")?,
                 definition: row.try_get("definition").context("constraint definition")?,
                 backing_index,
             })

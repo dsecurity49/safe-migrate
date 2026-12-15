@@ -877,11 +877,7 @@ impl AnalysisState {
             .local
             .constraints
             .iter()
-            .filter(|(_, c)| {
-                c.definition
-                    .as_deref()
-                    .is_some_and(|d| d.to_ascii_uppercase().contains("NOT ENFORCED"))
-            })
+            .filter(|(_, c)| !c.enforced)
             .map(|(k, _)| k.clone())
             .collect();
         state.hydrate_cast_dependencies();

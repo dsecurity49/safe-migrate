@@ -533,6 +533,7 @@ impl AnalysisState {
                 name: name.clone(),
                 kind: ConstraintKind::NotNull,
                 validated: true,
+                enforced: true,
                 definition: None,
                 backing_index: None,
             },

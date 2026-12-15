@@ -170,7 +170,12 @@ pub(super) fn populate_cache_from_client(
     cache.trigger_timing_events = trigger_timing_events;
     coverage.record(CatalogFamily::Triggers);
 
-    cache.constraints = load_constraints(client, &schema_values, schema_filter_with_fk)?;
+    cache.constraints = load_constraints(
+        client,
+        &schema_values,
+        schema_filter_with_fk,
+        cache.pg_version_num.unwrap_or_default(),
+    )?;
     cache.constraint_keys = load_constraint_keys(client, &schema_values, schema_filter_with_fk)?;
     cache.constraint_dependencies =
         load_constraint_dependencies(client, &schema_values, schema_filter_with_fk)?;

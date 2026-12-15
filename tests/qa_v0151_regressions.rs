@@ -312,6 +312,7 @@ fn n006_pg18_virtual_generated_columns_and_alter_constraint_enforced() {
         name: "parent_v_pkey".to_string(),
         kind: ConstraintKind::PrimaryKey,
         validated: true,
+        enforced: true,
         definition: Some("PRIMARY KEY (id)".to_string()),
         backing_index: None,
     });
@@ -320,9 +321,8 @@ fn n006_pg18_virtual_generated_columns_and_alter_constraint_enforced() {
         name: "fk_parent".to_string(),
         kind: ConstraintKind::ForeignKey,
         validated: false,
-        definition: Some(
-            "FOREIGN KEY (parent_id) REFERENCES public.parent_v(id) NOT ENFORCED".to_string(),
-        ),
+        enforced: false,
+        definition: None,
         backing_index: None,
     });
     let mut state = AnalysisState::new(cache);
@@ -521,6 +521,7 @@ fn f006_missing_assignment_casts_and_exclusion_operator_mismatch() {
         name: "no_overlap".to_string(),
         kind: ConstraintKind::Exclusion,
         validated: true,
+        enforced: true,
         definition: Some("EXCLUDE USING gist (during WITH &&)".to_string()),
         backing_index: None,
     });

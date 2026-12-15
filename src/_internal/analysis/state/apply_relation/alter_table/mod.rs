@@ -2192,6 +2192,10 @@ impl AnalysisState {
                     if !target_enforced && is_not_enforced {
                         return Some(MutationResult::NoOp);
                     }
+                    self.snapshot_constraint(&alter.id, name);
+                    if let Some(c) = self.local.constraints.get_mut(&key) {
+                        c.enforced = target_enforced;
+                    }
                     self.snapshot_not_enforced_constraints();
                     if target_enforced {
                         self.local.not_enforced_constraints.remove(&key);

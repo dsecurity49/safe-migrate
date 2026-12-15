@@ -2676,6 +2676,7 @@ fn attach_partition_with_validated_timestamptz_check_across_timezones_is_safe() 
         name: "chk_events_2026_12".to_string(),
         kind: ConstraintKind::Check,
         validated: true,
+        enforced: true,
         definition: Some(
             "((created_at >= '2026-11-30 16:00:00-08'::timestamp with time zone) AND (created_at < '2026-12-31 16:00:00-08'::timestamp with time zone))"
                 .to_string(),

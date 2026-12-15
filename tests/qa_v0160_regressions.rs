@@ -677,3 +677,63 @@ fn coderabbit_fixes_regression_suite() {
         "ALTER FUNCTION ... SECURITY DEFINER without SET search_path must warn: {v_alt:?}"
     );
 }
+
+#[test]
+fn baseline_not_enforced_fk_hydrates_from_typed_enforced_field() {
+    use crate::_internal::model::constraint::{ConstraintKind, ConstraintState};
+
+    let mut cache = synced_cache();
+    let parent = make_table("parent_enf", &[("id", "bigint", false)], 10_000);
+    let child = make_table(
+        "child_enf",
+        &[("id", "bigint", false), ("parent_id", "bigint", true)],
+        100_000,
+    );
+    let child_id = child.id.clone();
+    cache.relations.insert(parent.id.clone(), parent);
+    cache.relations.insert(child_id.clone(), child);
+    cache.constraints.push(ConstraintState {
+        table_id: child_id.clone(),
+        name: "fk_not_enforced".to_string(),
+        kind: ConstraintKind::ForeignKey,
+        validated: false,
+        enforced: false,
+        definition: None,
+        backing_index: None,
+    });
+    cache.constraints.push(ConstraintState {
+        table_id: child_id,
+        name: "fk_already_enforced".to_string(),
+        kind: ConstraintKind::ForeignKey,
+        validated: true,
+        enforced: true,
+        definition: None,
+        backing_index: None,
+    });
+
+    let engine = setup_engine();
+
+    let mut s1 = AnalysisState::new(cache.clone());
+    let v1 = engine
+        .analyze(
+            "ALTER TABLE public.child_enf ALTER CONSTRAINT fk_not_enforced ENFORCED;",
+            &mut s1,
+        )
+        .unwrap();
+    assert!(
+        v1.iter().any(|v| v.rule_id == "blocking-constraint"),
+        "baseline NOT ENFORCED FK (definition: None, enforced: false) must trigger blocking-constraint: {v1:?}"
+    );
+
+    let mut s2 = AnalysisState::new(cache);
+    let v2 = engine
+        .analyze(
+            "ALTER TABLE public.child_enf ALTER CONSTRAINT fk_already_enforced ENFORCED;",
+            &mut s2,
+        )
+        .unwrap();
+    assert!(
+        !v2.iter().any(|v| v.rule_id == "blocking-constraint"),
+        "already-enforced baseline FK must be a no-op: {v2:?}"
+    );
+}

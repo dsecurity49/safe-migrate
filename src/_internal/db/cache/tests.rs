@@ -328,6 +328,7 @@ fn current_cache_rejects_invalid_foreign_key_column_identity() {
         name: "child_parent_id_fkey".to_string(),
         kind: crate::_internal::model::constraint::ConstraintKind::ForeignKey,
         validated: true,
+        enforced: true,
         definition: None,
         backing_index: None,
     });
@@ -358,6 +359,7 @@ fn current_cache_rejects_repeated_foreign_key_columns() {
         name: "child_parent_fkey".to_string(),
         kind: ConstraintKind::ForeignKey,
         validated: true,
+        enforced: true,
         definition: None,
         backing_index: None,
     });
@@ -388,6 +390,7 @@ fn current_cache_rejects_incomplete_foreign_key_operator_evidence() {
         name: "child_parent_fkey".into(),
         kind: ConstraintKind::ForeignKey,
         validated: true,
+        enforced: true,
         definition: None,
         backing_index: None,
     });
@@ -416,6 +419,7 @@ fn current_cache_accepts_a_valid_primary_key_record() {
         name: "parent_pkey".to_string(),
         kind: ConstraintKind::PrimaryKey,
         validated: true,
+        enforced: true,
         definition: None,
         backing_index: None,
     });
@@ -460,6 +464,7 @@ fn current_cache_accepts_non_unique_exclusion_backing_index() {
         name: "ranges_excl_constraint".to_string(),
         kind: ConstraintKind::Exclusion,
         validated: true,
+        enforced: true,
         definition: None,
         backing_index: Some(index_id),
     });
@@ -962,6 +967,7 @@ fn current_cache_rejects_repeated_constraint_key_columns() {
         name: "entries_key".to_string(),
         kind: ConstraintKind::Unique,
         validated: true,
+        enforced: true,
         definition: None,
         backing_index: None,
     });
@@ -1068,6 +1074,7 @@ fn current_cache_rejects_constraint_dependency_on_a_missing_column() {
             name: "entries_check".to_string(),
             kind: crate::_internal::model::constraint::ConstraintKind::Check,
             validated: true,
+            enforced: true,
             definition: Some("id > 0".to_string()),
             backing_index: None,
         });

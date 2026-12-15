@@ -1045,6 +1045,7 @@ fn baseline_constraint_keys_hydrate_into_the_dependency_graph() {
         name: "parent_pkey".to_string(),
         kind: crate::_internal::model::constraint::ConstraintKind::PrimaryKey,
         validated: true,
+        enforced: true,
         definition: None,
         backing_index: None,
     });

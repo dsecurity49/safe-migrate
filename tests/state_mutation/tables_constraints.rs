@@ -1100,6 +1100,7 @@ fn cached_check_dependency_blocks_drop_without_cascade_and_cleans_up_with_cascad
             name: "accounts_note_check".to_string(),
             kind: ConstraintKind::Check,
             validated: true,
+            enforced: true,
             definition: Some("note IS NOT NULL".to_string()),
             backing_index: None,
         },

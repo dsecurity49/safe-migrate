@@ -1256,6 +1256,7 @@ fn cached_generated_column_drop_handles_transitive_cascade_closure() {
             name: "derived_twice_check".to_string(),
             kind: ConstraintKind::Check,
             validated: true,
+            enforced: true,
             definition: Some("derived_twice > 0".to_string()),
             backing_index: None,
         },

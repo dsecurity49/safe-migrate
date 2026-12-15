@@ -425,6 +425,7 @@ fn cache_with_nullable_note(validated: bool, definition: &str) -> DbCache {
         name: "note_not_null_check".to_string(),
         kind: ConstraintKind::Check,
         validated,
+        enforced: true,
         definition: Some(definition.to_string()),
         backing_index: None,
     });
@@ -606,6 +607,7 @@ fn foreign_key_on_known_empty_child_table_does_not_halt_for_large_parent() {
         name: "users_pkey".to_string(),
         kind: ConstraintKind::PrimaryKey,
         validated: true,
+        enforced: true,
         definition: None,
         backing_index: None,
     });
@@ -693,6 +695,7 @@ fn attach_partition_with_prevalidated_bound_check_skips_child_scan() {
         name: "events_2027_bound_ok".to_string(),
         kind: ConstraintKind::Check,
         validated: true,
+        enforced: true,
         definition: Some(
             "((created_at IS NOT NULL) AND (created_at >= '2027-01-01'::date) AND (created_at < '2028-01-01'::date))".to_string(),
         ),
