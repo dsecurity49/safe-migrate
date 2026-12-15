@@ -741,12 +741,20 @@ impl Resolver {
                 let id = Self::resolve_relation_lookup_name(name, state);
                 let mut new_id = ObjectId::new(id.schema.clone(), new_name.resolve());
                 new_id.inferred_schema = id.inferred_schema;
-                Mutation::Rename(Rename { old_id: id, new_id })
+                Mutation::Rename(Rename {
+                    old_id: id,
+                    new_id,
+                    if_exists,
+                })
             }
             AlterViewAction::SetSchema { new_schema } => {
                 let id = Self::resolve_relation_lookup_name(name, state);
                 let new_id = ObjectId::new(new_schema, &id.name);
-                Mutation::Rename(Rename { old_id: id, new_id })
+                Mutation::Rename(Rename {
+                    old_id: id,
+                    new_id,
+                    if_exists,
+                })
             }
             AlterViewAction::OwnerTo { new_owner } => Mutation::ChangeRelationOwner {
                 id: Self::resolve_relation_lookup_name(name, state),
@@ -840,7 +848,9 @@ impl Resolver {
     ) -> Mutation {
         let actions = actions
             .iter()
-            .map(|action| Self::resolve_alter_materialized_view_action(name, action, state))
+            .map(|action| {
+                Self::resolve_alter_materialized_view_action(name, action, if_exists, state)
+            })
             .collect();
         Mutation::AlterViewFamily(AlterViewFamily {
             id: Self::resolve_relation_lookup_name(name, state),
@@ -853,6 +863,7 @@ impl Resolver {
     fn resolve_alter_materialized_view_action(
         name: &QualifiedName,
         action: &AlterMaterializedViewActionFact,
+        if_exists: bool,
         state: &AnalysisState,
     ) -> Mutation {
         match action {
@@ -860,12 +871,20 @@ impl Resolver {
                 let id = Self::resolve_relation_lookup_name(name, state);
                 let mut new_id = ObjectId::new(id.schema.clone(), new_name.resolve());
                 new_id.inferred_schema = id.inferred_schema;
-                Mutation::Rename(Rename { old_id: id, new_id })
+                Mutation::Rename(Rename {
+                    old_id: id,
+                    new_id,
+                    if_exists,
+                })
             }
             AlterMaterializedViewActionFact::SetSchema { new_schema } => {
                 let id = Self::resolve_relation_lookup_name(name, state);
                 let new_id = ObjectId::new(new_schema, &id.name);
-                Mutation::Rename(Rename { old_id: id, new_id })
+                Mutation::Rename(Rename {
+                    old_id: id,
+                    new_id,
+                    if_exists,
+                })
             }
             AlterMaterializedViewActionFact::OwnerTo { new_owner } => {
                 Mutation::ChangeRelationOwner {
@@ -877,7 +896,7 @@ impl Resolver {
                 Mutation::AlterTable(crate::_internal::analysis::mutations::AlterTable {
                     id: Self::resolve_relation_lookup_name(name, state),
                     only: false,
-                    if_exists: false,
+                    if_exists,
                     action: crate::_internal::analysis::mutations::AlterTableActionMutation::RenameColumn {
                         from: from.resolve(),
                         to: to.resolve(),

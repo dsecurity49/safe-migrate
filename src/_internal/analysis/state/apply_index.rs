@@ -794,6 +794,7 @@ impl AnalysisState {
                     let result = self.apply_rename_relation(&Rename {
                         old_id: alter.index_id.clone(),
                         new_id: new_id.clone(),
+                        if_exists: false,
                     });
                     if !matches!(result, MutationResult::Applied) {
                         return result;

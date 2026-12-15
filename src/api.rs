@@ -779,6 +779,7 @@ impl AnalysisOutcome {
                 code.into(),
                 scope.into(),
             ));
+        self.findings = self.inner.findings.iter().map(Finding::from).collect();
         self.evidence = self.inner.evidence.iter().map(Evidence::from).collect();
         self.confidence = self.inner.confidence.clone().into();
         self

@@ -77,7 +77,7 @@ impl Rule for MaterializedViewRefreshRule {
                             .pre_state()
                             .relations
                             .get(&ref_id)
-                            .and_then(|r| r.estimated_rows)
+                            .and_then(|r| context.state().effective_estimated_rows(&ref_id, r))
                     })
                     .max()
                     .unwrap_or(0);

@@ -75,6 +75,7 @@ impl PolicyCommand {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum SearchPathTarget {
     Default,
+    Current,
     Schemas(Vec<String>),
 }
 

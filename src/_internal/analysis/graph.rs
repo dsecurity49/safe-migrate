@@ -371,9 +371,7 @@ impl DependencyGraph {
         let mut rename_by_source = HashMap::new();
         for (index, edge) in edges.iter().enumerate() {
             if matches!(edge.kind, DependencyKind::RenameTo) {
-                rename_by_source
-                    .entry(edge.dependent.clone())
-                    .or_insert(index);
+                rename_by_source.insert(edge.dependent.clone(), index);
             }
         }
         rename_by_source
@@ -784,7 +782,7 @@ impl DependencyGraph {
             if let Some(duplicate) = self.edges.iter().enumerate().find_map(|(candidate, edge)| {
                 (candidate != position && *edge == updated).then_some(candidate)
             }) {
-                self.edges.remove(duplicate);
+                self.edges.remove(duplicate.max(position));
             }
             self.invalidate_indexes();
         }

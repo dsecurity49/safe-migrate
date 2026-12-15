@@ -39,18 +39,31 @@ impl Rule for OverbroadGrantRule {
                 if let Some(rel) = context.pre_state().relations.get(&drop_pol.table)
                     && rel.row_security == Some(true)
                 {
-                    if rel.policies.len() <= 1 {
+                    let remaining_all_restrictive = rel
+                        .policies
+                        .iter()
+                        .filter(|p| p.as_str() != drop_pol.name)
+                        .all(|p| rel.policy_permissive.get(p) == Some(&false));
+                    if rel.policies.len() <= 1 || remaining_all_restrictive {
+                        let reason = if rel.policies.len() <= 1 {
+                            format!(
+                                "Dropping the last RLS policy '{}' on {} blocks all rows for non-owner roles while ROW LEVEL SECURITY remains enabled",
+                                drop_pol.name, drop_pol.table
+                            )
+                        } else {
+                            format!(
+                                "Dropping RLS policy '{}' on {} leaves only RESTRICTIVE policies while ROW LEVEL SECURITY remains enabled, blocking all rows for non-owner roles",
+                                drop_pol.name, drop_pol.table
+                            )
+                        };
                         violations.push(Violation {
                             source_range: None,
                             rule_id: self.id(),
                             object_kind: ObjectKind::Table,
                             object_name: drop_pol.table.to_string(),
                             tier: ViolationTier::Tier1,
-                            reason: format!(
-                                "Dropping the last RLS policy '{}' on {} blocks all rows for non-owner roles while ROW LEVEL SECURITY remains enabled",
-                                drop_pol.name, drop_pol.table
-                            ),
-                            recipe: "Create the replacement policy before dropping the existing one, or disable ROW LEVEL SECURITY if access control is no longer intended.",
+                            reason,
+                            recipe: "Create a PERMISSIVE replacement policy before dropping this policy, or disable ROW LEVEL SECURITY if access control is no longer intended.",
                             dedup_key: None,
                             sql: None,
                         });
@@ -197,19 +210,31 @@ impl Rule for OverbroadGrantRule {
                     enabled: true,
                 } => {
                     if let Some(rel) = context.pre_state().relations.get(&alter.id)
-                        && rel.policies.is_empty()
+                        && (rel.policies.is_empty()
+                            || rel
+                                .policies
+                                .iter()
+                                .all(|p| rel.policy_permissive.get(p) == Some(&false)))
                     {
+                        let reason = if rel.policies.is_empty() {
+                            format!(
+                                "Enabling ROW LEVEL SECURITY on {} with no policies blocks all rows for non-owner roles",
+                                alter.id
+                            )
+                        } else {
+                            format!(
+                                "Enabling ROW LEVEL SECURITY on {} with only RESTRICTIVE policies blocks all rows for non-owner roles",
+                                alter.id
+                            )
+                        };
                         violations.push(Violation {
                             source_range: None,
                             rule_id: self.id(),
                             object_kind: ObjectKind::Table,
                             object_name: alter.id.to_string(),
                             tier: ViolationTier::Tier1,
-                            reason: format!(
-                                "Enabling ROW LEVEL SECURITY on {} with no policies blocks all rows for non-owner roles",
-                                alter.id
-                            ),
-                            recipe: "Create appropriate RLS policies before or in the same transaction as ENABLE ROW LEVEL SECURITY.",
+                            reason,
+                            recipe: "Create at least one PERMISSIVE RLS policy before or in the same transaction as ENABLE ROW LEVEL SECURITY.",
                             dedup_key: None,
                             sql: None,
                         });

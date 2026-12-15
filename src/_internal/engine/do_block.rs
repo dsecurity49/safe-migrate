@@ -136,7 +136,8 @@ fn extract_static_sql_inner(
     let raw_segments = split_top_level_semicolons(&cleaned);
     let mut in_declare_section = false;
     let mut branch_depth: usize = 0;
-    let mut in_exception = false;
+    let mut loop_depth: usize = 0;
+    let mut exception_stack: Vec<bool> = Vec::new();
 
     for seg in raw_segments {
         let mut s = seg.trim();
@@ -197,15 +198,37 @@ fn extract_static_sql_inner(
             }
         }
 
-        let sb = s.as_bytes();
+        // Peel any leading `BEGIN` (and labels) before tracking block/branch
+        // depth so `BEGIN IF ... THEN s1; s2; END IF;` increments branch_depth
+        // and nested `BEGIN ... EXCEPTION ... END;` preserves outer exception state.
+        let mut scan = s;
+        loop {
+            scan = scan.trim_start();
+            if let Some(rest) = scan.strip_prefix("<<")
+                && let Some(end) = rest.find(">>")
+            {
+                scan = &rest[end + 2..];
+                continue;
+            }
+            if starts_with_kw(scan.as_bytes(), 0, b"BEGIN") {
+                exception_stack.push(false);
+                scan = &scan[b"BEGIN".len()..];
+                continue;
+            }
+            break;
+        }
+
+        let sb = scan.as_bytes();
         if starts_with_kw(sb, 0, b"END") {
-            let after_end = s[b"END".len()..].trim();
+            let after_end = scan[b"END".len()..].trim();
             if starts_with_kw(after_end.as_bytes(), 0, b"IF")
                 || starts_with_kw(after_end.as_bytes(), 0, b"CASE")
             {
                 branch_depth = branch_depth.saturating_sub(1);
-            } else if after_end.is_empty() || !starts_with_kw(after_end.as_bytes(), 0, b"LOOP") {
-                in_exception = false;
+            } else if starts_with_kw(after_end.as_bytes(), 0, b"LOOP") {
+                loop_depth = loop_depth.saturating_sub(1);
+            } else {
+                exception_stack.pop();
             }
             continue;
         }
@@ -213,13 +236,27 @@ fn extract_static_sql_inner(
             branch_depth += 1;
             *has_opaque_plpgsql = true;
         }
+        if starts_with_kw(sb, 0, b"FOR")
+            || starts_with_kw(sb, 0, b"FOREACH")
+            || starts_with_kw(sb, 0, b"WHILE")
+            || starts_with_kw(sb, 0, b"LOOP")
+        {
+            loop_depth += 1;
+            *has_opaque_plpgsql = true;
+        }
         if starts_with_kw(sb, 0, b"EXCEPTION") {
             *has_exception_handler = true;
             *has_opaque_plpgsql = true;
-            in_exception = true;
+            if let Some(top) = exception_stack.last_mut() {
+                *top = true;
+            } else {
+                exception_stack.push(true);
+            }
         }
 
-        let seg_conditional = parent_conditional || branch_depth > 0 || in_exception;
+        let in_exception = exception_stack.iter().any(|&ex| ex);
+        let seg_conditional =
+            parent_conditional || branch_depth > 0 || loop_depth > 0 || in_exception;
         collect_statements_from_segment(
             s,
             out,
@@ -443,6 +480,11 @@ fn starts_with_sql_statement_kw(s: &str) -> bool {
         b"ROLLBACK",
         b"SAVEPOINT",
         b"START",
+        b"ANALYZE",
+        b"COPY",
+        b"CALL",
+        b"REASSIGN",
+        b"DO",
     ];
     let b = s.as_bytes();
     SQL_KWS.iter().any(|kw| starts_with_kw(b, 0, kw))

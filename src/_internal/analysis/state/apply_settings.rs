@@ -22,6 +22,7 @@ impl AnalysisState {
         self.snapshot_confidence();
         let template = match &change.target {
             SearchPathTarget::Default => self.local.default_search_path_template.clone(),
+            SearchPathTarget::Current => self.local.search_path_template.clone(),
             SearchPathTarget::Schemas(schemas) => schemas.clone(),
         };
         self.local.search_path_template = template.clone();
@@ -307,6 +308,11 @@ impl AnalysisState {
         &mut self,
         _drop_database: &DropDatabaseMutation,
     ) -> MutationResult {
+        if self.in_transaction() {
+            return MutationResult::conflict(
+                "DROP DATABASE cannot run inside a transaction block".to_string(),
+            );
+        }
         self.taint(EvidenceCode::UnmodeledState, EvidenceScope::Chain);
         MutationResult::Applied
     }

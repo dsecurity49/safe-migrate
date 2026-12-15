@@ -616,13 +616,23 @@ pub(crate) fn for_mutation(
 
             if !can_cascade_or_check_parent_fk {
                 for edge in state.local.graph.edges() {
-                    if edge.referenced == dml.target_id
-                        && matches!(
-                            edge.kind,
-                            crate::_internal::analysis::graph::DependencyKind::IndexOnRelation { .. }
-                        )
-                    {
-                        reads.indexes.insert(edge.dependent.clone());
+                    match &edge.kind {
+                        crate::_internal::analysis::graph::DependencyKind::IndexOnRelation {
+                            ..
+                        } if edge.referenced == dml.target_id => {
+                            reads.indexes.insert(edge.dependent.clone());
+                        }
+                        crate::_internal::analysis::graph::DependencyKind::ForeignKey {
+                            ..
+                        } if ri_targets.contains(&edge.referenced) => {
+                            reads.relations.insert(edge.dependent.clone());
+                        }
+                        crate::_internal::analysis::graph::DependencyKind::ForeignKey {
+                            ..
+                        } if ri_targets.contains(&edge.dependent) => {
+                            reads.relations.insert(edge.referenced.clone());
+                        }
+                        _ => {}
                     }
                 }
             } else {

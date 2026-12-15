@@ -108,6 +108,15 @@ impl AnalysisState {
             .push_undo(StateChange::NamespaceSnapshot(Box::new(snapshot)));
     }
 
+    pub(super) fn snapshot_created_tablespaces(&mut self) {
+        if !self.local.records_undo() {
+            return;
+        }
+        let previous = self.local.created_tablespaces.clone();
+        self.local
+            .push_undo(StateChange::CreatedTablespacesSnapshot { previous });
+    }
+
     pub(super) fn snapshot_casts(&mut self) {
         if !self.local.records_undo() {
             return;
@@ -191,6 +200,48 @@ impl AnalysisState {
         if !self.local.casts.casts_using_function(old_id).is_empty() {
             self.snapshot_casts();
             self.local.casts.rewire_function_id(old_id, new_id);
+        }
+        let trigger_ids: Vec<ObjectId> = self
+            .local
+            .triggers
+            .iter()
+            .filter_map(|(trigger_id, overlay)| match overlay {
+                crate::_internal::model::trigger::TriggerOverlay::Present(trigger)
+                    if trigger.function_id == *old_id =>
+                {
+                    Some(trigger_id.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        for trigger_id in trigger_ids {
+            self.snapshot_trigger(&trigger_id);
+            if let Some(crate::_internal::model::trigger::TriggerOverlay::Present(trigger)) =
+                self.local.triggers.get_mut(&trigger_id)
+            {
+                trigger.function_id = new_id.clone();
+            }
+        }
+        let support_users: Vec<ObjectId> = self
+            .local
+            .functions
+            .iter()
+            .filter_map(|(fn_id, overlay)| match overlay {
+                crate::_internal::model::function::FunctionOverlay::Present(func)
+                    if func.support_function.as_ref() == Some(old_id) =>
+                {
+                    Some(fn_id.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        for fn_id in support_users {
+            self.snapshot_function(&fn_id);
+            if let Some(crate::_internal::model::function::FunctionOverlay::Present(func)) =
+                self.local.functions.get_mut(&fn_id)
+            {
+                func.support_function = Some(new_id.clone());
+            }
         }
         self.snapshot_graph_full();
         self.local.graph.propagate_function_rename(old_id, new_id);

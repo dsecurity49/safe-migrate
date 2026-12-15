@@ -843,6 +843,8 @@ impl SafeMigrateEngine {
                                             m,
                                             Mutation::CommitTransaction
                                                 | Mutation::RollbackTransaction
+                                                | Mutation::CommitAndChain
+                                                | Mutation::RollbackAndChain
                                         )
                                     {
                                         stmt_muts.push(Mutation::Opaque(
@@ -889,8 +891,12 @@ impl SafeMigrateEngine {
                                         m,
                                         Mutation::CommitTransaction | Mutation::RollbackTransaction
                                     );
-                                let is_inner_commit =
-                                    is_tx_end && matches!(m, Mutation::CommitTransaction);
+                                let is_inner_commit = !outer_in_tx
+                                    && !is_cond
+                                    && matches!(
+                                        m,
+                                        Mutation::CommitTransaction | Mutation::CommitAndChain
+                                    );
                                 inner_mutations.push((
                                     m,
                                     DoMutationMeta {

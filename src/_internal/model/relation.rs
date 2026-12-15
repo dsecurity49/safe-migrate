@@ -698,6 +698,8 @@ pub(crate) struct RelationState {
     pub on_update_cascade_fks: HashSet<String>,
     #[serde(serialize_with = "crate::_internal::db::cache::ordered_serde::serialize_map")]
     pub policy_commands: HashMap<String, crate::_internal::analysis::facts::PolicyCommand>,
+    #[serde(serialize_with = "crate::_internal::db::cache::ordered_serde::serialize_map")]
+    pub policy_permissive: HashMap<String, bool>,
     #[serde(serialize_with = "crate::_internal::db::cache::ordered_serde::serialize_map_of_sets")]
     pub policy_columns: HashMap<String, HashSet<String>>,
     /// Per-column planner statistics from `pg_stats`.
@@ -758,6 +760,7 @@ impl Default for RelationState {
             on_delete_cascade_fks: HashSet::new(),
             on_update_cascade_fks: HashSet::new(),
             policy_commands: HashMap::new(),
+            policy_permissive: HashMap::new(),
             policy_columns: HashMap::new(),
             column_stats: BTreeMap::new(),
             policy_clause_columns: HashMap::new(),
@@ -830,6 +833,7 @@ impl RelationState {
             on_delete_cascade_fks: HashSet::new(),
             on_update_cascade_fks: HashSet::new(),
             policy_commands: HashMap::new(),
+            policy_permissive: HashMap::new(),
             policy_columns: HashMap::new(),
             column_stats: BTreeMap::new(),
             policy_clause_columns: HashMap::new(),

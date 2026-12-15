@@ -324,6 +324,25 @@ impl AnalysisState {
                     .insert(id.clone(), RelationOverlay::Dropped);
             }
 
+            let affected_partition_parents: Vec<ObjectId> = self
+                .local
+                .graph
+                .edges()
+                .iter()
+                .filter_map(|e| {
+                    if matches!(e.kind, DependencyKind::PartitionOf)
+                        && effective_roots.contains(&resolve(&e.dependent))
+                        && !effective_roots.contains(&resolve(&e.referenced))
+                    {
+                        Some(resolve(&e.referenced))
+                    } else {
+                        None
+                    }
+                })
+                .collect::<HashSet<_>>()
+                .into_iter()
+                .collect();
+
             self.snapshot_graph_full();
             self.local.graph.retain_edges(|e| {
                 if effective_roots.contains(&resolve(&e.dependent)) {
@@ -354,6 +373,10 @@ impl AnalysisState {
                 }
                 true
             });
+
+            for parent in affected_partition_parents {
+                self.refresh_default_partition_constraints(&parent);
+            }
         }
 
         let owned_sequences_to_drop: Vec<ObjectId> =

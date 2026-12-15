@@ -92,10 +92,15 @@ impl Resolver {
                         cache_size: options.cache_size,
                         cycle: options.cycle,
                         persistence: options.persistence,
-                        sequence_name: options
-                            .sequence_name
-                            .as_ref()
-                            .map(|name| Self::resolve_creation_name(name, state)),
+                        sequence_name: options.sequence_name.as_ref().map(|seq_name| {
+                            if persistence == PersistenceMutation::Temporary
+                                && seq_name.schema.is_none()
+                            {
+                                ObjectId::new("pg_temp", seq_name.name.resolve())
+                            } else {
+                                Self::resolve_creation_name(seq_name, state)
+                            }
+                        }),
                     }
                 }),
                 generated_expr: column.generated_expr.clone(),
@@ -313,7 +318,11 @@ impl Resolver {
                             depends_on: None,
                             generation: *generation,
                             identity_sequence: identity_sequence.as_ref().map(|options| {
-                                Self::resolve_identity_sequence_options(options, state)
+                                Self::resolve_identity_sequence_options(
+                                    options,
+                                    id.schema == "pg_temp",
+                                    state,
+                                )
                             }),
                             generated_expr: generated_expr.clone(),
                             generated_expr_sql: generated_expr_sql.clone(),
@@ -359,6 +368,7 @@ impl Resolver {
                     mutations.push(Mutation::Rename(Rename {
                         old_id: id.clone(),
                         new_id,
+                        if_exists,
                     }));
                     continue;
                 }
@@ -366,6 +376,7 @@ impl Resolver {
                     mutations.push(Mutation::Rename(Rename {
                         old_id: id.clone(),
                         new_id: ObjectId::new(new_schema, &id.name),
+                        if_exists,
                     }));
                     continue;
                 }
@@ -527,6 +538,7 @@ impl Resolver {
                     generation: *generation,
                     identity_sequence: Self::resolve_identity_sequence_options(
                         identity_sequence,
+                        id.schema == "pg_temp",
                         state,
                     ),
                 },
@@ -831,6 +843,7 @@ impl Resolver {
 
     fn resolve_identity_sequence_options(
         options: &crate::_internal::analysis::facts::IdentitySequenceOptionsFact,
+        is_temp_table: bool,
         state: &AnalysisState,
     ) -> IdentitySequenceOptionsMutation {
         IdentitySequenceOptionsMutation {
@@ -842,10 +855,13 @@ impl Resolver {
             cache_size: options.cache_size,
             cycle: options.cycle,
             persistence: options.persistence,
-            sequence_name: options
-                .sequence_name
-                .as_ref()
-                .map(|name| Self::resolve_creation_name(name, state)),
+            sequence_name: options.sequence_name.as_ref().map(|name| {
+                if is_temp_table && name.schema.is_none() {
+                    ObjectId::new("pg_temp", name.name.resolve())
+                } else {
+                    Self::resolve_creation_name(name, state)
+                }
+            }),
         }
     }
 

@@ -123,6 +123,8 @@ impl AnalysisState {
             rel.policies.insert(create_policy.name.clone());
             rel.policy_commands
                 .insert(create_policy.name.clone(), create_policy.command);
+            rel.policy_permissive
+                .insert(create_policy.name.clone(), create_policy.permissive);
             let using_set: std::collections::HashSet<String> = create_policy
                 .using_columns
                 .iter()
@@ -196,6 +198,9 @@ impl AnalysisState {
                 rel.policies.insert(new_name.clone());
                 if let Some(cmd) = rel.policy_commands.remove(&alter_policy.name) {
                     rel.policy_commands.insert(new_name.clone(), cmd);
+                }
+                if let Some(perm) = rel.policy_permissive.remove(&alter_policy.name) {
+                    rel.policy_permissive.insert(new_name.clone(), perm);
                 }
                 if let Some(cols) = rel.policy_columns.remove(&alter_policy.name) {
                     rel.policy_columns.insert(new_name.clone(), cols);
@@ -361,6 +366,7 @@ impl AnalysisState {
             }
             rel.policies.remove(&drop_policy.name);
             rel.policy_commands.remove(&drop_policy.name);
+            rel.policy_permissive.remove(&drop_policy.name);
             rel.policy_columns.remove(&drop_policy.name);
             rel.policy_clause_columns.remove(&drop_policy.name);
         } else {
@@ -1047,8 +1053,10 @@ impl AnalysisState {
                 }
             }
             crate::_internal::analysis::facts::AlterTablespaceActionFact::RenameTo(new_name)
-                if self.local.created_tablespaces.remove(&ats.name) =>
+                if self.local.created_tablespaces.contains(&ats.name) =>
             {
+                self.snapshot_created_tablespaces();
+                self.local.created_tablespaces.remove(&ats.name);
                 self.local.created_tablespaces.insert(new_name.clone());
             }
             _ => {}

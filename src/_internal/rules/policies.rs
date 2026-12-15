@@ -25,17 +25,43 @@ impl Rule for RestrictivePolicyRule {
         if let Mutation::CreatePolicy(policy) = context.mutation()
             && !policy.permissive
         {
+            let no_permissive_on_rls = context
+                .pre_state()
+                .relations
+                .get(&policy.table)
+                .is_some_and(|rel| {
+                    rel.row_security == Some(true)
+                        && (rel.policies.is_empty()
+                            || rel
+                                .policies
+                                .iter()
+                                .all(|p| rel.policy_permissive.get(p) == Some(&false)))
+                });
+            let (tier, reason) = if no_permissive_on_rls {
+                (
+                    ViolationTier::Tier1,
+                    format!(
+                        "Adding RESTRICTIVE policy {} on {} while ROW LEVEL SECURITY is enabled with no PERMISSIVE policies denies all rows",
+                        policy.name, policy.table
+                    ),
+                )
+            } else {
+                (
+                    self.default_tier(),
+                    format!(
+                        "Adding RESTRICTIVE policy {} on {}",
+                        policy.name, policy.table
+                    ),
+                )
+            };
             violations.push(Violation {
                 source_range: None,
                 rule_id: self.id(),
 
                 object_kind: ObjectKind::Policy,
                 object_name: format!("{} on {}", policy.name, policy.table),
-                tier: self.default_tier(),
-                reason: format!(
-                    "Adding RESTRICTIVE policy {} on {}",
-                    policy.name, policy.table
-                ),
+                tier,
+                reason,
                 recipe: self.recipe(),
                 dedup_key: None,
                 sql: None,

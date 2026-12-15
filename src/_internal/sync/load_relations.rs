@@ -479,6 +479,7 @@ pub(super) struct RelationDecoration {
     pub(super) policies: Vec<String>,
     pub(super) policy_commands:
         std::collections::HashMap<String, crate::_internal::analysis::facts::PolicyCommand>,
+    pub(super) policy_permissive: std::collections::HashMap<String, bool>,
     pub(super) policy_columns: std::collections::HashMap<String, std::collections::HashSet<String>>,
     pub(super) rules:
         std::collections::HashMap<String, crate::_internal::model::relation::RuleEnableMode>,
@@ -517,6 +518,12 @@ pub(super) fn load_relation_decorations(
                 WHERE pol.polrelid = c.oid
                 ORDER BY pol.oid
             ) AS policy_cmd_codes,
+            ARRAY(
+                SELECT pol.polpermissive
+                FROM pg_policy pol
+                WHERE pol.polrelid = c.oid
+                ORDER BY pol.oid
+            ) AS policy_permissive_flags,
             ARRAY(
                 SELECT pol.polname
                 FROM pg_policy pol
@@ -573,9 +580,21 @@ pub(super) fn load_relation_decorations(
             let policy_cmd_codes: Vec<String> = row
                 .try_get("policy_cmd_codes")
                 .context("relation policy commands")?;
+            let policy_permissive_flags: Vec<bool> =
+                row.try_get("policy_permissive_flags").unwrap_or_default();
             if policy_cmd_names.len() != policy_cmd_codes.len() {
                 anyhow::bail!("PostgreSQL returned mismatched relation policy metadata");
             }
+            let policy_permissive: std::collections::HashMap<String, bool> =
+                if policy_cmd_names.len() == policy_permissive_flags.len() {
+                    policy_cmd_names
+                        .iter()
+                        .cloned()
+                        .zip(policy_permissive_flags)
+                        .collect()
+                } else {
+                    std::collections::HashMap::new()
+                };
             let policy_commands = policy_cmd_names
                 .into_iter()
                 .zip(policy_cmd_codes)
@@ -628,6 +647,7 @@ pub(super) fn load_relation_decorations(
                 triggers: row.try_get("triggers").context("relation trigger names")?,
                 policies: row.try_get("policies").context("relation policy names")?,
                 policy_commands,
+                policy_permissive,
                 policy_columns,
                 rules,
             })

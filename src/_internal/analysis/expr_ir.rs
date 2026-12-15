@@ -129,6 +129,34 @@ impl ExprIr {
                     columns.insert(column.clone());
                     Some(())
                 }
+                ExprIr::FunctionCall { name, args } if name == "<case>" && args.len() >= 2 => {
+                    let last = args.len() - 1;
+                    for (idx, argument) in args.iter().enumerate() {
+                        if (idx == 0 || idx == last) && matches!(argument, ExprIr::Omitted) {
+                            continue;
+                        }
+                        collect(argument, columns)?;
+                    }
+                    Some(())
+                }
+                ExprIr::FunctionCall { name, args } if name == "<field>" && args.len() == 2 => {
+                    // Qualified column reference (`table.col` or `schema.table.col`):
+                    // `args[0]` is a relation/schema qualifier, not a column.
+                    match &args[1] {
+                        ExprIr::Literal(column) => {
+                            columns.insert(column.clone());
+                            Some(())
+                        }
+                        other => collect(other, columns),
+                    }
+                }
+                ExprIr::FunctionCall { name, args }
+                    if name == "<composite_field>" && args.len() == 2 =>
+                {
+                    // Composite field selection (`(col).subfield`): `args[0]` is the
+                    // column/expression and `args[1]` is the composite attribute name.
+                    collect(&args[0], columns)
+                }
                 ExprIr::FunctionCall { args, .. } => args
                     .iter()
                     .try_for_each(|argument| collect(argument, columns)),
@@ -161,6 +189,7 @@ impl ExprIr {
             "<cast_inner>",
             "<collation>",
             "<complex>",
+            "<composite_field>",
             "<field>",
             "<fn>",
             "<index>",
@@ -271,6 +300,9 @@ impl ExprIr {
                 } else {
                     false
                 }
+            }
+            Self::FunctionCall { name, args } if name == "<composite_field>" && args.len() == 2 => {
+                args[0].rename_column(from, to)
             }
             Self::FunctionCall { args, .. } => {
                 let mut changed = false;

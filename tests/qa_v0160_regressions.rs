@@ -623,13 +623,13 @@ fn matview_refresh_scales_with_source_table_size_c31() {
 fn coderabbit_fixes_regression_suite() {
     // [29] Multibyte UTF-8 literal in temporal parser must not panic
     let mut cache = synced_cache();
-    let t = make_table("t_utf8", &[("label", "text", false)], 100_000);
+    let t = make_table("t_utf8", &[("created_at", "timestamptz", false)], 100_000);
     cache.relations.insert(t.id.clone(), t);
     let engine = setup_engine();
     let mut s_utf8 = AnalysisState::new(cache.clone());
     let _ = engine
         .analyze(
-            "ALTER TABLE public.t_utf8 ADD CONSTRAINT chk_utf8 CHECK (label = '2026-01-01 00:00:0é');",
+            "UPDATE public.t_utf8 SET created_at = NOW() WHERE created_at >= '2026-01-01 00:00:0é';",
             &mut s_utf8,
         )
         .unwrap();

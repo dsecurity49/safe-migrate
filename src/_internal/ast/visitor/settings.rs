@@ -49,7 +49,13 @@ impl AstVisitor {
                                 local,
                             })
                         }
-                        Some(ast::ConfigAssignment::FromCurrent(_)) | None => None,
+                        Some(ast::ConfigAssignment::FromCurrent(_)) => {
+                            Some(StatementFact::SetSearchPath {
+                                target: SearchPathTarget::Current,
+                                local,
+                            })
+                        }
+                        None => None,
                     };
                 }
 

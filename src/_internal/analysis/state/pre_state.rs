@@ -159,11 +159,16 @@ impl RelationColumnProvenance {
     }
 
     fn was_created(&self, column: &str) -> bool {
-        self.created
-            .get(column)
-            .copied()
-            .or_else(|| self.dropped.get(column).copied())
-            .unwrap_or(false)
+        if let Some(created) = self.created.get(column).copied() {
+            return created;
+        }
+        if let Some(created) = self.dropped.get(column).copied() {
+            return created;
+        }
+        // A column absent from both maps when the relation's pre-transaction
+        // column list was observed was added and dropped in the same compound
+        // ALTER TABLE statement (which records one pre-statement snapshot).
+        self.present.is_some()
     }
 }
 
@@ -198,6 +203,10 @@ impl AnalysisState {
                     _ => {}
                 }
             }
+        }
+
+        if let Some(relation) = relations.get_mut(table_id) {
+            relation.observe_snapshot(&self.local.relations.get(table_id).cloned());
         }
 
         relations

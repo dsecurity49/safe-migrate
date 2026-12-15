@@ -232,7 +232,9 @@ impl AnalysisState {
                         BaselineSet::Sequences => &mut self.baseline_sequences,
                         BaselineSet::Functions => &mut self.baseline_functions,
                     };
-                    if !new_present {
+                    if new_present {
+                        target.insert(new);
+                    } else {
                         target.remove(&new);
                     }
                     if old_present {
@@ -304,6 +306,9 @@ impl AnalysisState {
                 StateChange::PendingValidationSnapshot { previous } => {
                     self.local.pending_validation = previous;
                 }
+                StateChange::CreatedTablespacesSnapshot { previous } => {
+                    self.local.created_tablespaces = previous;
+                }
                 StateChange::TxAddedEnumValuesSnapshot { previous } => {
                     self.local.tx_added_enum_values = previous;
                 }
@@ -311,7 +316,22 @@ impl AnalysisState {
                     self.local.confidence = previous;
                 }
                 StateChange::EvidenceLengthMarker { len } => {
+                    let preserved: Vec<_> = self
+                        .local
+                        .evidence
+                        .records()
+                        .iter()
+                        .skip(len)
+                        .filter(|entry| {
+                            entry.code
+                                == crate::_internal::analysis::evidence::EvidenceCode::TransactionAborted
+                        })
+                        .cloned()
+                        .collect();
                     self.local.evidence.truncate(len);
+                    for entry in preserved {
+                        self.local.evidence.insert(entry);
+                    }
                 }
                 StateChange::NotEvaluatedLength { len } => {
                     // A rollback cannot make an earlier aborted transaction
@@ -347,6 +367,8 @@ impl AnalysisState {
         }
         if self.not_evaluated.iter().any(|entry| {
             entry.cause == crate::_internal::analysis::evidence::EvidenceCode::TransactionAborted
+        }) || self.local.evidence.records().iter().any(|entry| {
+            entry.code == crate::_internal::analysis::evidence::EvidenceCode::TransactionAborted
         }) {
             self.local.confidence = Confidence::Tainted;
         }

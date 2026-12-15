@@ -56,7 +56,10 @@ impl Rule for BlockingConstraintRule {
                         (
                             rel.persistence == Persistence::Temporary,
                             stale,
-                            rel.estimated_rows.unwrap_or(context.config().default_rows),
+                            context
+                                .state()
+                                .effective_estimated_rows(&alter.id, rel)
+                                .unwrap_or(context.config().default_rows),
                         )
                     }
                     None => (false, true, context.config().default_rows),
@@ -744,8 +747,9 @@ impl BlockingConstraintRule {
                 Some(baseline) => (
                     baseline.persistence == Persistence::Temporary,
                     baseline.is_stale() && context.state().baseline_relation_is_known(&relation.id),
-                    baseline
-                        .estimated_rows
+                    context
+                        .state()
+                        .effective_estimated_rows(&relation.id, baseline)
                         .unwrap_or(context.config().default_rows),
                 ),
                 None => (

@@ -314,6 +314,7 @@ impl AnalysisState {
                     for pol in dropped_policies {
                         rel.policies.remove(&pol);
                         rel.policy_commands.remove(&pol);
+                        rel.policy_permissive.remove(&pol);
                         rel.policy_columns.remove(&pol);
                         rel.policy_clause_columns.remove(&pol);
                     }
@@ -1586,6 +1587,9 @@ impl AnalysisState {
                         }
                     }
                 }
+                // Detaching a partition detaches its indexes too, so a later
+                // DROP INDEX on either side must be allowed.
+                self.detach_index_partitions_of_table(child);
             }
             AlterTableActionMutation::InheritTable { parent } => {
                 self.snapshot_graph();
@@ -1749,6 +1753,7 @@ impl AnalysisState {
                 }
                 self.remove_partition_trigger_clones(&alter.id, child);
                 self.remove_inherited_partition_identity(&alter.id, child);
+                self.refresh_default_partition_constraints(&alter.id);
             }
             AlterTableActionMutation::AddIdentity {
                 column, generation, ..

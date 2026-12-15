@@ -32,8 +32,17 @@ impl Resolver {
         options: &crate::_internal::analysis::facts::IdentitySequenceOptionsFact,
         state: &AnalysisState,
     ) -> Mutation {
+        let id = if matches!(
+            persistence,
+            crate::_internal::analysis::facts::PersistenceFact::Temporary
+        ) && name.schema.is_none()
+        {
+            ObjectId::new("pg_temp", name.name.resolve())
+        } else {
+            Self::resolve_creation_name(name, state)
+        };
         Mutation::CreateSequence(CreateSequenceMutation {
-            id: Self::resolve_creation_name(name, state),
+            id,
             if_not_exists,
             owned_by: Self::resolve_owned_by(owned_by, state),
             persistence: match persistence {

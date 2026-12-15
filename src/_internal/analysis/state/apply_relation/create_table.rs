@@ -2498,6 +2498,7 @@ impl AnalysisState {
                 parent_id.clone(),
                 DependencyKind::PartitionOf,
             ));
+            self.refresh_default_partition_constraints(parent_id);
         }
         for parent_id in &create.inherits {
             self.snapshot_graph();

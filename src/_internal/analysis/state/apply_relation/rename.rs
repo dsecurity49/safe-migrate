@@ -118,6 +118,9 @@ impl AnalysisState {
         }
         match self.relation_or_index_lookup(&rename.old_id) {
             RelationLookup::Present => {}
+            _ if rename.if_exists => {
+                return MutationResult::NoOp;
+            }
             _ if self.baseline_covers_family_object(
                 &rename.old_id,
                 crate::_internal::db::cache::CatalogFamily::Relations,

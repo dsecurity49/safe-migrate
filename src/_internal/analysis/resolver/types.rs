@@ -145,11 +145,13 @@ impl Resolver {
                     Mutation::RenameType(Rename {
                         old_id: id.clone(),
                         new_id,
+                        if_exists: false,
                     })
                 }
                 AlterTypeActionFact::SetSchema { new_schema } => Mutation::RenameType(Rename {
                     old_id: id.clone(),
                     new_id: ObjectId::new(new_schema, &id.name),
+                    if_exists: false,
                 }),
                 AlterTypeActionFact::AddValue {
                     new_value,
@@ -275,11 +277,16 @@ impl Resolver {
             AlterDomainActionFact::RenameTo { new_name } => {
                 let mut new_id = ObjectId::new(id.schema.clone(), new_name.resolve());
                 new_id.inferred_schema = id.inferred_schema;
-                Mutation::RenameDomain(Rename { old_id: id, new_id })
+                Mutation::RenameDomain(Rename {
+                    old_id: id,
+                    new_id,
+                    if_exists: false,
+                })
             }
             AlterDomainActionFact::SetSchema { new_schema } => Mutation::RenameDomain(Rename {
                 old_id: id.clone(),
                 new_id: ObjectId::new(new_schema, &id.name),
+                if_exists: false,
             }),
             action => Mutation::AlterDomain(AlterDomainMutation {
                 id,

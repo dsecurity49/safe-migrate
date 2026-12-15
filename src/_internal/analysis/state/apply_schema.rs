@@ -828,6 +828,9 @@ impl AnalysisState {
             .map(|((mut table, name), mut constraint)| {
                 Self::remap_schema_id(&mut table, old_name, new_name);
                 Self::remap_schema_id(&mut constraint.table_id, old_name, new_name);
+                if let Some(ref mut backing_index) = constraint.backing_index {
+                    Self::remap_schema_id(backing_index, old_name, new_name);
+                }
                 ((table, name), constraint)
             })
             .collect();

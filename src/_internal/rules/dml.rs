@@ -572,6 +572,7 @@ fn estimate_between_selectivity(
     symmetric: bool,
     lo_inclusive: bool,
     hi_inclusive: bool,
+    rows: u64,
 ) -> Option<f64> {
     let (lo, hi, lo_inc, hi_inc) = if symmetric
         && compare_stat_value_for_col(state, col, raw_lo, raw_hi)? == std::cmp::Ordering::Greater
@@ -583,7 +584,8 @@ fn estimate_between_selectivity(
     match compare_stat_value_for_col(state, col, lo, hi)? {
         std::cmp::Ordering::Greater => return Some(0.0),
         std::cmp::Ordering::Equal if !lo_inc || !hi_inc => return Some(0.0),
-        _ => {}
+        std::cmp::Ordering::Equal => return estimate_eq_selectivity(state, col, rel, lo, rows),
+        std::cmp::Ordering::Less => {}
     }
     let stats = rel.column_stats.get(&col.name)?;
     let null_frac = stats
@@ -901,6 +903,7 @@ fn estimate_predicate_selectivity(
                             false,
                             lo_op == ">=",
                             hi_op == "<=",
+                            rows,
                         )?,
                         (Some((rop, lo)), None) => {
                             estimate_range_selectivity(state, col, rel, rop, &lo)?
@@ -924,8 +927,7 @@ fn estimate_predicate_selectivity(
                     estimate_predicate_selectivity(state, right, rel, rows),
                 ) {
                     (Some(a), Some(b)) => Some((a + b - a * b).clamp(0.0, 1.0)),
-                    (Some(a), None) | (None, Some(a)) => Some(a),
-                    (None, None) => None,
+                    _ => None,
                 };
             }
             if op_up == "IS" || op_up == "IS NOT" {
@@ -988,13 +990,24 @@ fn estimate_predicate_selectivity(
                 if let ExprIr::FunctionCall { args, .. } = rhs
                     && !args.is_empty()
                 {
+                    let mut seen = HashSet::new();
                     for arg in args {
+                        let stripped = strip_ir_casts(arg);
+                        if matches!(stripped, ExprIr::Literal(lit) if lit.trim().eq_ignore_ascii_case("NULL"))
+                        {
+                            continue;
+                        }
                         let val = extract_literal_text(arg)?;
-                        sum += estimate_eq_selectivity(state, col, rel, &val, rows)?;
+                        if seen.insert(val.clone()) {
+                            sum += estimate_eq_selectivity(state, col, rel, &val, rows)?;
+                        }
                     }
                     matched = true;
                 } else if let Some(val) = extract_literal_text(rhs) {
-                    sum = estimate_eq_selectivity(state, col, rel, &val, rows)?;
+                    if !matches!(rhs, ExprIr::Literal(lit) if lit.trim().eq_ignore_ascii_case("NULL"))
+                    {
+                        sum = estimate_eq_selectivity(state, col, rel, &val, rows)?;
+                    }
                     matched = true;
                 }
                 if matched {
@@ -1017,8 +1030,9 @@ fn estimate_predicate_selectivity(
                 name.as_str(),
                 "<between_symmetric>" | "<not_between_symmetric>"
             );
-            let between_sel =
-                estimate_between_selectivity(state, col, rel, &lo, &hi, symmetric, true, true)?;
+            let between_sel = estimate_between_selectivity(
+                state, col, rel, &lo, &hi, symmetric, true, true, rows,
+            )?;
             if matches!(name.as_str(), "<not_between>" | "<not_between_symmetric>") {
                 let non_null = estimate_null_test_selectivity(col, rel, true).unwrap_or(1.0);
                 Some((non_null - between_sel).clamp(0.0, 1.0))
@@ -1432,19 +1446,20 @@ impl Rule for UnboundedDmlRule {
             return Vec::new();
         }
 
-        let (tier, row_desc) = match rel.and_then(|r| r.estimated_rows) {
-            Some(rows) if rows >= tier1 => (ViolationTier::Tier1, format!("~{rows} rows")),
-            Some(rows) if rows >= tier2 => (ViolationTier::Tier2, format!("~{rows} rows")),
-            Some(rows) => {
-                let tier = if dml.kind == DmlKind::Delete && rows > 0 {
-                    ViolationTier::Tier2
-                } else {
-                    ViolationTier::Tier3
-                };
-                (tier, format!("~{rows} rows"))
-            }
-            None => (ViolationTier::Tier1, "unknown row count".to_string()),
-        };
+        let (tier, row_desc) =
+            match rel.and_then(|r| context.state().effective_estimated_rows(&dml.target_id, r)) {
+                Some(rows) if rows >= tier1 => (ViolationTier::Tier1, format!("~{rows} rows")),
+                Some(rows) if rows >= tier2 => (ViolationTier::Tier2, format!("~{rows} rows")),
+                Some(rows) => {
+                    let tier = if dml.kind == DmlKind::Delete && rows > 0 {
+                        ViolationTier::Tier2
+                    } else {
+                        ViolationTier::Tier3
+                    };
+                    (tier, format!("~{rows} rows"))
+                }
+                None => (ViolationTier::Tier1, "unknown row count".to_string()),
+            };
 
         let op = match dml.kind {
             DmlKind::Update => "UPDATE",
@@ -1507,15 +1522,7 @@ impl UnindexedDmlScanRule {
                         let op_up = op.trim().to_ascii_uppercase();
                         if matches!(
                             op_up.as_str(),
-                            "=" | "<"
-                                | "<="
-                                | ">"
-                                | ">="
-                                | "IN"
-                                | "BETWEEN"
-                                | "IS"
-                                | "IS NOT"
-                                | "LIKE"
+                            "=" | "<" | "<=" | ">" | ">=" | "IN" | "BETWEEN" | "IS" | "LIKE"
                         ) {
                             let mut left_cols = Vec::new();
                             let mut right_cols = Vec::new();
@@ -1537,11 +1544,12 @@ impl UnindexedDmlScanRule {
                         matches!(strip_ir_casts(&args[0]), ExprIr::ColumnRef(c) if supported_index_cols.contains(column_ref_tail(c)))
                     }
                     ExprIr::ColumnRef(c) => supported_index_cols.contains(column_ref_tail(c)),
-                    _ => {
-                        let mut cols = Vec::new();
-                        Self::collect_column_tails(other, &mut cols);
-                        cols.iter().any(|col| supported_index_cols.contains(*col))
+                    ExprIr::FunctionCall { name, args }
+                        if name == "<isnull>" && args.len() == 1 =>
+                    {
+                        matches!(strip_ir_casts(&args[0]), ExprIr::ColumnRef(c) if supported_index_cols.contains(column_ref_tail(c)))
                     }
+                    _ => false,
                 }
             }
         }
@@ -1604,7 +1612,10 @@ impl Rule for UnindexedDmlScanRule {
         if rel.generation > 0 || rel.persistence == Persistence::Temporary {
             return Vec::new();
         }
-        let Some(rows) = rel.estimated_rows else {
+        let Some(rows) = context
+            .state()
+            .effective_estimated_rows(&dml.target_id, rel)
+        else {
             return Vec::new();
         };
         let tier1 = context.config().rule_tier1_threshold(self.id());
@@ -1962,8 +1973,21 @@ impl Rule for UnindexedDmlScanRule {
                 .pg_version_num
                 .or_else(|| context.config().assume_pg_version.map(|v| v * 10_000))
                 .unwrap_or(160_000);
+            let leading_allows_skip_scan = definition.keys.first().is_some_and(|first_key| {
+                let crate::_internal::model::index::IndexKeyKind::Column(first_col) =
+                    &first_key.kind
+                else {
+                    return false;
+                };
+                match rel.column_stats.get(first_col).and_then(|s| s.n_distinct) {
+                    Some(nd) if nd < 0.0 => (-f64::from(nd) * (rows as f64)) <= 100.0,
+                    Some(nd) if nd > 0.0 => f64::from(nd) <= 100.0,
+                    _ => !definition.unique,
+                }
+            });
             if pg_version >= 180_000
                 && definition.keys.len() == 2
+                && leading_allows_skip_scan
                 && definition
                     .method
                     .as_deref()
@@ -2001,36 +2025,42 @@ impl Rule for UnindexedDmlScanRule {
                 has_fn_call(expr)
             });
             if is_hash {
-                let where_has_range = dml.where_expr_ir.as_ref().is_some_and(|expr| {
-                    fn has_range_op(e: &crate::_internal::analysis::expr_ir::ExprIr) -> bool {
-                        match e {
-                            crate::_internal::analysis::expr_ir::ExprIr::BinaryOp {
-                                op,
-                                left,
-                                right,
-                            } => {
-                                matches!(
-                                    op.as_str(),
-                                    "<" | "<=" | ">" | ">=" | "BETWEEN" | "NOT BETWEEN"
-                                ) || has_range_op(left)
-                                    || has_range_op(right)
+                fn has_hash_equality_on_col(
+                    e: &crate::_internal::analysis::expr_ir::ExprIr,
+                    col: &str,
+                ) -> bool {
+                    match e {
+                        crate::_internal::analysis::expr_ir::ExprIr::BinaryOp {
+                            op,
+                            left,
+                            right,
+                        } => {
+                            let op_up = op.trim().to_ascii_uppercase();
+                            if op_up == "AND" || op_up == "OR" {
+                                has_hash_equality_on_col(left, col)
+                                    || has_hash_equality_on_col(right, col)
+                            } else if op_up == "=" || op_up == "IN" {
+                                matches!(strip_ir_casts(left), ExprIr::ColumnRef(c) if column_ref_tail(c) == col)
+                                    || (op_up == "="
+                                        && matches!(strip_ir_casts(right), ExprIr::ColumnRef(c) if column_ref_tail(c) == col))
+                            } else {
+                                false
                             }
-                            crate::_internal::analysis::expr_ir::ExprIr::UnaryOp {
-                                expr, ..
-                            }
-                            | crate::_internal::analysis::expr_ir::ExprIr::Cast { expr, .. } => {
-                                has_range_op(expr)
-                            }
-                            _ => false,
                         }
+                        crate::_internal::analysis::expr_ir::ExprIr::Cast { expr, .. } => {
+                            has_hash_equality_on_col(expr, col)
+                        }
+                        _ => false,
                     }
-                    has_range_op(expr)
-                });
-                if !where_has_range {
-                    for c in dependency_columns {
-                        if pred_set.contains(c.as_str()) {
-                            supported_index_cols.insert(c.clone());
-                        }
+                }
+                for c in dependency_columns {
+                    if pred_set.contains(c.as_str())
+                        && dml
+                            .where_expr_ir
+                            .as_ref()
+                            .is_some_and(|expr| has_hash_equality_on_col(expr, c))
+                    {
+                        supported_index_cols.insert(c.clone());
                     }
                 }
             } else if is_non_btree || (definition.has_expression_keys() && where_calls_fn) {
@@ -2222,7 +2252,10 @@ impl Rule for UnindexedFkCascadeScanRule {
                     }
                 }
 
-                let Some(child_rows) = child_rel.estimated_rows else {
+                let Some(child_rows) = context
+                    .state()
+                    .effective_estimated_rows(child_id, child_rel)
+                else {
                     continue;
                 };
                 if child_rows < tier2 {
@@ -2364,7 +2397,12 @@ impl Rule for CascadingDeleteBlastRadiusRule {
                     continue;
                 }
                 if visited.insert(child_id.clone()) {
-                    raw_cascaded.push((child_id.clone(), child_rel.estimated_rows));
+                    raw_cascaded.push((
+                        child_id.clone(),
+                        context
+                            .state()
+                            .effective_estimated_rows(child_id, child_rel),
+                    ));
                     queue.push_back(child_id.clone());
                 }
             }

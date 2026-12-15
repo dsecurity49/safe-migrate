@@ -115,6 +115,9 @@ pub(crate) enum StateChange {
     PendingValidationSnapshot {
         previous: HashSet<(ObjectId, String)>,
     },
+    CreatedTablespacesSnapshot {
+        previous: HashSet<String>,
+    },
     TxAddedEnumValuesSnapshot {
         previous: HashMap<ObjectId, HashSet<String>>,
     },

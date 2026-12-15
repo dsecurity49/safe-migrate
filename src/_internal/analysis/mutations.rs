@@ -849,6 +849,7 @@ pub(crate) struct AlterTable {
 pub(crate) struct Rename {
     pub old_id: ObjectId,
     pub new_id: ObjectId,
+    pub if_exists: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]

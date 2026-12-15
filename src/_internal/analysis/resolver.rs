@@ -308,7 +308,14 @@ impl Resolver {
             name,
             object_name,
             state,
-            AnalysisState::routine_is_present,
+            |s, id| {
+                s.routine_is_present(id)
+                    && matches!(
+                        s.local.functions.get(id),
+                        Some(crate::_internal::model::function::FunctionOverlay::Present(st))
+                            if expected(st.routine_kind)
+                    )
+            },
             AnalysisState::routine_search_path,
         );
         if all_unmarked {
@@ -1355,7 +1362,7 @@ impl Resolver {
                             has_from_or_using: single.has_from_or_using,
                             predicate_target_columns,
                             referenced_columns,
-                            has_returning: dml.has_returning,
+                            has_returning: single.has_returning,
                         },
                     ));
                 }

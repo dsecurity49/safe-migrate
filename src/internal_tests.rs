@@ -73,6 +73,8 @@ mod schema_sequence_state;
 mod state_machine_guards;
 #[path = "../tests/state_mutation/mod.rs"]
 mod state_mutation;
+#[path = "../tests/state_resolver_and_dml_accuracy.rs"]
+mod state_resolver_and_dml_accuracy;
 #[path = "../tests/test_isolation.rs"]
 mod test_isolation;
 #[path = "../tests/timeout_settings.rs"]

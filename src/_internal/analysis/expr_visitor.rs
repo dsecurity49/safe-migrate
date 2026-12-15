@@ -507,9 +507,23 @@ impl ExprVisitor {
         }
     }
 
+    fn is_qualified_column_base(expr: &squawk_syntax::ast::Expr) -> bool {
+        match expr {
+            squawk_syntax::ast::Expr::NameRef(_) => true,
+            squawk_syntax::ast::Expr::FieldExpr(inner) => inner
+                .base()
+                .is_some_and(|base| Self::is_qualified_column_base(&base)),
+            _ => false,
+        }
+    }
+
     fn convert_field_expr(fe: squawk_syntax::ast::FieldExpr) -> ExprIr {
+        let base_expr = fe.base();
+        let is_qualified_col = base_expr
+            .as_ref()
+            .is_some_and(Self::is_qualified_column_base);
         let args = vec![
-            fe.base().map(Self::convert).unwrap_or(ExprIr::Omitted),
+            base_expr.map(Self::convert).unwrap_or(ExprIr::Omitted),
             fe.field()
                 .map(|f| {
                     ExprIr::Literal(
@@ -519,7 +533,12 @@ impl ExprVisitor {
                 .unwrap_or(ExprIr::Omitted),
         ];
         ExprIr::FunctionCall {
-            name: "<field>".into(),
+            name: if is_qualified_col {
+                "<field>"
+            } else {
+                "<composite_field>"
+            }
+            .into(),
             args,
         }
     }

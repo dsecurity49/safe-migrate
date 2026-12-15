@@ -1819,6 +1819,7 @@ impl AnalysisState {
                     return Some(self.apply_rename_relation(&Rename {
                         old_id: index.clone(),
                         new_id: ObjectId::new(index.schema.clone(), new_name.clone()),
+                        if_exists: false,
                     }));
                 }
             }
@@ -2625,9 +2626,6 @@ impl AnalysisState {
                         child, action, alter.id
                     )));
                 }
-                // Detaching a partition detaches its indexes too, so a later
-                // DROP INDEX on either side must be allowed.
-                self.detach_index_partitions_of_table(child);
             }
             AlterTableActionMutation::InheritTable { parent }
             | AlterTableActionMutation::NoInheritTable { parent } => {

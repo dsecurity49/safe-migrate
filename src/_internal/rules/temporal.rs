@@ -9,7 +9,20 @@ const SECS_PER_DAY: i64 = 86_400;
 /// Convert a proleptic Gregorian civil date `(y, m, d)` to days since `1970-01-01`
 /// (Howard Hinnant's `days_from_civil` algorithm).
 fn days_from_civil(year: i64, month: u32, day: u32) -> Option<i64> {
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+    let is_leap = (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0);
+    let max_day = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if is_leap {
+                29
+            } else {
+                28
+            }
+        }
+        _ => return None,
+    };
+    if day < 1 || day > max_day {
         return None;
     }
     let y = if month <= 2 { year - 1 } else { year };
@@ -93,7 +106,7 @@ fn parse_pg_temporal_inner(
     let hour: i64 = time_part[0..2].parse().ok()?;
     let min: i64 = time_part[3..5].parse().ok()?;
     let sec: i64 = time_part[6..8].parse().ok()?;
-    if !(0..=24).contains(&hour) || !(0..=59).contains(&min) || !(0..=60).contains(&sec) {
+    if !(0..=24).contains(&hour) || !(0..=59).contains(&min) || !(0..=59).contains(&sec) {
         return None;
     }
 
@@ -116,6 +129,9 @@ fn parse_pg_temporal_inner(
         }
         after_sec = &dot_rest[digits_end..];
     }
+    if hour == 24 && (min != 0 || sec != 0 || frac_micros != 0) {
+        return None;
+    }
 
     let tz = after_sec.trim();
     let tz_offset_secs: i64 = if tz.is_empty() {
@@ -128,17 +144,35 @@ fn parse_pg_temporal_inner(
     } else if tz.starts_with('+') || tz.starts_with('-') {
         let sign: i64 = if tz.starts_with('-') { -1 } else { 1 };
         let offset_str = &tz[1..];
-        let mut parts = offset_str.split(':');
-        let oh: i64 = parts.next()?.parse().ok()?;
-        let om: i64 = match parts.next() {
-            Some(p) => p.parse().ok()?,
-            None => 0,
+        let (oh, om, os): (i64, i64, i64) = if !offset_str.contains(':')
+            && offset_str.bytes().all(|b| b.is_ascii_digit())
+            && matches!(offset_str.len(), 4 | 6)
+        {
+            let h = offset_str[0..2].parse().ok()?;
+            let m = offset_str[2..4].parse().ok()?;
+            let s = if offset_str.len() == 6 {
+                offset_str[4..6].parse().ok()?
+            } else {
+                0
+            };
+            (h, m, s)
+        } else {
+            let mut parts = offset_str.split(':');
+            let h: i64 = parts.next()?.parse().ok()?;
+            let m: i64 = match parts.next() {
+                Some(p) => p.parse().ok()?,
+                None => 0,
+            };
+            let s: i64 = match parts.next() {
+                Some(p) => p.parse().ok()?,
+                None => 0,
+            };
+            if parts.next().is_some() {
+                return None;
+            }
+            (h, m, s)
         };
-        let os: i64 = match parts.next() {
-            Some(p) => p.parse().ok()?,
-            None => 0,
-        };
-        if parts.next().is_some() || oh > 15 || om > 59 || os > 59 {
+        if oh > 15 || om > 59 || os > 59 {
             return None;
         }
         sign * (oh * 3600 + om * 60 + os)
@@ -165,16 +199,52 @@ pub(crate) fn parse_pg_interval_micros(raw: &str) -> Option<i64> {
         return None;
     }
     let tokens: Vec<&str> = s.split_whitespace().collect();
-    if tokens.is_empty() || !tokens.len().is_multiple_of(2) {
+    if tokens.is_empty() {
         return None;
     }
     let mut total_micros: i128 = 0;
-    for pair in tokens.as_chunks::<2>().0 {
-        let qty: f64 = pair[0].parse().ok()?;
+    let mut i = 0;
+    while i < tokens.len() {
+        let tok = tokens[i];
+        if tok.contains(':') {
+            let (sign, body) = if let Some(rest) = tok.strip_prefix('-') {
+                (-1_i128, rest)
+            } else if let Some(rest) = tok.strip_prefix('+') {
+                (1_i128, rest)
+            } else {
+                (1_i128, tok)
+            };
+            let parts: Vec<&str> = body.split(':').collect();
+            if !(2..=3).contains(&parts.len()) {
+                return None;
+            }
+            let hours: i128 = parts[0].parse().ok()?;
+            let mins: i128 = parts[1].parse().ok()?;
+            if !(0..=59).contains(&mins) {
+                return None;
+            }
+            let secs: f64 = if parts.len() == 3 {
+                parts[2].parse().ok()?
+            } else {
+                0.0
+            };
+            if !secs.is_finite() || !(0.0..60.0).contains(&secs) {
+                return None;
+            }
+            let micros = (hours * 3600 + mins * 60) * (MICROS_PER_SEC as i128)
+                + (secs * (MICROS_PER_SEC as f64)).round() as i128;
+            total_micros += sign * micros;
+            i += 1;
+            continue;
+        }
+        if i + 1 >= tokens.len() {
+            return None;
+        }
+        let qty: f64 = tok.parse().ok()?;
         if !qty.is_finite() {
             return None;
         }
-        let unit = pair[1].to_ascii_lowercase();
+        let unit = tokens[i + 1].to_ascii_lowercase();
         let unit_secs: f64 = match unit.as_str() {
             "us" | "usec" | "usecs" | "microsecond" | "microseconds" => 1e-6,
             "ms" | "msec" | "msecs" | "millisecond" | "milliseconds" => 1e-3,
@@ -188,6 +258,7 @@ pub(crate) fn parse_pg_interval_micros(raw: &str) -> Option<i64> {
             _ => return None,
         };
         total_micros += (qty * unit_secs * (MICROS_PER_SEC as f64)).round() as i128;
+        i += 2;
     }
     i64::try_from(total_micros).ok()
 }
