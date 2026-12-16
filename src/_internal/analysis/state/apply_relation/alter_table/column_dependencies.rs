@@ -396,6 +396,30 @@ impl AnalysisState {
             {
                 known_dependency = true;
             }
+            let mut drop_targets = HashSet::from([resolved_table.clone()]);
+            drop_targets.extend(self.local.graph.partition_descendants(&resolved_table));
+            if self
+                .local
+                .publication_rel_columns
+                .iter()
+                .any(|((_, tid), cols)| {
+                    drop_targets.contains(self.local.graph.resolve_rename(tid))
+                        && cols.contains(name)
+                })
+            {
+                known_dependency = true;
+            }
+            if self.local.triggers.values().any(|ov| {
+                matches!(
+                    ov,
+                    crate::_internal::model::trigger::TriggerOverlay::Present(t)
+                        if self.local.graph.resolve_rename(&t.table_id) == &resolved_table
+                            && (t.update_of_columns.iter().any(|c| c == name)
+                                || t.when_columns.iter().any(|c| c == name))
+                )
+            }) {
+                known_dependency = true;
+            }
 
             if known_dependency && !cascade {
                 return Err(MutationResult::conflict(format!(
@@ -543,6 +567,29 @@ impl AnalysisState {
         use crate::_internal::analysis::expr_visitor::ExprVisitor;
         use crate::_internal::model::index::IndexKeyKind;
         let resolved_table = self.local.graph.resolve_rename(table_id).clone();
+        if let Some(RelationOverlay::Present(rel)) = self.local.relations.get(&resolved_table)
+            && rel
+                .policy_columns
+                .values()
+                .any(|cols| cols.contains(column))
+        {
+            return Some(MutationResult::conflict(format!(
+                "cannot alter type of a column \"{column}\" used in a policy definition"
+            )));
+        }
+        if self.local.triggers.values().any(|ov| {
+            matches!(
+                ov,
+                crate::_internal::model::trigger::TriggerOverlay::Present(t)
+                    if self.local.graph.resolve_rename(&t.table_id) == &resolved_table
+                        && (t.when_columns.iter().any(|c| c == column)
+                            || t.update_of_columns.iter().any(|c| c == column))
+            )
+        }) {
+            return Some(MutationResult::conflict(format!(
+                "cannot alter type of a column \"{column}\" used in a trigger definition"
+            )));
+        }
         if let Some(RelationOverlay::Present(rel)) = self.local.relations.get(&resolved_table)
             && rel.partition_type.is_some()
         {

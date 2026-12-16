@@ -774,9 +774,13 @@ fn concurrent_index_drop_rejects_transaction_and_cascade_forms() {
             with_no_data: false,
         },
     );
-    assert!(matches!(
+    // PostgreSQL allows REFRESH MATERIALIZED VIEW CONCURRENTLY inside a
+    // transaction block; on an unsynced baseline it is unresolved, not a tx conflict.
+    assert!(!matches!(
         refresh_state.apply(&concurrent_refresh, None),
-        MutationResult::Conflict(_)
+        MutationResult::Conflict(
+            crate::_internal::analysis::state::ConflictKind::ConcurrentInTransaction
+        )
     ));
 
     let partitioned_table = ObjectId::new("public", "events");
@@ -1001,6 +1005,8 @@ fn stale_trigger_generation_does_not_block_schema_restrict() {
             parent_trigger_id: None,
             enabled_mode: crate::_internal::model::trigger::TriggerEnableMode::Origin,
             generation: 0,
+            update_of_columns: Vec::new(),
+            when_columns: Vec::new(),
         }),
     );
     state.local.graph.add_edge(DependencyEdge::new(
@@ -1043,6 +1049,7 @@ fn baseline_constraint_keys_hydrate_into_the_dependency_graph() {
         name: "parent_pkey".to_string(),
         kind: crate::_internal::model::constraint::ConstraintKind::PrimaryKey,
         validated: true,
+        enforced: true,
         definition: None,
         backing_index: None,
     });

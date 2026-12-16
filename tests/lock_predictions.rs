@@ -805,3 +805,30 @@ fn create_partition_with_default_partition_predicts_default_scan_lock() {
         "CREATE TABLE ... PARTITION OF with existing DEFAULT partition must lock default partition: {reasons:?}"
     );
 }
+
+#[test]
+fn validate_constraint_after_share_lock_reports_share_not_access_exclusive() {
+    let setup = "
+        CREATE TABLE orders (id bigint PRIMARY KEY, amount integer);
+        ALTER TABLE orders ADD CONSTRAINT chk_amt CHECK (amount > 0) NOT VALID;
+    ";
+    let reasons = lock_reasons(
+        setup,
+        "BEGIN;
+         LOCK TABLE orders IN SHARE MODE;
+         ALTER TABLE orders VALIDATE CONSTRAINT chk_amt;
+         COMMIT;",
+    );
+    assert!(
+        reasons
+            .iter()
+            .any(|r| r.contains("Validating a constraint") && r.contains("takes SHARE on")),
+        "VALIDATE CONSTRAINT after SHARE lock should report SHARE, not ACCESS EXCLUSIVE: {reasons:?}"
+    );
+    assert!(
+        !reasons
+            .iter()
+            .any(|r| r.contains("Validating a constraint") && r.contains("ACCESS EXCLUSIVE")),
+        "VALIDATE CONSTRAINT after SHARE lock must not over-report ACCESS EXCLUSIVE: {reasons:?}"
+    );
+}

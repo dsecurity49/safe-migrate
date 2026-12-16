@@ -557,6 +557,7 @@ mod destructive_rule_tests {
                 name: "users_pkey".to_string(),
                 kind: safe_migrate::_internal::model::constraint::ConstraintKind::PrimaryKey,
                 validated: true,
+                enforced: true,
                 definition: None,
                 backing_index: Some(object_id("public", "users_pkey")),
             },

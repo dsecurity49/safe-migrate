@@ -82,6 +82,19 @@ impl AnalysisState {
             )
             .chain(
                 cache
+                    .publication_rel_columns
+                    .keys()
+                    .map(|(_, table_id)| table_id.schema.as_str()),
+            )
+            .chain(
+                cache
+                    .subscription_relations
+                    .values()
+                    .flatten()
+                    .map(|rel| rel.relation.schema.as_str()),
+            )
+            .chain(
+                cache
                     .constraint_keys
                     .iter()
                     .map(|key| key.table_id.schema.as_str()),
@@ -609,6 +622,8 @@ impl AnalysisState {
                     parent_trigger_id: t.parent_trigger_id.clone(),
                     enabled_mode: t.enabled_mode,
                     generation: 0,
+                    update_of_columns: t.update_of_columns.clone(),
+                    when_columns: t.when_columns.clone(),
                 }),
             );
             graph.add_edge(DependencyEdge::new(
@@ -690,6 +705,11 @@ impl AnalysisState {
                 )
             })
             .collect();
+        let subscription_baseline_names: HashMap<String, String> = cache
+            .subscriptions
+            .keys()
+            .map(|name| (name.clone(), name.clone()))
+            .collect();
         let subscriptions = cache
             .subscriptions
             .into_iter()
@@ -703,12 +723,39 @@ impl AnalysisState {
             })
             .collect();
 
+        let created_tablespaces: HashSet<String> = relations
+            .values()
+            .filter_map(|overlay| match overlay {
+                RelationOverlay::Present(rel) => rel.tablespace.clone(),
+                RelationOverlay::Dropped => None,
+            })
+            .collect();
+
         let mut state = Self {
             pg_version_num: cache.pg_version_num,
             not_evaluated: Vec::new(),
             asserted_pg_version_num: None,
             target_database: None,
             database_default_tablespace: cache.database_default_tablespace.clone(),
+            baseline_created_at_unix_secs: baseline_available
+                .then_some(())
+                .and(cache.metadata.created_at_unix_secs)
+                .filter(|&ts| ts > 0),
+            capability_bits: if baseline_available {
+                cache.capability_bits
+            } else {
+                0
+            },
+            logical_replication_slots: if baseline_available {
+                cache.logical_replication_slots.clone()
+            } else {
+                Vec::new()
+            },
+            subscription_relations: if baseline_available {
+                cache.subscription_relations.clone()
+            } else {
+                std::collections::BTreeMap::new()
+            },
             baseline_available,
             baseline_boundary_queries_complete,
             baseline_routine_dependencies_complete,
@@ -732,6 +779,11 @@ impl AnalysisState {
                 sequences,
                 extensions,
                 publications,
+                publication_rel_columns: if baseline_available {
+                    cache.publication_rel_columns
+                } else {
+                    std::collections::BTreeMap::new()
+                },
                 subscriptions,
                 roles: cache
                     .roles
@@ -771,8 +823,18 @@ impl AnalysisState {
                 lock_timeout: ScopedSetting::new(source_lock_timeout),
                 statement_timeout: ScopedSetting::new(source_statement_timeout),
                 check_function_bodies: ScopedSetting::new(true),
-                timezone_is_utc: ScopedSetting::new(false),
-                created_tablespaces: HashSet::new(),
+                timezone_is_utc: ScopedSetting::new(
+                    if baseline_available
+                        && (cache.capability_bits
+                            & crate::_internal::db::cache::CAPABILITY_SERVER_TIMEZONE)
+                            != 0
+                    {
+                        cache.server_timezone_is_utc.unwrap_or(false)
+                    } else {
+                        false
+                    },
+                ),
+                created_tablespaces,
                 tx_added_enum_values: HashMap::new(),
                 current_role,
                 current_role_known,
@@ -792,7 +854,10 @@ impl AnalysisState {
                 statement_undo_log: None,
                 statement_snapshot_ids: HashSet::new(),
                 transaction_aborted: false,
-                pending_validation: HashSet::new(),
+                subscription_baseline_names,
+                statement_dml_targets: Vec::new(),
+                script_locked_tables: Vec::new(),
+                script_dml_targets: Vec::new(),
                 compound_alter_access_exclusive_targets: HashSet::new(),
                 generation_counter: 0,
             },
@@ -812,6 +877,7 @@ impl AnalysisState {
 
     /// Populates `pg_depend`-equivalent cast dependencies from hydrated custom casts (`CREATE CAST`).
     fn hydrate_cast_dependencies(&mut self) {
+        self.local.casts.clear_cast_dependencies();
         if !self.local.casts.has_full_cast_coverage() {
             return;
         }

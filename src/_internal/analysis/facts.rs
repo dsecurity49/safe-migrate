@@ -75,6 +75,7 @@ impl PolicyCommand {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum SearchPathTarget {
     Default,
+    Current,
     Schemas(Vec<String>),
 }
 
@@ -228,6 +229,7 @@ pub(crate) enum StatementFact {
         name: QualifiedName,
         if_not_exists: bool,
         as_select: bool,
+        with_no_data: bool,
         persistence: PersistenceFact,
         on_commit: Option<OnCommitFact>,
         columns: Vec<ColumnFact>,
@@ -344,6 +346,7 @@ pub(crate) enum StatementFact {
         using_columns: Option<Vec<String>>,
         check_columns: Option<Vec<String>>,
         using_always_true: bool,
+        check_always_true: bool,
         /// False when roles or policy expressions are present but not modeled.
         semantics_complete: bool,
     },
@@ -366,6 +369,8 @@ pub(crate) enum StatementFact {
         or_replace: bool,
         update_of_columns: Vec<String>,
         when_columns: Vec<String>,
+        has_old_table: bool,
+        has_new_table: bool,
     },
     DropTrigger {
         name: String,
@@ -495,6 +500,9 @@ pub(crate) enum StatementFact {
     SetTransaction,
     SetConstraints,
     OpaqueBlock,
+    Sleep {
+        function: String,
+    },
     Execute,
     /// Parsed SQL that changes PostgreSQL metadata but no schema state modeled
     /// by safe-migrate, such as `COMMENT ON`.
@@ -624,6 +632,19 @@ impl LockModeFact {
     /// Plain `SELECT` needs ACCESS SHARE; only ACCESS EXCLUSIVE conflicts.
     pub(crate) const fn blocks_reads(self) -> bool {
         matches!(self, Self::AccessExclusive)
+    }
+
+    pub(crate) const fn severity_rank(self) -> u8 {
+        match self {
+            Self::AccessShare => 1,
+            Self::RowShare => 2,
+            Self::RowExclusive => 3,
+            Self::ShareUpdateExclusive => 4,
+            Self::Share => 5,
+            Self::ShareRowExclusive => 6,
+            Self::Exclusive => 7,
+            Self::AccessExclusive => 8,
+        }
     }
 
     /// Ordinary DML needs ROW EXCLUSIVE; SHARE and stronger conflict with it.
@@ -1093,6 +1114,8 @@ pub(crate) struct FkFact {
     pub to_columns: Vec<String>,
     pub on_delete_cascade: bool,
     pub on_update_cascade: bool,
+    pub not_enforced: bool,
+    pub has_enforced_clause: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1114,6 +1137,14 @@ pub(crate) enum TableConstraintFact {
         definition: String,
         columns: Vec<String>,
         columns_complete: bool,
+        no_inherit: bool,
+        not_enforced: bool,
+        has_enforced_clause: bool,
+    },
+    NotNull {
+        constraint_name: Option<String>,
+        column: String,
+        no_inherit: bool,
     },
     Exclude {
         constraint_name: Option<String>,
@@ -1224,7 +1255,7 @@ pub(crate) enum AlterTableActionFact {
     AlterConstraint {
         name: Option<String>,
         deferrable: bool,
-        enforced_change: bool,
+        enforced: Option<bool>,
     },
     RenameConstraint {
         old_name: String,
@@ -1252,11 +1283,13 @@ pub(crate) enum AlterTableActionFact {
         columns: Vec<String>,
         using_index: Option<QualifiedName>,
         nulls_not_distinct: bool,
+        without_overlaps: bool,
     },
     AddPrimaryKeyConstraint {
         constraint_name: Option<String>,
         columns: Vec<String>,
         using_index: Option<QualifiedName>,
+        without_overlaps: bool,
     },
     AddExcludeConstraint {
         constraint_name: Option<String>,
@@ -1270,6 +1303,7 @@ pub(crate) enum AlterTableActionFact {
         constraint_name: Option<String>,
         column: String,
         not_valid: bool,
+        no_inherit: bool,
     },
     DropNotNull {
         column: String,
@@ -1279,6 +1313,7 @@ pub(crate) enum AlterTableActionFact {
         ty: String,
         has_using: bool,
         using_is_identity_cast: bool,
+        has_collation: bool,
     },
     SetDefault {
         column: String,
@@ -1295,7 +1330,7 @@ pub(crate) enum AlterTableActionFact {
     },
     SetIdentityGeneration {
         column: String,
-        generation: ColumnGeneration,
+        generation: Option<ColumnGeneration>,
     },
     SetExpression {
         column: String,

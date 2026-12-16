@@ -425,6 +425,7 @@ fn cache_with_nullable_note(validated: bool, definition: &str) -> DbCache {
         name: "note_not_null_check".to_string(),
         kind: ConstraintKind::Check,
         validated,
+        enforced: true,
         definition: Some(definition.to_string()),
         backing_index: None,
     });
@@ -606,6 +607,7 @@ fn foreign_key_on_known_empty_child_table_does_not_halt_for_large_parent() {
         name: "users_pkey".to_string(),
         kind: ConstraintKind::PrimaryKey,
         validated: true,
+        enforced: true,
         definition: None,
         backing_index: None,
     });
@@ -693,6 +695,7 @@ fn attach_partition_with_prevalidated_bound_check_skips_child_scan() {
         name: "events_2027_bound_ok".to_string(),
         kind: ConstraintKind::Check,
         validated: true,
+        enforced: true,
         definition: Some(
             "((created_at IS NOT NULL) AND (created_at >= '2027-01-01'::date) AND (created_at < '2028-01-01'::date))".to_string(),
         ),
@@ -735,5 +738,91 @@ fn conflicted_mutations_suppress_secondary_risk_rules() {
             .iter()
             .any(|v| v.rule_id == "require-concurrent-index" && v.object_name.contains("idx_on_v")),
         "conflicted CREATE INDEX must not also emit require-concurrent-index: {violations:?}"
+    );
+}
+
+#[test]
+fn check_comparison_does_not_prove_not_null_under_three_valued_logic() {
+    let cache = cache_with_nullable_note(true, "(note > '0')");
+    let mut state = AnalysisState::new(cache);
+    let engine = setup_engine();
+    let violations = engine
+        .analyze(
+            "ALTER TABLE check_not_null ALTER COLUMN note SET NOT NULL;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        violations
+            .iter()
+            .any(|v| v.reason.contains("Synchronous SET NOT NULL")),
+        "CHECK (note > '0') permits NULL under SQL 3VL and must NOT skip SET NOT NULL scan warning: {violations:?}"
+    );
+}
+
+#[test]
+fn security_definer_alter_respects_proconfig_handles_alter_routine_and_flags_public_search_path() {
+    let mut cache = cache_with_nullable_note(true, "(note IS NOT NULL)");
+    let fn_id = ObjectId::new("public", "fn_pinned()");
+    let mut func = crate::_internal::model::function::FunctionState::with_inputs(
+        fn_id.clone(),
+        crate::_internal::model::function::RoutineKind::Function,
+        vec![],
+    );
+    func.config
+        .push("search_path=pg_catalog, pg_temp".to_string());
+    cache.functions.insert(fn_id, func);
+
+    let engine = setup_engine();
+
+    let mut s1 = AnalysisState::new(cache.clone());
+    let v1 = engine
+        .analyze(
+            "ALTER FUNCTION public.fn_pinned() SECURITY DEFINER;",
+            &mut s1,
+        )
+        .unwrap();
+    assert!(
+        !v1.iter()
+            .any(|v| v.rule_id == "security-definer-without-search-path"),
+        "ALTER FUNCTION SECURITY DEFINER with safe proconfig search_path must pass: {v1:?}"
+    );
+
+    let mut s2 = AnalysisState::new(cache.clone());
+    let v2 = engine
+        .analyze(
+            "ALTER FUNCTION public.fn_pinned() SECURITY DEFINER; ALTER ROUTINE public.fn_pinned() RESET search_path;",
+            &mut s2,
+        )
+        .unwrap();
+    assert!(
+        v2.iter()
+            .any(|v| v.rule_id == "security-definer-without-search-path"),
+        "ALTER ROUTINE RESET search_path on SECURITY DEFINER must fire: {v2:?}"
+    );
+
+    let mut s3 = AnalysisState::new(cache);
+    let v3 = engine
+        .analyze(
+            "CREATE PROCEDURE public.p_bad() LANGUAGE sql SECURITY DEFINER SET search_path = public AS $$ SELECT 1; $$;",
+            &mut s3,
+        )
+        .unwrap();
+    assert!(
+        v3.iter().any(|v| {
+            v.rule_id == "security-definer-without-search-path"
+                && v.object_kind == crate::_internal::report::violations::ObjectKind::Procedure
+        }),
+        "SECURITY DEFINER procedure with search_path = public must fire with ObjectKind::Procedure: {v3:?}"
+    );
+}
+
+#[test]
+fn indexed_collation_rebuild_is_registered_in_secondary_rules() {
+    assert!(
+        crate::_internal::rules::registry::ALL_SECONDARY_RULES
+            .iter()
+            .any(|r| r.id == "indexed-collation-rebuild"),
+        "indexed-collation-rebuild must be registered in SECONDARY_RULES"
     );
 }

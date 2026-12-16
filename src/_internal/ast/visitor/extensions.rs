@@ -797,7 +797,7 @@ impl AstVisitor {
                         let path = sig.routine_name_ref()?.path_ref()?;
                         Some(crate::_internal::analysis::facts::FunctionSigFact {
                             name: Self::path_ref_to_qualified_name(&path)?,
-                            params: Self::extract_signature_params(sig.param_list()),
+                            params: Self::extract_procedure_signature_params(sig.param_list()),
                         })
                     })
                     .collect::<Vec<_>>()

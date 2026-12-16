@@ -197,13 +197,37 @@ pub(super) fn load_relations_and_columns(
             a.attinhcount::integer AS inheritance_count,
             a.attislocal AS is_local,
             NULLIF(a.attgenerated::text, '') AS generated_kind,
-            NULLIF(a.attidentity::text, '') AS identity_generation
+            NULLIF(a.attidentity::text, '') AS identity_generation,
+            s.null_frac::real AS stat_null_frac,
+            s.n_distinct::real AS stat_n_distinct,
+            column_type.typdelim::text AS type_delim,
+            s.most_common_vals::text AS stat_mcv_vals,
+            s.most_common_freqs AS stat_mcv_freqs,
+            s.histogram_bounds::text AS stat_histogram_bounds
         FROM pg_attribute a
         JOIN pg_type column_type ON column_type.oid = a.atttypid
         JOIN pg_namespace type_ns ON type_ns.oid = column_type.typnamespace
         JOIN pg_class c ON a.attrelid = c.oid
         JOIN pg_namespace n ON n.oid = c.relnamespace
-        LEFT JOIN pg_stats s ON s.schemaname = n.nspname AND s.tablename = c.relname AND s.attname = a.attname AND NOT s.inherited
+        LEFT JOIN LATERAL (
+            SELECT
+                s.avg_width,
+                s.null_frac,
+                s.n_distinct,
+                s.most_common_vals,
+                s.most_common_freqs,
+                s.histogram_bounds
+            FROM pg_stats s
+            WHERE s.schemaname = n.nspname
+              AND s.tablename = c.relname
+              AND s.attname = a.attname
+            ORDER BY
+                (s.inherited = (c.relkind = 'p' OR EXISTS (
+                    SELECT 1 FROM pg_inherits inh WHERE inh.inhparent = c.oid
+                ))) DESC,
+                s.inherited DESC
+            LIMIT 1
+        ) s ON true
         LEFT JOIN pg_attrdef ad ON ad.adrelid = a.attrelid AND ad.adnum = a.attnum
         WHERE a.attnum > 0 AND NOT a.attisdropped
           AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
@@ -322,6 +346,46 @@ pub(super) fn load_relations_and_columns(
                 .with_context(|| format!("column options on relation '{}'", relation_id))?,
                 generated: Some(generated_kind.is_some()),
             });
+        let null_frac: Option<f32> = row
+            .try_get("stat_null_frac")
+            .context("column stat_null_frac")?;
+        let n_distinct: Option<f32> = row
+            .try_get("stat_n_distinct")
+            .context("column stat_n_distinct")?;
+        let type_delim: char = row
+            .try_get::<_, Option<String>>("type_delim")
+            .context("column type_delim")?
+            .and_then(|s| s.chars().next())
+            .unwrap_or(',');
+        let mcv_vals = row
+            .try_get::<_, Option<String>>("stat_mcv_vals")
+            .context("column stat_mcv_vals")?
+            .map(|raw| parse_pg_array_text_with_delim(&raw, type_delim))
+            .unwrap_or_default();
+        let mcv_freqs: Vec<f32> = row
+            .try_get::<_, Option<Vec<f32>>>("stat_mcv_freqs")
+            .context("column stat_mcv_freqs")?
+            .unwrap_or_default();
+        let histogram_bounds = row
+            .try_get::<_, Option<String>>("stat_histogram_bounds")
+            .context("column stat_histogram_bounds")?
+            .map(|raw| parse_pg_array_text_with_delim(&raw, type_delim))
+            .unwrap_or_default();
+        let mut col_stats = crate::_internal::model::column::ColumnStatsCache {
+            null_frac,
+            n_distinct,
+            most_common_vals: mcv_vals,
+            most_common_freqs: mcv_freqs,
+            histogram_bounds,
+        };
+        col_stats.canonicalize();
+        if !col_stats.is_empty()
+            && let Some(last_col) = relation.columns.last()
+        {
+            relation
+                .column_stats
+                .insert(last_col.name.clone(), col_stats);
+        }
     }
 
     let statistics_query = format!(
@@ -415,6 +479,7 @@ pub(super) struct RelationDecoration {
     pub(super) policies: Vec<String>,
     pub(super) policy_commands:
         std::collections::HashMap<String, crate::_internal::analysis::facts::PolicyCommand>,
+    pub(super) policy_permissive: std::collections::HashMap<String, bool>,
     pub(super) policy_columns: std::collections::HashMap<String, std::collections::HashSet<String>>,
     pub(super) rules:
         std::collections::HashMap<String, crate::_internal::model::relation::RuleEnableMode>,
@@ -453,6 +518,12 @@ pub(super) fn load_relation_decorations(
                 WHERE pol.polrelid = c.oid
                 ORDER BY pol.oid
             ) AS policy_cmd_codes,
+            ARRAY(
+                SELECT pol.polpermissive
+                FROM pg_policy pol
+                WHERE pol.polrelid = c.oid
+                ORDER BY pol.oid
+            ) AS policy_permissive_flags,
             ARRAY(
                 SELECT pol.polname
                 FROM pg_policy pol
@@ -509,9 +580,21 @@ pub(super) fn load_relation_decorations(
             let policy_cmd_codes: Vec<String> = row
                 .try_get("policy_cmd_codes")
                 .context("relation policy commands")?;
+            let policy_permissive_flags: Vec<bool> =
+                row.try_get("policy_permissive_flags").unwrap_or_default();
             if policy_cmd_names.len() != policy_cmd_codes.len() {
                 anyhow::bail!("PostgreSQL returned mismatched relation policy metadata");
             }
+            let policy_permissive: std::collections::HashMap<String, bool> =
+                if policy_cmd_names.len() == policy_permissive_flags.len() {
+                    policy_cmd_names
+                        .iter()
+                        .cloned()
+                        .zip(policy_permissive_flags)
+                        .collect()
+                } else {
+                    std::collections::HashMap::new()
+                };
             let policy_commands = policy_cmd_names
                 .into_iter()
                 .zip(policy_cmd_codes)
@@ -564,6 +647,7 @@ pub(super) fn load_relation_decorations(
                 triggers: row.try_get("triggers").context("relation trigger names")?,
                 policies: row.try_get("policies").context("relation policy names")?,
                 policy_commands,
+                policy_permissive,
                 policy_columns,
                 rules,
             })
@@ -661,6 +745,17 @@ pub(super) fn load_triggers(
             (t.tgtype & 8) <> 0 AS on_delete,
             (t.tgtype & 16) <> 0 AS on_update,
             (t.tgtype & 32) <> 0 AS on_truncate,
+            (t.tgoldtable IS NOT NULL OR t.tgnewtable IS NOT NULL) AS has_transition_tables,
+            COALESCE(
+                ARRAY(
+                    SELECT a.attname::text
+                    FROM unnest(t.tgattr) WITH ORDINALITY AS u(attnum, ord)
+                    JOIN pg_attribute a ON a.attrelid = t.tgrelid AND a.attnum = u.attnum
+                    ORDER BY u.ord
+                ),
+                ARRAY[]::text[]
+            ) AS update_of_columns,
+            CASE WHEN t.tgqual IS NOT NULL THEN pg_get_triggerdef(t.oid) END AS trigger_def,
             pn.nspname AS parent_table_schema,
             pc.relname AS parent_table_name,
             pt.tgname AS parent_trigger_name,
@@ -732,6 +827,35 @@ pub(super) fn load_triggers(
         {
             mask |= TriggerState::MASK_TRUNCATE;
         }
+        if row
+            .try_get::<_, bool>("has_transition_tables")
+            .context("trigger has_transition_tables")?
+        {
+            mask |= TriggerState::MASK_TRANSITION_TABLES;
+        }
+        let update_of_columns: Vec<String> = row
+            .try_get("update_of_columns")
+            .context("trigger update_of_columns")?;
+        let when_columns = row
+            .try_get::<_, Option<String>>("trigger_def")
+            .context("trigger definition")?
+            .map(|def| {
+                let parsed = squawk_syntax::SourceFile::parse(&def);
+                parsed
+                    .tree()
+                    .stmts()
+                    .next()
+                    .and_then(|stmt| crate::_internal::ast::visitor::AstVisitor::extract(&stmt))
+                    .and_then(|fact| match fact {
+                        crate::_internal::analysis::facts::StatementFact::CreateTrigger {
+                            when_columns,
+                            ..
+                        } => Some(when_columns),
+                        _ => None,
+                    })
+                    .unwrap_or_default()
+            })
+            .unwrap_or_default();
         let table_id = ObjectId::new(&table_schema, &table_name);
         let composite_key = ObjectId::new(&table_schema, format!("{table_name}\0{trigger_name}"));
         timing_events.insert(composite_key, mask);
@@ -763,6 +887,8 @@ pub(super) fn load_triggers(
                 &enabled_mode,
             )
             .ok_or_else(|| anyhow::anyhow!("unknown pg_trigger.tgenabled value {enabled_mode}"))?,
+            update_of_columns,
+            when_columns,
         });
     }
     Ok((triggers, timing_events))
@@ -826,4 +952,68 @@ pub(super) fn load_inheritances(
             })
         })
         .collect()
+}
+
+/// Parse a PostgreSQL text-formatted array literal (`{1,2,3}`, `[0:2]={a,b}`, or `{"a,b","c\"d"}`) into element strings.
+#[allow(dead_code)]
+pub(crate) fn parse_pg_array_text(raw: &str) -> Vec<String> {
+    parse_pg_array_text_with_delim(raw, ',')
+}
+
+/// Parse a PostgreSQL text-formatted array literal using `pg_type.typdelim` (`;` for `box`, `,` for most types).
+pub(crate) fn parse_pg_array_text_with_delim(raw: &str, delim: char) -> Vec<String> {
+    let mut trimmed = raw.trim();
+    if trimmed.starts_with('[')
+        && let Some(eq_brace) = trimmed.find("]={")
+    {
+        trimmed = &trimmed[eq_brace + 2..];
+    }
+    let Some(inner) = trimmed.strip_prefix('{').and_then(|s| s.strip_suffix('}')) else {
+        return Vec::new();
+    };
+    if inner.is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut chars = inner.chars().peekable();
+    let mut trailing_delim = false;
+    while chars.peek().is_some() {
+        trailing_delim = false;
+        if chars.peek() == Some(&'"') {
+            chars.next();
+            let mut item = String::new();
+            while let Some(c) = chars.next() {
+                match c {
+                    '\\' => {
+                        if let Some(escaped) = chars.next() {
+                            item.push(escaped);
+                        }
+                    }
+                    '"' => break,
+                    other => item.push(other),
+                }
+            }
+            out.push(item);
+            if chars.peek() == Some(&delim) {
+                chars.next();
+                trailing_delim = true;
+            }
+        } else {
+            let mut item = String::new();
+            while let Some(&c) = chars.peek() {
+                if c == delim {
+                    chars.next();
+                    trailing_delim = true;
+                    break;
+                }
+                item.push(c);
+                chars.next();
+            }
+            out.push(item);
+        }
+    }
+    if trailing_delim {
+        out.push(String::new());
+    }
+    out
 }

@@ -17,6 +17,13 @@ impl Rule for IdempotencyRule {
         "Use IF EXISTS or IF NOT EXISTS to prevent migration failures on partial re-runs."
     }
 
+    fn evaluates_when_unresolved(
+        &self,
+        transition: &crate::_internal::rules::TransitionRecord<'_>,
+    ) -> bool {
+        matches!(transition.mutation, Mutation::DropRole(_))
+    }
+
     /// Checks DDL mutations for missing `IF EXISTS`, `IF NOT EXISTS`, or `OR REPLACE` idempotency clauses.
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
         // Idempotency is syntactic, so a skipped mutation still needs an explicit guard.

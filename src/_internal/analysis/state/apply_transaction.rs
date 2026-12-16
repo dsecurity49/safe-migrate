@@ -22,6 +22,8 @@ impl AnalysisState {
     }
 
     pub(super) fn apply_commit_transaction(&mut self, chain: bool) -> MutationResult {
+        self.local.script_locked_tables.clear();
+        self.local.script_dml_targets.clear();
         if chain && self.local.transactions.is_empty() {
             self.taint(EvidenceCode::TransactionStateUnknown, EvidenceScope::Chain);
             return MutationResult::conflict(
@@ -33,6 +35,7 @@ impl AnalysisState {
             while let Some(frame) = self.local.transactions.pop() {
                 self.rollback_frame(frame);
             }
+            self.local.tx_added_enum_values.clear();
         } else {
             while self.local.transactions.pop().is_some() {}
             self.restore_persistent_role_context();
@@ -96,6 +99,8 @@ impl AnalysisState {
     }
 
     pub(super) fn apply_rollback_transaction(&mut self, chain: bool) -> MutationResult {
+        self.local.script_locked_tables.clear();
+        self.local.script_dml_targets.clear();
         if chain && self.local.transactions.is_empty() {
             self.taint(EvidenceCode::TransactionStateUnknown, EvidenceScope::Chain);
             return MutationResult::conflict(
@@ -105,6 +110,7 @@ impl AnalysisState {
         while let Some(frame) = self.local.transactions.pop() {
             self.rollback_frame(frame);
         }
+        self.local.tx_added_enum_values.clear();
         self.local.transaction_aborted = false;
         if chain {
             self.local.transactions.push(TransactionFrame::root());

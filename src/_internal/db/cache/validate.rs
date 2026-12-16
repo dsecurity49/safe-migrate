@@ -166,6 +166,116 @@ impl DbCache {
             );
         }
         let mut search_path = HashSet::new();
+        for ((pub_name, table_id), cols) in &self.publication_rel_columns {
+            if pub_name.is_empty() {
+                return Err(
+                    "publication_rel_columns contains an empty publication name".to_string()
+                );
+            }
+            validate_id("publication_rel_columns table identity", table_id, true)?;
+            if cols.is_empty() || cols.iter().any(String::is_empty) {
+                return Err(format!(
+                    "publication_rel_columns for '{}.{}' contains an empty column set or name",
+                    pub_name, table_id
+                ));
+            }
+            if !self.publications.contains_key(pub_name) {
+                return Err(format!(
+                    "publication_rel_columns references unknown publication '{}'",
+                    pub_name
+                ));
+            }
+        }
+        let mut seen_slot_names = HashSet::new();
+        for slot in &self.logical_replication_slots {
+            if slot.slot_name.is_empty() || slot.plugin.is_empty() || slot.slot_type.is_empty() {
+                return Err(
+                    "logical_replication_slots contains an entry with an empty slot_name, plugin, or slot_type"
+                        .to_string(),
+                );
+            }
+            if slot.slot_type != "logical" {
+                return Err(format!(
+                    "logical_replication_slots entry '{}' has non-logical slot_type '{}'",
+                    slot.slot_name, slot.slot_type
+                ));
+            }
+            if !seen_slot_names.insert(&slot.slot_name) {
+                return Err(format!(
+                    "logical_replication_slots contains duplicate slot_name '{}'",
+                    slot.slot_name
+                ));
+            }
+        }
+        for (sub_name, rels) in &self.subscription_relations {
+            if sub_name.is_empty() {
+                return Err(
+                    "subscription_relations contains an empty subscription name".to_string()
+                );
+            }
+            if !self.subscriptions.contains_key(sub_name) {
+                return Err(format!(
+                    "subscription_relations references unknown subscription '{}'",
+                    sub_name
+                ));
+            }
+            let mut seen_sub_rels = HashSet::new();
+            for rel in rels {
+                validate_id("subscription_relations target", &rel.relation, true)?;
+                if !matches!(rel.state.as_str(), "i" | "d" | "f" | "s" | "r") {
+                    return Err(format!(
+                        "subscription_relations for '{}' on '{}' has invalid sync state '{}'",
+                        sub_name, rel.relation, rel.state
+                    ));
+                }
+                if !seen_sub_rels.insert(&rel.relation) {
+                    return Err(format!(
+                        "subscription_relations for '{}' contains duplicate relation '{}'",
+                        sub_name, rel.relation
+                    ));
+                }
+            }
+        }
+        if !self.publication_rel_columns.is_empty()
+            && (self.capability_bits & CAPABILITY_PUB_REL_COLUMNS) == 0
+        {
+            return Err(
+                "publication_rel_columns populated without CAPABILITY_PUB_REL_COLUMNS bit"
+                    .to_string(),
+            );
+        }
+        if !self.logical_replication_slots.is_empty()
+            && (self.capability_bits & CAPABILITY_LOGICAL_SLOTS) == 0
+        {
+            return Err(
+                "logical_replication_slots populated without CAPABILITY_LOGICAL_SLOTS bit"
+                    .to_string(),
+            );
+        }
+        if !self.subscription_relations.is_empty()
+            && (self.capability_bits & CAPABILITY_SUB_RELS) == 0
+        {
+            return Err(
+                "subscription_relations populated without CAPABILITY_SUB_RELS bit".to_string(),
+            );
+        }
+        if self.server_timezone_is_utc.is_some()
+            && (self.capability_bits & CAPABILITY_SERVER_TIMEZONE) == 0
+        {
+            return Err(
+                "server_timezone_is_utc populated without CAPABILITY_SERVER_TIMEZONE bit"
+                    .to_string(),
+            );
+        }
+        if self
+            .relations
+            .values()
+            .any(|rel| rel.column_stats.values().any(|s| !s.is_empty()))
+            && (self.capability_bits & CAPABILITY_COLUMN_STATS) == 0
+        {
+            return Err("column_stats populated without CAPABILITY_COLUMN_STATS bit".to_string());
+        }
+
         for schema in &self.search_path {
             if schema.is_empty() {
                 return Err("cache search path contains an empty schema identity".to_string());
@@ -178,6 +288,15 @@ impl DbCache {
             }
         }
         for family in CatalogFamily::ALL {
+            if *family == CatalogFamily::Subscriptions {
+                if !self.subscriptions.is_empty() && !self.coverage.has(*family) {
+                    return Err(
+                        "subscriptions populated without 'subscriptions' catalog coverage"
+                            .to_string(),
+                    );
+                }
+                continue;
+            }
             if !self.coverage.has(*family) {
                 return Err(format!(
                     "Cache coverage is missing the required '{}' catalog family",
@@ -329,6 +448,14 @@ impl DbCache {
                         statistics_id
                     ));
                 }
+                if let Some(ref owner) = statistics.owner
+                    && (!owner.schema.is_empty() || owner.name.is_empty())
+                {
+                    return Err(format!(
+                        "cache statistics owner for '{}' has invalid owner identity",
+                        statistics_id
+                    ));
+                }
             }
             if relation.rules.keys().any(String::is_empty) {
                 return Err(format!("relation '{}' contains an empty rule identity", id));
@@ -393,6 +520,12 @@ impl DbCache {
             if let Some(type_id) = &relation.of_type {
                 validate_id("typed-table composite type identity", type_id, true)?;
                 let Some(type_state) = self.types.get(type_id) else {
+                    let omitted_schema = self.metadata.schemas.as_ref().is_some_and(|schemas| {
+                        !schemas.iter().any(|schema| schema == &type_id.schema)
+                    });
+                    if omitted_schema {
+                        continue;
+                    }
                     return Err(format!(
                         "typed table '{}' references missing composite type '{}'",
                         id, type_id
@@ -498,6 +631,80 @@ impl DbCache {
                     }
                 }
             }
+            for (col_name, stats) in &relation.column_stats {
+                if col_name.is_empty() {
+                    return Err(format!(
+                        "relation '{}' column_stats contains an empty column name",
+                        id
+                    ));
+                }
+                if relation.columns_complete
+                    && !relation.columns.iter().any(|c| c.name == *col_name)
+                {
+                    return Err(format!(
+                        "relation '{}' column_stats references unknown column '{}'",
+                        id, col_name
+                    ));
+                }
+                let is_neg_zero = |v: f32| v == 0.0 && v.is_sign_negative();
+                if let Some(nf) = stats.null_frac
+                    && (!nf.is_finite() || is_neg_zero(nf) || !(0.0..=1.0).contains(&nf))
+                {
+                    return Err(format!(
+                        "relation '{}' column_stats for '{}' has invalid null_frac {}",
+                        id, col_name, nf
+                    ));
+                }
+                if let Some(nd) = stats.n_distinct
+                    && (!nd.is_finite() || is_neg_zero(nd) || nd < -1.0)
+                {
+                    return Err(format!(
+                        "relation '{}' column_stats for '{}' has invalid n_distinct {}",
+                        id, col_name, nd
+                    ));
+                }
+                if stats.most_common_vals.len() != stats.most_common_freqs.len() {
+                    return Err(format!(
+                        "relation '{}' column_stats for '{}' has mismatched MCV values ({}) and freqs ({})",
+                        id,
+                        col_name,
+                        stats.most_common_vals.len(),
+                        stats.most_common_freqs.len()
+                    ));
+                }
+                let mut mcv_sum = 0.0_f64;
+                for &freq in &stats.most_common_freqs {
+                    if !freq.is_finite() || is_neg_zero(freq) || !(0.0..=1.0).contains(&freq) {
+                        return Err(format!(
+                            "relation '{}' column_stats for '{}' has invalid MCV frequency {}",
+                            id, col_name, freq
+                        ));
+                    }
+                    mcv_sum += f64::from(freq);
+                }
+                if mcv_sum > 1.001 {
+                    return Err(format!(
+                        "relation '{}' column_stats for '{}' has MCV frequencies summing to {:.4} > 1.0",
+                        id, col_name, mcv_sum
+                    ));
+                }
+            }
+        }
+        for (stats_id, routines) in &self.statistics_routines {
+            if !extended_statistics_ids.contains(stats_id) {
+                return Err(format!(
+                    "cache statistics routine dependency references missing statistics object '{}'",
+                    stats_id
+                ));
+            }
+            if routines.iter().any(|r| {
+                r.schema.trim().is_empty() || r.name.trim().is_empty() || r.inferred_schema
+            }) {
+                return Err(format!(
+                    "cache statistics routine dependency for '{}' has invalid routine identity",
+                    stats_id
+                ));
+            }
         }
         Ok(())
     }
@@ -512,6 +719,34 @@ impl DbCache {
                 return Err(format!(
                     "routine cache key '{}' disagrees with embedded identity '{}'",
                     id, function.id
+                ));
+            }
+            if let Some(ref owner) = function.owner
+                && (!owner.schema.is_empty() || owner.name.is_empty())
+            {
+                return Err(format!(
+                    "cache routine metadata for '{}' has invalid owner identity",
+                    id
+                ));
+            }
+            if function
+                .dependent_extensions
+                .iter()
+                .any(|ext_name| ext_name.trim().is_empty())
+            {
+                return Err(format!(
+                    "cache routine metadata for '{}' has an empty extension name",
+                    id
+                ));
+            }
+            if let Some(ref support) = function.support_function
+                && (support.schema.trim().is_empty()
+                    || support.name.trim().is_empty()
+                    || support.inferred_schema)
+            {
+                return Err(format!(
+                    "cache routine metadata for '{}' has invalid support function identity",
+                    id
                 ));
             }
         }
@@ -833,9 +1068,7 @@ impl DbCache {
                 crate::_internal::analysis::facts::PublicationScope::AllTables { except } => {
                     let mut seen = HashSet::new();
                     for table in except {
-                        let resolved =
-                            crate::_internal::ast::identifiers::Ident::new(table, false).resolve();
-                        if resolved.is_empty() || !seen.insert(resolved) {
+                        if table.is_empty() || !seen.insert(table.as_str()) {
                             return Err(format!(
                                 "publication '{}' has an empty or duplicate EXCEPT table",
                                 name
@@ -868,10 +1101,7 @@ impl DbCache {
                                 if let Some(columns) = columns {
                                     let mut column_names = HashSet::new();
                                     for column in columns {
-                                        let resolved =
-                                            crate::_internal::ast::identifiers::Ident::new(column, false)
-                                                .resolve();
-                                        if resolved.is_empty() || !column_names.insert(resolved) {
+                                        if column.is_empty() || !column_names.insert(column.as_str()) {
                                             return Err(format!(
                                                 "publication '{}' contains an empty or duplicate table column",
                                                 name
@@ -1196,7 +1426,13 @@ impl DbCache {
                     constraint.table_id, constraint.name
                 ));
             };
-            if !matches!(relation.kind, RelationKind::Table) {
+            let allowed_target = matches!(relation.kind, RelationKind::Table)
+                || (matches!(relation.kind, RelationKind::ForeignTable)
+                    && matches!(
+                        constraint.kind,
+                        ConstraintKind::Check | ConstraintKind::NotNull
+                    ));
+            if !allowed_target {
                 return Err(format!(
                     "constraint '{}.{}' targets a non-table relation",
                     constraint.table_id, constraint.name
@@ -1271,7 +1507,10 @@ impl DbCache {
                     key.table_id, key.constraint_name
                 ));
             };
-            if !matches!(relation.kind, RelationKind::Table) {
+            if !matches!(
+                relation.kind,
+                RelationKind::Table | RelationKind::ForeignTable
+            ) {
                 return Err(format!(
                     "constraint key '{}.{}' targets a non-table relation",
                     key.table_id, key.constraint_name
@@ -1519,10 +1758,15 @@ impl DbCache {
                     ));
                 }
                 if !trigger_keys.contains(parent_id) {
-                    return Err(format!(
-                        "trigger '{}' references missing parent trigger '{}'",
-                        trigger.trigger_id, parent_id
-                    ));
+                    let omitted_schema = self.metadata.schemas.as_ref().is_some_and(|schemas| {
+                        !schemas.iter().any(|schema| schema == &parent_id.schema)
+                    });
+                    if !omitted_schema {
+                        return Err(format!(
+                            "trigger '{}' references missing parent trigger '{}'",
+                            trigger.trigger_id, parent_id
+                        ));
+                    }
                 }
             }
         }

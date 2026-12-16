@@ -965,11 +965,13 @@ fn subscription_publisher_operations_taint_and_slot_drops_obey_transaction_rules
         .analyze("BEGIN; DROP SUBSCRIPTION deferred; ROLLBACK;", &mut state)
         .unwrap();
     assert!(violations.iter().any(|violation| {
-        violation.rule_id == "chain-conflict"
-            && violation
-                .reason
-                .contains("cannot be dropped inside a transaction")
+        violation.rule_id == "concurrent-subscription-in-transaction"
+            && violation.reason.contains("transaction")
     }));
+    assert!(
+        !violations.iter().any(|v| v.rule_id == "chain-conflict"),
+        "subscription-in-transaction must not double-fire chain-conflict: {violations:?}"
+    );
     assert!(matches!(
         state.local.subscriptions.get("deferred"),
         Some(safe_migrate::_internal::model::replication::SubscriptionOverlay::Present(_))
@@ -1254,6 +1256,7 @@ fn cached_generated_column_drop_handles_transitive_cascade_closure() {
             name: "derived_twice_check".to_string(),
             kind: ConstraintKind::Check,
             validated: true,
+            enforced: true,
             definition: Some("derived_twice > 0".to_string()),
             backing_index: None,
         },

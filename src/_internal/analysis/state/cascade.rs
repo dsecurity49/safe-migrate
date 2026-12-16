@@ -19,7 +19,7 @@ impl AnalysisState {
     /// validated the same way. An absent overlay is deliberately treated as
     /// unknown rather than stale so scoped-cache omissions remain conservative
     /// and can still produce the existing catalog-coverage evidence.
-    pub(super) fn dependency_edge_is_current(&self, edge: &DependencyEdge) -> bool {
+    pub(crate) fn dependency_edge_is_current(&self, edge: &DependencyEdge) -> bool {
         let (generation, dependent) = match &edge.kind {
             DependencyKind::ForeignKey {
                 from_generation, ..

@@ -67,6 +67,7 @@ impl AnalysisState {
                 name: name.clone(),
                 kind: ConstraintKind::Check,
                 validated: true,
+                enforced: true,
                 definition: Some(definition),
                 backing_index: None,
             },
@@ -261,7 +262,10 @@ impl AnalysisState {
             match current {
                 Expr::ParenExpr(paren) => current = paren.expr()?,
                 Expr::NameRef(name) => {
-                    return Some((name.text().to_string(), name.syntax().text().to_string()));
+                    return Some((
+                        crate::_internal::ast::visitor::AstVisitor::resolve_name_ref(&name),
+                        name.syntax().text().to_string(),
+                    ));
                 }
                 _ => return None,
             }
@@ -370,6 +374,29 @@ impl AnalysisState {
         keys: &[(String, String)],
         relation: &RelationState,
     ) -> Option<Vec<String>> {
+        self.synthesize_partition_check_clauses_inner(strategy, bound, keys, relation, false)
+    }
+
+    /// Rebuild partition bound CHECK predicates for static implication proofs, including
+    /// `timestamptz` bounds whose instants are compared in UTC.
+    pub(crate) fn synthesize_partition_check_clauses_for_implication(
+        &self,
+        strategy: &str,
+        bound: &str,
+        keys: &[(String, String)],
+        relation: &RelationState,
+    ) -> Option<Vec<String>> {
+        self.synthesize_partition_check_clauses_inner(strategy, bound, keys, relation, true)
+    }
+
+    fn synthesize_partition_check_clauses_inner(
+        &self,
+        strategy: &str,
+        bound: &str,
+        keys: &[(String, String)],
+        relation: &RelationState,
+        allow_timestamptz: bool,
+    ) -> Option<Vec<String>> {
         if keys.is_empty() {
             return None;
         }
@@ -435,17 +462,19 @@ impl AnalysisState {
                 for (i, datum) in lower_datums.iter().take(k_lower).enumerate() {
                     let mut and_clauses = Vec::new();
                     for (j, prev) in lower_datums.iter().take(i).enumerate() {
-                        let literal = deparse_partition_literal(
+                        let literal = deparse_partition_literal_inner(
                             column_types[j],
                             &prev.text,
                             self.builtin_types(),
+                            allow_timestamptz,
                         )?;
                         and_clauses.push(format!("({} = {})", comparison_lefts[j], literal));
                     }
-                    let literal = deparse_partition_literal(
+                    let literal = deparse_partition_literal_inner(
                         column_types[i],
                         &datum.text,
                         self.builtin_types(),
+                        allow_timestamptz,
                     )?;
                     if i == k_lower - 1 {
                         and_clauses.push(format!("({} >= {})", comparison_lefts[i], literal));
@@ -486,17 +515,19 @@ impl AnalysisState {
                 for (i, datum) in upper_datums.iter().take(k_upper).enumerate() {
                     let mut and_clauses = Vec::new();
                     for (j, prev) in upper_datums.iter().take(i).enumerate() {
-                        let literal = deparse_partition_literal(
+                        let literal = deparse_partition_literal_inner(
                             column_types[j],
                             &prev.text,
                             self.builtin_types(),
+                            allow_timestamptz,
                         )?;
                         and_clauses.push(format!("({} = {})", comparison_lefts[j], literal));
                     }
-                    let literal = deparse_partition_literal(
+                    let literal = deparse_partition_literal_inner(
                         column_types[i],
                         &datum.text,
                         self.builtin_types(),
+                        allow_timestamptz,
                     )?;
                     if i == k_upper - 1 && is_maxvalue {
                         and_clauses.push(format!("({} <= {})", comparison_lefts[i], literal));
@@ -548,8 +579,12 @@ impl AnalysisState {
             let value_check = match non_null_datums.as_slice() {
                 [single] => {
                     let parsed = ParsedDataType::parse(column_type, self.builtin_types());
-                    let literal =
-                        deparse_partition_literal(column_type, &single.text, self.builtin_types())?;
+                    let literal = deparse_partition_literal_inner(
+                        column_type,
+                        &single.text,
+                        self.builtin_types(),
+                        allow_timestamptz,
+                    )?;
                     if parsed.is_named("bool") {
                         if literal == "true" {
                             key.clone()
@@ -914,6 +949,8 @@ impl AnalysisState {
                     parent_trigger_id: Some(parent_trigger.id.clone()),
                     enabled_mode: parent_trigger.enabled_mode,
                     generation,
+                    update_of_columns: parent_trigger.update_of_columns.clone(),
+                    when_columns: parent_trigger.when_columns.clone(),
                 }),
             );
             self.snapshot_relation(child);
@@ -1072,6 +1109,7 @@ impl AnalysisState {
                     name: cloned_name.clone(),
                     kind: parent_constraint.kind,
                     validated: true,
+                    enforced: true,
                     definition: None,
                     backing_index: Some(child_index),
                 },
@@ -1408,6 +1446,11 @@ impl AnalysisState {
                 ),
                 _ => (false, false),
             };
+        let parent_enforced = self
+            .local
+            .constraints
+            .get(&(parent_edge.dependent.clone(), parent_name.clone()))
+            .is_none_or(|c| c.enforced);
         let already_present = existing.iter().any(|edge| match &edge.kind {
             DependencyKind::ForeignKey {
                 constraint_name,
@@ -1423,11 +1466,16 @@ impl AnalysisState {
                         ),
                         _ => (false, false),
                     };
+                let child_enforced = constraint_name
+                    .as_ref()
+                    .and_then(|cname| self.local.constraints.get(&(child.clone(), cname.clone())))
+                    .is_none_or(|c| c.enforced);
                 edge.referenced == parent_edge.referenced
                     && child_from_columns == from_columns
                     && child_to_columns == to_columns
                     && child_is_cascade == parent_is_cascade
                     && child_is_update_cascade == parent_is_update_cascade
+                    && child_enforced == parent_enforced
             }
             _ => false,
         });
@@ -1438,11 +1486,13 @@ impl AnalysisState {
             return;
         };
         let generation = child_relation.generation;
-        let validated = self
+        let (validated, enforced) = self
             .local
             .constraints
             .get(&(parent_edge.dependent.clone(), parent_name.clone()))
-            .is_none_or(|constraint| constraint.validated);
+            .map_or((true, true), |constraint| {
+                (constraint.validated, constraint.enforced)
+            });
         let constraint_name = self.partition_clone_constraint_name(child, parent_name);
         if parent_is_cascade || parent_is_update_cascade {
             self.snapshot_relation(child);
@@ -1467,16 +1517,11 @@ impl AnalysisState {
                 name: constraint_name.clone(),
                 kind: ConstraintKind::ForeignKey,
                 validated,
+                enforced,
                 definition: None,
                 backing_index: None,
             },
         );
-        if !validated {
-            self.snapshot_pending_validation();
-            self.local
-                .pending_validation
-                .insert((child.clone(), constraint_name.clone()));
-        }
         self.snapshot_graph();
         self.local.graph.add_edge(DependencyEdge::new(
             child.clone(),

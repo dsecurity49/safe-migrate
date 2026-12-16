@@ -22,10 +22,11 @@ pub(crate) enum DmlOverridingKind {
     UserValue,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum DmlValueExprFact {
     Default,
     ExplicitNull,
+    StringLiteral(String),
     Other,
 }
 
@@ -54,6 +55,11 @@ pub(crate) enum DmlInsertSourceFact {
         projection_width: Option<usize>,
         first_row_values: Option<Vec<DmlValueExprFact>>,
         definitely_empty: bool,
+        source_relations: Vec<QualifiedName>,
+        has_where: bool,
+        where_expr_ir: Option<ExprIr>,
+        limit: Option<u64>,
+        has_grouping_or_distinct: bool,
     },
     Other,
 }

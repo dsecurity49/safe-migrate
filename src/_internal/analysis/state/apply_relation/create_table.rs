@@ -13,6 +13,7 @@ type InlineConstraintReservation = (
     Vec<String>,
     bool,
     Option<ObjectId>,
+    bool,
 );
 type LikeIndexPlan = (
     ObjectId,
@@ -167,6 +168,34 @@ impl AnalysisState {
                 "WITHOUT OVERLAPS temporal constraints require PostgreSQL 18 or later, but the baseline reports {version}"
             )));
         }
+        if (create.foreign_keys.iter().any(|fk| fk.has_enforced_clause)
+            || create.table_constraints.iter().any(|tc| {
+                matches!(
+                    tc,
+                    TableConstraintFact::Check {
+                        has_enforced_clause: true,
+                        ..
+                    }
+                )
+            }))
+            && let Some(version) = self.pg_version().num()
+            && version < 180_000
+        {
+            return Err(MutationResult::conflict(format!(
+                "ENFORCED / NOT ENFORCED constraints require PostgreSQL 18 or later, but the baseline reports {version}"
+            )));
+        }
+        if create
+            .table_constraints
+            .iter()
+            .any(|tc| matches!(tc, TableConstraintFact::NotNull { .. }))
+            && let Some(version) = self.pg_version().num()
+            && version < 180_000
+        {
+            return Err(MutationResult::conflict(format!(
+                "table-level NOT NULL constraints require PostgreSQL 18 or later, but the baseline reports {version}"
+            )));
+        }
         if (create.table_constraints.iter().any(|tc| {
             matches!(
                 tc,
@@ -271,20 +300,11 @@ impl AnalysisState {
         // ERR-16: Using newly added enum value in same transaction via DEFAULT
         if !self.local.tx_added_enum_values.is_empty() {
             for col in &create.columns {
-                if let (
-                    Some(ty_raw),
-                    Some(crate::_internal::analysis::expr_ir::ExprIr::Literal(lit)),
-                ) = (&col.ty, &col.default)
-                    && let Some(type_id) = self.resolve_type_reference(ty_raw)
-                    && let Some(added) = self.local.tx_added_enum_values.get(&type_id)
+                if let (Some(ty_raw), Some(default_expr)) = (&col.ty, &col.default)
+                    && let Some(conflict) =
+                        self.check_tx_added_enum_default_expr(None, Some(ty_raw), default_expr)
                 {
-                    let unquoted = lit.trim().trim_matches('\'');
-                    if added.contains(unquoted) {
-                        return Err(MutationResult::conflict(format!(
-                            "unsafe use of new value '{}' of enum type '{}'",
-                            unquoted, type_id
-                        )));
-                    }
+                    return Err(conflict);
                 }
             }
         }
@@ -1149,8 +1169,15 @@ impl AnalysisState {
                 TableConstraintFact::Check {
                     columns,
                     columns_complete,
+                    no_inherit,
                     ..
                 } => {
+                    if *no_inherit && create.partition_strategy.is_some() {
+                        return Err(MutationResult::conflict(format!(
+                            "cannot define CHECK constraint with NO INHERIT on partitioned table \"{}\"",
+                            create.id
+                        )));
+                    }
                     if *columns_complete
                         && sources.sources_complete
                         && !create.as_select
@@ -1160,6 +1187,26 @@ impl AnalysisState {
                     {
                         return Err(MutationResult::conflict(format!(
                             "column \"{missing}\" referenced in CHECK constraint does not exist on relation \"{}\"",
+                            create.id
+                        )));
+                    }
+                    continue;
+                }
+                TableConstraintFact::NotNull {
+                    column, no_inherit, ..
+                } => {
+                    if *no_inherit && create.partition_strategy.is_some() {
+                        return Err(MutationResult::conflict(format!(
+                            "cannot define NOT NULL constraint with NO INHERIT on partitioned table \"{}\"",
+                            create.id
+                        )));
+                    }
+                    if sources.sources_complete
+                        && !create.as_select
+                        && !column_names.contains(column)
+                    {
+                        return Err(MutationResult::conflict(format!(
+                            "column \"{column}\" referenced in NOT NULL constraint does not exist on relation \"{}\"",
                             create.id
                         )));
                     }
@@ -1776,38 +1823,64 @@ impl AnalysisState {
 
         let mut inline_constraint_names = Vec::new();
         for constraint in &create.table_constraints {
-            let (kind, explicit_name, name_hint, label, definition, columns, columns_complete) =
-                match constraint {
-                    TableConstraintFact::Check {
-                        constraint_name,
-                        name_hint,
-                        definition,
-                        columns,
-                        columns_complete,
-                    } => (
-                        ConstraintKind::Check,
-                        constraint_name,
-                        name_hint.clone(),
-                        "check",
-                        Some(definition.as_str()),
-                        columns,
-                        columns_complete,
-                    ),
-                    TableConstraintFact::Exclude {
-                        constraint_name,
-                        columns,
-                        columns_complete,
-                    } => (
-                        ConstraintKind::Exclusion,
-                        constraint_name,
-                        (*columns_complete).then(|| columns.join("_")),
-                        "excl",
-                        None,
-                        columns,
-                        columns_complete,
-                    ),
-                    _ => continue,
-                };
+            let (
+                kind,
+                explicit_name,
+                name_hint,
+                label,
+                definition,
+                columns,
+                columns_complete,
+                not_enforced,
+            ) = match constraint {
+                TableConstraintFact::Check {
+                    constraint_name,
+                    name_hint,
+                    definition,
+                    columns,
+                    columns_complete,
+                    not_enforced,
+                    ..
+                } => (
+                    ConstraintKind::Check,
+                    constraint_name,
+                    name_hint.clone(),
+                    "check",
+                    Some(definition.clone()),
+                    columns.clone(),
+                    *columns_complete,
+                    *not_enforced,
+                ),
+                TableConstraintFact::NotNull {
+                    constraint_name,
+                    column,
+                    ..
+                } => (
+                    ConstraintKind::NotNull,
+                    constraint_name,
+                    Some(column.clone()),
+                    "not_null",
+                    Some(format!("NOT NULL {column}")),
+                    vec![column.clone()],
+                    true,
+                    false,
+                ),
+                TableConstraintFact::Exclude {
+                    constraint_name,
+                    columns,
+                    columns_complete,
+                } => (
+                    ConstraintKind::Exclusion,
+                    constraint_name,
+                    (*columns_complete).then(|| columns.join("_")),
+                    "excl",
+                    None,
+                    columns.clone(),
+                    *columns_complete,
+                    false,
+                ),
+                _ => continue,
+            };
             let name = explicit_name.clone().unwrap_or_else(|| {
                 if matches!(&kind, ConstraintKind::Exclusion) {
                     self.next_generated_relation_name_avoiding(
@@ -1832,7 +1905,7 @@ impl AnalysisState {
                 if matches!(&kind, ConstraintKind::Check)
                     && inherited_check_constraints.get(&name).is_some_and(
                         |(_, inherited_definition)| {
-                            definition.is_some_and(|definition| {
+                            definition.as_deref().is_some_and(|definition| {
                                 Self::normalized_constraint_expression(definition)
                                     == Self::normalized_constraint_expression(inherited_definition)
                             })
@@ -1862,10 +1935,11 @@ impl AnalysisState {
             inline_constraint_names.push((
                 kind,
                 name,
-                definition.map(str::to_string),
-                columns.clone(),
-                *columns_complete,
+                definition,
+                columns,
+                columns_complete,
                 backing_index,
+                not_enforced,
             ));
         }
 
@@ -2019,9 +2093,22 @@ impl AnalysisState {
             })
             .flatten()
             .collect();
+        let table_not_null_columns: HashSet<&str> = create
+            .table_constraints
+            .iter()
+            .filter_map(|tc| {
+                if let TableConstraintFact::NotNull { column, .. } = tc {
+                    Some(column.as_str())
+                } else {
+                    None
+                }
+            })
+            .collect();
 
         for column in &mut rel_state.columns {
-            if pk_columns.contains(column.name.as_str()) {
+            if pk_columns.contains(column.name.as_str())
+                || table_not_null_columns.contains(column.name.as_str())
+            {
                 column.is_nullable = false;
             }
         }
@@ -2037,14 +2124,18 @@ impl AnalysisState {
             {
                 return Err(conflict);
             }
+            if let Some(default_expr) = &col.default {
+                self.validate_default_expr_calls(default_expr)?;
+            }
             let is_pk = col.is_primary_key || pk_columns.contains(col.name.as_str());
-            if (col.not_null || is_pk) && !not_null_columns.contains(&col.name) {
+            let is_table_nn = table_not_null_columns.contains(col.name.as_str());
+            if (col.not_null || is_pk || is_table_nn) && !not_null_columns.contains(&col.name) {
                 not_null_columns.push(col.name.clone());
             }
             rel_state.apply_column_action(&ColumnAction::Add {
                 name: col.name.clone(),
                 data_type: col.ty.clone(),
-                not_null: col.not_null || is_pk,
+                not_null: col.not_null || is_pk || is_table_nn,
                 default: col.default.clone(),
             });
             if let Some(column) = rel_state
@@ -2052,7 +2143,7 @@ impl AnalysisState {
                 .iter_mut()
                 .find(|column| column.name == col.name)
             {
-                column.is_nullable &= !(col.not_null || is_pk);
+                column.is_nullable &= !(col.not_null || is_pk || is_table_nn);
                 if col.default.is_some() {
                     column.default = RelationState::normalize_column_default(&col.default);
                     column.default_expr_text = None;
@@ -2232,6 +2323,7 @@ impl AnalysisState {
                     name: name.clone(),
                     kind: ConstraintKind::Check,
                     validated: true,
+                    enforced: true,
                     definition: Some(definition),
                     backing_index: None,
                 },
@@ -2264,6 +2356,7 @@ impl AnalysisState {
                         name: constraint_name.clone(),
                         kind,
                         validated: true,
+                        enforced: true,
                         definition: None,
                         backing_index: Some(index_id),
                     },
@@ -2329,6 +2422,7 @@ impl AnalysisState {
                     name: name.clone(),
                     kind: ConstraintKind::PrimaryKey,
                     validated: true,
+                    enforced: true,
                     definition: None,
                     backing_index: Some(index_id.clone()),
                 },
@@ -2366,6 +2460,7 @@ impl AnalysisState {
                     name: name.clone(),
                     kind: ConstraintKind::Unique,
                     validated: true,
+                    enforced: true,
                     definition: None,
                     backing_index: Some(index_id.clone()),
                 },
@@ -2394,6 +2489,7 @@ impl AnalysisState {
                 parent_id.clone(),
                 DependencyKind::PartitionOf,
             ));
+            self.refresh_default_partition_constraints(parent_id);
         }
         for parent_id in &create.inherits {
             self.snapshot_graph();
@@ -2421,7 +2517,8 @@ impl AnalysisState {
                     table_id: create.id.clone(),
                     name: constraint_name.clone(),
                     kind: ConstraintKind::ForeignKey,
-                    validated: true,
+                    validated: !fk.not_enforced,
+                    enforced: !fk.not_enforced,
                     definition: None,
                     backing_index: None,
                 },
@@ -2450,19 +2547,28 @@ impl AnalysisState {
             ));
         }
         for (constraint_name, edge) in partition_foreign_keys {
-            let (parent_is_cascade, parent_is_update_cascade) = match &edge.kind {
-                DependencyKind::ForeignKey {
-                    constraint_name: Some(parent_name),
-                    ..
-                } => match self.local.relations.get(&edge.dependent) {
-                    Some(RelationOverlay::Present(parent_rel)) => (
-                        parent_rel.on_delete_cascade_fks.contains(parent_name),
-                        parent_rel.on_update_cascade_fks.contains(parent_name),
-                    ),
-                    _ => (false, false),
-                },
-                _ => (false, false),
-            };
+            let (parent_is_cascade, parent_is_update_cascade, parent_validated, parent_enforced) =
+                match &edge.kind {
+                    DependencyKind::ForeignKey {
+                        constraint_name: Some(parent_name),
+                        ..
+                    } => {
+                        let (del_casc, upd_casc) = match self.local.relations.get(&edge.dependent) {
+                            Some(RelationOverlay::Present(parent_rel)) => (
+                                parent_rel.on_delete_cascade_fks.contains(parent_name),
+                                parent_rel.on_update_cascade_fks.contains(parent_name),
+                            ),
+                            _ => (false, false),
+                        };
+                        let (val, enf) = self
+                            .local
+                            .constraints
+                            .get(&(edge.dependent.clone(), parent_name.clone()))
+                            .map_or((true, true), |c| (c.validated, c.enforced));
+                        (del_casc, upd_casc, val, enf)
+                    }
+                    _ => (false, false, true, true),
+                };
             let DependencyKind::ForeignKey {
                 from_columns,
                 to_columns,
@@ -2479,7 +2585,8 @@ impl AnalysisState {
                     table_id: create.id.clone(),
                     name: constraint_name.clone(),
                     kind: ConstraintKind::ForeignKey,
-                    validated: true,
+                    validated: parent_validated,
+                    enforced: parent_enforced,
                     definition: None,
                     backing_index: None,
                 },
@@ -2508,9 +2615,10 @@ impl AnalysisState {
                 },
             ));
         }
-        for (kind, name, definition, columns, columns_complete, backing_index) in
+        for (kind, name, definition, columns, columns_complete, backing_index, not_enforced) in
             inline_constraint_names
         {
+            let is_not_null = matches!(kind, ConstraintKind::NotNull);
             self.snapshot_constraint(&create.id, &name);
             self.local.constraints.insert(
                 (create.id.clone(), name.clone()),
@@ -2518,7 +2626,8 @@ impl AnalysisState {
                     table_id: create.id.clone(),
                     name: name.clone(),
                     kind,
-                    validated: true,
+                    validated: !not_enforced,
+                    enforced: !not_enforced,
                     definition,
                     backing_index: backing_index.clone(),
                 },
@@ -2552,7 +2661,18 @@ impl AnalysisState {
                     },
                 ));
             }
-            if columns_complete {
+            if is_not_null {
+                self.snapshot_graph();
+                self.local.graph.add_edge(DependencyEdge::new(
+                    create.id.clone(),
+                    create.id.clone(),
+                    DependencyKind::ConstraintOnRelation {
+                        constraint_name: name,
+                        columns,
+                        is_primary: false,
+                    },
+                ));
+            } else if columns_complete {
                 self.snapshot_graph();
                 self.local.graph.add_edge(DependencyEdge::new(
                     create.id.clone(),

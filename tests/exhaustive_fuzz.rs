@@ -268,7 +268,10 @@ mod exhaustive_fuzz_tests {
         let engine = setup_engine();
         let mut state = setup_state();
         let v = engine
-            .analyze("DO $$ BEGIN RAISE NOTICE 'x'; END $$;", &mut state)
+            .analyze(
+                "DO $$ BEGIN EXECUTE format('SELECT %s', 1); END $$;",
+                &mut state,
+            )
             .unwrap();
         assert!(v.iter().any(|v| v.rule_id == "opaque-dynamic-sql"));
     }
@@ -399,7 +402,10 @@ mod exhaustive_fuzz_tests {
         let mut state = AnalysisState::new(cache);
 
         engine
-            .analyze("BEGIN; DO $$ BEGIN END $$; ROLLBACK;", &mut state)
+            .analyze(
+                "BEGIN; DO $$ BEGIN EXECUTE format('SELECT %s', 1); END $$; ROLLBACK;",
+                &mut state,
+            )
             .unwrap();
         assert_eq!(
             state.local.confidence,
@@ -412,7 +418,10 @@ mod exhaustive_fuzz_tests {
         let engine = setup_engine();
         let mut state = setup_state();
         engine
-            .analyze("DO $$ BEGIN NULL; END $$;", &mut state)
+            .analyze(
+                "DO $$ BEGIN EXECUTE format('SELECT %s', 1); END $$;",
+                &mut state,
+            )
             .unwrap();
         assert_eq!(
             state.local.confidence,
@@ -438,7 +447,10 @@ mod exhaustive_fuzz_tests {
         let engine = setup_engine();
         let mut state = setup_state();
         let v = engine
-            .analyze("BEGIN; DO $$ BEGIN NULL; END $$; ROLLBACK;", &mut state)
+            .analyze(
+                "BEGIN; DO $$ BEGIN EXECUTE format('SELECT %s', 1); END $$; ROLLBACK;",
+                &mut state,
+            )
             .unwrap();
         assert!(!v.is_empty());
     }
@@ -509,7 +521,8 @@ mod exhaustive_fuzz_tests {
             .analyze_chain_with_locations(
                 &[(
                     "001.sql".to_string(),
-                    "DO $$ BEGIN NULL; END $$; DROP TABLE users;".to_string(),
+                    "DO $$ BEGIN EXECUTE format('SELECT %s', 1); END $$; DROP TABLE users;"
+                        .to_string(),
                 )],
                 &mut state,
             )
@@ -554,7 +567,10 @@ mod exhaustive_fuzz_tests {
 
         // Taint, rollback, then exact drop
         engine
-            .analyze("BEGIN; DO $$ BEGIN NULL; END $$; ROLLBACK;", &mut state)
+            .analyze(
+                "BEGIN; DO $$ BEGIN EXECUTE format('SELECT %s', 1); END $$; ROLLBACK;",
+                &mut state,
+            )
             .unwrap();
         assert_eq!(
             state.local.confidence,
@@ -578,10 +594,16 @@ mod exhaustive_fuzz_tests {
         let mut state = AnalysisState::new(cache);
 
         engine
-            .analyze("DO $$ BEGIN NULL; END $$;", &mut state)
+            .analyze(
+                "DO $$ BEGIN EXECUTE format('SELECT %s', 1); END $$;",
+                &mut state,
+            )
             .unwrap();
         engine
-            .analyze("DO $$ BEGIN NULL; END $$;", &mut state)
+            .analyze(
+                "DO $$ BEGIN EXECUTE format('SELECT %s', 1); END $$;",
+                &mut state,
+            )
             .unwrap();
         let findings = engine
             .analyze_chain_with_locations(
@@ -674,7 +696,7 @@ mod exhaustive_fuzz_tests {
         let mut state = setup_state();
         let v = engine
             .analyze(
-                "DO $$ BEGIN NULL; END $$; CREATE TABLE t1 (id int); DO $$ BEGIN NULL; END $$; ALTER TABLE t1 ADD COLUMN x int;",
+                "DO $$ BEGIN EXECUTE format('SELECT %s', 1); END $$; CREATE TABLE t1 (id int); DO $$ BEGIN EXECUTE format('SELECT %s', 1); END $$; ALTER TABLE t1 ADD COLUMN x int;",
                 &mut state,
             )
             .unwrap();
@@ -691,7 +713,7 @@ mod exhaustive_fuzz_tests {
         let mut state = setup_state();
         let v = engine
             .analyze(
-                "BEGIN; DO $$ BEGIN NULL; END $$; CREATE TABLE t1 (id int); ROLLBACK;",
+                "BEGIN; DO $$ BEGIN EXECUTE format('SELECT %s', 1); END $$; CREATE TABLE t1 (id int); ROLLBACK;",
                 &mut state,
             )
             .unwrap();
@@ -704,7 +726,7 @@ mod exhaustive_fuzz_tests {
         let mut state = setup_state();
         let v = engine
             .analyze(
-                "BEGIN; CREATE TABLE t1 (id int); SAVEPOINT s1; DO $$ BEGIN NULL; END $$; ALTER TABLE t1 ADD COLUMN x int; ROLLBACK TO s1; COMMIT;",
+                "BEGIN; CREATE TABLE t1 (id int); SAVEPOINT s1; DO $$ BEGIN EXECUTE format('SELECT %s', 1); END $$; ALTER TABLE t1 ADD COLUMN x int; ROLLBACK TO s1; COMMIT;",
                 &mut state,
             )
             .unwrap();
@@ -850,7 +872,7 @@ mod exhaustive_fuzz_tests {
         let mut state = setup_state();
         let v = engine
             .analyze(
-                "DO $$ BEGIN NULL; END $$; DROP TABLE nonexistent; VACUUM FULL t1;",
+                "DO $$ BEGIN EXECUTE format('SELECT %s', 1); END $$; DROP TABLE nonexistent; VACUUM FULL t1;",
                 &mut state,
             )
             .unwrap();

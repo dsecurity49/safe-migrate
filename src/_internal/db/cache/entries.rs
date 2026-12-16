@@ -174,6 +174,10 @@ pub(crate) struct TriggerCache {
     #[serde(default)]
     pub parent_trigger_id: Option<ObjectId>,
     pub enabled_mode: TriggerEnableMode,
+    #[serde(default)]
+    pub update_of_columns: Vec<String>,
+    #[serde(default)]
+    pub when_columns: Vec<String>,
 }
 
 /// A normalized `pg_rewrite`/`pg_depend` view edge.
@@ -260,9 +264,20 @@ pub(crate) struct RoutineDependencyCache {
     pub target: RoutineDependencyTarget,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct RoutineMetadataCache {
-    pub owner: Option<ObjectId>,
-    pub dependent_extensions: std::collections::BTreeSet<String>,
-    pub support_function: Option<ObjectId>,
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct LogicalReplicationSlotCache {
+    pub slot_name: String,
+    pub plugin: String,
+    pub slot_type: String,
+    pub database: Option<String>,
+    pub temporary: bool,
+    pub active: bool,
+    pub restart_lsn: Option<String>,
+    pub confirmed_flush_lsn: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct SubscriptionRelCache {
+    pub relation: ObjectId,
+    pub state: String,
 }

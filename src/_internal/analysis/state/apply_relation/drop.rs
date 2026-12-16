@@ -324,6 +324,25 @@ impl AnalysisState {
                     .insert(id.clone(), RelationOverlay::Dropped);
             }
 
+            let affected_partition_parents: Vec<ObjectId> = self
+                .local
+                .graph
+                .edges()
+                .iter()
+                .filter_map(|e| {
+                    if matches!(e.kind, DependencyKind::PartitionOf)
+                        && effective_roots.contains(&resolve(&e.dependent))
+                        && !effective_roots.contains(&resolve(&e.referenced))
+                    {
+                        Some(resolve(&e.referenced))
+                    } else {
+                        None
+                    }
+                })
+                .collect::<HashSet<_>>()
+                .into_iter()
+                .collect();
+
             self.snapshot_graph_full();
             self.local.graph.retain_edges(|e| {
                 if effective_roots.contains(&resolve(&e.dependent)) {
@@ -354,6 +373,10 @@ impl AnalysisState {
                 }
                 true
             });
+
+            for parent in affected_partition_parents {
+                self.refresh_default_partition_constraints(&parent);
+            }
         }
 
         let owned_sequences_to_drop: Vec<ObjectId> =
@@ -477,6 +500,17 @@ impl AnalysisState {
             !matches!(edge.kind, DependencyKind::PublicationIncludes { .. })
                 || !dropped_relations.contains(&resolve(&edge.dependent))
         });
+        if self
+            .local
+            .publication_rel_columns
+            .keys()
+            .any(|(_, tid)| dropped_relations.contains(&resolve(tid)))
+        {
+            self.snapshot_publication_rel_columns();
+            self.local
+                .publication_rel_columns
+                .retain(|(_, tid), _| !dropped_relations.contains(&resolve(tid)));
+        }
 
         if incomplete_closure {
             // Everything the known closure reached is gone. A dependent loaded
@@ -522,6 +556,7 @@ impl AnalysisState {
                 name: name.clone(),
                 kind: ConstraintKind::NotNull,
                 validated: true,
+                enforced: true,
                 definition: None,
                 backing_index: None,
             },
@@ -587,6 +622,13 @@ impl AnalysisState {
             } = &edge.kind
                 && columns.len() == 1
                 && columns[0] == column
+                && matches!(
+                    self.local
+                        .constraints
+                        .get(&(dependent.clone(), constraint_name.clone())),
+                    Some(c)
+                        if c.kind == crate::_internal::model::constraint::ConstraintKind::NotNull
+                )
             {
                 Some((dependent.clone(), constraint_name.clone()))
             } else {

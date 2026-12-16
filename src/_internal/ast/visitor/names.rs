@@ -112,14 +112,13 @@ impl AstVisitor {
             return None;
         }
 
-        if segments.len() >= 2 {
-            Some(QualifiedName::new(
-                Some(segments[0].clone()),
-                segments[1].clone(),
-            ))
+        let last = segments.len() - 1;
+        let schema = if last >= 1 {
+            Some(segments[last - 1].clone())
         } else {
-            Some(QualifiedName::new(None, segments[0].clone()))
-        }
+            None
+        };
+        Some(QualifiedName::new(schema, segments[last].clone()))
     }
 
     /// Converts a parser `Path` node into a [`QualifiedName`].

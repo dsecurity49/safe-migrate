@@ -86,10 +86,10 @@ impl AnalysisState {
             casts: self.local.casts.clone(),
             extensions: self.local.extensions.clone(),
             publications: self.local.publications.clone(),
+            publication_rel_columns: self.local.publication_rel_columns.clone(),
             triggers: self.local.triggers.clone(),
             constraints: self.local.constraints.clone(),
             graph: self.local.graph.edges().to_vec(),
-            pending_validation: self.local.pending_validation.clone(),
             baseline_relations: self.baseline_relations.clone(),
             baseline_indexes: self.baseline_indexes.clone(),
             baseline_foreign_keys: self.baseline_foreign_keys.clone(),
@@ -105,6 +105,15 @@ impl AnalysisState {
         };
         self.local
             .push_undo(StateChange::NamespaceSnapshot(Box::new(snapshot)));
+    }
+
+    pub(super) fn snapshot_created_tablespaces(&mut self) {
+        if !self.local.records_undo() {
+            return;
+        }
+        let previous = self.local.created_tablespaces.clone();
+        self.local
+            .push_undo(StateChange::CreatedTablespacesSnapshot { previous });
     }
 
     pub(super) fn snapshot_casts(&mut self) {
@@ -190,6 +199,48 @@ impl AnalysisState {
         if !self.local.casts.casts_using_function(old_id).is_empty() {
             self.snapshot_casts();
             self.local.casts.rewire_function_id(old_id, new_id);
+        }
+        let trigger_ids: Vec<ObjectId> = self
+            .local
+            .triggers
+            .iter()
+            .filter_map(|(trigger_id, overlay)| match overlay {
+                crate::_internal::model::trigger::TriggerOverlay::Present(trigger)
+                    if trigger.function_id == *old_id =>
+                {
+                    Some(trigger_id.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        for trigger_id in trigger_ids {
+            self.snapshot_trigger(&trigger_id);
+            if let Some(crate::_internal::model::trigger::TriggerOverlay::Present(trigger)) =
+                self.local.triggers.get_mut(&trigger_id)
+            {
+                trigger.function_id = new_id.clone();
+            }
+        }
+        let support_users: Vec<ObjectId> = self
+            .local
+            .functions
+            .iter()
+            .filter_map(|(fn_id, overlay)| match overlay {
+                crate::_internal::model::function::FunctionOverlay::Present(func)
+                    if func.support_function.as_ref() == Some(old_id) =>
+                {
+                    Some(fn_id.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        for fn_id in support_users {
+            self.snapshot_function(&fn_id);
+            if let Some(crate::_internal::model::function::FunctionOverlay::Present(func)) =
+                self.local.functions.get_mut(&fn_id)
+            {
+                func.support_function = Some(new_id.clone());
+            }
         }
         self.snapshot_graph_full();
         self.local.graph.propagate_function_rename(old_id, new_id);
@@ -344,6 +395,16 @@ impl AnalysisState {
         });
     }
 
+    pub(super) fn snapshot_publication_rel_columns(&mut self) {
+        if !self.local.records_undo() {
+            return;
+        }
+        self.local
+            .push_undo(StateChange::PublicationRelColumnsSnapshot {
+                previous: self.local.publication_rel_columns.clone(),
+            });
+    }
+
     pub(super) fn snapshot_publication(&mut self, name: &str) {
         if !self.local.records_undo() {
             return;
@@ -360,9 +421,11 @@ impl AnalysisState {
             return;
         }
         let previous = self.local.subscriptions.get(name).cloned();
+        let previous_baseline_name = self.local.subscription_baseline_names.get(name).cloned();
         self.local.push_undo(StateChange::SubscriptionSnapshot {
             id: ObjectId::new("", name),
             previous,
+            previous_baseline_name,
         });
     }
 
@@ -481,15 +544,6 @@ impl AnalysisState {
         let previous = self.local.generation_counter;
         self.local
             .push_undo(StateChange::GenerationCounterSnapshot { previous });
-    }
-
-    pub(super) fn snapshot_pending_validation(&mut self) {
-        if !self.local.records_undo() {
-            return;
-        }
-        let previous = self.local.pending_validation.clone();
-        self.local
-            .push_undo(StateChange::PendingValidationSnapshot { previous });
     }
 
     pub(super) fn snapshot_baseline_set_rename(

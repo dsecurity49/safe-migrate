@@ -85,6 +85,7 @@ pub(crate) enum FuncOptionFact {
         name: String,
         value: Option<String>,
         from_current_or_default: bool,
+        is_default: bool,
     },
     Reset(String),
     As {

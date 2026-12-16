@@ -84,7 +84,12 @@ impl AstVisitor {
                     };
                     let text = func_type.syntax().text().to_string();
                     let ty = match &setof_token {
-                        Some(token) => text[token.text().len()..].trim_start().to_string(),
+                        Some(token) => {
+                            let offset = usize::from(
+                                token.text_range().end() - func_type.syntax().text_range().start(),
+                            );
+                            text.get(offset..).unwrap_or("").trim_start().to_string()
+                        }
                         None => text,
                     };
                     crate::_internal::analysis::facts::RetTypeFact::Scalar {
@@ -205,6 +210,7 @@ impl AstVisitor {
                     .unwrap_or_default();
                 let mut value = None;
                 let mut from_current_or_default = false;
+                let mut is_default = false;
                 if let Some(scp) = f.set_config_param() {
                     match scp.config_assignment() {
                         Some(ast::ConfigAssignment::FromCurrent(_)) => {
@@ -214,6 +220,7 @@ impl AstVisitor {
                             if assignment.default_token().is_some() =>
                         {
                             from_current_or_default = true;
+                            is_default = true;
                         }
                         Some(ast::ConfigAssignment::ToConfigValue(assignment)) => {
                             let vals: Vec<String> = assignment
@@ -255,6 +262,7 @@ impl AstVisitor {
                     name,
                     value,
                     from_current_or_default,
+                    is_default,
                 }
             }
             ast::FuncOption::ResetFuncOption(f) => {

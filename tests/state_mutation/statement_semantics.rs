@@ -790,10 +790,13 @@ fn v12_0_cache_with_partial_cast_coverage_stays_honest_on_drop_cast() {
             },
         );
     }
-    // Simulate a V12.0 cache decoded via bincode (where `entries` was not yet populated).
+    // Simulate a cache whose cast catalogue only recorded implicit casts (partial coverage).
+    if let Some(casts) = cache.casts.as_mut() {
+        casts.clear_full_cast_coverage();
+    }
     let config = bincode::config::standard().with_variable_int_encoding();
-    let v12_0 = safe_migrate::_internal::db::cache::DbCacheVersioned::V12(Box::new(cache));
-    let bytes = bincode::serde::encode_to_vec(&v12_0, config).unwrap();
+    let versioned = safe_migrate::_internal::db::cache::DbCacheVersioned::current(cache);
+    let bytes = bincode::serde::encode_to_vec(&versioned, config).unwrap();
     let decoded: safe_migrate::_internal::db::cache::DbCacheVersioned =
         bincode::serde::decode_from_slice(&bytes, config).unwrap().0;
     let hydrated_cache = decoded.into_cache().unwrap();

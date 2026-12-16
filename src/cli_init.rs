@@ -1,7 +1,7 @@
 //! Interactive and non-interactive project setup (`safe-migrate init`).
 //!
 //! Generates `safe-migrate.toml`, encryption keys (`SAFE_MIGRATE_CACHE_KEY`), `.gitignore` entries,
-//! and GitHub Actions CI workflows (`safe-migrate-verify.yml` and `safe-migrate-sync.yml`).
+//! and GitHub Actions CI workflows (`safe-migrate.yml` and `safe-migrate-baseline.yml`).
 
 use super::display_path;
 use anyhow::{Context, Result, anyhow};
@@ -141,7 +141,7 @@ fn detect_default_branch() -> Result<String> {
         })
 }
 
-/// Renders the `(verify_workflow_yaml, sync_workflow_yaml)` GitHub Actions templates for `safe-migrate init`.
+/// Renders the `(analysis_workflow_yaml, baseline_workflow_yaml)` GitHub Actions templates for `safe-migrate init`.
 fn github_actions_workflows(migration_path: &str, branch: &str) -> (String, String) {
     let path = yaml_single_quoted(migration_path);
     let branch_filter = yaml_single_quoted(branch);
@@ -157,6 +157,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: safe-migrate-${{{{ github.workflow }}}}-${{{{ github.event.pull_request.number || github.ref }}}}
@@ -176,6 +177,7 @@ jobs:
           SAFE_MIGRATE_CACHE_KEY: ${{{{ secrets.SAFE_MIGRATE_CACHE_KEY }}}}
         with:
           path: {path}
+          changed-only: 'true'
       - name: Upload analysis reports
         if: ${{{{ always() }}}}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -460,7 +462,7 @@ fn install_github_actions(
         println!("Or rerun with --force --configure-secrets after creating the environment.");
     }
     println!(
-        "Give the baseline runner trusted localhost or Unix-socket access to PostgreSQL, then run Refresh safe-migrate baseline once before enabling the PR check."
+        "Give the baseline runner trusted localhost/Unix-socket access (or TLS remote access with sslmode=require|verify-ca|verify-full) to PostgreSQL, then run Refresh safe-migrate baseline once before enabling the PR check."
     );
     Ok(())
 }
@@ -541,6 +543,8 @@ mod tests {
         assert!(analysis.contains("steps.safe-migrate.outputs.json-report"));
         assert!(analysis.contains("steps.safe-migrate.outputs.markdown-report"));
         assert!(analysis.contains("steps.safe-migrate.outputs.diagnostic-log"));
+        assert!(analysis.contains("actions: read"));
+        assert!(analysis.contains("changed-only: 'true'"));
     }
 
     #[test]

@@ -60,6 +60,7 @@ pub(crate) struct PreStateReadSet {
     pub functions: ReadScope<ObjectId>,
     pub roles: ReadScope<ObjectId>,
     pub publications: ReadScope<String>,
+    pub publication_rel_columns: ReadScope<(String, ObjectId)>,
     pub subscriptions: ReadScope<String>,
     pub sequences: ReadScope<ObjectId>,
     pub extensions: ReadScope<String>,
@@ -81,6 +82,7 @@ impl PreStateReadSet {
             functions: ReadScope::All,
             roles: ReadScope::All,
             publications: ReadScope::All,
+            publication_rel_columns: ReadScope::All,
             subscriptions: ReadScope::All,
             sequences: ReadScope::All,
             extensions: ReadScope::All,
@@ -157,11 +159,16 @@ impl RelationColumnProvenance {
     }
 
     fn was_created(&self, column: &str) -> bool {
-        self.created
-            .get(column)
-            .copied()
-            .or_else(|| self.dropped.get(column).copied())
-            .unwrap_or(false)
+        if let Some(created) = self.created.get(column).copied() {
+            return created;
+        }
+        if let Some(created) = self.dropped.get(column).copied() {
+            return created;
+        }
+        // A column absent from both maps when the relation's pre-transaction
+        // column list was observed was added and dropped in the same compound
+        // ALTER TABLE statement (which records one pre-statement snapshot).
+        self.present.is_some()
     }
 }
 
@@ -198,6 +205,10 @@ impl AnalysisState {
             }
         }
 
+        if let Some(relation) = relations.get_mut(table_id) {
+            relation.observe_snapshot(&self.local.relations.get(table_id).cloned());
+        }
+
         relations
             .get(table_id)
             .is_some_and(|relation| relation.was_created(column))
@@ -217,6 +228,7 @@ impl AnalysisState {
             functions,
             roles,
             publications,
+            publication_rel_columns,
             subscriptions,
             sequences,
             extensions,
@@ -294,6 +306,22 @@ impl AnalysisState {
                 crate::_internal::model::replication::PublicationOverlay::Dropped => None,
             },
         );
+        publication_rel_columns.clear();
+        match &reads.publication_rel_columns {
+            ReadScope::None => {}
+            ReadScope::Selected(keys) => {
+                for key in keys {
+                    if let Some(cols) = self.local.publication_rel_columns.get(key) {
+                        publication_rel_columns.insert(key.clone(), cols.clone());
+                    }
+                }
+            }
+            ReadScope::All => {
+                for (key, cols) in &self.local.publication_rel_columns {
+                    publication_rel_columns.insert(key.clone(), cols.clone());
+                }
+            }
+        }
         sync_selected_map(
             subscriptions,
             &self.local.subscriptions,

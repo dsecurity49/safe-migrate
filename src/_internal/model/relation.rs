@@ -7,9 +7,9 @@ use crate::_internal::analysis::expr_ir::ExprIr;
 use crate::_internal::ast::identifiers::ObjectId;
 use crate::_internal::model::column::Column;
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub(crate) enum Privilege {
     Select,
     Insert,
@@ -29,18 +29,26 @@ pub(crate) enum Privilege {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub(crate) struct PrivilegeMatrix {
     /// Maps role identity to the set of privileges they possess on this relation
+    #[serde(serialize_with = "crate::_internal::db::cache::ordered_serde::serialize_map_of_sets")]
     pub grants: HashMap<ObjectId, HashSet<Privilege>>,
     /// Maps role identity to privileges that role may re-grant. This is kept
     /// separate from effective privileges because PostgreSQL can revoke the
     /// grant option while retaining the privilege itself.
+    #[serde(serialize_with = "crate::_internal::db::cache::ordered_serde::serialize_map_of_sets")]
     pub grant_options: HashMap<ObjectId, HashSet<Privilege>>,
     /// Grant provenance keyed by `(grantee, privilege)`.  PostgreSQL uses the
     /// grantor identity when processing targeted REVOKE/CASCADE operations;
     /// retaining it prevents those transitions from silently removing an
     /// unrelated grant.
-    #[serde(default)]
+    #[serde(
+        default,
+        serialize_with = "crate::_internal::db::cache::ordered_serde::serialize_map_of_sets"
+    )]
     pub grantors: HashMap<(ObjectId, Privilege), HashSet<ObjectId>>,
-    #[serde(default)]
+    #[serde(
+        default,
+        serialize_with = "crate::_internal::db::cache::ordered_serde::serialize_map_of_sets"
+    )]
     pub grant_option_grantors: HashMap<(ObjectId, Privilege), HashSet<ObjectId>>,
 }
 
@@ -551,7 +559,6 @@ pub(crate) struct ExtendedStatisticsState {
     pub columns: Vec<String>,
     pub expressions: Option<String>,
     pub target: Option<i32>,
-    #[serde(skip)]
     pub owner: Option<ObjectId>,
 }
 
@@ -589,7 +596,10 @@ pub(crate) struct RelationState {
     pub owner: ObjectId,
     pub columns: Vec<Column>,
     /// Missing entries mean inheritance provenance has not been captured.
-    #[serde(default)]
+    #[serde(
+        default,
+        serialize_with = "crate::_internal::db::cache::ordered_serde::serialize_map"
+    )]
     pub column_inheritance: std::collections::HashMap<String, ColumnInheritance>,
     pub generation: u64,
     pub estimated_rows: Option<u64>,
@@ -599,15 +609,29 @@ pub(crate) struct RelationState {
     /// Present only for locally-created temporary relations.
     #[serde(default)]
     pub on_commit: Option<OnCommitAction>,
+    #[serde(serialize_with = "crate::_internal::db::cache::ordered_serde::serialize_set")]
     pub triggers: HashSet<String>,
+    #[serde(serialize_with = "crate::_internal::db::cache::ordered_serde::serialize_set")]
     pub policies: HashSet<String>,
-    #[serde(default)]
+    #[serde(
+        default,
+        serialize_with = "crate::_internal::db::cache::ordered_serde::serialize_map"
+    )]
     pub rules: std::collections::HashMap<String, RuleEnableMode>,
-    #[serde(default)]
+    #[serde(
+        default,
+        serialize_with = "crate::_internal::db::cache::ordered_serde::serialize_map"
+    )]
     pub identity_columns: std::collections::HashMap<String, IdentityGeneration>,
-    #[serde(default)]
+    #[serde(
+        default,
+        serialize_with = "crate::_internal::db::cache::ordered_serde::serialize_map"
+    )]
     pub generated_columns: std::collections::HashMap<String, GeneratedColumnState>,
-    #[serde(default)]
+    #[serde(
+        default,
+        serialize_with = "crate::_internal::db::cache::ordered_serde::serialize_map"
+    )]
     pub extended_statistics: std::collections::HashMap<ObjectId, ExtendedStatisticsState>,
     pub last_analyze: Option<String>,
     pub last_autoanalyze: Option<String>,
@@ -668,14 +692,18 @@ pub(crate) struct RelationState {
     pub has_toast_table: Option<bool>,
     #[serde(skip)]
     pub migration_added_columns: HashSet<String>,
-    #[serde(skip)]
+    #[serde(serialize_with = "crate::_internal::db::cache::ordered_serde::serialize_set")]
     pub on_delete_cascade_fks: HashSet<String>,
-    #[serde(skip)]
+    #[serde(serialize_with = "crate::_internal::db::cache::ordered_serde::serialize_set")]
     pub on_update_cascade_fks: HashSet<String>,
-    #[serde(skip)]
+    #[serde(serialize_with = "crate::_internal::db::cache::ordered_serde::serialize_map")]
     pub policy_commands: HashMap<String, crate::_internal::analysis::facts::PolicyCommand>,
-    #[serde(skip)]
+    #[serde(serialize_with = "crate::_internal::db::cache::ordered_serde::serialize_map")]
+    pub policy_permissive: HashMap<String, bool>,
+    #[serde(serialize_with = "crate::_internal::db::cache::ordered_serde::serialize_map_of_sets")]
     pub policy_columns: HashMap<String, HashSet<String>>,
+    /// Per-column planner statistics from `pg_stats`.
+    pub column_stats: BTreeMap<String, crate::_internal::model::column::ColumnStatsCache>,
     /// Per-clause (`USING`, `WITH CHECK`) column dependencies for policies whose
     /// clauses were observed separately, so `ALTER POLICY` replaces only the
     /// supplied clause's dependencies.
@@ -732,7 +760,9 @@ impl Default for RelationState {
             on_delete_cascade_fks: HashSet::new(),
             on_update_cascade_fks: HashSet::new(),
             policy_commands: HashMap::new(),
+            policy_permissive: HashMap::new(),
             policy_columns: HashMap::new(),
+            column_stats: BTreeMap::new(),
             policy_clause_columns: HashMap::new(),
         }
     }
@@ -803,7 +833,9 @@ impl RelationState {
             on_delete_cascade_fks: HashSet::new(),
             on_update_cascade_fks: HashSet::new(),
             policy_commands: HashMap::new(),
+            policy_permissive: HashMap::new(),
             policy_columns: HashMap::new(),
+            column_stats: BTreeMap::new(),
             policy_clause_columns: HashMap::new(),
         }
     }
@@ -877,6 +909,7 @@ impl RelationState {
                 self.column_inheritance.remove(name);
                 self.identity_columns.remove(name);
                 self.generated_columns.remove(name);
+                self.column_stats.remove(name);
             }
             ColumnAction::Rename { from, to } => {
                 // Renaming also rewrites every stored expression and derived
@@ -910,6 +943,9 @@ impl RelationState {
                     }
                     if let Some(generated) = self.generated_columns.remove(from) {
                         self.generated_columns.insert(to.clone(), generated);
+                    }
+                    if let Some(stats) = self.column_stats.remove(from) {
+                        self.column_stats.insert(to.clone(), stats);
                     }
                     for generated in self.generated_columns.values_mut() {
                         generated.expression = generated.expression.as_deref().and_then(|source| {
@@ -968,6 +1004,7 @@ impl RelationState {
                     col.type_id = None;
                     col.type_modifier = None;
                     col.avg_width = None;
+                    self.column_stats.remove(name);
                     // ALTER TYPE resets these to the destination type's defaults.
                     col.storage = None;
                     col.compression = None;

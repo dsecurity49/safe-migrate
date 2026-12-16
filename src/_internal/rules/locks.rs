@@ -284,6 +284,7 @@ fn lock_prediction_expected(mutation: &Mutation) -> bool {
         | Mutation::TimeoutSetting(_)
         | Mutation::ResetSettings(_)
         | Mutation::CheckTimeouts { .. }
+        | Mutation::Sleep { .. }
         | Mutation::BeginTransaction
         | Mutation::CommitTransaction
         | Mutation::CommitAndChain
@@ -551,7 +552,11 @@ fn predict_locks(
                 object_kind: ObjectKind::MaterializedView,
                 object_name: refresh.id.to_string(),
                 operation: "Refreshing a materialized view without CONCURRENTLY",
-                work: LockWork::MetadataOnly,
+                work: if refresh.with_no_data {
+                    LockWork::MetadataOnly
+                } else {
+                    LockWork::TableRewrite
+                },
                 targets: vec![LockTarget {
                     relation: refresh.id.clone(),
                     mode: LockModeFact::AccessExclusive,
@@ -604,20 +609,27 @@ fn predict_locks(
                     role: LockTargetRole::Subject,
                 }];
                 if truncate.cascade {
-                    let resolved = state.local.graph.resolve_rename(&target.id).clone();
-                    for edge in state.local.graph.edges() {
-                        if matches!(
-                            edge.kind,
-                            crate::_internal::analysis::graph::DependencyKind::ForeignKey { .. }
-                        ) && state.local.graph.resolve_rename(&edge.referenced) == &resolved
-                        {
-                            let dep = state.local.graph.resolve_rename(&edge.dependent).clone();
-                            if !targets.iter().any(|t| t.relation == dep) {
-                                targets.push(LockTarget {
-                                    relation: dep,
-                                    mode: LockModeFact::AccessExclusive,
-                                    role: LockTargetRole::Subject,
-                                });
+                    let mut worklist = std::collections::VecDeque::new();
+                    let mut visited = std::collections::HashSet::new();
+                    let root = state.local.graph.resolve_rename(&target.id).clone();
+                    visited.insert(root.clone());
+                    worklist.push_back(root);
+                    while let Some(current) = worklist.pop_front() {
+                        for edge in state.local.graph.edges() {
+                            if matches!(
+                                edge.kind,
+                                crate::_internal::analysis::graph::DependencyKind::ForeignKey { .. }
+                            ) && state.local.graph.resolve_rename(&edge.referenced) == &current
+                            {
+                                let dep = state.local.graph.resolve_rename(&edge.dependent).clone();
+                                if visited.insert(dep.clone()) {
+                                    targets.push(LockTarget {
+                                        relation: dep.clone(),
+                                        mode: LockModeFact::AccessExclusive,
+                                        role: LockTargetRole::Subject,
+                                    });
+                                    worklist.push_back(dep);
+                                }
                             }
                         }
                     }
@@ -769,6 +781,7 @@ fn predict_alter_table(
             constraint_name,
             columns,
             using_index: Some(index),
+            ..
         } => {
             // PostgreSQL adds NOT NULL to each indexed column that is still
             // nullable, which scans the table. Resolved columns with no
@@ -805,19 +818,21 @@ fn predict_alter_table(
             ],
         }],
         AlterTableActionMutation::ValidateConstraint { constraint_name } => {
-            let escalated = state
+            let mut subject_mode = LockModeFact::ShareUpdateExclusive;
+            if state
                 .local
                 .compound_alter_access_exclusive_targets
                 .contains(subject)
-                || (state.in_transaction()
-                    && crate::_internal::rules::dml::DmlAfterAccessExclusiveLockRule::transaction_has_prior_activity_on(
-                        state, subject, false,
-                    ));
-            let subject_mode = if escalated {
-                LockModeFact::AccessExclusive
-            } else {
-                LockModeFact::ShareUpdateExclusive
-            };
+            {
+                subject_mode = LockModeFact::AccessExclusive;
+            } else if state.in_transaction()
+                && let Some(prior) = crate::_internal::rules::dml::DmlAfterAccessExclusiveLockRule::strongest_prior_lock_on(
+                    state, subject,
+                )
+                && prior.severity_rank() > subject_mode.severity_rank()
+            {
+                subject_mode = prior;
+            }
             let mut targets = vec![subject_target(subject_mode)];
             if is_foreign_key(state, subject, constraint_name)
                 && let Some(referenced) = foreign_key_target(state, subject, constraint_name)
@@ -885,6 +900,7 @@ fn predict_alter_table(
                 targets: vec![subject_target(LockModeFact::AccessExclusive)],
             }]
         }
+        // Rewrite cost is reported by TypeChangeRewriteRule; keep lock-risk focused on lock mode.
         AlterTableActionMutation::SetType { .. } => vec![LockPrediction {
             object_kind: ObjectKind::Table,
             object_name: subject.to_string(),
@@ -925,7 +941,7 @@ fn predict_alter_table(
                 object_kind: ObjectKind::Table,
                 object_name: subject.to_string(),
                 operation: "Attaching a partition",
-                work: LockWork::MetadataOnly,
+                work: LockWork::TableScan,
                 targets,
             }]
         }
@@ -968,12 +984,17 @@ fn predict_alter_table(
                     }
                 }
             }
-            for referencing in referencing_tables(state, subject) {
-                targets.push(LockTarget {
-                    relation: referencing,
-                    mode: LockModeFact::Share,
-                    role: LockTargetRole::Referencing,
-                });
+            if matches!(
+                *mode,
+                DetachPartitionMode::Immediate | DetachPartitionMode::Concurrently
+            ) {
+                for referencing in referencing_tables(state, subject) {
+                    targets.push(LockTarget {
+                        relation: referencing,
+                        mode: LockModeFact::Share,
+                        role: LockTargetRole::Referencing,
+                    });
+                }
             }
             vec![LockPrediction {
                 object_kind: ObjectKind::Table,

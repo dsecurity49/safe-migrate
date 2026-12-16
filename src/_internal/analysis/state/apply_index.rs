@@ -235,6 +235,17 @@ impl AnalysisState {
                     return MutationResult::conflict(format!("column \"{column}\" does not exist"));
                 }
             }
+            if let Some(RelationOverlay::Present(rel)) = self.local.relations.get(&create.table) {
+                for column in create.key_columns.iter().chain(&create.included_columns) {
+                    if rel.generated_columns.get(column).is_some_and(|g| {
+                        g.kind == crate::_internal::model::relation::GeneratedColumnKind::Virtual
+                    }) {
+                        return MutationResult::conflict(format!(
+                            "indexes on virtual generated columns are not supported (column \"{column}\")"
+                        ));
+                    }
+                }
+            }
             if let crate::_internal::model::index::IndexPredicate::Parsed(pred_ir) =
                 &create.predicate
                 && let Some(pred_cols) = pred_ir.referenced_columns()
@@ -783,6 +794,7 @@ impl AnalysisState {
                     let result = self.apply_rename_relation(&Rename {
                         old_id: alter.index_id.clone(),
                         new_id: new_id.clone(),
+                        if_exists: false,
                     });
                     if !matches!(result, MutationResult::Applied) {
                         return result;

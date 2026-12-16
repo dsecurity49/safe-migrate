@@ -30,7 +30,9 @@ const CONNECTED_SUBSCRIPTION: &str = "sm_v7_connected_subscription";
 const CONNECTION_SENTINEL: &str = "sm_v7_connection_secret_must_not_enter_cache";
 
 fn cleanup(client: &mut postgres::Client) {
-    for subscription in [CONNECTED_SUBSCRIPTION, SUBSCRIPTION] {
+    // Drop the slot-less catalog subscription first so a remote slot failure on
+    // CONNECTED_SUBSCRIPTION can never leave SUBSCRIPTION orphaned.
+    for subscription in [SUBSCRIPTION, CONNECTED_SUBSCRIPTION] {
         let exists: bool = client
             .query_one(
                 "SELECT EXISTS (SELECT 1 FROM pg_subscription WHERE subname = $1)",
@@ -43,19 +45,27 @@ fn cleanup(client: &mut postgres::Client) {
             // executed outside a transaction.  Send each statement as its
             // own simple query; combining it with ALTER in batch_execute can
             // make the server treat the command string as a transaction block.
-            client
-                .batch_execute(&format!("ALTER SUBSCRIPTION {subscription} DISABLE;"))
-                .expect("disable live catalog subscription");
+            let _ = client.batch_execute(&format!("ALTER SUBSCRIPTION {subscription} DISABLE;"));
             if subscription != CONNECTED_SUBSCRIPTION {
                 client
                     .batch_execute(&format!(
                         "ALTER SUBSCRIPTION {subscription} SET (slot_name = NONE);"
                     ))
                     .expect("detach live catalog replication slot");
-            }
-            client
+                client
+                    .batch_execute(&format!("DROP SUBSCRIPTION {subscription};"))
+                    .expect("remove live catalog subscription");
+            } else if client
                 .batch_execute(&format!("DROP SUBSCRIPTION {subscription};"))
-                .expect("remove live catalog subscription");
+                .is_err()
+            {
+                let _ = client.batch_execute(&format!(
+                    "ALTER SUBSCRIPTION {subscription} SET (slot_name = NONE);"
+                ));
+                client
+                    .batch_execute(&format!("DROP SUBSCRIPTION {subscription};"))
+                    .expect("remove connected live catalog subscription after detaching slot");
+            }
         }
     }
     client
@@ -74,6 +84,16 @@ impl Drop for CatalogCleanup {
     fn drop(&mut self) {
         if let Ok(mut client) = self.0.connect(postgres::NoTls) {
             cleanup(&mut client);
+        }
+    }
+}
+
+struct PublisherCleanup(postgres::Config);
+
+impl Drop for PublisherCleanup {
+    fn drop(&mut self) {
+        if let Ok(mut client) = self.0.connect(postgres::NoTls) {
+            cleanup_publisher(&mut client);
         }
     }
 }
@@ -1219,6 +1239,7 @@ fn live_connected_subscription_round_trip_is_redacted_and_exact() {
         database_hosts_are_local(&publisher_config),
         "connected subscription validation accepts only a local publisher"
     );
+    let _publisher_cleanup = PublisherCleanup(publisher_config.clone());
     let mut publisher = publisher_config
         .connect(postgres::NoTls)
         .expect("connect to logical replication publisher");

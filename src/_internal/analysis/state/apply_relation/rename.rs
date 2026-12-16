@@ -118,6 +118,9 @@ impl AnalysisState {
         }
         match self.relation_or_index_lookup(&rename.old_id) {
             RelationLookup::Present => {}
+            _ if rename.if_exists => {
+                return MutationResult::NoOp;
+            }
             _ if self.baseline_covers_family_object(
                 &rename.old_id,
                 crate::_internal::db::cache::CatalogFamily::Relations,
@@ -251,11 +254,6 @@ impl AnalysisState {
             .collect();
         publication_scope_updates.sort_by(|left, right| left.0.cmp(&right.0));
 
-        let pending_validation_moves = self
-            .local
-            .pending_validation
-            .iter()
-            .any(|(table, _)| table == &rename.old_id);
         let baseline_foreign_keys_move = self
             .baseline_foreign_keys
             .iter()
@@ -271,9 +269,6 @@ impl AnalysisState {
         self.snapshot_graph();
         if renames_relation {
             self.snapshot_relation_rename(&rename.old_id, &rename.new_id);
-            if pending_validation_moves {
-                self.snapshot_pending_validation();
-            }
         }
         if renames_relation
             && let Some(RelationOverlay::Present(mut state)) =
@@ -439,17 +434,25 @@ impl AnalysisState {
                 }
             }
         }
-        if pending_validation_moves {
-            self.local.pending_validation = std::mem::take(&mut self.local.pending_validation)
-                .into_iter()
-                .map(|(table, name)| {
-                    if table == rename.old_id {
-                        (rename.new_id.clone(), name)
-                    } else {
-                        (table, name)
-                    }
-                })
-                .collect();
+        if self
+            .local
+            .publication_rel_columns
+            .keys()
+            .any(|(_, tid)| tid == &rename.old_id)
+        {
+            self.snapshot_publication_rel_columns();
+            self.local.publication_rel_columns =
+                std::mem::take(&mut self.local.publication_rel_columns)
+                    .into_iter()
+                    .map(|((pub_name, tid), cols)| {
+                        let mapped = if tid == rename.old_id {
+                            rename.new_id.clone()
+                        } else {
+                            tid
+                        };
+                        ((pub_name, mapped), cols)
+                    })
+                    .collect();
         }
         self.local.graph.add_edge(DependencyEdge::new(
             rename.old_id.clone(),

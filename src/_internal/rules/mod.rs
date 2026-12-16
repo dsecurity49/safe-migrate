@@ -14,7 +14,9 @@ pub(crate) mod opaque;
 pub(crate) mod partitions;
 pub(crate) mod policies;
 pub(crate) mod registry;
+pub(crate) mod replication;
 pub(crate) mod security;
+pub(crate) mod temporal;
 pub(crate) mod timeouts;
 pub(crate) mod transactions;
 pub(crate) mod triggers;
@@ -161,6 +163,14 @@ impl RuleCapability {
                         } = &edge.kind
                         {
                             let child_id = &edge.dependent;
+                            if let Some(cname) = constraint_name
+                                && pre_state
+                                    .constraints
+                                    .get(&(child_id.clone(), cname.clone()))
+                                    .is_some_and(|c| !c.enforced)
+                            {
+                                continue;
+                            }
                             targets.push(child_id.clone());
                             if is_delete
                                 && let Some(cname) = constraint_name

@@ -5,6 +5,34 @@ commits and pull requests. Published binaries, checksums, and generated release
 notes are available on the
 [GitHub Releases page](https://github.com/dsecurity49/safe-migrate/releases).
 
+## v0.16.0 — 2026-12-16
+
+- **Logical replication & CDC safety (9 new rules)**: flags missing or downgraded
+  replica identity on published tables, `REPLICA IDENTITY FULL` on large tables,
+  breaking DDL on published tables, publication row-filter/column-list
+  evictions, replica identity column mismatches, concurrent subscription
+  operations inside transactions, uncoordinated publication drops, and
+  unreplicated sequences.
+- **DML selectivity, `DO` blocks & transaction safety**: uses synced `pg_stats`
+  to catch wide indexed DML and large `INSERT ... SELECT` operations, recognizes
+  bounded `ctid` TID scans, analyzes static SQL inside `DO` blocks, flags
+  `pg_sleep()` while holding locks, and adds `--assume-in-transaction`
+  (`assume_in_transaction = true`) with Tier 1 halts when a newly added enum
+  value is used in the same transaction.
+- **PostgreSQL 18 & rule accuracy**: tracks `NOT ENFORCED` foreign keys and
+  `ALTER CONSTRAINT ... ENFORCED` scans, promotes always-true RLS bypasses,
+  flags `SECURITY DEFINER` routines without `SET search_path`, flags unchecked
+  partition attaches, eliminates 0-row noise, and handles SQL expression forms
+  (`COALESCE`, `NULLIF`, `GREATEST`, `LEAST`) in routine bodies.
+- **Cache V13 & remote TLS**: consolidates the baseline cache into deterministic
+  **Cache V13** (`SMCACHE13`; run `safe-migrate sync` to upgrade from V12), adds
+  remote `rustls` TLS sync (`sslmode=require|verify-ca|verify-full`), and adds
+  `--encrypted-cache` and `lint-chain --file-list-nul`.
+- **GitHub Action**: adds diff-scoped PR checks (`changed-only: 'true'`),
+  durable encrypted baseline artifact fallback, trusted config loading
+  (`config-ref`), SLSA release attestation verification, and cross-OS cache
+  keys.
+
 ## v0.15.1 — 2026-12-09
 
 - Fixed `safe-migrate sync` failing on databases with analyzed classic inherited

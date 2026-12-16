@@ -313,6 +313,7 @@ impl AnalysisState {
             extension_try!(working.apply_rename_relation(&Rename {
                 old_id: member.id.clone(),
                 new_id,
+                if_exists: false,
             }));
         }
 
@@ -330,6 +331,7 @@ impl AnalysisState {
             extension_try!(working.apply_rename_relation(&Rename {
                 old_id: member.id.clone(),
                 new_id,
+                if_exists: false,
             }));
         }
 
@@ -366,6 +368,7 @@ impl AnalysisState {
             extension_try!(working.apply_rename_type(&Rename {
                 old_id: member.id.clone(),
                 new_id,
+                if_exists: false,
             }));
         }
 
@@ -426,6 +429,7 @@ impl AnalysisState {
             ));
         }
 
+        working.snapshot_extension(name);
         working.remap_extension_members(name, &old_schema, new_schema, &members);
         if let Some(ExtensionOverlay::Present(extension)) = working.local.extensions.get_mut(name) {
             extension.schema = Some(new_schema.to_string());

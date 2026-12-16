@@ -11,7 +11,7 @@
 </p>
 
 safe-migrate catches dangerous PostgreSQL migrations before they reach production.
-It parses your `.sql` files, simulates schema transitions step by step, and checks them against a synchronized snapshot of your database—without ever executing migration SQL.
+It parses your `.sql` files, simulates schema changes step by step against a read-only snapshot of your database, and reports what will lock, break, or fail—without ever running your migration SQL.
 
 Supports **PostgreSQL 14–18**.
 
@@ -23,28 +23,28 @@ With Rust 1.99 or newer:
 cargo install safe-migrate --locked
 ```
 
-Or install a checksum-verified release binary from [GitHub Releases](https://github.com/dsecurity49/safe-migrate/releases):
+Or download a checksum-verified binary from [GitHub Releases](https://github.com/dsecurity49/safe-migrate/releases):
 
 ```bash
-VERSION='v0.15.1'
+VERSION='v0.16.0'
 curl -fsSL "https://raw.githubusercontent.com/dsecurity49/safe-migrate/${VERSION}/install.sh" |
   bash -s -- --version "${VERSION}"
 ```
 
 ## Quick start
 
-1. **Sync a read-only baseline snapshot** from your database (via localhost, Unix socket, or SSH tunnel):
+1. **Sync a read-only snapshot** of your database catalog (supports localhost, Unix sockets, SSH tunnels, and remote TLS):
    ```bash
    export DATABASE_URL='postgres://readonly_user@localhost:5432/app'
    safe-migrate sync
    ```
-2. **Lint a single migration or an ordered migration directory offline**:
+2. **Lint a single file or a migration directory offline**:
    ```bash
    safe-migrate lint --file migrations/20261126_add_index.sql
    safe-migrate lint-chain --dir migrations/
    ```
 
-When safe-migrate finds a risk, it tells you what blocks, why, and how to rewrite it safely:
+When safe-migrate finds a problem, it tells you what breaks, why, and how to fix it:
 
 ```text
 [HALT] Require concurrent index (require-concurrent-index)
@@ -56,27 +56,26 @@ When safe-migrate finds a risk, it tells you what blocks, why, and how to rewrit
 
 ## What it checks
 
-safe-migrate models tables, columns, indexes, constraints, partitions, views, materialized views, sequences, routines (functions, procedures, aggregates, and SQL-standard `BEGIN ATOMIC` / `RETURN` bodies), user-defined casts, extended statistics, domains, extensions, roles, and logical replication:
+safe-migrate simulates your schema across tables, indexes, constraints, partitions, views, routines, roles, and logical replication:
 
-- **Lock & rewrite hazards**: table rewrites (`SET DATA TYPE`, `SET EXPRESSION`, `SET LOGGED`/`UNLOGGED`), blocking constraint scans (`ADD CONSTRAINT` without `NOT VALID`), non-concurrent `CREATE INDEX` / `REINDEX` / `REFRESH MATERIALIZED VIEW`, and size-independent lock-mode advisories (`lock-risk`, `set-storage-lock`).
-- **Schema & dependency safety**: destructive drops, cascades (`DROP ... CASCADE`), schema drift against the baseline, broken views or routines after column/type changes, and statement ordering conflicts (`chain-conflict`).
-- **Access & operational guardrails**: overbroad grants, restrictive RLS policies, disabled triggers, missing `lock_timeout` / `statement_timeout`, transaction-incompatible DDL, dynamic SQL, volatile defaults, and missing `IF EXISTS` / `IF NOT EXISTS` guards.
+- **Locks & table rewrites**: blocking index builds, constraint scans, column type rewrites, partition changes, and missing `lock_timeout` / `statement_timeout`.
+- **Risky DML**: unbounded or unindexed `UPDATE`/`DELETE` statements on large tables, cascading deletes, and `pg_sleep()` or bulk writes while holding strong locks.
+- **Logical replication & CDC**: missing or downgraded replica identities, breaking DDL on published tables, and unsafe publication or subscription changes.
+- **Correctness & access control**: destructive drops, schema drift, broken views/triggers/functions, ordering conflicts, transaction-incompatible DDL, and unsafe grants or RLS policies.
+
+Run `safe-migrate rules` to browse all 47 built-in rules and their defaults.
 
 ## GitHub Actions
 
-safe-migrate keeps database credentials out of pull requests. A protected workflow refreshes and encrypts the baseline cache (`SAFE_MIGRATE_DATABASE_URL`), while pull requests only restore the encrypted cache (`SAFE_MIGRATE_CACHE_KEY`) and run offline.
+To keep database credentials out of pull requests, a scheduled workflow refreshes an encrypted baseline snapshot (`SAFE_MIGRATE_DATABASE_URL`), and pull requests lint changed migrations offline using only the decryption key (`SAFE_MIGRATE_CACHE_KEY`).
 
-### 1. Generate the workflows
-
-Create a protected GitHub environment named `safe-migrate-baseline` (restricted to your default branch), then run:
+Generate both workflows and upload the secrets with GitHub CLI (after creating a protected `safe-migrate-baseline` environment on your default branch):
 
 ```bash
 safe-migrate init github-actions --path migrations --configure-secrets
 ```
 
-This creates `.github/workflows/safe-migrate-baseline.yml` (scheduled/manual baseline refresh) and `.github/workflows/safe-migrate.yml` (offline PR check) and uploads both secrets via GitHub CLI.
-
-### 2. Minimal PR workflow example
+Or add the PR check directly:
 
 ```yaml
 name: Check migrations
@@ -86,70 +85,71 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   safe-migrate:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
-      - uses: dsecurity49/safe-migrate@v0.15.1
+      - uses: dsecurity49/safe-migrate@v0.16.0
         with:
           path: migrations
+          changed-only: 'true'
         env:
           SAFE_MIGRATE_CACHE_KEY: ${{ secrets.SAFE_MIGRATE_CACHE_KEY }}
 ```
 
-See the [GitHub Action guide](docs/GITHUB_ACTIONS.md) for baseline refresh setup, self-hosted/tunneled runners, fork policies, and all Action inputs/outputs.
+See the [GitHub Action guide](docs/GITHUB_ACTIONS.md) for the baseline workflow, runner setup, and all Action inputs/outputs.
 
 ## CLI commands
 
-| Command | Description |
+| Command | Purpose |
 | --- | --- |
-| `lint --file <path>` | Check a single migration file (`--json`, `--markdown`, or `--report-dir <dir>`). |
-| `lint-chain --dir <path>` | Check `.sql` files in filename order with simulated schema state carried forward. |
-| `sync` | Refresh `.safe-migrate.cache` from `DATABASE_URL` (`--schemas a,b` scopes sync). |
-| `cache inspect` | Inspect cache provenance, PostgreSQL version, timeouts, and redacted counts. |
-| `rules` | Browse all rules (`--rule <id>` for details, `--json` for machine metadata). |
-| `init github-actions --path <dir>` | Generate the two-workflow GitHub Actions setup (`--configure-secrets`). |
+| `lint --file <path>` | Check one migration file (`--json`, `--markdown`, `--report-dir <dir>`). |
+| `lint-chain --dir <path>` | Check `.sql` files in order, carrying schema state across files. |
+| `sync` | Refresh `.safe-migrate.cache` from `DATABASE_URL` (`--schemas a,b`, `--encrypted-cache`). |
+| `cache inspect` | Inspect cache metadata, PostgreSQL version, and object counts offline. |
+| `rules` | List built-in rules (`--rule <id>` for details, `--json` for machine output). |
+| `init github-actions --path <dir>` | Generate the two-workflow GitHub Actions setup. |
 | `init cache-key` | Generate a 32-byte hex encryption key (`--set-github-secret`). |
 
 ### Verdicts and exit codes
 
-| Tier / Verdict | Meaning | Exit code |
+| Verdict | Meaning | Exit code |
 | --- | --- | --- |
-| `Tier1` (`HALT`) | Blocking safety or migration-ordering error | `2` |
-| `Tier2` (`CAUTIOUS`) | Review required (or a Tier 1 check lacked baseline evidence) | `0` |
-| `Tier3` (`SAFE WITH RISK` / `SAFE`) | Informational advisory | `0` |
-| Operational error | Parse, I/O, configuration, or cache error | `1` |
+| `HALT` (`Tier1`) | Blocking safety or migration-ordering error | `2` |
+| `CAUTIOUS` (`Tier2`) | Review required, or a blocking check lacked baseline data | `0` |
+| `SAFE WITH RISK` / `SAFE` (`Tier3`) | Advisory only or clean | `0` |
+| Operational error | Syntax, I/O, config, or cache error | `1` |
 
-See the [CLI and report contract](docs/CONTRACT.md) for JSON schemas, confidence rules, and precision boundaries.
+See the [CLI and report contract](docs/CONTRACT.md) for all flags, TOML keys, JSON schemas, and cache details.
 
 ## Configuration
 
-Configure project defaults in `safe-migrate.toml`:
+Create a `safe-migrate.toml` in your repo root to customize thresholds, rules, or runner behavior:
 
 ```toml
 schemas = ["public", "auth"]
 tier1_threshold_rows = 100000
-target_database = "app"
-assume_pg_version = 170000
+assume_pg_version = 180000
+assume_in_transaction = false
 stale_stats_days = 7
 
 [rules.missing-idempotency]
 disabled = true
 ```
 
-To allow inline SQL suppressions (`-- safe-migrate: ignore(require-concurrent-index)`), set `allow_inline_suppressions = true` in `safe-migrate.toml`; otherwise inline directives emit a Tier 1 `inline-suppression-disabled` finding so suppressions stay visible in TOML review diffs.
-
-If your migration runner does not set timeouts automatically, set them before lock-sensitive statements:
-
-```sql
-SET lock_timeout = '5s';
-SET statement_timeout = '15min';
-```
+- Set `assume_in_transaction = true` (or pass `--assume-in-transaction`) if your migration runner automatically wraps each file in a transaction.
+- Set `allow_inline_suppressions = true` to permit `-- safe-migrate: ignore(<rule-id>)` comments in SQL (disabled by default so suppressions stay in config review).
+- If your runner doesn't configure timeouts, set them at the top of lock-sensitive migrations:
+  ```sql
+  SET lock_timeout = '5s';
+  SET statement_timeout = '15min';
+  ```
 
 ## Rust library
 
@@ -174,7 +174,7 @@ if outcome.should_halt() {
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-Full API documentation is on [docs.rs](https://docs.rs/safe-migrate). See [CONTRIBUTING.md](CONTRIBUTING.md) for architecture and development workflows.
+API docs are on [docs.rs](https://docs.rs/safe-migrate). See [CONTRIBUTING.md](CONTRIBUTING.md) for development and architecture.
 
 ## License
 

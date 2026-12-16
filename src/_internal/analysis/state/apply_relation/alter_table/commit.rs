@@ -314,6 +314,7 @@ impl AnalysisState {
                     for pol in dropped_policies {
                         rel.policies.remove(&pol);
                         rel.policy_commands.remove(&pol);
+                        rel.policy_permissive.remove(&pol);
                         rel.policy_columns.remove(&pol);
                         rel.policy_clause_columns.remove(&pol);
                     }
@@ -405,7 +406,10 @@ impl AnalysisState {
                     column_state.default_expr_text = None;
                 }
             }
-            AlterTableActionMutation::SetIdentityGeneration { column, generation } => {
+            AlterTableActionMutation::SetIdentityGeneration {
+                column,
+                generation: Some(generation),
+            } => {
                 rel.identity_columns.insert(
                     column.clone(),
                     match generation {
@@ -419,6 +423,9 @@ impl AnalysisState {
                     },
                 );
             }
+            AlterTableActionMutation::SetIdentityGeneration {
+                generation: None, ..
+            } => {}
             AlterTableActionMutation::SetStorage { column, mode } => {
                 rel.apply_column_action(&ColumnAction::SetStorage {
                     name: column.clone(),
@@ -553,6 +560,7 @@ impl AnalysisState {
                 from_columns,
                 to_columns,
                 not_valid,
+                not_enforced,
                 on_delete_cascade,
                 on_update_cascade,
                 ..
@@ -573,17 +581,12 @@ impl AnalysisState {
                         table_id: alter.id.clone(),
                         name: constraint_name.clone(),
                         kind: ConstraintKind::ForeignKey,
-                        validated: !not_valid,
+                        validated: !*not_valid && !*not_enforced,
+                        enforced: !*not_enforced,
                         definition: None,
                         backing_index: None,
                     },
                 );
-                if *not_valid {
-                    self.snapshot_pending_validation();
-                    self.local
-                        .pending_validation
-                        .insert((alter.id.clone(), constraint_name.clone()));
-                }
                 if (*on_delete_cascade || *on_update_cascade)
                     && let Some(RelationOverlay::Present(r)) =
                         self.local.relations.get_mut(&alter.id)
@@ -682,16 +685,7 @@ impl AnalysisState {
                         }
                     }
                 }
-                if self
-                    .local
-                    .pending_validation
-                    .contains(&(alter.id.clone(), name.clone()))
-                {
-                    self.snapshot_pending_validation();
-                    self.local
-                        .pending_validation
-                        .remove(&(alter.id.clone(), name.clone()));
-                }
+
                 if self
                     .baseline_foreign_keys
                     .contains(&(alter.id.clone(), name.clone()))
@@ -708,49 +702,296 @@ impl AnalysisState {
                     self.baseline_constraints
                         .remove(&(alter.id.clone(), name.clone()));
                 }
+                // Cascade constraint & backing-index removal to partition descendants.
+                let parent_cols: Option<Vec<String>> =
+                    self.local.graph.edges().iter().find_map(|e| {
+                        if self.local.graph.resolve_rename(&e.dependent) != &alter.id {
+                            return None;
+                        }
+                        match &e.kind {
+                            DependencyKind::ConstraintOnRelation {
+                                constraint_name,
+                                columns,
+                                ..
+                            } if constraint_name == name => Some(columns.clone()),
+                            _ => None,
+                        }
+                    });
+                let parent_kind = removed_constraint.as_ref().map(|c| c.kind);
+                let parent_backing_idx = removed_constraint
+                    .as_ref()
+                    .and_then(|c| c.backing_index.clone());
+                let attached_child_indexes: HashSet<ObjectId> = parent_backing_idx
+                    .as_ref()
+                    .map(|pidx| {
+                        let mut set = HashSet::new();
+                        let mut queue = vec![pidx.clone()];
+                        while let Some(cur) = queue.pop() {
+                            for e in self.local.graph.edges() {
+                                if matches!(e.kind, DependencyKind::IndexPartitionOf)
+                                    && self.local.graph.resolve_rename(&e.referenced) == &cur
+                                {
+                                    let dep = self.local.graph.resolve_rename(&e.dependent).clone();
+                                    if set.insert(dep.clone()) {
+                                        queue.push(dep);
+                                    }
+                                }
+                            }
+                        }
+                        set
+                    })
+                    .unwrap_or_default();
+                let mut descendants = self.local.graph.partition_descendants(&alter.id);
+                if parent_kind == Some(ConstraintKind::NotNull) && !alter.only {
+                    for inh in self.inherited_descendants(&alter.id) {
+                        if !descendants.contains(&inh) {
+                            descendants.push(inh);
+                        }
+                    }
+                }
+                let mut child_drops: Vec<(ObjectId, String, Option<ObjectId>)> = Vec::new();
+                for child in &descendants {
+                    // For PK/UNIQUE on partitioned tables, prefer the child constraint owning an attached child index.
+                    let matched_via_index: Option<String> = if !attached_child_indexes.is_empty()
+                        && matches!(
+                            parent_kind,
+                            Some(ConstraintKind::PrimaryKey | ConstraintKind::Unique)
+                        ) {
+                        self.local.constraints.iter().find_map(|((tid, cname), c)| {
+                            (tid == child
+                                && parent_kind.is_none_or(|pk| c.kind == pk)
+                                && c.backing_index
+                                    .as_ref()
+                                    .is_some_and(|bi| attached_child_indexes.contains(bi)))
+                            .then(|| cname.clone())
+                        })
+                    } else {
+                        None
+                    };
+                    // Otherwise match by exact name (and kind), or fallback by kind+columns with exact ConstraintKind verification.
+                    let matched_cname: Option<String> = matched_via_index.or_else(|| {
+                        if self
+                            .local
+                            .constraints
+                            .get(&(child.clone(), name.clone()))
+                            .is_some_and(|c| parent_kind.is_none_or(|pk| c.kind == pk))
+                        {
+                            Some(name.clone())
+                        } else if let (Some(kind), Some(cols)) = (&parent_kind, &parent_cols)
+                            && matches!(kind, ConstraintKind::PrimaryKey | ConstraintKind::Unique)
+                        {
+                            self.local.graph.edges().iter().find_map(|e| {
+                                if self.local.graph.resolve_rename(&e.dependent) != child {
+                                    return None;
+                                }
+                                if let DependencyKind::ConstraintOnRelation {
+                                    constraint_name,
+                                    columns,
+                                    is_primary,
+                                    ..
+                                } = &e.kind
+                                    && columns == cols
+                                    && ((*kind == ConstraintKind::PrimaryKey && *is_primary)
+                                        || (*kind == ConstraintKind::Unique && !*is_primary))
+                                    && self
+                                        .local
+                                        .constraints
+                                        .get(&(child.clone(), constraint_name.clone()))
+                                        .is_some_and(|c| c.kind == *kind)
+                                {
+                                    Some(constraint_name.clone())
+                                } else {
+                                    None
+                                }
+                            })
+                        } else {
+                            None
+                        }
+                    });
+                    if let Some(cname) = matched_cname {
+                        self.snapshot_constraint(child, &cname);
+                        let removed_child = self
+                            .local
+                            .constraints
+                            .remove(&(child.clone(), cname.clone()));
+                        let child_idx = removed_child
+                            .as_ref()
+                            .filter(|c| {
+                                matches!(
+                                    c.kind,
+                                    ConstraintKind::PrimaryKey
+                                        | ConstraintKind::Unique
+                                        | ConstraintKind::Exclusion
+                                )
+                            })
+                            .and_then(|c| c.backing_index.clone());
+                        if let Some(ref idx) = child_idx {
+                            self.snapshot_relation(child);
+                            if let Some(RelationOverlay::Present(rel)) =
+                                self.local.relations.get_mut(child)
+                            {
+                                rel.clear_index_settings(&idx.name);
+                            }
+                        }
+                        if self
+                            .baseline_constraints
+                            .contains(&(child.clone(), cname.clone()))
+                        {
+                            self.snapshot_baseline_constraints();
+                            self.baseline_constraints
+                                .remove(&(child.clone(), cname.clone()));
+                        }
+                        if self
+                            .baseline_foreign_keys
+                            .contains(&(child.clone(), cname.clone()))
+                        {
+                            self.snapshot_baseline_foreign_keys();
+                            self.baseline_foreign_keys
+                                .remove(&(child.clone(), cname.clone()));
+                        }
+                        child_drops.push((child.clone(), cname, child_idx));
+                    }
+                }
+                let child_dropped_indexes: HashSet<ObjectId> = child_drops
+                    .iter()
+                    .filter_map(|(_, _, idx)| idx.clone())
+                    .collect();
+                let child_dropped_constraints: HashSet<(ObjectId, String)> = child_drops
+                    .into_iter()
+                    .map(|(cid, cname, _)| (cid, cname))
+                    .collect();
+
                 self.snapshot_graph_full();
                 let resolution_graph = self.local.graph.clone();
                 self.local.graph.retain_edges(|e| {
                     let dependent = resolution_graph.resolve_rename(&e.dependent);
                     match &e.kind {
+                        DependencyKind::IndexOnRelation { .. } => {
+                            !child_dropped_indexes.contains(&e.dependent)
+                        }
+                        DependencyKind::IndexPartitionOf => {
+                            !child_dropped_indexes.contains(&e.dependent)
+                                && !child_dropped_indexes.contains(&e.referenced)
+                        }
                         DependencyKind::ForeignKey {
                             constraint_name, ..
-                        } => !(dependent == &alter.id && constraint_name.as_ref() == Some(name)),
+                        } => {
+                            !(dependent == &alter.id && constraint_name.as_ref() == Some(name))
+                                && !constraint_name.as_ref().is_some_and(|cn| {
+                                    child_dropped_constraints
+                                        .contains(&(dependent.clone(), cn.clone()))
+                                })
+                        }
                         DependencyKind::ConstraintOnRelation {
                             constraint_name, ..
-                        } => !(dependent == &alter.id && constraint_name == name),
-                        DependencyKind::ConstraintDependency {
+                        }
+                        | DependencyKind::ConstraintDependency {
                             constraint_name, ..
-                        } => !(dependent == &alter.id && constraint_name == name),
+                        } => {
+                            !(dependent == &alter.id && constraint_name == name)
+                                && !child_dropped_constraints
+                                    .contains(&(dependent.clone(), constraint_name.clone()))
+                        }
                         _ => true,
                     }
                 });
+                if parent_kind == Some(ConstraintKind::NotNull)
+                    && let Some(cols) = &parent_cols
+                    && let Some(col_name) = cols.first()
+                {
+                    for (cid, _) in &child_dropped_constraints {
+                        let still_not_null = self.local.graph.edges().iter().any(|e| {
+                            if self.local.graph.resolve_rename(&e.dependent) != cid {
+                                return false;
+                            }
+                            if let DependencyKind::ConstraintOnRelation {
+                                constraint_name,
+                                columns,
+                                is_primary,
+                            } = &e.kind
+                                && columns.contains(col_name)
+                            {
+                                *is_primary
+                                    || self
+                                        .local
+                                        .constraints
+                                        .get(&(cid.clone(), constraint_name.clone()))
+                                        .is_some_and(|c| c.kind == ConstraintKind::NotNull)
+                            } else {
+                                false
+                            }
+                        });
+                        if !still_not_null {
+                            self.snapshot_relation(cid);
+                            if let Some(RelationOverlay::Present(child_rel)) =
+                                self.local.relations.get_mut(cid)
+                            {
+                                child_rel.apply_column_action(&ColumnAction::DropNotNull {
+                                    name: col_name.clone(),
+                                });
+                            }
+                        }
+                    }
+                }
             }
             AlterTableActionMutation::RenameConstraint { old_name, new_name } => {
                 self.snapshot_constraint(&alter.id, old_name);
                 self.snapshot_constraint(&alter.id, new_name);
+                let mut renamed_backing_index: Option<(ObjectId, ObjectId)> = None;
                 if let Some(mut constraint) = self
                     .local
                     .constraints
                     .remove(&(alter.id.clone(), old_name.clone()))
                 {
                     constraint.name = new_name.clone();
+                    if let Some(ref mut idx) = constraint.backing_index
+                        && idx.name == *old_name
+                    {
+                        let old_idx = idx.clone();
+                        let new_idx = ObjectId::new(idx.schema.clone(), new_name.clone());
+                        *idx = new_idx.clone();
+                        renamed_backing_index = Some((old_idx, new_idx));
+                    }
                     self.local
                         .constraints
                         .insert((alter.id.clone(), new_name.clone()), constraint);
                 }
-                if self
-                    .local
-                    .pending_validation
-                    .contains(&(alter.id.clone(), old_name.clone()))
-                {
-                    self.snapshot_pending_validation();
-                    self.local
-                        .pending_validation
-                        .remove(&(alter.id.clone(), old_name.clone()));
-                    self.local
-                        .pending_validation
-                        .insert((alter.id.clone(), new_name.clone()));
+                if let Some((ref old_idx, ref new_idx)) = renamed_backing_index {
+                    self.snapshot_relation(&alter.id);
+                    if let Some(RelationOverlay::Present(rel)) =
+                        self.local.relations.get_mut(&alter.id)
+                    {
+                        if rel.replica_identity.as_deref()
+                            == Some(format!("USING INDEX {}", old_idx.name).as_str())
+                        {
+                            rel.replica_identity = Some(format!("USING INDEX {}", new_idx.name));
+                        }
+                        if rel.cluster_index.as_deref() == Some(old_idx.name.as_str()) {
+                            rel.cluster_index = Some(new_idx.name.clone());
+                        }
+                    }
+                    if let Some(edge) = self
+                        .local
+                        .graph
+                        .edges()
+                        .iter()
+                        .find(|e| {
+                            e.dependent == *old_idx
+                                && matches!(e.kind, DependencyKind::IndexOnRelation { .. })
+                        })
+                        .cloned()
+                    {
+                        self.snapshot_graph_full();
+                        self.local.graph.retain_edges(|e| {
+                            !(e.dependent == *old_idx
+                                && matches!(e.kind, DependencyKind::IndexOnRelation { .. }))
+                        });
+                        self.local.graph.add_edge(DependencyEdge::new(
+                            new_idx.clone(),
+                            edge.referenced,
+                            edge.kind,
+                        ));
+                    }
                 }
                 if self
                     .baseline_foreign_keys
@@ -789,6 +1030,7 @@ impl AnalysisState {
                 constraint_name,
                 column,
                 not_valid,
+                no_inherit,
             } => {
                 let name = constraint_name.clone().unwrap_or_else(|| {
                     self.next_generated_constraint_name_avoiding(
@@ -807,26 +1049,62 @@ impl AnalysisState {
                         name: name.clone(),
                         kind: ConstraintKind::NotNull,
                         validated: !*not_valid,
+                        enforced: true,
                         definition: Some(format!("NOT NULL {column}")),
                         backing_index: None,
                     },
                 );
-                if *not_valid {
-                    self.snapshot_pending_validation();
-                    self.local
-                        .pending_validation
-                        .insert((alter.id.clone(), name.clone()));
-                }
                 self.snapshot_graph();
                 self.local.graph.add_edge(DependencyEdge::new(
                     alter.id.clone(),
                     alter.id.clone(),
                     DependencyKind::ConstraintOnRelation {
-                        constraint_name: name,
+                        constraint_name: name.clone(),
                         columns: vec![column.clone()],
                         is_primary: false,
                     },
                 ));
+                if !alter.only && !*no_inherit {
+                    let mut descendants = self.local.graph.partition_descendants(&alter.id);
+                    for inh in self.inherited_descendants(&alter.id) {
+                        if !descendants.contains(&inh) {
+                            descendants.push(inh);
+                        }
+                    }
+                    for pid in descendants {
+                        self.snapshot_relation(&pid);
+                        if let Some(RelationOverlay::Present(child)) =
+                            self.local.relations.get_mut(&pid)
+                        {
+                            child.apply_column_action(&ColumnAction::SetNotNull {
+                                name: column.clone(),
+                            });
+                        }
+                        self.snapshot_constraint(&pid, &name);
+                        self.local.constraints.insert(
+                            (pid.clone(), name.clone()),
+                            ConstraintState {
+                                table_id: pid.clone(),
+                                name: name.clone(),
+                                kind: ConstraintKind::NotNull,
+                                validated: !*not_valid,
+                                enforced: true,
+                                definition: None,
+                                backing_index: None,
+                            },
+                        );
+                        self.snapshot_graph();
+                        self.local.graph.add_edge(DependencyEdge::new(
+                            pid.clone(),
+                            pid,
+                            DependencyKind::ConstraintOnRelation {
+                                constraint_name: name.clone(),
+                                columns: vec![column.clone()],
+                                is_primary: false,
+                            },
+                        ));
+                    }
+                }
             }
             AlterTableActionMutation::AddCheckConstraint {
                 constraint_name,
@@ -834,6 +1112,7 @@ impl AnalysisState {
                 columns,
                 columns_complete,
                 not_valid,
+                not_enforced,
                 ..
             } => {
                 let constraint_name = constraint_name.clone().unwrap_or_else(|| {
@@ -852,17 +1131,12 @@ impl AnalysisState {
                         table_id: alter.id.clone(),
                         name: constraint_name.clone(),
                         kind: ConstraintKind::Check,
-                        validated: !not_valid,
+                        validated: !*not_valid && !*not_enforced,
+                        enforced: !*not_enforced,
                         definition: Some(definition.clone()),
                         backing_index: None,
                     },
                 );
-                if *not_valid {
-                    self.snapshot_pending_validation();
-                    self.local
-                        .pending_validation
-                        .insert((alter.id.clone(), constraint_name.clone()));
-                }
                 if !relation_columns_known || !columns_complete {
                     self.taint(
                         EvidenceCode::CatalogCoverageIncomplete,
@@ -882,22 +1156,78 @@ impl AnalysisState {
             }
             AlterTableActionMutation::ValidateConstraint { constraint_name } => {
                 self.snapshot_constraint(&alter.id, constraint_name);
+                let mut validated_not_null_cols: Vec<String> = Vec::new();
                 if let Some(constraint) = self
                     .local
                     .constraints
                     .get_mut(&(alter.id.clone(), constraint_name.clone()))
                 {
                     constraint.validated = true;
+                    if constraint.kind == ConstraintKind::NotNull {
+                        for edge in self.local.graph.edges() {
+                            if self.dependency_edge_is_current(edge)
+                                && self.local.graph.resolve_rename(&edge.dependent) == &alter.id
+                                && let DependencyKind::ConstraintOnRelation {
+                                    constraint_name: edge_cname,
+                                    columns,
+                                    ..
+                                } = &edge.kind
+                                && edge_cname == constraint_name
+                            {
+                                validated_not_null_cols.extend(columns.iter().cloned());
+                            }
+                        }
+                    }
                 }
-                if self
-                    .local
-                    .pending_validation
-                    .contains(&(alter.id.clone(), constraint_name.clone()))
-                {
-                    self.snapshot_pending_validation();
-                    self.local
-                        .pending_validation
-                        .remove(&(alter.id.clone(), constraint_name.clone()));
+                for col in validated_not_null_cols {
+                    self.snapshot_relation(&alter.id);
+                    if let Some(RelationOverlay::Present(rel)) =
+                        self.local.relations.get_mut(&alter.id)
+                    {
+                        rel.apply_column_action(&ColumnAction::SetNotNull { name: col.clone() });
+                    }
+                    if !alter.only {
+                        let mut descendants = self.local.graph.partition_descendants(&alter.id);
+                        for inh in self.inherited_descendants(&alter.id) {
+                            if !descendants.contains(&inh) {
+                                descendants.push(inh);
+                            }
+                        }
+                        for pid in descendants {
+                            self.snapshot_relation(&pid);
+                            if let Some(RelationOverlay::Present(child)) =
+                                self.local.relations.get_mut(&pid)
+                            {
+                                child.apply_column_action(&ColumnAction::SetNotNull {
+                                    name: col.clone(),
+                                });
+                            }
+                        }
+                    }
+                }
+                if !alter.only {
+                    let mut descendants = self.local.graph.partition_descendants(&alter.id);
+                    for inh in self.inherited_descendants(&alter.id) {
+                        if !descendants.contains(&inh) {
+                            descendants.push(inh);
+                        }
+                    }
+                    for pid in descendants {
+                        if self
+                            .local
+                            .constraints
+                            .contains_key(&(pid.clone(), constraint_name.clone()))
+                        {
+                            self.snapshot_constraint(&pid, constraint_name);
+                            if let Some(child_c) = self
+                                .local
+                                .constraints
+                                .get_mut(&(pid.clone(), constraint_name.clone()))
+                            {
+                                child_c.validated = true;
+                            }
+                        }
+                    }
                 }
             }
             _ => {}
@@ -950,6 +1280,7 @@ impl AnalysisState {
                         name: constraint_name.clone(),
                         kind: ConstraintKind::Unique,
                         validated: true,
+                        enforced: true,
                         definition: None,
                         backing_index,
                     },
@@ -976,6 +1307,7 @@ impl AnalysisState {
                 constraint_name,
                 columns,
                 using_index,
+                ..
             } => {
                 let constraint_name = constraint_name
                     .clone()
@@ -1009,6 +1341,7 @@ impl AnalysisState {
                         name: constraint_name.clone(),
                         kind: ConstraintKind::PrimaryKey,
                         validated: true,
+                        enforced: true,
                         definition: None,
                         backing_index,
                     },
@@ -1072,6 +1405,7 @@ impl AnalysisState {
                         name: constraint_name.clone(),
                         kind: ConstraintKind::Exclusion,
                         validated: true,
+                        enforced: true,
                         definition: None,
                         backing_index: Some(backing_index.clone()),
                     },
@@ -1182,6 +1516,9 @@ impl AnalysisState {
                         }
                     }
                 }
+                // Detaching a partition detaches its indexes too, so a later
+                // DROP INDEX on either side must be allowed.
+                self.detach_index_partitions_of_table(child);
             }
             AlterTableActionMutation::InheritTable { parent } => {
                 self.snapshot_graph();
@@ -1345,6 +1682,7 @@ impl AnalysisState {
                 }
                 self.remove_partition_trigger_clones(&alter.id, child);
                 self.remove_inherited_partition_identity(&alter.id, child);
+                self.refresh_default_partition_constraints(&alter.id);
             }
             AlterTableActionMutation::AddIdentity {
                 column, generation, ..
@@ -1450,6 +1788,10 @@ impl AnalysisState {
             // Publication column lists are catalog identities, not merely
             // display text. PostgreSQL follows a renamed column in an
             // explicit publication list, so keep the modeled scope aligned.
+            let affected_set: HashSet<ObjectId> = all_affected
+                .iter()
+                .map(|id| self.local.graph.resolve_rename(id).clone())
+                .collect();
             let publication_updates: Vec<(String, Vec<usize>)> = self
                 .local
                 .publications
@@ -1467,15 +1809,21 @@ impl AnalysisState {
                             .filter_map(|(index, object)| {
                                 let crate::_internal::analysis::facts::PublicationObjectFact::Table {
                                     name: table_name,
-                                    columns: Some(columns),
+                                    columns,
+                                    row_filter,
                                     ..
                                 } = object
                                 else {
                                     return None;
                                 };
-                                (self.resolve_relation_id(table_name) == alter.id
-                                    && columns.iter().any(|column| column == from))
-                                .then_some(index)
+                                let pub_tid = self.resolve_relation_id(table_name);
+                                let resolved_pub_tid = self.local.graph.resolve_rename(&pub_tid);
+                                let has_col = columns
+                                    .as_ref()
+                                    .is_some_and(|cols| cols.iter().any(|column| column == from));
+                                let has_filter = row_filter.is_some();
+                                (affected_set.contains(resolved_pub_tid) && (has_col || has_filter))
+                                    .then_some(index)
                             })
                             .collect::<Vec<_>>(),
                         _ => Vec::new(),
@@ -1483,6 +1831,25 @@ impl AnalysisState {
                     (!indexes.is_empty()).then(|| (name.clone(), indexes))
                 })
                 .collect();
+            let pub_col_keys: Vec<_> = self
+                .local
+                .publication_rel_columns
+                .iter()
+                .filter(|((_, tid), cols)| {
+                    affected_set.contains(self.local.graph.resolve_rename(tid))
+                        && cols.contains(from)
+                })
+                .map(|(k, _)| k.clone())
+                .collect();
+            if !pub_col_keys.is_empty() {
+                self.snapshot_publication_rel_columns();
+                for key in pub_col_keys {
+                    if let Some(cols) = self.local.publication_rel_columns.get_mut(&key) {
+                        cols.remove(from);
+                        cols.insert(to.clone());
+                    }
+                }
+            }
             for (publication_name, object_indexes) in publication_updates {
                 self.snapshot_publication(&publication_name);
                 if let Some(crate::_internal::model::replication::PublicationOverlay::Present(
@@ -1494,14 +1861,36 @@ impl AnalysisState {
                     for index in object_indexes {
                         if let Some(
                             crate::_internal::analysis::facts::PublicationObjectFact::Table {
-                                columns: Some(columns),
+                                name: tbl_name,
+                                columns,
+                                row_filter,
                                 ..
                             },
                         ) = objects.get_mut(index)
                         {
-                            for column in columns {
-                                if column == from {
-                                    *column = to.clone();
+                            if let Some(columns) = columns {
+                                for column in columns {
+                                    if column == from {
+                                        *column = to.clone();
+                                    }
+                                }
+                            }
+                            if let Some(filter) = row_filter {
+                                let tbl_str = tbl_name.name.resolve();
+                                match filter {
+                                    crate::_internal::analysis::facts::PublicationRowFilter::CatalogSql(sql) => {
+                                        if let Some(rewritten) = crate::_internal::analysis::expr_visitor::ExprVisitor::rename_column_source(
+                                            sql,
+                                            &tbl_str,
+                                            from,
+                                            to,
+                                        ) {
+                                            *sql = rewritten;
+                                        }
+                                    }
+                                    crate::_internal::analysis::facts::PublicationRowFilter::Parsed(ir) => {
+                                        let _ = ir.rename_column(from, to);
+                                    }
                                 }
                             }
                         }
@@ -1669,17 +2058,202 @@ impl AnalysisState {
                 });
             }
         }
-        if matches!(alter.action, AlterTableActionMutation::DropColumn { .. })
-            && !drop_column_indexes.is_empty()
-        {
-            self.snapshot_graph_full();
-            self.local.graph.retain_edges(|edge| {
-                !(matches!(edge.kind, DependencyKind::IndexOnRelation { .. })
-                    && drop_column_indexes.contains(&edge.dependent))
-            });
+        if let AlterTableActionMutation::DropColumn { name, .. } = &alter.action {
+            let resolved_table = self.local.graph.resolve_rename(&alter.id).clone();
+            let descendants = self.local.graph.partition_descendants(&resolved_table);
+            let mut all_dropped_indexes: HashSet<ObjectId> =
+                drop_column_indexes.iter().cloned().collect();
+            // Include partition child indexes attached via IndexPartitionOf or referencing the dropped column.
+            let mut desc_idx_by_rel: std::collections::HashMap<ObjectId, Vec<ObjectId>> =
+                std::collections::HashMap::new();
+            loop {
+                let mut added = false;
+                for edge in self.local.graph.edges() {
+                    if matches!(edge.kind, DependencyKind::IndexPartitionOf)
+                        && all_dropped_indexes.contains(&edge.referenced)
+                        && all_dropped_indexes.insert(edge.dependent.clone())
+                    {
+                        added = true;
+                    }
+                }
+                if !added {
+                    break;
+                }
+            }
+            for edge in self.local.graph.edges() {
+                if let DependencyKind::IndexOnRelation {
+                    dependency_columns: columns,
+                    ..
+                } = &edge.kind
+                {
+                    let target_rel = self.local.graph.resolve_rename(&edge.referenced).clone();
+                    if descendants.contains(&target_rel)
+                        && (all_dropped_indexes.contains(&edge.dependent)
+                            || columns
+                                .iter()
+                                .any(|c| c == name || cascade_generated_columns.contains(c)))
+                    {
+                        all_dropped_indexes.insert(edge.dependent.clone());
+                        desc_idx_by_rel
+                            .entry(target_rel)
+                            .or_default()
+                            .push(edge.dependent.clone());
+                    }
+                }
+            }
+            if !drop_column_indexes.is_empty() {
+                self.snapshot_relation(&resolved_table);
+                if let Some(RelationOverlay::Present(rel)) =
+                    self.local.relations.get_mut(&resolved_table)
+                {
+                    for idx_id in &drop_column_indexes {
+                        rel.clear_index_settings(&idx_id.name);
+                    }
+                }
+            }
+            for (desc_rel, idxs) in &desc_idx_by_rel {
+                self.snapshot_relation(desc_rel);
+                if let Some(RelationOverlay::Present(rel)) = self.local.relations.get_mut(desc_rel)
+                {
+                    for idx_id in idxs {
+                        rel.clear_index_settings(&idx_id.name);
+                    }
+                }
+            }
+            if !all_dropped_indexes.is_empty() {
+                self.snapshot_graph_full();
+                self.local.graph.retain_edges(|edge| {
+                    !(matches!(edge.kind, DependencyKind::IndexOnRelation { .. })
+                        && all_dropped_indexes.contains(&edge.dependent))
+                        && !(matches!(edge.kind, DependencyKind::IndexPartitionOf)
+                            && (all_dropped_indexes.contains(&edge.dependent)
+                                || all_dropped_indexes.contains(&edge.referenced)))
+                });
+            }
         }
         match &alter.action {
-            AlterTableActionMutation::DropColumn { name, .. } => {
+            AlterTableActionMutation::DropColumn { name, cascade, .. } => {
+                if *cascade {
+                    let resolved_table = self.local.graph.resolve_rename(&alter.id).clone();
+                    let mut evicted_targets = HashSet::from([resolved_table.clone()]);
+                    evicted_targets.extend(self.local.graph.partition_descendants(&resolved_table));
+                    if !alter.only {
+                        evicted_targets.extend(self.inherited_descendants(&resolved_table));
+                    }
+                    let cascaded_triggers: Vec<ObjectId> = self
+                        .local
+                        .triggers
+                        .iter()
+                        .filter_map(|(trig_id, overlay)| {
+                            let crate::_internal::model::trigger::TriggerOverlay::Present(trig) =
+                                overlay
+                            else {
+                                return None;
+                            };
+                            let resolved_trig_table =
+                                self.local.graph.resolve_rename(&trig.table_id);
+                            let refs_col = trig.update_of_columns.iter().any(|c| {
+                                c == name || cascade_generated_columns.iter().any(|g| g == c)
+                            }) || trig.when_columns.iter().any(|c| {
+                                c == name || cascade_generated_columns.iter().any(|g| g == c)
+                            });
+                            (evicted_targets.contains(resolved_trig_table) && refs_col)
+                                .then(|| trig_id.clone())
+                        })
+                        .collect();
+                    if !cascaded_triggers.is_empty() {
+                        let dropped_trig_set: HashSet<ObjectId> =
+                            cascaded_triggers.iter().cloned().collect();
+                        for trig_id in &cascaded_triggers {
+                            self.snapshot_trigger(trig_id);
+                            self.local.triggers.insert(
+                                trig_id.clone(),
+                                crate::_internal::model::trigger::TriggerOverlay::Dropped,
+                            );
+                        }
+                        self.snapshot_graph_full();
+                        self.local.graph.retain_edges(|edge| {
+                            !(matches!(edge.kind, DependencyKind::TriggerOnTable { .. })
+                                && dropped_trig_set.contains(&edge.dependent))
+                        });
+                    }
+                    let evicted_pubs: Vec<(String, ObjectId)> = self
+                        .local
+                        .publication_rel_columns
+                        .iter()
+                        .filter(|((_, tid), cols)| {
+                            evicted_targets.contains(self.local.graph.resolve_rename(tid))
+                                && (cols.contains(name)
+                                    || cascade_generated_columns.iter().any(|g| cols.contains(g)))
+                        })
+                        .map(|(k, _)| k.clone())
+                        .collect();
+                    if !evicted_pubs.is_empty() {
+                        self.snapshot_publication_rel_columns();
+                        for (pub_name, tid) in evicted_pubs {
+                            self.local
+                                .publication_rel_columns
+                                .remove(&(pub_name.clone(), tid.clone()));
+                            self.snapshot_publication(&pub_name);
+                            let table_candidates: Vec<(
+                                usize,
+                                crate::_internal::ast::identifiers::QualifiedName,
+                            )> = if let Some(
+                                crate::_internal::model::replication::PublicationOverlay::Present(
+                                    publication,
+                                ),
+                            ) = self.local.publications.get(&pub_name)
+                                && let crate::_internal::analysis::facts::PublicationScope::Explicit(
+                                    objects,
+                                ) = &publication.scope
+                            {
+                                objects
+                                        .iter()
+                                        .enumerate()
+                                        .filter_map(|(idx, obj)| match obj {
+                                            crate::_internal::analysis::facts::PublicationObjectFact::Table {
+                                                name: tbl,
+                                                ..
+                                            } => Some((idx, tbl.clone())),
+                                            _ => None,
+                                        })
+                                        .collect()
+                            } else {
+                                Vec::new()
+                            };
+                            let resolved_tid = self.local.graph.resolve_rename(&tid).clone();
+                            let matches: Vec<usize> = table_candidates
+                                .into_iter()
+                                .filter(|(_, tbl)| {
+                                    let resolved = self.resolve_relation_id(tbl);
+                                    self.local.graph.resolve_rename(&resolved) == &resolved_tid
+                                })
+                                .map(|(idx, _)| idx)
+                                .collect();
+                            if !matches.is_empty()
+                                && let Some(crate::_internal::model::replication::PublicationOverlay::Present(
+                                    publication,
+                                )) = self.local.publications.get_mut(&pub_name)
+                                && let crate::_internal::analysis::facts::PublicationScope::Explicit(objects) =
+                                    &mut publication.scope
+                            {
+                                for idx in matches.into_iter().rev() {
+                                    objects.remove(idx);
+                                }
+                            }
+                            self.snapshot_graph_full();
+                            let resolution_graph = self.local.graph.clone();
+                            self.local.graph.retain_edges(|edge| {
+                                !(matches!(
+                                    &edge.kind,
+                                    DependencyKind::PublicationIncludes { publication_name }
+                                        if publication_name == &pub_name
+                                ) && resolution_graph.resolve_rename(&edge.dependent)
+                                    == &resolved_tid)
+                            });
+                        }
+                    }
+                }
                 self.drop_not_null_constraint(&alter.id, name);
                 for sequence_id in owned_sequences_for_column {
                     self.snapshot_sequence(&sequence_id);

@@ -281,6 +281,7 @@ fn rename_checks_every_keyed_family_for_the_old_identity() {
         &Mutation::Rename(Rename {
             old_id: old.clone(),
             new_id: relation_id("orders"),
+            if_exists: false,
         }),
         None,
     );

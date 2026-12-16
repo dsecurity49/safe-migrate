@@ -6,6 +6,48 @@ use crate::_internal::ast::identifiers::ObjectId;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+/// Synced per-column planner statistics from `pg_stats` used for DML selectivity estimation.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub(crate) struct ColumnStatsCache {
+    #[serde(default)]
+    pub null_frac: Option<f32>,
+    #[serde(default)]
+    pub n_distinct: Option<f32>,
+    #[serde(default)]
+    pub most_common_vals: Vec<String>,
+    #[serde(default)]
+    pub most_common_freqs: Vec<f32>,
+    #[serde(default)]
+    pub histogram_bounds: Vec<String>,
+}
+
+fn canonicalize_f32(value: f32) -> f32 {
+    if value == 0.0 { 0.0 } else { value }
+}
+
+impl ColumnStatsCache {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.null_frac.is_none()
+            && self.n_distinct.is_none()
+            && self.most_common_vals.is_empty()
+            && self.most_common_freqs.is_empty()
+            && self.histogram_bounds.is_empty()
+    }
+
+    /// Normalize IEEE 754 `-0.0` to `+0.0` so serialized stats bytes stay deterministic.
+    pub(crate) fn canonicalize(&mut self) {
+        if let Some(nf) = self.null_frac.as_mut() {
+            *nf = canonicalize_f32(*nf);
+        }
+        if let Some(nd) = self.n_distinct.as_mut() {
+            *nd = canonicalize_f32(*nd);
+        }
+        for freq in &mut self.most_common_freqs {
+            *freq = canonicalize_f32(*freq);
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Column {
     pub name: String,

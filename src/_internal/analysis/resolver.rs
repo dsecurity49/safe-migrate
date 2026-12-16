@@ -308,7 +308,14 @@ impl Resolver {
             name,
             object_name,
             state,
-            AnalysisState::routine_is_present,
+            |s, id| {
+                s.routine_is_present(id)
+                    && matches!(
+                        s.local.functions.get(id),
+                        Some(crate::_internal::model::function::FunctionOverlay::Present(st))
+                            if expected(st.routine_kind)
+                    )
+            },
             AnalysisState::routine_search_path,
         );
         if all_unmarked {
@@ -500,6 +507,7 @@ impl Resolver {
                 name,
                 if_not_exists,
                 as_select,
+                with_no_data,
                 persistence,
                 on_commit,
                 columns,
@@ -523,6 +531,7 @@ impl Resolver {
                     name,
                     *if_not_exists,
                     *as_select,
+                    *with_no_data,
                     persistence,
                     *on_commit,
                     columns,
@@ -693,6 +702,7 @@ impl Resolver {
                 using_columns,
                 check_columns,
                 using_always_true,
+                check_always_true,
                 semantics_complete,
             } => {
                 mutations.push(Self::resolve_create_policy(
@@ -704,6 +714,7 @@ impl Resolver {
                     using_columns,
                     check_columns,
                     *using_always_true,
+                    *check_always_true,
                     *semantics_complete,
                     state,
                 ));
@@ -739,6 +750,8 @@ impl Resolver {
                 or_replace,
                 update_of_columns,
                 when_columns,
+                has_old_table,
+                has_new_table,
             } => {
                 mutations.push(Self::resolve_create_trigger(
                     name,
@@ -749,6 +762,8 @@ impl Resolver {
                     *or_replace,
                     update_of_columns,
                     when_columns,
+                    *has_old_table,
+                    *has_new_table,
                     state,
                 ));
             }
@@ -955,6 +970,9 @@ impl Resolver {
                 mutations.push(Mutation::Opaque(OpaqueMutation::SetConstraints))
             }
             StatementFact::OpaqueBlock => mutations.push(Mutation::Opaque(OpaqueMutation::DoBlock)),
+            StatementFact::Sleep { function } => mutations.push(Mutation::Sleep {
+                function: function.clone(),
+            }),
             StatementFact::Execute => mutations.push(Mutation::Opaque(OpaqueMutation::Execute)),
             StatementFact::Vacuum { relations, is_full } => {
                 if relations.is_empty() {
@@ -1322,6 +1340,18 @@ impl Resolver {
                             target_is_cte: single.target_is_cte,
                             explicit_target_columns: single.explicit_target_columns.clone(),
                             insert_source: single.insert_source.clone(),
+                            insert_source_relations: match &single.insert_source {
+                                Some(
+                                    crate::_internal::analysis::facts::DmlInsertSourceFact::Select {
+                                        source_relations,
+                                        ..
+                                    },
+                                ) => source_relations
+                                    .iter()
+                                    .map(|qn| Self::resolve_relation_lookup_name(qn, state))
+                                    .collect(),
+                                _ => Vec::new(),
+                            },
                             overriding: single.overriding,
                             on_conflict: single.on_conflict.clone(),
                             assignments: single.assignments.clone(),
@@ -1332,7 +1362,7 @@ impl Resolver {
                             has_from_or_using: single.has_from_or_using,
                             predicate_target_columns,
                             referenced_columns,
-                            has_returning: dml.has_returning,
+                            has_returning: single.has_returning,
                         },
                     ));
                 }

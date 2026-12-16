@@ -222,6 +222,9 @@ pub(crate) enum AlterPolicyActionFact {
         check_columns: Option<Vec<String>>,
         using_always_false: bool,
         using_always_true: bool,
+        check_always_true: bool,
+        has_using_clause: bool,
+        has_check_clause: bool,
     },
 }
 

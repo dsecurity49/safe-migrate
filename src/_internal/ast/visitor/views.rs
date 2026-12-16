@@ -1242,6 +1242,17 @@ impl AstVisitor {
             let Some(qualified) = Self::expr_to_qualified_name(expr) else {
                 continue;
             };
+            // PostgreSQL handles these unquoted, unqualified SQL-standard forms as
+            // grammar expressions rather than pg_proc routines.
+            if qualified.schema.is_none()
+                && !qualified.name.quoted
+                && matches!(
+                    qualified.name.text.as_str(),
+                    "coalesce" | "nullif" | "greatest" | "least" | "grouping"
+                )
+            {
+                continue;
+            }
             // Argument types are stated only for plain column references,
             // which are the arguments whose type the source relation fixes.
             // A qualified column reference is not one of them.
@@ -1948,7 +1959,7 @@ impl AstVisitor {
             let text = n.text().to_string();
             let upper = text.to_uppercase();
             let is_quoted = n.is_quoted();
-            let clean_text = Self::identifier_from_token(&text).text;
+            let clean_text = Self::resolve_identifier_token(&text);
 
             if !is_quoted && keywords.contains(&upper.as_str()) {
                 continue;

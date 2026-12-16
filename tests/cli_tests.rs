@@ -299,7 +299,7 @@ fn rules_command_lists_registry_descriptors_in_json() {
     // version 3 is what tells consumers `remediation` became `recipe`.
     assert_eq!(report["schema_version"], 3);
     let rules = report["rules"].as_array().expect("rules array");
-    assert_eq!(rules.len(), 36);
+    assert_eq!(rules.len(), 47);
     assert_eq!(rules[0]["id"], "irreversible-migration");
     assert_eq!(rules[0]["title"], "Irreversible migration");
     assert!(rules[0].get("recipe").is_some());
@@ -339,7 +339,7 @@ fn rules_command_separates_human_descriptors() {
             .lines()
             .filter(|line| line.len() >= 40 && line.bytes().all(|byte| byte == b'-'))
             .count(),
-        35
+        46
     );
 }
 
@@ -597,9 +597,10 @@ fn test_cli_rejects_authenticated_semantically_contradictory_cache() {
 fn test_cli_rejects_malformed_cache_payload() {
     let config = bincode::config::standard().with_variable_int_encoding();
     let encoded =
-        bincode::serde::encode_to_vec(DbCacheVersioned::V10(Box::default()), config).unwrap();
+        bincode::serde::encode_to_vec(DbCacheVersioned::current(Default::default()), config)
+            .unwrap();
     // Preserve the current enum discriminant, then corrupt the payload.
-    let mut malicious = encoded[..4].to_vec();
+    let mut malicious = encoded[..1].to_vec();
     malicious.push(252);
     malicious.extend_from_slice(&300_000_000u32.to_le_bytes());
 
@@ -630,7 +631,8 @@ fn test_cli_rejects_malformed_cache_payload() {
 fn test_cli_rejects_trailing_data_after_streamed_cache_decode() {
     let config = bincode::config::standard().with_variable_int_encoding();
     let encoded =
-        bincode::serde::encode_to_vec(DbCacheVersioned::V10(Box::default()), config).unwrap();
+        bincode::serde::encode_to_vec(DbCacheVersioned::current(Default::default()), config)
+            .unwrap();
 
     let mut compressed = Vec::new();
     let mut encoder = zstd::stream::Encoder::new(&mut compressed, 3).unwrap();
@@ -687,6 +689,7 @@ fn test_cache_inspect_rejects_headered_legacy_caches() {
     for (header, internal_label) in [
         (b"SMCACHE03".as_slice(), "V3"),
         (b"SMCACHE05".as_slice(), "V5"),
+        (b"SMCACHE12".as_slice(), "V12"),
     ] {
         let mut compressed = Vec::new();
         let mut encoder = zstd::stream::Encoder::new(&mut compressed, 3).unwrap();
@@ -769,7 +772,7 @@ fn test_cache_inspect_outputs_a_redacted_json_summary() {
     let report = parse_json_stdout(assert.get_output());
 
     assert_eq!(report["path"], cache_path.display().to_string());
-    assert_eq!(report["format_version"], 12);
+    assert_eq!(report["format_version"], 13);
     assert_eq!(report["encrypted"], false);
     assert_eq!(report["coverage"]["schema_scope"], "all_non_system");
     assert!(report["coverage"]["families"].is_array());

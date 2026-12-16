@@ -259,10 +259,13 @@ impl AnalysisState {
         self.target_database.as_deref()
     }
 
-    /// The version in effect and where it came from. An observed cache version
-    /// always wins over a configured one.
+    /// The version in effect and where it came from. When an explicit
+    /// `assume_pg_version` is strictly older than the cached server version,
+    /// treat it as a conservative compatibility floor so version-gated checks
+    /// target the older PostgreSQL release.
     pub(crate) fn pg_version(&self) -> PgVersion {
         match (self.pg_version_num, self.asserted_pg_version_num) {
+            (Some(observed), Some(assumed)) if assumed < observed => PgVersion::Assumed(assumed),
             (Some(version), _) => PgVersion::Observed(version),
             (None, Some(version)) => PgVersion::Assumed(version),
             (None, None) => PgVersion::Unresolved,
@@ -653,6 +656,46 @@ impl AnalysisState {
 
     pub(crate) fn effective_statement_timeout(&self) -> Option<u64> {
         self.local.statement_timeout.effective
+    }
+
+    /// Returns the effective estimated row count for `table`, aggregating
+    /// non-partitioned leaf descendants when `rel` is a partitioned parent
+    /// (whose own `pg_class.reltuples` is reported as `0` by PostgreSQL).
+    pub(crate) fn effective_estimated_rows(
+        &self,
+        table: &ObjectId,
+        rel: &crate::_internal::model::relation::RelationState,
+    ) -> Option<u64> {
+        if rel.partition_type.is_none() {
+            return rel.estimated_rows;
+        }
+        let leaves = self.local.graph.partition_descendants(table);
+        if leaves.is_empty() {
+            return rel.estimated_rows;
+        }
+        let mut sum = 0u64;
+        let mut any_known = false;
+        let mut any_unknown = false;
+        for leaf_id in leaves {
+            if let Some(RelationOverlay::Present(leaf)) = self.local.relations.get(&leaf_id)
+                && leaf.partition_type.is_none()
+            {
+                match leaf.estimated_rows {
+                    Some(n) => {
+                        sum = sum.saturating_add(n);
+                        any_known = true;
+                    }
+                    None => any_unknown = true,
+                }
+            }
+        }
+        if any_known {
+            Some(sum.max(rel.estimated_rows.unwrap_or(0)))
+        } else if any_unknown {
+            None
+        } else {
+            rel.estimated_rows
+        }
     }
 
     pub(crate) fn effective_timezone_is_utc(&self) -> bool {

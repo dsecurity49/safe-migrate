@@ -11,21 +11,35 @@ impl AnalysisState {
     /// Returns `true` when an `ALTER TABLE` action acquires a table lock strong enough
     /// (`SHARE`, `SHARE ROW EXCLUSIVE`, or `ACCESS EXCLUSIVE`) to block concurrent reads or writes
     /// for the rest of the transaction.
-    pub(crate) fn alter_table_action_takes_strong_lock(action: &AlterTableActionMutation) -> bool {
-        !matches!(
-            action,
+    pub(crate) fn alter_table_strong_lock_mode(
+        action: &AlterTableActionMutation,
+    ) -> Option<crate::_internal::analysis::facts::LockModeFact> {
+        use crate::_internal::analysis::facts::LockModeFact;
+        match action {
             AlterTableActionMutation::ValidateConstraint { .. }
-                | AlterTableActionMutation::SetStatistics { .. }
-                | AlterTableActionMutation::SetTableOptions { .. }
-                | AlterTableActionMutation::ResetTableOptions { .. }
-                | AlterTableActionMutation::SetColumnOptions { .. }
-                | AlterTableActionMutation::ResetColumnOptions { .. }
-                | AlterTableActionMutation::DetachPartition {
-                    mode: crate::_internal::analysis::facts::DetachPartitionMode::Concurrently
-                        | crate::_internal::analysis::facts::DetachPartitionMode::Finalize,
-                    ..
-                }
-        )
+            | AlterTableActionMutation::AttachPartition { .. }
+            | AlterTableActionMutation::SetStatistics { .. }
+            | AlterTableActionMutation::SetTableOptions { .. }
+            | AlterTableActionMutation::ResetTableOptions { .. }
+            | AlterTableActionMutation::SetColumnOptions { .. }
+            | AlterTableActionMutation::ResetColumnOptions { .. }
+            | AlterTableActionMutation::DetachPartition {
+                mode:
+                    crate::_internal::analysis::facts::DetachPartitionMode::Concurrently
+                    | crate::_internal::analysis::facts::DetachPartitionMode::Finalize,
+                ..
+            } => None,
+            AlterTableActionMutation::AddForeignKey { .. }
+            | AlterTableActionMutation::EnableTrigger { .. }
+            | AlterTableActionMutation::DisableTrigger { .. }
+            | AlterTableActionMutation::SetTriggerMode { .. }
+            | AlterTableActionMutation::SetRuleMode { .. } => Some(LockModeFact::ShareRowExclusive),
+            _ => Some(LockModeFact::AccessExclusive),
+        }
+    }
+
+    pub(crate) fn alter_table_action_takes_strong_lock(action: &AlterTableActionMutation) -> bool {
+        Self::alter_table_strong_lock_mode(action).is_some()
     }
     /// Apply one mutation, aborting the enclosing transaction on conflict. The
     /// dependency-index invariant is checked in debug builds.
@@ -48,7 +62,7 @@ impl AnalysisState {
         }
 
         let drop_index_tables: Vec<ObjectId> = match mutation {
-            Mutation::DropIndex(di) if !di.concurrently && self.in_transaction() => di
+            Mutation::DropIndex(di) if !di.concurrently => di
                 .ids
                 .iter()
                 .filter_map(|idx_id| {
@@ -61,111 +75,113 @@ impl AnalysisState {
                 .collect(),
             _ => Vec::new(),
         };
+        let pre_drop_temp_or_new: std::collections::HashSet<
+            crate::_internal::ast::identifiers::ObjectId,
+        > = match mutation {
+            Mutation::DropTable(dt) => dt
+                .ids
+                .iter()
+                .filter(|id| {
+                    id.schema == "pg_temp"
+                        || matches!(
+                            self.local.relations.get(*id),
+                            Some(crate::_internal::model::relation::RelationOverlay::Present(r))
+                                if r.persistence == crate::_internal::model::relation::Persistence::Temporary
+                                    || r.generation > 0
+                        )
+                })
+                .cloned()
+                .collect(),
+            _ => std::collections::HashSet::new(),
+        };
         let result = self.apply_inner(mutation, precomputed_cascade);
         if matches!(result, MutationResult::Conflict(_)) && !self.local.transactions.is_empty() {
             self.local.transaction_aborted = true;
-        } else if matches!(result, MutationResult::Applied) && self.in_transaction() {
+        } else if matches!(
+            result,
+            MutationResult::Applied | MutationResult::Unresolved(_)
+        ) {
+            use crate::_internal::analysis::facts::LockModeFact;
+            let mut recorded_locks: Vec<(
+                crate::_internal::ast::identifiers::ObjectId,
+                LockModeFact,
+            )> = Vec::new();
+            let mut record_lock = |id: crate::_internal::ast::identifiers::ObjectId,
+                                   mode: LockModeFact| {
+                recorded_locks.push((id, mode));
+            };
             match mutation {
-                Mutation::AlterTable(alter)
-                    if Self::alter_table_action_takes_strong_lock(&alter.action) =>
-                {
-                    self.local.push_undo(StateChange::TransactionTableActivity {
-                        id: alter.id.clone(),
-                        is_dml: false,
-                    });
+                Mutation::AlterTable(alter) => {
+                    if let Some(mode) = Self::alter_table_strong_lock_mode(&alter.action) {
+                        record_lock(alter.id.clone(), mode);
+                    }
+                }
+                Mutation::DropTable(dt) => {
+                    for id in &dt.ids {
+                        record_lock(id.clone(), LockModeFact::AccessExclusive);
+                    }
+                }
+                Mutation::Reindex {
+                    target:
+                        Some(crate::_internal::analysis::mutations::ReindexTargetMutation::Table(id)),
+                    concurrently: false,
+                } => {
+                    record_lock(id.clone(), LockModeFact::Share);
+                }
+                Mutation::RefreshMaterializedView(rmv) if !rmv.concurrently => {
+                    record_lock(rmv.id.clone(), LockModeFact::AccessExclusive);
                 }
                 Mutation::CreateIndex(ci) if !ci.concurrently => {
-                    self.local.push_undo(StateChange::TransactionTableActivity {
-                        id: ci.table.clone(),
-                        is_dml: false,
-                    });
+                    record_lock(ci.table.clone(), LockModeFact::Share);
                 }
                 Mutation::DropIndex(di) if !di.concurrently => {
                     for table_id in drop_index_tables {
-                        self.local.push_undo(StateChange::TransactionTableActivity {
-                            id: table_id,
-                            is_dml: false,
-                        });
+                        record_lock(table_id, LockModeFact::AccessExclusive);
                     }
                 }
                 Mutation::CreateTrigger(t) => {
-                    self.local.push_undo(StateChange::TransactionTableActivity {
-                        id: t.table.clone(),
-                        is_dml: false,
-                    });
+                    record_lock(t.table.clone(), LockModeFact::ShareRowExclusive);
                 }
                 Mutation::DropTrigger(t) => {
-                    self.local.push_undo(StateChange::TransactionTableActivity {
-                        id: t.table.clone(),
-                        is_dml: false,
-                    });
+                    record_lock(t.table.clone(), LockModeFact::ShareRowExclusive);
                 }
                 Mutation::RenameTrigger(t) => {
-                    self.local.push_undo(StateChange::TransactionTableActivity {
-                        id: t.table.clone(),
-                        is_dml: false,
-                    });
+                    record_lock(t.table.clone(), LockModeFact::ShareRowExclusive);
                 }
                 Mutation::CreatePolicy(p) => {
-                    self.local.push_undo(StateChange::TransactionTableActivity {
-                        id: p.table.clone(),
-                        is_dml: false,
-                    });
+                    record_lock(p.table.clone(), LockModeFact::AccessExclusive);
                 }
                 Mutation::AlterPolicy(p) => {
-                    self.local.push_undo(StateChange::TransactionTableActivity {
-                        id: p.table.clone(),
-                        is_dml: false,
-                    });
+                    record_lock(p.table.clone(), LockModeFact::AccessExclusive);
                 }
                 Mutation::DropPolicy(p) => {
-                    self.local.push_undo(StateChange::TransactionTableActivity {
-                        id: p.table.clone(),
-                        is_dml: false,
-                    });
+                    record_lock(p.table.clone(), LockModeFact::AccessExclusive);
                 }
                 Mutation::CreateRule(r) => {
-                    self.local.push_undo(StateChange::TransactionTableActivity {
-                        id: r.table.clone(),
-                        is_dml: false,
-                    });
+                    record_lock(r.table.clone(), LockModeFact::AccessExclusive);
                 }
                 Mutation::AlterRule(r) => {
-                    self.local.push_undo(StateChange::TransactionTableActivity {
-                        id: r.table.clone(),
-                        is_dml: false,
-                    });
+                    record_lock(r.table.clone(), LockModeFact::AccessExclusive);
                 }
                 Mutation::DropRule(r) => {
-                    self.local.push_undo(StateChange::TransactionTableActivity {
-                        id: r.table.clone(),
-                        is_dml: false,
-                    });
+                    record_lock(r.table.clone(), LockModeFact::AccessExclusive);
                 }
                 Mutation::Truncate(tr) => {
                     for target in &tr.targets {
-                        self.local.push_undo(StateChange::TransactionTableActivity {
-                            id: target.id.clone(),
-                            is_dml: false,
-                        });
+                        record_lock(target.id.clone(), LockModeFact::AccessExclusive);
                     }
                 }
                 Mutation::LockTable(lt) if lt.mode.blocks_writes() => {
                     for target in &lt.targets {
-                        self.local.push_undo(StateChange::TransactionTableActivity {
-                            id: target.id.clone(),
-                            is_dml: false,
-                        });
+                        record_lock(target.id.clone(), lt.mode);
                         if !target.only {
-                            for desc in self
+                            let descs: Vec<_> = self
                                 .inherited_descendants(&target.id)
                                 .into_iter()
                                 .chain(self.local.graph.partition_descendants(&target.id))
-                            {
-                                self.local.push_undo(StateChange::TransactionTableActivity {
-                                    id: desc,
-                                    is_dml: false,
-                                });
+                                .collect();
+                            for desc in descs {
+                                record_lock(desc, lt.mode);
                             }
                         }
                     }
@@ -174,28 +190,45 @@ impl AnalysisState {
                     table: Some(id),
                     ..
                 }) => {
-                    self.local.push_undo(StateChange::TransactionTableActivity {
-                        id: id.clone(),
-                        is_dml: false,
-                    });
-                    for desc in self.local.graph.partition_descendants(id) {
-                        self.local.push_undo(StateChange::TransactionTableActivity {
-                            id: desc,
-                            is_dml: false,
-                        });
+                    record_lock(id.clone(), LockModeFact::AccessExclusive);
+                    let descs = self.local.graph.partition_descendants(id);
+                    for desc in descs {
+                        record_lock(desc, LockModeFact::AccessExclusive);
                     }
                 }
                 Mutation::Rename(rename) => {
-                    self.local.push_undo(StateChange::TransactionTableActivity {
-                        id: rename.old_id.clone(),
-                        is_dml: false,
-                    });
-                    self.local.push_undo(StateChange::TransactionTableActivity {
-                        id: rename.new_id.clone(),
-                        is_dml: false,
-                    });
+                    record_lock(rename.old_id.clone(), LockModeFact::AccessExclusive);
+                    record_lock(rename.new_id.clone(), LockModeFact::AccessExclusive);
                 }
                 _ => {}
+            }
+            for (id, mode) in recorded_locks {
+                let is_temp_or_new = pre_drop_temp_or_new.contains(&id)
+                    || id.schema == "pg_temp"
+                    || matches!(
+                        self.local.relations.get(&id),
+                        Some(crate::_internal::model::relation::RelationOverlay::Present(r))
+                            if r.persistence == crate::_internal::model::relation::Persistence::Temporary
+                                || r.generation > 0
+                    );
+                if self.in_transaction() {
+                    self.local.push_undo(StateChange::TransactionTableActivity {
+                        id,
+                        is_dml: false,
+                        lock_mode: Some(mode),
+                        is_temp_or_new,
+                    });
+                } else if !is_temp_or_new && !self.local.script_locked_tables.contains(&id) {
+                    let locked_len = self.local.script_locked_tables.len();
+                    let dml_len = self.local.script_dml_targets.len();
+                    if self.local.statement_undo_log.is_some() {
+                        self.local.push_undo(StateChange::ScriptActivityTruncate {
+                            locked_len,
+                            dml_len,
+                        });
+                    }
+                    self.local.script_locked_tables.push(id);
+                }
             }
         }
         // Keep the derived dependency indexes inside their invariant boundary
@@ -326,6 +359,7 @@ impl AnalysisState {
             Mutation::TimeoutSetting(timeout) => self.apply_timeout_setting(timeout),
             Mutation::ResetSettings(target) => self.apply_reset_settings(target),
             Mutation::CheckTimeouts { .. } => self.apply_check_timeouts(),
+            Mutation::Sleep { .. } => MutationResult::Applied,
             Mutation::SwitchRole {
                 role,
                 local,

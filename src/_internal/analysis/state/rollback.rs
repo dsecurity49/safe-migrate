@@ -60,10 +60,10 @@ impl AnalysisState {
                     self.local.casts = snapshot.casts;
                     self.local.extensions = snapshot.extensions;
                     self.local.publications = snapshot.publications;
+                    self.local.publication_rel_columns = snapshot.publication_rel_columns;
                     self.local.triggers = snapshot.triggers;
                     self.local.constraints = snapshot.constraints;
                     self.local.graph.replace_edges(snapshot.graph);
-                    self.local.pending_validation = snapshot.pending_validation;
                     self.baseline_relations = snapshot.baseline_relations;
                     self.baseline_indexes = snapshot.baseline_indexes;
                     self.baseline_foreign_keys = snapshot.baseline_foreign_keys;
@@ -152,6 +152,9 @@ impl AnalysisState {
                         self.local.functions.remove(&id);
                     }
                 }
+                StateChange::PublicationRelColumnsSnapshot { previous } => {
+                    self.local.publication_rel_columns = previous;
+                }
                 StateChange::PublicationSnapshot { id, previous } => {
                     if let Some(prev) = previous {
                         self.local.publications.insert(id.name, prev);
@@ -159,11 +162,20 @@ impl AnalysisState {
                         self.local.publications.remove(&id.name);
                     }
                 }
-                StateChange::SubscriptionSnapshot { id, previous } => {
+                StateChange::SubscriptionSnapshot {
+                    id,
+                    previous,
+                    previous_baseline_name,
+                } => {
                     if let Some(prev) = previous {
-                        self.local.subscriptions.insert(id.name, prev);
+                        self.local.subscriptions.insert(id.name.clone(), prev);
                     } else {
                         self.local.subscriptions.remove(&id.name);
+                    }
+                    if let Some(base) = previous_baseline_name {
+                        self.local.subscription_baseline_names.insert(id.name, base);
+                    } else {
+                        self.local.subscription_baseline_names.remove(&id.name);
                     }
                 }
                 StateChange::RoleSnapshot { id, previous } => {
@@ -219,7 +231,9 @@ impl AnalysisState {
                         BaselineSet::Sequences => &mut self.baseline_sequences,
                         BaselineSet::Functions => &mut self.baseline_functions,
                     };
-                    if !new_present {
+                    if new_present {
+                        target.insert(new);
+                    } else {
                         target.remove(&new);
                     }
                     if old_present {
@@ -288,14 +302,32 @@ impl AnalysisState {
                 StateChange::GenerationCounterSnapshot { previous } => {
                     self.local.generation_counter = previous;
                 }
-                StateChange::PendingValidationSnapshot { previous } => {
-                    self.local.pending_validation = previous;
+                StateChange::CreatedTablespacesSnapshot { previous } => {
+                    self.local.created_tablespaces = previous;
+                }
+                StateChange::TxAddedEnumValuesSnapshot { previous } => {
+                    self.local.tx_added_enum_values = previous;
                 }
                 StateChange::ConfidenceSnapshot { previous } => {
                     self.local.confidence = previous;
                 }
                 StateChange::EvidenceLengthMarker { len } => {
+                    let preserved: Vec<_> = self
+                        .local
+                        .evidence
+                        .records()
+                        .iter()
+                        .skip(len)
+                        .filter(|entry| {
+                            entry.code
+                                == crate::_internal::analysis::evidence::EvidenceCode::TransactionAborted
+                        })
+                        .cloned()
+                        .collect();
                     self.local.evidence.truncate(len);
+                    for entry in preserved {
+                        self.local.evidence.insert(entry);
+                    }
                 }
                 StateChange::NotEvaluatedLength { len } => {
                     // A rollback cannot make an earlier aborted transaction
@@ -320,10 +352,19 @@ impl AnalysisState {
                     self.local.casts = previous;
                 }
                 StateChange::TransactionTableActivity { .. } => {}
+                StateChange::ScriptActivityTruncate {
+                    locked_len,
+                    dml_len,
+                } => {
+                    self.local.script_locked_tables.truncate(locked_len);
+                    self.local.script_dml_targets.truncate(dml_len);
+                }
             }
         }
         if self.not_evaluated.iter().any(|entry| {
             entry.cause == crate::_internal::analysis::evidence::EvidenceCode::TransactionAborted
+        }) || self.local.evidence.records().iter().any(|entry| {
+            entry.code == crate::_internal::analysis::evidence::EvidenceCode::TransactionAborted
         }) {
             self.local.confidence = Confidence::Tainted;
         }

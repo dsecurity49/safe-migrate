@@ -199,6 +199,8 @@ pub(crate) struct LocalState {
     pub sequences: HashMap<ObjectId, SequenceOverlay>,
     pub extensions: HashMap<String, crate::_internal::model::extension::ExtensionOverlay>,
     pub publications: HashMap<String, crate::_internal::model::replication::PublicationOverlay>,
+    pub publication_rel_columns:
+        std::collections::BTreeMap<(String, ObjectId), std::collections::BTreeSet<String>>,
     pub subscriptions: HashMap<String, crate::_internal::model::replication::SubscriptionOverlay>,
     pub roles: HashMap<ObjectId, crate::_internal::model::role::RoleOverlay>,
     pub role_membership_grantors: Vec<crate::_internal::model::role::RoleMembershipGrantor>,
@@ -273,7 +275,17 @@ pub(crate) struct LocalState {
     /// needs only the state before its first mutation for statement rollback.
     pub statement_snapshot_ids: HashSet<ObjectId>,
     pub transaction_aborted: bool,
-    pub pending_validation: HashSet<(ObjectId, String)>,
+    /// Maps each active subscription's current name to its original baseline name
+    /// (so `subscription_relations` rows survive renames and are not reused after drop/recreate).
+    pub subscription_baseline_names: HashMap<String, String>,
+    /// Non-temporary baseline tables modified by DML within the current autocommit statement
+    /// (cleared at statement boundaries for `sleep-while-holding-lock`).
+    pub statement_dml_targets: Vec<ObjectId>,
+    /// Non-temporary baseline tables locked by prior DDL/LOCK statements outside an explicit
+    /// `BEGIN;` block (migration runners commonly wrap files in an implicit transaction).
+    pub script_locked_tables: Vec<ObjectId>,
+    /// Non-temporary baseline tables modified by prior DML statements outside an explicit `BEGIN;`.
+    pub script_dml_targets: Vec<ObjectId>,
     pub compound_alter_access_exclusive_targets: HashSet<ObjectId>,
     pub generation_counter: u64,
 }
@@ -286,6 +298,8 @@ pub(crate) struct PreState {
     pub functions: HashMap<ObjectId, crate::_internal::model::function::FunctionState>,
     pub roles: HashMap<ObjectId, crate::_internal::model::role::RoleState>,
     pub publications: HashMap<String, crate::_internal::model::replication::PublicationState>,
+    pub publication_rel_columns:
+        std::collections::BTreeMap<(String, ObjectId), std::collections::BTreeSet<String>>,
     pub subscriptions: HashMap<String, crate::_internal::model::replication::SubscriptionState>,
     pub sequences: HashMap<ObjectId, crate::_internal::model::sequence::SequenceState>,
     pub extensions: HashMap<String, crate::_internal::model::extension::ExtensionState>,
@@ -387,6 +401,12 @@ pub(crate) struct AnalysisState {
     target_database: Option<String>,
     /// Default tablespace of the synchronized database (`pg_database.dattablespace`).
     pub database_default_tablespace: Option<String>,
+    /// Unix timestamp (seconds) when the baseline cache was synchronized.
+    pub baseline_created_at_unix_secs: Option<u64>,
+    pub capability_bits: u64,
+    pub logical_replication_slots: Vec<crate::_internal::db::cache::LogicalReplicationSlotCache>,
+    pub subscription_relations:
+        std::collections::BTreeMap<String, Vec<crate::_internal::db::cache::SubscriptionRelCache>>,
     /// Whether the initial cache was loaded from a real cache file. An empty
     /// cache can be a valid baseline for an empty database, so availability
     /// must not be inferred from the number of modeled objects.

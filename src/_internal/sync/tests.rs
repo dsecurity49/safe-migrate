@@ -146,9 +146,71 @@ fn remote_database_rejection_does_not_echo_credentials() {
 
     let error = sync_cache(tmp.path(), None, false).unwrap_err();
     let diagnostic = format!("{error:#}");
-    assert!(diagnostic.contains("Remote DATABASE_URL connections are not supported"));
+    assert!(diagnostic.contains("Remote DATABASE_URL requires sslmode=require"));
     assert!(!diagnostic.contains(secret));
     assert!(!diagnostic.contains(&database_url));
+}
+
+#[test]
+fn remote_database_tls_policy_matrix() {
+    use crate::_internal::sync::validate_database_url;
+
+    // Localhost and Unix sockets remain allowed without sslmode.
+    assert!(validate_database_url("postgres://u:p@localhost:5432/db").is_ok());
+    assert!(validate_database_url("postgres://u:p@127.0.0.1/db?sslmode=disable").is_ok());
+    assert!(validate_database_url("host=/var/run/postgresql dbname=db").is_ok());
+
+    // Remote hosts without strict TLS are rejected.
+    for url in [
+        "postgres://u:p@db.internal.example/db",
+        "postgres://u:p@db.internal.example/db?sslmode=disable",
+        "postgres://u:p@db.internal.example/db?sslmode=prefer",
+        "host=db.internal.example dbname=db sslmode=prefer",
+    ] {
+        let err = validate_database_url(url).expect_err(url);
+        assert!(
+            err.to_string()
+                .contains("Remote DATABASE_URL requires sslmode=require"),
+            "unexpected error for {url}: {err}"
+        );
+    }
+
+    // Remote hosts with require, verify-ca, or verify-full (with optional sslrootcert) are accepted.
+    for url in [
+        "postgres://u:p@db.internal.example/db?sslmode=require",
+        "postgres://u:p@db.internal.example/db?sslmode=verify-ca",
+        "postgres://u:p@db.internal.example/db?sslmode=verify-full&sslrootcert=/etc/ssl/rds-ca.pem",
+        "host=db.internal.example dbname=db sslmode=verify-full sslrootcert='/etc/ssl/rds ca.pem'",
+    ] {
+        validate_database_url(url).unwrap_or_else(|e| panic!("expected {url} to validate: {e}"));
+    }
+
+    use crate::_internal::sync::tls::{
+        RequestedSslMode, build_rustls_connector, extract_tls_options,
+    };
+
+    // Every TLS mode (require, verify-ca, verify-full) + sslrootcert=system builds cleanly.
+    for mode in [
+        RequestedSslMode::Require,
+        RequestedSslMode::VerifyCa,
+        RequestedSslMode::VerifyFull,
+    ] {
+        build_rustls_connector(mode, None).expect("default rustls connector should build");
+        build_rustls_connector(mode, Some(std::path::Path::new("system")))
+            .expect("sslrootcert=system connector should build");
+    }
+    // Non-existent sslrootcert fails cleanly.
+    assert!(
+        build_rustls_connector(
+            RequestedSslMode::VerifyFull,
+            Some(std::path::Path::new("/nonexistent/ca.pem")),
+        )
+        .is_err()
+    );
+    let (_norm, frag_opts) =
+        extract_tls_options("postgres://u:p@db.internal.example/db?sslmode=require#frag")
+            .expect("URI with fragment should parse");
+    assert_eq!(frag_opts.sslmode, Some(RequestedSslMode::Require));
 }
 
 #[test]
@@ -408,13 +470,10 @@ fn test_db_cache_serialization_roundtrip() {
         bincode::serde::decode_from_slice(&encoded, config)
             .unwrap()
             .0;
-    assert_eq!(decoded.format_version(), 12);
-    assert_eq!(decoded.minor_version(), 3);
+    assert_eq!(decoded.format_version(), 13);
+    assert_eq!(decoded.minor_version(), 0);
     let deserialized = match decoded {
-        crate::_internal::db::cache::DbCacheVersioned::V12(c)
-        | crate::_internal::db::cache::DbCacheVersioned::V12_1(c, _)
-        | crate::_internal::db::cache::DbCacheVersioned::V12_2(c, _, _)
-        | crate::_internal::db::cache::DbCacheVersioned::V12_3(c, _, _, _) => c,
+        crate::_internal::db::cache::DbCacheVersioned::V13(c) => c,
         _ => panic!("Expected the current cache format"),
     };
     assert_eq!(deserialized.pg_version_num, Some(160000));
@@ -520,13 +579,10 @@ fn test_db_cache_column_sync_fields() {
         bincode::serde::decode_from_slice(&encoded, config)
             .unwrap()
             .0;
-    assert_eq!(decoded.format_version(), 12);
-    assert_eq!(decoded.minor_version(), 3);
+    assert_eq!(decoded.format_version(), 13);
+    assert_eq!(decoded.minor_version(), 0);
     let deserialized = match decoded {
-        crate::_internal::db::cache::DbCacheVersioned::V12(c)
-        | crate::_internal::db::cache::DbCacheVersioned::V12_1(c, _)
-        | crate::_internal::db::cache::DbCacheVersioned::V12_2(c, _, _)
-        | crate::_internal::db::cache::DbCacheVersioned::V12_3(c, _, _, _) => c,
+        crate::_internal::db::cache::DbCacheVersioned::V13(c) => c,
         _ => panic!("Expected the current cache format"),
     };
     let rel = deserialized.relations.get(&id).unwrap();
@@ -686,4 +742,34 @@ fn test_v3_cache_requires_resync() {
         .into_cache()
         .unwrap_err();
     assert!(error.contains("unsupported"));
+}
+
+#[test]
+fn load_relations_pg_stats_lateral_query_handles_classic_inheritance() {
+    let source = include_str!("load_relations.rs");
+    assert!(
+        source.contains("LEFT JOIN LATERAL"),
+        "load_relations must use LEFT JOIN LATERAL for pg_stats"
+    );
+    assert!(
+        source.contains(
+            "EXISTS (
+                    SELECT 1 FROM pg_inherits inh WHERE inh.inhparent = c.oid"
+        ),
+        "load_relations must prefer s.inherited = true for both partitioned and classic-inherited parent tables"
+    );
+    assert!(
+        source.contains(
+            "s.inherited DESC
+            LIMIT 1"
+        ),
+        "load_relations must deterministically pick one pg_stats row via LIMIT 1"
+    );
+}
+
+#[test]
+fn parse_pg_array_text_respects_custom_type_delimiter() {
+    let raw = "{(2,2),(1,1);(4,4),(3,3)}";
+    let elems = super::load_relations::parse_pg_array_text_with_delim(raw, ';');
+    assert_eq!(elems, vec!["(2,2),(1,1)", "(4,4),(3,3)"]);
 }

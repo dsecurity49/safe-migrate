@@ -48,7 +48,7 @@ mod state_machine_guards_tests {
                 default: None,
             },
         );
-        cache.insert_baseline(tid, rel);
+        cache.insert_baseline(tid.clone(), rel);
         let mut state = AnalysisState::new(cache);
 
         // Run analysis
@@ -797,7 +797,7 @@ mod state_machine_guards_tests {
                 default: None,
             },
         );
-        cache.insert_baseline(tid, rel);
+        cache.insert_baseline(tid.clone(), rel);
         let mut state = AnalysisState::new(cache);
 
         let v = engine
@@ -817,12 +817,42 @@ mod state_machine_guards_tests {
             v.iter().any(|viol| viol.rule_id == "unbounded-dml"),
             "WHERE id IS NOT NULL on NOT NULL column must trigger unbounded-dml: {v:?}"
         );
+        // On PG < 18, B-tree skip scan does not exist so filtering on trailing column user_id
+        // triggers unindexed-dml-scan. On PG 18+, skip scan supports it.
         assert_eq!(
             v.iter()
                 .filter(|viol| viol.rule_id == "unindexed-dml-scan")
                 .count(),
-            1,
-            "2-column btree second column (WHERE user_id = 5) must not trigger a second unindexed-dml-scan: {v:?}"
+            2,
+            "On PG < 18, 2-column btree trailing column (WHERE user_id = 5) must trigger unindexed-dml-scan: {v:?}"
+        );
+        let mut pg18_cache = crate::common::synced_cache();
+        pg18_cache.pg_version_num = Some(180_000);
+        pg18_cache.insert_baseline(
+            tid.clone(),
+            state
+                .local
+                .relations
+                .get(&tid)
+                .and_then(|o| match o {
+                    safe_migrate::_internal::model::relation::RelationOverlay::Present(r) => {
+                        Some(r.clone())
+                    }
+                    _ => None,
+                })
+                .unwrap(),
+        );
+        let mut pg18_state = AnalysisState::new(pg18_cache);
+        let v18 = engine
+            .analyze(
+                "CREATE INDEX CONCURRENTLY idx_orders_id_user ON orders (id, user_id);
+                 UPDATE orders SET status = 'a' WHERE user_id = 5;",
+                &mut pg18_state,
+            )
+            .unwrap();
+        assert!(
+            !v18.iter().any(|viol| viol.rule_id == "unindexed-dml-scan"),
+            "On PG 18+, 2-column btree skip scan should not trigger unindexed-dml-scan: {v18:?}"
         );
     }
 
@@ -1167,7 +1197,7 @@ mod state_machine_guards_tests {
     }
 
     #[test]
-    fn pr38_review_fixes_regression_suite() {
+    fn expression_index_policy_and_constraint_validation_guards() {
         use crate::_internal::model::column::Column;
         use crate::_internal::model::relation::{
             Persistence, RelationKind, RelationOverlay, RelationState,
@@ -1560,7 +1590,7 @@ mod state_machine_guards_tests {
     }
 
     #[test]
-    fn pr38_round2_review_fixes() {
+    fn cascade_generated_column_policy_and_state_invariants() {
         use crate::_internal::ast::identifiers::ObjectId;
         use crate::_internal::db::cache::DbCache;
         use crate::_internal::model::column::Column;
@@ -1627,7 +1657,15 @@ mod state_machine_guards_tests {
                 .find(|c| c.name == "label")
                 .unwrap()
                 .is_nullable,
-            "dropping the CHECK constraint must not clear NOT NULL from the collision-avoided constraint"
+            "PG18 NOT VALID NOT NULL sets attnotnull immediately while remaining unvalidated"
+        );
+        assert!(
+            st_auto.local.constraints.iter().any(|((tbl, name), c)| tbl
+                == &ObjectId::new("public", "t_nn_auto")
+                && name != "t_nn_auto_label_not_null"
+                && c.kind == crate::_internal::model::constraint::ConstraintKind::NotNull
+                && !c.validated),
+            "dropping the CHECK constraint must not remove the collision-avoided NOT NULL constraint"
         );
 
         // Round-2 #6: Quote-aware type identity in USING CAST(c AS public."d") vs TYPE public."D".

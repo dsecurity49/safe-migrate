@@ -627,3 +627,337 @@ fn index_and_refresh_lock_modes_match_postgresql() {
         .batch_execute(&format!("DROP SCHEMA {schema} CASCADE;"))
         .expect("remove index lock fixtures");
 }
+
+#[test]
+#[ignore = "requires a live local PostgreSQL database via DATABASE_URL"]
+fn engine_lock_mode_and_table_rewrite_parity_matches_postgresql() {
+    use crate::_internal::analysis::state::AnalysisState;
+    use crate::_internal::db::cache::{CACHE_MAGIC, DbCacheVersioned};
+    use crate::_internal::engine::engine::SafeMigrateEngine;
+    use crate::_internal::sync::sync_cache_with_database_url;
+
+    let (guard, mut client) = live_client();
+    let database_url = guard.url().expect("DATABASE_URL");
+    let schema = "sm_lock_parity";
+    let trigger_name = "sm_lock_parity_rewrite_trg";
+
+    struct LockParityCleanupGuard<'a> {
+        client: &'a mut postgres::Client,
+        schema: &'static str,
+        trigger_name: &'static str,
+    }
+    impl Drop for LockParityCleanupGuard<'_> {
+        fn drop(&mut self) {
+            let _ = self.client.batch_execute(&format!(
+                "DROP EVENT TRIGGER IF EXISTS {};
+                 DROP SCHEMA IF EXISTS {} CASCADE;",
+                self.trigger_name, self.schema
+            ));
+        }
+    }
+
+    let cleanup = LockParityCleanupGuard {
+        client: &mut client,
+        schema,
+        trigger_name,
+    };
+    let _ = cleanup.client.batch_execute(&format!(
+        "DROP EVENT TRIGGER IF EXISTS {trigger_name};
+         DROP SCHEMA IF EXISTS {schema} CASCADE;"
+    ));
+
+    cleanup
+        .client
+        .batch_execute(&format!(
+            "CREATE SCHEMA {schema};
+             CREATE TABLE {schema}.rewrite_log (relid oid);
+             CREATE FUNCTION {schema}.record_rewrite() RETURNS event_trigger
+             LANGUAGE plpgsql AS $$
+             BEGIN
+                 INSERT INTO {schema}.rewrite_log VALUES (pg_event_trigger_table_rewrite_oid());
+             END;
+             $$;
+             CREATE EVENT TRIGGER {trigger_name} ON table_rewrite
+                 EXECUTE FUNCTION {schema}.record_rewrite();
+             CREATE TABLE {schema}.items (
+                 id integer PRIMARY KEY,
+                 val varchar(50),
+                 code text
+             );
+             INSERT INTO {schema}.items (id, val, code)
+             SELECT g, g::text, 'c' || g::text FROM generate_series(1, 15000) AS g;
+             ANALYZE {schema}.items;"
+        ))
+        .expect("seed lock/rewrite parity fixture");
+
+    let cache_file = tempfile::NamedTempFile::new().expect("temp V13 cache file");
+    sync_cache_with_database_url(
+        cache_file.path(),
+        Some(&[schema.to_string()]),
+        false,
+        &database_url,
+    )
+    .expect("sync live baseline for lock parity");
+    let raw = std::fs::read(cache_file.path()).expect("read synced cache");
+    let decoded_bytes = zstd::stream::decode_all(raw.as_slice()).expect("decompress V13 cache");
+    let payload = decoded_bytes
+        .strip_prefix(CACHE_MAGIC)
+        .expect("synced cache must carry SMCACHE13 magic");
+    let bincode_cfg = bincode::config::standard().with_variable_int_encoding();
+    let versioned: DbCacheVersioned = bincode::serde::decode_from_slice(payload, bincode_cfg)
+        .expect("decode V13 cache")
+        .0;
+    let baseline_cache = versioned.into_cache().expect("validate V13 cache");
+
+    let engine = SafeMigrateEngine::new(crate::api::Config::default());
+    let analyze_rules = |sql: &str| -> Vec<String> {
+        let mut state = AnalysisState::new(baseline_cache.clone());
+        engine
+            .analyze(sql, &mut state)
+            .expect("analyze DDL")
+            .into_iter()
+            .map(|f| f.rule_id.to_string())
+            .collect()
+    };
+
+    fn read_relfilenode(c: &mut impl GenericClient, schema: &str) -> u32 {
+        c.query_one(
+            &format!("SELECT relfilenode FROM pg_class WHERE oid = '{schema}.items'::regclass"),
+            &[],
+        )
+        .expect("read relfilenode")
+        .get(0)
+    }
+
+    let predicted_lock_mode = |sql: &str| -> Option<&'static str> {
+        use crate::_internal::analysis::facts::LockModeFact;
+        use crate::_internal::analysis::transaction::StateChange;
+        use crate::_internal::ast::identifiers::ObjectId;
+        let mut state = AnalysisState::new(baseline_cache.clone());
+        let wrapped = format!("BEGIN; {sql}");
+        engine
+            .analyze(&wrapped, &mut state)
+            .expect("analyze wrapped DDL");
+        let target = ObjectId::new(schema, "items");
+        let mut strongest: Option<LockModeFact> = None;
+        for frame in &state.local.transactions {
+            for change in &frame.undo_log {
+                if let StateChange::TransactionTableActivity {
+                    id,
+                    lock_mode: Some(mode),
+                    ..
+                } = change
+                    && id == &target
+                {
+                    strongest = Some(match strongest {
+                        Some(prev) if (prev as u8) >= (*mode as u8) => prev,
+                        _ => *mode,
+                    });
+                }
+            }
+        }
+        strongest.map(|m| match m {
+            LockModeFact::AccessShare => "AccessShareLock",
+            LockModeFact::RowShare => "RowShareLock",
+            LockModeFact::RowExclusive => "RowExclusiveLock",
+            LockModeFact::ShareUpdateExclusive => "ShareUpdateExclusiveLock",
+            LockModeFact::Share => "ShareLock",
+            LockModeFact::ShareRowExclusive => "ShareRowExclusiveLock",
+            LockModeFact::Exclusive => "ExclusiveLock",
+            LockModeFact::AccessExclusive => "AccessExclusiveLock",
+        })
+    };
+
+    let probe_tx = |c: &mut postgres::Client,
+                    sql: &str,
+                    expected_lock: &str,
+                    expect_rewrite_trigger: bool,
+                    expect_relfilenode_change: bool| {
+        let mut tx = c.transaction().expect("begin parity probe");
+        let before_node = read_relfilenode(&mut tx, schema);
+        tx.batch_execute(sql).expect("execute DDL probe");
+        assert_lock_mode(&mut tx, &format!("{schema}.items"), expected_lock, sql);
+        if let Some(sim_lock) = predicted_lock_mode(sql) {
+            assert_eq!(
+                sim_lock, expected_lock,
+                "engine predicted lock mode {sim_lock} disagrees with PostgreSQL {expected_lock} for: {sql}"
+            );
+        }
+        let after_node = read_relfilenode(&mut tx, schema);
+        let trigger_count: i64 = tx
+            .query_one(&format!("SELECT count(*) FROM {schema}.rewrite_log"), &[])
+            .expect("count rewrite_log")
+            .get(0);
+        assert_eq!(
+            trigger_count > 0,
+            expect_rewrite_trigger,
+            "table_rewrite trigger mismatch for: {sql}"
+        );
+        assert_eq!(
+            after_node != before_node,
+            expect_relfilenode_change,
+            "relfilenode delta mismatch for: {sql}"
+        );
+        tx.rollback().expect("rollback parity probe");
+    };
+
+    // 1. Constant NOT NULL default: PG 11+ fast default -> no rewrite; engine must not flag rewrite.
+    let sql_fast_default =
+        format!("ALTER TABLE {schema}.items ADD COLUMN tag text DEFAULT 'ok' NOT NULL;");
+    probe_tx(
+        cleanup.client,
+        &sql_fast_default,
+        "AccessExclusiveLock",
+        false,
+        false,
+    );
+    let rules = analyze_rules(&sql_fast_default);
+    assert!(
+        !rules
+            .iter()
+            .any(|r| r == "size-aware-add-column" || r == "volatile-default"),
+        "constant default should not flag rewrite/volatile-default: {rules:?}"
+    );
+
+    // 2. Volatile NOT NULL default: PG rewrites table -> engine flags volatile-default/size-aware-add-column.
+    let sql_volatile_default = format!(
+        "ALTER TABLE {schema}.items ADD COLUMN rnd double precision DEFAULT random() NOT NULL;"
+    );
+    probe_tx(
+        cleanup.client,
+        &sql_volatile_default,
+        "AccessExclusiveLock",
+        true,
+        true,
+    );
+    let rules = analyze_rules(&sql_volatile_default);
+    assert!(
+        rules
+            .iter()
+            .any(|r| r == "volatile-default" || r == "size-aware-add-column"),
+        "volatile default must flag rewrite/volatile-default: {rules:?}"
+    );
+
+    // 3. Widening varchar(50) -> varchar(200): PG metadata-only -> engine must not flag type-change-rewrite.
+    let sql_widen = format!("ALTER TABLE {schema}.items ALTER COLUMN val TYPE varchar(200);");
+    probe_tx(
+        cleanup.client,
+        &sql_widen,
+        "AccessExclusiveLock",
+        false,
+        false,
+    );
+    let rules = analyze_rules(&sql_widen);
+    assert!(
+        !rules.iter().any(|r| r == "type-change-rewrite"),
+        "varchar widening must not flag type-change-rewrite: {rules:?}"
+    );
+
+    // 4. Incompatible type change varchar(50) -> integer: PG rewrites -> engine flags type-change-rewrite.
+    let sql_rewrite_type =
+        format!("ALTER TABLE {schema}.items ALTER COLUMN val TYPE integer USING val::integer;");
+    probe_tx(
+        cleanup.client,
+        &sql_rewrite_type,
+        "AccessExclusiveLock",
+        true,
+        true,
+    );
+    let rules = analyze_rules(&sql_rewrite_type);
+    assert!(
+        rules.iter().any(|r| r == "type-change-rewrite"),
+        "incompatible type change must flag type-change-rewrite: {rules:?}"
+    );
+
+    // 5. Validated CHECK constraint: PG scans under AccessExclusiveLock -> engine flags blocking-constraint.
+    let sql_check = format!("ALTER TABLE {schema}.items ADD CONSTRAINT chk_id CHECK (id > 0);");
+    probe_tx(
+        cleanup.client,
+        &sql_check,
+        "AccessExclusiveLock",
+        false,
+        false,
+    );
+    let rules = analyze_rules(&sql_check);
+    assert!(
+        rules.iter().any(|r| r == "blocking-constraint"),
+        "validated CHECK must flag blocking-constraint: {rules:?}"
+    );
+
+    // 6. NOT VALID CHECK constraint: no scan -> engine must not flag blocking-constraint.
+    let sql_check_nv =
+        format!("ALTER TABLE {schema}.items ADD CONSTRAINT chk_id_nv CHECK (id > 0) NOT VALID;");
+    probe_tx(
+        cleanup.client,
+        &sql_check_nv,
+        "AccessExclusiveLock",
+        false,
+        false,
+    );
+    let rules = analyze_rules(&sql_check_nv);
+    assert!(
+        !rules.iter().any(|r| r == "blocking-constraint"),
+        "NOT VALID CHECK must not flag blocking-constraint: {rules:?}"
+    );
+
+    // 7. Non-concurrent CREATE INDEX: PG holds ShareLock -> engine flags require-concurrent-index.
+    let sql_idx = format!("CREATE INDEX idx_items_code ON {schema}.items (code);");
+    probe_tx(cleanup.client, &sql_idx, "ShareLock", false, false);
+    let rules = analyze_rules(&sql_idx);
+    assert!(
+        rules.iter().any(|r| r == "require-concurrent-index"),
+        "non-concurrent CREATE INDEX must flag require-concurrent-index: {rules:?}"
+    );
+
+    // 8. CLUSTER: PG rewrites heap (relfilenode changes) WITHOUT firing table_rewrite event trigger.
+    let sql_cluster = format!("CLUSTER {schema}.items USING items_pkey;");
+    probe_tx(
+        cleanup.client,
+        &sql_cluster,
+        "AccessExclusiveLock",
+        false,
+        true,
+    );
+    let rules = analyze_rules(&sql_cluster);
+    assert!(
+        rules
+            .iter()
+            .any(|r| r == "vacuum-full" || r == "table-lock"),
+        "CLUSTER must flag blocking rewrite/lock: {rules:?}"
+    );
+
+    // 9. ALTER TABLE ... SET UNLOGGED: PG fires table_rewrite AND changes relfilenode.
+    let sql_unlogged = format!("ALTER TABLE {schema}.items SET UNLOGGED;");
+    probe_tx(
+        cleanup.client,
+        &sql_unlogged,
+        "AccessExclusiveLock",
+        true,
+        true,
+    );
+    let rules = analyze_rules(&sql_unlogged);
+    assert!(
+        rules.iter().any(|r| r == "table-rewrite-access-method"),
+        "SET UNLOGGED must flag table-lock/rewrite: {rules:?}"
+    );
+
+    // 10. VACUUM FULL (cannot run inside a tx block): PG changes relfilenode WITHOUT firing table_rewrite.
+    let sql_vac = format!("VACUUM FULL {schema}.items;");
+    let before_vac = read_relfilenode(cleanup.client, schema);
+    cleanup
+        .client
+        .batch_execute(&sql_vac)
+        .expect("execute VACUUM FULL");
+    let after_vac = read_relfilenode(cleanup.client, schema);
+    assert_ne!(
+        after_vac, before_vac,
+        "VACUUM FULL must rewrite relfilenode"
+    );
+    let rules = analyze_rules(&sql_vac);
+    assert!(
+        rules.iter().any(|r| r == "vacuum-full"),
+        "VACUUM FULL must flag vacuum-full: {rules:?}"
+    );
+
+    drop(cleanup);
+}

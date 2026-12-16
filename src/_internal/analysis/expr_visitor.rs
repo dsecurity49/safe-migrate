@@ -70,7 +70,7 @@ impl ExprVisitor {
             .descendants()
             .filter_map(NameRef::cast)
         {
-            if name.text() != from {
+            if crate::_internal::ast::visitor::AstVisitor::resolve_name_ref(&name) != from {
                 continue;
             }
             // A qualified callee contains NameRefs too, but none refer to columns.
@@ -92,9 +92,14 @@ impl ExprVisitor {
             if let Some(parent) = name.syntax().parent()
                 && let Some(field) = FieldExpr::cast(parent)
             {
-                let qualified_table = field.base().is_some_and(
-                    |base| matches!(base, Expr::NameRef(base) if base.text() == table),
-                );
+                let qualified_table = field.base().is_some_and(|base| {
+                    matches!(
+                        base,
+                        Expr::NameRef(base)
+                            if crate::_internal::ast::visitor::AstVisitor::resolve_name_ref(&base)
+                                == table
+                    )
+                });
                 let is_field = field
                     .field()
                     .is_some_and(|field| field.syntax() == name.syntax());
@@ -257,6 +262,10 @@ impl ExprVisitor {
                 .unwrap_or(ExprIr::Sentinel("<paren>".into())),
             Expr::CaseExpr(ce) => Self::convert_case_expr(ce),
             Expr::ArrayExpr(ae) => Self::convert_array_expr(ae),
+            Expr::TupleExpr(te) => ExprIr::FunctionCall {
+                name: "<tuple>".into(),
+                args: te.exprs().map(Self::convert).collect(),
+            },
             Expr::BetweenExpr(be) => Self::convert_between_expr(be),
             Expr::IndexExpr(ie) => Self::convert_index_expr(ie),
             Expr::SliceExpr(se) => Self::convert_slice_expr(se),
@@ -277,7 +286,6 @@ impl ExprVisitor {
                     right: Box::new(ExprIr::Literal(right)),
                 }
             }
-            _ => ExprIr::Sentinel("<complex>".into()),
         }
     }
 
@@ -286,7 +294,29 @@ impl ExprVisitor {
     }
 
     fn convert_name_ref(nr: squawk_syntax::ast::NameRef) -> ExprIr {
-        let name = nr.text().to_string();
+        let raw = nr.syntax().text().to_string();
+        let name = crate::_internal::ast::visitor::AstVisitor::resolve_name_ref(&nr);
+        if !raw.trim_start().starts_with('"')
+            && matches!(
+                name.to_ascii_lowercase().as_str(),
+                "current_timestamp"
+                    | "current_date"
+                    | "current_time"
+                    | "localtime"
+                    | "localtimestamp"
+                    | "current_user"
+                    | "session_user"
+                    | "user"
+                    | "current_role"
+                    | "current_catalog"
+                    | "current_schema"
+            )
+        {
+            return ExprIr::FunctionCall {
+                name: name.to_ascii_lowercase(),
+                args: Vec::new(),
+            };
+        }
         ExprIr::ColumnRef(name)
     }
 
@@ -432,13 +462,24 @@ impl ExprVisitor {
     }
 
     fn convert_between_expr(be: squawk_syntax::ast::BetweenExpr) -> ExprIr {
+        let is_not = be.not_token().is_some();
+        let is_sym = be.syntax().descendants_with_tokens().any(|el| {
+            el.as_token()
+                .is_some_and(|tok| tok.text().eq_ignore_ascii_case("SYMMETRIC"))
+        });
         let args = vec![
             be.target().map(Self::convert).unwrap_or(ExprIr::Omitted),
             be.start().map(Self::convert).unwrap_or(ExprIr::Omitted),
             be.end().map(Self::convert).unwrap_or(ExprIr::Omitted),
         ];
+        let name = match (is_not, is_sym) {
+            (false, false) => "<between>",
+            (false, true) => "<between_symmetric>",
+            (true, false) => "<not_between>",
+            (true, true) => "<not_between_symmetric>",
+        };
         ExprIr::FunctionCall {
-            name: "<between>".into(),
+            name: name.into(),
             args,
         }
     }
@@ -466,15 +507,38 @@ impl ExprVisitor {
         }
     }
 
+    fn is_qualified_column_base(expr: &squawk_syntax::ast::Expr) -> bool {
+        match expr {
+            squawk_syntax::ast::Expr::NameRef(_) => true,
+            squawk_syntax::ast::Expr::FieldExpr(inner) => inner
+                .base()
+                .is_some_and(|base| Self::is_qualified_column_base(&base)),
+            _ => false,
+        }
+    }
+
     fn convert_field_expr(fe: squawk_syntax::ast::FieldExpr) -> ExprIr {
+        let base_expr = fe.base();
+        let is_qualified_col = base_expr
+            .as_ref()
+            .is_some_and(Self::is_qualified_column_base);
         let args = vec![
-            fe.base().map(Self::convert).unwrap_or(ExprIr::Omitted),
+            base_expr.map(Self::convert).unwrap_or(ExprIr::Omitted),
             fe.field()
-                .map(|f| ExprIr::Literal(f.text().to_string()))
+                .map(|f| {
+                    ExprIr::Literal(
+                        crate::_internal::ast::visitor::AstVisitor::resolve_name_ref(&f),
+                    )
+                })
                 .unwrap_or(ExprIr::Omitted),
         ];
         ExprIr::FunctionCall {
-            name: "<field>".into(),
+            name: if is_qualified_col {
+                "<field>"
+            } else {
+                "<composite_field>"
+            }
+            .into(),
             args,
         }
     }

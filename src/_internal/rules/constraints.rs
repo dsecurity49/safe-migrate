@@ -9,7 +9,7 @@ use crate::_internal::analysis::mutations::{
 use crate::_internal::model::constraint::ConstraintKind;
 use crate::_internal::model::relation::Persistence;
 use crate::_internal::report::violations::{ObjectKind, Violation, ViolationTier};
-use crate::_internal::rules::{BASELINE_STATS_CAPABILITIES, Rule, RuleCapability, RuleContext};
+use crate::_internal::rules::{Rule, RuleCapability, RuleContext};
 
 pub(crate) struct BlockingConstraintRule;
 
@@ -29,7 +29,12 @@ impl Rule for BlockingConstraintRule {
     }
 
     fn required_capabilities(&self) -> &'static [RuleCapability] {
-        BASELINE_STATS_CAPABILITIES
+        const CAPABILITIES: &[RuleCapability] = &[
+            RuleCapability::BaselineRelations,
+            RuleCapability::RowStatistics,
+            RuleCapability::TransactionState,
+        ];
+        CAPABILITIES
     }
 
     /// Evaluates `ALTER TABLE` and `ALTER DOMAIN` constraint additions and `SET NOT NULL` transitions,
@@ -42,7 +47,7 @@ impl Rule for BlockingConstraintRule {
         }
 
         if let Mutation::AlterTable(alter) = context.mutation() {
-            let (is_temp, mut is_stale, child_rows) =
+            let (is_temp, mut is_stale, _child_rows) =
                 match context.pre_state().relations.get(&alter.id) {
                     Some(rel) => {
                         // Only cache-backed relations have meaningful statistics age.
@@ -51,7 +56,10 @@ impl Rule for BlockingConstraintRule {
                         (
                             rel.persistence == Persistence::Temporary,
                             stale,
-                            rel.estimated_rows.unwrap_or(context.config().default_rows),
+                            context
+                                .state()
+                                .effective_estimated_rows(&alter.id, rel)
+                                .unwrap_or(context.config().default_rows),
                         )
                     }
                     None => (false, true, context.config().default_rows),
@@ -91,6 +99,16 @@ impl Rule for BlockingConstraintRule {
                     | AlterTableActionMutation::SetPersistence { .. }
                     | AlterTableActionMutation::SetGeneratedExpression { .. }
                     | AlterTableActionMutation::ValidateConstraint { .. }
+                    | AlterTableActionMutation::AddColumn {
+                        not_null: true,
+                        generation:
+                            crate::_internal::analysis::facts::ColumnGeneration::GeneratedVirtual,
+                        ..
+                    }
+                    | AlterTableActionMutation::AlterConstraint {
+                        enforced: Some(true),
+                        ..
+                    }
             );
             let known_rel_conflict = context.result().is_conflict()
                 && (context.pre_state().relations.contains_key(&alter.id)
@@ -99,14 +117,11 @@ impl Rule for BlockingConstraintRule {
                 return violations;
             }
             if let AlterTableActionMutation::SetGeneratedExpression { column, .. } = &alter.action
-                && context
-                    .pre_state()
-                    .relations
-                    .get(&alter.id)
-                    .and_then(|rel| rel.generated_columns.get(column))
-                    .is_some_and(|g| {
-                        g.kind == crate::_internal::model::relation::GeneratedColumnKind::Virtual
-                    })
+                && let Some(rel) = context.pre_state().relations.get(&alter.id)
+                && rel.generated_columns.get(column).is_some_and(|g| {
+                    g.kind == crate::_internal::model::relation::GeneratedColumnKind::Virtual
+                })
+                && rel.get_column(column).is_none_or(|c| c.is_nullable)
             {
                 return violations;
             }
@@ -131,40 +146,67 @@ impl Rule for BlockingConstraintRule {
                 }
             }
 
-            let max_locked_rows = match &alter.action {
-                AlterTableActionMutation::AddForeignKey { to_table, .. } => {
-                    // Foreign keys can lock both sides; classify by the larger table.
-                    // Require statistics for both endpoints before using the
-                    // size-based tier; a missing parent estimate must not be
-                    // silently replaced by the default child estimate.
-                    let parent_rows = match context.pre_state().relations.get(to_table) {
-                        Some(parent_rel) => {
-                            if parent_rel.is_stale()
-                                && context.state().baseline_relation_is_known(to_table)
-                            {
-                                is_stale = true;
-                            }
-                            parent_rel
-                                .estimated_rows
-                                .unwrap_or(context.config().default_rows)
-                        }
-                        None => {
-                            is_stale = true;
-                            context.config().default_rows
-                        }
-                    };
-                    let child_known_empty = context
-                        .pre_state()
-                        .relations
-                        .get(&alter.id)
-                        .is_some_and(|r| r.estimated_rows == Some(0));
-                    if child_known_empty {
-                        0
+            let fk_parent_table: Option<crate::_internal::ast::identifiers::ObjectId> = match &alter
+                .action
+            {
+                AlterTableActionMutation::AddForeignKey { to_table, .. } => Some(to_table.clone()),
+                AlterTableActionMutation::AlterConstraint {
+                    name: Some(cname),
+                    enforced: Some(true),
+                    ..
+                } => context.state().local.graph.edges().iter().find_map(|edge| {
+                    if edge.dependent == alter.id
+                        && let crate::_internal::analysis::graph::DependencyKind::ForeignKey {
+                            constraint_name: Some(ecname),
+                            ..
+                        } = &edge.kind
+                        && ecname == cname
+                    {
+                        Some(edge.referenced.clone())
                     } else {
-                        std::cmp::max(child_rows, parent_rows)
+                        None
                     }
+                }),
+                _ => None,
+            };
+            let max_locked_rows = if let Some(to_table) = fk_parent_table.as_ref() {
+                // Foreign keys can lock both sides; classify by the larger table.
+                let parent_rows = match context.pre_state().relations.get(to_table) {
+                    Some(parent_rel) => {
+                        if parent_rel.is_stale()
+                            && context.state().baseline_relation_is_known(to_table)
+                        {
+                            is_stale = true;
+                        }
+                        context
+                            .state()
+                            .effective_estimated_rows(to_table, parent_rel)
+                            .unwrap_or(context.config().default_rows)
+                    }
+                    None => {
+                        is_stale = true;
+                        context.config().default_rows
+                    }
+                };
+                let child_eff = context
+                    .pre_state()
+                    .relations
+                    .get(&alter.id)
+                    .and_then(|r| context.state().effective_estimated_rows(&alter.id, r));
+                let child_known_empty = child_eff == Some(0);
+                let effective_child_rows = child_eff.unwrap_or(context.config().default_rows);
+                if child_known_empty {
+                    0
+                } else {
+                    std::cmp::max(effective_child_rows, parent_rows)
                 }
-                _ => child_rows,
+            } else {
+                context
+                    .pre_state()
+                    .relations
+                    .get(&alter.id)
+                    .and_then(|r| context.state().effective_estimated_rows(&alter.id, r))
+                    .unwrap_or(context.config().default_rows)
             };
 
             let tier1_threshold = context.config().rule_tier1_threshold(self.id());
@@ -206,8 +248,52 @@ impl Rule for BlockingConstraintRule {
                 ViolationTier::Tier3
             };
 
+            // Standalone VALIDATE CONSTRAINT acquires SHARE UPDATE EXCLUSIVE
+            // (non-blocking for reads/writes) and is the recommended safe second step
+            // after ADD CONSTRAINT ... NOT VALID. Only escalate above SAFE when a
+            // compound ALTER TABLE or prior ACCESS EXCLUSIVE lock in the same
+            // transaction forces the table scan to run under ACCESS EXCLUSIVE.
+            let is_non_escalated_validate = if let AlterTableActionMutation::ValidateConstraint {
+                constraint_name,
+            } = &alter.action
+            {
+                let mut related_targets = vec![alter.id.clone()];
+                // Validating a partitioned table also acquires SHARE UPDATE EXCLUSIVE on its partitions.
+                for desc in context.state().local.graph.partition_descendants(&alter.id) {
+                    related_targets.push(desc);
+                }
+                // For FK validation, prior strong lock on the referenced table also escalates.
+                for edge in context.state().local.graph.edges() {
+                    if edge.dependent == alter.id
+                        && let crate::_internal::analysis::graph::DependencyKind::ForeignKey {
+                            constraint_name: Some(name),
+                            ..
+                        } = &edge.kind
+                        && name == constraint_name
+                    {
+                        related_targets.push(edge.referenced.clone());
+                    }
+                }
+                let escalated = related_targets.iter().any(|t| {
+                    context
+                        .state()
+                        .local
+                        .compound_alter_access_exclusive_targets
+                        .contains(t)
+                        || (context.state().in_transaction()
+                            && crate::_internal::rules::dml::DmlAfterAccessExclusiveLockRule::transaction_has_prior_activity_on(
+                                context.state(),
+                                t,
+                                false,
+                            ))
+                });
+                !escalated
+            } else {
+                false
+            };
+
             // Emit staleness warning if required (and if it's not going to be completely silent)
-            if is_stale && tier != ViolationTier::Tier3 {
+            if is_stale && tier != ViolationTier::Tier3 && !is_non_escalated_validate {
                 let key = format!("{}_stale_{}", self.id(), alter.id);
                 violations.push(Violation {
                     source_range: None,
@@ -297,16 +383,37 @@ impl Rule for BlockingConstraintRule {
                     not_valid: false,
                     ..
                 } => {
-                    let has_fast_path = context
-                        .pre_state()
-                        .relations
-                        .get(&alter.id)
-                        .map(|r| {
-                            r.get_column(column)
-                                .map(|c| !c.is_nullable)
-                                .unwrap_or(false)
-                        })
-                        .unwrap_or(false)
+                    let has_unvalidated_not_null = context.pre_state().constraints.iter().any(
+                        |((table_id, cname), constraint)| {
+                            table_id == &alter.id
+                                && constraint.kind == ConstraintKind::NotNull
+                                && !constraint.validated
+                                && context.state().local.graph.edges().iter().any(|edge| {
+                                    context.state().local.graph.resolve_rename(&edge.dependent)
+                                        == &alter.id
+                                        && matches!(
+                                            &edge.kind,
+                                            crate::_internal::analysis::graph::DependencyKind::ConstraintOnRelation {
+                                                constraint_name,
+                                                columns,
+                                                ..
+                                            } if constraint_name == cname
+                                                && columns.iter().any(|c| c == column)
+                                        )
+                                })
+                        },
+                    );
+                    let has_fast_path = (!has_unvalidated_not_null
+                        && context
+                            .pre_state()
+                            .relations
+                            .get(&alter.id)
+                            .map(|r| {
+                                r.get_column(column)
+                                    .map(|c| !c.is_nullable)
+                                    .unwrap_or(false)
+                            })
+                            .unwrap_or(false))
                         || context.pre_state().constraints.iter().any(
                             |((table_id, _), constraint)| {
                                 table_id == &alter.id
@@ -383,11 +490,16 @@ impl Rule for BlockingConstraintRule {
                     });
                 }
                 AlterTableActionMutation::ValidateConstraint { constraint_name } => {
+                    let validate_tier = if is_non_escalated_validate {
+                        ViolationTier::Tier3
+                    } else {
+                        tier
+                    };
                     let mut reason = format!(
                         "Validating constraint '{}' on {} scans the table",
                         constraint_name, alter.id
                     );
-                    if is_stale {
+                    if is_stale && !is_non_escalated_validate {
                         reason.push_str(" [WARNING: Based on offline/stale statistics]");
                     }
 
@@ -397,9 +509,62 @@ impl Rule for BlockingConstraintRule {
 
                         object_kind: ObjectKind::Table,
                         object_name: alter.id.to_string(),
-                        tier,
+                        tier: validate_tier,
                         reason,
                         recipe: VALIDATE_CONSTRAINT_RECIPE,
+                        dedup_key: None,
+                        sql: None,
+                    });
+                }
+                AlterTableActionMutation::AddColumn {
+                    name,
+                    not_null: true,
+                    generation:
+                        crate::_internal::analysis::facts::ColumnGeneration::GeneratedVirtual,
+                    ..
+                } => {
+                    let mut reason = format!(
+                        "Adding NOT NULL virtual generated column '{}.{}' scans the table under AccessExclusiveLock to verify computed values",
+                        alter.id, name
+                    );
+                    if is_stale {
+                        reason.push_str(" [WARNING: Based on offline/stale statistics]");
+                    }
+
+                    violations.push(Violation {
+                        source_range: None,
+                        rule_id: self.id(),
+                        object_kind: ObjectKind::Table,
+                        object_name: alter.id.column_name(name),
+                        tier,
+                        reason,
+                        recipe: "Add the virtual generated column as nullable first, then add a NOT VALID CHECK/NOT NULL constraint and VALIDATE separately.",
+                        dedup_key: None,
+                        sql: None,
+                    });
+                }
+                AlterTableActionMutation::AlterConstraint {
+                    name,
+                    enforced: Some(true),
+                    ..
+                } => {
+                    let name_str = name.as_deref().unwrap_or("unnamed");
+                    let mut reason = format!(
+                        "Changing constraint '{}' on {} to ENFORCED scans the table to validate existing rows",
+                        name_str, alter.id
+                    );
+                    if is_stale {
+                        reason.push_str(" [WARNING: Based on offline/stale statistics]");
+                    }
+
+                    violations.push(Violation {
+                        source_range: None,
+                        rule_id: self.id(),
+                        object_kind: ObjectKind::Table,
+                        object_name: alter.id.to_string(),
+                        tier,
+                        reason,
+                        recipe: "Switching a NOT ENFORCED foreign key to ENFORCED scans and validates all rows under an ACCESS EXCLUSIVE lock; add a new NOT VALID foreign key, VALIDATE CONSTRAINT it separately, and drop the NOT ENFORCED constraint instead.",
                         dedup_key: None,
                         sql: None,
                     });
@@ -480,21 +645,45 @@ impl Rule for BlockingConstraintRule {
                     });
                 }
                 AlterTableActionMutation::SetGeneratedExpression { column, .. } => {
-                    let mut reason = format!(
-                        "Changing stored generated expression on {}.{} rewrites the entire table under an ACCESS EXCLUSIVE lock",
-                        alter.id, column
-                    );
+                    let is_virtual = context
+                        .pre_state()
+                        .relations
+                        .get(&alter.id)
+                        .and_then(|rel| rel.generated_columns.get(column))
+                        .is_some_and(|g| {
+                            g.kind
+                                == crate::_internal::model::relation::GeneratedColumnKind::Virtual
+                        });
+                    let (rule_id, mut reason, recipe) = if is_virtual {
+                        (
+                            self.id(),
+                            format!(
+                                "Changing expression of NOT NULL virtual generated column {}.{} scans the table under an ACCESS EXCLUSIVE lock to verify no NULL values are produced",
+                                alter.id, column
+                            ),
+                            "Drop NOT NULL or schedule during a low-traffic window before updating the expression of a NOT NULL virtual generated column.",
+                        )
+                    } else {
+                        (
+                            "table-rewrite-access-method",
+                            format!(
+                                "Changing stored generated expression on {}.{} rewrites the entire table under an ACCESS EXCLUSIVE lock",
+                                alter.id, column
+                            ),
+                            "Updating the expression of a STORED generated column rewrites the entire table under an ACCESS EXCLUSIVE lock.",
+                        )
+                    };
                     if is_stale {
                         reason.push_str(" [WARNING: Based on offline/stale statistics]");
                     }
                     violations.push(Violation {
                         source_range: None,
-                        rule_id: "table-rewrite-access-method",
+                        rule_id,
                         object_kind: ObjectKind::Table,
                         object_name: alter.id.to_string(),
                         tier,
                         reason,
-                        recipe: "Updating the expression of a STORED generated column rewrites the entire table under an ACCESS EXCLUSIVE lock.",
+                        recipe,
                         dedup_key: None,
                         sql: None,
                     });
@@ -558,8 +747,9 @@ impl BlockingConstraintRule {
                 Some(baseline) => (
                     baseline.persistence == Persistence::Temporary,
                     baseline.is_stale() && context.state().baseline_relation_is_known(&relation.id),
-                    baseline
-                        .estimated_rows
+                    context
+                        .state()
+                        .effective_estimated_rows(&relation.id, baseline)
                         .unwrap_or(context.config().default_rows),
                 ),
                 None => (
@@ -708,12 +898,9 @@ fn expr_ir_proves_not_null(
             _ => false,
         }
     };
-    let is_non_null_literal = |e: &ExprIr| -> bool {
-        match strip_expr_casts(e) {
-            ExprIr::Literal(lit) => !lit.trim().eq_ignore_ascii_case("null"),
-            _ => false,
-        }
-    };
+    // Under SQL three-valued logic, comparisons like `col > 0` evaluate to
+    // UNKNOWN on NULL, which satisfies CHECK constraints; only `IS NOT NULL`
+    // (or boolean combinations proving it) guarantees non-nullability.
     match strip_expr_casts(expr) {
         ExprIr::BinaryOp { left, op, right } => {
             if op.eq_ignore_ascii_case("AND") {
@@ -726,9 +913,6 @@ fn expr_ir_proves_not_null(
                         strip_expr_casts(right),
                         ExprIr::Literal(lit) if lit.trim().eq_ignore_ascii_case("null")
                     )
-            } else if matches!(op.as_str(), "=" | "<>" | "!=" | "<" | "<=" | ">" | ">=") {
-                (is_target_col(left) && is_non_null_literal(right))
-                    || (is_target_col(right) && is_non_null_literal(left))
             } else {
                 false
             }

@@ -114,6 +114,29 @@ fi
 
 [ "${#dirs[@]}" -gt 0 ] || { echo "No rule directories found" >&2; exit 1; }
 
+# Fast path: when running the full cached corpus without single-dir/file filters,
+# run the in-process Rust fixture runner (loads V13 cache once) plus a CLI JSON schema check.
+if [ "$OFFLINE" -eq 0 ] && [ -z "$TARGET_DIR" ] && [ -z "$TARGET_FILE" ] && command -v cargo >/dev/null 2>&1; then
+    echo "Starting fast in-process fixture runner..."
+    (cd "${SCRIPT_DIR}/.." && cargo test --locked --lib offline_fixture_runner -- --nocapture) || exit 1
+    for smoke_sql in         "${SCRIPT_DIR}/rule_07_size-aware-add-column/001_volatile_random.sql"         "${SCRIPT_DIR}/rule_08_type-change-rewrite/safe_001_widen_varchar.sql"; do
+        raw_output=$("$BIN" lint --cache "$CACHE_FILE" --json -f "$smoke_sql" 2>&1)
+        json=$(echo "$raw_output" | sed -n '/^{/,$ p')
+        [ -n "$json" ] || { echo "[!] CLI JSON smoke check produced no JSON for $smoke_sql" >&2; exit 1; }
+        printf '%s' "$json" > "$REPORT_FILE"
+        validate_report "$REPORT_FILE" || { echo "[!] CLI JSON smoke check failed schema validation for $smoke_sql" >&2; exit 1; }
+    done
+    raw_chain=$("$BIN" lint-chain --cache "$CACHE_FILE" --json         --file "${SCRIPT_DIR}/rule_26_chain-conflict/001_chain.sql"         --file "${SCRIPT_DIR}/rule_26_chain-conflict/002_chain.sql" 2>&1)
+    chain_json=$(echo "$raw_chain" | sed -n '/^{/,$ p')
+    [ -n "$chain_json" ] || { echo "[!] CLI lint-chain JSON smoke check produced no JSON" >&2; exit 1; }
+    printf '%s' "$chain_json" > "$REPORT_FILE"
+    validate_report "$REPORT_FILE" || { echo "[!] CLI lint-chain JSON smoke check failed schema validation" >&2; exit 1; }
+    echo "=================================================="
+    echo -e " \033[32mALL OFFLINE CACHED FIXTURES PASSED (in-process + CLI JSON contract)\033[0m"
+    echo "=================================================="
+    exit 0
+fi
+
 echo "Starting test runner..."
 [ "$OFFLINE" -eq 1 ] && echo "Mode: OFFLINE (--no-cache)"
 [ "$OFFLINE" -eq 0 ] && echo "Mode: CACHED (${CACHE_FILE})"

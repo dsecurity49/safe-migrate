@@ -133,6 +133,7 @@ pub(super) struct ProvenanceCatalog {
     pub(super) metadata: crate::_internal::db::cache::CacheMetadata,
     pub(super) search_path: Vec<String>,
     pub(super) database_default_tablespace: Option<String>,
+    pub(super) server_timezone_is_utc: Option<bool>,
 }
 
 /// Read the server version, effective search path, and source settings, then
@@ -151,6 +152,35 @@ pub(super) fn load_provenance(
         .parse::<u32>()
         .context("PostgreSQL returned an invalid server_version_num")?;
     ensure_supported_postgres_version(pg_version_num)?;
+
+    let has_savepoint = client.batch_execute("SAVEPOINT sm_tz_probe;").is_ok();
+    let timezone_row = match client.query_one(
+        "SELECT CASE WHEN source = 'client' THEN NULL ELSE setting END FROM pg_catalog.pg_settings WHERE name = 'TimeZone';",
+        &[],
+    ) {
+        Ok(row) => {
+            if has_savepoint {
+                client
+                    .batch_execute("RELEASE SAVEPOINT sm_tz_probe;")
+                    .context("Failed to release TimeZone savepoint")?;
+            }
+            row
+        }
+        Err(_) => {
+            if has_savepoint {
+                client
+                    .batch_execute("ROLLBACK TO SAVEPOINT sm_tz_probe; RELEASE SAVEPOINT sm_tz_probe;")
+                    .context("Failed to roll back TimeZone savepoint")?;
+            }
+            client
+                .query_one("SHOW TimeZone;", &[])
+                .context("Failed to load TimeZone setting")?
+        }
+    };
+    let timezone_setting: Option<String> = timezone_row.try_get(0).context("TimeZone field")?;
+    let server_timezone_is_utc = timezone_setting
+        .as_deref()
+        .map(crate::_internal::ast::visitor::AstVisitor::is_utc_timezone);
 
     let search_path_row = client
         .query_one("SHOW search_path;", &[])
@@ -238,5 +268,6 @@ pub(super) fn load_provenance(
         database_default_tablespace: row
             .try_get(5)
             .context("synchronization provenance default tablespace field")?,
+        server_timezone_is_utc,
     })
 }

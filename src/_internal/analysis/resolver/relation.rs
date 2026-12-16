@@ -32,6 +32,7 @@ impl Resolver {
         name: &QualifiedName,
         if_not_exists: bool,
         as_select: bool,
+        with_no_data: bool,
         persistence: &PersistenceFact,
         on_commit: Option<crate::_internal::analysis::facts::OnCommitFact>,
         columns: &[ColumnFact],
@@ -91,10 +92,15 @@ impl Resolver {
                         cache_size: options.cache_size,
                         cycle: options.cycle,
                         persistence: options.persistence,
-                        sequence_name: options
-                            .sequence_name
-                            .as_ref()
-                            .map(|name| Self::resolve_creation_name(name, state)),
+                        sequence_name: options.sequence_name.as_ref().map(|seq_name| {
+                            if persistence == PersistenceMutation::Temporary
+                                && seq_name.schema.is_none()
+                            {
+                                ObjectId::new("pg_temp", seq_name.name.resolve())
+                            } else {
+                                Self::resolve_creation_name(seq_name, state)
+                            }
+                        }),
                     }
                 }),
                 generated_expr: column.generated_expr.clone(),
@@ -214,6 +220,8 @@ impl Resolver {
                 to_columns: foreign_key.to_columns.clone(),
                 on_delete_cascade: foreign_key.on_delete_cascade,
                 on_update_cascade: foreign_key.on_update_cascade,
+                not_enforced: foreign_key.not_enforced,
+                has_enforced_clause: foreign_key.has_enforced_clause,
             })
             .collect();
         let is_temporary = matches!(persistence, PersistenceMutation::Temporary);
@@ -226,6 +234,7 @@ impl Resolver {
             id,
             if_not_exists,
             as_select,
+            with_no_data,
             as_select_columns_known,
             persistence,
             on_commit,
@@ -309,7 +318,11 @@ impl Resolver {
                             depends_on: None,
                             generation: *generation,
                             identity_sequence: identity_sequence.as_ref().map(|options| {
-                                Self::resolve_identity_sequence_options(options, state)
+                                Self::resolve_identity_sequence_options(
+                                    options,
+                                    id.schema == "pg_temp",
+                                    state,
+                                )
                             }),
                             generated_expr: generated_expr.clone(),
                             generated_expr_sql: generated_expr_sql.clone(),
@@ -355,6 +368,7 @@ impl Resolver {
                     mutations.push(Mutation::Rename(Rename {
                         old_id: id.clone(),
                         new_id,
+                        if_exists,
                     }));
                     continue;
                 }
@@ -362,6 +376,7 @@ impl Resolver {
                     mutations.push(Mutation::Rename(Rename {
                         old_id: id.clone(),
                         new_id: ObjectId::new(new_schema, &id.name),
+                        if_exists,
                     }));
                     continue;
                 }
@@ -393,11 +408,11 @@ impl Resolver {
                 AlterTableActionFact::AlterConstraint {
                     name,
                     deferrable,
-                    enforced_change,
+                    enforced,
                 } => AlterTableActionMutation::AlterConstraint {
                     name: name.clone(),
                     deferrable: *deferrable,
-                    enforced_change: *enforced_change,
+                    enforced: *enforced,
                 },
                 AlterTableActionFact::RenameConstraint { old_name, new_name } => {
                     AlterTableActionMutation::RenameConstraint {
@@ -442,6 +457,7 @@ impl Resolver {
                     columns,
                     using_index,
                     nulls_not_distinct,
+                    without_overlaps,
                 } => AlterTableActionMutation::AddUniqueConstraint {
                     constraint_name: constraint_name.clone(),
                     columns: columns.clone(),
@@ -449,17 +465,20 @@ impl Resolver {
                         .as_ref()
                         .map(|name| Self::resolve_constraint_index_name(name, &id)),
                     nulls_not_distinct: *nulls_not_distinct,
+                    without_overlaps: *without_overlaps,
                 },
                 AlterTableActionFact::AddPrimaryKeyConstraint {
                     constraint_name,
                     columns,
                     using_index,
+                    without_overlaps,
                 } => AlterTableActionMutation::AddPrimaryKeyConstraint {
                     constraint_name: constraint_name.clone(),
                     columns: columns.clone(),
                     using_index: using_index
                         .as_ref()
                         .map(|name| Self::resolve_constraint_index_name(name, &id)),
+                    without_overlaps: *without_overlaps,
                 },
                 AlterTableActionFact::AddExcludeConstraint {
                     constraint_name,
@@ -479,10 +498,12 @@ impl Resolver {
                     constraint_name,
                     column,
                     not_valid,
+                    no_inherit,
                 } => AlterTableActionMutation::AddNotNullConstraint {
                     constraint_name: constraint_name.clone(),
                     column: column.clone(),
                     not_valid: *not_valid,
+                    no_inherit: *no_inherit,
                 },
                 AlterTableActionFact::DropNotNull { column } => {
                     AlterTableActionMutation::DropNotNull {
@@ -494,11 +515,13 @@ impl Resolver {
                     ty,
                     has_using,
                     using_is_identity_cast,
+                    has_collation,
                 } => AlterTableActionMutation::SetType {
                     column: column.clone(),
                     ty: ty.clone(),
                     has_using: *has_using,
                     using_is_identity_cast: *using_is_identity_cast,
+                    has_collation: *has_collation,
                 },
                 AlterTableActionFact::SetDefault { column, default } => {
                     AlterTableActionMutation::SetDefault {
@@ -515,6 +538,7 @@ impl Resolver {
                     generation: *generation,
                     identity_sequence: Self::resolve_identity_sequence_options(
                         identity_sequence,
+                        id.schema == "pg_temp",
                         state,
                     ),
                 },
@@ -819,6 +843,7 @@ impl Resolver {
 
     fn resolve_identity_sequence_options(
         options: &crate::_internal::analysis::facts::IdentitySequenceOptionsFact,
+        is_temp_table: bool,
         state: &AnalysisState,
     ) -> IdentitySequenceOptionsMutation {
         IdentitySequenceOptionsMutation {
@@ -830,10 +855,13 @@ impl Resolver {
             cache_size: options.cache_size,
             cycle: options.cycle,
             persistence: options.persistence,
-            sequence_name: options
-                .sequence_name
-                .as_ref()
-                .map(|name| Self::resolve_creation_name(name, state)),
+            sequence_name: options.sequence_name.as_ref().map(|name| {
+                if is_temp_table && name.schema.is_none() {
+                    ObjectId::new("pg_temp", name.name.resolve())
+                } else {
+                    Self::resolve_creation_name(name, state)
+                }
+            }),
         }
     }
 

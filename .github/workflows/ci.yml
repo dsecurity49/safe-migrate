@@ -253,6 +253,41 @@ jobs:
       - name: Validate a connected logical subscription
         run: scripts/live-connected-subscription
 
+      - name: Verify CDC publisher rules and restricted-role sync against PostgreSQL
+        shell: sh
+        run: |
+          . ./scripts/lib/run-exact-test.sh
+          run_exact_test "ci:live_cdc_oracle" internal_tests::live_cdc_oracle::cdc_publisher_rules_match_live_postgresql_sqlstates_and_catalog --test-threads=1
+          run_exact_test "ci:live_cdc_oracle" internal_tests::live_cdc_oracle::restricted_role_sync_degrades_gracefully_without_crashing --test-threads=1
+
+      - name: Verify DML scan and FK cascade rules against live PostgreSQL EXPLAIN plans
+        shell: sh
+        run: |
+          . ./scripts/lib/run-exact-test.sh
+          run_exact_test "ci:live_dml_oracle" internal_tests::live_dml_oracle::dml_rules_match_live_postgresql_explain_plans --test-threads=1
+
+      - name: Verify lock-mode and table-rewrite parity with PostgreSQL
+        shell: sh
+        run: |
+          . ./scripts/lib/run-exact-test.sh
+          run_exact_test "ci:live_lock_modes" internal_tests::live_lock_modes::constraint_lock_modes_match_postgresql --test-threads=1
+          run_exact_test "ci:live_lock_modes" internal_tests::live_lock_modes::engine_lock_mode_and_table_rewrite_parity_matches_postgresql --test-threads=1
+          run_exact_test "ci:live_lock_modes" internal_tests::live_lock_modes::index_and_refresh_lock_modes_match_postgresql --test-threads=1
+          run_exact_test "ci:live_lock_modes" internal_tests::live_lock_modes::table_ddl_lock_modes_match_postgresql --test-threads=1
+
+      - name: Verify partition-bound parity oracle against PostgreSQL
+        shell: sh
+        run: |
+          . ./scripts/lib/run-exact-test.sh
+          run_exact_test "ci:live_parity_oracle" internal_tests::live_parity_oracle::partition_bounds_parity_oracle_live --test-threads=1
+
+      - name: Verify sync equivalence and interrupted partition detach against PostgreSQL
+        shell: sh
+        run: |
+          . ./scripts/lib/run-exact-test.sh
+          run_exact_test "ci:mr_sync_equivalence" internal_tests::live_differential_harness::mr_sync_equivalence_matches_live_postgresql_catalog --test-threads=1
+          run_exact_test "ci:live_interrupted_partition_detach_finalize" internal_tests::live_differential_harness::live_interrupted_partition_detach_finalize --test-threads=1
+
       - name: Compare simulator state with PostgreSQL
         shell: bash
         run: |
@@ -336,7 +371,7 @@ jobs:
         run: |
           test "$SYNC_STATUS" = "refreshed"
           test "$BASELINE_SOURCE" = "synced"
-          test "$CACHE_PATH" = "$HOME/.cache/safe-migrate-action/baselines/action-smoke/baseline-v12.cache"
+          test "$CACHE_PATH" = "$HOME/.cache/safe-migrate-action/baselines/action-smoke/baseline-v13.cache"
           test -z "$JSON_REPORT"
           rm -f -- "$CACHE_PATH"
 
@@ -492,31 +527,27 @@ jobs:
           grep -q '"rule_id": "drop-database"' \
             "$JSON_REPORT"
 
-      - name: Reject encryption mode that disagrees with explicit config
-        id: encryption_config_mismatch
-        continue-on-error: true
+      - name: Allow encrypted-cache override with plaintext explicit config
+        id: encryption_config_override
         uses: ./
         env:
           SAFE_MIGRATE_CACHE_KEY: "1111111111111111111111111111111111111111111111111111111111111111"
         with:
           mode: lint
-          path: live_tests/rule_01_irreversible-migration/safe_002_add_col.sql
+          path: ${{ steps.sync_fixture.outputs.migration }}
           config: safe-migrate.toml
           baseline: action-smoke
           encrypted-cache: "true"
-          output-dir: action-encryption-config-mismatch-artifacts
+          output-dir: action-encryption-config-override-artifacts
 
-      - name: Assert encryption mismatch is operational
+      - name: Assert encrypted-cache override succeeded
         shell: bash
         env:
-          OUTCOME: ${{ steps.encryption_config_mismatch.outcome }}
-          EXIT_CODE: ${{ steps.encryption_config_mismatch.outputs.exit-code }}
-          DIAGNOSTIC_LOG: ${{ steps.encryption_config_mismatch.outputs.diagnostic-log }}
+          EXIT_CODE: ${{ steps.encryption_config_override.outputs.exit-code }}
+          BASELINE_SOURCE: ${{ steps.encryption_config_override.outputs.baseline-source }}
         run: |
-          test "$OUTCOME" = "failure"
-          test "$EXIT_CODE" = "1"
-          grep -q 'encrypted-cache requires cache_encryption = true' \
-            "$DIAGNOSTIC_LOG"
+          test "$EXIT_CODE" = "0"
+          test "$BASELINE_SOURCE" = "github-cache"
 
       - name: Verify advisory mode preserves the analyzer status
         id: advisory

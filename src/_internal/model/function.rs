@@ -107,12 +107,12 @@ pub(crate) struct FunctionState {
     pub internal_type_owner: Option<ObjectId>,
     /// `pg_aggregate` facts. `None` for every non-aggregate routine.
     pub aggregate: Option<crate::_internal::model::aggregate::AggregateMetadata>,
-    #[serde(skip)]
     pub owner: Option<ObjectId>,
-    #[serde(skip)]
     pub dependent_extensions: std::collections::BTreeSet<String>,
-    #[serde(skip)]
     pub support_function: Option<ObjectId>,
+    /// `pg_proc.proconfig`: per-routine GUC overrides in `"param=value"` form.
+    #[serde(default)]
+    pub config: Vec<String>,
 }
 
 impl FunctionState {
@@ -209,6 +209,68 @@ impl FunctionState {
             owner: None,
             dependent_extensions: std::collections::BTreeSet::new(),
             support_function: None,
+            config: Vec::new(),
+        }
+    }
+
+    /// Return the configured `search_path` value from `pg_proc.proconfig`, if pinned.
+    pub(crate) fn search_path_config(&self) -> Option<&str> {
+        self.config.iter().rev().find_map(|entry| {
+            let (key, val) = entry.split_once('=')?;
+            key.trim()
+                .eq_ignore_ascii_case("search_path")
+                .then_some(val)
+        })
+    }
+
+    /// Apply `SET` / `RESET` routine configuration options into `self.config`.
+    pub(crate) fn apply_config_options(
+        &mut self,
+        options: &[crate::_internal::analysis::facts::FuncOptionFact],
+        session_search_path: &str,
+    ) {
+        use crate::_internal::analysis::facts::FuncOptionFact;
+        for option in options {
+            match option {
+                FuncOptionFact::Set {
+                    name,
+                    value,
+                    from_current_or_default,
+                    is_default,
+                } => {
+                    let key_lower = name.trim().to_ascii_lowercase();
+                    self.config.retain(|entry| {
+                        entry
+                            .split_once('=')
+                            .is_none_or(|(k, _)| !k.trim().eq_ignore_ascii_case(&key_lower))
+                    });
+                    if !*is_default {
+                        let rendered_val = if *from_current_or_default {
+                            if key_lower == "search_path" {
+                                session_search_path.to_string()
+                            } else {
+                                String::new()
+                            }
+                        } else {
+                            value.clone().unwrap_or_default()
+                        };
+                        self.config.push(format!("{key_lower}={rendered_val}"));
+                    }
+                }
+                FuncOptionFact::Reset(name) => {
+                    if name.trim().eq_ignore_ascii_case("all") {
+                        self.config.clear();
+                    } else {
+                        let key_lower = name.trim().to_ascii_lowercase();
+                        self.config.retain(|entry| {
+                            entry
+                                .split_once('=')
+                                .is_none_or(|(k, _)| !k.trim().eq_ignore_ascii_case(&key_lower))
+                        });
+                    }
+                }
+                _ => {}
+            }
         }
     }
 }

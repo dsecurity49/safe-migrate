@@ -9,7 +9,13 @@ pub(super) fn load_constraints(
     client: &mut impl GenericClient,
     schema_values: &Option<Vec<String>>,
     schema_filter_with_fk: &str,
+    pg_version_num: u32,
 ) -> Result<Vec<crate::_internal::model::constraint::ConstraintState>> {
+    let enforced_col = if pg_version_num >= 180_000 {
+        "con.conenforced"
+    } else {
+        "TRUE"
+    };
     let query = format!(
         "
         SELECT
@@ -18,8 +24,11 @@ pub(super) fn load_constraints(
             con.conname AS constraint_name,
             con.contype::text AS constraint_type,
             con.convalidated AS validated,
+            {enforced_col} AS enforced,
             CASE WHEN con.contype = 'c'
                  THEN pg_get_expr(con.conbin, con.conrelid, false)
+                 WHEN con.contype = 'x'
+                 THEN pg_get_constraintdef(con.oid)
                  ELSE NULL
             END AS definition,
             NULLIF(backing_n.nspname, '') AS backing_index_schema,
@@ -85,6 +94,9 @@ pub(super) fn load_constraints(
                 validated: row
                     .try_get("validated")
                     .context("constraint validation state")?,
+                enforced: row
+                    .try_get("enforced")
+                    .context("constraint enforcement state")?,
                 definition: row.try_get("definition").context("constraint definition")?,
                 backing_index,
             })
@@ -249,7 +261,7 @@ pub(super) fn load_generated_column_dependencies(
          AND source_a.attnum <> a.attnum
         WHERE a.attnum > 0
           AND NOT a.attisdropped
-          AND a.attgenerated = 's'
+          AND a.attgenerated IN ('s', 'v')
           AND c.relkind IN ('r', 'p', 'f')
           AND n.nspname NOT IN ('pg_catalog', 'information_schema')
           {schema_filter_with_fk}

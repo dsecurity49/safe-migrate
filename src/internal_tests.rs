@@ -11,6 +11,8 @@ pub(crate) fn live_database_test_lock() -> LiveDatabaseGuard {
 
 #[path = "../tests/aborted_transaction_and_not_null_check_guards.rs"]
 mod aborted_transaction_and_not_null_check_guards;
+#[path = "../tests/ast_suppression_and_lock_hardening.rs"]
+mod ast_suppression_and_lock_hardening;
 #[path = "../tests/baseline_stats_and_cascade_guards.rs"]
 mod baseline_stats_and_cascade_guards;
 #[path = "../tests/cascade_and_alter_table_semantics.rs"]
@@ -37,20 +39,34 @@ mod live_auto_sync;
 mod live_cache_encryption;
 #[path = "../tests/live_catalog_sync.rs"]
 mod live_catalog_sync;
+#[path = "../tests/live_cdc_oracle.rs"]
+mod live_cdc_oracle;
 #[path = "../tests/live_differential_harness/mod.rs"]
 mod live_differential_harness;
+#[path = "../tests/live_dml_oracle.rs"]
+mod live_dml_oracle;
 #[path = "../tests/live_lock_modes.rs"]
 mod live_lock_modes;
 #[path = "../tests/live_parity_oracle_file.rs"]
 mod live_parity_oracle;
 #[path = "../tests/lock_predictions.rs"]
 mod lock_predictions;
+#[path = "../tests/metamorphic_invariants.rs"]
+mod metamorphic_invariants;
+#[path = "../tests/offline_fixture_runner.rs"]
+mod offline_fixture_runner;
 #[path = "../tests/performance_scenarios.rs"]
 mod performance_scenarios_file;
+#[path = "../tests/pg18_constraints_and_replication.rs"]
+mod pg18_constraints_and_replication;
+#[path = "../tests/replication_dml_and_transaction_rules.rs"]
+mod replication_dml_and_transaction_rules;
 #[path = "../tests/resolver_namespaces.rs"]
 mod resolver_namespaces;
 #[path = "../tests/reversibility.rs"]
 mod reversibility;
+#[path = "../tests/rls_defaults_and_type_rewrite_rules.rs"]
+mod rls_defaults_and_type_rewrite_rules;
 #[path = "../tests/rule_evaluation/mod.rs"]
 mod rule_evaluation;
 #[path = "../tests/schema_sequence_state.rs"]
@@ -59,6 +75,8 @@ mod schema_sequence_state;
 mod state_machine_guards;
 #[path = "../tests/state_mutation/mod.rs"]
 mod state_mutation;
+#[path = "../tests/state_resolver_and_dml_accuracy.rs"]
+mod state_resolver_and_dml_accuracy;
 #[path = "../tests/test_isolation.rs"]
 mod test_isolation;
 #[path = "../tests/timeout_settings.rs"]

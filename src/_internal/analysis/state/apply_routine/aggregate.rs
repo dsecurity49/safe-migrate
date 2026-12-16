@@ -416,6 +416,7 @@ impl AnalysisState {
                     }),
                 dependent_extensions: std::collections::BTreeSet::new(),
                 support_function: None,
+                config: Vec::new(),
             }),
         );
         self.record_aggregate_dependencies(aggregate, resolved_finalfunc_id.as_ref());
@@ -1486,6 +1487,19 @@ impl AnalysisState {
                             "routine '{}' is required by routine '{}'; use CASCADE",
                             id, dependent_routines[0]
                         ));
+                    }
+                    if !routine.cascade
+                        && let Some((idx_id, ambiguous)) =
+                            self.index_depending_on_function_checked(&id)
+                    {
+                        if ambiguous {
+                            self.taint(EvidenceCode::UnmodeledState, EvidenceScope::Statement);
+                        } else {
+                            return MutationResult::conflict(format!(
+                                "cannot drop routine '{}' because index '{}' depends on it; use CASCADE",
+                                id, idx_id
+                            ));
+                        }
                     }
                     let dependent_casts = self.local.casts.casts_using_function(&id);
                     if !dependent_casts.is_empty() && !routine.cascade {

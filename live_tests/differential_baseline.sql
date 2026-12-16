@@ -27,7 +27,11 @@ DROP TABLE IF EXISTS public.list_parent CASCADE;
 DROP TABLE IF EXISTS public.range_parent CASCADE;
 DROP TABLE IF EXISTS public.hash_parent CASCADE;
 DROP TABLE IF EXISTS public.test_table CASCADE;
+DROP PUBLICATION IF EXISTS mypub_filter;
 DROP PUBLICATION IF EXISTS mypub;
+DROP TABLE IF EXISTS public.cascade_child CASCADE;
+DROP TABLE IF EXISTS public.no_pk_table CASCADE;
+DROP TABLE IF EXISTS public.filtered_orders CASCADE;
 
 CREATE SCHEMA IF NOT EXISTS public;
 DO $baseline_role$
@@ -294,6 +298,9 @@ CREATE TABLE public.test_table (
 );
 CREATE PUBLICATION mypub FOR TABLE public.test_table;
 CREATE INDEX test_table_note_idx ON public.test_table (note);
+INSERT INTO public.test_table (id, name, note, category)
+SELECT g, 'name_' || g::text, 'note_' || g::text, 'cat_' || (g % 5)::text
+FROM generate_series(1001, 16000) AS g;
 
 CREATE TABLE public.child_table (
     id integer PRIMARY KEY,
@@ -301,6 +308,34 @@ CREATE TABLE public.child_table (
     CONSTRAINT child_table_test_table_fk
         FOREIGN KEY (test_table_id) REFERENCES public.test_table(id)
 );
+
+CREATE TABLE public.no_pk_table (
+    payload text NOT NULL
+);
+
+CREATE TABLE public.cascade_child (
+    id integer PRIMARY KEY,
+    test_table_id integer NOT NULL,
+    CONSTRAINT cascade_child_test_table_fk
+        FOREIGN KEY (test_table_id) REFERENCES public.test_table(id) ON DELETE CASCADE
+);
+INSERT INTO public.cascade_child (id, test_table_id)
+SELECT g, g FROM generate_series(1001, 16000) AS g;
+
+CREATE TABLE public.filtered_orders (
+    id integer PRIMARY KEY,
+    note text,
+    status text,
+    extra text
+);
+
+DO $pub_filter$
+BEGIN
+    IF current_setting('server_version_num')::int >= 150000 THEN
+        EXECUTE 'CREATE PUBLICATION mypub_filter FOR TABLE public.filtered_orders (id, note, status) WHERE (id > 0)';
+    END IF;
+END
+$pub_filter$;
 
 CREATE TABLE public.list_parent (id integer) PARTITION BY LIST (id);
 CREATE TABLE public.list_child (id integer) PARTITION BY LIST (id);
@@ -520,3 +555,4 @@ CREATE INDEX audit_events_tenant_created_idx ON sm_audit.audit_events (tenant_id
 
 -- Deliberately non-public: unqualified fixtures must follow live PostgreSQL resolution.
 SET search_path TO sm_core, public;
+ANALYZE public.child_table;

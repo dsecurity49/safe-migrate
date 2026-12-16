@@ -39,18 +39,31 @@ impl Rule for OverbroadGrantRule {
                 if let Some(rel) = context.pre_state().relations.get(&drop_pol.table)
                     && rel.row_security == Some(true)
                 {
-                    if rel.policies.len() <= 1 {
+                    let remaining_all_restrictive = rel
+                        .policies
+                        .iter()
+                        .filter(|p| p.as_str() != drop_pol.name)
+                        .all(|p| rel.policy_permissive.get(p) == Some(&false));
+                    if rel.policies.len() <= 1 || remaining_all_restrictive {
+                        let reason = if rel.policies.len() <= 1 {
+                            format!(
+                                "Dropping the last RLS policy '{}' on {} blocks all rows for non-owner roles while ROW LEVEL SECURITY remains enabled",
+                                drop_pol.name, drop_pol.table
+                            )
+                        } else {
+                            format!(
+                                "Dropping RLS policy '{}' on {} leaves only RESTRICTIVE policies while ROW LEVEL SECURITY remains enabled, blocking all rows for non-owner roles",
+                                drop_pol.name, drop_pol.table
+                            )
+                        };
                         violations.push(Violation {
                             source_range: None,
                             rule_id: self.id(),
                             object_kind: ObjectKind::Table,
                             object_name: drop_pol.table.to_string(),
                             tier: ViolationTier::Tier1,
-                            reason: format!(
-                                "Dropping the last RLS policy '{}' on {} blocks all rows for non-owner roles while ROW LEVEL SECURITY remains enabled",
-                                drop_pol.name, drop_pol.table
-                            ),
-                            recipe: "Create the replacement policy before dropping the existing one, or disable ROW LEVEL SECURITY if access control is no longer intended.",
+                            reason,
+                            recipe: "Create a PERMISSIVE replacement policy before dropping this policy, or disable ROW LEVEL SECURITY if access control is no longer intended.",
                             dedup_key: None,
                             sql: None,
                         });
@@ -73,19 +86,25 @@ impl Rule for OverbroadGrantRule {
                 }
             }
             Mutation::CreatePolicy(create_pol)
-                if create_pol.permissive && create_pol.using_always_true =>
+                if create_pol.permissive
+                    && (create_pol.using_always_true || create_pol.check_always_true) =>
             {
+                let clause = if create_pol.using_always_true {
+                    "USING (true)"
+                } else {
+                    "WITH CHECK (true)"
+                };
                 violations.push(Violation {
                     source_range: None,
                     rule_id: self.id(),
                     object_kind: ObjectKind::Table,
                     object_name: create_pol.table.to_string(),
-                    tier: ViolationTier::Tier2,
+                    tier: ViolationTier::Tier1,
                     reason: format!(
-                        "Creating permissive RLS policy '{}' on {} with USING (true) grants unconditional row visibility to targeted roles",
-                        create_pol.name, create_pol.table
+                        "Creating permissive RLS policy '{}' on {} with always-true {} grants unconditional access to targeted roles",
+                        create_pol.name, create_pol.table, clause
                     ),
-                    recipe: "Restrict the USING predicate to the intended tenant or owner condition instead of USING (true).",
+                    recipe: "Restrict the USING / WITH CHECK predicate to the intended tenant or owner condition.",
                     dedup_key: None,
                     sql: None,
                 });
@@ -94,6 +113,9 @@ impl Rule for OverbroadGrantRule {
                 if let crate::_internal::analysis::facts::AlterPolicyActionFact::AlterOptions {
                     using_always_false,
                     using_always_true,
+                    check_always_true,
+                    has_using_clause,
+                    has_check_clause,
                     ..
                 } = &alter_pol.action
                 {
@@ -113,7 +135,37 @@ impl Rule for OverbroadGrantRule {
                             sql: None,
                         });
                     }
-                    if *using_always_true {
+                    if *using_always_true || *check_always_true {
+                        let clause = if *using_always_true {
+                            "USING (true)"
+                        } else {
+                            "WITH CHECK (true)"
+                        };
+                        violations.push(Violation {
+                            source_range: None,
+                            rule_id: self.id(),
+                            object_kind: ObjectKind::Table,
+                            object_name: alter_pol.table.to_string(),
+                            tier: ViolationTier::Tier1,
+                            reason: format!(
+                                "Altering RLS policy '{}' on {} to always-true {} widens access unconditionally for targeted roles",
+                                alter_pol.name, alter_pol.table, clause
+                            ),
+                            recipe: "Verify that widening this policy will not expose restricted rows or bypass write checks.",
+                            dedup_key: None,
+                            sql: None,
+                        });
+                    }
+                    if !*using_always_false
+                        && !*using_always_true
+                        && !*check_always_true
+                        && (*has_using_clause || *has_check_clause)
+                        && context
+                            .pre_state()
+                            .relations
+                            .get(&alter_pol.table)
+                            .is_some_and(|rel| rel.row_security == Some(true))
+                    {
                         violations.push(Violation {
                             source_range: None,
                             rule_id: self.id(),
@@ -121,10 +173,10 @@ impl Rule for OverbroadGrantRule {
                             object_name: alter_pol.table.to_string(),
                             tier: ViolationTier::Tier2,
                             reason: format!(
-                                "Altering RLS policy '{}' on {} to USING (true) widens row visibility unconditionally for targeted roles",
+                                "Altering RLS policy '{}' predicate on {} while ROW LEVEL SECURITY is enabled may widen row visibility or write permissions",
                                 alter_pol.name, alter_pol.table
                             ),
-                            recipe: "Verify that widening this policy to USING (true) will not expose restricted rows.",
+                            recipe: "Verify the updated USING / WITH CHECK predicate does not expose cross-tenant rows or weaken write checks.",
                             dedup_key: None,
                             sql: None,
                         });
@@ -158,19 +210,31 @@ impl Rule for OverbroadGrantRule {
                     enabled: true,
                 } => {
                     if let Some(rel) = context.pre_state().relations.get(&alter.id)
-                        && rel.policies.is_empty()
+                        && (rel.policies.is_empty()
+                            || rel
+                                .policies
+                                .iter()
+                                .all(|p| rel.policy_permissive.get(p) == Some(&false)))
                     {
+                        let reason = if rel.policies.is_empty() {
+                            format!(
+                                "Enabling ROW LEVEL SECURITY on {} with no policies blocks all rows for non-owner roles",
+                                alter.id
+                            )
+                        } else {
+                            format!(
+                                "Enabling ROW LEVEL SECURITY on {} with only RESTRICTIVE policies blocks all rows for non-owner roles",
+                                alter.id
+                            )
+                        };
                         violations.push(Violation {
                             source_range: None,
                             rule_id: self.id(),
                             object_kind: ObjectKind::Table,
                             object_name: alter.id.to_string(),
                             tier: ViolationTier::Tier1,
-                            reason: format!(
-                                "Enabling ROW LEVEL SECURITY on {} with no policies blocks all rows for non-owner roles",
-                                alter.id
-                            ),
-                            recipe: "Create appropriate RLS policies before or in the same transaction as ENABLE ROW LEVEL SECURITY.",
+                            reason,
+                            recipe: "Create at least one PERMISSIVE RLS policy before or in the same transaction as ENABLE ROW LEVEL SECURITY.",
                             dedup_key: None,
                             sql: None,
                         });
@@ -482,5 +546,236 @@ impl Rule for OverbroadGrantRule {
             }
         }
         violations
+    }
+}
+
+pub(crate) struct SecurityDefinerWithoutSearchPathRule;
+
+impl SecurityDefinerWithoutSearchPathRule {
+    fn has_security_definer(options: &[crate::_internal::analysis::facts::FuncOptionFact]) -> bool {
+        let mut is_definer = false;
+        for opt in options {
+            if let crate::_internal::analysis::facts::FuncOptionFact::Security(sec) = opt {
+                is_definer = matches!(
+                    sec,
+                    crate::_internal::analysis::facts::SecurityKind::Definer
+                );
+            }
+        }
+        is_definer
+    }
+
+    fn is_safe_pinned_search_path(raw: &str) -> bool {
+        let trimmed = raw.trim().trim_matches('\'').trim();
+        if trimmed.is_empty() || trimmed == r#""""# {
+            return true;
+        }
+        for entry in trimmed.split(',') {
+            let schema = entry
+                .trim()
+                .trim_matches('"')
+                .trim_matches('\'')
+                .trim()
+                .to_ascii_lowercase();
+            if schema == "public" || schema == "$user" {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn sets_safe_search_path(
+        options: &[crate::_internal::analysis::facts::FuncOptionFact],
+    ) -> bool {
+        let mut safe_search_path = false;
+        for opt in options {
+            match opt {
+                crate::_internal::analysis::facts::FuncOptionFact::Set {
+                    name,
+                    value,
+                    from_current_or_default,
+                    is_default,
+                } if name.eq_ignore_ascii_case("search_path") => {
+                    safe_search_path = !*is_default
+                        && !*from_current_or_default
+                        && value
+                            .as_deref()
+                            .is_some_and(Self::is_safe_pinned_search_path);
+                }
+                crate::_internal::analysis::facts::FuncOptionFact::Reset(name)
+                    if name.eq_ignore_ascii_case("search_path")
+                        || name.eq_ignore_ascii_case("all") =>
+                {
+                    safe_search_path = false;
+                }
+                _ => {}
+            }
+        }
+        safe_search_path
+    }
+
+    fn modifies_search_path(options: &[crate::_internal::analysis::facts::FuncOptionFact]) -> bool {
+        options.iter().any(|opt| match opt {
+            crate::_internal::analysis::facts::FuncOptionFact::Set { name, .. } => {
+                name.eq_ignore_ascii_case("search_path")
+            }
+            crate::_internal::analysis::facts::FuncOptionFact::Reset(name) => {
+                name.eq_ignore_ascii_case("search_path") || name.eq_ignore_ascii_case("all")
+            }
+            _ => false,
+        })
+    }
+
+    fn evaluate_alter_routine_options(
+        &self,
+        context: &RuleContext<'_>,
+        id: &crate::_internal::ast::identifiers::ObjectId,
+        options: &[crate::_internal::analysis::facts::FuncOptionFact],
+        stmt_label: &str,
+        fallback_kind: ObjectKind,
+    ) -> Vec<Violation> {
+        let func = match context.state().local.functions.get(id) {
+            Some(crate::_internal::model::function::FunctionOverlay::Present(f)) => Some(f),
+            _ => None,
+        };
+        let is_definer_now = func.is_some_and(|f| {
+            f.security == crate::_internal::model::function::SecurityMode::Definer
+        });
+        let has_safe_pin_now = func
+            .and_then(|f| f.search_path_config())
+            .is_some_and(Self::is_safe_pinned_search_path);
+        let touches_security_or_path =
+            Self::has_security_definer(options) || Self::modifies_search_path(options);
+
+        if is_definer_now && touches_security_or_path && !has_safe_pin_now {
+            let object_kind = match func.map(|f| f.routine_kind) {
+                Some(crate::_internal::model::function::RoutineKind::Procedure) => {
+                    ObjectKind::Procedure
+                }
+                Some(_) => ObjectKind::Function,
+                None => fallback_kind,
+            };
+            return vec![Violation {
+                source_range: None,
+                rule_id: self.id(),
+                object_kind,
+                object_name: id.to_string(),
+                tier: self.default_tier(),
+                reason: format!(
+                    "{stmt_label} leaves SECURITY DEFINER routine '{}' without a safe pinned SET search_path",
+                    id
+                ),
+                recipe: self.recipe(),
+                dedup_key: None,
+                sql: None,
+            }];
+        }
+        Vec::new()
+    }
+}
+
+impl Rule for SecurityDefinerWithoutSearchPathRule {
+    fn id(&self) -> &'static str {
+        "security-definer-without-search-path"
+    }
+
+    fn default_tier(&self) -> ViolationTier {
+        ViolationTier::Tier2
+    }
+
+    fn recipe(&self) -> &'static str {
+        "Add SET search_path = pg_catalog, pg_temp (or an explicit safe schema list) to SECURITY DEFINER functions and procedures to prevent search_path privilege escalation."
+    }
+
+    fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
+        if context.result().is_noop() || context.result().is_conflict() {
+            return Vec::new();
+        }
+        match context.mutation() {
+            Mutation::CreateFunction(f) => {
+                if Self::has_security_definer(&f.options)
+                    && !Self::sets_safe_search_path(&f.options)
+                {
+                    return vec![Violation {
+                        source_range: None,
+                        rule_id: self.id(),
+                        object_kind: ObjectKind::Function,
+                        object_name: f.id.to_string(),
+                        tier: self.default_tier(),
+                        reason: format!(
+                            "SECURITY DEFINER routine '{}' does not pin a safe SET search_path, allowing callers to hijack unqualified object resolution",
+                            f.id
+                        ),
+                        recipe: self.recipe(),
+                        dedup_key: None,
+                        sql: None,
+                    }];
+                }
+            }
+            Mutation::CreateProcedure(p) => {
+                if Self::has_security_definer(&p.options)
+                    && !Self::sets_safe_search_path(&p.options)
+                {
+                    return vec![Violation {
+                        source_range: None,
+                        rule_id: self.id(),
+                        object_kind: ObjectKind::Procedure,
+                        object_name: p.id.to_string(),
+                        tier: self.default_tier(),
+                        reason: format!(
+                            "SECURITY DEFINER routine '{}' does not pin a safe SET search_path, allowing callers to hijack unqualified object resolution",
+                            p.id
+                        ),
+                        recipe: self.recipe(),
+                        dedup_key: None,
+                        sql: None,
+                    }];
+                }
+            }
+            Mutation::AlterFunction(f) => {
+                if let crate::_internal::analysis::facts::AlterFunctionAction::OptionsChange(
+                    options,
+                ) = &f.action
+                {
+                    return self.evaluate_alter_routine_options(
+                        context,
+                        &f.id,
+                        options,
+                        "ALTER FUNCTION",
+                        ObjectKind::Function,
+                    );
+                }
+            }
+            Mutation::AlterProcedure(p) => {
+                if let crate::_internal::analysis::facts::AlterFunctionAction::OptionsChange(
+                    options,
+                ) = &p.action
+                {
+                    return self.evaluate_alter_routine_options(
+                        context,
+                        &p.id,
+                        options,
+                        "ALTER PROCEDURE",
+                        ObjectKind::Procedure,
+                    );
+                }
+            }
+            Mutation::AlterRoutine(r) => {
+                if let crate::_internal::analysis::facts::AlterFunctionAction::OptionsChange(
+                    options,
+                ) = &r.action
+                {
+                    return self.evaluate_alter_routine_options(
+                        context,
+                        &r.id,
+                        options,
+                        "ALTER ROUTINE",
+                        ObjectKind::Function,
+                    );
+                }
+            }
+            _ => {}
+        }
+        Vec::new()
     }
 }

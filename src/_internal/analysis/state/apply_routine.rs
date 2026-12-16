@@ -621,6 +621,7 @@ impl AnalysisState {
                     name,
                     value,
                     from_current_or_default,
+                    ..
                 } => {
                     let key = name.to_ascii_lowercase();
                     if key == "transaction_timeout"
@@ -761,6 +762,7 @@ impl AnalysisState {
                     name,
                     value,
                     from_current_or_default,
+                    ..
                 } if name.eq_ignore_ascii_case("check_function_bodies") => {
                     if *from_current_or_default {
                         enabled = self.local.check_function_bodies.effective;
@@ -1035,48 +1037,51 @@ impl AnalysisState {
             }
         };
         let parameters = Self::routine_parameters(&function.params, function.return_type.as_ref());
-        self.local.functions.insert(
-            function.id.clone(),
-            FunctionOverlay::Present(FunctionState {
-                id: function.id.clone(),
-                internal_type_owner,
-                routine_kind,
-                arg_types: parameters
-                    .iter()
-                    .filter(|parameter| parameter.mode.is_input())
-                    .map(|parameter| parameter.ty.clone())
-                    .collect(),
-                arg_type_ids: parameters
-                    .iter()
-                    .filter(|parameter| parameter.mode.is_input())
-                    .map(|parameter| self.resolve_type_reference(&parameter.ty))
-                    .collect(),
-                return_type: Self::render_routine_return_type(function.return_type.as_ref()),
-                return_type_id: function.return_type.as_ref().and_then(|return_type| {
-                    match return_type {
-                        RetTypeFact::Scalar { ty, .. } => self.resolve_type_reference(ty),
-                        RetTypeFact::Table(_) => None,
-                    }
-                }),
-                returns_set: Self::routine_declares_setof(function.return_type.as_ref()),
-                parameters,
-                default_count: Self::routine_default_count(
-                    &function.params,
-                    function.return_type.as_ref(),
-                ),
-                volatility,
-                language,
-                security,
-                aggregate: None,
-                owner: existing_owner.unwrap_or_else(|| {
-                    self.local
-                        .current_role_known
-                        .then(|| ObjectId::new("", &self.local.current_role))
-                }),
-                dependent_extensions: std::collections::BTreeSet::new(),
-                support_function: support_functions.last().cloned(),
+        let session_search_path = self.local.search_path_template.join(", ");
+        let mut func_state = FunctionState {
+            id: function.id.clone(),
+            internal_type_owner,
+            routine_kind,
+            arg_types: parameters
+                .iter()
+                .filter(|parameter| parameter.mode.is_input())
+                .map(|parameter| parameter.ty.clone())
+                .collect(),
+            arg_type_ids: parameters
+                .iter()
+                .filter(|parameter| parameter.mode.is_input())
+                .map(|parameter| self.resolve_type_reference(&parameter.ty))
+                .collect(),
+            return_type: Self::render_routine_return_type(function.return_type.as_ref()),
+            return_type_id: function.return_type.as_ref().and_then(
+                |return_type| match return_type {
+                    RetTypeFact::Scalar { ty, .. } => self.resolve_type_reference(ty),
+                    RetTypeFact::Table(_) => None,
+                },
+            ),
+            returns_set: Self::routine_declares_setof(function.return_type.as_ref()),
+            parameters,
+            default_count: Self::routine_default_count(
+                &function.params,
+                function.return_type.as_ref(),
+            ),
+            volatility,
+            language,
+            security,
+            aggregate: None,
+            owner: existing_owner.unwrap_or_else(|| {
+                self.local
+                    .current_role_known
+                    .then(|| ObjectId::new("", &self.local.current_role))
             }),
-        );
+            dependent_extensions: std::collections::BTreeSet::new(),
+            support_function: support_functions.last().cloned(),
+            config: Vec::new(),
+        };
+        func_state.apply_config_options(&function.options, &session_search_path);
+        self.local
+            .functions
+            .insert(function.id.clone(), FunctionOverlay::Present(func_state));
         self.record_routine_body_dependencies(&function.id, &function.body_dependencies);
         for support_id in support_functions {
             self.local.graph.add_edge(DependencyEdge::new(
@@ -1152,6 +1157,7 @@ impl AnalysisState {
                         Err(result) => return result,
                     };
                 self.snapshot_function(&function.id);
+                let session_search_path = self.local.search_path_template.join(", ");
                 if let Some(FunctionOverlay::Present(existing)) =
                     self.local.functions.get_mut(&function.id)
                 {
@@ -1167,11 +1173,6 @@ impl AnalysisState {
                             FuncOptionFact::Language(language) => {
                                 existing.language = language.clone();
                             }
-                            // `SECURITY DEFINER` is stored so the state stays
-                            // faithful to the definition, but no rule reads it:
-                            // privilege escalation is a runtime property, not a
-                            // schema transition, so there is nothing to
-                            // conclude from it during analysis.
                             FuncOptionFact::Security(security) => {
                                 existing.security = match security {
                                     SecurityKind::Invoker => SecurityMode::Invoker,
@@ -1181,6 +1182,7 @@ impl AnalysisState {
                             _ => {}
                         }
                     }
+                    existing.apply_config_options(options, &session_search_path);
                 }
                 if options
                     .iter()
@@ -1318,11 +1320,65 @@ impl AnalysisState {
             .collect()
     }
 
+    fn function_call_arity_range<'a>(
+        &self,
+        fn_id: &'a ObjectId,
+    ) -> (&'a str, Option<(usize, Option<usize>)>) {
+        if let Some(FunctionOverlay::Present(fn_state)) = self.local.functions.get(fn_id) {
+            let max_args = fn_state.arg_types.len();
+            let has_variadic = fn_state
+                .parameters
+                .iter()
+                .any(|p| p.mode == crate::_internal::model::function::ParameterMode::Variadic);
+            let min_args = max_args.saturating_sub(fn_state.default_count as usize);
+            let bare = fn_id
+                .name
+                .split_once('(')
+                .map(|(n, _)| n)
+                .unwrap_or(fn_id.name.as_str());
+            return (
+                bare,
+                Some((min_args, if has_variadic { None } else { Some(max_args) })),
+            );
+        }
+        if let Some((name, rest)) = fn_id.name.split_once('(') {
+            let params = rest.strip_suffix(')').unwrap_or(rest).trim();
+            let arity = if params.is_empty() {
+                0
+            } else {
+                let mut count = 1usize;
+                let mut depth = 0usize;
+                for ch in params.chars() {
+                    match ch {
+                        '(' => depth += 1,
+                        ')' => depth = depth.saturating_sub(1),
+                        ',' if depth == 0 => count += 1,
+                        _ => {}
+                    }
+                }
+                count
+            };
+            (name, Some((arity, Some(arity))))
+        } else {
+            (fn_id.name.as_str(), None)
+        }
+    }
+
     /// Returns the first active index whose expression key or predicate invokes `fn_id`.
     pub(crate) fn index_depending_on_function(&self, fn_id: &ObjectId) -> Option<ObjectId> {
+        self.index_depending_on_function_checked(fn_id)
+            .map(|(id, _)| id)
+    }
+
+    /// Returns `(index_id, is_ambiguous_overload)` for the first active index whose
+    /// expression key or predicate invokes `fn_id`.
+    pub(crate) fn index_depending_on_function_checked(
+        &self,
+        fn_id: &ObjectId,
+    ) -> Option<(ObjectId, bool)> {
         use crate::_internal::model::index::{IndexKeyKind, IndexPredicate};
-        let bare_fn = fn_id.name.split('(').next().unwrap_or(&fn_id.name);
-        self.local.graph.edges().iter().find_map(|e| {
+        let (bare_fn, arity_range) = self.function_call_arity_range(fn_id);
+        let idx_id = self.local.graph.edges().iter().find_map(|e| {
             if !self.dependency_edge_is_current(e) {
                 return None;
             }
@@ -1330,13 +1386,13 @@ impl AnalysisState {
                 let in_keys = definition.keys.iter().any(|k| match &k.kind {
                     IndexKeyKind::Expression(Some(expr))
                     | IndexKeyKind::CatalogExpression(expr) => {
-                        expr.calls_function(&fn_id.schema, bare_fn)
+                        expr.calls_function_with_arity(&fn_id.schema, bare_fn, arity_range)
                     }
                     _ => false,
                 });
                 let in_pred = match &definition.predicate {
                     IndexPredicate::Parsed(expr) | IndexPredicate::Catalog(expr) => {
-                        expr.calls_function(&fn_id.schema, bare_fn)
+                        expr.calls_function_with_arity(&fn_id.schema, bare_fn, arity_range)
                     }
                     _ => false,
                 };
@@ -1345,7 +1401,31 @@ impl AnalysisState {
                 }
             }
             None
-        })
+        })?;
+        // Check if another active overload with the same schema and bare name also
+        // accepts calls in an overlapping arity range; if so, the expression-level
+        // dependency cannot be attributed solely to `fn_id` without argument types.
+        let ambiguous = self.local.functions.iter().any(|(other_id, overlay)| {
+            if other_id == fn_id
+                || other_id.schema != fn_id.schema
+                || !matches!(overlay, FunctionOverlay::Present(_))
+            {
+                return false;
+            }
+            let (other_bare, other_range) = self.function_call_arity_range(other_id);
+            if other_bare != bare_fn {
+                return false;
+            }
+            match (arity_range, other_range) {
+                (Some((min_a, max_a)), Some((min_b, max_b))) => {
+                    let a_hi = max_a.unwrap_or(usize::MAX);
+                    let b_hi = max_b.unwrap_or(usize::MAX);
+                    min_a <= b_hi && min_b <= a_hi
+                }
+                _ => true,
+            }
+        });
+        Some((idx_id, ambiguous))
     }
 
     /// Drop routines by identity, honoring dependencies and CASCADE.
@@ -1747,57 +1827,60 @@ impl AnalysisState {
         let procedure_declares_outputs = procedure_parameters
             .iter()
             .any(|parameter| parameter.mode.is_output());
-        self.local.functions.insert(
-            procedure.id.clone(),
-            FunctionOverlay::Present(FunctionState {
-                id: procedure.id.clone(),
-                // PostgreSQL only auto-creates range constructors, never a
-                // procedure or aggregate, so neither can be type-owned.
-                internal_type_owner: None,
-                routine_kind: RoutineKind::Procedure,
-                arg_types: procedure_parameters
-                    .iter()
-                    .filter(|parameter| parameter.mode.is_input())
-                    .map(|parameter| parameter.ty.clone())
-                    .collect(),
-                arg_type_ids: procedure_parameters
-                    .iter()
-                    .filter(|parameter| parameter.mode.is_input())
-                    .map(|parameter| self.resolve_type_reference(&parameter.ty))
-                    .collect(),
-                // `prorettype` is `void` unless the procedure declares output
-                // parameters, which PostgreSQL records as `record`.
-                return_type: if procedure_declares_outputs {
-                    "record"
-                } else {
-                    "void"
-                }
-                .to_string(),
-                return_type_id: None,
-                returns_set: false,
-                parameters: procedure_parameters,
-                default_count: Self::routine_default_count(&procedure.params, None),
-                volatility,
-                language,
-                security,
-                aggregate: None,
-                owner: self
-                    .local
-                    .functions
-                    .get(&procedure.id)
-                    .and_then(|overlay| match overlay {
-                        FunctionOverlay::Present(existing) => Some(existing.owner.clone()),
-                        FunctionOverlay::Dropped => None,
-                    })
-                    .unwrap_or_else(|| {
-                        self.local
-                            .current_role_known
-                            .then(|| ObjectId::new("", &self.local.current_role))
-                    }),
-                dependent_extensions: std::collections::BTreeSet::new(),
-                support_function: None,
-            }),
-        );
+        let session_search_path = self.local.search_path_template.join(", ");
+        let mut proc_state = FunctionState {
+            id: procedure.id.clone(),
+            // PostgreSQL only auto-creates range constructors, never a
+            // procedure or aggregate, so neither can be type-owned.
+            internal_type_owner: None,
+            routine_kind: RoutineKind::Procedure,
+            arg_types: procedure_parameters
+                .iter()
+                .filter(|parameter| parameter.mode.is_input())
+                .map(|parameter| parameter.ty.clone())
+                .collect(),
+            arg_type_ids: procedure_parameters
+                .iter()
+                .filter(|parameter| parameter.mode.is_input())
+                .map(|parameter| self.resolve_type_reference(&parameter.ty))
+                .collect(),
+            // `prorettype` is `void` unless the procedure declares output
+            // parameters, which PostgreSQL records as `record`.
+            return_type: if procedure_declares_outputs {
+                "record"
+            } else {
+                "void"
+            }
+            .to_string(),
+            return_type_id: None,
+            returns_set: false,
+            parameters: procedure_parameters,
+            default_count: Self::routine_default_count(&procedure.params, None),
+            volatility,
+            language,
+            security,
+            aggregate: None,
+            owner: self
+                .local
+                .functions
+                .get(&procedure.id)
+                .and_then(|overlay| match overlay {
+                    FunctionOverlay::Present(existing) => Some(existing.owner.clone()),
+                    FunctionOverlay::Dropped => None,
+                })
+                .unwrap_or_else(|| {
+                    self.local
+                        .current_role_known
+                        .then(|| ObjectId::new("", &self.local.current_role))
+                }),
+            dependent_extensions: std::collections::BTreeSet::new(),
+            support_function: None,
+            config: Vec::new(),
+        };
+        proc_state.apply_config_options(&procedure.options, &session_search_path);
+        self.local
+            .functions
+            .insert(procedure.id.clone(), FunctionOverlay::Present(proc_state));
         self.record_routine_body_dependencies(&procedure.id, &procedure.body_dependencies);
         MutationResult::Applied
     }
@@ -1867,6 +1950,7 @@ impl AnalysisState {
                     return result;
                 }
                 self.snapshot_function(&procedure.id);
+                let session_search_path = self.local.search_path_template.join(", ");
                 if let Some(FunctionOverlay::Present(existing)) =
                     self.local.functions.get_mut(&procedure.id)
                 {
@@ -1884,6 +1968,7 @@ impl AnalysisState {
                             _ => {}
                         }
                     }
+                    existing.apply_config_options(options, &session_search_path);
                 }
                 if options.iter().any(Self::function_option_unmodeled) {
                     self.taint(EvidenceCode::UnsupportedSemantics, EvidenceScope::Chain);

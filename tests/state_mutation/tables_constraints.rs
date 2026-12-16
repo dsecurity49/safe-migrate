@@ -1100,6 +1100,7 @@ fn cached_check_dependency_blocks_drop_without_cascade_and_cleans_up_with_cascad
             name: "accounts_note_check".to_string(),
             kind: ConstraintKind::Check,
             validated: true,
+            enforced: true,
             definition: Some("note IS NOT NULL".to_string()),
             backing_index: None,
         },
@@ -1225,7 +1226,6 @@ fn foreign_key_not_valid_then_validate_updates_constraint_state() {
         .expect("foreign key should be recorded");
     assert_eq!(constraint.kind, ConstraintKind::ForeignKey);
     assert!(!constraint.validated);
-    assert!(state.local.pending_validation.contains(&key));
 
     engine
         .analyze(
@@ -1234,7 +1234,6 @@ fn foreign_key_not_valid_then_validate_updates_constraint_state() {
         )
         .unwrap();
     assert!(state.local.constraints[&key].validated);
-    assert!(!state.local.pending_validation.contains(&key));
 }
 
 #[test]

@@ -156,12 +156,12 @@ fn cipher_from_environment() -> Result<XChaCha20Poly1305> {
             CACHE_KEY_ENV
         )
     })?);
-    let key = Zeroizing::new(decode_hex_key(raw_key.trim())?);
+    let key = decode_hex_key(raw_key.trim())?;
     XChaCha20Poly1305::new_from_slice(key.as_ref())
         .map_err(|_| anyhow!("{} must contain exactly 32 key bytes", CACHE_KEY_ENV))
 }
 
-pub(crate) fn decode_hex_key(input: &str) -> Result<[u8; 32]> {
+pub(crate) fn decode_hex_key(input: &str) -> Result<Zeroizing<[u8; 32]>> {
     if input.len() != 64 {
         bail!("Cache encryption key must be exactly 64 hexadecimal characters");
     }
@@ -173,7 +173,7 @@ pub(crate) fn decode_hex_key(input: &str) -> Result<[u8; 32]> {
         let low = hex_nibble(input.as_bytes()[offset + 1])?;
         *byte = (high << 4) | low;
     }
-    Ok(*key)
+    Ok(key)
 }
 
 fn hex_nibble(byte: u8) -> Result<u8> {

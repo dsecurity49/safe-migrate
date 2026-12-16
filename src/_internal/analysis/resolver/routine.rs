@@ -43,6 +43,7 @@ impl Resolver {
                     name,
                     value,
                     from_current_or_default,
+                    ..
                 } if name.eq_ignore_ascii_case("search_path") => {
                     let st = modified.get_or_insert_with(|| state.clone());
                     if *from_current_or_default {
@@ -222,7 +223,12 @@ impl Resolver {
         state: &AnalysisState,
     ) -> Mutation {
         Mutation::AlterAggregate(AlterAggregateMutation {
-            id: Self::resolve_routine_lookup_name(&fact.name, &fact.params, state),
+            id: Self::resolve_routine_lookup_name_filtered(
+                &fact.name,
+                &fact.params,
+                state,
+                |kind| kind == crate::_internal::model::function::RoutineKind::Aggregate,
+            ),
             action: fact.action.clone(),
         })
     }
@@ -233,7 +239,9 @@ impl Resolver {
         state: &AnalysisState,
     ) -> Mutation {
         Mutation::DropAggregate(DropAggregateMutation {
-            signatures: Self::normalize_signatures(&fact.signatures, state),
+            signatures: Self::normalize_signatures_filtered(&fact.signatures, state, |kind| {
+                kind == crate::_internal::model::function::RoutineKind::Aggregate
+            }),
             if_exists: fact.if_exists,
             cascade: fact.cascade,
         })

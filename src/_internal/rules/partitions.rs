@@ -40,8 +40,16 @@ impl Rule for PartitionLockRule {
             AlterTableActionMutation::AttachPartition { child, .. } => {
                 self.evaluate_attach(context, alter, child)
             }
-            AlterTableActionMutation::DetachPartition { .. } => {
-                self.evaluate_detach(context, alter)
+            AlterTableActionMutation::DetachPartition { mode, .. } => {
+                if matches!(
+                    mode,
+                    crate::_internal::analysis::facts::DetachPartitionMode::Concurrently
+                        | crate::_internal::analysis::facts::DetachPartitionMode::Finalize
+                ) {
+                    Vec::new()
+                } else {
+                    self.evaluate_detach(context, alter)
+                }
             }
             _ => Vec::new(),
         }
@@ -86,8 +94,10 @@ impl PartitionLockRule {
             return Vec::new();
         }
         let mut violations = Vec::new();
-        let tier = self.tier_for(context, total, is_hash_partitioned);
-        if tier == ViolationTier::Tier3 {
+        let mut tier = self.tier_for(context, total, is_hash_partitioned);
+        if total > 0 && tier == ViolationTier::Tier3 {
+            tier = ViolationTier::Tier2;
+        } else if tier == ViolationTier::Tier3 {
             return violations;
         }
         let reason = format!(
@@ -134,11 +144,14 @@ impl PartitionLockRule {
             return Vec::new();
         }
 
-        let mut total = 0u64;
+        let mut child_total = 0u64;
+        let mut default_total = 0u64;
         let mut sources = Vec::new();
         let mut stale_leaves = Vec::new();
-        if !Self::child_has_validated_partition_bound_check(context, parent, child)
-            && accumulate_scan_rows(context, child, &mut total, &mut stale_leaves)
+        let child_lacks_check =
+            !Self::child_has_validated_partition_bound_check(context, parent, child);
+        if child_lacks_check
+            && accumulate_scan_rows(context, child, &mut child_total, &mut stale_leaves)
         {
             sources.push(format!("partition {child}"));
         }
@@ -146,10 +159,11 @@ impl PartitionLockRule {
             if &default == child {
                 continue;
             }
-            if accumulate_scan_rows(context, &default, &mut total, &mut stale_leaves) {
+            if accumulate_scan_rows(context, &default, &mut default_total, &mut stale_leaves) {
                 sources.push(format!("default partition {default}"));
             }
         }
+        let total = child_total.saturating_add(default_total);
         if sources.is_empty() {
             return Vec::new();
         }
@@ -165,7 +179,17 @@ impl PartitionLockRule {
             ));
         }
 
-        let tier = self.tier_for(context, total, is_hash_partitioned);
+        let mut tier = self.tier_for(context, total, is_hash_partitioned);
+        let child_is_brand_new_empty = context
+            .pre_state()
+            .relations
+            .get(child)
+            .is_some_and(|r| r.generation > 0 && r.estimated_rows == Some(0));
+        let promotes_child = child_lacks_check && !child_is_brand_new_empty && child_total > 0;
+        let promotes_default = default_total > 0;
+        if (promotes_child || promotes_default) && tier == ViolationTier::Tier3 {
+            tier = ViolationTier::Tier2;
+        }
         if tier == ViolationTier::Tier3 {
             return violations;
         }
@@ -232,7 +256,7 @@ impl PartitionLockRule {
         };
         let Some(raw_clauses) = context
             .state()
-            .synthesize_partition_check_clauses(strategy, bound, &keys, child_rel)
+            .synthesize_partition_check_clauses_for_implication(strategy, bound, &keys, child_rel)
         else {
             return false;
         };
@@ -260,13 +284,11 @@ impl PartitionLockRule {
                 Self::collect_normalized_conjuncts(&ir, &mut proven_conjuncts);
             }
         }
-        if proven_conjuncts.is_empty() {
-            return false;
-        }
         required_clauses.iter().all(|req| {
-            proven_conjuncts
-                .iter()
-                .any(|prov| Self::expr_ir_implies_bound(prov, req))
+            Self::column_not_null_implies(child_rel, req)
+                || proven_conjuncts
+                    .iter()
+                    .any(|prov| Self::expr_ir_implies_bound(context.state(), child_rel, prov, req))
         })
     }
 
@@ -309,7 +331,83 @@ impl PartitionLockRule {
         }
     }
 
+    fn extract_not_null_target(
+        expr: &crate::_internal::analysis::expr_ir::ExprIr,
+    ) -> Option<&crate::_internal::analysis::expr_ir::ExprIr> {
+        use crate::_internal::analysis::expr_ir::ExprIr;
+        match expr {
+            ExprIr::FunctionCall { name, args } if name == "<notnull>" && args.len() == 1 => {
+                Some(&args[0])
+            }
+            ExprIr::UnaryOp { op, expr } if op.eq_ignore_ascii_case("IS NOT NULL") => {
+                Some(expr.as_ref())
+            }
+            ExprIr::BinaryOp { left, op, right }
+                if op.eq_ignore_ascii_case("IS NOT")
+                    && matches!(
+                        right.as_ref(),
+                        ExprIr::Literal(lit) if lit.trim().eq_ignore_ascii_case("NULL")
+                    ) =>
+            {
+                Some(left.as_ref())
+            }
+            _ => None,
+        }
+    }
+
+    fn column_not_null_implies(
+        child_rel: &crate::_internal::model::relation::RelationState,
+        required: &crate::_internal::analysis::expr_ir::ExprIr,
+    ) -> bool {
+        let req_norm = Self::strip_expr_ir_casts(required);
+        if let Some(crate::_internal::analysis::expr_ir::ExprIr::ColumnRef(col)) =
+            Self::extract_not_null_target(&req_norm)
+        {
+            let tail = col.rsplit('.').next().unwrap_or(col);
+            return child_rel.get_column(tail).is_some_and(|c| !c.is_nullable);
+        }
+        false
+    }
+
+    fn extract_comparison_parts(
+        expr: &crate::_internal::analysis::expr_ir::ExprIr,
+    ) -> Option<(
+        &crate::_internal::analysis::expr_ir::ExprIr,
+        &'static str,
+        &str,
+    )> {
+        use crate::_internal::analysis::expr_ir::ExprIr;
+        let ExprIr::BinaryOp { left, op, right } = expr else {
+            return None;
+        };
+        if let ExprIr::Literal(lit) = right.as_ref() {
+            let norm = match op.as_str() {
+                "=" => "=",
+                "<" => "<",
+                "<=" => "<=",
+                ">" => ">",
+                ">=" => ">=",
+                _ => return None,
+            };
+            return Some((left.as_ref(), norm, lit.as_str()));
+        }
+        if let ExprIr::Literal(lit) = left.as_ref() {
+            let flipped = match op.as_str() {
+                "=" => "=",
+                "<" => ">",
+                "<=" => ">=",
+                ">" => "<",
+                ">=" => "<=",
+                _ => return None,
+            };
+            return Some((right.as_ref(), flipped, lit.as_str()));
+        }
+        None
+    }
+
     fn expr_ir_implies_bound(
+        state: &crate::_internal::analysis::state::AnalysisState,
+        child_rel: &crate::_internal::model::relation::RelationState,
         proven: &crate::_internal::analysis::expr_ir::ExprIr,
         required: &crate::_internal::analysis::expr_ir::ExprIr,
     ) -> bool {
@@ -317,23 +415,75 @@ impl PartitionLockRule {
         if *proven == req_norm {
             return true;
         }
-        if let crate::_internal::analysis::expr_ir::ExprIr::FunctionCall { name, args } = &req_norm
-            && name == "<notnull>"
-            && args.len() == 1
-            && let crate::_internal::analysis::expr_ir::ExprIr::BinaryOp { left, op, right } =
-                proven
-            && matches!(op.as_str(), "=" | "<" | "<=" | ">" | ">=" | "IS NOT")
+        // Note: SQL CHECK constraints treat UNKNOWN (NULL comparisons like `k >= 0`) as
+        // satisfied, so only an explicit `IS NOT NULL` proves non-nullability.
+        if let (Some((p_lhs, p_op, p_lit)), Some((r_lhs, r_op, r_lit))) = (
+            Self::extract_comparison_parts(proven),
+            Self::extract_comparison_parts(&req_norm),
+        ) && p_lhs == r_lhs
         {
-            return (**left == args[0]
-                && matches!(
-                    **right,
-                    crate::_internal::analysis::expr_ir::ExprIr::Literal(_)
-                ))
-                || (**right == args[0]
-                    && matches!(
-                        **left,
-                        crate::_internal::analysis::expr_ir::ExprIr::Literal(_)
-                    ));
+            // Determine the partition key's SQL type before applying temporal ordering so
+            // text columns are never compared as timestamps and timestamptz vs naive
+            // timestamp semantics are respected.
+            let col_type_low =
+                if let crate::_internal::analysis::expr_ir::ExprIr::ColumnRef(col) = p_lhs {
+                    child_rel
+                        .get_column(col)
+                        .and_then(|c| c.data_type.as_deref())
+                        .map(|dt| dt.trim().to_ascii_lowercase())
+                } else {
+                    None
+                };
+            let is_timestamptz = col_type_low.as_deref().is_some_and(|dt| {
+                dt.contains("timestamp with time zone") || dt.contains("timestamptz")
+            });
+            let is_naive_temporal = !is_timestamptz
+                && col_type_low.as_deref().is_some_and(|dt| {
+                    dt == "date"
+                        || dt.starts_with("timestamp")
+                        || dt.contains("timestamp without time zone")
+                });
+            let ord = if is_timestamptz {
+                let require_tz = !state.effective_timezone_is_utc();
+                match (
+                    crate::_internal::rules::temporal::parse_pg_temporal_utc_micros(
+                        p_lit, require_tz,
+                    ),
+                    crate::_internal::rules::temporal::parse_pg_temporal_utc_micros(
+                        r_lit, require_tz,
+                    ),
+                ) {
+                    (Some(pt), Some(rt)) => Some(pt.cmp(&rt)),
+                    _ => None,
+                }
+            } else if is_naive_temporal {
+                match (
+                    crate::_internal::rules::temporal::parse_pg_naive_timestamp_micros(p_lit),
+                    crate::_internal::rules::temporal::parse_pg_naive_timestamp_micros(r_lit),
+                ) {
+                    (Some(pt), Some(rt)) => Some(pt.cmp(&rt)),
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            if let Some(ord) = ord {
+                use std::cmp::Ordering;
+                return match (p_op, r_op) {
+                    (">=", ">=") => ord != Ordering::Less,
+                    (">", ">=") | (">", ">") => ord != Ordering::Less,
+                    (">=", ">") => ord == Ordering::Greater,
+                    ("<=", "<=") => ord != Ordering::Greater,
+                    ("<", "<=") | ("<", "<") => ord != Ordering::Greater,
+                    ("<=", "<") => ord == Ordering::Less,
+                    ("=", "=") => ord == Ordering::Equal,
+                    ("=", ">=") => ord != Ordering::Less,
+                    ("=", ">") => ord == Ordering::Greater,
+                    ("=", "<=") => ord != Ordering::Greater,
+                    ("=", "<") => ord == Ordering::Less,
+                    _ => false,
+                };
+            }
         }
         false
     }
@@ -537,16 +687,8 @@ impl Rule for PartitionStrategyMismatchRule {
                         .to_string()
                 };
                 let parent_kind = normalized(&parent_type);
-                let child_kind = context
-                    .pre_state()
-                    .relations
-                    .get(child)
-                    .and_then(|rel| rel.partition_type.as_deref())
-                    .map(normalized);
                 let bound_kind = strategy.as_deref().map(normalized);
-                let mismatch_kind = child_kind
-                    .filter(|kind| kind != &parent_kind)
-                    .or_else(|| bound_kind.filter(|kind| kind != &parent_kind));
+                let mismatch_kind = bound_kind.filter(|kind| kind != &parent_kind);
 
                 if let Some(part_type) = mismatch_kind {
                     violations.push(Violation {

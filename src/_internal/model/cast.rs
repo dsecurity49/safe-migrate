@@ -23,18 +23,11 @@ pub(crate) struct CastEntry {
 }
 
 /// Casts among built-in and user-defined types, keyed by canonical type spelling.
-///
-/// The base `DbCache` V12 payload serializes `implicit` so `12.0` caches decode
-/// unchanged, while `DbCacheVersioned::V12_1` persists the full typed `entries`
-/// map inside `CacheExtensionV12_1` without string-packing.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct CastCatalogue {
     implicit: BTreeMap<String, BTreeSet<String>>,
-    #[serde(skip)]
     entries: BTreeMap<(String, String), CastEntry>,
-    #[serde(skip)]
     cast_dependencies: BTreeMap<(String, String), Vec<(String, String)>>,
-    #[serde(skip)]
     full_coverage: bool,
 }
 
@@ -71,67 +64,20 @@ impl CastCatalogue {
         self.entries.values().cloned().collect()
     }
 
-    /// True when the catalogue carries the full `pg_cast` entry map (from a
-    /// V12.1+ cache or the static fallback), rather than a legacy V12.0 cache
-    /// that recorded only `implicit` casts.
+    pub(crate) fn clear_cast_dependencies(&mut self) {
+        self.cast_dependencies.clear();
+    }
+
+    /// True when the catalogue carries the full `pg_cast` entry map rather than
+    /// an implicit-only subset.
     pub(crate) fn has_full_cast_coverage(&self) -> bool {
         self.full_coverage
     }
 
+    #[cfg(test)]
     pub(crate) fn clear_full_cast_coverage(&mut self) {
         self.full_coverage = false;
         self.entries.clear();
-    }
-
-    pub(crate) fn hydrate_extension_entries(&mut self, entries: Vec<CastEntry>) {
-        self.entries.clear();
-        self.full_coverage = true;
-        for entry in entries {
-            self.insert_cast(entry);
-        }
-    }
-
-    /// Validate that V12.1 extension entries agree with the base `implicit` map
-    /// before hydrating them into the catalogue.
-    pub(crate) fn validate_and_hydrate_extension_entries(
-        &mut self,
-        entries: Vec<CastEntry>,
-    ) -> Result<(), String> {
-        let mut derived_implicit: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-        let mut seen_pairs = BTreeSet::new();
-        for entry in &entries {
-            if entry.source.trim().is_empty() || entry.target.trim().is_empty() {
-                return Err("cast cache entry contains an empty source or target type".to_string());
-            }
-            if !seen_pairs.insert((entry.source.clone(), entry.target.clone())) {
-                return Err(format!(
-                    "cast cache extension contains duplicate cast ({} AS {})",
-                    entry.source, entry.target
-                ));
-            }
-            if let CastEntryMethod::WithFunction(Some(func_id)) = &entry.method
-                && (func_id.schema.is_empty() || func_id.name.is_empty() || func_id.inferred_schema)
-            {
-                return Err(format!(
-                    "cast cache entry ({} AS {}) has invalid cast function identity '{}'",
-                    entry.source, entry.target, func_id
-                ));
-            }
-            if entry.context == CastContextFact::Implicit {
-                derived_implicit
-                    .entry(entry.source.clone())
-                    .or_default()
-                    .insert(entry.target.clone());
-            }
-        }
-        if derived_implicit != self.implicit {
-            return Err(
-                "cache V12.1 cast extension disagrees with base implicit cast catalogue"
-                    .to_string(),
-            );
-        }
-        self.hydrate_extension_entries(entries);
-        Ok(())
     }
 
     /// Validates that all cast entries in the catalogue have non-empty type identities and consistent implicit/assignment sets.
@@ -148,28 +94,34 @@ impl CastCatalogue {
                 ));
             }
         }
-        if self.full_coverage {
-            let mut derived_implicit: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-            for ((src, dst), entry) in &self.entries {
-                if src.trim().is_empty()
-                    || dst.trim().is_empty()
-                    || src != &entry.source
-                    || dst != &entry.target
-                {
-                    return Err("cast cache contains an inconsistent full-coverage entry".into());
-                }
-                if entry.context == CastContextFact::Implicit {
-                    derived_implicit
-                        .entry(entry.source.clone())
-                        .or_default()
-                        .insert(entry.target.clone());
-                }
+        let mut derived_implicit: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for ((src, dst), entry) in &self.entries {
+            if src.trim().is_empty()
+                || dst.trim().is_empty()
+                || src != &entry.source
+                || dst != &entry.target
+            {
+                return Err("cast cache contains an inconsistent entry".into());
             }
-            if derived_implicit != self.implicit {
-                return Err(
-                    "cast cache full-coverage entries disagree with base implicit casts".into(),
-                );
+            if let CastEntryMethod::WithFunction(Some(func_id)) = &entry.method
+                && (func_id.schema.is_empty() || func_id.name.is_empty() || func_id.inferred_schema)
+            {
+                return Err(format!(
+                    "cast cache entry ({} AS {}) has invalid cast function identity '{}'",
+                    entry.source, entry.target, func_id
+                ));
             }
+            if entry.context == CastContextFact::Implicit {
+                derived_implicit
+                    .entry(entry.source.clone())
+                    .or_default()
+                    .insert(entry.target.clone());
+            }
+        }
+        if self.full_coverage && derived_implicit != self.implicit {
+            return Err(
+                "cast cache full-coverage entries disagree with base implicit casts".into(),
+            );
         }
         Ok(())
     }

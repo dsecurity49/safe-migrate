@@ -52,6 +52,19 @@ fn every_legacy_cache_variant_is_rejected_generically() {
         (DbCacheVersioned::V2, 2),
         (DbCacheVersioned::V3, 3),
         (DbCacheVersioned::V4, 4),
+        (DbCacheVersioned::V5, 5),
+        (DbCacheVersioned::V6, 6),
+        (DbCacheVersioned::V7, 7),
+        (DbCacheVersioned::V8, 8),
+        (DbCacheVersioned::V9, 9),
+        (DbCacheVersioned::V10, 10),
+        (DbCacheVersioned::V11, 11),
+        (DbCacheVersioned::V12, 12),
+        (DbCacheVersioned::V12_1, 12),
+        (DbCacheVersioned::V12_2, 12),
+        (DbCacheVersioned::V12_3, 12),
+        (DbCacheVersioned::V12_4, 12),
+        (DbCacheVersioned::V12_5, 12),
     ] {
         assert_eq!(versioned.format_version(), expected_version);
         assert_eq!(
@@ -59,33 +72,23 @@ fn every_legacy_cache_variant_is_rejected_generically() {
             "This cache format is unsupported. Run `safe-migrate sync` to rebuild it."
         );
     }
-    let v5 = DbCacheVersioned::V5(Box::default());
-    assert_eq!(v5.format_version(), 5);
-    assert_eq!(
-        v5.into_cache().unwrap_err(),
-        "This cache format is unsupported. Run `safe-migrate sync` to rebuild it."
-    );
-    let v6 = DbCacheVersioned::V6(Box::default());
-    assert_eq!(v6.format_version(), 6);
-    assert_eq!(
-        v6.into_cache().unwrap_err(),
-        "This cache format is unsupported. Run `safe-migrate sync` to rebuild it."
-    );
 }
 
 #[test]
-fn current_cache_format_is_v12() {
-    assert_eq!(CACHE_FORMAT_VERSION, 12);
-    assert_eq!(DbCacheVersioned::V12(Box::default()).format_version(), 12);
-    assert_eq!(CACHE_MAGIC, b"SMCACHE12");
+fn current_cache_format_is_v13() {
+    assert_eq!(CACHE_FORMAT_VERSION, 13);
+    assert_eq!(DbCacheVersioned::V13(Box::default()).format_version(), 13);
+    assert_eq!(DbCacheVersioned::V13(Box::default()).minor_version(), 0);
+    assert_eq!(CACHE_MAGIC, b"SMCACHE13");
 }
 
 #[test]
 fn legacy_cache_versions_are_rejected_before_validation() {
-    assert!(DbCacheVersioned::V9(Box::default()).into_cache().is_err());
-    let v11 = DbCacheVersioned::V11(Box::default());
-    assert_eq!(v11.format_version(), 11);
-    assert!(v11.into_cache().is_err());
+    assert!(DbCacheVersioned::V9.into_cache().is_err());
+    assert_eq!(DbCacheVersioned::V11.format_version(), 11);
+    assert!(DbCacheVersioned::V11.into_cache().is_err());
+    assert_eq!(DbCacheVersioned::V12_5.format_version(), 12);
+    assert!(DbCacheVersioned::V12_5.into_cache().is_err());
     assert!(DbCacheVersioned::V1.into_cache().is_err());
 }
 
@@ -260,9 +263,7 @@ fn current_cache_rejects_mismatched_embedded_identity() {
         },
     );
 
-    let error = DbCacheVersioned::V12(Box::new(cache))
-        .into_cache()
-        .unwrap_err();
+    let error = DbCacheVersioned::current(cache).into_cache().unwrap_err();
     assert!(error.contains("schema cache key 'app'"));
 }
 
@@ -271,9 +272,7 @@ fn current_cache_rejects_mismatched_schema_coverage() {
     let mut cache = synced_cache();
     cache.metadata.schemas = Some(vec!["app".to_string()]);
 
-    let error = DbCacheVersioned::V12(Box::new(cache))
-        .into_cache()
-        .unwrap_err();
+    let error = DbCacheVersioned::current(cache).into_cache().unwrap_err();
     assert!(error.contains("schema coverage disagrees"));
 }
 
@@ -329,6 +328,7 @@ fn current_cache_rejects_invalid_foreign_key_column_identity() {
         name: "child_parent_id_fkey".to_string(),
         kind: crate::_internal::model::constraint::ConstraintKind::ForeignKey,
         validated: true,
+        enforced: true,
         definition: None,
         backing_index: None,
     });
@@ -359,6 +359,7 @@ fn current_cache_rejects_repeated_foreign_key_columns() {
         name: "child_parent_fkey".to_string(),
         kind: ConstraintKind::ForeignKey,
         validated: true,
+        enforced: true,
         definition: None,
         backing_index: None,
     });
@@ -389,6 +390,7 @@ fn current_cache_rejects_incomplete_foreign_key_operator_evidence() {
         name: "child_parent_fkey".into(),
         kind: ConstraintKind::ForeignKey,
         validated: true,
+        enforced: true,
         definition: None,
         backing_index: None,
     });
@@ -417,6 +419,7 @@ fn current_cache_accepts_a_valid_primary_key_record() {
         name: "parent_pkey".to_string(),
         kind: ConstraintKind::PrimaryKey,
         validated: true,
+        enforced: true,
         definition: None,
         backing_index: None,
     });
@@ -461,6 +464,7 @@ fn current_cache_accepts_non_unique_exclusion_backing_index() {
         name: "ranges_excl_constraint".to_string(),
         kind: ConstraintKind::Exclusion,
         validated: true,
+        enforced: true,
         definition: None,
         backing_index: Some(index_id),
     });
@@ -808,9 +812,7 @@ fn current_cache_rejects_malformed_publication_scope_metadata() {
         },
     );
 
-    let error = DbCacheVersioned::V12(Box::new(cache))
-        .into_cache()
-        .unwrap_err();
+    let error = DbCacheVersioned::current(cache).into_cache().unwrap_err();
     assert!(error.contains("empty or duplicate table column"));
 }
 
@@ -844,9 +846,7 @@ fn current_cache_rejects_subscription_owner_outside_role_catalog() {
         },
     );
 
-    let error = DbCacheVersioned::V12(Box::new(cache))
-        .into_cache()
-        .unwrap_err();
+    let error = DbCacheVersioned::current(cache).into_cache().unwrap_err();
     assert!(error.contains("owner 'missing_owner' is absent"));
 }
 
@@ -967,6 +967,7 @@ fn current_cache_rejects_repeated_constraint_key_columns() {
         name: "entries_key".to_string(),
         kind: ConstraintKind::Unique,
         validated: true,
+        enforced: true,
         definition: None,
         backing_index: None,
     });
@@ -1073,6 +1074,7 @@ fn current_cache_rejects_constraint_dependency_on_a_missing_column() {
             name: "entries_check".to_string(),
             kind: crate::_internal::model::constraint::ConstraintKind::Check,
             validated: true,
+            enforced: true,
             definition: Some("id > 0".to_string()),
             backing_index: None,
         });
@@ -1171,9 +1173,7 @@ fn current_cache_rejects_dangling_index_relationship() {
         is_immediate: true,
     });
 
-    let error = DbCacheVersioned::V12(Box::new(cache))
-        .into_cache()
-        .unwrap_err();
+    let error = DbCacheVersioned::current(cache).into_cache().unwrap_err();
     assert!(error.contains("references missing relation 'public.items'"));
 }
 
@@ -1203,9 +1203,7 @@ fn current_cache_rejects_index_in_a_different_schema_than_relation() {
         is_immediate: true,
     });
 
-    let error = DbCacheVersioned::V12(Box::new(cache))
-        .into_cache()
-        .unwrap_err();
+    let error = DbCacheVersioned::current(cache).into_cache().unwrap_err();
     assert!(error.contains("must be in the same schema as indexed relation"));
 }
 
@@ -1237,9 +1235,7 @@ fn current_cache_rejects_index_colliding_with_relation_namespace_object() {
         is_immediate: true,
     });
 
-    let error = DbCacheVersioned::V12(Box::new(cache))
-        .into_cache()
-        .unwrap_err();
+    let error = DbCacheVersioned::current(cache).into_cache().unwrap_err();
     assert!(error.contains("collides with another relation-namespace object"));
 }
 
@@ -1264,9 +1260,7 @@ fn current_cache_rejects_sequence_colliding_with_relation_namespace_object() {
         },
     );
 
-    let error = DbCacheVersioned::V12(Box::new(cache))
-        .into_cache()
-        .unwrap_err();
+    let error = DbCacheVersioned::current(cache).into_cache().unwrap_err();
     assert!(error.contains("collides with another relation-namespace object"));
 }
 
@@ -1282,11 +1276,11 @@ fn current_cache_rejects_trigger_in_a_different_schema_than_table() {
         row_level: true,
         parent_trigger_id: None,
         enabled_mode: TriggerEnableMode::Origin,
+        update_of_columns: Vec::new(),
+        when_columns: Vec::new(),
     });
 
-    let error = DbCacheVersioned::V12(Box::new(cache))
-        .into_cache()
-        .unwrap_err();
+    let error = DbCacheVersioned::current(cache).into_cache().unwrap_err();
     assert!(error.contains("must be in the same schema as trigger table"));
 }
 
@@ -1346,9 +1340,7 @@ fn current_cache_validates_stable_direct_inheritance() {
     );
 
     cache.inheritances[0].detach_pending = true;
-    let error = DbCacheVersioned::V12(Box::new(cache))
-        .into_cache()
-        .unwrap_err();
+    let error = DbCacheVersioned::current(cache).into_cache().unwrap_err();
     assert!(error.contains("pending detach requires"));
 }
 
@@ -1632,66 +1624,23 @@ fn v12_0_and_v12_1_caches_coexist_under_major_v12_while_older_versions_fail() {
 
     let config = bincode::config::standard().with_variable_int_encoding();
 
-    // 1. V12.0 cache (legacy 12.0 layout without CacheExtensionV12_1) still decodes and validates!
-    let v12_0 = DbCacheVersioned::V12(Box::new(cache.clone()));
-    assert_eq!(v12_0.format_version(), 12);
-    assert_eq!(v12_0.minor_version(), 0);
-    let bytes_12_0 = bincode::serde::encode_to_vec(&v12_0, config).unwrap();
-    let decoded_12_0: DbCacheVersioned = bincode::serde::decode_from_slice(&bytes_12_0, config)
+    // V13 preserves full typed CastEntry records natively in CastCatalogue.
+    let v13 = DbCacheVersioned::current(cache);
+    assert_eq!(v13.format_version(), 13);
+    assert_eq!(v13.minor_version(), 0);
+    let bytes_13 = bincode::serde::encode_to_vec(&v13, config).unwrap();
+    let decoded_13: DbCacheVersioned = bincode::serde::decode_from_slice(&bytes_13, config)
         .unwrap()
         .0;
-    assert_eq!(decoded_12_0.format_version(), 12);
-    assert_eq!(decoded_12_0.minor_version(), 0);
-    let hydrated_12_0 = decoded_12_0
-        .into_cache()
-        .expect("V12.0 must remain supported");
-    let casts_12_0 = hydrated_12_0.casts.as_ref().unwrap();
-    assert!(casts_12_0.coerces_implicitly("smallint", "integer"));
-    assert!(
-        !casts_12_0.has_full_cast_coverage(),
-        "V12.0 cache must report partial (implicit-only) cast coverage"
-    );
-
-    // 2. V12.1 cache (5-field CacheExtensionV12_1) decodes cleanly!
-    let v12_1 = DbCacheVersioned::V12_1(
-        Box::new(cache.clone()),
-        CacheExtensionV12_1 {
-            casts: cache
-                .casts
-                .as_ref()
-                .map(|c| c.entries())
-                .unwrap_or_default(),
-            ..Default::default()
-        },
-    );
-    assert_eq!(v12_1.format_version(), 12);
-    assert_eq!(v12_1.minor_version(), 1);
-    let bytes_12_1 = bincode::serde::encode_to_vec(&v12_1, config).unwrap();
-    let decoded_12_1: DbCacheVersioned = bincode::serde::decode_from_slice(&bytes_12_1, config)
-        .unwrap()
-        .0;
-    assert_eq!(decoded_12_1.format_version(), 12);
-    assert_eq!(decoded_12_1.minor_version(), 1);
-    assert!(decoded_12_1.into_cache().is_ok());
-
-    // 3. V12.2 cache (written by DbCacheVersioned::current) preserves full typed CastEntry records and V12.2 extensions!
-    let v12_1 = DbCacheVersioned::current(cache);
-    assert_eq!(v12_1.format_version(), 12);
-    assert_eq!(v12_1.minor_version(), 3);
-    let bytes_12_1 = bincode::serde::encode_to_vec(&v12_1, config).unwrap();
-    let decoded_12_1: DbCacheVersioned = bincode::serde::decode_from_slice(&bytes_12_1, config)
-        .unwrap()
-        .0;
-    assert_eq!(decoded_12_1.format_version(), 12);
-    assert_eq!(decoded_12_1.minor_version(), 3);
-    let hydrated_12_1 = decoded_12_1
-        .into_cache()
-        .expect("V12.1 must decode cleanly");
-    let hydrated_casts = hydrated_12_1.casts.as_ref().unwrap();
+    assert_eq!(decoded_13.format_version(), 13);
+    assert_eq!(decoded_13.minor_version(), 0);
+    let hydrated_13 = decoded_13.into_cache().expect("V13 must decode cleanly");
+    let hydrated_casts = hydrated_13.casts.as_ref().unwrap();
+    assert!(hydrated_casts.coerces_implicitly("smallint", "integer"));
     assert!(hydrated_casts.has_cast("public.src_t", "public.dst_t"));
     assert!(
         hydrated_casts.has_full_cast_coverage(),
-        "V12.1 cache must report full cast coverage"
+        "V13 cache must report full cast coverage"
     );
     assert_eq!(
         hydrated_casts.casts_using_function(&func_id),
@@ -1723,30 +1672,20 @@ fn v12_1_validates_extension_casts_against_base_implicit_map_and_preserves_routi
             .has_full_cast_coverage()
     );
 
-    // C2: extension record claiming Implicit when base implicit map disagrees must fail validation
-    let mut mismatched = synced_cache();
-    mismatched.casts = Some(CastCatalogue::from_entries(vec![CastEntry {
+    // C2: cast entry with invalid cast function identity must fail validation
+    let mut bad_fn_cast = synced_cache();
+    bad_fn_cast.casts = Some(CastCatalogue::from_entries(vec![CastEntry {
         source: "smallint".to_string(),
         target: "integer".to_string(),
-        context: CastContextFact::Implicit,
-        method: CastEntryMethod::WithoutFunction,
+        context: CastContextFact::Explicit,
+        method: CastEntryMethod::WithFunction(Some(ObjectId::new("", "bad_fn"))),
     }]));
-    let bad_ext = CacheExtensionV12_1 {
-        casts: vec![CastEntry {
-            source: "smallint".to_string(),
-            target: "integer".to_string(),
-            context: CastContextFact::Explicit,
-            method: CastEntryMethod::WithoutFunction,
-        }],
-        routine_dependencies: Vec::new(),
-        ..Default::default()
-    };
-    let err = DbCacheVersioned::V12_1(Box::new(mismatched), bad_ext)
+    let err = DbCacheVersioned::current(bad_fn_cast)
         .into_cache()
         .unwrap_err();
     assert!(
-        err.contains("disagrees with base implicit cast"),
-        "expected C2 disagreement error, got: {err}"
+        err.contains("invalid cast function identity"),
+        "expected invalid cast function identity error, got: {err}"
     );
 
     // F4: routine_dependencies round-trip through CacheExtensionV12_1
@@ -1779,4 +1718,822 @@ fn v12_1_validates_extension_casts_against_base_implicit_map_and_preserves_routi
         bincode::serde::decode_from_slice(&encoded, config).unwrap();
     let hydrated = decoded_ver.into_cache().unwrap();
     assert_eq!(hydrated.routine_dependencies, vec![dep_entry]);
+}
+
+#[test]
+fn v12_4_extension_roundtrips_replication_metadata_and_server_timezone() {
+    let mut cache = synced_cache();
+    cache.publications.insert(
+        "pub_orders".to_string(),
+        crate::_internal::model::replication::PublicationState {
+            name: "pub_orders".to_string(),
+            owner: Some("postgres".to_string()),
+            scope: crate::_internal::analysis::facts::PublicationScope::Explicit(Vec::new()),
+            params: Vec::new(),
+            generation: 0,
+        },
+    );
+    cache.subscriptions.insert(
+        "sub_orders".to_string(),
+        crate::_internal::model::replication::SubscriptionState {
+            name: "sub_orders".to_string(),
+            owner: Some("postgres".to_string()),
+            connection: crate::_internal::analysis::facts::ConnectionTarget::Redacted,
+            publications: vec!["pub_orders".to_string()],
+            params: None,
+            enabled: true,
+            slot_name: Some("sub_orders".to_string()),
+            generation: 0,
+        },
+    );
+    cache.publication_rel_columns.insert(
+        ("pub_orders".to_string(), ObjectId::new("public", "orders")),
+        ["id".to_string(), "tenant_id".to_string()]
+            .into_iter()
+            .collect(),
+    );
+    cache
+        .logical_replication_slots
+        .push(LogicalReplicationSlotCache {
+            slot_name: "sub_orders".to_string(),
+            plugin: "pgoutput".to_string(),
+            slot_type: "logical".to_string(),
+            database: Some("app".to_string()),
+            temporary: false,
+            active: true,
+            restart_lsn: Some("0/1500000".to_string()),
+            confirmed_flush_lsn: Some("0/1500080".to_string()),
+        });
+    cache.subscription_relations.insert(
+        "sub_orders".to_string(),
+        vec![SubscriptionRelCache {
+            relation: ObjectId::new("public", "orders"),
+            state: "r".to_string(),
+        }],
+    );
+    cache.server_timezone_is_utc = Some(true);
+    cache.capability_bits = CAPABILITY_PUB_REL_COLUMNS
+        | CAPABILITY_LOGICAL_SLOTS
+        | CAPABILITY_SUB_RELS
+        | CAPABILITY_SERVER_TIMEZONE;
+
+    let versioned = DbCacheVersioned::current(cache);
+    assert_eq!(versioned.format_version(), 13);
+    assert_eq!(versioned.minor_version(), 0);
+    let config = bincode::config::standard().with_variable_int_encoding();
+    let bytes = bincode::serde::encode_to_vec(&versioned, config).unwrap();
+    let decoded: DbCacheVersioned = bincode::serde::decode_from_slice(&bytes, config).unwrap().0;
+    let hydrated_cache = decoded.into_cache().expect("V12.4 must decode cleanly");
+    assert_eq!(hydrated_cache.server_timezone_is_utc, Some(true));
+    assert_eq!(
+        hydrated_cache.capability_bits,
+        CAPABILITY_PUB_REL_COLUMNS
+            | CAPABILITY_LOGICAL_SLOTS
+            | CAPABILITY_SUB_RELS
+            | CAPABILITY_SERVER_TIMEZONE
+    );
+    assert_eq!(hydrated_cache.logical_replication_slots.len(), 1);
+    assert_eq!(hydrated_cache.subscription_relations.len(), 1);
+    assert!(
+        hydrated_cache
+            .publication_rel_columns
+            .contains_key(&("pub_orders".to_string(), ObjectId::new("public", "orders")))
+    );
+}
+
+#[test]
+fn v12_4_validation_rejects_malformed_entries() {
+    let mut cache = synced_cache();
+    cache.publication_rel_columns.insert(
+        ("".to_string(), ObjectId::new("public", "t")),
+        ["a".to_string()].into_iter().collect(),
+    );
+    assert!(
+        cache
+            .validate_semantics()
+            .unwrap_err()
+            .contains("publication_rel_columns")
+    );
+
+    let mut cache = synced_cache();
+    cache.publication_rel_columns.insert(
+        ("pub_t".to_string(), ObjectId::new("public", "t")),
+        BTreeSet::new(),
+    );
+    assert!(
+        cache
+            .validate_semantics()
+            .unwrap_err()
+            .contains("publication_rel_columns")
+    );
+
+    let mut cache = synced_cache();
+    cache
+        .logical_replication_slots
+        .push(LogicalReplicationSlotCache {
+            slot_name: "".to_string(),
+            plugin: "pgoutput".to_string(),
+            slot_type: "logical".to_string(),
+            database: None,
+            temporary: false,
+            active: false,
+            restart_lsn: None,
+            confirmed_flush_lsn: None,
+        });
+    assert!(
+        cache
+            .validate_semantics()
+            .unwrap_err()
+            .contains("logical_replication_slots")
+    );
+
+    let mut cache = synced_cache();
+    cache.subscription_relations.insert(
+        "sub_t".to_string(),
+        vec![SubscriptionRelCache {
+            relation: ObjectId::new("public", "t"),
+            state: "".to_string(),
+        }],
+    );
+    assert!(
+        cache
+            .validate_semantics()
+            .unwrap_err()
+            .contains("subscription_relations")
+    );
+}
+
+#[test]
+fn v12_4_validation_enforces_cross_refs_uniqueness_enums_and_capability_bits() {
+    // Unknown publication reference
+    let mut cache = synced_cache();
+    cache.capability_bits |= CAPABILITY_PUB_REL_COLUMNS;
+    cache.publication_rel_columns.insert(
+        ("missing_pub".to_string(), ObjectId::new("public", "t")),
+        ["id".to_string()].into_iter().collect(),
+    );
+    assert!(
+        cache
+            .validate_semantics()
+            .unwrap_err()
+            .contains("unknown publication")
+    );
+
+    // Non-logical slot_type
+    let mut cache = synced_cache();
+    cache.capability_bits |= CAPABILITY_LOGICAL_SLOTS;
+    cache
+        .logical_replication_slots
+        .push(LogicalReplicationSlotCache {
+            slot_name: "phys_slot".to_string(),
+            plugin: "pgoutput".to_string(),
+            slot_type: "physical".to_string(),
+            database: None,
+            temporary: false,
+            active: true,
+            restart_lsn: None,
+            confirmed_flush_lsn: None,
+        });
+    assert!(
+        cache
+            .validate_semantics()
+            .unwrap_err()
+            .contains("non-logical slot_type")
+    );
+
+    // Duplicate slot_name
+    let mut cache = synced_cache();
+    cache.capability_bits |= CAPABILITY_LOGICAL_SLOTS;
+    for _ in 0..2 {
+        cache
+            .logical_replication_slots
+            .push(LogicalReplicationSlotCache {
+                slot_name: "dup_slot".to_string(),
+                plugin: "pgoutput".to_string(),
+                slot_type: "logical".to_string(),
+                database: None,
+                temporary: false,
+                active: true,
+                restart_lsn: None,
+                confirmed_flush_lsn: None,
+            });
+    }
+    assert!(
+        cache
+            .validate_semantics()
+            .unwrap_err()
+            .contains("duplicate slot_name")
+    );
+
+    // Invalid srsubstate enum
+    let mut cache = synced_cache();
+    cache.capability_bits |= CAPABILITY_SUB_RELS;
+    cache.subscriptions.insert(
+        "sub_t".to_string(),
+        crate::_internal::model::replication::SubscriptionState {
+            name: "sub_t".to_string(),
+            owner: Some("postgres".to_string()),
+            connection: crate::_internal::analysis::facts::ConnectionTarget::Redacted,
+            publications: vec!["pub_t".to_string()],
+            params: None,
+            enabled: true,
+            slot_name: Some("sub_t".to_string()),
+            generation: 0,
+        },
+    );
+    cache.subscription_relations.insert(
+        "sub_t".to_string(),
+        vec![SubscriptionRelCache {
+            relation: ObjectId::new("public", "t"),
+            state: "x".to_string(),
+        }],
+    );
+    assert!(
+        cache
+            .validate_semantics()
+            .unwrap_err()
+            .contains("invalid sync state")
+    );
+
+    // Capability bit missing when server_timezone_is_utc is set
+    let mut cache = synced_cache();
+    cache.server_timezone_is_utc = Some(true);
+    assert!(
+        cache
+            .validate_semantics()
+            .unwrap_err()
+            .contains("CAPABILITY_SERVER_TIMEZONE")
+    );
+}
+
+#[test]
+fn utc_timezone_detector_covers_pg_14_to_18_fixed_utc_forms() {
+    use crate::_internal::ast::visitor::AstVisitor;
+    for tz in [
+        "UTC",
+        "Etc/UTC",
+        "Etc/GMT0",
+        "Etc/GMT+0",
+        "Etc/GMT-0",
+        "Etc/UCT",
+        "Etc/Universal",
+        "Etc/Zulu",
+        "Etc/Greenwich",
+        "Greenwich",
+        "UTC0",
+        "posix/UTC",
+        "posix/Etc/UTC",
+        "posix/GMT",
+        "00:00:00",
+        "+00:00:00",
+        "-00:00:00",
+        "<+00>-00",
+        "<-00>+00",
+        "+ 0",
+        "0.0",
+        "INTERVAL '0' HOUR TO MINUTE",
+        "\"UTC\"",
+    ] {
+        assert!(
+            AstVisitor::is_utc_timezone(tz),
+            "expected '{tz}' to be recognized as UTC"
+        );
+    }
+    for tz in [
+        "America/New_York",
+        "Asia/Kolkata",
+        "+05:30",
+        "-04:00",
+        "INTERVAL '1' HOUR",
+    ] {
+        assert!(
+            !AstVisitor::is_utc_timezone(tz),
+            "expected '{tz}' NOT to be recognized as UTC"
+        );
+    }
+}
+
+#[test]
+fn v12_5_column_stats_roundtrip_and_validation() {
+    use crate::_internal::model::column::{Column, ColumnStatsCache};
+    let mut cache = synced_cache();
+    let rel_id = ObjectId::new("public", "events");
+    let mut rel = RelationState::new(
+        rel_id.clone(),
+        ObjectId::new("", "postgres"),
+        0,
+        Some(100),
+        RelationKind::Table,
+        crate::_internal::model::relation::Persistence::Permanent,
+        0,
+    );
+    rel.columns.push(Column::migration_created(
+        "id".to_string(),
+        Some("bigint".to_string()),
+        false,
+        None,
+    ));
+    rel.columns_complete = true;
+    rel.column_stats.insert(
+        "id".to_string(),
+        ColumnStatsCache {
+            null_frac: Some(0.0),
+            n_distinct: Some(-1.0),
+            most_common_vals: vec!["1".to_string()],
+            most_common_freqs: vec![0.25],
+            histogram_bounds: vec!["1".to_string(), "100".to_string()],
+        },
+    );
+    cache.relations.insert(rel_id.clone(), rel);
+    cache.capability_bits |= CAPABILITY_COLUMN_STATS;
+
+    let versioned = DbCacheVersioned::current(cache.clone());
+    assert_eq!(versioned.format_version(), 13);
+    assert_eq!(versioned.minor_version(), 0);
+    let config = bincode::config::standard().with_variable_int_encoding();
+    let bytes = bincode::serde::encode_to_vec(&versioned, config).unwrap();
+    let decoded: DbCacheVersioned = bincode::serde::decode_from_slice(&bytes, config).unwrap().0;
+    let hydrated = decoded.into_cache().expect("V13 must decode cleanly");
+    let stats = hydrated
+        .relations
+        .get(&rel_id)
+        .and_then(|r| r.column_stats.get("id"))
+        .expect("id column stats must roundtrip");
+    assert_eq!(stats.null_frac, Some(0.0));
+    assert_eq!(stats.n_distinct, Some(-1.0));
+    assert_eq!(stats.histogram_bounds, vec!["1", "100"]);
+
+    // Missing CAPABILITY_COLUMN_STATS bit must fail validation.
+    let mut missing_cap = cache.clone();
+    missing_cap.capability_bits &= !CAPABILITY_COLUMN_STATS;
+    assert!(
+        missing_cap
+            .validate_semantics()
+            .unwrap_err()
+            .contains("CAPABILITY_COLUMN_STATS")
+    );
+
+    // Invalid null_frac (> 1.0) must fail validation.
+    let mut bad_nf = cache.clone();
+    bad_nf
+        .relations
+        .get_mut(&rel_id)
+        .unwrap()
+        .column_stats
+        .get_mut("id")
+        .unwrap()
+        .null_frac = Some(1.5);
+    assert!(
+        bad_nf
+            .validate_semantics()
+            .unwrap_err()
+            .contains("null_frac")
+    );
+
+    // Mismatched MCV lengths must fail validation.
+    let mut bad_mcv = cache.clone();
+    bad_mcv
+        .relations
+        .get_mut(&rel_id)
+        .unwrap()
+        .column_stats
+        .get_mut("id")
+        .unwrap()
+        .most_common_freqs
+        .clear();
+    assert!(
+        bad_mcv
+            .validate_semantics()
+            .unwrap_err()
+            .contains("mismatched MCV")
+    );
+
+    // Negative zero (-0.0_f32) must be rejected by validation and normalized by canonicalize().
+    let mut neg_zero = cache.clone();
+    let neg_stats = neg_zero
+        .relations
+        .get_mut(&rel_id)
+        .unwrap()
+        .column_stats
+        .get_mut("id")
+        .unwrap();
+    neg_stats.null_frac = Some(-0.0_f32);
+    assert!(
+        neg_zero
+            .validate_semantics()
+            .unwrap_err()
+            .contains("null_frac")
+    );
+    neg_zero
+        .relations
+        .get_mut(&rel_id)
+        .unwrap()
+        .column_stats
+        .get_mut("id")
+        .unwrap()
+        .canonicalize();
+    assert!(neg_zero.validate_semantics().is_ok());
+
+    let mut neg_mcv = cache.clone();
+    neg_mcv
+        .relations
+        .get_mut(&rel_id)
+        .unwrap()
+        .column_stats
+        .get_mut("id")
+        .unwrap()
+        .most_common_freqs = vec![-0.0_f32];
+    assert!(
+        neg_mcv
+            .validate_semantics()
+            .unwrap_err()
+            .contains("MCV frequency")
+    );
+
+    // Unknown column in column_stats must fail validation.
+    let mut unknown_col = cache.clone();
+    unknown_col
+        .relations
+        .get_mut(&rel_id)
+        .unwrap()
+        .column_stats
+        .insert(
+            "ghost_col".to_string(),
+            ColumnStatsCache {
+                null_frac: Some(0.0),
+                ..Default::default()
+            },
+        );
+    assert!(
+        unknown_col
+            .validate_semantics()
+            .unwrap_err()
+            .contains("unknown column")
+    );
+}
+
+#[test]
+fn v13_wire_serialization_is_byte_deterministic_across_roundtrips() {
+    use crate::_internal::model::column::{Column, ColumnStatsCache};
+    use crate::_internal::model::relation::Privilege;
+
+    let mut cache = synced_cache();
+    cache.capability_bits = CAPABILITY_COLUMN_STATS | CAPABILITY_SERVER_TIMEZONE;
+    cache.server_timezone_is_utc = Some(true);
+    let postgres = ObjectId::new("", "postgres");
+    let role_a = ObjectId::new("", "role_a");
+    let role_b = ObjectId::new("", "role_b");
+    for role in [&postgres, &role_a, &role_b] {
+        cache.roles.insert(
+            role.clone(),
+            RoleState {
+                id: role.clone(),
+                is_superuser: false,
+                can_login: true,
+                inherits: true,
+                member_of: Vec::new(),
+                can_administer_membership: Vec::new(),
+                can_inherit_from: Vec::new(),
+                can_set_role_to: Vec::new(),
+            },
+        );
+    }
+
+    for table_name in ["zeta", "alpha", "mu", "beta"] {
+        let rel_id = ObjectId::new("public", table_name);
+        let mut rel = RelationState::new(
+            rel_id.clone(),
+            ObjectId::new("", "postgres"),
+            0,
+            Some(500),
+            RelationKind::Table,
+            crate::_internal::model::relation::Persistence::Permanent,
+            0,
+        );
+        rel.columns.push(Column::migration_created(
+            "id".to_string(),
+            Some("bigint".to_string()),
+            false,
+            None,
+        ));
+        rel.columns_complete = true;
+        rel.triggers.insert("trg_z".to_string());
+        rel.triggers.insert("trg_a".to_string());
+        rel.policies.insert("pol_b".to_string());
+        rel.policies.insert("pol_a".to_string());
+        rel.on_delete_cascade_fks.insert("fk_b".to_string());
+        rel.on_delete_cascade_fks.insert("fk_a".to_string());
+        rel.privileges.grant(
+            role_a.clone(),
+            [Privilege::Select, Privilege::Insert, Privilege::Update]
+                .into_iter()
+                .collect(),
+        );
+        rel.privileges.grant(
+            role_b.clone(),
+            [Privilege::Delete, Privilege::Select].into_iter().collect(),
+        );
+        rel.column_stats.insert(
+            "id".to_string(),
+            ColumnStatsCache {
+                null_frac: Some(0.0),
+                n_distinct: Some(-1.0),
+                most_common_vals: vec!["1".to_string()],
+                most_common_freqs: vec![0.1],
+                histogram_bounds: vec!["1".to_string(), "500".to_string()],
+            },
+        );
+        cache.relations.insert(rel_id, rel);
+    }
+
+    let config = bincode::config::standard().with_variable_int_encoding();
+    let encoded_first =
+        bincode::serde::encode_to_vec(DbCacheVersioned::current(cache), config).unwrap();
+    for _ in 0..8 {
+        let decoded: DbCacheVersioned = bincode::serde::decode_from_slice(&encoded_first, config)
+            .unwrap()
+            .0;
+        let hydrated = decoded.into_cache().expect("V13 roundtrip must validate");
+        let reencoded =
+            bincode::serde::encode_to_vec(DbCacheVersioned::current(hydrated), config).unwrap();
+        assert_eq!(
+            encoded_first, reencoded,
+            "V13 wire encoding must be byte-identical across HashMap/HashSet re-hydrations"
+        );
+    }
+}
+
+#[test]
+fn adversarial_bincode_payloads_fail_closed_under_decode_limit() {
+    let config = bincode::config::standard()
+        .with_variable_int_encoding()
+        .with_limit::<{ 1024 * 1024 }>();
+
+    // 1. Truncated payload mid-struct
+    let valid =
+        bincode::serde::encode_to_vec(DbCacheVersioned::current(synced_cache()), config).unwrap();
+    let truncated = &valid[..valid.len() / 2];
+    assert!(
+        bincode::serde::decode_from_slice::<DbCacheVersioned, _>(truncated, config).is_err(),
+        "truncated V13 payload must fail decode"
+    );
+
+    // 2. Decode size limit enforcement (OOM / allocation bomb guard)
+    assert!(
+        bincode::serde::decode_from_slice::<DbCacheVersioned, _>(&valid, config).is_ok(),
+        "valid V13 payload must decode within default limit"
+    );
+    let tiny_limit_config = bincode::config::standard()
+        .with_little_endian()
+        .with_variable_int_encoding()
+        .with_limit::<16>();
+    assert!(
+        matches!(
+            bincode::serde::decode_from_slice::<DbCacheVersioned, _>(&valid, tiny_limit_config),
+            Err(bincode::error::DecodeError::LimitExceeded)
+        ),
+        "payload exceeding decode limit must fail with DecodeError::LimitExceeded"
+    );
+
+    // 3. Unknown future enum discriminant
+    let unknown_variant = vec![250u8, 0, 0, 0];
+    assert!(
+        bincode::serde::decode_from_slice::<DbCacheVersioned, _>(&unknown_variant, config).is_err(),
+        "unknown enum discriminant must fail decode"
+    );
+}
+
+#[test]
+fn validate_semantics_allows_omitted_subscriptions_coverage_when_empty() {
+    let mut cache = synced_cache();
+    let mut builder = CatalogCoverageBuilder::from_sync_scope(None);
+    for family in CatalogFamily::ALL {
+        if *family != CatalogFamily::Subscriptions {
+            builder.record(*family);
+        }
+    }
+    cache.coverage = builder.finish();
+    cache.subscriptions.clear();
+    assert!(
+        cache.validate_semantics().is_ok(),
+        "restricted-role sync without pg_subscription privilege must pass semantic validation when subscriptions is empty"
+    );
+
+    cache.subscriptions.insert(
+        "sub_a".to_string(),
+        crate::_internal::model::replication::SubscriptionState {
+            name: "sub_a".to_string(),
+            owner: Some("postgres".to_string()),
+            enabled: true,
+            slot_name: Some("sub_a".to_string()),
+            publications: vec!["pub_a".to_string()],
+            connection: crate::_internal::analysis::facts::ConnectionTarget::Redacted,
+            params: Default::default(),
+            generation: 0,
+        },
+    );
+    assert!(
+        cache.validate_semantics().is_err(),
+        "populated subscriptions without Subscriptions coverage must fail validation"
+    );
+}
+
+#[test]
+fn validate_semantics_rejects_nan_infinity_and_negative_zero_n_distinct() {
+    use crate::_internal::model::column::{Column, ColumnStatsCache};
+    use crate::_internal::model::relation::Persistence;
+
+    let mut base = synced_cache();
+    base.capability_bits |= CAPABILITY_COLUMN_STATS;
+    let rel_id = ObjectId::new("public", "items");
+    let mut rel = RelationState::new(
+        rel_id.clone(),
+        ObjectId::new("public", "postgres"),
+        0,
+        Some(100),
+        RelationKind::Table,
+        Persistence::Permanent,
+        0,
+    );
+    rel.columns.push(Column::migration_created(
+        "val".to_string(),
+        Some("integer".to_string()),
+        false,
+        None,
+    ));
+    rel.columns_complete = true;
+    base.relations.insert(rel_id.clone(), rel);
+
+    for bad_stats in [
+        ColumnStatsCache {
+            null_frac: Some(f32::NAN),
+            ..Default::default()
+        },
+        ColumnStatsCache {
+            null_frac: Some(f32::INFINITY),
+            ..Default::default()
+        },
+        ColumnStatsCache {
+            n_distinct: Some(f32::NEG_INFINITY),
+            ..Default::default()
+        },
+        ColumnStatsCache {
+            n_distinct: Some(-0.0_f32),
+            ..Default::default()
+        },
+        ColumnStatsCache {
+            most_common_vals: vec!["1".to_string()],
+            most_common_freqs: vec![f32::NAN],
+            ..Default::default()
+        },
+    ] {
+        let mut candidate = base.clone();
+        candidate
+            .relations
+            .get_mut(&rel_id)
+            .unwrap()
+            .column_stats
+            .insert("val".to_string(), bad_stats);
+        assert!(
+            candidate.validate_semantics().is_err(),
+            "non-finite or -0.0 column_stats must fail semantic validation"
+        );
+    }
+}
+
+#[test]
+fn adversarial_zstd_trailing_bytes_and_decompression_limit_fail_closed() {
+    use crate::api::{Baseline, Config};
+    let dir = tempfile::tempdir().unwrap();
+
+    // 1. Trailing garbage bytes after valid bincode payload inside zstd frame.
+    let bincode_cfg = bincode::config::standard().with_variable_int_encoding();
+    let mut raw = Vec::from(CACHE_MAGIC);
+    raw.extend_from_slice(
+        &bincode::serde::encode_to_vec(DbCacheVersioned::current(synced_cache()), bincode_cfg)
+            .unwrap(),
+    );
+    raw.extend_from_slice(b"TRAILING_GARBAGE");
+    let compressed = zstd::stream::encode_all(raw.as_slice(), 1).unwrap();
+    let trailing_path = dir.path().join("trailing.cache");
+    std::fs::write(&trailing_path, compressed).unwrap();
+    let err = Baseline::load(&trailing_path, &Config::default())
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("trailing") || err.contains("corrupt") || err.contains("Failed"),
+        "trailing bytes must fail closed, got: {err}"
+    );
+
+    // 2. Zstd decompression bomb exceeding MAX_CACHE_DECODE_BYTES (256 MiB).
+    let bomb_path = dir.path().join("bomb.cache");
+    {
+        let file = std::fs::File::create(&bomb_path).unwrap();
+        let mut encoder = zstd::stream::write::Encoder::new(file, 1).unwrap();
+        std::io::Write::write_all(&mut encoder, CACHE_MAGIC).unwrap();
+        let mut header = vec![17u8, 252u8];
+        header.extend_from_slice(&(260u32 * 1024 * 1024).to_le_bytes());
+        std::io::Write::write_all(&mut encoder, &header).unwrap();
+        let chunk = vec![0u8; 1024 * 1024];
+        for _ in 0..260 {
+            std::io::Write::write_all(&mut encoder, &chunk).unwrap();
+        }
+        encoder.finish().unwrap();
+    }
+    let err = Baseline::load(&bomb_path, &Config::default())
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("maximum")
+            || err.contains("256")
+            || err.contains("exceed")
+            || err.contains("limit")
+            || err.contains("decode")
+            || err.contains("corrupt"),
+        "zstd payload exceeding 256 MiB must fail closed, got: {err}"
+    );
+}
+
+#[test]
+fn validate_semantics_allows_foreign_table_check_and_not_null_constraints() {
+    let mut cache = synced_cache();
+    let ft_id = ObjectId::new("public", "remote_events");
+    let mut rel = table(ft_id.clone(), &["id"]);
+    rel.kind = RelationKind::ForeignTable;
+    cache.relations.insert(ft_id.clone(), rel);
+    cache.constraints.push(ConstraintState {
+        table_id: ft_id.clone(),
+        name: "remote_events_id_check".to_string(),
+        kind: ConstraintKind::Check,
+        validated: true,
+        enforced: true,
+        definition: Some("CHECK ((id > 0))".to_string()),
+        backing_index: None,
+    });
+    cache.constraints.push(ConstraintState {
+        table_id: ft_id,
+        name: "remote_events_id_not_null".to_string(),
+        kind: ConstraintKind::NotNull,
+        validated: true,
+        enforced: true,
+        definition: None,
+        backing_index: None,
+    });
+    assert!(
+        cache.validate_semantics().is_ok(),
+        "foreign table CHECK and NOT NULL constraints must validate cleanly: {:?}",
+        cache.validate_semantics()
+    );
+}
+
+#[test]
+fn validate_semantics_preserves_mixed_case_publication_columns_and_scoped_cross_schema_refs() {
+    use crate::_internal::analysis::facts::{PublicationObjectFact, PublicationScope};
+    use crate::_internal::ast::identifiers::{Ident, QualifiedName};
+    use crate::_internal::model::replication::PublicationState;
+
+    let scope = vec!["app".to_string()];
+    let mut cache = DbCache::new();
+    cache.metadata.schemas = Some(scope.clone());
+    cache.search_path = scope.clone();
+    cache.coverage = fully_covering(Some(&scope));
+    cache.schemas.insert(
+        "app".to_string(),
+        crate::_internal::model::schema::SchemaState {
+            name: "app".to_string(),
+            owner: ObjectId::new("", "postgres"),
+            generation: 0,
+        },
+    );
+
+    let tbl_id = ObjectId::new("app", "typed_items");
+    let mut tbl = table(tbl_id.clone(), &["Id", "id"]);
+    tbl.of_type = Some(ObjectId::new("shared_types", "item_row"));
+    cache.relations.insert(tbl_id, tbl);
+
+    cache.publications.insert(
+        "p_case".to_string(),
+        PublicationState {
+            name: "p_case".to_string(),
+            owner: None,
+            scope: PublicationScope::Explicit(vec![PublicationObjectFact::Table {
+                name: QualifiedName::new(
+                    Some(Ident::new("app", false)),
+                    Ident::new("typed_items", false),
+                ),
+                only: false,
+                include_partitions: false,
+                columns: Some(vec!["Id".to_string(), "id".to_string()]),
+                row_filter: None,
+            }]),
+            params: Vec::new(),
+            generation: 0,
+        },
+    );
+
+    assert!(
+        cache.validate_semantics().is_ok(),
+        "mixed-case publication columns and out-of-scope OF type must validate cleanly: {:?}",
+        cache.validate_semantics()
+    );
 }

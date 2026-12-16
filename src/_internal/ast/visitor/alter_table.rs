@@ -61,11 +61,10 @@ impl AstVisitor {
                 let deferrable = ac.constraint_options().any(|option| {
                     matches!(option, ast::ConstraintOption::DeferrableConstraintOption(_))
                 });
-                let enforced_change = ac.constraint_options().any(|option| {
-                    matches!(
-                        option,
-                        ast::ConstraintOption::Enforced(_) | ast::ConstraintOption::NotEnforced(_)
-                    )
+                let enforced = ac.constraint_options().find_map(|option| match option {
+                    ast::ConstraintOption::Enforced(_) => Some(true),
+                    ast::ConstraintOption::NotEnforced(_) => Some(false),
+                    _ => None,
                 });
                 let name = ac
                     .constraint_name_ref()
@@ -75,7 +74,7 @@ impl AstVisitor {
                 actions.push(AlterTableActionFact::AlterConstraint {
                     name,
                     deferrable,
-                    enforced_change,
+                    enforced,
                 });
                 continue;
             }
@@ -139,6 +138,7 @@ impl AstVisitor {
                                             constraint_name,
                                             columns: vec![name.clone()],
                                             using_index,
+                                            without_overlaps: false,
                                         },
                                     );
                                 }
@@ -163,6 +163,7 @@ impl AstVisitor {
                                             columns: vec![name.clone()],
                                             using_index,
                                             nulls_not_distinct,
+                                            without_overlaps: false,
                                         },
                                     );
                                 }
@@ -271,11 +272,12 @@ impl AstVisitor {
                                             has_enforced_clause,
                                             has_subquery,
                                             is_deferrable,
-                                            no_inherit: cc
-                                                .syntax()
-                                                .descendants_with_tokens()
-                                                .filter_map(|e| e.into_token())
-                                                .any(|t| t.kind() == SyntaxKind::INHERIT_KW),
+                                            no_inherit: cc.constraint_options().any(|option| {
+                                                matches!(
+                                                    option,
+                                                    ast::ConstraintOption::NoInherit(_)
+                                                )
+                                            }),
                                         },
                                     );
                                 }
@@ -322,8 +324,7 @@ impl AstVisitor {
                                     generation = match generated.generated_as() {
                                         Some(ast::GeneratedAs::GeneratedStored(stored)) => match stored.generated_kind() {
                                             Some(ast::GeneratedKind::Stored(_)) => crate::_internal::analysis::facts::ColumnGeneration::GeneratedStored,
-                                            Some(ast::GeneratedKind::Virtual(_)) => crate::_internal::analysis::facts::ColumnGeneration::GeneratedVirtual,
-                                            None => return None,
+                                            Some(ast::GeneratedKind::Virtual(_)) | None => crate::_internal::analysis::facts::ColumnGeneration::GeneratedVirtual,
                                         },
                                         _ => unreachable!("guard requires a generated expression"),
                                     };
@@ -876,7 +877,9 @@ impl AstVisitor {
                                 if ch == '"' {
                                     out.push('"');
                                     if in_quote && chars.peek() == Some(&'"') {
-                                        out.push(chars.next().unwrap());
+                                        if let Some(next_ch) = chars.next() {
+                                            out.push(next_ch);
+                                        }
                                     } else {
                                         in_quote = !in_quote;
                                     }
@@ -910,11 +913,25 @@ impl AstVisitor {
                         }
                         false
                     });
+                let has_collation = st.syntax().children_with_tokens().any(|el| {
+                    if let Some(tok) = el.as_token() {
+                        tok.kind() == squawk_syntax::SyntaxKind::COLLATE_KW
+                    } else if let Some(node) = el.as_node() {
+                        !ast::UsingExpr::can_cast(node.kind())
+                            && (ast::Collate::can_cast(node.kind())
+                                || node
+                                    .descendants_with_tokens()
+                                    .any(|d| d.kind() == squawk_syntax::SyntaxKind::COLLATE_KW))
+                    } else {
+                        false
+                    }
+                });
                 Some(AlterTableActionFact::SetType {
                     column: col_name,
                     ty: target_ty,
                     has_using,
                     using_is_identity_cast,
+                    has_collation,
                 })
             }
             AlterColumnOption::SetDefault(sd) => Some(AlterTableActionFact::SetDefault {
@@ -963,7 +980,7 @@ impl AstVisitor {
                 };
                 Some(AlterTableActionFact::SetIdentityGeneration {
                     column: col_name,
-                    generation,
+                    generation: Some(generation),
                 })
             }
             AlterColumnOption::SetGeneratedOptions(opts) => {
@@ -982,7 +999,13 @@ impl AstVisitor {
                 }
                 Some(AlterTableActionFact::SetIdentityGeneration {
                     column: col_name,
-                    generation: generation?,
+                    generation,
+                })
+            }
+            AlterColumnOption::Restart(_) | AlterColumnOption::SetSequenceOption(_) => {
+                Some(AlterTableActionFact::SetIdentityGeneration {
+                    column: col_name,
+                    generation: None,
                 })
             }
             AlterColumnOption::SetExpression(se) => Some(AlterTableActionFact::SetExpression {
@@ -1188,10 +1211,8 @@ impl AstVisitor {
                     has_subquery,
                     is_deferrable,
                     no_inherit: cc
-                        .syntax()
-                        .descendants_with_tokens()
-                        .filter_map(|e| e.into_token())
-                        .any(|t| t.kind() == SyntaxKind::INHERIT_KW),
+                        .constraint_options()
+                        .any(|option| matches!(option, ast::ConstraintOption::NoInherit(_))),
                 })
             }
             ast::Constraint::UniqueConstraint(unique) => {
@@ -1214,11 +1235,16 @@ impl AstVisitor {
                     .syntax()
                     .descendants()
                     .any(|n| ast::NullsNotDistinct::cast(n).is_some());
+                let without_overlaps = unique
+                    .syntax()
+                    .descendants()
+                    .any(|n| n.kind() == SyntaxKind::WITHOUT_OVERLAPS);
                 Some(AlterTableActionFact::AddUniqueConstraint {
                     constraint_name,
                     columns,
                     using_index,
                     nulls_not_distinct,
+                    without_overlaps,
                 })
             }
             ast::Constraint::PrimaryKeyConstraint(primary_key) => {
@@ -1237,10 +1263,15 @@ impl AstVisitor {
                     .and_then(|params| params.column_list())
                     .map(Self::extract_constraint_column_list_names)
                     .unwrap_or_default();
+                let without_overlaps = primary_key
+                    .syntax()
+                    .descendants()
+                    .any(|n| n.kind() == SyntaxKind::WITHOUT_OVERLAPS);
                 Some(AlterTableActionFact::AddPrimaryKeyConstraint {
                     constraint_name,
                     columns,
                     using_index,
+                    without_overlaps,
                 })
             }
             ast::Constraint::NotNullConstraint(nn) => {
@@ -1257,10 +1288,14 @@ impl AstVisitor {
                 let not_valid = nn
                     .constraint_options()
                     .any(|option| matches!(option, ast::ConstraintOption::NotValid(_)));
+                let no_inherit = nn
+                    .constraint_options()
+                    .any(|option| matches!(option, ast::ConstraintOption::NoInherit(_)));
                 Some(AlterTableActionFact::AddNotNullConstraint {
                     constraint_name,
                     column,
                     not_valid,
+                    no_inherit,
                 })
             }
             ast::Constraint::ExcludeConstraint(exclusion) => {

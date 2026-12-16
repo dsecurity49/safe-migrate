@@ -1130,7 +1130,11 @@ impl AnalysisState {
                         !self.co_dropped_objects.contains(&edge.dependent)
                             && matches!(
                                 self.local.functions.get(&edge.dependent),
-                                Some(FunctionOverlay::Present(_))
+                                Some(FunctionOverlay::Present(function))
+                                    if !function.internal_type_owner.as_ref().is_some_and(|owner| {
+                                        ids.iter()
+                                            .any(|id| Self::type_reference_matches(Some(owner), id))
+                                    })
                             )
                     }) || self.local.graph.statistics_for_type(probe).iter().any(|edge| {
                         !self.co_dropped_objects.contains(&edge.dependent)

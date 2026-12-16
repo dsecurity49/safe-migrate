@@ -322,12 +322,36 @@ pub(super) fn snapshot_live_state(
 
     if scope.contains(&ComparisonScope::Publications) {
         for (name, publication) in &cache.publications {
+            let mut rel_columns: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+            for ((pub_name, rel_id), cols) in &cache.publication_rel_columns {
+                if pub_name == name && !cols.is_empty() {
+                    rel_columns.insert(qualified_name(&rel_id.schema, &rel_id.name), cols.clone());
+                }
+            }
             state.publications.insert(
                 name.clone(),
                 NormalizedPublication {
                     owner: publication.owner.clone(),
                     scope: normalize_publication_scope(&publication.scope),
                     params: normalize_attributes(&publication.params),
+                    rel_columns,
+                },
+            );
+        }
+    }
+
+    if scope.contains(&ComparisonScope::Casts)
+        && let Some(casts) = &cache.casts
+    {
+        for entry in casts.entries() {
+            if !entry.source.contains('.') && !entry.target.contains('.') {
+                continue;
+            }
+            state.casts.insert(
+                (entry.source.clone(), entry.target.clone()),
+                NormalizedCast {
+                    context: format!("{:?}", entry.context),
+                    method: format!("{:?}", entry.method),
                 },
             );
         }
@@ -421,7 +445,11 @@ pub(super) fn snapshot_live_state(
                 name: constraint.name.clone(),
                 kind: normalize_constraint_kind(constraint.kind),
                 validated: constraint.validated,
-                definition: normalize_constraint_definition(constraint.definition.as_deref()),
+                definition: if constraint.kind == ConstraintKind::Exclusion {
+                    None
+                } else {
+                    normalize_constraint_definition(constraint.definition.as_deref())
+                },
                 backing_index: constraint
                     .backing_index
                     .as_ref()
@@ -548,6 +576,12 @@ pub(super) fn snapshot_live_state(
 
     if scope.contains(&ComparisonScope::Indexes) {
         for index in cache.indexes {
+            let expected_ri = format!("USING INDEX {}", index.index_id.name);
+            let is_replica_identity = cache
+                .relations
+                .get(&index.table_id)
+                .and_then(|rel| rel.replica_identity.as_deref())
+                == Some(expected_ri.as_str());
             state.indexes.insert(NormalizedIndex {
                 index: qualified_name(&index.index_id.schema, &index.index_id.name),
                 table: qualified_name(&index.table_id.schema, &index.table_id.name),
@@ -561,6 +595,7 @@ pub(super) fn snapshot_live_state(
                 has_expression_keys: index.definition.has_expression_keys(),
                 has_predicate: index.definition.has_predicate(),
                 is_unique: index.definition.unique,
+                is_replica_identity,
                 nulls_not_distinct: index.definition.nulls_not_distinct,
                 is_immediate: index.is_immediate,
                 is_valid: index.definition.valid,
@@ -815,12 +850,34 @@ pub(super) fn snapshot_simulator_state(
             else {
                 continue;
             };
+            let mut rel_columns: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+            for ((pub_name, rel_id), cols) in &state.local.publication_rel_columns {
+                if pub_name == name && !cols.is_empty() {
+                    rel_columns.insert(qualified_name(&rel_id.schema, &rel_id.name), cols.clone());
+                }
+            }
             projection.publications.insert(
                 name.clone(),
                 NormalizedPublication {
                     owner: publication.owner.clone(),
                     scope: normalize_publication_scope(&publication.scope),
                     params: normalize_attributes(&publication.params),
+                    rel_columns,
+                },
+            );
+        }
+    }
+
+    if scope.contains(&ComparisonScope::Casts) {
+        for entry in state.local.casts.entries() {
+            if !entry.source.contains('.') && !entry.target.contains('.') {
+                continue;
+            }
+            projection.casts.insert(
+                (entry.source.clone(), entry.target.clone()),
+                NormalizedCast {
+                    context: format!("{:?}", entry.context),
+                    method: format!("{:?}", entry.method),
                 },
             );
         }
@@ -932,7 +989,11 @@ pub(super) fn snapshot_simulator_state(
                 name: constraint.name.clone(),
                 kind: normalize_constraint_kind(constraint.kind),
                 validated: constraint.validated,
-                definition: normalize_constraint_definition(constraint.definition.as_deref()),
+                definition: if constraint.kind == ConstraintKind::Exclusion {
+                    None
+                } else {
+                    normalize_constraint_definition(constraint.definition.as_deref())
+                },
                 backing_index: constraint
                     .backing_index
                     .as_ref()
@@ -1071,6 +1132,15 @@ pub(super) fn snapshot_simulator_state(
                 is_immediate,
                 ..
             } if scope.contains(&ComparisonScope::Indexes) => {
+                let expected_ri = format!("USING INDEX {}", edge.dependent.name);
+                let is_replica_identity =
+                    state
+                        .get_relation(&edge.referenced)
+                        .and_then(|overlay| match overlay {
+                            RelationOverlay::Present(rel) => rel.replica_identity.as_deref(),
+                            _ => None,
+                        })
+                        == Some(expected_ri.as_str());
                 projection.indexes.insert(NormalizedIndex {
                     index: qualified_name(&edge.dependent.schema, &edge.dependent.name),
                     table: qualified_name(&edge.referenced.schema, &edge.referenced.name),
@@ -1083,6 +1153,7 @@ pub(super) fn snapshot_simulator_state(
                     has_expression_keys: definition.has_expression_keys(),
                     has_predicate: definition.has_predicate(),
                     is_unique: definition.unique,
+                    is_replica_identity,
                     nulls_not_distinct: definition.nulls_not_distinct,
                     is_immediate: *is_immediate,
                     is_valid: definition.valid,
@@ -1244,6 +1315,44 @@ pub(super) fn compare_states(
                     category: MismatchCategory::ExtraPublicationInSimulator,
                     root_cause: RootCauseClassification::SimulatorBug,
                     note: format!("simulator kept publication '{name}'"),
+                });
+            }
+        }
+    }
+
+    if scope.contains(&ComparisonScope::Casts) {
+        for (pair, live_cast) in &live.casts {
+            let Some(sim_cast) = simulator.casts.get(pair) else {
+                mismatches.push(Mismatch {
+                    rule_dir: rule_dir.to_string(),
+                    fixture: fixture.to_string(),
+                    category: MismatchCategory::MissingCastInSimulator,
+                    root_cause: RootCauseClassification::SimulatorBug,
+                    note: format!("live PostgreSQL kept cast ({} AS {})", pair.0, pair.1),
+                });
+                continue;
+            };
+            if live_cast != sim_cast {
+                mismatches.push(Mismatch {
+                    rule_dir: rule_dir.to_string(),
+                    fixture: fixture.to_string(),
+                    category: MismatchCategory::CastDefinitionMismatch,
+                    root_cause: RootCauseClassification::SimulatorBug,
+                    note: format!(
+                        "cast ({} AS {}) differs: live={live_cast:?}, simulator={sim_cast:?}",
+                        pair.0, pair.1
+                    ),
+                });
+            }
+        }
+        for pair in simulator.casts.keys() {
+            if !live.casts.contains_key(pair) {
+                mismatches.push(Mismatch {
+                    rule_dir: rule_dir.to_string(),
+                    fixture: fixture.to_string(),
+                    category: MismatchCategory::ExtraCastInSimulator,
+                    root_cause: RootCauseClassification::SimulatorBug,
+                    note: format!("simulator kept cast ({} AS {})", pair.0, pair.1),
                 });
             }
         }

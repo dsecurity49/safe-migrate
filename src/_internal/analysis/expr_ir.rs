@@ -36,6 +36,15 @@ pub(crate) enum ExprIr {
 impl ExprIr {
     /// Returns `true` if this expression tree invokes `bare_name` (unqualified or qualified with `schema`).
     pub(crate) fn calls_function(&self, schema: &str, bare_name: &str) -> bool {
+        self.calls_function_with_arity(schema, bare_name, None)
+    }
+
+    pub(crate) fn calls_function_with_arity(
+        &self,
+        schema: &str,
+        bare_name: &str,
+        arity_range: Option<(usize, Option<usize>)>,
+    ) -> bool {
         let qual = format!(
             "{}.{}",
             schema.to_ascii_lowercase(),
@@ -45,16 +54,22 @@ impl ExprIr {
         match self {
             ExprIr::FunctionCall { name, args } => {
                 let low = name.to_ascii_lowercase();
-                if low == bare || low == qual {
+                if (low == bare || low == qual)
+                    && arity_range.is_none_or(|(min_a, max_a)| {
+                        args.len() >= min_a && max_a.is_none_or(|m| args.len() <= m)
+                    })
+                {
                     return true;
                 }
-                args.iter().any(|a| a.calls_function(schema, bare_name))
+                args.iter()
+                    .any(|a| a.calls_function_with_arity(schema, bare_name, arity_range))
             }
             ExprIr::BinaryOp { left, right, .. } => {
-                left.calls_function(schema, bare_name) || right.calls_function(schema, bare_name)
+                left.calls_function_with_arity(schema, bare_name, arity_range)
+                    || right.calls_function_with_arity(schema, bare_name, arity_range)
             }
             ExprIr::UnaryOp { expr, .. } | ExprIr::Cast { expr, .. } => {
-                expr.calls_function(schema, bare_name)
+                expr.calls_function_with_arity(schema, bare_name, arity_range)
             }
             _ => false,
         }
@@ -114,6 +129,34 @@ impl ExprIr {
                     columns.insert(column.clone());
                     Some(())
                 }
+                ExprIr::FunctionCall { name, args } if name == "<case>" && args.len() >= 2 => {
+                    let last = args.len() - 1;
+                    for (idx, argument) in args.iter().enumerate() {
+                        if (idx == 0 || idx == last) && matches!(argument, ExprIr::Omitted) {
+                            continue;
+                        }
+                        collect(argument, columns)?;
+                    }
+                    Some(())
+                }
+                ExprIr::FunctionCall { name, args } if name == "<field>" && args.len() == 2 => {
+                    // Qualified column reference (`table.col` or `schema.table.col`):
+                    // `args[0]` is a relation/schema qualifier, not a column.
+                    match &args[1] {
+                        ExprIr::Literal(column) => {
+                            columns.insert(column.clone());
+                            Some(())
+                        }
+                        other => collect(other, columns),
+                    }
+                }
+                ExprIr::FunctionCall { name, args }
+                    if name == "<composite_field>" && args.len() == 2 =>
+                {
+                    // Composite field selection (`(col).subfield`): `args[0]` is the
+                    // column/expression and `args[1]` is the composite attribute name.
+                    collect(&args[0], columns)
+                }
                 ExprIr::FunctionCall { args, .. } => args
                     .iter()
                     .try_for_each(|argument| collect(argument, columns)),
@@ -139,10 +182,14 @@ impl ExprIr {
         const SENTINELS: &[&str] = &[
             "<array>",
             "<between>",
+            "<between_symmetric>",
+            "<not_between>",
+            "<not_between_symmetric>",
             "<case>",
             "<cast_inner>",
             "<collation>",
             "<complex>",
+            "<composite_field>",
             "<field>",
             "<fn>",
             "<index>",
@@ -184,6 +231,19 @@ impl ExprIr {
         match self {
             Self::FunctionCall { name, args } if name == "<field>" => {
                 if let [Self::ColumnRef(tbl), Self::Literal(col)] = args.as_slice()
+                    && tbl == target_alias
+                {
+                    return Self::ColumnRef(col.clone());
+                }
+                if let [
+                    Self::FunctionCall {
+                        name: inner_name,
+                        args: inner_args,
+                    },
+                    Self::Literal(col),
+                ] = args.as_slice()
+                    && inner_name == "<field>"
+                    && let [Self::ColumnRef(_schema), Self::Literal(tbl)] = inner_args.as_slice()
                     && tbl == target_alias
                 {
                     return Self::ColumnRef(col.clone());
@@ -230,6 +290,19 @@ impl ExprIr {
                 } else {
                     false
                 }
+            }
+            Self::FunctionCall { name, args } if name == "<field>" && args.len() == 2 => {
+                if let Self::Literal(field_name) = &mut args[1]
+                    && field_name == from
+                {
+                    *field_name = to.to_string();
+                    true
+                } else {
+                    false
+                }
+            }
+            Self::FunctionCall { name, args } if name == "<composite_field>" && args.len() == 2 => {
+                args[0].rename_column(from, to)
             }
             Self::FunctionCall { args, .. } => {
                 let mut changed = false;
@@ -338,6 +411,7 @@ impl ExprIr {
                         | "transaction_timestamp"
                         | "current_setting"
                         | "current_user"
+                        | "current_role"
                         | "session_user"
                         | "user"
                         | "current_schema"
@@ -357,5 +431,29 @@ impl ExprIr {
                     || args.iter().any(Self::calls_non_immutable_builtin)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod field_rename_tests {
+    use super::*;
+
+    #[test]
+    fn rename_column_rewrites_qualified_field_without_renaming_table_qualifier() {
+        let mut expr = ExprIr::FunctionCall {
+            name: "<field>".into(),
+            args: vec![ExprIr::ColumnRef("id".into()), ExprIr::Literal("id".into())],
+        };
+        assert!(expr.rename_column("id", "user_id"));
+        assert_eq!(
+            expr,
+            ExprIr::FunctionCall {
+                name: "<field>".into(),
+                args: vec![
+                    ExprIr::ColumnRef("id".into()),
+                    ExprIr::Literal("user_id".into()),
+                ],
+            }
+        );
     }
 }

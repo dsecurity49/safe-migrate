@@ -1,6 +1,6 @@
 [package]
 name = "safe-migrate"
-version = "0.15.1"
+version = "0.16.0"
 edition = "2024"
 autotests = false
 rust-version = "1.99"
@@ -22,7 +22,6 @@ categories = ["command-line-utilities", "database"]
 [dependencies]
 squawk-syntax = "=2.72.0"
 squawk-lexer  = "=2.72.0"
-squawk-parser = "=2.72.0"
 squawk-linter = "=2.72.0"
 squawk-rowan  = "=2.72.0"
 serde = { version = "1.0", features = ["derive"] }
@@ -31,10 +30,14 @@ toml = "1.2"
 anyhow = "1.0"
 clap = { version = "4.5", features = ["derive"] }
 postgres = "0.19"
+tokio-postgres-rustls = "0.14"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "1.0"
+rustls-native-certs = "0.8"
 owo-colors = "4"
 terminal_size = "0.4"
 comfy-table = "8"
-bincode = { package = "bincode-next", version = "2.1", features = ["serde"] }
+bincode = { package = "bincode-next", version = "3.2", features = ["serde"] }
 zstd = "0.14"
 crossterm = "0.29.0"
 tempfile = "3.10"

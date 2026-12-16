@@ -19,6 +19,10 @@ pub(crate) struct ConstraintState {
     pub name: String,
     pub kind: ConstraintKind,
     pub validated: bool,
+    /// Whether the constraint is enforced (`pg_constraint.conenforced` on PG 18+;
+    /// always `true` on PG 14–17).
+    #[serde(default = "default_enforced_true")]
+    pub enforced: bool,
     /// PostgreSQL-normalized definition text for constraints whose expression
     /// identity affects inheritance and cloning semantics.
     #[serde(default)]
@@ -28,4 +32,8 @@ pub(crate) struct ConstraintState {
     /// Local constraints and constraint kinds without a backing index retain
     /// `None` until an authoritative identity is available.
     pub backing_index: Option<ObjectId>,
+}
+
+fn default_enforced_true() -> bool {
+    true
 }
