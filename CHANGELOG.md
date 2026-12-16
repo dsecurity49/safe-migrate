@@ -7,39 +7,31 @@ notes are available on the
 
 ## v0.16.0 — 2026-12-16
 
-- Added full logical replication and CDC safety analysis (9 new rules) covering
-  replica identity (`FULL` and index drops), publication column lists and row
-  filters, `pubviaroot` and partitioned publication scope, logical replication
-  slots, subscription relation transitions, and DDL triggers.
-- Synced per-column `pg_stats` selectivity summaries to flag wide indexed DML
-  and large `INSERT ... SELECT` operations, analyzed static SQL inside `DO`
-  blocks, detected `pg_sleep()` while holding transaction locks, eliminated
-  0-row noise, promoted always-true RLS bypasses, and flagged unchecked
-  partition attaches.
-- Consolidated the catalog cache into deterministic **Cache V13**
-  (`SMCACHE13`, `CACHE_FORMAT_VERSION = 13`) with canonical sorted map/set
-  encoding and `-0.0` normalization; fixed classic-inheritance
-  `pg_stats.inherited` sync; rejected pre-V13 caches cleanly before semantic
-  validation (run `safe-migrate sync` to refresh); upgraded `bincode-next` to
-  `3.2.1` and `serde` to `1.0.230`.
-- Added remote `rustls` TLS database sync (`sslmode=require|verify-ca|verify-full`),
-  `lint-chain --file-list-nul`, `--encrypted-cache`, and GitHub Action upgrades:
-  diff-scoped PR checks (`changed-only: 'true'`), durable encrypted baseline
-  artifact fallback with paginated lookup, `config-ref` trusted config loading,
-  SLSA release attestation verification, cross-OS archive handling, and Cache
-  V13 cache keys.
-- Added `--assume-in-transaction` / `--no-assume-in-transaction` CLI flags and
-  `assume_in_transaction = true` TOML config for runners that wrap migration
-  files in an implicit transaction, and escalated same-transaction use of newly
-  added enum values (`SQLSTATE 55P04`) in DML (`UPDATE`/`INSERT`/`DELETE`/
-  `MERGE`/`WHERE`) and `ALTER TABLE` defaults to a Tier 1 `chain-conflict` HALT.
-- Tracked `pg_constraint.conenforced` in Cache V13 for PostgreSQL 18
-  `NOT ENFORCED` constraints, recognized `ctid` TID-scan predicates in
-  `unindexed-dml-scan`, and excluded SQL special expression forms (`COALESCE`,
-  `NULLIF`, `GREATEST`, `LEAST`, `GROUPING`) from routine-dependency lookups.
-- Expanded PostgreSQL 14–18 verification with live physical lock-mode, CDC
-  publisher SQLSTATE, EXPLAIN DML, and differential catalog/rule oracles, plus
-  full 46/46 primary rule coverage in the fast offline fixture suite.
+- **Logical replication & CDC safety (9 new rules)**: flags missing or downgraded
+  replica identity on published tables, `REPLICA IDENTITY FULL` on large tables,
+  breaking DDL on published tables, publication row-filter/column-list
+  evictions, replica identity column mismatches, concurrent subscription
+  operations inside transactions, uncoordinated publication drops, and
+  unreplicated sequences.
+- **DML selectivity, `DO` blocks & transaction safety**: uses synced `pg_stats`
+  to catch wide indexed DML and large `INSERT ... SELECT` operations, recognizes
+  bounded `ctid` TID scans, analyzes static SQL inside `DO` blocks, flags
+  `pg_sleep()` while holding locks, and adds `--assume-in-transaction`
+  (`assume_in_transaction = true`) with Tier 1 halts when a newly added enum
+  value is used in the same transaction.
+- **PostgreSQL 18 & rule accuracy**: tracks `NOT ENFORCED` foreign keys and
+  `ALTER CONSTRAINT ... ENFORCED` scans, promotes always-true RLS bypasses,
+  flags `SECURITY DEFINER` routines without `SET search_path`, flags unchecked
+  partition attaches, eliminates 0-row noise, and handles SQL expression forms
+  (`COALESCE`, `NULLIF`, `GREATEST`, `LEAST`) in routine bodies.
+- **Cache V13 & remote TLS**: consolidates the baseline cache into deterministic
+  **Cache V13** (`SMCACHE13`; run `safe-migrate sync` to upgrade from V12), adds
+  remote `rustls` TLS sync (`sslmode=require|verify-ca|verify-full`), and adds
+  `--encrypted-cache` and `lint-chain --file-list-nul`.
+- **GitHub Action**: adds diff-scoped PR checks (`changed-only: 'true'`),
+  durable encrypted baseline artifact fallback, trusted config loading
+  (`config-ref`), SLSA release attestation verification, and cross-OS cache
+  keys.
 
 ## v0.15.1 — 2026-12-09
 
