@@ -2069,6 +2069,46 @@ impl Rule for UnindexedDmlScanRule {
                 }
             }
         }
+        // PostgreSQL executes bare ctid equality/range/IN predicates via Tid Scan
+        // or Tid Range Scan without a B-tree index.
+        fn is_ctid_ref(expr: &crate::_internal::analysis::expr_ir::ExprIr) -> bool {
+            matches!(
+                expr,
+                crate::_internal::analysis::expr_ir::ExprIr::ColumnRef(c)
+                    if column_ref_tail(c) == "ctid"
+            )
+        }
+        fn has_tid_scan_predicate(expr: &crate::_internal::analysis::expr_ir::ExprIr) -> bool {
+            use crate::_internal::analysis::expr_ir::ExprIr;
+            match expr {
+                ExprIr::BinaryOp { op, left, right } => {
+                    let op_up = op.trim().to_ascii_uppercase();
+                    if matches!(op_up.as_str(), "AND" | "OR") {
+                        has_tid_scan_predicate(left) || has_tid_scan_predicate(right)
+                    } else if matches!(op_up.as_str(), "=" | "<" | "<=" | ">" | ">=" | "IN") {
+                        (is_ctid_ref(left) && !is_ctid_ref(right))
+                            || (is_ctid_ref(right) && !is_ctid_ref(left))
+                    } else {
+                        false
+                    }
+                }
+                ExprIr::FunctionCall { name, args }
+                    if matches!(name.as_str(), "<between>" | "<between_symmetric>")
+                        && args.len() == 3 =>
+                {
+                    is_ctid_ref(&args[0])
+                }
+                _ => false,
+            }
+        }
+        if pred_set.contains("ctid")
+            && dml
+                .where_expr_ir
+                .as_ref()
+                .is_some_and(has_tid_scan_predicate)
+        {
+            supported_index_cols.insert("ctid".to_string());
+        }
         let or_branch_unindexed = dml
             .where_expr_ir
             .as_ref()

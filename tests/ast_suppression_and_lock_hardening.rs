@@ -431,3 +431,107 @@ fn trailing_inline_suppression_does_not_leak_across_statements_and_supports_comm
         "disabled inline suppressions must flag even unmatched directives: {violations3:?}"
     );
 }
+
+#[test]
+fn ctid_tid_scan_predicates_skip_unindexed_scan_while_casts_and_unindexed_or_still_flag() {
+    let mut cache = synced_cache();
+    cache.relations.insert(
+        ObjectId::new("public", "events"),
+        make_table(
+            "events",
+            &[("id", "bigint", false), ("note", "text", true)],
+            2_000_000,
+        ),
+    );
+    let engine = setup_engine();
+
+    let mut state_batch = AnalysisState::new(cache.clone());
+    let v_batch = engine
+        .analyze(
+            "DELETE FROM events WHERE ctid IN (SELECT ctid FROM events LIMIT 10000);",
+            &mut state_batch,
+        )
+        .unwrap();
+    assert!(
+        !v_batch.iter().any(|v| v.rule_id == "unindexed-dml-scan"),
+        "batched ctid IN subquery uses Tid Scan and must not flag unindexed-dml-scan: {v_batch:?}"
+    );
+
+    let mut state_range = AnalysisState::new(cache.clone());
+    let v_range = engine
+        .analyze(
+            "DELETE FROM events WHERE ctid >= '(0,1)' AND ctid < '(100,1)';",
+            &mut state_range,
+        )
+        .unwrap();
+    assert!(
+        !v_range.iter().any(|v| v.rule_id == "unindexed-dml-scan"),
+        "ctid range uses Tid Range Scan and must not flag unindexed-dml-scan: {v_range:?}"
+    );
+
+    let mut state_cast = AnalysisState::new(cache.clone());
+    let v_cast = engine
+        .analyze(
+            "DELETE FROM events WHERE ctid::text = '(0,1)';",
+            &mut state_cast,
+        )
+        .unwrap();
+    assert!(
+        v_cast.iter().any(|v| v.rule_id == "unindexed-dml-scan"),
+        "cast on ctid prevents Tid Scan and must still flag unindexed-dml-scan: {v_cast:?}"
+    );
+
+    let mut state_or = AnalysisState::new(cache);
+    let v_or = engine
+        .analyze(
+            "DELETE FROM events WHERE ctid = '(0,1)' OR note = 'x';",
+            &mut state_or,
+        )
+        .unwrap();
+    assert!(
+        v_or.iter().any(|v| v.rule_id == "unindexed-dml-scan"),
+        "unindexed OR branch alongside ctid must still flag unindexed-dml-scan: {v_or:?}"
+    );
+}
+
+#[test]
+fn sql_function_body_with_coalesce_nullif_greatest_least_does_not_conflict() {
+    let mut cache = synced_cache();
+    cache.relations.insert(
+        ObjectId::new("public", "order_items"),
+        make_table(
+            "order_items",
+            &[
+                ("order_id", "bigint", false),
+                ("qty", "integer", false),
+                ("unit_price_cents", "integer", false),
+            ],
+            10_000,
+        ),
+    );
+    let engine = setup_engine();
+
+    let mut state = AnalysisState::new(cache.clone());
+    let violations = engine
+        .analyze(
+            "CREATE OR REPLACE FUNCTION order_total(p_order_id bigint) RETURNS int LANGUAGE sql STABLE AS $$ SELECT COALESCE(NULLIF(GREATEST(LEAST(sum(qty * unit_price_cents), 100000), 0), -1), 0)::int FROM order_items WHERE order_id = p_order_id $$;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        !violations.iter().any(|v| v.rule_id == "chain-conflict"),
+        "SQL special expression forms must not trigger missing-function chain-conflict: {violations:?}"
+    );
+
+    let mut state_qual = AnalysisState::new(cache);
+    let v_qual = engine
+        .analyze(
+            "CREATE OR REPLACE FUNCTION bad_fn() RETURNS int LANGUAGE sql STABLE AS $$ SELECT public.coalesce(1, 2) $$;",
+            &mut state_qual,
+        )
+        .unwrap();
+    assert!(
+        v_qual.iter().any(|v| v.rule_id == "chain-conflict"),
+        "schema-qualified public.coalesce() is a real function call and must still conflict when absent: {v_qual:?}"
+    );
+}

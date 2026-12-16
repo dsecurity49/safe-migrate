@@ -1242,6 +1242,17 @@ impl AstVisitor {
             let Some(qualified) = Self::expr_to_qualified_name(expr) else {
                 continue;
             };
+            // PostgreSQL handles these unquoted, unqualified SQL-standard forms as
+            // grammar expressions rather than pg_proc routines.
+            if qualified.schema.is_none()
+                && !qualified.name.quoted
+                && matches!(
+                    qualified.name.text.as_str(),
+                    "coalesce" | "nullif" | "greatest" | "least" | "grouping"
+                )
+            {
+                continue;
+            }
             // Argument types are stated only for plain column references,
             // which are the arguments whose type the source relation fixes.
             // A qualified column reference is not one of them.
