@@ -41,7 +41,7 @@ impl AstVisitor {
     }
 
     /// Classify a single inserted or assigned expression (`DEFAULT`, literal `NULL`,
-    /// or an arbitrary expression).
+    /// a single-quoted string literal, or an arbitrary expression).
     fn classify_value_expr(expr: &ast::Expr) -> DmlValueExprFact {
         match expr {
             ast::Expr::Literal(lit) => {
@@ -53,6 +53,16 @@ impl AstVisitor {
                         return DmlValueExprFact::ExplicitNull;
                     }
                 }
+                let raw = lit.syntax().text().to_string();
+                let trimmed = raw.trim();
+                let body = trimmed
+                    .strip_prefix('\'')
+                    .or_else(|| trimmed.strip_prefix("E'"))
+                    .or_else(|| trimmed.strip_prefix("e'"))
+                    .and_then(|rest| rest.strip_suffix('\''));
+                if let Some(body) = body {
+                    return DmlValueExprFact::StringLiteral(body.replace("''", "'"));
+                }
                 DmlValueExprFact::Other
             }
             ast::Expr::ParenExpr(pe) => pe
@@ -60,10 +70,14 @@ impl AstVisitor {
                 .map(|inner| Self::classify_value_expr(&inner))
                 .unwrap_or(DmlValueExprFact::Other),
             ast::Expr::CastExpr(ce) => {
-                if let Some(inner) = ce.expr()
-                    && Self::classify_value_expr(&inner) == DmlValueExprFact::ExplicitNull
-                {
-                    return DmlValueExprFact::ExplicitNull;
+                if let Some(inner) = ce.expr() {
+                    match Self::classify_value_expr(&inner) {
+                        DmlValueExprFact::ExplicitNull => return DmlValueExprFact::ExplicitNull,
+                        DmlValueExprFact::StringLiteral(val) => {
+                            return DmlValueExprFact::StringLiteral(val);
+                        }
+                        _ => {}
+                    }
                 }
                 DmlValueExprFact::Other
             }

@@ -300,20 +300,11 @@ impl AnalysisState {
         // ERR-16: Using newly added enum value in same transaction via DEFAULT
         if !self.local.tx_added_enum_values.is_empty() {
             for col in &create.columns {
-                if let (
-                    Some(ty_raw),
-                    Some(crate::_internal::analysis::expr_ir::ExprIr::Literal(lit)),
-                ) = (&col.ty, &col.default)
-                    && let Some(type_id) = self.resolve_type_reference(ty_raw)
-                    && let Some(added) = self.local.tx_added_enum_values.get(&type_id)
+                if let (Some(ty_raw), Some(default_expr)) = (&col.ty, &col.default)
+                    && let Some(conflict) =
+                        self.check_tx_added_enum_default_expr(None, Some(ty_raw), default_expr)
                 {
-                    let unquoted = lit.trim().trim_matches('\'');
-                    if added.contains(unquoted) {
-                        return Err(MutationResult::conflict(format!(
-                            "unsafe use of new value '{}' of enum type '{}'",
-                            unquoted, type_id
-                        )));
-                    }
+                    return Err(conflict);
                 }
             }
         }

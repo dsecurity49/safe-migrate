@@ -535,3 +535,143 @@ fn sql_function_body_with_coalesce_nullif_greatest_least_does_not_conflict() {
         "schema-qualified public.coalesce() is a real function call and must still conflict when absent: {v_qual:?}"
     );
 }
+
+#[test]
+fn same_transaction_enum_value_use_in_dml_and_alter_table_halts() {
+    use crate::_internal::model::schema::SchemaState;
+    use crate::_internal::model::types::{TypeKind, TypeState};
+    use crate::_internal::report::violations::ViolationTier;
+
+    let mut cache = synced_cache();
+    cache.schemas.insert(
+        "core".to_string(),
+        SchemaState {
+            name: "core".to_string(),
+            owner: ObjectId::new("", "postgres"),
+            generation: 0,
+        },
+    );
+    cache.types.insert(
+        ObjectId::new("core", "order_status"),
+        TypeState {
+            id: ObjectId::new("core", "order_status"),
+            owner: ObjectId::new("", "postgres"),
+            kind: TypeKind::Enum {
+                variants: vec!["pending".to_string(), "paid".to_string()],
+            },
+            generation: 0,
+        },
+    );
+    let mut orders = make_table(
+        "orders",
+        &[
+            ("id", "bigint", false),
+            ("status", "core.order_status", false),
+        ],
+        1_000,
+    );
+    orders.id = ObjectId::new("core", "orders");
+    orders.columns[1].type_id = Some(ObjectId::new("core", "order_status"));
+    cache
+        .relations
+        .insert(ObjectId::new("core", "orders"), orders);
+
+    let engine_in_tx = SafeMigrateEngine::new(Config::default().with_assume_in_transaction(true));
+
+    // Exact C39 repro: UPDATE SET using newly added enum value under --assume-in-transaction
+    let unsafe_cases = [
+        (
+            "UPDATE SET",
+            "ALTER TYPE core.order_status ADD VALUE 'refunded';
+             UPDATE core.orders SET status = 'refunded' WHERE id = 1;",
+        ),
+        (
+            "UPDATE SET with cast",
+            "ALTER TYPE core.order_status ADD VALUE 'refunded';
+             UPDATE core.orders SET status = 'refunded'::core.order_status WHERE id = 1;",
+        ),
+        (
+            "INSERT VALUES",
+            "ALTER TYPE core.order_status ADD VALUE 'refunded';
+             INSERT INTO core.orders (id, status) VALUES (99, 'refunded');",
+        ),
+        (
+            "DELETE WHERE equality",
+            "ALTER TYPE core.order_status ADD VALUE 'refunded';
+             DELETE FROM core.orders WHERE status = 'refunded';",
+        ),
+        (
+            "DELETE WHERE IN tuple",
+            "ALTER TYPE core.order_status ADD VALUE 'refunded';
+             DELETE FROM core.orders WHERE status IN ('paid', 'refunded');",
+        ),
+        (
+            "ALTER TABLE SET DEFAULT",
+            "ALTER TYPE core.order_status ADD VALUE 'refunded';
+             ALTER TABLE core.orders ALTER COLUMN status SET DEFAULT 'refunded';",
+        ),
+        (
+            "ALTER TABLE ADD COLUMN DEFAULT",
+            "ALTER TYPE core.order_status ADD VALUE 'refunded';
+             ALTER TABLE core.orders ADD COLUMN prev_status core.order_status DEFAULT 'refunded';",
+        ),
+    ];
+
+    for (label, sql) in unsafe_cases {
+        let mut state = AnalysisState::new(cache.clone());
+        let violations = engine_in_tx.analyze(sql, &mut state).unwrap();
+        assert!(
+            violations.iter().any(|v| {
+                v.rule_id == "chain-conflict"
+                    && v.tier == ViolationTier::Tier1
+                    && v.reason.contains("unsafe use of new value 'refunded'")
+            }),
+            "{label} must emit Tier 1 chain-conflict for same-tx enum value use: {violations:?}"
+        );
+    }
+
+    // Safe control 1: using an already-committed enum label in the same transaction
+    let mut state_existing = AnalysisState::new(cache.clone());
+    let v_existing = engine_in_tx
+        .analyze(
+            "ALTER TYPE core.order_status ADD VALUE 'refunded';
+             UPDATE core.orders SET status = 'paid' WHERE id = 1;",
+            &mut state_existing,
+        )
+        .unwrap();
+    assert!(
+        !v_existing.iter().any(|v| v.rule_id == "chain-conflict"),
+        "existing enum label 'paid' must not trigger chain-conflict: {v_existing:?}"
+    );
+
+    // Safe control 2: committing before using the new enum value
+    let engine_default = setup_engine();
+    let mut state_committed = AnalysisState::new(cache.clone());
+    let v_committed = engine_default
+        .analyze(
+            "BEGIN;
+             ALTER TYPE core.order_status ADD VALUE 'refunded';
+             COMMIT;
+             UPDATE core.orders SET status = 'refunded' WHERE id = 1;",
+            &mut state_committed,
+        )
+        .unwrap();
+    assert!(
+        !v_committed.iter().any(|v| v.rule_id == "chain-conflict"),
+        "enum value used after COMMIT must not trigger chain-conflict: {v_committed:?}"
+    );
+
+    // Safe control 3: bare statements without --assume-in-transaction (autocommit)
+    let mut state_autocommit = AnalysisState::new(cache);
+    let v_autocommit = engine_default
+        .analyze(
+            "ALTER TYPE core.order_status ADD VALUE 'refunded';
+             UPDATE core.orders SET status = 'refunded' WHERE id = 1;",
+            &mut state_autocommit,
+        )
+        .unwrap();
+    assert!(
+        !v_autocommit.iter().any(|v| v.rule_id == "chain-conflict"),
+        "autocommit statements outside a transaction must not trigger chain-conflict: {v_autocommit:?}"
+    );
+}

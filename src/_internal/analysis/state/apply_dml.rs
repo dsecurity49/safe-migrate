@@ -468,6 +468,21 @@ impl AnalysisState {
                     "null value in column \"{col_name}\" of relation \"{target_id}\" violates not-null constraint"
                 )));
             }
+            if !self.local.tx_added_enum_values.is_empty()
+                && let Some(col_meta) = rel.columns.iter().find(|c| &c.name == col_name)
+            {
+                for row in &value_rows {
+                    if let Some(DmlValueExprFact::StringLiteral(lit)) = row.get(idx)
+                        && let Some(conflict) = self.check_tx_added_enum_literal(
+                            col_meta.type_id.as_ref(),
+                            col_meta.data_type.as_deref(),
+                            lit,
+                        )
+                    {
+                        return Some(conflict);
+                    }
+                }
+            }
         }
 
         let source_may_produce_rows = match source {
@@ -523,17 +538,17 @@ impl AnalysisState {
                 if col.has_sub_accessor {
                     continue;
                 }
-                let val = assignment.values.get(idx).copied();
+                let val = assignment.values.get(idx);
                 let is_generated = rel.generated_columns.contains_key(&col.name)
                     || col_meta.generated == Some(true);
-                if is_generated && val != Some(DmlValueExprFact::Default) {
+                if is_generated && val != Some(&DmlValueExprFact::Default) {
                     return Some(MutationResult::conflict(format!(
                         "column \"{}\" can only be updated to DEFAULT",
                         col.name
                     )));
                 }
                 if rel.identity_columns.get(&col.name) == Some(&IdentityGeneration::Always)
-                    && val != Some(DmlValueExprFact::Default)
+                    && val != Some(&DmlValueExprFact::Default)
                 {
                     return Some(MutationResult::conflict(format!(
                         "column \"{}\" can only be updated to DEFAULT",
@@ -544,12 +559,21 @@ impl AnalysisState {
                     && !where_is_const_false
                     && rel.kind == RelationKind::Table
                     && !col_meta.is_nullable
-                    && val == Some(DmlValueExprFact::ExplicitNull)
+                    && val == Some(&DmlValueExprFact::ExplicitNull)
                 {
                     return Some(MutationResult::conflict(format!(
                         "null value in column \"{}\" of relation \"{}\" violates not-null constraint",
                         col.name, target_id
                     )));
+                }
+                if let Some(DmlValueExprFact::StringLiteral(lit)) = val
+                    && let Some(conflict) = self.check_tx_added_enum_literal(
+                        col_meta.type_id.as_ref(),
+                        col_meta.data_type.as_deref(),
+                        lit,
+                    )
+                {
+                    return Some(conflict);
                 }
             }
         }
@@ -834,6 +858,125 @@ impl AnalysisState {
         None
     }
 
+    /// Extracts the unqualified column name from a simple column reference or `<field>` access
+    /// (`tbl.col`) in an [`ExprIr`].
+    fn expr_column_name(expr: &crate::_internal::analysis::expr_ir::ExprIr) -> Option<&str> {
+        use crate::_internal::analysis::expr_ir::ExprIr;
+        match expr {
+            ExprIr::ColumnRef(col) => Some(col.as_str()),
+            ExprIr::FunctionCall { name, args } if name == "<field>" => {
+                if let [ExprIr::ColumnRef(_), ExprIr::Literal(col)] = args.as_slice() {
+                    Some(col.as_str())
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// Checks a value expression (literal, cast, `<tuple>`, or `<array>`) against an enum
+    /// column for uncommitted enum values added in the current transaction.
+    fn check_tx_added_enum_expr_against_column(
+        &self,
+        col_meta: &crate::_internal::model::column::Column,
+        val_expr: &crate::_internal::analysis::expr_ir::ExprIr,
+    ) -> Option<MutationResult> {
+        use crate::_internal::analysis::expr_ir::ExprIr;
+        match val_expr {
+            ExprIr::Literal(_) | ExprIr::Cast { .. } => self.check_tx_added_enum_default_expr(
+                col_meta.type_id.as_ref(),
+                col_meta.data_type.as_deref(),
+                val_expr,
+            ),
+            ExprIr::FunctionCall { name, args }
+                if matches!(name.as_str(), "<tuple>" | "<array>")
+                    || name.eq_ignore_ascii_case("any")
+                    || name.eq_ignore_ascii_case("all") =>
+            {
+                for arg in args {
+                    if let Some(conflict) =
+                        self.check_tx_added_enum_expr_against_column(col_meta, arg)
+                    {
+                        return Some(conflict);
+                    }
+                }
+                None
+            }
+            _ => None,
+        }
+    }
+
+    /// Recursively walks a DML `WHERE` [`ExprIr`] to catch same-transaction uses of newly
+    /// added enum values via explicit casts (`'refunded'::core.order_status`) or comparisons
+    /// against enum-typed columns of `rel` (`status = 'refunded'`, `status IN ('refunded')`).
+    fn check_tx_added_enum_in_expr(
+        &self,
+        rel: &RelationState,
+        expr: &crate::_internal::analysis::expr_ir::ExprIr,
+    ) -> Option<MutationResult> {
+        use crate::_internal::analysis::expr_ir::ExprIr;
+        match expr {
+            ExprIr::Cast {
+                expr: inner,
+                target_type,
+            } => {
+                if let Some(conflict) =
+                    self.check_tx_added_enum_default_expr(None, Some(target_type.as_str()), inner)
+                {
+                    return Some(conflict);
+                }
+                self.check_tx_added_enum_in_expr(rel, inner)
+            }
+            ExprIr::BinaryOp { left, right, .. } => {
+                if let Some(col_name) = Self::expr_column_name(left)
+                    && let Some(col_meta) = rel.get_column(col_name)
+                    && let Some(conflict) =
+                        self.check_tx_added_enum_expr_against_column(col_meta, right)
+                {
+                    return Some(conflict);
+                }
+                if let Some(col_name) = Self::expr_column_name(right)
+                    && let Some(col_meta) = rel.get_column(col_name)
+                    && let Some(conflict) =
+                        self.check_tx_added_enum_expr_against_column(col_meta, left)
+                {
+                    return Some(conflict);
+                }
+                self.check_tx_added_enum_in_expr(rel, left)
+                    .or_else(|| self.check_tx_added_enum_in_expr(rel, right))
+            }
+            ExprIr::FunctionCall { name, args } => {
+                if matches!(name.as_str(), "<between>" | "<between_symmetric>")
+                    && args.len() == 3
+                    && let Some(col_name) = Self::expr_column_name(&args[0])
+                    && let Some(col_meta) = rel.get_column(col_name)
+                {
+                    if let Some(conflict) =
+                        self.check_tx_added_enum_expr_against_column(col_meta, &args[1])
+                    {
+                        return Some(conflict);
+                    }
+                    if let Some(conflict) =
+                        self.check_tx_added_enum_expr_against_column(col_meta, &args[2])
+                    {
+                        return Some(conflict);
+                    }
+                }
+                for arg in args {
+                    if let Some(conflict) = self.check_tx_added_enum_in_expr(rel, arg) {
+                        return Some(conflict);
+                    }
+                }
+                None
+            }
+            ExprIr::UnaryOp { expr: inner, .. } => self.check_tx_added_enum_in_expr(rel, inner),
+            ExprIr::Literal(_) | ExprIr::ColumnRef(_) | ExprIr::Sentinel(_) | ExprIr::Omitted => {
+                None
+            }
+        }
+    }
+
     /// Validates and applies an `INSERT`, `UPDATE`, `DELETE`, or `MERGE` statement (including
     /// data-modifying CTEs) and updates table row-presence state (`known_empty`).
     pub(super) fn apply_dml(&mut self, dml: &DmlMutation) -> MutationResult {
@@ -1088,6 +1231,22 @@ impl AnalysisState {
                         DmlMergeActionFact::Delete | DmlMergeActionFact::DoNothing => {}
                     }
                 }
+            }
+        }
+
+        if !self.local.tx_added_enum_values.is_empty() {
+            if let Some(where_ir) = &dml.where_expr_ir
+                && let Some(conflict) = self.check_tx_added_enum_in_expr(&rel, where_ir)
+            {
+                return conflict;
+            }
+            if let Some(DmlInsertSourceFact::Select {
+                where_expr_ir: Some(where_ir),
+                ..
+            }) = &dml.insert_source
+                && let Some(conflict) = self.check_tx_added_enum_in_expr(&rel, where_ir)
+            {
+                return conflict;
             }
         }
 

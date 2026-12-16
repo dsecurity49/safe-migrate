@@ -22,10 +22,11 @@ pub(crate) enum DmlOverridingKind {
     UserValue,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum DmlValueExprFact {
     Default,
     ExplicitNull,
+    StringLiteral(String),
     Other,
 }
 

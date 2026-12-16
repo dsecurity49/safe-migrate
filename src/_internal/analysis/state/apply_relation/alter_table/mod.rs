@@ -955,19 +955,33 @@ impl AnalysisState {
             default: Some(expr),
             ..
         } = &alter.action
-            && let Some(err) = check_default_literal(ty_raw, expr)
         {
-            return err;
+            if let Some(err) = check_default_literal(ty_raw, expr) {
+                return err;
+            }
+            if let Some(err) = self.check_tx_added_enum_default_expr(None, Some(ty_raw), expr) {
+                return err;
+            }
         }
         if let AlterTableActionMutation::SetDefault {
             column,
             default: Some(expr),
         } = &alter.action
             && let Some(RelationOverlay::Present(rel)) = self.local.relations.get(&alter.id)
-            && let Some(ty_raw) = rel.get_column(column).and_then(|c| c.data_type.as_deref())
-            && let Some(err) = check_default_literal(ty_raw, expr)
+            && let Some(col_meta) = rel.get_column(column)
         {
-            return err;
+            if let Some(ty_raw) = col_meta.data_type.as_deref()
+                && let Some(err) = check_default_literal(ty_raw, expr)
+            {
+                return err;
+            }
+            if let Some(err) = self.check_tx_added_enum_default_expr(
+                col_meta.type_id.as_ref(),
+                col_meta.data_type.as_deref(),
+                expr,
+            ) {
+                return err;
+            }
         }
 
         if let AlterTableActionMutation::OwnerTo { new_owner } = &alter.action {

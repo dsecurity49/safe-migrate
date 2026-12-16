@@ -267,6 +267,118 @@ impl AnalysisState {
         })
     }
 
+    /// Unquotes a PostgreSQL single-quoted string literal (`'foo'`, `E'foo'`, `'a''b'`),
+    /// returning `None` for non-string literals (numbers, booleans, `NULL`).
+    pub(crate) fn unquote_sql_string_literal(raw: &str) -> Option<String> {
+        let trimmed = raw.trim();
+        let body = trimmed
+            .strip_prefix('\'')
+            .or_else(|| trimmed.strip_prefix("E'"))
+            .or_else(|| trimmed.strip_prefix("e'"))
+            .and_then(|rest| rest.strip_suffix('\''))?;
+        Some(body.replace("''", "'"))
+    }
+
+    /// Resolves an [`ObjectId`] to its underlying enum [`ObjectId`] if it is an enum
+    /// (directly or through a chain of domains) with uncommitted values added in the
+    /// current transaction.
+    pub(crate) fn resolve_tx_added_enum_type_id(&self, start: ObjectId) -> Option<ObjectId> {
+        if self.local.tx_added_enum_values.is_empty() {
+            return None;
+        }
+        let mut current = start;
+        let mut seen = HashSet::new();
+        loop {
+            if !seen.insert(current.clone()) {
+                return None;
+            }
+            if self.local.tx_added_enum_values.contains_key(&current) {
+                return Some(current);
+            }
+            let Some(TypeOverlay::Present(TypeState {
+                kind:
+                    TypeKind::Domain {
+                        base_type_id: Some(base_id),
+                        ..
+                    },
+                ..
+            })) = self.local.types.get(&current)
+            else {
+                return None;
+            };
+            current = base_id.clone();
+        }
+    }
+
+    /// Resolves a raw type reference to its underlying enum [`ObjectId`] if it has
+    /// uncommitted values added in the current transaction.
+    pub(crate) fn resolve_tx_added_enum_type(&self, raw: &str) -> Option<ObjectId> {
+        if self.local.tx_added_enum_values.is_empty() {
+            return None;
+        }
+        let id = self.resolve_type_reference(raw)?;
+        self.resolve_tx_added_enum_type_id(id)
+    }
+
+    /// Returns a conflict if `literal` (unescaped enum label text) is an uncommitted value
+    /// added to `col_type_id`/`col_type_raw`'s enum type in the current transaction
+    /// (PostgreSQL SQLSTATE 55P04).
+    pub(crate) fn check_tx_added_enum_literal(
+        &self,
+        col_type_id: Option<&ObjectId>,
+        col_type_raw: Option<&str>,
+        literal: &str,
+    ) -> Option<MutationResult> {
+        if self.local.tx_added_enum_values.is_empty() {
+            return None;
+        }
+        let type_id = col_type_id
+            .cloned()
+            .and_then(|id| self.resolve_tx_added_enum_type_id(id))
+            .or_else(|| col_type_raw.and_then(|raw| self.resolve_tx_added_enum_type(raw)))?;
+        let added = self.local.tx_added_enum_values.get(&type_id)?;
+        if added.contains(literal) {
+            return Some(MutationResult::conflict(format!(
+                "unsafe use of new value '{}' of enum type '{}'",
+                literal, type_id
+            )));
+        }
+        None
+    }
+
+    /// Checks a column `DEFAULT` expression (`ExprIr`, including explicit casts such as
+    /// `'refunded'::core.order_status`) against uncommitted enum values added in the
+    /// current transaction.
+    pub(crate) fn check_tx_added_enum_default_expr(
+        &self,
+        col_type_id: Option<&ObjectId>,
+        col_type_raw: Option<&str>,
+        expr: &crate::_internal::analysis::expr_ir::ExprIr,
+    ) -> Option<MutationResult> {
+        if self.local.tx_added_enum_values.is_empty() {
+            return None;
+        }
+        use crate::_internal::analysis::expr_ir::ExprIr;
+        match expr {
+            ExprIr::Literal(raw_lit) => {
+                let unquoted = Self::unquote_sql_string_literal(raw_lit)?;
+                self.check_tx_added_enum_literal(col_type_id, col_type_raw, &unquoted)
+            }
+            ExprIr::Cast {
+                expr: inner,
+                target_type,
+            } => {
+                if let Some(err) =
+                    self.check_tx_added_enum_default_expr(None, Some(target_type.as_str()), inner)
+                {
+                    return Some(err);
+                }
+                self.check_tx_added_enum_default_expr(col_type_id, col_type_raw, inner)
+            }
+            _ => None,
+        }
+    }
+
     /// The base type of a modeled domain, following chains of domains. An
     /// unresolved or non-domain reference returns `None`.
     pub(crate) fn domain_base_type(&self, raw: &str) -> Option<String> {
