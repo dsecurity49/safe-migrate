@@ -142,7 +142,7 @@ stale_stats_days = 7
 disabled = true
 ```
 
-To allow inline SQL suppressions (`-- safe-migrate: ignore(require-concurrent-index)`), set `allow_inline_suppressions = true` in `safe-migrate.toml`; otherwise inline directives emit a Tier 1 `inline-suppression-disabled` finding so suppressions stay visible in TOML review diffs.
+To allow inline SQL suppressions (`-- safe-migrate: ignore(require-concurrent-index)`), set `allow_inline_suppressions = true` in `safe-migrate.toml`; otherwise inline directives emit a Tier 1 `inline-suppression-disabled` finding so suppressions stay visible in TOML review diffs. If your migration runner wraps each file in an implicit transaction, set `assume_in_transaction = true` (or pass `--assume-in-transaction`).
 
 If your migration runner does not set timeouts automatically, set them before lock-sensitive statements:
 

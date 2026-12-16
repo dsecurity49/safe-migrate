@@ -18,7 +18,9 @@ boundaries, and GitHub Action guarantees.
 
 - **Configuration**: loads `safe-migrate.toml` from the working directory if
   present, or `--config <path>` (which must exist). Unknown keys or rule IDs
-  exit `1`.
+  exit `1`. Pass `--assume-in-transaction` (or set `assume_in_transaction = true`
+  in TOML; override with `--no-assume-in-transaction`) when your migration runner
+  wraps each file in an implicit transaction block.
 - **Auto-sync**: when `auto_sync = true` in TOML, `lint` and `lint-chain` (supports `--dir`, repeated `--file`, and `--file-list-nul`)
   attempt an in-place refresh before analysis unless `--no-auto-sync` or
   `--no-cache` is passed. If refresh fails, a readable V13 cache is reused with
@@ -196,5 +198,5 @@ TOML keys and effective values).
 
 ## Encrypted Cache & Remote TLS
 
-- `--encrypted-cache` requires `SAFE_MIGRATE_CACHE_KEY` (64-char hex AES-256-GCM key) and writes/reads authenticated `SMENC1` envelopes around Cache V13 (`SMCACHE13`).
+- `--encrypted-cache` requires `SAFE_MIGRATE_CACHE_KEY` (64-char hex 32-byte key) and writes/reads authenticated `XChaCha20-Poly1305` `SMENC001` envelopes around Cache V13 (`SMCACHE13`).
 - Remote `sync` connections require TLS (`sslmode=require|verify-ca|verify-full`, with optional `sslrootcert=<path>`).

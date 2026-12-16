@@ -5,7 +5,7 @@ commits and pull requests. Published binaries, checksums, and generated release
 notes are available on the
 [GitHub Releases page](https://github.com/dsecurity49/safe-migrate/releases).
 
-## v0.16.0 — 2026-12-11
+## v0.16.0 — 2026-12-16
 
 - Added full logical replication and CDC safety analysis (9 new rules) covering
   replica identity (`FULL` and index drops), publication column lists and row
@@ -28,6 +28,15 @@ notes are available on the
   artifact fallback with paginated lookup, `config-ref` trusted config loading,
   SLSA release attestation verification, cross-OS archive handling, and Cache
   V13 cache keys.
+- Added `--assume-in-transaction` / `--no-assume-in-transaction` CLI flags and
+  `assume_in_transaction = true` TOML config for runners that wrap migration
+  files in an implicit transaction, and escalated same-transaction use of newly
+  added enum values (`SQLSTATE 55P04`) in DML (`UPDATE`/`INSERT`/`DELETE`/
+  `MERGE`/`WHERE`) and `ALTER TABLE` defaults to a Tier 1 `chain-conflict` HALT.
+- Tracked `pg_constraint.conenforced` in Cache V13 for PostgreSQL 18
+  `NOT ENFORCED` constraints, recognized `ctid` TID-scan predicates in
+  `unindexed-dml-scan`, and excluded SQL special expression forms (`COALESCE`,
+  `NULLIF`, `GREATEST`, `LEAST`, `GROUPING`) from routine-dependency lookups.
 - Expanded PostgreSQL 14–18 verification with live physical lock-mode, CDC
   publisher SQLSTATE, EXPLAIN DML, and differential catalog/rule oracles, plus
   full 46/46 primary rule coverage in the fast offline fixture suite.
