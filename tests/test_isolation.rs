@@ -272,7 +272,19 @@ mod test_isolation_tests {
                     || stem.starts_with("aux_")
                     || stem.ends_with("_aux")
                     || file_name == "bug_fixes.rs"
-                    || file_name == "architectural_gaps.rs";
+                    || file_name == "architectural_gaps.rs"
+                    || stem == "qa"
+                    || stem.starts_with("qa_")
+                    || stem.ends_with("_qa")
+                    || stem == "regressions"
+                    || stem.ends_with("_regressions")
+                    || stem.ends_with("_regression")
+                    || stem.contains("coderabbit")
+                    || stem.starts_with("wave")
+                    || stem.contains("_wave")
+                    || stem.strip_prefix("pr").is_some_and(|rest| {
+                        rest.chars().next().is_some_and(|c| c.is_ascii_digit())
+                    });
                 forbidden.then_some(rel)
             })
             .collect();

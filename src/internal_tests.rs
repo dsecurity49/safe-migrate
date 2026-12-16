@@ -59,14 +59,14 @@ mod offline_fixture_runner;
 mod performance_scenarios_file;
 #[path = "../tests/pg18_constraints_and_replication.rs"]
 mod pg18_constraints_and_replication;
-#[path = "../tests/qa_v0151_regressions.rs"]
-mod qa_v0151_regressions;
-#[path = "../tests/qa_v0160_regressions.rs"]
-mod qa_v0160_regressions;
+#[path = "../tests/replication_dml_and_transaction_rules.rs"]
+mod replication_dml_and_transaction_rules;
 #[path = "../tests/resolver_namespaces.rs"]
 mod resolver_namespaces;
 #[path = "../tests/reversibility.rs"]
 mod reversibility;
+#[path = "../tests/rls_defaults_and_type_rewrite_rules.rs"]
+mod rls_defaults_and_type_rewrite_rules;
 #[path = "../tests/rule_evaluation/mod.rs"]
 mod rule_evaluation;
 #[path = "../tests/schema_sequence_state.rs"]

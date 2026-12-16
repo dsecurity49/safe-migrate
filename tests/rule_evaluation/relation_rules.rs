@@ -2271,7 +2271,7 @@ fn static_validation_rejects_invalid_reloptions_tablespaces_constraints_comments
 }
 
 #[test]
-fn adversarial_qa_wave1_to_wave4_regressions() {
+fn domain_rewrite_rls_gin_and_partition_edge_guards() {
     let engine = setup_engine();
     let mut cache = crate::common::synced_cache();
     cache.pg_version_num = Some(180_000);

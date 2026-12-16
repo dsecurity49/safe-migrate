@@ -1197,7 +1197,7 @@ mod state_machine_guards_tests {
     }
 
     #[test]
-    fn pr38_review_fixes_regression_suite() {
+    fn expression_index_policy_and_constraint_validation_guards() {
         use crate::_internal::model::column::Column;
         use crate::_internal::model::relation::{
             Persistence, RelationKind, RelationOverlay, RelationState,
@@ -1590,7 +1590,7 @@ mod state_machine_guards_tests {
     }
 
     #[test]
-    fn pr38_round2_review_fixes() {
+    fn cascade_generated_column_policy_and_state_invariants() {
         use crate::_internal::ast::identifiers::ObjectId;
         use crate::_internal::db::cache::DbCache;
         use crate::_internal::model::column::Column;

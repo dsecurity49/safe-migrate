@@ -1,3 +1,5 @@
+//! Tests for logical replication, DML selectivity, materialized view sizing, and transaction-assumed rules.
+
 use crate::common::*;
 use safe_migrate::_internal::analysis::facts::{
     PublicationObjectFact, PublicationRowFilter, PublicationScope,
@@ -38,7 +40,7 @@ fn make_table(name: &str, cols: &[(&str, &str, bool)], rows: u64) -> RelationSta
 }
 
 #[test]
-fn fix1_attach_partition_with_timestamptz_check_skips_scan() {
+fn attach_partition_with_timestamptz_check_skips_scan() {
     let mut cache = synced_cache();
     cache.pg_version_num = Some(170_000);
 
@@ -84,7 +86,7 @@ fn fix1_attach_partition_with_timestamptz_check_skips_scan() {
 }
 
 #[test]
-fn v16_01_for_all_tables_publication_does_not_hard_halt_routine_ddl() {
+fn for_all_tables_publication_does_not_hard_halt_routine_ddl() {
     let mut cache = synced_cache();
     cache.pg_version_num = Some(170_000);
     let users = make_table(
@@ -125,7 +127,7 @@ fn v16_01_for_all_tables_publication_does_not_hard_halt_routine_ddl() {
 }
 
 #[test]
-fn v16_02_pg_stats_mcv_selectivity_evaluates_in_list() {
+fn pg_stats_mcv_selectivity_evaluates_in_list() {
     let mut cache = synced_cache();
     cache.pg_version_num = Some(170_000);
     let mut orders = make_table(
@@ -164,7 +166,7 @@ fn v16_02_pg_stats_mcv_selectivity_evaluates_in_list() {
 }
 
 #[test]
-fn v16_03_sleep_after_ddl_without_explicit_begin_is_flagged() {
+fn sleep_after_ddl_without_explicit_begin_is_flagged() {
     let mut cache = synced_cache();
     cache.pg_version_num = Some(170_000);
     let users = make_table("users", &[("id", "bigint", false)], 50_000);
@@ -186,7 +188,7 @@ fn v16_03_sleep_after_ddl_without_explicit_begin_is_flagged() {
 }
 
 #[test]
-fn v16_04_pg18_alter_constraint_enforced_flags_full_scan() {
+fn pg18_alter_constraint_enforced_flags_full_scan() {
     let mut cache = synced_cache();
     cache.pg_version_num = Some(180_000);
     let parent = make_table("parents", &[("id", "bigint", false)], 1_000);
@@ -215,7 +217,7 @@ fn v16_04_pg18_alter_constraint_enforced_flags_full_scan() {
 }
 
 #[test]
-fn v16_05_security_definer_without_search_path() {
+fn security_definer_without_search_path() {
     let mut cache = synced_cache();
     cache.pg_version_num = Some(170_000);
     let engine = setup_engine();
@@ -248,7 +250,7 @@ fn v16_05_security_definer_without_search_path() {
 }
 
 #[test]
-fn v16_07_publication_where_row_filter_set_type_and_rename() {
+fn publication_where_row_filter_set_type_and_rename() {
     let mut cache = synced_cache();
     cache.pg_version_num = Some(170_000);
     let items = make_table(
@@ -308,7 +310,7 @@ fn v16_07_publication_where_row_filter_set_type_and_rename() {
 }
 
 #[test]
-fn v16_09_ctas_with_no_data_not_flagged() {
+fn ctas_with_no_data_not_flagged() {
     let mut cache = synced_cache();
     cache.pg_version_num = Some(170_000);
     let src = make_table("src", &[("id", "bigint", false)], 500_000);
@@ -329,7 +331,7 @@ fn v16_09_ctas_with_no_data_not_flagged() {
 }
 
 #[test]
-fn v16_10_benign_do_block_skips_opaque_dynamic_sql() {
+fn benign_do_block_skips_opaque_dynamic_sql() {
     let mut cache = synced_cache();
     cache.pg_version_num = Some(170_000);
     let engine = setup_engine();
@@ -347,7 +349,7 @@ fn v16_10_benign_do_block_skips_opaque_dynamic_sql() {
 }
 
 #[test]
-fn v16_11_pg18_edge_catalog_conflicts_and_array_domain() {
+fn pg18_edge_catalog_conflicts_and_array_domain() {
     let mut cache = synced_cache();
     cache.pg_version_num = Some(180_000);
     let mut ft = make_table("ft_csv", &[("id", "int4", true)], 10);
@@ -391,7 +393,7 @@ fn v16_11_pg18_edge_catalog_conflicts_and_array_domain() {
 }
 
 #[test]
-fn v16_12_and_cross_version_diffs() {
+fn cross_version_ddl_gates_and_diffs() {
     // PG 14 rejects FOR TABLES IN SCHEMA and ADD COLUMN ... GENERATED AS IDENTITY on partitioned table
     let mut cache14 = synced_cache();
     cache14.pg_version_num = Some(140_015);
@@ -451,7 +453,7 @@ fn v16_12_and_cross_version_diffs() {
 }
 
 #[test]
-fn assume_in_transaction_catches_c24_and_c39() {
+fn assume_in_transaction_flags_concurrent_index_and_enum_add_value() {
     let mut cache = synced_cache();
     let t = make_table("orders", &[("id", "bigint", false)], 50_000);
     cache.relations.insert(t.id.clone(), t);
@@ -513,7 +515,7 @@ fn assume_in_transaction_catches_c24_and_c39() {
 }
 
 #[test]
-fn publication_drop_and_set_removal_catches_c40() {
+fn publication_drop_and_set_table_removal_flags_breaking_ddl() {
     let mut cache = synced_cache();
     let t1 = make_table(
         "orders",
@@ -593,7 +595,7 @@ fn publication_drop_and_set_removal_catches_c40() {
 }
 
 #[test]
-fn matview_refresh_scales_with_source_table_size_c31() {
+fn matview_refresh_scales_with_source_table_size() {
     let mut cache = synced_cache();
     let src = make_table("events", &[("id", "bigint", false)], 1_000_000);
     cache.relations.insert(src.id.clone(), src);
@@ -620,7 +622,7 @@ fn matview_refresh_scales_with_source_table_size_c31() {
 }
 
 #[test]
-fn coderabbit_fixes_regression_suite() {
+fn utf8_temporal_literals_and_opaque_do_raise_guards() {
     // [29] Multibyte UTF-8 literal in temporal parser must not panic
     let mut cache = synced_cache();
     let t = make_table("t_utf8", &[("created_at", "timestamptz", false)], 100_000);

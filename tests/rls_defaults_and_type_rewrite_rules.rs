@@ -1,3 +1,5 @@
+//! Tests for RLS policy safety, column defaults, type rewrites, PG 18 constraints, and version gates.
+
 use crate::common::*;
 use safe_migrate::_internal::analysis::state::AnalysisState;
 use safe_migrate::_internal::ast::identifiers::ObjectId;
@@ -39,7 +41,7 @@ fn make_table(name: &str, rows: Option<u64>, cols: Vec<Column>) -> RelationState
 }
 
 #[test]
-fn n001_niladic_sql_value_functions_allowed_in_defaults() {
+fn niladic_sql_value_functions_allowed_in_defaults() {
     let engine = setup_engine();
     let mut state = setup_state();
 
@@ -66,7 +68,7 @@ fn n001_niladic_sql_value_functions_allowed_in_defaults() {
 }
 
 #[test]
-fn n002_bit_to_bounded_varbit_triggers_rewrite_while_unbounded_stays_safe() {
+fn bit_to_bounded_varbit_triggers_rewrite_while_unbounded_stays_safe() {
     let engine = setup_engine();
     let rel = make_table(
         "bits_big",
@@ -101,7 +103,7 @@ fn n002_bit_to_bounded_varbit_triggers_rewrite_while_unbounded_stays_safe() {
 }
 
 #[test]
-fn n003_pg18_not_null_constraint_not_valid_and_partition_propagation() {
+fn pg18_not_null_constraint_not_valid_and_partition_propagation() {
     let engine = setup_engine();
     let mut cache = synced_cache();
     cache.pg_version_num = Some(180_000);
@@ -178,7 +180,7 @@ fn n003_pg18_not_null_constraint_not_valid_and_partition_propagation() {
 }
 
 #[test]
-fn n004_dml_sargability_rejects_ilike_non_pattern_ops_like_and_col_to_col() {
+fn dml_sargability_rejects_ilike_non_pattern_ops_like_and_col_to_col() {
     let engine = setup_engine();
     let rel = make_table(
         "users_big",
@@ -229,7 +231,7 @@ fn n004_dml_sargability_rejects_ilike_non_pattern_ops_like_and_col_to_col() {
 }
 
 #[test]
-fn n005_policy_and_trigger_column_dependencies_block_set_type_and_drop() {
+fn policy_and_trigger_column_dependencies_block_set_type_and_drop() {
     let engine = setup_engine();
     let mut rel = make_table(
         "docs",
@@ -288,7 +290,7 @@ fn n005_policy_and_trigger_column_dependencies_block_set_type_and_drop() {
 }
 
 #[test]
-fn n006_pg18_virtual_generated_columns_and_alter_constraint_enforced() {
+fn pg18_virtual_generated_columns_and_alter_constraint_enforced() {
     let engine = setup_engine();
     let parent = make_table(
         "parent_v",
@@ -387,7 +389,7 @@ fn n006_pg18_virtual_generated_columns_and_alter_constraint_enforced() {
 }
 
 #[test]
-fn n007_collation_change_on_indexed_column_flags_type_change_rewrite() {
+fn collation_change_on_indexed_column_flags_type_change_rewrite() {
     let engine = setup_engine();
     let rel = make_table(
         "names_big",
@@ -417,7 +419,7 @@ fn n007_collation_change_on_indexed_column_flags_type_change_rewrite() {
 }
 
 #[test]
-fn n008_rls_tautologies_with_check_true_and_alter_policy_flagged() {
+fn rls_tautologies_with_check_true_and_alter_policy_flagged() {
     let engine = setup_engine();
     let mut state = setup_state();
 
@@ -447,7 +449,7 @@ fn n008_rls_tautologies_with_check_true_and_alter_policy_flagged() {
 }
 
 #[test]
-fn n009_transition_tables_and_create_table_column_ref_default_rejected() {
+fn transition_tables_and_create_table_column_ref_default_rejected() {
     let engine = setup_engine();
     let mut state = setup_state();
 
@@ -476,7 +478,7 @@ fn n009_transition_tables_and_create_table_column_ref_default_rejected() {
 }
 
 #[test]
-fn f006_missing_assignment_casts_and_exclusion_operator_mismatch() {
+fn missing_assignment_casts_and_exclusion_operator_mismatch() {
     let engine = setup_engine();
     let mut state = setup_state();
 
@@ -541,7 +543,7 @@ fn f006_missing_assignment_casts_and_exclusion_operator_mismatch() {
 }
 
 #[test]
-fn f012_assume_pg_version_lower_than_cache_enforces_older_version_gate() {
+fn assume_pg_version_lower_than_cache_enforces_older_version_gate() {
     let engine = setup_engine();
     let mut cache = synced_cache();
     cache.pg_version_num = Some(180_000);
@@ -562,7 +564,7 @@ fn f012_assume_pg_version_lower_than_cache_enforces_older_version_gate() {
 }
 
 #[test]
-fn f015_drop_role_without_if_exists_emits_missing_idempotency() {
+fn drop_role_without_if_exists_emits_missing_idempotency() {
     let engine = setup_engine();
     let mut state = setup_state();
 
@@ -576,7 +578,7 @@ fn f015_drop_role_without_if_exists_emits_missing_idempotency() {
 }
 
 #[test]
-fn f016_psql_meta_commands_rejected_as_syntax_error() {
+fn psql_meta_commands_rejected_as_syntax_error() {
     let engine = setup_engine();
     let mut state = setup_state();
 
@@ -601,7 +603,7 @@ fn f016_psql_meta_commands_rejected_as_syntax_error() {
 }
 
 #[test]
-fn bench_zero_row_and_brand_new_tables_suppress_index_and_volatile_noise() {
+fn zero_row_and_brand_new_tables_suppress_index_and_volatile_noise() {
     let engine = setup_engine();
     let mut empty_rel = make_table("t_0", Some(0), vec![make_col("id", "int", false)]);
     empty_rel.last_analyze = Some("2026-12-09T00:00:00Z".to_string());
@@ -649,7 +651,7 @@ fn bench_zero_row_and_brand_new_tables_suppress_index_and_volatile_noise() {
 }
 
 #[test]
-fn bench_c7_rls_always_true_policies_are_tier1_halt() {
+fn rls_always_true_policies_are_tier1_halt() {
     let engine = setup_engine();
     let mut state = setup_state();
 
@@ -677,7 +679,7 @@ fn bench_c7_rls_always_true_policies_are_tier1_halt() {
 }
 
 #[test]
-fn bench_c9_01_attach_non_empty_partition_without_check_flags_warning() {
+fn attach_non_empty_partition_without_check_flags_warning() {
     let engine = setup_engine();
     let mut parent = make_table("events_p", Some(0), vec![make_col("id", "int", false)]);
     parent.partition_type = Some("RANGE".to_string());

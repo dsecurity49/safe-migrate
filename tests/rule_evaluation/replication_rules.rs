@@ -681,7 +681,7 @@ fn e2e_unreplicated_sequence_warning_pg17_vs_pg19() {
 }
 
 #[test]
-fn e2e_f005_utc_timezone_avoids_false_type_change_rewrite() {
+fn e2e_utc_timezone_avoids_false_type_change_rewrite() {
     let mut cache_utc = base_v12_4_cache();
     cache_utc.server_timezone_is_utc = Some(true);
     let t = make_table(
