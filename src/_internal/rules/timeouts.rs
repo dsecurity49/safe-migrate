@@ -34,13 +34,20 @@ impl Rule for RequireLockTimeoutRule {
         "Set a positive lock_timeout before this operation, or configure it for the intended migration role and run safe-migrate sync again."
     }
 
+    fn evaluates_when_unresolved(
+        &self,
+        transition: &crate::_internal::rules::TransitionRecord<'_>,
+    ) -> bool {
+        self.is_relevant_to(transition.mutation())
+    }
+
     fn is_relevant_to(&self, mutation: &Mutation) -> bool {
         matches!(mutation, Mutation::CheckTimeouts { .. })
     }
 
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
         if !matches!(context.mutation(), Mutation::CheckTimeouts { .. })
-            || context.result() != &MutationResult::Applied
+            || (context.result() != &MutationResult::Applied && !context.result().is_unresolved())
         {
             return Vec::new();
         }
@@ -102,13 +109,20 @@ impl Rule for RequireStatementTimeoutRule {
         "Set a positive statement_timeout before this operation, or configure it for the intended migration role and run safe-migrate sync again."
     }
 
+    fn evaluates_when_unresolved(
+        &self,
+        transition: &crate::_internal::rules::TransitionRecord<'_>,
+    ) -> bool {
+        self.is_relevant_to(transition.mutation())
+    }
+
     fn is_relevant_to(&self, mutation: &Mutation) -> bool {
         matches!(mutation, Mutation::CheckTimeouts { .. })
     }
 
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
         if !matches!(context.mutation(), Mutation::CheckTimeouts { .. })
-            || context.result() != &MutationResult::Applied
+            || (context.result() != &MutationResult::Applied && !context.result().is_unresolved())
         {
             return Vec::new();
         }

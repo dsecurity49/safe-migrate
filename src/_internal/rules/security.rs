@@ -19,10 +19,7 @@ impl Rule for OverbroadGrantRule {
     }
 
     fn evaluates_when_unresolved(&self, transition: &TransitionRecord<'_>) -> bool {
-        // A grant's finding comes from the statement text and an
-        // already-resolved target, so it survives an unapplied privilege
-        // matrix. Every other statement is recorded as not evaluated.
-        matches!(transition.mutation(), Mutation::Grant(_))
+        self.is_relevant_to(transition.mutation())
     }
 
     fn is_relevant_to(&self, mutation: &Mutation) -> bool {
@@ -57,9 +54,8 @@ impl Rule for OverbroadGrantRule {
         // RLS and policy safety checks (FN-H3)
         match context.mutation() {
             Mutation::DropPolicy(drop_pol) => {
-                if let Some(rel) = context.pre_state().relations.get(&drop_pol.table)
-                    && rel.row_security == Some(true)
-                {
+                if let Some(rel) = context.pre_state().relations.get(&drop_pol.table) {
+                    if rel.row_security == Some(true) {
                     let remaining_all_restrictive = rel
                         .policies
                         .iter()
@@ -104,6 +100,22 @@ impl Rule for OverbroadGrantRule {
                             sql: None,
                         });
                     }
+                    }
+                } else if !context.state().baseline_is_available() {
+                    violations.push(Violation {
+                        source_range: None,
+                        rule_id: self.id(),
+                        object_kind: ObjectKind::Table,
+                        object_name: drop_pol.table.to_string(),
+                        tier: ViolationTier::Tier2,
+                        reason: format!(
+                            "Dropping RLS policy '{}' on {} without a synced baseline: if ROW LEVEL SECURITY is enabled and no other PERMISSIVE policy covers the affected commands/roles, all rows will be denied",
+                            drop_pol.name, drop_pol.table
+                        ),
+                        recipe: "Verify that at least one PERMISSIVE policy remains on this table (or run safe-migrate sync to check existing RLS state).",
+                        dedup_key: None,
+                        sql: None,
+                    });
                 }
             }
             Mutation::CreatePolicy(create_pol)
@@ -177,15 +189,19 @@ impl Rule for OverbroadGrantRule {
                             sql: None,
                         });
                     }
+                    let rls_enabled_or_unknown = match context
+                        .pre_state()
+                        .relations
+                        .get(&alter_pol.table)
+                    {
+                        Some(rel) => rel.row_security == Some(true),
+                        None => !context.state().baseline_is_available(),
+                    };
                     if !*using_always_false
                         && !*using_always_true
                         && !*check_always_true
                         && (*has_using_clause || *has_check_clause)
-                        && context
-                            .pre_state()
-                            .relations
-                            .get(&alter_pol.table)
-                            .is_some_and(|rel| rel.row_security == Some(true))
+                        && rls_enabled_or_unknown
                     {
                         violations.push(Violation {
                             source_range: None,
@@ -208,9 +224,11 @@ impl Rule for OverbroadGrantRule {
                 crate::_internal::analysis::mutations::AlterTableActionMutation::SetRowSecurity {
                     enabled: false,
                 } => {
-                    if let Some(rel) = context.pre_state().relations.get(&alter.id)
-                        && rel.row_security == Some(true)
-                    {
+                    let should_flag = match context.pre_state().relations.get(&alter.id) {
+                        Some(rel) => rel.row_security == Some(true),
+                        None => !context.state().baseline_is_available(),
+                    };
+                    if should_flag {
                         violations.push(Violation {
                             source_range: None,
                             rule_id: self.id(),
@@ -230,32 +248,48 @@ impl Rule for OverbroadGrantRule {
                 crate::_internal::analysis::mutations::AlterTableActionMutation::SetRowSecurity {
                     enabled: true,
                 } => {
-                    if let Some(rel) = context.pre_state().relations.get(&alter.id)
-                        && (rel.policies.is_empty()
+                    if let Some(rel) = context.pre_state().relations.get(&alter.id) {
+                        if rel.policies.is_empty()
                             || rel
                                 .policies
                                 .iter()
-                                .all(|p| rel.policy_permissive.get(p) == Some(&false)))
-                    {
-                        let reason = if rel.policies.is_empty() {
-                            format!(
-                                "Enabling ROW LEVEL SECURITY on {} with no policies blocks all rows for non-owner roles",
-                                alter.id
-                            )
-                        } else {
-                            format!(
-                                "Enabling ROW LEVEL SECURITY on {} with only RESTRICTIVE policies blocks all rows for non-owner roles",
-                                alter.id
-                            )
-                        };
+                                .all(|p| rel.policy_permissive.get(p) == Some(&false))
+                        {
+                            let reason = if rel.policies.is_empty() {
+                                format!(
+                                    "Enabling ROW LEVEL SECURITY on {} with no policies blocks all rows for non-owner roles",
+                                    alter.id
+                                )
+                            } else {
+                                format!(
+                                    "Enabling ROW LEVEL SECURITY on {} with only RESTRICTIVE policies blocks all rows for non-owner roles",
+                                    alter.id
+                                )
+                            };
+                            violations.push(Violation {
+                                source_range: None,
+                                rule_id: self.id(),
+                                object_kind: ObjectKind::Table,
+                                object_name: alter.id.to_string(),
+                                tier: ViolationTier::Tier1,
+                                reason,
+                                recipe: "Create at least one PERMISSIVE RLS policy before or in the same transaction as ENABLE ROW LEVEL SECURITY.",
+                                dedup_key: None,
+                                sql: None,
+                            });
+                        }
+                    } else if !context.state().baseline_is_available() {
                         violations.push(Violation {
                             source_range: None,
                             rule_id: self.id(),
                             object_kind: ObjectKind::Table,
                             object_name: alter.id.to_string(),
-                            tier: ViolationTier::Tier1,
-                            reason,
-                            recipe: "Create at least one PERMISSIVE RLS policy before or in the same transaction as ENABLE ROW LEVEL SECURITY.",
+                            tier: ViolationTier::Tier2,
+                            reason: format!(
+                                "Enabling ROW LEVEL SECURITY on {} without a synced baseline: cannot verify existing policies; ensure at least one PERMISSIVE policy exists or all non-owner queries will be denied",
+                                alter.id
+                            ),
+                            recipe: "Create at least one PERMISSIVE RLS policy before or in the same transaction as ENABLE ROW LEVEL SECURITY (or run safe-migrate sync to verify existing policies).",
                             dedup_key: None,
                             sql: None,
                         });
@@ -659,12 +693,17 @@ impl SecurityDefinerWithoutSearchPathRule {
             Some(crate::_internal::model::function::FunctionOverlay::Present(f)) => Some(f),
             _ => None,
         };
-        let is_definer_now = func.is_some_and(|f| {
-            f.security == crate::_internal::model::function::SecurityMode::Definer
-        });
-        let has_safe_pin_now = func
-            .and_then(|f| f.search_path_config())
-            .is_some_and(Self::is_safe_pinned_search_path);
+        let is_definer_now = func.map_or_else(
+            || Self::has_security_definer(options),
+            |f| f.security == crate::_internal::model::function::SecurityMode::Definer,
+        );
+        let has_safe_pin_now = func.map_or_else(
+            || Self::sets_safe_search_path(options),
+            |f| {
+                f.search_path_config()
+                    .is_some_and(Self::is_safe_pinned_search_path)
+            },
+        );
         let touches_security_or_path =
             Self::has_security_definer(options) || Self::modifies_search_path(options);
 
@@ -706,6 +745,28 @@ impl Rule for SecurityDefinerWithoutSearchPathRule {
 
     fn recipe(&self) -> &'static str {
         "Add SET search_path = pg_catalog, pg_temp (or an explicit safe schema list) to SECURITY DEFINER functions and procedures to prevent search_path privilege escalation."
+    }
+
+    fn evaluates_when_unresolved(&self, transition: &TransitionRecord<'_>) -> bool {
+        match transition.mutation() {
+            Mutation::CreateFunction(_) | Mutation::CreateProcedure(_) => true,
+            Mutation::AlterFunction(f) => matches!(
+                &f.action,
+                crate::_internal::analysis::facts::AlterFunctionAction::OptionsChange(opts)
+                    if Self::has_security_definer(opts)
+            ),
+            Mutation::AlterProcedure(p) => matches!(
+                &p.action,
+                crate::_internal::analysis::facts::AlterFunctionAction::OptionsChange(opts)
+                    if Self::has_security_definer(opts)
+            ),
+            Mutation::AlterRoutine(r) => matches!(
+                &r.action,
+                crate::_internal::analysis::facts::AlterFunctionAction::OptionsChange(opts)
+                    if Self::has_security_definer(opts)
+            ),
+            _ => false,
+        }
     }
 
     fn is_relevant_to(&self, mutation: &Mutation) -> bool {

@@ -28,11 +28,7 @@ impl Rule for ConcurrentIndexRule {
     }
 
     fn evaluates_when_unresolved(&self, transition: &TransitionRecord<'_>) -> bool {
-        // A DROP INDEX on a target present in the pre-state blocks writes even
-        // when catalog metadata is incomplete. Every other transition needs the
-        // post-state to size the lock, so the engine records those.
-        matches!(transition.mutation(), Mutation::DropIndex(drop)
-            if drop.ids.iter().any(|id| transition.pre_state().indexes.iter().any(|edge| edge.dependent == *id)))
+        self.is_relevant_to(transition.mutation())
     }
 
     fn is_relevant_to(&self, mutation: &Mutation) -> bool {
@@ -77,9 +73,8 @@ impl Rule for ConcurrentIndexRule {
                                 context.state().effective_estimated_rows(&create.table, rel);
                             let stale = rel.is_stale()
                                 && context.state().baseline_relation_is_known(&create.table);
-                            let empty = baseline_available
-                                && eff_rows == Some(0)
-                                && (rel.generation > 0 || !stale);
+                            let empty = eff_rows == Some(0)
+                                && (rel.generation > 0 || (baseline_available && !stale));
                             (
                                 rel.persistence == Persistence::Temporary,
                                 stale,
@@ -294,6 +289,10 @@ impl Rule for RequireConcurrentReindexRule {
 
     fn required_capabilities(&self) -> &'static [RuleCapability] {
         &[]
+    }
+
+    fn evaluates_when_unresolved(&self, transition: &TransitionRecord<'_>) -> bool {
+        self.is_relevant_to(transition.mutation())
     }
 
     fn is_relevant_to(&self, mutation: &Mutation) -> bool {

@@ -24,8 +24,21 @@ impl Rule for MaterializedViewRefreshRule {
         BASELINE_STATS_CAPABILITIES
     }
 
+    fn evaluates_when_unresolved(
+        &self,
+        transition: &crate::_internal::rules::TransitionRecord<'_>,
+    ) -> bool {
+        // Non-concurrent refresh blocks readers regardless of catalog state.
+        // CONCURRENTLY refresh requires knowing whether a unique index exists
+        // in the catalog, so it remains catalog-dependent when unresolved.
+        matches!(
+            transition.mutation(),
+            Mutation::RefreshMaterializedView(r) if !r.concurrently && !r.with_no_data
+        )
+    }
+
     fn is_relevant_to(&self, mutation: &Mutation) -> bool {
-        matches!(mutation, Mutation::RefreshMaterializedView(_))
+        matches!(mutation, Mutation::RefreshMaterializedView(r) if !r.with_no_data)
     }
 
     /// Evaluates `REFRESH MATERIALIZED VIEW` statements for missing `CONCURRENTLY` or missing unique indexes.

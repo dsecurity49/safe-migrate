@@ -1507,7 +1507,7 @@ fn test_cli_human_report_renders_checks_that_did_not_run() {
         .arg("--cache")
         .arg(&cache_path)
         .assert()
-        .success();
+        .code(2);
 
     let stdout = String::from_utf8_lossy(&assert.get_output().stdout);
     assert!(stdout.contains("Checks not evaluated ("), "{stdout}");
@@ -1522,7 +1522,11 @@ fn test_cli_human_report_without_findings_still_renders_skipped_checks() {
     write_scoped_cache(&cache_path);
 
     let mut sql_file = tempfile::NamedTempFile::new().unwrap();
-    writeln!(sql_file, "GRANT SELECT ON public.secret_table TO app_user;").unwrap();
+    writeln!(
+        sql_file,
+        "UPDATE public.secret_table SET x = 1 WHERE id = 1;"
+    )
+    .unwrap();
 
     let mut cmd = crate::common::safe_migrate_command();
     let assert = cmd
@@ -1547,7 +1551,11 @@ fn test_cli_interactive_without_findings_still_reports_skipped_checks() {
     write_scoped_cache(&cache_path);
 
     let mut sql_file = tempfile::NamedTempFile::new().unwrap();
-    writeln!(sql_file, "GRANT SELECT ON public.secret_table TO app_user;").unwrap();
+    writeln!(
+        sql_file,
+        "UPDATE public.secret_table SET x = 1 WHERE id = 1;"
+    )
+    .unwrap();
 
     let mut cmd = crate::common::safe_migrate_command();
     let assert = cmd

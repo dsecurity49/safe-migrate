@@ -920,7 +920,7 @@ fn test_rule_concurrent_drop_index_small() {
 }
 
 #[test]
-fn an_unresolvable_create_index_records_the_concurrent_index_rule_as_unevaluated() {
+fn an_unresolvable_create_index_evaluates_require_concurrent_index_conservatively() {
     let engine = setup_engine();
     let mut cache = crate::common::synced_cache();
     cache.metadata.schemas = Some(vec!["app".to_string()]);
@@ -931,17 +931,17 @@ fn an_unresolvable_create_index_records_the_concurrent_index_rule_as_unevaluated
         .unwrap();
 
     assert!(
-        !violations
+        violations
             .iter()
             .any(|v| v.rule_id == "require-concurrent-index"),
-        "the lock a synchronous index takes cannot be sized without the relation"
+        "synchronous CREATE INDEX on an unresolved relation must still flag require-concurrent-index: {violations:#?}"
     );
     assert!(
-        state
+        !state
             .not_evaluated()
             .iter()
             .any(|entry| entry.rule_id == "require-concurrent-index"),
-        "a declined Tier1 check must be recorded so the verdict cannot stay SAFE"
+        "evaluated require-concurrent-index must not also be recorded as not_evaluated"
     );
 }
 

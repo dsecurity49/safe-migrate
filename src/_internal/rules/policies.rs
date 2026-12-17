@@ -19,8 +19,15 @@ impl Rule for RestrictivePolicyRule {
         "Adding a RESTRICTIVE policy narrows access for all users. This can silently make rows invisible that were previously accessible."
     }
 
+    fn evaluates_when_unresolved(
+        &self,
+        transition: &crate::_internal::rules::TransitionRecord<'_>,
+    ) -> bool {
+        self.is_relevant_to(transition.mutation())
+    }
+
     fn is_relevant_to(&self, mutation: &Mutation) -> bool {
-        matches!(mutation, Mutation::CreatePolicy(_))
+        matches!(mutation, Mutation::CreatePolicy(policy) if !policy.permissive)
     }
 
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {

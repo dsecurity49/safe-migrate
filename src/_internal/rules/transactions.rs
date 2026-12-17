@@ -25,6 +25,13 @@ impl Rule for ConcurrentInsideTransactionRule {
         TRANSACTION_CAPABILITIES
     }
 
+    fn evaluates_when_unresolved(
+        &self,
+        transition: &crate::_internal::rules::TransitionRecord<'_>,
+    ) -> bool {
+        self.is_relevant_to(transition.mutation())
+    }
+
     fn is_relevant_to(&self, mutation: &Mutation) -> bool {
         match mutation {
             Mutation::CreateIndex(c) => c.concurrently,
@@ -164,8 +171,19 @@ impl Rule for AlterTypeAddValueRule {
         TRANSACTION_CAPABILITIES
     }
 
+    fn evaluates_when_unresolved(
+        &self,
+        transition: &crate::_internal::rules::TransitionRecord<'_>,
+    ) -> bool {
+        self.is_relevant_to(transition.mutation())
+    }
+
     fn is_relevant_to(&self, mutation: &Mutation) -> bool {
-        matches!(mutation, Mutation::AlterType(_))
+        matches!(
+            mutation,
+            Mutation::AlterType(alter)
+                if matches!(alter.action, AlterTypeActionMutation::AddValue { .. })
+        )
     }
 
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
@@ -208,6 +226,13 @@ impl Rule for LockTableRule {
 
     fn recipe(&self) -> &'static str {
         "Use the weakest lock mode that preserves correctness, set lock_timeout, and prefer NOWAIT when the migration can retry safely."
+    }
+
+    fn evaluates_when_unresolved(
+        &self,
+        transition: &crate::_internal::rules::TransitionRecord<'_>,
+    ) -> bool {
+        self.is_relevant_to(transition.mutation())
     }
 
     fn is_relevant_to(&self, mutation: &Mutation) -> bool {
@@ -264,8 +289,18 @@ impl Rule for VacuumFullRule {
         &[]
     }
 
+    fn evaluates_when_unresolved(
+        &self,
+        transition: &crate::_internal::rules::TransitionRecord<'_>,
+    ) -> bool {
+        self.is_relevant_to(transition.mutation())
+    }
+
     fn is_relevant_to(&self, mutation: &Mutation) -> bool {
-        matches!(mutation, Mutation::Vacuum { .. } | Mutation::Cluster(_))
+        matches!(
+            mutation,
+            Mutation::Vacuum { is_full: true, .. } | Mutation::Cluster(_)
+        )
     }
 
     /// Flags `VACUUM FULL` and `CLUSTER` statements that rewrite tables under `ACCESS EXCLUSIVE` lock.

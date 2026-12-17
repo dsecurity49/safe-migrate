@@ -29,6 +29,13 @@ impl Rule for ConflictRule {
         Self::RECIPE
     }
 
+    fn evaluates_when_unresolved(
+        &self,
+        _transition: &crate::_internal::rules::TransitionRecord<'_>,
+    ) -> bool {
+        true
+    }
+
     fn is_relevant_to(&self, mutation: &crate::_internal::analysis::mutations::Mutation) -> bool {
         use crate::_internal::analysis::mutations::Mutation;
         !matches!(

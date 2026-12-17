@@ -2649,6 +2649,13 @@ impl Rule for DmlAfterAccessExclusiveLockRule {
         DML_TRANSACTION_CAPABILITIES
     }
 
+    fn evaluates_when_unresolved(
+        &self,
+        transition: &crate::_internal::rules::TransitionRecord<'_>,
+    ) -> bool {
+        self.is_relevant_to(transition.mutation())
+    }
+
     fn is_relevant_to(&self, mutation: &Mutation) -> bool {
         match mutation {
             Mutation::Dml(_)
@@ -2801,14 +2808,22 @@ impl Rule for DmlAfterAccessExclusiveLockRule {
             if !seen_tables.insert(table_id.clone()) {
                 continue;
             }
-            let Some(rel) = context.pre_state().relations.get(table_id) else {
-                continue;
-            };
-            if rel.generation > 0 || rel.persistence == Persistence::Temporary {
-                continue;
-            }
-            let Some(rows) = context.state().effective_estimated_rows(table_id, rel) else {
-                continue;
+            let (rows, baseline_missing) = match context.pre_state().relations.get(table_id) {
+                Some(rel) => {
+                    if rel.generation > 0 || rel.persistence == Persistence::Temporary {
+                        continue;
+                    }
+                    let Some(r) = context.state().effective_estimated_rows(table_id, rel) else {
+                        continue;
+                    };
+                    (r, false)
+                }
+                None => {
+                    if context.state().baseline_is_available() || table_id.schema == "pg_temp" {
+                        continue;
+                    }
+                    (context.config().default_rows, true)
+                }
             };
             if rows < tier2 {
                 continue;
@@ -2827,15 +2842,23 @@ impl Rule for DmlAfterAccessExclusiveLockRule {
             } else {
                 ViolationTier::Tier2
             };
+            let reason = if baseline_missing {
+                format!(
+                    "Combining strong-lock DDL and DML on table \"{table_id}\" in the same transaction holds table locks across the entire data modification{}",
+                    crate::_internal::rules::UNKNOWN_ROW_COUNT_SUFFIX
+                )
+            } else {
+                format!(
+                    "Combining strong-lock DDL and DML on table \"{table_id}\" (~{rows} rows) in the same transaction holds table locks across the entire data modification"
+                )
+            };
             violations.push(Violation {
                 source_range: None,
                 rule_id: self.id(),
                 object_kind: ObjectKind::Table,
                 object_name: table_id.to_string(),
                 tier,
-                reason: format!(
-                    "Combining strong-lock DDL and DML on table \"{table_id}\" (~{rows} rows) in the same transaction holds table locks across the entire data modification"
-                ),
+                reason,
                 recipe: self.recipe(),
                 dedup_key: None,
                 sql: None,
@@ -2863,6 +2886,13 @@ impl Rule for SleepWhileHoldingLockRule {
 
     fn required_capabilities(&self) -> &'static [RuleCapability] {
         &[RuleCapability::TransactionState]
+    }
+
+    fn evaluates_when_unresolved(
+        &self,
+        transition: &crate::_internal::rules::TransitionRecord<'_>,
+    ) -> bool {
+        self.is_relevant_to(transition.mutation())
     }
 
     fn is_relevant_to(&self, mutation: &Mutation) -> bool {

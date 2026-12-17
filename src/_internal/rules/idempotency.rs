@@ -21,7 +21,7 @@ impl Rule for IdempotencyRule {
         &self,
         transition: &crate::_internal::rules::TransitionRecord<'_>,
     ) -> bool {
-        matches!(transition.mutation, Mutation::DropRole(_))
+        self.is_relevant_to(transition.mutation())
     }
 
     fn is_relevant_to(&self, mutation: &Mutation) -> bool {

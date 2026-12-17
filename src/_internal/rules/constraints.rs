@@ -37,6 +37,14 @@ impl Rule for BlockingConstraintRule {
         CAPABILITIES
     }
 
+    fn evaluates_when_unresolved(
+        &self,
+        transition: &crate::_internal::rules::TransitionRecord<'_>,
+    ) -> bool {
+        matches!(transition.mutation(), Mutation::AlterTable(_))
+            && self.is_relevant_to(transition.mutation())
+    }
+
     fn is_relevant_to(&self, mutation: &Mutation) -> bool {
         match mutation {
             Mutation::AlterDomain(_) => true,
@@ -490,7 +498,7 @@ impl Rule for BlockingConstraintRule {
                     if !has_fast_path {
                         let mut reason =
                             format!("Synchronous SET NOT NULL on {}.{}", alter.id, column);
-                        if !baseline_available {
+                        if baseline_missing {
                             reason.push_str(crate::_internal::rules::UNKNOWN_ROW_COUNT_SUFFIX);
                         }
                         violations.push(Violation {

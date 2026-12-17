@@ -26,6 +26,24 @@ impl Rule for PartitionLockRule {
         BASELINE_STATS_CAPABILITIES
     }
 
+    fn evaluates_when_unresolved(
+        &self,
+        transition: &crate::_internal::rules::TransitionRecord<'_>,
+    ) -> bool {
+        matches!(
+            transition.mutation(),
+            Mutation::AlterTable(alter)
+                if matches!(
+                    alter.action,
+                    AlterTableActionMutation::AttachPartition { .. }
+                        | AlterTableActionMutation::DetachPartition {
+                            mode: crate::_internal::analysis::facts::DetachPartitionMode::Immediate,
+                            ..
+                        }
+                )
+        )
+    }
+
     fn is_relevant_to(&self, mutation: &Mutation) -> bool {
         matches!(mutation, Mutation::CreateTable(create) if create.partition_of.is_some())
             || matches!(
@@ -34,7 +52,10 @@ impl Rule for PartitionLockRule {
                     if matches!(
                         alter.action,
                         AlterTableActionMutation::AttachPartition { .. }
-                            | AlterTableActionMutation::DetachPartition { .. }
+                            | AlterTableActionMutation::DetachPartition {
+                                mode: crate::_internal::analysis::facts::DetachPartitionMode::Immediate,
+                                ..
+                            }
                     )
             )
     }

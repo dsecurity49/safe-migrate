@@ -11,7 +11,7 @@ fn unresolved_create_index_without_baseline_excludes_irrelevant_rules_from_not_e
     let engine = setup_engine();
     let mut state = no_baseline_state();
 
-    engine
+    let violations = engine
         .analyze("CREATE INDEX idx_users_email ON users (email);", &mut state)
         .unwrap();
 
@@ -38,8 +38,14 @@ fn unresolved_create_index_without_baseline_excludes_irrelevant_rules_from_not_e
         );
     }
     assert!(
-        skipped_ids.contains(&"chain-conflict"),
-        "catalog-dependent chain-conflict must remain in not_evaluated when unresolved: {skipped_ids:?}"
+        violations
+            .iter()
+            .any(|v| v.rule_id == "require-concurrent-index"),
+        "require-concurrent-index must evaluate on unresolved CREATE INDEX: {violations:#?}"
+    );
+    assert!(
+        skipped_ids.is_empty(),
+        "every rule relevant to CREATE INDEX evaluates without a baseline and irrelevant rules must not appear in not_evaluated: {skipped_ids:?}"
     );
 }
 
@@ -483,5 +489,416 @@ fn audit_h1_m1_insert_on_conflict_and_replica_identity_relevance() {
     assert!(
         !ins_skipped.contains(&"publication-missing-replica-identity"),
         "plain INSERT must not report publication-missing-replica-identity: {ins_skipped:?}"
+    );
+}
+
+#[test]
+fn step2_group_a_locks_indexes_rewrites_evaluate_without_baseline() {
+    let engine = setup_engine();
+
+    let cases: &[(&str, &str)] = &[
+        (
+            "CREATE INDEX idx_u_email ON users (email);",
+            "require-concurrent-index",
+        ),
+        ("DROP INDEX idx_u_email;", "require-concurrent-drop-index"),
+        ("REINDEX TABLE users;", "require-concurrent-reindex"),
+        (
+            "ALTER TABLE users ADD CONSTRAINT ck_pos CHECK (age > 0);",
+            "blocking-constraint",
+        ),
+        (
+            "ALTER TABLE orders ADD CONSTRAINT fk_u FOREIGN KEY (user_id) REFERENCES users (id);",
+            "blocking-constraint",
+        ),
+        (
+            "ALTER TABLE users ALTER COLUMN email SET NOT NULL;",
+            "blocking-constraint",
+        ),
+        (
+            "ALTER TABLE users ADD CONSTRAINT uq_email UNIQUE (email);",
+            "blocking-index-constraint",
+        ),
+        (
+            "ALTER TABLE users ADD COLUMN bio text NOT NULL;",
+            "size-aware-add-column",
+        ),
+        (
+            "ALTER TABLE users ADD COLUMN tok float8 DEFAULT random();",
+            "size-aware-add-column",
+        ),
+        (
+            "ALTER TABLE users ADD COLUMN full_name text GENERATED ALWAYS AS (first_name || last_name) STORED;",
+            "size-aware-add-column",
+        ),
+        (
+            "ALTER TABLE users ALTER COLUMN age TYPE bigint;",
+            "type-change-rewrite",
+        ),
+        (
+            "ALTER TABLE events ATTACH PARTITION events_2026 FOR VALUES FROM ('2026-01-01') TO ('2027-01-01');",
+            "blocking-partition-mutation",
+        ),
+        (
+            "ALTER TABLE events DETACH PARTITION events_2026;",
+            "blocking-partition-mutation",
+        ),
+        (
+            "REFRESH MATERIALIZED VIEW mv_daily_stats;",
+            "blocking-mat-view-refresh",
+        ),
+        ("VACUUM FULL users;", "vacuum-full"),
+        ("CLUSTER users USING idx_u_email;", "vacuum-full"),
+        ("LOCK TABLE users IN ACCESS EXCLUSIVE MODE;", "table-lock"),
+        (
+            "CREATE TABLE users_backup AS SELECT * FROM users;",
+            "create-table-as-select",
+        ),
+    ];
+
+    for (sql, expected_rule) in cases {
+        let mut state = no_baseline_state();
+        let violations = engine.analyze(sql, &mut state).unwrap();
+        assert!(
+            violations.iter().any(|v| v.rule_id == *expected_rule),
+            "expected `{expected_rule}` for `{sql}` without baseline; got: {violations:#?}"
+        );
+        assert!(
+            violations
+                .iter()
+                .all(|v| !v.reason.contains("statistics are stale")),
+            "must not emit bogus stale-stats warning for `{sql}` without baseline: {violations:#?}"
+        );
+        assert!(
+            state
+                .not_evaluated()
+                .iter()
+                .all(|e| e.rule_id != "chain-conflict"),
+            "chain-conflict must not pollute not_evaluated for `{sql}`"
+        );
+    }
+}
+
+#[test]
+fn step2_group_a_security_rls_and_data_loss_evaluate_without_baseline() {
+    let engine = setup_engine();
+
+    let cases: &[(&str, &str)] = &[
+        ("DROP TABLE users;", "irreversible-migration"),
+        ("TRUNCATE TABLE users;", "irreversible-migration"),
+        (
+            "ALTER TABLE users DROP COLUMN bio;",
+            "irreversible-migration",
+        ),
+        (
+            "ALTER TABLE users RENAME TO users_old;",
+            "backwards-incompatible-rename",
+        ),
+        (
+            "ALTER TABLE users RENAME COLUMN bio TO biography;",
+            "backwards-incompatible-rename",
+        ),
+        (
+            "ALTER SCHEMA app RENAME TO app_v2;",
+            "backwards-incompatible-rename",
+        ),
+        ("DROP VIEW active_users;", "destructive-object-drop"),
+        (
+            "DROP MATERIALIZED VIEW mv_daily;",
+            "destructive-object-drop",
+        ),
+        (
+            "ALTER TABLE users SET (autovacuum_enabled = false);",
+            "destructive-object-drop",
+        ),
+        (
+            "ALTER TABLE users ALTER COLUMN bio SET STATISTICS 0;",
+            "destructive-object-drop",
+        ),
+        ("DROP DATABASE prod;", "drop-database"),
+        ("DROP SCHEMA legacy CASCADE;", "drop-schema-cascade"),
+        (
+            "DROP VIEW active_users CASCADE;",
+            "destructive-general-cascade",
+        ),
+        ("GRANT ALL ON users TO PUBLIC;", "overbroad-grant"),
+        (
+            "ALTER TABLE users DISABLE ROW LEVEL SECURITY;",
+            "overbroad-grant",
+        ),
+        (
+            "ALTER TABLE users ENABLE ROW LEVEL SECURITY;",
+            "overbroad-grant",
+        ),
+        (
+            "CREATE POLICY p_open ON users FOR SELECT USING (true);",
+            "overbroad-grant",
+        ),
+        ("DROP POLICY p_tenant ON users;", "overbroad-grant"),
+        ("CREATE ROLE admin_bot SUPERUSER;", "overbroad-grant"),
+        (
+            "ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON TABLES TO PUBLIC;",
+            "overbroad-grant",
+        ),
+        (
+            "CREATE FUNCTION get_secret() RETURNS text LANGUAGE sql SECURITY DEFINER AS $$ SELECT 'x' $$;",
+            "security-definer-without-search-path",
+        ),
+        (
+            "ALTER FUNCTION get_secret() SECURITY DEFINER;",
+            "security-definer-without-search-path",
+        ),
+        (
+            "CREATE POLICY p_restrict ON users AS RESTRICTIVE FOR SELECT USING (active);",
+            "restrictive-policy",
+        ),
+        ("ALTER TABLE users DISABLE TRIGGER ALL;", "disable-trigger"),
+        (
+            "ALTER TABLE users REPLICA IDENTITY FULL;",
+            "unbounded-replica-identity-full",
+        ),
+    ];
+
+    for (sql, expected_rule) in cases {
+        let mut state = no_baseline_state();
+        let violations = engine.analyze(sql, &mut state).unwrap();
+        assert!(
+            violations.iter().any(|v| v.rule_id == *expected_rule),
+            "expected `{expected_rule}` for `{sql}` without baseline; got: {violations:#?}"
+        );
+    }
+}
+
+#[test]
+fn step2_group_a_transactions_dml_and_syntax_evaluate_without_baseline() {
+    let engine = setup_engine();
+
+    let cases: &[(&str, &str)] = &[
+        (
+            "BEGIN; CREATE INDEX CONCURRENTLY idx_u ON users (email); COMMIT;",
+            "concurrent-in-transaction",
+        ),
+        (
+            "BEGIN; DROP INDEX CONCURRENTLY idx_u; COMMIT;",
+            "concurrent-in-transaction",
+        ),
+        (
+            "BEGIN; REINDEX TABLE CONCURRENTLY users; COMMIT;",
+            "concurrent-in-transaction",
+        ),
+        (
+            "BEGIN; ALTER TABLE events DETACH PARTITION events_2026 CONCURRENTLY; COMMIT;",
+            "concurrent-in-transaction",
+        ),
+        (
+            "BEGIN; ALTER TYPE status ADD VALUE 'archived'; COMMIT;",
+            "alter-type-add-value-txn",
+        ),
+        (
+            "ALTER TABLE users ADD COLUMN tok float8 DEFAULT random();",
+            "volatile-default",
+        ),
+        (
+            "CREATE INDEX idx_u_email ON users (email);",
+            "missing-idempotency",
+        ),
+        (
+            "CREATE INDEX idx_u_email ON users (email);",
+            "require-lock-timeout",
+        ),
+        (
+            "CREATE INDEX idx_u_email ON users (email);",
+            "require-statement-timeout",
+        ),
+        ("UPDATE users SET active = false;", "unbounded-dml"),
+        ("DELETE FROM users;", "unbounded-dml"),
+        (
+            "BEGIN; ALTER TABLE users ADD COLUMN x int; UPDATE users SET x = 1 WHERE id = 1; COMMIT;",
+            "dml-after-access-exclusive-lock",
+        ),
+        (
+            "BEGIN; ALTER TABLE users ADD COLUMN x int; SELECT pg_sleep(1); COMMIT;",
+            "sleep-while-holding-lock",
+        ),
+        (
+            "BEGIN; CREATE SUBSCRIPTION sub1 CONNECTION 'host=db' PUBLICATION pub1; COMMIT;",
+            "concurrent-subscription-in-transaction",
+        ),
+    ];
+
+    for (sql, expected_rule) in cases {
+        let mut state = no_baseline_state();
+        let violations = engine.analyze(sql, &mut state).unwrap();
+        assert!(
+            violations.iter().any(|v| v.rule_id == *expected_rule),
+            "expected `{expected_rule}` for `{sql}` without baseline; got: {violations:#?}"
+        );
+    }
+}
+
+#[test]
+fn step2_intra_migration_safe_controls_beat_stateless_linters() {
+    let engine = setup_engine();
+
+    // 1. CREATE TABLE then CREATE INDEX in same migration: brand-new empty table is safe.
+    let mut state = no_baseline_state();
+    let violations = engine
+        .analyze(
+            "CREATE TABLE IF NOT EXISTS fresh (id int); CREATE INDEX IF NOT EXISTS idx_fresh_id ON fresh (id);",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        violations
+            .iter()
+            .all(|v| v.rule_id != "require-concurrent-index"),
+        "CREATE INDEX on brand-new table created in same migration must not false-positive: {violations:#?}"
+    );
+
+    // 2. CREATE TABLE then ADD COLUMN NOT NULL without DEFAULT in same migration: empty table is safe.
+    let mut state = no_baseline_state();
+    let violations = engine
+        .analyze(
+            "CREATE TABLE IF NOT EXISTS fresh (id int); ALTER TABLE fresh ADD COLUMN IF NOT EXISTS email text NOT NULL;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        violations
+            .iter()
+            .all(|v| v.rule_id != "size-aware-add-column"),
+        "ADD COLUMN NOT NULL on brand-new empty table must not false-positive: {violations:#?}"
+    );
+
+    // 3. CREATE TEMP TABLE then CREATE INDEX / ADD CONSTRAINT: temp tables never block other sessions.
+    let mut state = no_baseline_state();
+    let violations = engine
+        .analyze(
+            "CREATE TEMP TABLE tmp_work (id int); CREATE INDEX idx_tmp_id ON tmp_work (id); ALTER TABLE tmp_work ADD CONSTRAINT ck_tmp CHECK (id > 0);",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        violations.iter().all(|v| {
+            v.rule_id != "require-concurrent-index" && v.rule_id != "blocking-constraint"
+        }),
+        "TEMP table index/constraint must not false-positive: {violations:#?}"
+    );
+
+    // 4. CREATE TABLE then RENAME COLUMN in same migration: not a baseline rename.
+    let mut state = no_baseline_state();
+    let violations = engine
+        .analyze(
+            "CREATE TABLE fresh (id int, old_col text); ALTER TABLE fresh RENAME COLUMN old_col TO new_col;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        violations
+            .iter()
+            .all(|v| v.rule_id != "backwards-incompatible-rename"),
+        "RENAME COLUMN on newly created table must not false-positive: {violations:#?}"
+    );
+
+    // 5. PG 11+ non-volatile DEFAULT (now() is STABLE, not VOLATILE): safe add-column.
+    let mut state = no_baseline_state();
+    let violations = engine
+        .analyze(
+            "ALTER TABLE users ADD COLUMN created_at timestamptz NOT NULL DEFAULT now();",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        violations
+            .iter()
+            .all(|v| v.rule_id != "size-aware-add-column" && v.rule_id != "volatile-default"),
+        "PG 11+ STABLE DEFAULT now() must not false-positive: {violations:#?}"
+    );
+}
+
+#[test]
+fn step2_group_b_catalog_dependent_rules_stay_honestly_in_not_evaluated() {
+    let engine = setup_engine();
+
+    // 1. REFRESH MATERIALIZED VIEW CONCURRENTLY stays in not_evaluated (no false positive on unknown unique index).
+    let mut state = no_baseline_state();
+    let violations = engine
+        .analyze(
+            "REFRESH MATERIALIZED VIEW CONCURRENTLY mv_daily;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        violations
+            .iter()
+            .all(|v| v.rule_id != "blocking-mat-view-refresh"),
+        "CONCURRENTLY refresh on unknown MV must not false-positive: {violations:#?}"
+    );
+    assert!(
+        state
+            .not_evaluated()
+            .iter()
+            .any(|e| e.rule_id == "blocking-mat-view-refresh"),
+        "CONCURRENTLY refresh on unknown MV must stay honestly in not_evaluated"
+    );
+
+    // 2. DROP TABLE CASCADE fires irreversible-migration while destructive-cascade stays in not_evaluated.
+    let mut state = no_baseline_state();
+    let violations = engine
+        .analyze("DROP TABLE users CASCADE;", &mut state)
+        .unwrap();
+    assert!(
+        violations
+            .iter()
+            .any(|v| v.rule_id == "irreversible-migration"),
+        "DROP TABLE CASCADE must fire irreversible-migration: {violations:#?}"
+    );
+    assert!(
+        state
+            .not_evaluated()
+            .iter()
+            .any(|e| e.rule_id == "destructive-cascade"),
+        "destructive-cascade must remain in not_evaluated without baseline"
+    );
+
+    // 3. ATTACH PARTITION fires blocking-partition-mutation while partition-strategy-mismatch stays in not_evaluated.
+    let mut state = no_baseline_state();
+    let violations = engine
+        .analyze(
+            "ALTER TABLE events ATTACH PARTITION events_p1 FOR VALUES FROM (1) TO (10);",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        violations
+            .iter()
+            .any(|v| v.rule_id == "blocking-partition-mutation"),
+        "ATTACH PARTITION must fire blocking-partition-mutation: {violations:#?}"
+    );
+    assert!(
+        state
+            .not_evaluated()
+            .iter()
+            .any(|e| e.rule_id == "partition-strategy-mismatch"),
+        "partition-strategy-mismatch must remain in not_evaluated without baseline"
+    );
+
+    // 4. ALTER FUNCTION RESET search_path on unknown routine stays in not_evaluated (unknown security mode).
+    let mut state = no_baseline_state();
+    let violations = engine
+        .analyze("ALTER FUNCTION unknown_fn() RESET search_path;", &mut state)
+        .unwrap();
+    assert!(
+        violations
+            .iter()
+            .all(|v| v.rule_id != "security-definer-without-search-path"),
+        "RESET search_path on unknown routine must not false-positive: {violations:#?}"
+    );
+    assert!(
+        state
+            .not_evaluated()
+            .iter()
+            .any(|e| e.rule_id == "security-definer-without-search-path"),
+        "RESET search_path on unknown routine must remain in not_evaluated"
     );
 }

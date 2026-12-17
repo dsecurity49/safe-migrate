@@ -2567,6 +2567,13 @@ impl Rule for UnboundedReplicaIdentityFullRule {
         BASELINE_STATS_CAPABILITIES
     }
 
+    fn evaluates_when_unresolved(
+        &self,
+        transition: &crate::_internal::rules::TransitionRecord<'_>,
+    ) -> bool {
+        self.is_relevant_to(transition.mutation())
+    }
+
     fn is_relevant_to(&self, mutation: &Mutation) -> bool {
         matches!(
             mutation,
@@ -2591,7 +2598,34 @@ impl Rule for UnboundedReplicaIdentityFullRule {
             return Vec::new();
         };
         let Some(rel) = context.pre_state().relations.get(&alter.id) else {
-            return Vec::new();
+            if context.state().baseline_is_available() || alter.id.schema == "pg_temp" {
+                return Vec::new();
+            }
+            let t1 = context.config().rule_tier1_threshold(Self::ID);
+            let t2 = context.config().rule_tier2_threshold(Self::ID);
+            let rows_for_tier = context.config().default_rows;
+            let tier = if rows_for_tier >= t1 {
+                ViolationTier::Tier1
+            } else if rows_for_tier >= t2 {
+                ViolationTier::Tier2
+            } else {
+                ViolationTier::Tier3
+            };
+            return vec![Violation {
+                source_range: None,
+                rule_id: Self::ID,
+                object_kind: ObjectKind::Table,
+                object_name: alter.id.to_string(),
+                tier,
+                reason: format!(
+                    "Setting REPLICA IDENTITY FULL on table '{}' logs entire before-images to WAL (amplifying WAL volume, especially with wide/TOASTed columns) and can force sequential scans on logical replication subscribers.{}",
+                    alter.id,
+                    crate::_internal::rules::UNKNOWN_ROW_COUNT_SUFFIX
+                ),
+                recipe: Self::RECIPE,
+                dedup_key: None,
+                sql: None,
+            }];
         };
         if !is_replicated_table_candidate(rel) {
             return Vec::new();
