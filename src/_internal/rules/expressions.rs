@@ -19,16 +19,20 @@ impl Rule for VolatileDefaultRule {
     }
 
     fn is_relevant_to(&self, mutation: &Mutation) -> bool {
-        matches!(mutation, Mutation::CreateTable(_))
-            || matches!(
-                mutation,
-                Mutation::AlterTable(alter)
-                    if matches!(
-                        alter.action,
-                        crate::_internal::analysis::mutations::AlterTableActionMutation::AddColumn { .. }
-                            | crate::_internal::analysis::mutations::AlterTableActionMutation::SetDefault { .. }
-                    )
-            )
+        match mutation {
+            Mutation::CreateTable(c) => c.columns.iter().any(|col| col.default.is_some()),
+            Mutation::AlterTable(alter) => matches!(
+                &alter.action,
+                crate::_internal::analysis::mutations::AlterTableActionMutation::AddColumn {
+                    default: Some(_),
+                    ..
+                } | crate::_internal::analysis::mutations::AlterTableActionMutation::SetDefault {
+                    default: Some(_),
+                    ..
+                }
+            ),
+            _ => false,
+        }
     }
 
     /// Inspects `CREATE TABLE` and `ALTER TABLE ... ADD COLUMN / SET DEFAULT` expressions for volatile functions.

@@ -36,7 +36,11 @@ impl Rule for ConcurrentIndexRule {
     }
 
     fn is_relevant_to(&self, mutation: &Mutation) -> bool {
-        matches!(mutation, Mutation::CreateIndex(_) | Mutation::DropIndex(_))
+        match mutation {
+            Mutation::CreateIndex(c) => !c.concurrently,
+            Mutation::DropIndex(d) => !d.concurrently,
+            _ => false,
+        }
     }
 
     /// Flags `CREATE INDEX` and `DROP INDEX` statements without `CONCURRENTLY` on tables that were not
@@ -174,7 +178,15 @@ impl Rule for ConcurrentIndexRule {
                             object_kind: ObjectKind::Index,
                             object_name: id.to_string(),
                             tier,
-                            reason: format!("Synchronous index drop for {}", id),
+                            reason: if context.state().baseline_is_available() {
+                                format!("Synchronous index drop for {}", id)
+                            } else {
+                                format!(
+                                    "Synchronous index drop for {}{}",
+                                    id,
+                                    crate::_internal::rules::UNKNOWN_ROW_COUNT_SUFFIX
+                                )
+                            },
                             recipe: self.recipe(),
                             dedup_key: None,
                             sql: None,
@@ -209,7 +221,15 @@ impl Rule for ConcurrentIndexRule {
                                 object_kind: ObjectKind::Index,
                                 object_name: id.to_string(),
                                 tier,
-                                reason: format!("Synchronous index drop for {}", id),
+                                reason: if context.state().baseline_is_available() {
+                                    format!("Synchronous index drop for {}", id)
+                                } else {
+                                    format!(
+                                        "Synchronous index drop for {}{}",
+                                        id,
+                                        crate::_internal::rules::UNKNOWN_ROW_COUNT_SUFFIX
+                                    )
+                                },
                                 recipe: self.recipe(),
                                 dedup_key: None,
                                 sql: None,
@@ -277,7 +297,13 @@ impl Rule for RequireConcurrentReindexRule {
     }
 
     fn is_relevant_to(&self, mutation: &Mutation) -> bool {
-        matches!(mutation, Mutation::Reindex { .. })
+        matches!(
+            mutation,
+            Mutation::Reindex {
+                concurrently: false,
+                ..
+            }
+        )
     }
 
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {

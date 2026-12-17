@@ -25,50 +25,60 @@ impl Rule for IdempotencyRule {
     }
 
     fn is_relevant_to(&self, mutation: &Mutation) -> bool {
-        matches!(
-            mutation,
-            Mutation::CreateSchema(_)
-                | Mutation::CreateTable(_)
-                | Mutation::CreateView(_)
-                | Mutation::CreateMaterializedView(_)
-                | Mutation::CreateIndex(_)
-                | Mutation::CreateSequence(_)
-                | Mutation::CreateExtension(_)
-                | Mutation::CreateFunction(_)
-                | Mutation::CreateProcedure(_)
-                | Mutation::CreateTrigger(_)
-                | Mutation::CreateRule(_)
-                | Mutation::CreateStatistics(_)
-                | Mutation::DropSchema(_)
-                | Mutation::DropTable(_)
-                | Mutation::DropView(_)
-                | Mutation::DropMaterializedView(_)
-                | Mutation::DropIndex(_)
-                | Mutation::DropSequence(_)
-                | Mutation::DropExtension(_)
-                | Mutation::DropDomain(_)
-                | Mutation::DropType(_)
-                | Mutation::DropFunction(_)
-                | Mutation::DropProcedure(_)
-                | Mutation::DropRoutine(_)
-                | Mutation::DropCast(_)
-                | Mutation::DropPolicy(_)
-                | Mutation::DropTrigger(_)
-                | Mutation::DropRule(_)
-                | Mutation::DropRole(_)
-                | Mutation::DropPublication(_)
-                | Mutation::DropStatistics(_)
-                | Mutation::AlterType(_)
-        ) || matches!(
-            mutation,
-            Mutation::AlterTable(alter)
-                if matches!(
-                    alter.action,
-                    AlterTableActionMutation::AddColumn { .. }
-                        | AlterTableActionMutation::DropColumn { .. }
-                        | AlterTableActionMutation::DropConstraint { .. }
-                )
-        )
+        match mutation {
+            Mutation::CreateSchema(c) => !c.if_not_exists,
+            Mutation::CreateTable(c) => !c.if_not_exists,
+            Mutation::CreateView(c) => !c.or_replace,
+            Mutation::CreateMaterializedView(c) => !c.if_not_exists,
+            Mutation::CreateIndex(c) => !c.if_not_exists,
+            Mutation::CreateSequence(c) => !c.if_not_exists,
+            Mutation::CreateExtension(c) => !c.if_not_exists,
+            Mutation::CreateFunction(c) => !c.or_replace,
+            Mutation::CreateProcedure(c) => !c.or_replace,
+            Mutation::CreateTrigger(c) => !c.or_replace,
+            Mutation::CreateRule(c) => !c.or_replace,
+            Mutation::CreateStatistics(c) => !c.if_not_exists,
+            Mutation::DropSchema(d) => !d.if_exists,
+            Mutation::DropTable(d) => !d.if_exists,
+            Mutation::DropView(d) => !d.if_exists,
+            Mutation::DropMaterializedView(d) => !d.if_exists,
+            Mutation::DropIndex(d) => !d.if_exists,
+            Mutation::DropSequence(d) => !d.if_exists,
+            Mutation::DropExtension(d) => !d.if_exists,
+            Mutation::DropDomain(d) => !d.if_exists,
+            Mutation::DropType(d) => !d.if_exists,
+            Mutation::DropFunction(d) => !d.if_exists,
+            Mutation::DropProcedure(d) => !d.if_exists,
+            Mutation::DropRoutine(d) => !d.if_exists,
+            Mutation::DropCast(d) => !d.if_exists,
+            Mutation::DropPolicy(d) => !d.if_exists,
+            Mutation::DropTrigger(d) => !d.if_exists,
+            Mutation::DropRule(d) => !d.if_exists,
+            Mutation::DropRole(d) => !d.if_exists,
+            Mutation::DropPublication(d) => !d.if_exists,
+            Mutation::DropStatistics(d) => !d.if_exists,
+            Mutation::AlterType(a) => matches!(
+                a.action,
+                crate::_internal::analysis::mutations::AlterTypeActionMutation::AddValue {
+                    if_not_exists: false,
+                    ..
+                }
+            ),
+            Mutation::AlterTable(alter) => matches!(
+                alter.action,
+                AlterTableActionMutation::AddColumn {
+                    if_not_exists: false,
+                    ..
+                } | AlterTableActionMutation::DropColumn {
+                    if_exists: false,
+                    ..
+                } | AlterTableActionMutation::DropConstraint {
+                    if_exists: false,
+                    ..
+                }
+            ),
+            _ => false,
+        }
     }
 
     /// Checks DDL mutations for missing `IF EXISTS`, `IF NOT EXISTS`, or `OR REPLACE` idempotency clauses.

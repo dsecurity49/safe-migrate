@@ -113,13 +113,16 @@ impl PartitionLockRule {
         } else if tier == ViolationTier::Tier3 {
             return violations;
         }
-        let reason = format!(
+        let mut reason = format!(
             "Creating partition {} of {} takes ACCESS EXCLUSIVE on parent and {} and scans {} rows",
             child,
             parent,
             sources.join(" and "),
             total
         );
+        if !context.state().baseline_is_available() {
+            reason.push_str(crate::_internal::rules::UNKNOWN_ROW_COUNT_SUFFIX);
+        }
         violations.push(Violation {
             source_range: None,
             rule_id: self.id(),
@@ -216,7 +219,9 @@ impl PartitionLockRule {
         if is_hash_partitioned {
             reason.push_str(" [HASH partitioning escalates lock severity]");
         }
-        if !stale_leaves.is_empty() {
+        if !context.state().baseline_is_available() {
+            reason.push_str(crate::_internal::rules::UNKNOWN_ROW_COUNT_SUFFIX);
+        } else if !stale_leaves.is_empty() {
             reason.push_str(" [WARNING: Based on offline/stale statistics]");
         }
         violations.push(Violation {

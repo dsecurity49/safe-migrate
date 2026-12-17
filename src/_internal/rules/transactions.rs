@@ -26,17 +26,21 @@ impl Rule for ConcurrentInsideTransactionRule {
     }
 
     fn is_relevant_to(&self, mutation: &Mutation) -> bool {
-        matches!(
-            mutation,
-            Mutation::CreateIndex(_) | Mutation::DropIndex(_) | Mutation::Reindex { .. }
-        ) || matches!(
-            mutation,
-            Mutation::AlterTable(alter)
-                if matches!(
-                    alter.action,
-                    crate::_internal::analysis::mutations::AlterTableActionMutation::DetachPartition { .. }
-                )
-        )
+        match mutation {
+            Mutation::CreateIndex(c) => c.concurrently,
+            Mutation::DropIndex(d) => d.concurrently,
+            Mutation::Reindex {
+                concurrently: true, ..
+            } => true,
+            Mutation::AlterTable(alter) => matches!(
+                alter.action,
+                crate::_internal::analysis::mutations::AlterTableActionMutation::DetachPartition {
+                    mode: crate::_internal::analysis::facts::DetachPartitionMode::Concurrently,
+                    ..
+                }
+            ),
+            _ => false,
+        }
     }
 
     /// Flags operations that PostgreSQL forbids inside an explicit `BEGIN ... COMMIT` transaction block

@@ -1595,7 +1595,12 @@ impl Rule for UnindexedDmlScanRule {
     }
 
     fn is_relevant_to(&self, mutation: &Mutation) -> bool {
-        matches!(mutation, Mutation::Dml(_))
+        matches!(
+            mutation,
+            Mutation::Dml(dml)
+                if matches!(dml.kind, DmlKind::Update | DmlKind::Delete | DmlKind::Merge)
+                    && !dml.predicate_target_columns.is_empty()
+        )
     }
 
     /// Flags `UPDATE`, `DELETE`, and `MERGE` statements whose `WHERE` filter columns are not covered
@@ -2176,7 +2181,11 @@ impl Rule for UnindexedFkCascadeScanRule {
     }
 
     fn is_relevant_to(&self, mutation: &Mutation) -> bool {
-        matches!(mutation, Mutation::Dml(_))
+        matches!(
+            mutation,
+            Mutation::Dml(dml)
+                if matches!(dml.kind, DmlKind::Update | DmlKind::Delete | DmlKind::Merge)
+        )
     }
 
     /// Flags `DELETE` (and primary/unique key `UPDATE`) statements on a parent table when a referencing
@@ -2399,7 +2408,15 @@ impl Rule for CascadingDeleteBlastRadiusRule {
     }
 
     fn is_relevant_to(&self, mutation: &Mutation) -> bool {
-        matches!(mutation, Mutation::Dml(_))
+        matches!(
+            mutation,
+            Mutation::Dml(dml)
+                if dml.kind == DmlKind::Delete
+                    || dml
+                        .merge_actions
+                        .iter()
+                        .any(|a| matches!(a, DmlMergeActionFact::Delete))
+        )
     }
 
     /// Flags `DELETE` statements on a parent table that trigger `ON DELETE CASCADE` deletions across referencing child tables.
@@ -2626,29 +2643,32 @@ impl Rule for DmlAfterAccessExclusiveLockRule {
     }
 
     fn is_relevant_to(&self, mutation: &Mutation) -> bool {
-        matches!(
-            mutation,
+        match mutation {
             Mutation::Dml(_)
-                | Mutation::AlterTable(_)
-                | Mutation::DropTable(_)
-                | Mutation::Truncate(_)
-                | Mutation::LockTable(_)
-                | Mutation::Cluster(_)
-                | Mutation::Rename(_)
-                | Mutation::CreateIndex(_)
-                | Mutation::DropIndex(_)
-                | Mutation::Reindex { .. }
-                | Mutation::RefreshMaterializedView(_)
-                | Mutation::CreateTrigger(_)
-                | Mutation::DropTrigger(_)
-                | Mutation::RenameTrigger(_)
-                | Mutation::CreatePolicy(_)
-                | Mutation::AlterPolicy(_)
-                | Mutation::DropPolicy(_)
-                | Mutation::CreateRule(_)
-                | Mutation::AlterRule(_)
-                | Mutation::DropRule(_)
-        )
+            | Mutation::AlterTable(_)
+            | Mutation::DropTable(_)
+            | Mutation::Truncate(_)
+            | Mutation::Rename(_)
+            | Mutation::CreateTrigger(_)
+            | Mutation::DropTrigger(_)
+            | Mutation::RenameTrigger(_)
+            | Mutation::CreatePolicy(_)
+            | Mutation::AlterPolicy(_)
+            | Mutation::DropPolicy(_)
+            | Mutation::CreateRule(_)
+            | Mutation::AlterRule(_)
+            | Mutation::DropRule(_) => true,
+            Mutation::LockTable(l) => l.mode.blocks_writes(),
+            Mutation::Cluster(c) => c.table.is_some(),
+            Mutation::CreateIndex(c) => !c.concurrently,
+            Mutation::DropIndex(d) => !d.concurrently,
+            Mutation::Reindex {
+                concurrently: false,
+                ..
+            } => true,
+            Mutation::RefreshMaterializedView(r) => !r.concurrently,
+            _ => false,
+        }
     }
 
     /// Flags DML statements executed inside a transaction block after an earlier statement in the same

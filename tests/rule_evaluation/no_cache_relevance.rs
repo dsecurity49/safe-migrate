@@ -291,3 +291,143 @@ fn refined_relevance_omits_partition_and_sequence_rules_on_plain_ddl_and_tags_ty
         "type-change-rewrite without baseline must carry UNKNOWN_ROW_COUNT_SUFFIX: {violations:#?}"
     );
 }
+
+#[test]
+fn audit_d1_d2_d3_d4_regressions_for_relevance_and_unknown_row_suffix() {
+    use safe_migrate::_internal::analysis::mutations::Mutation;
+    use safe_migrate::_internal::rules::destructive::ReversibilityRule;
+    use safe_migrate::_internal::rules::{Rule, UNKNOWN_ROW_COUNT_SUFFIX};
+
+    // D1: ReversibilityRule must treat top-level SetReloptions as relevant.
+    let set_relopts = Mutation::SetReloptions {
+        id: object_id("public", "mv_sales"),
+        kind: safe_migrate::_internal::model::reloption::ReloptionTarget::MaterializedView,
+        attributes: vec![safe_migrate::_internal::analysis::facts::AttributeFact {
+            name: "autovacuum_enabled".to_string(),
+            namespace: None,
+            value: Some("false".to_string()),
+        }],
+    };
+    assert!(
+        ReversibilityRule.is_relevant_to(&set_relopts),
+        "ReversibilityRule::is_relevant_to must include Mutation::SetReloptions"
+    );
+
+    let engine = setup_engine();
+
+    // D2 & D3: DROP TABLE IF EXISTS must not report schema-drift, missing-idempotency, or destructive-cascade.
+    let mut drop_if_exists = no_baseline_state();
+    engine
+        .analyze("DROP TABLE IF EXISTS unknown_orders;", &mut drop_if_exists)
+        .unwrap();
+    let skipped: Vec<&str> = drop_if_exists
+        .not_evaluated()
+        .iter()
+        .map(|e| e.rule_id)
+        .collect();
+    for noisy in ["schema-drift", "missing-idempotency", "destructive-cascade"] {
+        assert!(
+            !skipped.contains(&noisy),
+            "DROP TABLE IF EXISTS must not report `{noisy}` in not_evaluated: {skipped:?}"
+        );
+    }
+
+    // D2 & D3: CREATE TABLE without defaults and non-partition must not report schema-drift or volatile-default.
+    let mut create_fk = no_baseline_state();
+    engine
+        .analyze(
+            "CREATE TABLE orders (id bigint PRIMARY KEY, user_id bigint REFERENCES users(id));",
+            &mut create_fk,
+        )
+        .unwrap();
+    let create_skipped: Vec<&str> = create_fk
+        .not_evaluated()
+        .iter()
+        .map(|e| e.rule_id)
+        .collect();
+    for noisy in ["schema-drift", "volatile-default"] {
+        assert!(
+            !create_skipped.contains(&noisy),
+            "plain CREATE TABLE with FK must not report `{noisy}` in not_evaluated: {create_skipped:?}"
+        );
+    }
+
+    // D3: CREATE INDEX CONCURRENTLY IF NOT EXISTS must not report require-concurrent-index, missing-idempotency, or dml-after-access-exclusive-lock.
+    let mut cic = no_baseline_state();
+    engine
+        .analyze(
+            "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_users_email ON users (email);",
+            &mut cic,
+        )
+        .unwrap();
+    let cic_skipped: Vec<&str> = cic.not_evaluated().iter().map(|e| e.rule_id).collect();
+    for noisy in [
+        "require-concurrent-index",
+        "missing-idempotency",
+        "dml-after-access-exclusive-lock",
+    ] {
+        assert!(
+            !cic_skipped.contains(&noisy),
+            "CREATE INDEX CONCURRENTLY IF NOT EXISTS must not report `{noisy}`: {cic_skipped:?}"
+        );
+    }
+
+    // D3: Plain INSERT must not report cascading-delete-blast-radius, unindexed-dml-scan, or unindexed-fk-cascade-scan.
+    let mut insert_state = no_baseline_state();
+    engine
+        .analyze(
+            "INSERT INTO unknown_orders (id) VALUES (1);",
+            &mut insert_state,
+        )
+        .unwrap();
+    let insert_skipped: Vec<&str> = insert_state
+        .not_evaluated()
+        .iter()
+        .map(|e| e.rule_id)
+        .collect();
+    for noisy in [
+        "cascading-delete-blast-radius",
+        "unindexed-dml-scan",
+        "unindexed-fk-cascade-scan",
+    ] {
+        assert!(
+            !insert_skipped.contains(&noisy),
+            "INSERT must not report `{noisy}`: {insert_skipped:?}"
+        );
+    }
+
+    // D4: DROP INDEX without baseline must carry UNKNOWN_ROW_COUNT_SUFFIX.
+    {
+        use safe_migrate::_internal::analysis::mutations::{DropIndex, Mutation};
+        use safe_migrate::_internal::analysis::state::{MutationResult, PreState};
+        use safe_migrate::_internal::rules::indexes::ConcurrentIndexRule;
+        use safe_migrate::_internal::rules::{Rule, RuleContext};
+
+        let mutation = Mutation::DropIndex(DropIndex {
+            ids: vec![object_id("public", "idx_users_email")],
+            if_exists: false,
+            concurrently: false,
+            cascade: false,
+        });
+        let result = MutationResult::Unresolved(EvidenceCode::UnknownObjectState);
+        let pre_state = PreState::default();
+        let config = Config::default();
+        let no_cache_state = no_baseline_state();
+        let ctx = RuleContext::new(
+            &mutation,
+            &result,
+            &pre_state,
+            &no_cache_state,
+            &config,
+            None,
+        );
+        let violations = ConcurrentIndexRule.evaluate(&ctx);
+        assert!(
+            violations
+                .iter()
+                .any(|v| v.rule_id == "require-concurrent-drop-index"
+                    && v.reason.contains(UNKNOWN_ROW_COUNT_SUFFIX)),
+            "DROP INDEX without baseline must carry UNKNOWN_ROW_COUNT_SUFFIX: {violations:#?}"
+        );
+    }
+}

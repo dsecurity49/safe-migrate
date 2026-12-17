@@ -488,14 +488,18 @@ impl Rule for BlockingConstraintRule {
                         );
 
                     if !has_fast_path {
+                        let mut reason =
+                            format!("Synchronous SET NOT NULL on {}.{}", alter.id, column);
+                        if !baseline_available {
+                            reason.push_str(crate::_internal::rules::UNKNOWN_ROW_COUNT_SUFFIX);
+                        }
                         violations.push(Violation {
                             source_range: None,
                             rule_id: self.id(),
-
                             object_kind: ObjectKind::Table,
                             object_name: alter.id.column_name(column),
                             tier,
-                            reason: format!("Synchronous SET NOT NULL on {}.{}", alter.id, column),
+                            reason,
                             recipe: "Add CHECK constraint NOT VALID, then VALIDATE separately.",
                             dedup_key: None,
                             sql: None,

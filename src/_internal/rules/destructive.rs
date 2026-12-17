@@ -34,7 +34,13 @@ impl Rule for CascadingDropRule {
     }
 
     fn is_relevant_to(&self, mutation: &Mutation) -> bool {
-        matches!(mutation, Mutation::DropTable(_) | Mutation::DropType(_))
+        matches!(
+            mutation,
+            Mutation::DropTable(d) if d.cascade
+        ) || matches!(
+            mutation,
+            Mutation::DropType(d) if d.cascade
+        )
     }
 
     /// Flags CASCADE on type drops and on table drops that remove baseline
@@ -500,7 +506,7 @@ impl Rule for DropSchemaCascadeRule {
     }
 
     fn is_relevant_to(&self, mutation: &Mutation) -> bool {
-        matches!(mutation, Mutation::DropSchema(_))
+        matches!(mutation, Mutation::DropSchema(d) if d.cascade)
     }
 
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
@@ -634,6 +640,7 @@ impl Rule for ReversibilityRule {
                 | Mutation::AlterRole(_)
                 | Mutation::AlterType(_)
                 | Mutation::AlterTable(_)
+                | Mutation::SetReloptions { .. }
         )
     }
 
@@ -1306,21 +1313,25 @@ impl Rule for GeneralCascadeRule {
     }
 
     fn is_relevant_to(&self, mutation: &Mutation) -> bool {
-        matches!(
-            mutation,
-            Mutation::DropView(_)
-                | Mutation::DropMaterializedView(_)
-                | Mutation::DropSequence(_)
-                | Mutation::DropDomain(_)
-                | Mutation::DropFunction(_)
-                | Mutation::DropProcedure(_)
-                | Mutation::DropRoutine(_)
-                | Mutation::DropAggregate(_)
-                | Mutation::DropCast(_)
-                | Mutation::DropExtension(_)
-                | Mutation::DropPublication(_)
-                | Mutation::AlterType(_)
-        )
+        match mutation {
+            Mutation::DropView(d) => d.cascade,
+            Mutation::DropMaterializedView(d) => d.cascade,
+            Mutation::DropSequence(d) => d.cascade,
+            Mutation::DropDomain(d) => d.cascade,
+            Mutation::DropFunction(d) => d.cascade,
+            Mutation::DropProcedure(d) => d.cascade,
+            Mutation::DropRoutine(d) => d.cascade,
+            Mutation::DropAggregate(d) => d.cascade,
+            Mutation::DropCast(d) => d.cascade,
+            Mutation::DropExtension(d) => d.cascade,
+            Mutation::DropPublication(d) => d.cascade,
+            Mutation::AlterType(a) => matches!(
+                a.action,
+                AlterTypeActionMutation::DropAttribute { cascade: true, .. }
+                    | AlterTypeActionMutation::AlterAttributeType { cascade: true, .. }
+            ),
+            _ => false,
+        }
     }
 
     /// Flags CASCADE on drops of objects that can silently remove dependents.
