@@ -1128,3 +1128,93 @@ fn no_cache_reversibility_catalog_dependent_branches_stay_in_not_evaluated_and_a
         state.not_evaluated()
     );
 }
+
+#[test]
+fn scoped_cache_alter_policy_avoids_double_reporting_and_reindex_omits_suffix_for_local_tables() {
+    use safe_migrate::_internal::rules::UNKNOWN_ROW_COUNT_SUFFIX;
+
+    let engine = setup_engine();
+
+    // 1. Tautology ALTER POLICY on out-of-scope table emits Tier1 violation without duplicate not_evaluated.
+    for sql in [
+        "ALTER POLICY p_open ON billing.invoices USING (true);",
+        "ALTER POLICY p_lock ON billing.invoices USING (false);",
+    ] {
+        let mut state = scoped_public_only_state();
+        let violations = engine.analyze(sql, &mut state).unwrap();
+        assert!(
+            violations.iter().any(|v| v.rule_id == "overbroad-grant"),
+            "tautology `{sql}` must still emit overbroad-grant: {violations:#?}"
+        );
+        assert!(
+            state
+                .not_evaluated()
+                .iter()
+                .all(|e| e.rule_id != "overbroad-grant"),
+            "tautology `{sql}` must not double-report overbroad-grant in not_evaluated: {:#?}",
+            state.not_evaluated()
+        );
+    }
+
+    // 2. Non-tautology predicate ALTER POLICY on out-of-scope table records not_evaluated without speculative violation.
+    let mut state = scoped_public_only_state();
+    let violations = engine
+        .analyze(
+            "ALTER POLICY p_tenant ON billing.invoices USING (tenant_id = current_setting('app.tenant')::int);",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        violations.iter().all(|v| v.rule_id != "overbroad-grant"),
+        "non-tautology ALTER POLICY on out-of-scope table must not emit speculative violation: {violations:#?}"
+    );
+    assert!(
+        state
+            .not_evaluated()
+            .iter()
+            .any(|e| e.rule_id == "overbroad-grant"),
+        "non-tautology ALTER POLICY on out-of-scope table must record overbroad-grant in not_evaluated"
+    );
+
+    // 3. Policy rename on out-of-scope table emits neither violation nor not_evaluated for overbroad-grant.
+    let mut state = scoped_public_only_state();
+    let violations = engine
+        .analyze(
+            "ALTER POLICY p_old ON billing.invoices RENAME TO p_new;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        violations.iter().all(|v| v.rule_id != "overbroad-grant")
+            && state
+                .not_evaluated()
+                .iter()
+                .all(|e| e.rule_id != "overbroad-grant"),
+        "ALTER POLICY RENAME must not emit violation or not_evaluated for overbroad-grant"
+    );
+
+    // 4. REINDEX TABLE / REINDEX INDEX on migration-created objects in --no-cache omit UNKNOWN_ROW_COUNT_SUFFIX.
+    let mut state = no_baseline_state();
+    let violations = engine
+        .analyze(
+            "CREATE TABLE newly_created (id int); CREATE INDEX idx_new ON newly_created (id); REINDEX TABLE newly_created; REINDEX INDEX idx_new;",
+            &mut state,
+        )
+        .unwrap();
+    let reindex_violations: Vec<_> = violations
+        .iter()
+        .filter(|v| v.rule_id == "require-concurrent-reindex")
+        .collect();
+    assert_eq!(
+        reindex_violations.len(),
+        2,
+        "expected both REINDEX TABLE and REINDEX INDEX findings: {reindex_violations:#?}"
+    );
+    for v in reindex_violations {
+        assert!(
+            !v.reason.contains(UNKNOWN_ROW_COUNT_SUFFIX),
+            "migration-created target must not append UNKNOWN_ROW_COUNT_SUFFIX: {}",
+            v.reason
+        );
+    }
+}

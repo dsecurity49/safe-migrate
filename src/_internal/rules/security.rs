@@ -41,7 +41,19 @@ impl Rule for OverbroadGrantRule {
                 !pre_state.relations.contains_key(&alter.id)
             }
             Mutation::DropPolicy(drop_pol) => !pre_state.relations.contains_key(&drop_pol.table),
-            Mutation::AlterPolicy(alter_pol) => !pre_state.relations.contains_key(&alter_pol.table),
+            Mutation::AlterPolicy(alter_pol) => {
+                matches!(
+                    &alter_pol.action,
+                    crate::_internal::analysis::facts::AlterPolicyActionFact::AlterOptions {
+                        using_always_false: false,
+                        using_always_true: false,
+                        check_always_true: false,
+                        has_using_clause,
+                        has_check_clause,
+                        ..
+                    } if *has_using_clause || *has_check_clause
+                ) && !pre_state.relations.contains_key(&alter_pol.table)
+            }
             _ => false,
         };
         missing_target.then_some(cause)

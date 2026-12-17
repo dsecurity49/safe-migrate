@@ -371,12 +371,23 @@ impl RequireConcurrentReindexRule {
         let target_name = target.object_name();
         let tier = Self::tier_for_target(context, target);
         let mut reason = format!("Synchronous REINDEX on {target_name}");
-        if !context.state().baseline_is_available()
-            && matches!(
-                target,
-                ReindexTargetMutation::Table(_) | ReindexTargetMutation::Index(_)
-            )
-        {
+        let table_unknown_without_baseline = !context.state().baseline_is_available()
+            && match target {
+                ReindexTargetMutation::Table(id) => !context.pre_state().relations.contains_key(id),
+                ReindexTargetMutation::Index(idx_id) => {
+                    let table_id = context
+                        .pre_state()
+                        .indexes
+                        .iter()
+                        .find(|edge| &edge.dependent == idx_id)
+                        .map(|edge| &edge.referenced);
+                    table_id.is_none_or(|id| !context.pre_state().relations.contains_key(id))
+                }
+                ReindexTargetMutation::Schema(_)
+                | ReindexTargetMutation::Database(_)
+                | ReindexTargetMutation::System(_) => false,
+            };
+        if table_unknown_without_baseline {
             reason.push_str(crate::_internal::rules::UNKNOWN_ROW_COUNT_SUFFIX);
         }
 
