@@ -519,21 +519,38 @@ impl Rule for PublicationMissingReplicaIdentityRule {
     }
 
     fn is_relevant_to(&self, mutation: &Mutation) -> bool {
-        matches!(
-            mutation,
-            Mutation::CreatePublication(_)
-                | Mutation::AlterPublication(_)
-                | Mutation::CreateTable(_)
-                | Mutation::Dml(_)
-        ) || matches!(
-            mutation,
-            Mutation::AlterTable(alter)
-                if matches!(
-                    alter.action,
-                    AlterTableActionMutation::AttachPartition { .. }
-                        | AlterTableActionMutation::SetPersistence { .. }
-                )
-        )
+        match mutation {
+            Mutation::CreatePublication(_) | Mutation::AlterPublication(_) => true,
+            Mutation::CreateTable(ct) => ct.persistence
+                == crate::_internal::analysis::mutations::PersistenceMutation::Permanent
+                && ct.partition_by.is_none()
+                && !ct.table_constraints.iter().any(|c| {
+                    matches!(
+                        c,
+                        crate::_internal::analysis::facts::TableConstraintFact::PrimaryKey { .. }
+                    )
+                })
+                && !ct.columns.iter().any(|c| c.is_primary_key),
+            Mutation::Dml(dml) => {
+                dml.kind == DmlKind::Update
+                    || dml.kind == DmlKind::Delete
+                    || dml.on_conflict.as_ref().is_some_and(|oc| {
+                        matches!(oc.action, DmlConflictActionFact::DoUpdate { .. })
+                    })
+                    || dml.merge_actions.iter().any(|a| {
+                        matches!(
+                            a,
+                            DmlMergeActionFact::Update { .. } | DmlMergeActionFact::Delete
+                        )
+                    })
+            }
+            Mutation::AlterTable(alter) => matches!(
+                alter.action,
+                AlterTableActionMutation::AttachPartition { .. }
+                    | AlterTableActionMutation::SetPersistence { .. }
+            ),
+            _ => false,
+        }
     }
 
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {

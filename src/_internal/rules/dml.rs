@@ -2185,6 +2185,13 @@ impl Rule for UnindexedFkCascadeScanRule {
             mutation,
             Mutation::Dml(dml)
                 if matches!(dml.kind, DmlKind::Update | DmlKind::Delete | DmlKind::Merge)
+                    || dml.on_conflict.as_ref().is_some_and(|oc| matches!(
+                        oc.action,
+                        DmlConflictActionFact::DoUpdate {
+                            where_is_const_false: false,
+                            ..
+                        }
+                    ))
         )
     }
 

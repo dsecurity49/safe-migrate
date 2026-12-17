@@ -431,3 +431,57 @@ fn audit_d1_d2_d3_d4_regressions_for_relevance_and_unknown_row_suffix() {
         );
     }
 }
+
+#[test]
+fn audit_h1_m1_insert_on_conflict_and_replica_identity_relevance() {
+    let engine = setup_engine();
+
+    // H1: INSERT ... ON CONFLICT DO UPDATE must match UnindexedFkCascadeScanRule::is_relevant_to
+    // (must not trip debug_assert! in engine.rs when tier2_threshold_rows == 0).
+    let cfg = Config {
+        tier2_threshold_rows: 0,
+        ..Default::default()
+    };
+    let mut upsert_state = no_baseline_state();
+    let engine_zero = SafeMigrateEngine::new(cfg);
+    let _ = engine_zero
+        .analyze(
+            "CREATE TABLE parent (id bigint PRIMARY KEY);
+             CREATE TABLE child (id bigint PRIMARY KEY, parent_id bigint REFERENCES parent(id));
+             INSERT INTO parent (id) VALUES (1) ON CONFLICT (id) DO UPDATE SET id = EXCLUDED.id;",
+            &mut upsert_state,
+        )
+        .unwrap();
+
+    // M1: CREATE TABLE with PRIMARY KEY must not report publication-missing-replica-identity.
+    let mut pk_state = no_baseline_state();
+    engine
+        .analyze(
+            "CREATE TABLE orders (id bigint PRIMARY KEY, user_id bigint REFERENCES users(id));",
+            &mut pk_state,
+        )
+        .unwrap();
+    let pk_skipped: Vec<&str> = pk_state.not_evaluated().iter().map(|e| e.rule_id).collect();
+    assert!(
+        !pk_skipped.contains(&"publication-missing-replica-identity"),
+        "CREATE TABLE with PRIMARY KEY must not report publication-missing-replica-identity: {pk_skipped:?}"
+    );
+
+    // M1: Plain INSERT must not report publication-missing-replica-identity.
+    let mut ins_state = no_baseline_state();
+    engine
+        .analyze(
+            "INSERT INTO unknown_orders (id) VALUES (1);",
+            &mut ins_state,
+        )
+        .unwrap();
+    let ins_skipped: Vec<&str> = ins_state
+        .not_evaluated()
+        .iter()
+        .map(|e| e.rule_id)
+        .collect();
+    assert!(
+        !ins_skipped.contains(&"publication-missing-replica-identity"),
+        "plain INSERT must not report publication-missing-replica-identity: {ins_skipped:?}"
+    );
+}
