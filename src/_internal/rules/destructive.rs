@@ -1747,6 +1747,13 @@ impl Rule for TypeChangeRewriteRule {
                 } else {
                     ViolationTier::Tier3
                 };
+                let unknown_row_count =
+                    !state.baseline_is_available() && !pre_state.relations.contains_key(&alter.id);
+                let suffix = if unknown_row_count {
+                    crate::_internal::rules::UNKNOWN_ROW_COUNT_SUFFIX
+                } else {
+                    ""
+                };
 
                 if collation_index_rebuild_only {
                     violations.push(Violation {
@@ -1756,40 +1763,38 @@ impl Rule for TypeChangeRewriteRule {
                         object_name: alter.id.column_name(column),
                         tier,
                         reason: format!(
-                            "Changing column {}.{} collation rebuilds dependent indexes under ACCESS EXCLUSIVE lock (no table heap rewrite)",
-                            alter.id, column
+                            "Changing column {}.{} collation rebuilds dependent indexes under ACCESS EXCLUSIVE lock (no table heap rewrite){}",
+                            alter.id, column, suffix
                         ),
                         recipe: "Rebuilding indexes due to a collation change acquires ACCESS EXCLUSIVE lock on the table. Consider adding a new column with the target collation, backfilling, building a CONCURRENTLY index, and swapping columns.",
                         dedup_key: None,
                         sql: None,
                     });
                 } else if is_type_change_lossy(&old_type_str, ty, state.builtin_types()) {
-                    violations.push(Violation { source_range: None,
+                    violations.push(Violation {
+                        source_range: None,
                         rule_id: self.id(),
-
                         object_kind: ObjectKind::Table,
                         object_name: alter.id.column_name(column),
                         tier,
                         reason: format!(
-                            "Changing column {}.{} type from {} to {} truncates data (lossy narrowing)",
-                            alter.id, column, old_type_str, ty
+                            "Changing column {}.{} type from {} to {} truncates data (lossy narrowing){}",
+                            alter.id, column, old_type_str, ty, suffix
                         ),
                         recipe: "Narrowing a data type may cause data truncation. Consider adding a new column, backfilling, and then dropping the old one.",
                         dedup_key: None,
-                                    sql: None,
-
+                        sql: None,
                     });
                 } else {
                     violations.push(Violation {
                         source_range: None,
                         rule_id: self.id(),
-
                         object_kind: ObjectKind::Table,
                         object_name: alter.id.column_name(column),
                         tier,
                         reason: format!(
-                            "Changing column {}.{} type from {} to {} causes a table rewrite",
-                            alter.id, column, old_type_str, ty
+                            "Changing column {}.{} type from {} to {} causes a table rewrite{}",
+                            alter.id, column, old_type_str, ty, suffix
                         ),
                         recipe: self.recipe(),
                         dedup_key: None,

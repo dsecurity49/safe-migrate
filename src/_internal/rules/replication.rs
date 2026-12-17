@@ -2556,7 +2556,9 @@ impl Rule for UnboundedReplicaIdentityFullRule {
             Mutation::AlterTable(alter)
                 if matches!(
                     alter.action,
-                    AlterTableActionMutation::SetReplicaIdentity { .. }
+                    AlterTableActionMutation::SetReplicaIdentity {
+                        option: ReplicaIdentityMutation::Full,
+                    }
                 )
         )
     }
@@ -3063,23 +3065,38 @@ impl Rule for UnreplicatedSequenceWarningRule {
     }
 
     fn is_relevant_to(&self, mutation: &Mutation) -> bool {
-        matches!(
-            mutation,
-            Mutation::CreatePublication(_)
-                | Mutation::AlterPublication(_)
-                | Mutation::CreateTable(_)
-                | Mutation::CreateSequence(_)
-                | Mutation::AlterSequence(_)
-        ) || matches!(
-            mutation,
-            Mutation::AlterTable(alter)
-                if matches!(
-                    alter.action,
-                    AlterTableActionMutation::AddColumn { .. }
-                        | AlterTableActionMutation::AddIdentity { .. }
-                        | AlterTableActionMutation::SetPersistence { .. }
+        fn is_serial_type(ty: Option<&str>) -> bool {
+            ty.is_some_and(|t| {
+                matches!(
+                    t.trim().to_ascii_lowercase().as_str(),
+                    "serial" | "serial4" | "bigserial" | "serial8" | "smallserial" | "serial2"
                 )
-        )
+            })
+        }
+        match mutation {
+            Mutation::CreatePublication(_)
+            | Mutation::AlterPublication(_)
+            | Mutation::AlterSequence(_) => true,
+            Mutation::CreateSequence(cs) => cs.owned_by.is_some(),
+            Mutation::CreateTable(ct) => {
+                ct.persistence
+                    == crate::_internal::analysis::mutations::PersistenceMutation::Permanent
+                    && ct
+                        .columns
+                        .iter()
+                        .any(|c| c.identity_sequence.is_some() || is_serial_type(c.ty.as_deref()))
+            }
+            Mutation::AlterTable(alter) => match &alter.action {
+                AlterTableActionMutation::AddColumn {
+                    ty,
+                    identity_sequence,
+                    ..
+                } => identity_sequence.is_some() || is_serial_type(ty.as_deref()),
+                AlterTableActionMutation::AddIdentity { .. } => true,
+                _ => false,
+            },
+            _ => false,
+        }
     }
 
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {

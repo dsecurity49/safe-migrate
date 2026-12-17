@@ -231,3 +231,63 @@ fn missing_baseline_suppresses_stale_analyze_warning_on_size_aware_rules() {
         "synced baseline with missing relation stats should keep Run ANALYZE guidance: {synced_violations:#?}"
     );
 }
+
+#[test]
+fn refined_relevance_omits_partition_and_sequence_rules_on_plain_ddl_and_tags_type_rewrite() {
+    use safe_migrate::_internal::rules::UNKNOWN_ROW_COUNT_SUFFIX;
+
+    let engine = setup_engine();
+
+    let mut create_state = no_baseline_state();
+    engine
+        .analyze(
+            "CREATE TABLE orders (id bigint PRIMARY KEY, user_id bigint REFERENCES users(id));",
+            &mut create_state,
+        )
+        .unwrap();
+    let create_skipped: Vec<&str> = create_state
+        .not_evaluated()
+        .iter()
+        .map(|e| e.rule_id)
+        .collect();
+    assert!(
+        !create_skipped.contains(&"blocking-partition-mutation"),
+        "non-partition CREATE TABLE must not report blocking-partition-mutation: {create_skipped:?}"
+    );
+    assert!(
+        !create_skipped.contains(&"unreplicated-sequence-warning"),
+        "CREATE TABLE without SERIAL/IDENTITY must not report unreplicated-sequence-warning: {create_skipped:?}"
+    );
+
+    let mut alter_state = no_baseline_state();
+    engine
+        .analyze(
+            "ALTER TABLE users ADD COLUMN status text;",
+            &mut alter_state,
+        )
+        .unwrap();
+    let alter_skipped: Vec<&str> = alter_state
+        .not_evaluated()
+        .iter()
+        .map(|e| e.rule_id)
+        .collect();
+    assert!(
+        !alter_skipped.contains(&"unreplicated-sequence-warning"),
+        "non-sequence ADD COLUMN must not report unreplicated-sequence-warning: {alter_skipped:?}"
+    );
+
+    let mut rewrite_state = no_baseline_state();
+    let violations = engine
+        .analyze(
+            "ALTER TABLE users ALTER COLUMN bio TYPE varchar(100);",
+            &mut rewrite_state,
+        )
+        .unwrap();
+    assert!(
+        violations
+            .iter()
+            .any(|v| v.rule_id == "type-change-rewrite"
+                && v.reason.contains(UNKNOWN_ROW_COUNT_SUFFIX)),
+        "type-change-rewrite without baseline must carry UNKNOWN_ROW_COUNT_SUFFIX: {violations:#?}"
+    );
+}

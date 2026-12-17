@@ -27,7 +27,7 @@ impl Rule for PartitionLockRule {
     }
 
     fn is_relevant_to(&self, mutation: &Mutation) -> bool {
-        matches!(mutation, Mutation::CreateTable(_))
+        matches!(mutation, Mutation::CreateTable(create) if create.partition_of.is_some())
             || matches!(
                 mutation,
                 Mutation::AlterTable(alter)
