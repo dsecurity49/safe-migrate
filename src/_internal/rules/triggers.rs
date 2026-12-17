@@ -18,6 +18,18 @@ impl Rule for DisableTriggerRule {
         "Disabling triggers can lead to data inconsistency and bypasses critical business logic. Use with extreme caution and ensure triggers are re-enabled."
     }
 
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        matches!(
+            mutation,
+            Mutation::AlterTable(alter)
+                if matches!(
+                    alter.action,
+                    AlterTableActionMutation::DisableTrigger { .. }
+                        | AlterTableActionMutation::EnableTrigger { .. }
+                )
+        )
+    }
+
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
         let mut violations = Vec::new();
 

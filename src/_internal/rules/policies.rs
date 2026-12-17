@@ -19,6 +19,10 @@ impl Rule for RestrictivePolicyRule {
         "Adding a RESTRICTIVE policy narrows access for all users. This can silently make rows invisible that were previously accessible."
     }
 
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        matches!(mutation, Mutation::CreatePolicy(_))
+    }
+
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
         let mut violations = Vec::new();
 

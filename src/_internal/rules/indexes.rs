@@ -35,6 +35,10 @@ impl Rule for ConcurrentIndexRule {
             if drop.ids.iter().any(|id| transition.pre_state().indexes.iter().any(|edge| edge.dependent == *id)))
     }
 
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        matches!(mutation, Mutation::CreateIndex(_) | Mutation::DropIndex(_))
+    }
+
     /// Flags `CREATE INDEX` and `DROP INDEX` statements without `CONCURRENTLY` on tables that were not
     /// newly created in the current migration.
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
@@ -61,25 +65,34 @@ impl Rule for ConcurrentIndexRule {
                 {
                     return violations;
                 }
-                let (is_temp, is_stale, rows, tx_depth, confirmed_empty) =
+                let baseline_available = context.state().baseline_is_available();
+                let (is_temp, is_stale, baseline_missing, rows, tx_depth, confirmed_empty) =
                     match context.pre_state().relations.get(&create.table) {
                         Some(rel) => {
                             let eff_rows =
                                 context.state().effective_estimated_rows(&create.table, rel);
                             let stale = rel.is_stale()
                                 && context.state().baseline_relation_is_known(&create.table);
-                            let empty = context.state().baseline_is_available()
+                            let empty = baseline_available
                                 && eff_rows == Some(0)
                                 && (rel.generation > 0 || !stale);
                             (
                                 rel.persistence == Persistence::Temporary,
                                 stale,
+                                false,
                                 eff_rows.unwrap_or(context.config().default_rows),
                                 rel.created_at_tx_depth,
                                 empty,
                             )
                         }
-                        None => (false, true, context.config().default_rows, 0, false),
+                        None => (
+                            false,
+                            baseline_available,
+                            !baseline_available,
+                            context.config().default_rows,
+                            0,
+                            false,
+                        ),
                     };
 
                 if is_temp
@@ -119,6 +132,8 @@ impl Rule for ConcurrentIndexRule {
                 let mut reason = format!("Synchronous index creation on {}", create.table);
                 if is_stale {
                     reason.push_str(" [WARNING: Based on offline/stale statistics]");
+                } else if baseline_missing {
+                    reason.push_str(crate::_internal::rules::UNKNOWN_ROW_COUNT_SUFFIX);
                 }
 
                 violations.push(Violation {
@@ -259,6 +274,10 @@ impl Rule for RequireConcurrentReindexRule {
 
     fn required_capabilities(&self) -> &'static [RuleCapability] {
         &[]
+    }
+
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        matches!(mutation, Mutation::Reindex { .. })
     }
 
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {

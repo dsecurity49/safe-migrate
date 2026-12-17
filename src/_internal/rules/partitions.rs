@@ -26,6 +26,19 @@ impl Rule for PartitionLockRule {
         BASELINE_STATS_CAPABILITIES
     }
 
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        matches!(mutation, Mutation::CreateTable(_))
+            || matches!(
+                mutation,
+                Mutation::AlterTable(alter)
+                    if matches!(
+                        alter.action,
+                        AlterTableActionMutation::AttachPartition { .. }
+                            | AlterTableActionMutation::DetachPartition { .. }
+                    )
+            )
+    }
+
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
         if let Mutation::CreateTable(create) = context.mutation() {
             if let Some(parent) = &create.partition_of {
@@ -496,7 +509,8 @@ impl PartitionLockRule {
         alter: &crate::_internal::analysis::mutations::AlterTable,
     ) -> Vec<Violation> {
         let parent = &alter.id;
-        let (is_temp, is_stale, rows, is_hash_partitioned) =
+        let baseline_available = context.state().baseline_is_available();
+        let (is_temp, is_stale, baseline_missing, rows, is_hash_partitioned) =
             match context.pre_state().relations.get(parent) {
                 Some(relation) => {
                     let stale =
@@ -508,13 +522,20 @@ impl PartitionLockRule {
                     (
                         relation.persistence == Persistence::Temporary,
                         stale,
+                        false,
                         relation
                             .estimated_rows
                             .unwrap_or(context.config().default_rows),
                         is_hash,
                     )
                 }
-                None => (false, true, context.config().default_rows, false),
+                None => (
+                    false,
+                    baseline_available,
+                    !baseline_available,
+                    context.config().default_rows,
+                    false,
+                ),
             };
         if is_temp {
             return Vec::new();
@@ -539,6 +560,8 @@ impl PartitionLockRule {
         }
         if is_stale {
             reason.push_str(" [WARNING: Based on offline/stale statistics]");
+        } else if baseline_missing {
+            reason.push_str(crate::_internal::rules::UNKNOWN_ROW_COUNT_SUFFIX);
         }
         violations.push(Violation {
             source_range: None,
@@ -623,7 +646,9 @@ fn accumulate_scan_rows(
             }
             None => {
                 *total = total.saturating_add(context.config().default_rows);
-                stale_leaves.push(leaf);
+                if context.state().baseline_is_available() {
+                    stale_leaves.push(leaf);
+                }
             }
         }
     }
@@ -658,6 +683,17 @@ impl Rule for PartitionStrategyMismatchRule {
 
     fn required_capabilities(&self) -> &'static [RuleCapability] {
         crate::_internal::rules::BASELINE_RELATION_CAPABILITIES
+    }
+
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        matches!(
+            mutation,
+            Mutation::AlterTable(alter)
+                if matches!(
+                    alter.action,
+                    AlterTableActionMutation::AttachPartition { .. }
+                )
+        )
     }
 
     /// Checks `ATTACH PARTITION` bounds (`IN`, `FROM ... TO`, `WITH (MODULUS ...)`) against the parent

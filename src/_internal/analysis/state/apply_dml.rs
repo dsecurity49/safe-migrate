@@ -1076,12 +1076,14 @@ impl AnalysisState {
                 ));
             }
             ObjectLookup::Unknown => {
+                self.record_dml_activity(&dml.target_id, dml.target_id.schema == "pg_temp");
                 return self.unresolved(EvidenceCode::UnknownObjectState);
             }
         }
 
         let Some(RelationOverlay::Present(rel)) = self.local.relations.get(&dml.target_id).cloned()
         else {
+            self.record_dml_activity(&dml.target_id, dml.target_id.schema == "pg_temp");
             return self.unresolved(EvidenceCode::UnknownObjectState);
         };
 
@@ -1390,18 +1392,24 @@ impl AnalysisState {
         let is_temp_or_new = dml.target_id.schema == "pg_temp"
             || rel.persistence == Persistence::Temporary
             || rel.generation > 0;
+        self.record_dml_activity(&dml.target_id, is_temp_or_new);
+
+        MutationResult::Applied
+    }
+
+    fn record_dml_activity(&mut self, target_id: &ObjectId, is_temp_or_new: bool) {
         if self.in_transaction() {
             self.local.push_undo(StateChange::TransactionTableActivity {
-                id: dml.target_id.clone(),
+                id: target_id.clone(),
                 is_dml: true,
                 lock_mode: None,
                 is_temp_or_new,
             });
         } else if !is_temp_or_new {
-            if !self.local.statement_dml_targets.contains(&dml.target_id) {
-                self.local.statement_dml_targets.push(dml.target_id.clone());
+            if !self.local.statement_dml_targets.contains(target_id) {
+                self.local.statement_dml_targets.push(target_id.clone());
             }
-            if !self.local.script_dml_targets.contains(&dml.target_id) {
+            if !self.local.script_dml_targets.contains(target_id) {
                 let locked_len = self.local.script_locked_tables.len();
                 let dml_len = self.local.script_dml_targets.len();
                 if self.local.statement_undo_log.is_some() {
@@ -1410,10 +1418,8 @@ impl AnalysisState {
                         dml_len,
                     });
                 }
-                self.local.script_dml_targets.push(dml.target_id.clone());
+                self.local.script_dml_targets.push(target_id.clone());
             }
         }
-
-        MutationResult::Applied
     }
 }

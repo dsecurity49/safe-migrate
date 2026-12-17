@@ -24,6 +24,10 @@ impl Rule for MaterializedViewRefreshRule {
         BASELINE_STATS_CAPABILITIES
     }
 
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        matches!(mutation, Mutation::RefreshMaterializedView(_))
+    }
+
     /// Evaluates `REFRESH MATERIALIZED VIEW` statements for missing `CONCURRENTLY` or missing unique indexes.
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
         if context.result().is_noop() {
@@ -36,19 +40,26 @@ impl Rule for MaterializedViewRefreshRule {
                 return violations;
             }
             if !refresh.concurrently {
-                let (is_temp, is_stale, rows) = match context.pre_state().relations.get(&refresh.id)
-                {
-                    Some(rel) => {
-                        let stale = rel.is_stale()
-                            && context.state().baseline_relation_is_known(&refresh.id);
-                        (
-                            rel.persistence == Persistence::Temporary,
-                            stale,
-                            rel.estimated_rows.unwrap_or(context.config().default_rows),
-                        )
-                    }
-                    None => (false, true, context.config().default_rows),
-                };
+                let baseline_available = context.state().baseline_is_available();
+                let (is_temp, is_stale, baseline_missing, rows) =
+                    match context.pre_state().relations.get(&refresh.id) {
+                        Some(rel) => {
+                            let stale = rel.is_stale()
+                                && context.state().baseline_relation_is_known(&refresh.id);
+                            (
+                                rel.persistence == Persistence::Temporary,
+                                stale,
+                                false,
+                                rel.estimated_rows.unwrap_or(context.config().default_rows),
+                            )
+                        }
+                        None => (
+                            false,
+                            baseline_available,
+                            !baseline_available,
+                            context.config().default_rows,
+                        ),
+                    };
 
                 if is_temp {
                     return violations;
@@ -108,6 +119,8 @@ impl Rule for MaterializedViewRefreshRule {
                     };
                     if is_stale {
                         reason.push_str(" [WARNING: Based on offline/stale statistics]");
+                    } else if baseline_missing {
+                        reason.push_str(crate::_internal::rules::UNKNOWN_ROW_COUNT_SUFFIX);
                     }
 
                     violations.push(Violation {

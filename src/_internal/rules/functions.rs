@@ -27,6 +27,13 @@ impl Rule for FunctionVolatilityRule {
         FUNCTION_CAPABILITIES
     }
 
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        matches!(
+            mutation,
+            Mutation::CreateFunction(_) | Mutation::AlterFunction(_) | Mutation::AlterRoutine(_)
+        )
+    }
+
     /// Checks `CREATE/ALTER FUNCTION` mutations for `IMMUTABLE` volatility downgrades when indexes or generated columns depend on the function.
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
         let mut violations = Vec::new();
@@ -113,6 +120,13 @@ impl Rule for BrokenComputeRule {
 
     fn required_capabilities(&self) -> &'static [RuleCapability] {
         FUNCTION_DEPENDENCY_CAPABILITIES
+    }
+
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        matches!(
+            mutation,
+            Mutation::CreateFunction(_) | Mutation::DropFunction(_) | Mutation::DropRoutine(_)
+        )
     }
 
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {

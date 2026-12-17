@@ -518,6 +518,24 @@ impl Rule for PublicationMissingReplicaIdentityRule {
         BASELINE_RELATION_CAPABILITIES
     }
 
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        matches!(
+            mutation,
+            Mutation::CreatePublication(_)
+                | Mutation::AlterPublication(_)
+                | Mutation::CreateTable(_)
+                | Mutation::Dml(_)
+        ) || matches!(
+            mutation,
+            Mutation::AlterTable(alter)
+                if matches!(
+                    alter.action,
+                    AlterTableActionMutation::AttachPartition { .. }
+                        | AlterTableActionMutation::SetPersistence { .. }
+                )
+        )
+    }
+
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
         let pre = context.pre_state();
         let state = context.state();
@@ -785,6 +803,20 @@ impl Rule for BanReplicaIdentityDowngradeRule {
 
     fn required_capabilities(&self) -> &'static [RuleCapability] {
         BASELINE_RELATION_CAPABILITIES
+    }
+
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        matches!(mutation, Mutation::DropIndex(_))
+            || matches!(
+                mutation,
+                Mutation::AlterTable(alter)
+                    if matches!(
+                        alter.action,
+                        AlterTableActionMutation::SetReplicaIdentity { .. }
+                            | AlterTableActionMutation::DropConstraint { .. }
+                            | AlterTableActionMutation::DropColumn { .. }
+                    )
+            )
     }
 
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
@@ -1175,6 +1207,28 @@ impl Rule for ReplicatedTableBreakingDdlRule {
 
     fn required_capabilities(&self) -> &'static [RuleCapability] {
         BASELINE_RELATION_CAPABILITIES
+    }
+
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        matches!(
+            mutation,
+            Mutation::DropTable(_)
+                | Mutation::Truncate(_)
+                | Mutation::Rename(_)
+                | Mutation::AlterPublication(_)
+        ) || matches!(
+            mutation,
+            Mutation::AlterTable(alter)
+                if matches!(
+                    alter.action,
+                    AlterTableActionMutation::AddColumn { .. }
+                        | AlterTableActionMutation::DropColumn { .. }
+                        | AlterTableActionMutation::RenameColumn { .. }
+                        | AlterTableActionMutation::SetType { .. }
+                        | AlterTableActionMutation::AttachPartition { .. }
+                        | AlterTableActionMutation::DetachPartition { .. }
+                )
+        )
     }
 
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
@@ -1932,6 +1986,19 @@ impl Rule for PublicationRowFilterEvictionRule {
         None
     }
 
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        matches!(
+            mutation,
+            Mutation::AlterTable(alter)
+                if matches!(
+                    alter.action,
+                    AlterTableActionMutation::DropColumn { .. }
+                        | AlterTableActionMutation::RenameColumn { .. }
+                        | AlterTableActionMutation::SetType { .. }
+                )
+        )
+    }
+
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
         let state = context.state();
         if state.pg_version().conservative_num() < 150_000 {
@@ -2260,6 +2327,22 @@ impl Rule for ReplicaIdentityColumnMismatchRule {
         BASELINE_RELATION_CAPABILITIES
     }
 
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        matches!(
+            mutation,
+            Mutation::CreatePublication(_) | Mutation::AlterPublication(_)
+        ) || matches!(
+            mutation,
+            Mutation::AlterTable(alter)
+                if matches!(
+                    alter.action,
+                    AlterTableActionMutation::SetReplicaIdentity { .. }
+                        | AlterTableActionMutation::AddPrimaryKeyConstraint { .. }
+                        | AlterTableActionMutation::DropConstraint { .. }
+                )
+        )
+    }
+
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
         let state = context.state();
         if state.pg_version().conservative_num() < 150_000 {
@@ -2467,6 +2550,17 @@ impl Rule for UnboundedReplicaIdentityFullRule {
         BASELINE_STATS_CAPABILITIES
     }
 
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        matches!(
+            mutation,
+            Mutation::AlterTable(alter)
+                if matches!(
+                    alter.action,
+                    AlterTableActionMutation::SetReplicaIdentity { .. }
+                )
+        )
+    }
+
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
         let Mutation::AlterTable(alter) = context.mutation() else {
             return Vec::new();
@@ -2587,6 +2681,15 @@ impl Rule for ConcurrentSubscriptionInTransactionRule {
 
     fn required_capabilities(&self) -> &'static [RuleCapability] {
         TRANSACTION_CAPABILITIES
+    }
+
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        matches!(
+            mutation,
+            Mutation::CreateSubscription(_)
+                | Mutation::AlterSubscription(_)
+                | Mutation::DropSubscription(_)
+        )
     }
 
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
@@ -2753,6 +2856,10 @@ impl Rule for SubscriptionUncoordinatedTeardownRule {
             return Some(EvidenceCode::CatalogCoverageIncomplete);
         }
         None
+    }
+
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        matches!(mutation, Mutation::DropPublication(_))
     }
 
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
@@ -2953,6 +3060,26 @@ impl Rule for UnreplicatedSequenceWarningRule {
 
     fn required_capabilities(&self) -> &'static [RuleCapability] {
         BASELINE_RELATION_CAPABILITIES
+    }
+
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        matches!(
+            mutation,
+            Mutation::CreatePublication(_)
+                | Mutation::AlterPublication(_)
+                | Mutation::CreateTable(_)
+                | Mutation::CreateSequence(_)
+                | Mutation::AlterSequence(_)
+        ) || matches!(
+            mutation,
+            Mutation::AlterTable(alter)
+                if matches!(
+                    alter.action,
+                    AlterTableActionMutation::AddColumn { .. }
+                        | AlterTableActionMutation::AddIdentity { .. }
+                        | AlterTableActionMutation::SetPersistence { .. }
+                )
+        )
     }
 
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {

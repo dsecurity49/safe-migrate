@@ -162,7 +162,7 @@ fn aborted_transaction_records_skipped_statement() {
 
 #[test]
 fn aborted_transaction_omits_disabled_rules_from_not_evaluated() {
-    let engine = SafeMigrateEngine::new(Config::default().disable_rule("drop-database"));
+    let engine = SafeMigrateEngine::new(Config::default().disable_rule("destructive-cascade"));
     let mut state = setup_state();
     engine
         .analyze(
@@ -178,14 +178,20 @@ fn aborted_transaction_omits_disabled_rules_from_not_evaluated() {
     assert!(
         not_evaluated
             .iter()
-            .any(|entry| entry.rule_id == "table-lock"),
-        "active rules must still be reported as not evaluated"
+            .any(|entry| entry.rule_id == "irreversible-migration"),
+        "active relevant rules must still be reported as not evaluated"
+    );
+    assert!(
+        !not_evaluated
+            .iter()
+            .any(|entry| entry.rule_id == "destructive-cascade"),
+        "a disabled rule must not be reported as not evaluated"
     );
     assert!(
         !not_evaluated
             .iter()
             .any(|entry| entry.rule_id == "drop-database"),
-        "a disabled rule must not be reported as not evaluated"
+        "an irrelevant rule must not be reported as not evaluated"
     );
 }
 

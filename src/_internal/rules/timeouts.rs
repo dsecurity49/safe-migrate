@@ -34,6 +34,10 @@ impl Rule for RequireLockTimeoutRule {
         "Set a positive lock_timeout before this operation, or configure it for the intended migration role and run safe-migrate sync again."
     }
 
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        matches!(mutation, Mutation::CheckTimeouts { .. })
+    }
+
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
         if !matches!(context.mutation(), Mutation::CheckTimeouts { .. })
             || context.result() != &MutationResult::Applied
@@ -96,6 +100,10 @@ impl Rule for RequireStatementTimeoutRule {
 
     fn recipe(&self) -> &'static str {
         "Set a positive statement_timeout before this operation, or configure it for the intended migration role and run safe-migrate sync again."
+    }
+
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        matches!(mutation, Mutation::CheckTimeouts { .. })
     }
 
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {

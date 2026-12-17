@@ -37,6 +37,53 @@ impl Rule for BlockingConstraintRule {
         CAPABILITIES
     }
 
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        match mutation {
+            Mutation::AlterDomain(_) => true,
+            Mutation::AlterTable(alter) => matches!(
+                &alter.action,
+                AlterTableActionMutation::AddCheckConstraint {
+                    not_valid: false,
+                    not_enforced: false,
+                    ..
+                } | AlterTableActionMutation::AddForeignKey {
+                    not_valid: false,
+                    not_enforced: false,
+                    ..
+                } | AlterTableActionMutation::SetNotNull { .. }
+                    | AlterTableActionMutation::AddNotNullConstraint {
+                        not_valid: false,
+                        ..
+                    }
+                    | AlterTableActionMutation::AddUniqueConstraint {
+                        using_index: None,
+                        ..
+                    }
+                    | AlterTableActionMutation::AddPrimaryKeyConstraint {
+                        using_index: None,
+                        ..
+                    }
+                    | AlterTableActionMutation::AddExcludeConstraint { .. }
+                    | AlterTableActionMutation::SetAccessMethod { .. }
+                    | AlterTableActionMutation::SetTablespace { .. }
+                    | AlterTableActionMutation::SetPersistence { .. }
+                    | AlterTableActionMutation::SetGeneratedExpression { .. }
+                    | AlterTableActionMutation::ValidateConstraint { .. }
+                    | AlterTableActionMutation::AddColumn {
+                        not_null: true,
+                        generation:
+                            crate::_internal::analysis::facts::ColumnGeneration::GeneratedVirtual,
+                        ..
+                    }
+                    | AlterTableActionMutation::AlterConstraint {
+                        enforced: Some(true),
+                        ..
+                    }
+            ),
+            _ => false,
+        }
+    }
+
     /// Evaluates `ALTER TABLE` and `ALTER DOMAIN` constraint additions and `SET NOT NULL` transitions,
     /// recommending `NOT VALID` + `VALIDATE CONSTRAINT` or `USING INDEX` on pre-built unique indexes.
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
@@ -47,7 +94,8 @@ impl Rule for BlockingConstraintRule {
         }
 
         if let Mutation::AlterTable(alter) = context.mutation() {
-            let (is_temp, mut is_stale, _child_rows) =
+            let baseline_available = context.state().baseline_is_available();
+            let (is_temp, mut is_stale, mut baseline_missing, _child_rows) =
                 match context.pre_state().relations.get(&alter.id) {
                     Some(rel) => {
                         // Only cache-backed relations have meaningful statistics age.
@@ -56,13 +104,19 @@ impl Rule for BlockingConstraintRule {
                         (
                             rel.persistence == Persistence::Temporary,
                             stale,
+                            false,
                             context
                                 .state()
                                 .effective_estimated_rows(&alter.id, rel)
                                 .unwrap_or(context.config().default_rows),
                         )
                     }
-                    None => (false, true, context.config().default_rows),
+                    None => (
+                        false,
+                        baseline_available,
+                        !baseline_available,
+                        context.config().default_rows,
+                    ),
                 };
 
             // Temporary-table locks do not block other sessions.
@@ -184,7 +238,11 @@ impl Rule for BlockingConstraintRule {
                             .unwrap_or(context.config().default_rows)
                     }
                     None => {
-                        is_stale = true;
+                        if baseline_available {
+                            is_stale = true;
+                        } else {
+                            baseline_missing = true;
+                        }
                         context.config().default_rows
                     }
                 };
@@ -330,6 +388,8 @@ impl Rule for BlockingConstraintRule {
                     );
                     if is_stale {
                         reason.push_str(" [WARNING: Based on offline/stale statistics]");
+                    } else if baseline_missing {
+                        reason.push_str(crate::_internal::rules::UNKNOWN_ROW_COUNT_SUFFIX);
                     }
 
                     violations.push(Violation {
@@ -362,6 +422,8 @@ impl Rule for BlockingConstraintRule {
                     }
                     if is_stale {
                         reason.push_str(" [WARNING: Based on offline/stale statistics]");
+                    } else if baseline_missing {
+                        reason.push_str(crate::_internal::rules::UNKNOWN_ROW_COUNT_SUFFIX);
                     }
 
                     violations.push(Violation {
@@ -452,6 +514,8 @@ impl Rule for BlockingConstraintRule {
                     );
                     if is_stale {
                         reason.push_str(" [WARNING: Based on offline/stale statistics]");
+                    } else if baseline_missing {
+                        reason.push_str(crate::_internal::rules::UNKNOWN_ROW_COUNT_SUFFIX);
                     }
 
                     violations.push(Violation { source_range: None,
@@ -474,6 +538,8 @@ impl Rule for BlockingConstraintRule {
                     );
                     if is_stale {
                         reason.push_str(" [WARNING: Based on offline/stale statistics]");
+                    } else if baseline_missing {
+                        reason.push_str(crate::_internal::rules::UNKNOWN_ROW_COUNT_SUFFIX);
                     }
 
                     violations.push(Violation { source_range: None,
@@ -501,6 +567,8 @@ impl Rule for BlockingConstraintRule {
                     );
                     if is_stale && !is_non_escalated_validate {
                         reason.push_str(" [WARNING: Based on offline/stale statistics]");
+                    } else if baseline_missing && !is_non_escalated_validate {
+                        reason.push_str(crate::_internal::rules::UNKNOWN_ROW_COUNT_SUFFIX);
                     }
 
                     violations.push(Violation {
@@ -529,6 +597,8 @@ impl Rule for BlockingConstraintRule {
                     );
                     if is_stale {
                         reason.push_str(" [WARNING: Based on offline/stale statistics]");
+                    } else if baseline_missing {
+                        reason.push_str(crate::_internal::rules::UNKNOWN_ROW_COUNT_SUFFIX);
                     }
 
                     violations.push(Violation {
@@ -555,6 +625,8 @@ impl Rule for BlockingConstraintRule {
                     );
                     if is_stale {
                         reason.push_str(" [WARNING: Based on offline/stale statistics]");
+                    } else if baseline_missing {
+                        reason.push_str(crate::_internal::rules::UNKNOWN_ROW_COUNT_SUFFIX);
                     }
 
                     violations.push(Violation {
@@ -586,6 +658,8 @@ impl Rule for BlockingConstraintRule {
                     );
                     if is_stale {
                         reason.push_str(" [WARNING: Based on offline/stale statistics]");
+                    } else if baseline_missing {
+                        reason.push_str(crate::_internal::rules::UNKNOWN_ROW_COUNT_SUFFIX);
                     }
 
                     violations.push(Violation {
@@ -607,6 +681,8 @@ impl Rule for BlockingConstraintRule {
                     );
                     if is_stale {
                         reason.push_str(" [WARNING: Based on offline/stale statistics]");
+                    } else if baseline_missing {
+                        reason.push_str(crate::_internal::rules::UNKNOWN_ROW_COUNT_SUFFIX);
                     }
                     violations.push(Violation {
                         source_range: None,
@@ -631,6 +707,8 @@ impl Rule for BlockingConstraintRule {
                     );
                     if is_stale {
                         reason.push_str(" [WARNING: Based on offline/stale statistics]");
+                    } else if baseline_missing {
+                        reason.push_str(crate::_internal::rules::UNKNOWN_ROW_COUNT_SUFFIX);
                     }
                     violations.push(Violation {
                         source_range: None,
@@ -675,6 +753,8 @@ impl Rule for BlockingConstraintRule {
                     };
                     if is_stale {
                         reason.push_str(" [WARNING: Based on offline/stale statistics]");
+                    } else if baseline_missing {
+                        reason.push_str(crate::_internal::rules::UNKNOWN_ROW_COUNT_SUFFIX);
                     }
                     violations.push(Violation {
                         source_range: None,
@@ -739,30 +819,37 @@ impl BlockingConstraintRule {
         }
 
         let mut violations = Vec::new();
+        let baseline_available = context.state().baseline_is_available();
         let mut is_stale = false;
+        let mut baseline_missing = false;
         let mut max_rows = 0;
         let mut has_live_relation = false;
         for relation in relations {
-            let (is_temp, stale, rows) = match context.pre_state().relations.get(&relation.id) {
-                Some(baseline) => (
-                    baseline.persistence == Persistence::Temporary,
-                    baseline.is_stale() && context.state().baseline_relation_is_known(&relation.id),
-                    context
-                        .state()
-                        .effective_estimated_rows(&relation.id, baseline)
-                        .unwrap_or(context.config().default_rows),
-                ),
-                None => (
-                    relation.persistence == Persistence::Temporary,
-                    true,
-                    context.config().default_rows,
-                ),
-            };
+            let (is_temp, stale, missing, rows) =
+                match context.pre_state().relations.get(&relation.id) {
+                    Some(baseline) => (
+                        baseline.persistence == Persistence::Temporary,
+                        baseline.is_stale()
+                            && context.state().baseline_relation_is_known(&relation.id),
+                        false,
+                        context
+                            .state()
+                            .effective_estimated_rows(&relation.id, baseline)
+                            .unwrap_or(context.config().default_rows),
+                    ),
+                    None => (
+                        relation.persistence == Persistence::Temporary,
+                        baseline_available,
+                        !baseline_available,
+                        context.config().default_rows,
+                    ),
+                };
             if is_temp {
                 continue;
             }
             has_live_relation = true;
             is_stale |= stale;
+            baseline_missing |= missing;
             max_rows = std::cmp::max(max_rows, rows);
         }
         if !has_live_relation {
@@ -827,6 +914,8 @@ impl BlockingConstraintRule {
         let mut reason = reason;
         if is_stale {
             reason.push_str(" [WARNING: Based on offline/stale statistics]");
+        } else if baseline_missing {
+            reason.push_str(crate::_internal::rules::UNKNOWN_ROW_COUNT_SUFFIX);
         }
         violations.push(Violation {
             source_range: None,

@@ -112,6 +112,26 @@ impl Rule for LockRiskRule {
         true
     }
 
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        !matches!(
+            mutation,
+            Mutation::NoStateChange { .. }
+                | Mutation::CheckTimeouts { .. }
+                | Mutation::TimeoutSetting { .. }
+                | Mutation::SearchPath(_)
+                | Mutation::ResetSettings { .. }
+                | Mutation::Sleep { .. }
+                | Mutation::BeginTransaction
+                | Mutation::CommitTransaction
+                | Mutation::CommitAndChain
+                | Mutation::RollbackTransaction
+                | Mutation::RollbackAndChain
+                | Mutation::Savepoint(_)
+                | Mutation::ReleaseSavepoint(_)
+                | Mutation::RollbackToSavepoint(_)
+        )
+    }
+
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
         if context.result().is_noop()
             || (context.result().is_conflict()

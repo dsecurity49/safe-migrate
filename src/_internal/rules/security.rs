@@ -25,6 +25,27 @@ impl Rule for OverbroadGrantRule {
         matches!(transition.mutation(), Mutation::Grant(_))
     }
 
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        matches!(
+            mutation,
+            Mutation::Grant(_)
+                | Mutation::Revoke(_)
+                | Mutation::AlterDefaultPrivileges(_)
+                | Mutation::CreatePolicy(_)
+                | Mutation::AlterPolicy(_)
+                | Mutation::DropPolicy(_)
+                | Mutation::CreateRole(_)
+                | Mutation::AlterRole(_)
+        ) || matches!(
+            mutation,
+            Mutation::AlterTable(alter)
+                if matches!(
+                    alter.action,
+                    crate::_internal::analysis::mutations::AlterTableActionMutation::SetRowSecurity { .. }
+                )
+        )
+    }
+
     /// Checks `GRANT` mutations for `PUBLIC` grantees and overly broad `ALL PRIVILEGES` grants.
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
         // Nothing was granted, so there is no privilege to report.
@@ -685,6 +706,17 @@ impl Rule for SecurityDefinerWithoutSearchPathRule {
 
     fn recipe(&self) -> &'static str {
         "Add SET search_path = pg_catalog, pg_temp (or an explicit safe schema list) to SECURITY DEFINER functions and procedures to prevent search_path privilege escalation."
+    }
+
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        matches!(
+            mutation,
+            Mutation::CreateFunction(_)
+                | Mutation::CreateProcedure(_)
+                | Mutation::AlterFunction(_)
+                | Mutation::AlterProcedure(_)
+                | Mutation::AlterRoutine(_)
+        )
     }
 
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {

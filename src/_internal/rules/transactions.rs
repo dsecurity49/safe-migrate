@@ -25,6 +25,20 @@ impl Rule for ConcurrentInsideTransactionRule {
         TRANSACTION_CAPABILITIES
     }
 
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        matches!(
+            mutation,
+            Mutation::CreateIndex(_) | Mutation::DropIndex(_) | Mutation::Reindex { .. }
+        ) || matches!(
+            mutation,
+            Mutation::AlterTable(alter)
+                if matches!(
+                    alter.action,
+                    crate::_internal::analysis::mutations::AlterTableActionMutation::DetachPartition { .. }
+                )
+        )
+    }
+
     /// Flags operations that PostgreSQL forbids inside an explicit `BEGIN ... COMMIT` transaction block
     /// (such as `CREATE/DROP INDEX CONCURRENTLY`, `REINDEX CONCURRENTLY`, `VACUUM`, `DETACH PARTITION CONCURRENTLY`,
     /// `CREATE/DROP DATABASE`, and `ALTER SYSTEM`).
@@ -146,6 +160,10 @@ impl Rule for AlterTypeAddValueRule {
         TRANSACTION_CAPABILITIES
     }
 
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        matches!(mutation, Mutation::AlterType(_))
+    }
+
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
         if context.state().in_transaction()
             && let Mutation::AlterType(alter) = context.mutation()
@@ -186,6 +204,10 @@ impl Rule for LockTableRule {
 
     fn recipe(&self) -> &'static str {
         "Use the weakest lock mode that preserves correctness, set lock_timeout, and prefer NOWAIT when the migration can retry safely."
+    }
+
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        matches!(mutation, Mutation::LockTable(_))
     }
 
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
@@ -236,6 +258,10 @@ impl Rule for VacuumFullRule {
 
     fn required_capabilities(&self) -> &'static [RuleCapability] {
         &[]
+    }
+
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        matches!(mutation, Mutation::Vacuum { .. } | Mutation::Cluster(_))
     }
 
     /// Flags `VACUUM FULL` and `CLUSTER` statements that rewrite tables under `ACCESS EXCLUSIVE` lock.

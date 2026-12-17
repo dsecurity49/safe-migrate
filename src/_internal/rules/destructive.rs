@@ -33,6 +33,10 @@ impl Rule for CascadingDropRule {
         BASELINE_RELATION_CAPABILITIES
     }
 
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        matches!(mutation, Mutation::DropTable(_) | Mutation::DropType(_))
+    }
+
     /// Flags CASCADE on type drops and on table drops that remove baseline
     /// objects or pull FK-dependent tables outside the dropped set.
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
@@ -155,6 +159,14 @@ impl Rule for SizeAwareAddColumnRule {
         BASELINE_STATS_CAPABILITIES
     }
 
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        matches!(
+            mutation,
+            Mutation::AlterTable(alter)
+                if matches!(alter.action, AlterTableActionMutation::AddColumn { .. })
+        )
+    }
+
     /// Flags `ALTER TABLE ... ADD COLUMN` statements that force a full table rewrite (such as
     /// volatile defaults, `GENERATED ... STORED` columns, or `NOT NULL` without a default on non-empty tables).
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
@@ -270,63 +282,71 @@ impl Rule for SizeAwareAddColumnRule {
             }
 
             if requires_rewrite {
-                let (has_wide_columns, is_stale, rows) = match pre_state.relations.get(&alter.id) {
-                    Some(rel) => {
-                        let mut wide = rel.columns.iter().any(|c| {
-                            c.avg_width.unwrap_or(0) >= config.toast_width_threshold_bytes
-                        });
-                        // Only cache-backed relations have meaningful statistics age.
-                        let mut stale =
-                            rel.is_stale() && state.baseline_relation_is_known(&alter.id);
-                        let effective_rows = if rel.partition_type.is_some() {
-                            let descendants = state.local.graph.partition_descendants(&alter.id);
-                            if descendants.is_empty() {
-                                rel.estimated_rows.unwrap_or(config.default_rows)
-                            } else {
-                                let mut leaf_sum = 0u64;
-                                let mut any_known = false;
-                                let mut any_unknown = false;
-                                for child_id in descendants {
-                                    if let Some(child) = pre_state.relations.get(&child_id)
-                                        && child.partition_type.is_none()
-                                    {
-                                        if let Some(r) = child.estimated_rows {
-                                            leaf_sum = leaf_sum.saturating_add(r);
-                                            any_known = true;
-                                        } else {
-                                            any_unknown = true;
-                                        }
-                                        if child.is_stale()
-                                            && state.baseline_relation_is_known(&child_id)
+                let baseline_available = state.baseline_is_available();
+                let (has_wide_columns, is_stale, baseline_missing, rows) =
+                    match pre_state.relations.get(&alter.id) {
+                        Some(rel) => {
+                            let mut wide = rel.columns.iter().any(|c| {
+                                c.avg_width.unwrap_or(0) >= config.toast_width_threshold_bytes
+                            });
+                            // Only cache-backed relations have meaningful statistics age.
+                            let mut stale =
+                                rel.is_stale() && state.baseline_relation_is_known(&alter.id);
+                            let effective_rows = if rel.partition_type.is_some() {
+                                let descendants =
+                                    state.local.graph.partition_descendants(&alter.id);
+                                if descendants.is_empty() {
+                                    rel.estimated_rows.unwrap_or(config.default_rows)
+                                } else {
+                                    let mut leaf_sum = 0u64;
+                                    let mut any_known = false;
+                                    let mut any_unknown = false;
+                                    for child_id in descendants {
+                                        if let Some(child) = pre_state.relations.get(&child_id)
+                                            && child.partition_type.is_none()
                                         {
-                                            stale = true;
-                                        }
-                                        if child.columns.iter().any(|c| {
-                                            c.avg_width.unwrap_or(0)
-                                                >= config.toast_width_threshold_bytes
-                                        }) {
-                                            wide = true;
+                                            if let Some(r) = child.estimated_rows {
+                                                leaf_sum = leaf_sum.saturating_add(r);
+                                                any_known = true;
+                                            } else {
+                                                any_unknown = true;
+                                            }
+                                            if child.is_stale()
+                                                && state.baseline_relation_is_known(&child_id)
+                                            {
+                                                stale = true;
+                                            }
+                                            if child.columns.iter().any(|c| {
+                                                c.avg_width.unwrap_or(0)
+                                                    >= config.toast_width_threshold_bytes
+                                            }) {
+                                                wide = true;
+                                            }
                                         }
                                     }
+                                    if any_unknown {
+                                        leaf_sum.max(config.default_rows)
+                                    } else if any_known {
+                                        leaf_sum
+                                    } else {
+                                        rel.estimated_rows.unwrap_or(config.default_rows)
+                                    }
                                 }
-                                if any_unknown {
-                                    leaf_sum.max(config.default_rows)
-                                } else if any_known {
-                                    leaf_sum
-                                } else {
-                                    rel.estimated_rows.unwrap_or(config.default_rows)
-                                }
-                            }
-                        } else {
-                            rel.estimated_rows.unwrap_or(config.default_rows)
-                        };
-                        (wide, stale, effective_rows)
-                    }
-                    None => {
-                        // Missing relation metadata uses the conservative fallback.
-                        (false, true, config.default_rows)
-                    }
-                };
+                            } else {
+                                rel.estimated_rows.unwrap_or(config.default_rows)
+                            };
+                            (wide, stale, false, effective_rows)
+                        }
+                        None => {
+                            // Missing relation metadata uses the conservative fallback.
+                            (
+                                false,
+                                baseline_available,
+                                !baseline_available,
+                                config.default_rows,
+                            )
+                        }
+                    };
 
                 if is_stale {
                     let key = format!("{}_stale_{}", self.id(), alter.id);
@@ -360,7 +380,11 @@ impl Rule for SizeAwareAddColumnRule {
                 if has_wide_columns && tier != ViolationTier::Tier1 {
                     tier = ViolationTier::Tier1;
                 }
-                if (is_volatile && !is_domain_with_check && !is_stale && rows == 0)
+                if (is_volatile
+                    && !is_domain_with_check
+                    && !is_stale
+                    && !baseline_missing
+                    && rows == 0)
                     || (is_serial && !is_volatile && tier == ViolationTier::Tier3)
                 {
                     return violations;
@@ -403,6 +427,8 @@ impl Rule for SizeAwareAddColumnRule {
                 }
                 if is_stale {
                     reason.push_str(" [WARNING: Based on unknown offline statistics]");
+                } else if baseline_missing {
+                    reason.push_str(crate::_internal::rules::UNKNOWN_ROW_COUNT_SUFFIX);
                 }
 
                 violations.push(Violation {
@@ -436,6 +462,10 @@ impl Rule for DropDatabaseRule {
         "DROP DATABASE is an irreversible, high-blast-radius operation that destroys the entire database context."
     }
 
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        matches!(mutation, Mutation::DropDatabase(_))
+    }
+
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
         let mutation = context.mutation();
         if let Mutation::DropDatabase(d) = mutation {
@@ -467,6 +497,10 @@ impl Rule for DropSchemaCascadeRule {
     }
     fn recipe(&self) -> &'static str {
         "DROP SCHEMA ... CASCADE recursively destroys every object in the schema. Handle dependencies explicitly."
+    }
+
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        matches!(mutation, Mutation::DropSchema(_))
     }
 
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
@@ -505,6 +539,10 @@ impl Rule for CreateTableAsSelectRule {
     }
     fn recipe(&self) -> &'static str {
         "CREATE TABLE AS SELECT can be extremely slow and resource-intensive on large datasets. Consider creating the table first and using INSERT INTO ... SELECT in batches."
+    }
+
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        matches!(mutation, Mutation::CreateTable(c) if c.as_select && !c.with_no_data)
     }
 
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
@@ -574,6 +612,29 @@ impl Rule for ReversibilityRule {
         _transition: &crate::_internal::rules::TransitionRecord<'_>,
     ) -> bool {
         true
+    }
+
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        matches!(
+            mutation,
+            Mutation::DropTable(_)
+                | Mutation::DropView(_)
+                | Mutation::DropMaterializedView(_)
+                | Mutation::DropDatabase(_)
+                | Mutation::DropFunction(_)
+                | Mutation::DropProcedure(_)
+                | Mutation::DropRoutine(_)
+                | Mutation::DropAggregate(_)
+                | Mutation::Truncate(_)
+                | Mutation::Rename(_)
+                | Mutation::RenameType(_)
+                | Mutation::RenameDomain(_)
+                | Mutation::AlterSchema(_)
+                | Mutation::AlterFunction(_)
+                | Mutation::AlterRole(_)
+                | Mutation::AlterType(_)
+                | Mutation::AlterTable(_)
+        )
     }
 
     /// Flags irreversible data-destroying operations (`DROP TABLE`, `DROP COLUMN`, `TRUNCATE`,
@@ -1244,6 +1305,24 @@ impl Rule for GeneralCascadeRule {
         "Using CASCADE on DROP operations can silently delete dependent objects. Explicitly drop dependencies to avoid accidental data loss."
     }
 
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        matches!(
+            mutation,
+            Mutation::DropView(_)
+                | Mutation::DropMaterializedView(_)
+                | Mutation::DropSequence(_)
+                | Mutation::DropDomain(_)
+                | Mutation::DropFunction(_)
+                | Mutation::DropProcedure(_)
+                | Mutation::DropRoutine(_)
+                | Mutation::DropAggregate(_)
+                | Mutation::DropCast(_)
+                | Mutation::DropExtension(_)
+                | Mutation::DropPublication(_)
+                | Mutation::AlterType(_)
+        )
+    }
+
     /// Flags CASCADE on drops of objects that can silently remove dependents.
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
         let mutation = context.mutation();
@@ -1524,6 +1603,14 @@ impl Rule for TypeChangeRewriteRule {
         _transition: &crate::_internal::rules::TransitionRecord<'_>,
     ) -> bool {
         true
+    }
+
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        matches!(
+            mutation,
+            Mutation::AlterTable(alter)
+                if matches!(alter.action, AlterTableActionMutation::SetType { .. })
+        ) || matches!(mutation, Mutation::AlterType(_))
     }
 
     /// Flags `ALTER TABLE ... ALTER COLUMN ... TYPE` changes that are not binary-coercible in PostgreSQL

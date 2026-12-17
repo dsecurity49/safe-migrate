@@ -1163,7 +1163,9 @@ impl SafeMigrateEngine {
                                 }
                                 continue;
                             }
-                            if self.config.is_rule_disabled(rule.id()) {
+                            if self.config.is_rule_disabled(rule.id())
+                                || !rule.is_relevant_to(&mutation)
+                            {
                                 continue;
                             }
                             state.record_not_evaluated(
@@ -1220,6 +1222,9 @@ impl SafeMigrateEngine {
                     if let Some(cause) = result.unresolved_cause()
                         && !rule.evaluates_when_unresolved(&transition)
                     {
+                        if !rule.is_relevant_to(&mutation) {
+                            continue;
+                        }
                         let (missing_schemas, recipe) =
                             unresolved_context.get_or_insert_with(|| {
                                 let mut missing_schemas = state.external_referenced_schemas();
@@ -1265,6 +1270,13 @@ impl SafeMigrateEngine {
                         RuleContext::from_transition(transition, state, &self.config);
                     let violations = rule.evaluate(&rule_context);
                     let coverage_gap = rule.not_evaluated_cause(&rule_context);
+                    debug_assert!(
+                        (violations.is_empty() && coverage_gap.is_none())
+                            || rule.is_relevant_to(&mutation),
+                        "rule {} produced output for mutation {:?} despite is_relevant_to() == false",
+                        rule.id(),
+                        std::mem::discriminant(&mutation),
+                    );
 
                     // A capability is relevant only when this rule actually
                     // produces a finding for the current mutation. Recording

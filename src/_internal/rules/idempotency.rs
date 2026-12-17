@@ -24,6 +24,53 @@ impl Rule for IdempotencyRule {
         matches!(transition.mutation, Mutation::DropRole(_))
     }
 
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        matches!(
+            mutation,
+            Mutation::CreateSchema(_)
+                | Mutation::CreateTable(_)
+                | Mutation::CreateView(_)
+                | Mutation::CreateMaterializedView(_)
+                | Mutation::CreateIndex(_)
+                | Mutation::CreateSequence(_)
+                | Mutation::CreateExtension(_)
+                | Mutation::CreateFunction(_)
+                | Mutation::CreateProcedure(_)
+                | Mutation::CreateTrigger(_)
+                | Mutation::CreateRule(_)
+                | Mutation::CreateStatistics(_)
+                | Mutation::DropSchema(_)
+                | Mutation::DropTable(_)
+                | Mutation::DropView(_)
+                | Mutation::DropMaterializedView(_)
+                | Mutation::DropIndex(_)
+                | Mutation::DropSequence(_)
+                | Mutation::DropExtension(_)
+                | Mutation::DropDomain(_)
+                | Mutation::DropType(_)
+                | Mutation::DropFunction(_)
+                | Mutation::DropProcedure(_)
+                | Mutation::DropRoutine(_)
+                | Mutation::DropCast(_)
+                | Mutation::DropPolicy(_)
+                | Mutation::DropTrigger(_)
+                | Mutation::DropRule(_)
+                | Mutation::DropRole(_)
+                | Mutation::DropPublication(_)
+                | Mutation::DropStatistics(_)
+                | Mutation::AlterType(_)
+        ) || matches!(
+            mutation,
+            Mutation::AlterTable(alter)
+                if matches!(
+                    alter.action,
+                    AlterTableActionMutation::AddColumn { .. }
+                        | AlterTableActionMutation::DropColumn { .. }
+                        | AlterTableActionMutation::DropConstraint { .. }
+                )
+        )
+    }
+
     /// Checks DDL mutations for missing `IF EXISTS`, `IF NOT EXISTS`, or `OR REPLACE` idempotency clauses.
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
         // Idempotency is syntactic, so a skipped mutation still needs an explicit guard.

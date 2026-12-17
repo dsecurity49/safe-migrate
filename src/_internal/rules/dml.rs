@@ -1164,6 +1164,10 @@ impl Rule for UnboundedDmlRule {
         true
     }
 
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        matches!(mutation, Mutation::Dml(_))
+    }
+
     /// Flags `UPDATE` and `DELETE` statements without a `WHERE` clause (or `FROM`/`USING` join) on non-empty tables.
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
         if context.result().is_conflict() {
@@ -1588,6 +1592,10 @@ impl Rule for UnindexedDmlScanRule {
 
     fn required_capabilities(&self) -> &'static [RuleCapability] {
         BASELINE_STATS_CAPABILITIES
+    }
+
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        matches!(mutation, Mutation::Dml(_))
     }
 
     /// Flags `UPDATE`, `DELETE`, and `MERGE` statements whose `WHERE` filter columns are not covered
@@ -2167,6 +2175,10 @@ impl Rule for UnindexedFkCascadeScanRule {
         DML_TOPOLOGY_CAPABILITIES
     }
 
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        matches!(mutation, Mutation::Dml(_))
+    }
+
     /// Flags `DELETE` (and primary/unique key `UPDATE`) statements on a parent table when a referencing
     /// child table's foreign key columns lack a supporting index, forcing a sequential scan per deleted row.
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
@@ -2384,6 +2396,10 @@ impl Rule for CascadingDeleteBlastRadiusRule {
 
     fn required_capabilities(&self) -> &'static [RuleCapability] {
         DML_TOPOLOGY_CAPABILITIES
+    }
+
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        matches!(mutation, Mutation::Dml(_))
     }
 
     /// Flags `DELETE` statements on a parent table that trigger `ON DELETE CASCADE` deletions across referencing child tables.
@@ -2609,6 +2625,32 @@ impl Rule for DmlAfterAccessExclusiveLockRule {
         DML_TRANSACTION_CAPABILITIES
     }
 
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        matches!(
+            mutation,
+            Mutation::Dml(_)
+                | Mutation::AlterTable(_)
+                | Mutation::DropTable(_)
+                | Mutation::Truncate(_)
+                | Mutation::LockTable(_)
+                | Mutation::Cluster(_)
+                | Mutation::Rename(_)
+                | Mutation::CreateIndex(_)
+                | Mutation::DropIndex(_)
+                | Mutation::Reindex { .. }
+                | Mutation::RefreshMaterializedView(_)
+                | Mutation::CreateTrigger(_)
+                | Mutation::DropTrigger(_)
+                | Mutation::RenameTrigger(_)
+                | Mutation::CreatePolicy(_)
+                | Mutation::AlterPolicy(_)
+                | Mutation::DropPolicy(_)
+                | Mutation::CreateRule(_)
+                | Mutation::AlterRule(_)
+                | Mutation::DropRule(_)
+        )
+    }
+
     /// Flags DML statements executed inside a transaction block after an earlier statement in the same
     /// transaction acquired an `ACCESS EXCLUSIVE` lock on a pre-existing table, prolonging the lock window.
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
@@ -2794,6 +2836,10 @@ impl Rule for SleepWhileHoldingLockRule {
 
     fn required_capabilities(&self) -> &'static [RuleCapability] {
         &[RuleCapability::TransactionState]
+    }
+
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        matches!(mutation, Mutation::Sleep { .. })
     }
 
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
