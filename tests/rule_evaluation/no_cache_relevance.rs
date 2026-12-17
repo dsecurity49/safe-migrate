@@ -902,3 +902,229 @@ fn step2_group_b_catalog_dependent_rules_stay_honestly_in_not_evaluated() {
         "RESET search_path on unknown routine must remain in not_evaluated"
     );
 }
+
+fn scoped_public_only_state() -> AnalysisState {
+    use safe_migrate::_internal::db::cache::{CatalogCoverage, SchemaCoverage};
+
+    let mut cache = synced_cache();
+    cache.metadata.schemas = Some(vec!["public".to_string()]);
+    cache.coverage = CatalogCoverage {
+        schema_scope: SchemaCoverage::from_sync_scope(Some(&["public".to_string()])),
+        families: cache.coverage.families.clone(),
+    };
+    AnalysisState::new(cache)
+}
+
+#[test]
+fn scoped_cache_out_of_scope_targets_record_not_evaluated_without_silent_drops() {
+    let engine = setup_engine();
+
+    // 1. OverbroadGrantRule: RLS/policy mutations on out-of-scope table record not_evaluated.
+    for sql in [
+        "ALTER TABLE billing.invoices DISABLE ROW LEVEL SECURITY;",
+        "DROP POLICY p_tenant ON billing.invoices;",
+    ] {
+        let mut state = scoped_public_only_state();
+        let violations = engine.analyze(sql, &mut state).unwrap();
+        assert!(
+            violations.iter().all(|v| v.rule_id != "overbroad-grant"),
+            "scoped-cache out-of-scope `{sql}` should not emit speculative overbroad-grant: {violations:#?}"
+        );
+        assert!(
+            state
+                .not_evaluated()
+                .iter()
+                .any(|e| e.rule_id == "overbroad-grant"),
+            "scoped-cache out-of-scope `{sql}` must record overbroad-grant in not_evaluated"
+        );
+    }
+
+    // 2. DmlAfterAccessExclusiveLockRule: lock + DML on out-of-scope table records not_evaluated.
+    let mut state = scoped_public_only_state();
+    let violations = engine
+        .analyze(
+            "BEGIN; LOCK TABLE billing.invoices IN ACCESS EXCLUSIVE MODE; UPDATE billing.invoices SET amount = 0; COMMIT;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        violations
+            .iter()
+            .all(|v| v.rule_id != "dml-after-access-exclusive-lock"),
+        "scoped-cache out-of-scope DML after lock should not emit speculative violation: {violations:#?}"
+    );
+    assert!(
+        state
+            .not_evaluated()
+            .iter()
+            .any(|e| e.rule_id == "dml-after-access-exclusive-lock"),
+        "scoped-cache out-of-scope DML after lock must record dml-after-access-exclusive-lock in not_evaluated"
+    );
+
+    // 3. UnboundedReplicaIdentityFullRule: REPLICA IDENTITY FULL on out-of-scope table records not_evaluated.
+    let mut state = scoped_public_only_state();
+    let violations = engine
+        .analyze(
+            "ALTER TABLE billing.invoices REPLICA IDENTITY FULL;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        violations
+            .iter()
+            .all(|v| v.rule_id != "unbounded-replica-identity-full"),
+        "scoped-cache out-of-scope REPLICA IDENTITY FULL should not emit speculative violation: {violations:#?}"
+    );
+    assert!(
+        state
+            .not_evaluated()
+            .iter()
+            .any(|e| e.rule_id == "unbounded-replica-identity-full"),
+        "scoped-cache out-of-scope REPLICA IDENTITY FULL must record unbounded-replica-identity-full in not_evaluated"
+    );
+
+    // 4. ReversibilityRule: RENAME / DROP VIEW on out-of-scope objects record not_evaluated.
+    for sql in [
+        "ALTER TABLE billing.invoices RENAME TO invoices_old;",
+        "ALTER TABLE billing.invoices RENAME COLUMN amount TO total_amount;",
+        "DROP VIEW billing.v_invoices;",
+    ] {
+        let mut state = scoped_public_only_state();
+        let violations = engine.analyze(sql, &mut state).unwrap();
+        assert!(
+            violations
+                .iter()
+                .all(|v| v.rule_id != "irreversible-migration"),
+            "scoped-cache out-of-scope `{sql}` should not emit speculative irreversible-migration: {violations:#?}"
+        );
+        assert!(
+            state
+                .not_evaluated()
+                .iter()
+                .any(|e| e.rule_id == "irreversible-migration"),
+            "scoped-cache out-of-scope `{sql}` must record irreversible-migration in not_evaluated"
+        );
+    }
+}
+
+#[test]
+fn scoped_cache_out_of_scope_tables_suppress_bogus_run_analyze_warnings() {
+    let engine = setup_engine();
+
+    for sql in [
+        "ALTER TABLE billing.invoices ADD CONSTRAINT chk_amt CHECK (amount > 0);",
+        "CREATE INDEX idx_billing_inv_amt ON billing.invoices (amount);",
+        "ALTER TABLE billing.events DETACH PARTITION billing.events_2025;",
+        "REFRESH MATERIALIZED VIEW billing.mv_invoices;",
+        "ALTER TABLE billing.invoices ADD COLUMN note text DEFAULT md5(random()::text);",
+    ] {
+        let mut state = scoped_public_only_state();
+        let violations = engine.analyze(sql, &mut state).unwrap();
+        assert!(
+            violations.iter().all(|v| !v.recipe.contains("Run ANALYZE")
+                && !v.reason.contains("statistics are offline/stale")
+                && !v.reason.contains("statistics are stale")),
+            "scoped-cache out-of-scope `{sql}` must not emit bogus Run ANALYZE stale-stats warnings: {violations:#?}"
+        );
+    }
+}
+
+#[test]
+fn no_cache_diagnostics_omit_fabricated_row_counts_and_keep_unknown_suffixes() {
+    use safe_migrate::_internal::rules::UNKNOWN_ROW_COUNT_SUFFIX;
+
+    let engine = setup_engine();
+
+    // 1. ATTACH PARTITION in --no-cache must not fabricate "scans 10000 rows".
+    let mut state = no_baseline_state();
+    let violations = engine
+        .analyze(
+            "ALTER TABLE events ATTACH PARTITION events_p1 FOR VALUES FROM (1) TO (10);",
+            &mut state,
+        )
+        .unwrap();
+    let attach = violations
+        .iter()
+        .find(|v| v.rule_id == "blocking-partition-mutation")
+        .expect("ATTACH PARTITION must fire blocking-partition-mutation");
+    assert!(
+        !attach.reason.contains("10000 rows"),
+        "ATTACH PARTITION in --no-cache must not fabricate default_rows: {}",
+        attach.reason
+    );
+    assert!(
+        attach.reason.contains(UNKNOWN_ROW_COUNT_SUFFIX),
+        "ATTACH PARTITION in --no-cache must carry UNKNOWN_ROW_COUNT_SUFFIX: {}",
+        attach.reason
+    );
+
+    // 2. VACUUM FULL and REINDEX TABLE in --no-cache carry UNKNOWN_ROW_COUNT_SUFFIX.
+    let mut state = no_baseline_state();
+    let violations = engine.analyze("VACUUM FULL users;", &mut state).unwrap();
+    let vac = violations
+        .iter()
+        .find(|v| v.rule_id == "vacuum-full")
+        .expect("VACUUM FULL must fire vacuum-full");
+    assert!(
+        vac.reason.contains(UNKNOWN_ROW_COUNT_SUFFIX),
+        "VACUUM FULL in --no-cache must carry UNKNOWN_ROW_COUNT_SUFFIX: {}",
+        vac.reason
+    );
+
+    let mut state = no_baseline_state();
+    let violations = engine.analyze("REINDEX TABLE users;", &mut state).unwrap();
+    let reidx = violations
+        .iter()
+        .find(|v| v.rule_id == "require-concurrent-reindex")
+        .expect("REINDEX TABLE must fire require-concurrent-reindex");
+    assert!(
+        reidx.reason.contains(UNKNOWN_ROW_COUNT_SUFFIX),
+        "REINDEX TABLE in --no-cache must carry UNKNOWN_ROW_COUNT_SUFFIX: {}",
+        reidx.reason
+    );
+}
+
+#[test]
+fn no_cache_reversibility_catalog_dependent_branches_stay_in_not_evaluated_and_alter_function_rename_is_ignored_by_security_definer()
+ {
+    let engine = setup_engine();
+
+    // 1. Catalog-dependent ReversibilityRule branches stay honestly in not_evaluated in --no-cache.
+    for sql in [
+        "ALTER TABLE users DROP CONSTRAINT users_email_key;",
+        "ALTER TABLE users ALTER COLUMN email DROP NOT NULL;",
+        "DROP FUNCTION legacy_fn(int);",
+        "ALTER TYPE address_t DROP ATTRIBUTE zip;",
+        "ALTER TABLE users REPLICA IDENTITY NOTHING;",
+    ] {
+        let mut state = no_baseline_state();
+        let violations = engine.analyze(sql, &mut state).unwrap();
+        assert!(
+            violations
+                .iter()
+                .all(|v| v.rule_id != "irreversible-migration"),
+            "catalog-dependent reversibility check `{sql}` must not emit speculative violation in --no-cache: {violations:#?}"
+        );
+        assert!(
+            state
+                .not_evaluated()
+                .iter()
+                .any(|e| e.rule_id == "irreversible-migration"),
+            "catalog-dependent reversibility check `{sql}` must stay honestly in not_evaluated in --no-cache"
+        );
+    }
+
+    // 2. Non-security ALTER FUNCTION RENAME must not appear in security-definer not_evaluated.
+    let mut state = no_baseline_state();
+    engine
+        .analyze("ALTER FUNCTION f_sec() RENAME TO f_sec_new;", &mut state)
+        .unwrap();
+    assert!(
+        state
+            .not_evaluated()
+            .iter()
+            .all(|e| e.rule_id != "security-definer-without-search-path"),
+        "ALTER FUNCTION RENAME must not emit security-definer-without-search-path in not_evaluated: {:#?}",
+        state.not_evaluated()
+    );
+}

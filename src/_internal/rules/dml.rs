@@ -2571,126 +2571,7 @@ impl Rule for CascadingDeleteBlastRadiusRule {
 pub(crate) struct DmlAfterAccessExclusiveLockRule;
 
 impl DmlAfterAccessExclusiveLockRule {
-    pub(crate) fn transaction_has_prior_activity_on(
-        state: &crate::_internal::analysis::state::AnalysisState,
-        table_id: &ObjectId,
-        expected_is_dml: bool,
-    ) -> bool {
-        let mut matching_ids = HashSet::from([table_id.clone()]);
-        for frame in state.local.transactions.iter().rev() {
-            for change in frame.undo_log.iter().rev() {
-                match change {
-                    StateChange::RelationRename { old_id, new_id, .. } => {
-                        if matching_ids.remove(new_id) {
-                            matching_ids.insert(old_id.clone());
-                        }
-                    }
-                    StateChange::TransactionTableActivity { id, is_dml, .. }
-                        if *is_dml == expected_is_dml && matching_ids.contains(id) =>
-                    {
-                        return true;
-                    }
-                    _ => {}
-                }
-            }
-        }
-        false
-    }
-
-    /// Returns the strongest table lock mode already acquired on `table_id`
-    /// earlier in the current transaction (following any renames).
-    pub(crate) fn strongest_prior_lock_on(
-        state: &crate::_internal::analysis::state::AnalysisState,
-        table_id: &ObjectId,
-    ) -> Option<crate::_internal::analysis::facts::LockModeFact> {
-        let mut matching_ids = HashSet::from([table_id.clone()]);
-        let mut strongest: Option<crate::_internal::analysis::facts::LockModeFact> = None;
-        for frame in state.local.transactions.iter().rev() {
-            for change in frame.undo_log.iter().rev() {
-                match change {
-                    StateChange::RelationRename { old_id, new_id, .. } => {
-                        if matching_ids.remove(new_id) {
-                            matching_ids.insert(old_id.clone());
-                        }
-                    }
-                    StateChange::TransactionTableActivity {
-                        id,
-                        is_dml: false,
-                        lock_mode: Some(mode),
-                        ..
-                    } if matching_ids.contains(id)
-                        && strongest
-                            .is_none_or(|cur| mode.severity_rank() > cur.severity_rank()) =>
-                    {
-                        strongest = Some(*mode);
-                    }
-                    _ => {}
-                }
-            }
-        }
-        strongest
-    }
-}
-
-impl Rule for DmlAfterAccessExclusiveLockRule {
-    fn id(&self) -> &'static str {
-        "dml-after-access-exclusive-lock"
-    }
-
-    fn default_tier(&self) -> ViolationTier {
-        ViolationTier::Tier1
-    }
-
-    fn recipe(&self) -> &'static str {
-        "Split schema DDL and bulk data backfills into separate transactions so AccessExclusiveLock is not held across data modifications."
-    }
-
-    fn required_capabilities(&self) -> &'static [RuleCapability] {
-        DML_TRANSACTION_CAPABILITIES
-    }
-
-    fn evaluates_when_unresolved(
-        &self,
-        transition: &crate::_internal::rules::TransitionRecord<'_>,
-    ) -> bool {
-        self.is_relevant_to(transition.mutation())
-    }
-
-    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
-        match mutation {
-            Mutation::Dml(_)
-            | Mutation::AlterTable(_)
-            | Mutation::DropTable(_)
-            | Mutation::Truncate(_)
-            | Mutation::Rename(_)
-            | Mutation::CreateTrigger(_)
-            | Mutation::DropTrigger(_)
-            | Mutation::RenameTrigger(_)
-            | Mutation::CreatePolicy(_)
-            | Mutation::AlterPolicy(_)
-            | Mutation::DropPolicy(_)
-            | Mutation::CreateRule(_)
-            | Mutation::AlterRule(_)
-            | Mutation::DropRule(_) => true,
-            Mutation::LockTable(l) => l.mode.blocks_writes(),
-            Mutation::Cluster(c) => c.table.is_some(),
-            Mutation::CreateIndex(c) => !c.concurrently,
-            Mutation::DropIndex(d) => !d.concurrently,
-            Mutation::Reindex {
-                concurrently: false,
-                ..
-            } => true,
-            Mutation::RefreshMaterializedView(r) => !r.concurrently,
-            _ => false,
-        }
-    }
-
-    /// Flags DML statements executed inside a transaction block after an earlier statement in the same
-    /// transaction acquired an `ACCESS EXCLUSIVE` lock on a pre-existing table, prolonging the lock window.
-    fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
-        if context.result().is_conflict() {
-            return Vec::new();
-        }
+    fn extract_targets(context: &RuleContext<'_>) -> Option<(Vec<ObjectId>, bool, bool)> {
         let is_compound_validate = matches!(
             context.mutation(),
             Mutation::AlterTable(alter)
@@ -2704,7 +2585,7 @@ impl Rule for DmlAfterAccessExclusiveLockRule {
                     .contains(&alter.id)
         );
         if !context.state().in_transaction() && !is_compound_validate {
-            return Vec::new();
+            return None;
         }
 
         let mut is_validate_after_strong_lock = false;
@@ -2796,8 +2677,158 @@ impl Rule for DmlAfterAccessExclusiveLockRule {
             _ => (Vec::new(), false),
         };
         if targets.is_empty() {
+            return None;
+        }
+        Some((targets, current_is_dml, is_validate_after_strong_lock))
+    }
+    pub(crate) fn transaction_has_prior_activity_on(
+        state: &crate::_internal::analysis::state::AnalysisState,
+        table_id: &ObjectId,
+        expected_is_dml: bool,
+    ) -> bool {
+        let mut matching_ids = HashSet::from([table_id.clone()]);
+        for frame in state.local.transactions.iter().rev() {
+            for change in frame.undo_log.iter().rev() {
+                match change {
+                    StateChange::RelationRename { old_id, new_id, .. } => {
+                        if matching_ids.remove(new_id) {
+                            matching_ids.insert(old_id.clone());
+                        }
+                    }
+                    StateChange::TransactionTableActivity { id, is_dml, .. }
+                        if *is_dml == expected_is_dml && matching_ids.contains(id) =>
+                    {
+                        return true;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        false
+    }
+
+    /// Returns the strongest table lock mode already acquired on `table_id`
+    /// earlier in the current transaction (following any renames).
+    pub(crate) fn strongest_prior_lock_on(
+        state: &crate::_internal::analysis::state::AnalysisState,
+        table_id: &ObjectId,
+    ) -> Option<crate::_internal::analysis::facts::LockModeFact> {
+        let mut matching_ids = HashSet::from([table_id.clone()]);
+        let mut strongest: Option<crate::_internal::analysis::facts::LockModeFact> = None;
+        for frame in state.local.transactions.iter().rev() {
+            for change in frame.undo_log.iter().rev() {
+                match change {
+                    StateChange::RelationRename { old_id, new_id, .. } => {
+                        if matching_ids.remove(new_id) {
+                            matching_ids.insert(old_id.clone());
+                        }
+                    }
+                    StateChange::TransactionTableActivity {
+                        id,
+                        is_dml: false,
+                        lock_mode: Some(mode),
+                        ..
+                    } if matching_ids.contains(id)
+                        && strongest
+                            .is_none_or(|cur| mode.severity_rank() > cur.severity_rank()) =>
+                    {
+                        strongest = Some(*mode);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        strongest
+    }
+}
+
+impl Rule for DmlAfterAccessExclusiveLockRule {
+    fn id(&self) -> &'static str {
+        "dml-after-access-exclusive-lock"
+    }
+
+    fn default_tier(&self) -> ViolationTier {
+        ViolationTier::Tier1
+    }
+
+    fn recipe(&self) -> &'static str {
+        "Split schema DDL and bulk data backfills into separate transactions so AccessExclusiveLock is not held across data modifications."
+    }
+
+    fn required_capabilities(&self) -> &'static [RuleCapability] {
+        DML_TRANSACTION_CAPABILITIES
+    }
+
+    fn evaluates_when_unresolved(
+        &self,
+        transition: &crate::_internal::rules::TransitionRecord<'_>,
+    ) -> bool {
+        self.is_relevant_to(transition.mutation())
+    }
+
+    fn not_evaluated_cause(
+        &self,
+        context: &RuleContext<'_>,
+    ) -> Option<crate::_internal::analysis::evidence::EvidenceCode> {
+        let cause = context.result().unresolved_cause()?;
+        if !context.state().baseline_is_available() {
+            return None;
+        }
+        let (targets, current_is_dml, is_validate_after_strong_lock) =
+            Self::extract_targets(context)?;
+        let missing_scoped_target = targets.iter().any(|table_id| {
+            table_id.schema != "pg_temp"
+                && !context.pre_state().relations.contains_key(table_id)
+                && (is_validate_after_strong_lock
+                    || Self::transaction_has_prior_activity_on(
+                        context.state(),
+                        table_id,
+                        !current_is_dml,
+                    ))
+        });
+        missing_scoped_target.then_some(cause)
+    }
+
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        match mutation {
+            Mutation::Dml(_)
+            | Mutation::AlterTable(_)
+            | Mutation::DropTable(_)
+            | Mutation::Truncate(_)
+            | Mutation::Rename(_)
+            | Mutation::CreateTrigger(_)
+            | Mutation::DropTrigger(_)
+            | Mutation::RenameTrigger(_)
+            | Mutation::CreatePolicy(_)
+            | Mutation::AlterPolicy(_)
+            | Mutation::DropPolicy(_)
+            | Mutation::CreateRule(_)
+            | Mutation::AlterRule(_)
+            | Mutation::DropRule(_) => true,
+            Mutation::LockTable(l) => l.mode.blocks_writes(),
+            Mutation::Cluster(c) => c.table.is_some(),
+            Mutation::CreateIndex(c) => !c.concurrently,
+            Mutation::DropIndex(d) => !d.concurrently,
+            Mutation::Reindex {
+                concurrently: false,
+                ..
+            } => true,
+            Mutation::RefreshMaterializedView(r) => !r.concurrently,
+            _ => false,
+        }
+    }
+
+    /// Flags DML statements executed inside a transaction block after an earlier statement in the same
+    /// transaction acquired an `ACCESS EXCLUSIVE` lock on a pre-existing table, prolonging the lock window.
+    fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
+        if context.result().is_conflict() {
             return Vec::new();
         }
+        let Some((targets, current_is_dml, is_validate_after_strong_lock)) =
+            Self::extract_targets(context)
+        else {
+            return Vec::new();
+        };
 
         let tier1 = context.config().rule_tier1_threshold(self.id());
         let tier2 = context.config().rule_tier2_threshold(self.id());

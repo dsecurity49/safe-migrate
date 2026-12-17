@@ -359,7 +359,7 @@ impl Rule for SizeAwareAddColumnRule {
                             // Missing relation metadata uses the conservative fallback.
                             (
                                 false,
-                                baseline_available,
+                                state.baseline_covers_object(&alter.id),
                                 !baseline_available,
                                 config.default_rows,
                             )
@@ -648,9 +648,74 @@ impl Rule for ReversibilityRule {
     }
     fn evaluates_when_unresolved(
         &self,
-        _transition: &crate::_internal::rules::TransitionRecord<'_>,
+        transition: &crate::_internal::rules::TransitionRecord<'_>,
     ) -> bool {
-        true
+        match transition.mutation() {
+            Mutation::DropTable(_)
+            | Mutation::Truncate(_)
+            | Mutation::DropView(_)
+            | Mutation::DropMaterializedView(_)
+            | Mutation::DropDatabase(_)
+            | Mutation::Rename(_)
+            | Mutation::RenameType(_)
+            | Mutation::RenameDomain(_)
+            | Mutation::SetReloptions { .. } => true,
+            Mutation::AlterSchema(
+                crate::_internal::analysis::mutations::AlterSchemaMutation::Rename { .. },
+            ) => true,
+            Mutation::AlterFunction(a) => matches!(
+                a.action,
+                crate::_internal::analysis::facts::AlterFunctionAction::Rename { .. }
+            ),
+            Mutation::AlterRole(a) => a.rename_to.is_some(),
+            Mutation::AlterType(a) => matches!(
+                a.action,
+                crate::_internal::analysis::mutations::AlterTypeActionMutation::RenameValue { .. }
+                    | crate::_internal::analysis::mutations::AlterTypeActionMutation::RenameAttribute { .. }
+            ),
+            Mutation::AlterTable(a) => matches!(
+                a.action,
+                AlterTableActionMutation::DropColumn { .. }
+                    | AlterTableActionMutation::RenameColumn { .. }
+                    | AlterTableActionMutation::SetTableOptions { .. }
+                    | AlterTableActionMutation::SetStatistics { .. }
+            ),
+            _ => false,
+        }
+    }
+
+    fn not_evaluated_cause(
+        &self,
+        context: &RuleContext<'_>,
+    ) -> Option<crate::_internal::analysis::evidence::EvidenceCode> {
+        let cause = context.result().unresolved_cause()?;
+        if !context.state().baseline_is_available() {
+            return None;
+        }
+        let pre_state = context.pre_state();
+        let missing_scoped_target = match context.mutation() {
+            Mutation::Rename(r) => !pre_state.relations.contains_key(&r.old_id),
+            Mutation::AlterTable(a)
+                if matches!(a.action, AlterTableActionMutation::RenameColumn { .. }) =>
+            {
+                !pre_state.relations.contains_key(&a.id)
+            }
+            Mutation::AlterType(a)
+                if matches!(
+                    a.action,
+                    crate::_internal::analysis::mutations::AlterTypeActionMutation::RenameValue { .. }
+                        | crate::_internal::analysis::mutations::AlterTypeActionMutation::RenameAttribute { .. }
+                ) =>
+            {
+                !pre_state.types.contains_key(&a.id)
+            }
+            Mutation::DropView(d) => d.ids.iter().any(|id| !pre_state.relations.contains_key(id)),
+            Mutation::DropMaterializedView(d) => {
+                d.ids.iter().any(|id| !pre_state.relations.contains_key(id))
+            }
+            _ => false,
+        };
+        missing_scoped_target.then_some(cause)
     }
 
     fn is_relevant_to(&self, mutation: &Mutation) -> bool {

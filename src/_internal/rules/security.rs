@@ -22,6 +22,31 @@ impl Rule for OverbroadGrantRule {
         self.is_relevant_to(transition.mutation())
     }
 
+    fn not_evaluated_cause(
+        &self,
+        context: &RuleContext<'_>,
+    ) -> Option<crate::_internal::analysis::evidence::EvidenceCode> {
+        let cause = context.result().unresolved_cause()?;
+        if !context.state().baseline_is_available() {
+            return None;
+        }
+        let pre_state = context.pre_state();
+        let missing_target = match context.mutation() {
+            Mutation::AlterTable(alter)
+                if matches!(
+                    alter.action,
+                    crate::_internal::analysis::mutations::AlterTableActionMutation::SetRowSecurity { .. }
+                ) =>
+            {
+                !pre_state.relations.contains_key(&alter.id)
+            }
+            Mutation::DropPolicy(drop_pol) => !pre_state.relations.contains_key(&drop_pol.table),
+            Mutation::AlterPolicy(alter_pol) => !pre_state.relations.contains_key(&alter_pol.table),
+            _ => false,
+        };
+        missing_target.then_some(cause)
+    }
+
     fn is_relevant_to(&self, mutation: &Mutation) -> bool {
         matches!(
             mutation,
@@ -770,14 +795,22 @@ impl Rule for SecurityDefinerWithoutSearchPathRule {
     }
 
     fn is_relevant_to(&self, mutation: &Mutation) -> bool {
-        matches!(
-            mutation,
-            Mutation::CreateFunction(_)
-                | Mutation::CreateProcedure(_)
-                | Mutation::AlterFunction(_)
-                | Mutation::AlterProcedure(_)
-                | Mutation::AlterRoutine(_)
-        )
+        match mutation {
+            Mutation::CreateFunction(_) | Mutation::CreateProcedure(_) => true,
+            Mutation::AlterFunction(f) => matches!(
+                f.action,
+                crate::_internal::analysis::facts::AlterFunctionAction::OptionsChange(_)
+            ),
+            Mutation::AlterProcedure(p) => matches!(
+                p.action,
+                crate::_internal::analysis::facts::AlterFunctionAction::OptionsChange(_)
+            ),
+            Mutation::AlterRoutine(r) => matches!(
+                r.action,
+                crate::_internal::analysis::facts::AlterFunctionAction::OptionsChange(_)
+            ),
+            _ => false,
+        }
     }
 
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {

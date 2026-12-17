@@ -134,16 +134,23 @@ impl PartitionLockRule {
         } else if tier == ViolationTier::Tier3 {
             return violations;
         }
-        let mut reason = format!(
-            "Creating partition {} of {} takes ACCESS EXCLUSIVE on parent and {} and scans {} rows",
-            child,
-            parent,
-            sources.join(" and "),
-            total
-        );
-        if !context.state().baseline_is_available() {
-            reason.push_str(crate::_internal::rules::UNKNOWN_ROW_COUNT_SUFFIX);
-        }
+        let reason = if !context.state().baseline_is_available() {
+            format!(
+                "Creating partition {} of {} takes ACCESS EXCLUSIVE on parent and {} and scans the default partition{}",
+                child,
+                parent,
+                sources.join(" and "),
+                crate::_internal::rules::UNKNOWN_ROW_COUNT_SUFFIX,
+            )
+        } else {
+            format!(
+                "Creating partition {} of {} takes ACCESS EXCLUSIVE on parent and {} and scans {} rows",
+                child,
+                parent,
+                sources.join(" and "),
+                total
+            )
+        };
         violations.push(Violation {
             source_range: None,
             rule_id: self.id(),
@@ -231,16 +238,26 @@ impl PartitionLockRule {
             return violations;
         }
 
-        let mut reason = format!(
-            "Attaching {} to {} scans {} rows",
-            sources.join(" and "),
-            parent,
-            total
-        );
+        let unknown_without_baseline = !context.state().baseline_is_available()
+            && !context.pre_state().relations.contains_key(child);
+        let mut reason = if unknown_without_baseline {
+            format!(
+                "Attaching {} to {} scans the partition",
+                sources.join(" and "),
+                parent
+            )
+        } else {
+            format!(
+                "Attaching {} to {} scans {} rows",
+                sources.join(" and "),
+                parent,
+                total
+            )
+        };
         if is_hash_partitioned {
             reason.push_str(" [HASH partitioning escalates lock severity]");
         }
-        if !context.state().baseline_is_available() {
+        if unknown_without_baseline {
             reason.push_str(crate::_internal::rules::UNKNOWN_ROW_COUNT_SUFFIX);
         } else if !stale_leaves.is_empty() {
             reason.push_str(" [WARNING: Based on offline/stale statistics]");
@@ -557,7 +574,7 @@ impl PartitionLockRule {
                 }
                 None => (
                     false,
-                    baseline_available,
+                    context.state().baseline_covers_object(parent),
                     !baseline_available,
                     context.config().default_rows,
                     false,
@@ -672,7 +689,7 @@ fn accumulate_scan_rows(
             }
             None => {
                 *total = total.saturating_add(context.config().default_rows);
-                if context.state().baseline_is_available() {
+                if context.state().baseline_covers_object(&leaf) {
                     stale_leaves.push(leaf);
                 }
             }

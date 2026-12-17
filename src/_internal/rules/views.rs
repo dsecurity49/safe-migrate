@@ -68,7 +68,7 @@ impl Rule for MaterializedViewRefreshRule {
                         }
                         None => (
                             false,
-                            baseline_available,
+                            context.state().baseline_covers_object(&refresh.id),
                             !baseline_available,
                             context.config().default_rows,
                         ),

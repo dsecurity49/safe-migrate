@@ -2574,6 +2574,28 @@ impl Rule for UnboundedReplicaIdentityFullRule {
         self.is_relevant_to(transition.mutation())
     }
 
+    fn not_evaluated_cause(
+        &self,
+        context: &RuleContext<'_>,
+    ) -> Option<crate::_internal::analysis::evidence::EvidenceCode> {
+        let cause = context.result().unresolved_cause()?;
+        if !context.state().baseline_is_available() {
+            return None;
+        }
+        if let Mutation::AlterTable(alter) = context.mutation()
+            && matches!(
+                alter.action,
+                AlterTableActionMutation::SetReplicaIdentity {
+                    option: ReplicaIdentityMutation::Full,
+                }
+            )
+            && !context.pre_state().relations.contains_key(&alter.id)
+        {
+            return Some(cause);
+        }
+        None
+    }
+
     fn is_relevant_to(&self, mutation: &Mutation) -> bool {
         matches!(
             mutation,

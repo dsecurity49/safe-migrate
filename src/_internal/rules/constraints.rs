@@ -121,7 +121,7 @@ impl Rule for BlockingConstraintRule {
                     }
                     None => (
                         false,
-                        baseline_available,
+                        context.state().baseline_covers_object(&alter.id),
                         !baseline_available,
                         context.config().default_rows,
                     ),

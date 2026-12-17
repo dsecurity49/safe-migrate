@@ -384,6 +384,14 @@ impl Rule for VacuumFullRule {
                 }
                 _ => ViolationTier::Tier1,
             };
+            let mut reason = reason_str.to_string();
+            if !context.state().baseline_is_available()
+                && table_id
+                    .as_ref()
+                    .is_some_and(|id| !context.pre_state().relations.contains_key(id))
+            {
+                reason.push_str(crate::_internal::rules::UNKNOWN_ROW_COUNT_SUFFIX);
+            }
             return vec![Violation {
                 source_range: None,
                 rule_id: self.id(),
@@ -391,7 +399,7 @@ impl Rule for VacuumFullRule {
                 object_kind: ObjectKind::Table,
                 object_name,
                 tier,
-                reason: reason_str.to_string(),
+                reason,
                 recipe: recipe_str,
                 dedup_key: None,
                 sql: None,

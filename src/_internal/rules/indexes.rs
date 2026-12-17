@@ -86,7 +86,7 @@ impl Rule for ConcurrentIndexRule {
                         }
                         None => (
                             false,
-                            baseline_available,
+                            context.state().baseline_covers_object(&create.table),
                             !baseline_available,
                             context.config().default_rows,
                             0,
@@ -370,6 +370,15 @@ impl RequireConcurrentReindexRule {
         };
         let target_name = target.object_name();
         let tier = Self::tier_for_target(context, target);
+        let mut reason = format!("Synchronous REINDEX on {target_name}");
+        if !context.state().baseline_is_available()
+            && matches!(
+                target,
+                ReindexTargetMutation::Table(_) | ReindexTargetMutation::Index(_)
+            )
+        {
+            reason.push_str(crate::_internal::rules::UNKNOWN_ROW_COUNT_SUFFIX);
+        }
 
         vec![Violation {
             source_range: None,
@@ -378,7 +387,7 @@ impl RequireConcurrentReindexRule {
             object_kind,
             object_name: target_name.clone(),
             tier,
-            reason: format!("Synchronous REINDEX on {target_name}"),
+            reason,
             recipe: RequireConcurrentReindexRule.recipe(),
             dedup_key: Some(format!(
                 "{}_{}",
