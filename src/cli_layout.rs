@@ -81,7 +81,7 @@ where
     F: FnMut(&Path) -> Result<()>,
 {
     let dir_meta = fs::symlink_metadata(dir)
-        .with_context(|| format!("Failed to inspect directory: {}", dir.display()))?;
+        .with_context(|| format!("Failed to inspect directory: {}", crate::display_path(dir)))?;
     if dir_meta.file_type().is_symlink() {
         anyhow::bail!(
             "Refusing to traverse symlink migration directory: {}",
@@ -164,11 +164,15 @@ fn is_disallowed_symlink(path: &Path) -> bool {
 
 fn read_dir_entries(dir: &Path) -> Result<Vec<fs::DirEntry>> {
     let mut entries = Vec::new();
-    for entry in
-        fs::read_dir(dir).with_context(|| format!("Failed to read directory: {}", dir.display()))?
+    for entry in fs::read_dir(dir)
+        .with_context(|| format!("Failed to read directory: {}", crate::display_path(dir)))?
     {
-        let entry = entry
-            .with_context(|| format!("Failed to read an entry in directory: {}", dir.display()))?;
+        let entry = entry.with_context(|| {
+            format!(
+                "Failed to read an entry in directory: {}",
+                crate::display_path(dir)
+            )
+        })?;
         entries.push(entry);
     }
     Ok(entries)
@@ -246,30 +250,42 @@ fn detect_layout(dir: &Path, framework_hint: Option<FrameworkPreset>) -> Result<
         }
     }
 
-    let has_flyway = probe_flyway_files(dir, 0)?;
-
     // Build the set of layouts matching the observed directory structure.
     let mut candidates = Vec::new();
-    if has_subdir_migration_sql && has_subdir_snapshot_json {
+    if has_migration_lock {
+        candidates.push(MigrationLayout::Prisma);
+    }
+    if (has_subdir_migration_sql && has_subdir_snapshot_json) || has_drizzle_meta {
         candidates.push(MigrationLayout::Drizzle);
     }
-    if has_migration_lock || (has_subdir_migration_sql && !has_subdir_snapshot_json) {
+    if has_subdir_migration_sql
+        && !has_subdir_snapshot_json
+        && !candidates.contains(&MigrationLayout::Prisma)
+    {
         candidates.push(MigrationLayout::Prisma);
     }
     if has_subdir_up_sql {
         candidates.push(MigrationLayout::Diesel);
     }
-    if has_drizzle_meta && !candidates.contains(&MigrationLayout::Drizzle) {
-        candidates.push(MigrationLayout::Drizzle);
-    }
-    if has_flyway {
+
+    let hint_layout = framework_hint.and_then(MigrationLayout::from_framework);
+    if (candidates.is_empty() || hint_layout == Some(MigrationLayout::Flyway))
+        && probe_flyway_files(dir, 0)
+    {
         candidates.push(MigrationLayout::Flyway);
     }
 
-    // If a framework hint matches one of the detected layouts, prefer it.
-    if let Some(hint_layout) = framework_hint.and_then(MigrationLayout::from_framework) {
+    // If a framework hint matches one of the detected layouts (or a compatible
+    // markerless structure), prefer it.
+    if let Some(hint_layout) = hint_layout {
         if candidates.contains(&hint_layout) {
             return Ok(hint_layout);
+        }
+        if hint_layout == MigrationLayout::Drizzle
+            && ((has_subdir_migration_sql && !has_migration_lock)
+                || (has_top_level_sql && candidates.is_empty()))
+        {
+            return Ok(MigrationLayout::Drizzle);
         }
         if hint_layout == MigrationLayout::Supabase && has_top_level_sql && candidates.is_empty() {
             return Ok(MigrationLayout::Supabase);
@@ -283,14 +299,17 @@ fn detect_layout(dir: &Path, framework_hint: Option<FrameworkPreset>) -> Result<
     Ok(MigrationLayout::Flat)
 }
 
-/// Returns `true` if `dir` (or any non-hidden, non-symlink subdirectory within
-/// [`MAX_RECURSION_DEPTH`]) contains at least one Flyway-named `.sql` file
-/// (`V*__*.sql`, `R__*.sql`, or `U*__*.sql`).
-fn probe_flyway_files(dir: &Path, depth: usize) -> Result<bool> {
+/// Returns `true` if `dir` (or any readable non-hidden, non-symlink subdirectory
+/// within [`MAX_RECURSION_DEPTH`]) contains at least one Flyway-named `.sql` file
+/// (`V*__*.sql`, `R__*.sql`, `U*__*.sql`, or `B*__*.sql`).
+fn probe_flyway_files(dir: &Path, depth: usize) -> bool {
     if depth > MAX_RECURSION_DEPTH {
-        return Ok(false);
+        return false;
     }
-    for entry in read_dir_entries(dir)? {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return false;
+    };
+    for entry in entries.flatten() {
         let name = entry.file_name();
         if is_hidden_name(&name) {
             continue;
@@ -304,8 +323,8 @@ fn probe_flyway_files(dir: &Path, depth: usize) -> Result<bool> {
             continue;
         }
         if meta.file_type().is_dir() {
-            if probe_flyway_files(&path, depth + 1)? {
-                return Ok(true);
+            if probe_flyway_files(&path, depth + 1) {
+                return true;
             }
         } else if meta.file_type().is_file()
             && has_sql_extension(&path)
@@ -313,33 +332,40 @@ fn probe_flyway_files(dir: &Path, depth: usize) -> Result<bool> {
             && matches!(
                 parse_flyway_filename(file_name),
                 Some(
-                    FlywayKind::Versioned { .. } | FlywayKind::Repeatable { .. } | FlywayKind::Undo
+                    FlywayKind::Versioned { .. }
+                        | FlywayKind::Repeatable { .. }
+                        | FlywayKind::Undo
+                        | FlywayKind::Baseline
                 )
             )
         {
-            return Ok(true);
+            return true;
         }
     }
-    Ok(false)
+    false
 }
 
-/// Collects top-level `.sql` files sorted lexicographically by filename.
+/// Collects top-level non-hidden `.sql` files sorted lexicographically by filename.
 ///
 /// Symlinks with a `.sql` extension are returned so the caller's path validator
 /// rejects them explicitly rather than silently skipping them.
 fn collect_flat_sql(dir: &Path) -> Result<Vec<PathBuf>> {
     let mut entries: Vec<(OsString, PathBuf)> = Vec::new();
     for entry in read_dir_entries(dir)? {
+        let name = entry.file_name();
+        if is_hidden_name(&name) {
+            continue;
+        }
         let path = entry.path();
         if !has_sql_extension(&path) {
             continue;
         }
         let meta = fs::symlink_metadata(&path)
-            .with_context(|| format!("Failed to inspect entry: {}", path.display()))?;
+            .with_context(|| format!("Failed to inspect entry: {}", crate::display_path(&path)))?;
         if meta.file_type().is_dir() {
             continue;
         }
-        entries.push((entry.file_name(), path));
+        entries.push((name, path));
     }
     entries.sort_by(|(a, _), (b, _)| a.cmp(b));
     Ok(entries.into_iter().map(|(_, path)| path).collect())
@@ -356,11 +382,11 @@ fn collect_named_subdir_file(dir: &Path, target_file: &str) -> Result<Vec<PathBu
         }
         let path = entry.path();
         let meta = fs::symlink_metadata(&path)
-            .with_context(|| format!("Failed to inspect entry: {}", path.display()))?;
+            .with_context(|| format!("Failed to inspect entry: {}", crate::display_path(&path)))?;
         if meta.file_type().is_symlink() {
             if is_disallowed_symlink(&path) {
                 anyhow::bail!(
-                    "Refusing to traverse symlink migration directory: {}",
+                    "Refusing to traverse symlink migration path: {}",
                     crate::display_path(&path)
                 );
             }
@@ -393,7 +419,7 @@ fn collect_drizzle(dir: &Path) -> Result<Vec<PathBuf>> {
         }
         let path = entry.path();
         let meta = fs::symlink_metadata(&path)
-            .with_context(|| format!("Failed to inspect entry: {}", path.display()))?;
+            .with_context(|| format!("Failed to inspect entry: {}", crate::display_path(&path)))?;
         if meta.file_type().is_symlink() {
             if has_sql_extension(&path) {
                 items.push((name, path));
@@ -401,7 +427,7 @@ fn collect_drizzle(dir: &Path) -> Result<Vec<PathBuf>> {
             }
             if is_disallowed_symlink(&path) {
                 anyhow::bail!(
-                    "Refusing to traverse symlink migration directory: {}",
+                    "Refusing to traverse symlink migration path: {}",
                     crate::display_path(&path)
                 );
             }
@@ -423,7 +449,9 @@ fn collect_drizzle(dir: &Path) -> Result<Vec<PathBuf>> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum FlywayKind {
     Versioned {
-        segments: Vec<u128>,
+        /// Leading-zero-stripped numeric segments (`""` represents zero) for
+        /// arbitrary-precision integer comparison without overflow.
+        segments: Vec<String>,
         raw_version: String,
         description: String,
     },
@@ -471,7 +499,10 @@ fn parse_flyway_filename(file_name: &str) -> Option<FlywayKind> {
 }
 
 /// Parses a Flyway version string whose numeric parts are separated by `.` or `_`.
-fn parse_flyway_version(ver: &str) -> Option<Vec<u128>> {
+///
+/// Each segment is normalized by stripping leading `'0'` digits (`""` denotes zero)
+/// so arbitrarily large numeric timestamps compare accurately without integer overflow.
+fn parse_flyway_version(ver: &str) -> Option<Vec<String>> {
     if ver.is_empty() {
         return None;
     }
@@ -480,7 +511,7 @@ fn parse_flyway_version(ver: &str) -> Option<Vec<u128>> {
         if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) {
             return None;
         }
-        segments.push(part.parse::<u128>().ok()?);
+        segments.push(part.trim_start_matches('0').to_string());
     }
     if segments.is_empty() {
         None
@@ -489,12 +520,12 @@ fn parse_flyway_version(ver: &str) -> Option<Vec<u128>> {
     }
 }
 
-fn compare_flyway_versions(a: &[u128], b: &[u128]) -> Ordering {
+fn compare_flyway_versions(a: &[String], b: &[String]) -> Ordering {
     let len = a.len().max(b.len());
     for i in 0..len {
-        let av = a.get(i).copied().unwrap_or(0);
-        let bv = b.get(i).copied().unwrap_or(0);
-        match av.cmp(&bv) {
+        let av = a.get(i).map(String::as_str).unwrap_or("");
+        let bv = b.get(i).map(String::as_str).unwrap_or("");
+        match (av.len(), av).cmp(&(bv.len(), bv)) {
             Ordering::Equal => continue,
             non_eq => return non_eq,
         }
@@ -503,7 +534,7 @@ fn compare_flyway_versions(a: &[u128], b: &[u128]) -> Ordering {
 }
 
 struct FlywayVersionedEntry {
-    segments: Vec<u128>,
+    segments: Vec<String>,
     raw_version: String,
     description: String,
     path: PathBuf,
@@ -516,6 +547,9 @@ struct FlywayRepeatableEntry {
 
 /// Recursively collects Flyway versioned (`V*__*.sql`) and repeatable (`R__*.sql`)
 /// migrations, excluding undo (`U*__*.sql`) and baseline (`B*__*.sql`) scripts.
+///
+/// Rejects duplicate version numbers (including numerically equivalent versions
+/// such as `V01` and `V1.0`), matching Flyway's runtime invariant.
 fn collect_flyway(dir: &Path) -> Result<Vec<PathBuf>> {
     let mut versioned = Vec::new();
     let mut repeatable = Vec::new();
@@ -527,6 +561,27 @@ fn collect_flyway(dir: &Path) -> Result<Vec<PathBuf>> {
             .then_with(|| a.description.cmp(&b.description))
             .then_with(|| a.path.cmp(&b.path))
     });
+
+    for pair in versioned.windows(2) {
+        if compare_flyway_versions(&pair[0].segments, &pair[1].segments) == Ordering::Equal {
+            if pair[0].raw_version == pair[1].raw_version {
+                anyhow::bail!(
+                    "Duplicate Flyway migration version {} found in {} and {}",
+                    pair[0].raw_version,
+                    crate::display_path(&pair[0].path),
+                    crate::display_path(&pair[1].path)
+                );
+            }
+            anyhow::bail!(
+                "Duplicate Flyway migration version ({} vs {}) found in {} and {}",
+                pair[0].raw_version,
+                pair[1].raw_version,
+                crate::display_path(&pair[0].path),
+                crate::display_path(&pair[1].path)
+            );
+        }
+    }
+
     repeatable.sort_by(|a, b| {
         a.description
             .cmp(&b.description)
@@ -562,7 +617,7 @@ fn walk_flyway_dir(
         }
         let path = entry.path();
         let meta = fs::symlink_metadata(&path)
-            .with_context(|| format!("Failed to inspect entry: {}", path.display()))?;
+            .with_context(|| format!("Failed to inspect entry: {}", crate::display_path(&path)))?;
         if meta.file_type().is_symlink() {
             if is_disallowed_symlink(&path) {
                 anyhow::bail!(
@@ -688,7 +743,7 @@ mod tests {
     }
 
     #[test]
-    fn drizzle_v0_flat_ignores_meta_dir_and_v1_nested_discovers_migration_sql() {
+    fn drizzle_v0_flat_v1_nested_and_mixed_layouts_discover_in_order() {
         // v0.x flat layout with meta/_journal.json
         let temp_v0 = tempfile::tempdir().expect("tempdir");
         let root_v0 = temp_v0.path();
@@ -732,6 +787,99 @@ mod tests {
                 root_v1.join("20250102000000_next/migration.sql"),
             ]
         );
+
+        // Mixed v0 flat + v1 nested (upgraded project)
+        let temp_mixed = tempfile::tempdir().expect("tempdir");
+        let root_mixed = temp_mixed.path();
+        write_file(&root_mixed.join("meta/_journal.json"), "{}");
+        write_file(&root_mixed.join("0000_init.sql"), "SELECT 1;");
+        write_file(&root_mixed.join("20250101_next/snapshot.json"), "{}");
+        write_file(&root_mixed.join("20250101_next/migration.sql"), "SELECT 2;");
+
+        let mixed =
+            discover_dir_migrations(root_mixed, MigrationLayout::Auto, None, no_op_validate)
+                .expect("auto drizzle mixed");
+        assert_eq!(mixed.effective_layout, MigrationLayout::Drizzle);
+        assert_eq!(
+            mixed.paths,
+            vec![
+                root_mixed.join("0000_init.sql"),
+                root_mixed.join("20250101_next/migration.sql"),
+            ]
+        );
+    }
+
+    #[test]
+    fn framework_hints_resolve_drizzle_custom_metaless_and_ambiguous_dirs() {
+        // Drizzle v1 custom-only dir (*/migration.sql without snapshot.json) + drizzle hint
+        let temp_custom = tempfile::tempdir().expect("tempdir");
+        let root_custom = temp_custom.path();
+        write_file(&root_custom.join("0000_legacy.sql"), "SELECT 1;");
+        write_file(
+            &root_custom.join("20250101_custom/migration.sql"),
+            "SELECT 2;",
+        );
+
+        let drizzle_custom = discover_dir_migrations(
+            root_custom,
+            MigrationLayout::Auto,
+            Some(FrameworkPreset::Drizzle),
+            no_op_validate,
+        )
+        .expect("drizzle hint on custom v1 dir");
+        assert_eq!(drizzle_custom.effective_layout, MigrationLayout::Drizzle);
+        assert_eq!(
+            drizzle_custom.paths,
+            vec![
+                root_custom.join("0000_legacy.sql"),
+                root_custom.join("20250101_custom/migration.sql"),
+            ]
+        );
+
+        // Drizzle v0 meta-less dir + drizzle hint
+        let temp_v0 = tempfile::tempdir().expect("tempdir");
+        let root_v0 = temp_v0.path();
+        write_file(&root_v0.join("0000_init.sql"), "SELECT 1;");
+        let drizzle_v0 = discover_dir_migrations(
+            root_v0,
+            MigrationLayout::Auto,
+            Some(FrameworkPreset::Drizzle),
+            no_op_validate,
+        )
+        .expect("drizzle hint on meta-less v0 dir");
+        assert_eq!(drizzle_v0.effective_layout, MigrationLayout::Drizzle);
+
+        // Prisma migration_lock.toml wins over stray snapshot.json when no hint is given
+        let temp_prisma = tempfile::tempdir().expect("tempdir");
+        let root_prisma = temp_prisma.path();
+        write_file(
+            &root_prisma.join("migration_lock.toml"),
+            "provider = \"postgresql\"\n",
+        );
+        write_file(
+            &root_prisma.join("20250101_init/migration.sql"),
+            "SELECT 1;",
+        );
+        write_file(&root_prisma.join("20250101_init/snapshot.json"), "{}");
+        let prisma_lock =
+            discover_dir_migrations(root_prisma, MigrationLayout::Auto, None, no_op_validate)
+                .expect("migration_lock.toml prioritizes prisma");
+        assert_eq!(prisma_lock.effective_layout, MigrationLayout::Prisma);
+
+        // Ambiguous dir with both migration.sql and up.sql honors Diesel hint
+        let temp_amb = tempfile::tempdir().expect("tempdir");
+        let root_amb = temp_amb.path();
+        write_file(&root_amb.join("01_init/migration.sql"), "SELECT 1;");
+        write_file(&root_amb.join("01_init/up.sql"), "SELECT 2;");
+        let diesel_hint = discover_dir_migrations(
+            root_amb,
+            MigrationLayout::Auto,
+            Some(FrameworkPreset::Diesel),
+            no_op_validate,
+        )
+        .expect("diesel hint tiebreaks ambiguous dir");
+        assert_eq!(diesel_hint.effective_layout, MigrationLayout::Diesel);
+        assert_eq!(diesel_hint.paths, vec![root_amb.join("01_init/up.sql")]);
     }
 
     #[test]
@@ -743,6 +891,10 @@ mod tests {
         write_file(&root.join("V1_2__one_two.sql"), "SELECT 12;");
         write_file(&root.join("sub/V1.10__one_ten.sql"), "SELECT 110;");
         write_file(&root.join("V1__init.sql"), "SELECT 1;");
+        write_file(
+            &root.join("V10000000000000000000000000000000000000001__arbitrary_precision.sql"),
+            "SELECT 999;",
+        );
         write_file(&root.join("U10__undo_tenth.sql"), "DROP TABLE tenth;");
         write_file(&root.join("B1__baseline.sql"), "SELECT 0;");
         write_file(&root.join("repeatable/R__z_views.sql"), "SELECT 99;");
@@ -760,6 +912,7 @@ mod tests {
                 root.join("sub/V1.10__one_ten.sql"),
                 root.join("V2__second.sql"),
                 root.join("V10__tenth.sql"),
+                root.join("V10000000000000000000000000000000000000001__arbitrary_precision.sql"),
                 root.join("R__a_views.sql"),
                 root.join("repeatable/R__z_views.sql"),
             ]
@@ -767,10 +920,54 @@ mod tests {
     }
 
     #[test]
-    fn supabase_and_flat_preserve_lexicographical_top_level_order() {
+    fn flyway_rejects_duplicate_versions_baseline_only_and_excessive_depth() {
+        // Numerically equivalent duplicate versions (V01 vs V1.0)
+        let temp_dup = tempfile::tempdir().expect("tempdir");
+        let root_dup = temp_dup.path();
+        write_file(&root_dup.join("V01__first.sql"), "SELECT 1;");
+        write_file(&root_dup.join("sub/V1.0__second.sql"), "SELECT 2;");
+
+        let err = discover_dir_migrations(root_dup, MigrationLayout::Flyway, None, no_op_validate)
+            .expect_err("duplicate flyway versions must error");
+        assert!(
+            err.to_string()
+                .contains("Duplicate Flyway migration version")
+        );
+
+        // Baseline-only directory errors cleanly instead of falling back to Flat
+        let temp_base = tempfile::tempdir().expect("tempdir");
+        let root_base = temp_base.path();
+        write_file(&root_base.join("B1__baseline.sql"), "SELECT 0;");
+        let err = discover_dir_migrations(root_base, MigrationLayout::Auto, None, no_op_validate)
+            .expect_err("baseline-only flyway dir must error");
+        assert!(
+            err.to_string()
+                .contains("No Flyway forward migration files")
+        );
+
+        // Excessive nesting depth exceeds MAX_RECURSION_DEPTH
+        let temp_deep = tempfile::tempdir().expect("tempdir");
+        let mut deep_path = temp_deep.path().to_path_buf();
+        for i in 0..=(MAX_RECURSION_DEPTH + 1) {
+            deep_path = deep_path.join(format!("d{i}"));
+        }
+        write_file(&deep_path.join("V1__deep.sql"), "SELECT 1;");
+        let err = discover_dir_migrations(
+            temp_deep.path(),
+            MigrationLayout::Flyway,
+            None,
+            no_op_validate,
+        )
+        .expect_err("excessive recursion depth must error");
+        assert!(err.to_string().contains("maximum depth"));
+    }
+
+    #[test]
+    fn supabase_and_flat_skip_hidden_sql_and_accept_uppercase_extension() {
         let temp = tempfile::tempdir().expect("tempdir");
         let root = temp.path();
-        write_file(&root.join("20250102000000_add_col.sql"), "SELECT 2;");
+        write_file(&root.join(".draft.sql"), "DROP TABLE oops;");
+        write_file(&root.join("20250102000000_add_col.SQL"), "SELECT 2;");
         write_file(&root.join("20250101000000_init.sql"), "SELECT 1;");
 
         let flat = discover_dir_migrations(root, MigrationLayout::Auto, None, no_op_validate)
@@ -780,7 +977,7 @@ mod tests {
             flat.paths,
             vec![
                 root.join("20250101000000_init.sql"),
-                root.join("20250102000000_add_col.sql"),
+                root.join("20250102000000_add_col.SQL"),
             ]
         );
 
@@ -811,16 +1008,57 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn nested_layouts_refuse_symlinked_subdirectories() {
+    fn layouts_refuse_symlinked_roots_subdirs_dangling_links_and_migration_files() {
         let temp = tempfile::tempdir().expect("tempdir");
-        let root = temp.path().join("migrations");
-        let outside = temp.path().join("outside");
-        fs::create_dir_all(&root).expect("mkdir root");
-        write_file(&outside.join("migration.sql"), "SELECT 1;");
-        std::os::unix::fs::symlink(&outside, root.join("20250101_link")).expect("symlink");
 
-        let err = discover_dir_migrations(&root, MigrationLayout::Prisma, None, no_op_validate)
-            .expect_err("symlinked subdir must be rejected");
+        // 1. Symlinked root directory
+        let real_root = temp.path().join("real_migrations");
+        write_file(&real_root.join("001_init.sql"), "SELECT 1;");
+        let root_link = temp.path().join("linked_migrations");
+        std::os::unix::fs::symlink(&real_root, &root_link).expect("symlink root");
+        let err = discover_dir_migrations(&root_link, MigrationLayout::Auto, None, no_op_validate)
+            .expect_err("symlinked root dir must be rejected");
         assert!(err.to_string().contains("symlink"));
+
+        // 2. Symlinked subdirectory
+        let prisma_root = temp.path().join("prisma_migrations");
+        let outside = temp.path().join("outside");
+        fs::create_dir_all(&prisma_root).expect("mkdir prisma_root");
+        write_file(&outside.join("migration.sql"), "SELECT 1;");
+        std::os::unix::fs::symlink(&outside, prisma_root.join("20250101_link")).expect("symlink");
+        let err =
+            discover_dir_migrations(&prisma_root, MigrationLayout::Prisma, None, no_op_validate)
+                .expect_err("symlinked subdir must be rejected");
+        assert!(err.to_string().contains("symlink"));
+
+        // 3. Broken/dangling symlink inside directory
+        let broken_root = temp.path().join("broken_migrations");
+        fs::create_dir_all(&broken_root).expect("mkdir broken_root");
+        std::os::unix::fs::symlink(
+            temp.path().join("does_not_exist"),
+            broken_root.join("20250101_broken"),
+        )
+        .expect("broken symlink");
+        let err =
+            discover_dir_migrations(&broken_root, MigrationLayout::Diesel, None, no_op_validate)
+                .expect_err("broken symlink must be rejected");
+        assert!(err.to_string().contains("symlink"));
+
+        // 4. Symlinked <subdir>/migration.sql is surfaced to validate_file and rejected
+        let file_link_root = temp.path().join("file_link_migrations");
+        let subdir = file_link_root.join("20250101_init");
+        fs::create_dir_all(&subdir).expect("mkdir subdir");
+        let outside_sql = temp.path().join("outside.sql");
+        write_file(&outside_sql, "SELECT 1;");
+        std::os::unix::fs::symlink(&outside_sql, subdir.join("migration.sql"))
+            .expect("symlink migration.sql");
+        let err = discover_dir_migrations(&file_link_root, MigrationLayout::Prisma, None, |path| {
+            if fs::symlink_metadata(path)?.file_type().is_symlink() {
+                anyhow::bail!("symlink file rejected");
+            }
+            Ok(())
+        })
+        .expect_err("symlinked migration.sql must be rejected by validator");
+        assert!(err.to_string().contains("symlink file rejected"));
     }
 }
