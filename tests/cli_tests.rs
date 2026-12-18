@@ -1759,3 +1759,215 @@ fn test_cli_strict_lock_timeout_and_toml_override() {
             .any(|v| v["rule_id"] == "require-lock-timeout" && v["tier"] == "Tier2")
     );
 }
+
+#[test]
+fn test_cli_lint_chain_prisma_and_diesel_layouts() {
+    // 1. Prisma layout: auto-detected from <timestamp>_<name>/migration.sql
+    let prisma_dir = tempfile::tempdir().unwrap();
+    let prisma_root = prisma_dir.path().canonicalize().unwrap();
+    fs::write(
+        prisma_root.join("migration_lock.toml"),
+        "provider = \"postgresql\"\n",
+    )
+    .unwrap();
+    let m1 = prisma_root.join("20250101000000_init");
+    let m2 = prisma_root.join("20250102000000_add_idx");
+    fs::create_dir_all(&m1).unwrap();
+    fs::create_dir_all(&m2).unwrap();
+    fs::write(
+        m1.join("migration.sql"),
+        "CREATE TABLE IF NOT EXISTS public.accounts (id BIGINT PRIMARY KEY, email TEXT);",
+    )
+    .unwrap();
+    fs::write(
+        m2.join("migration.sql"),
+        "BEGIN;\nCREATE INDEX CONCURRENTLY idx_legacy_orders_email ON public.legacy_orders (email);\nCOMMIT;",
+    )
+    .unwrap();
+
+    let mut cmd_prisma = crate::common::safe_migrate_command();
+    let assert_prisma = cmd_prisma
+        .arg("lint-chain")
+        .arg("--dir")
+        .arg(&prisma_root)
+        .arg("--no-cache")
+        .arg("--json")
+        .assert()
+        .code(2);
+    let report_prisma = parse_json_stdout(assert_prisma.get_output());
+    assert_eq!(report_prisma["verdict"], "HALT");
+    assert!(
+        report_prisma["violations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| {
+                v["rule_id"] == "concurrent-in-transaction"
+                    && v["location"]["file"]
+                        .as_str()
+                        .is_some_and(|f| f.ends_with("20250102000000_add_idx/migration.sql"))
+            })
+    );
+    let stderr_prisma = String::from_utf8_lossy(&assert_prisma.get_output().stderr);
+    assert!(
+        stderr_prisma.contains("(layout: prisma)"),
+        "expected prisma layout in stderr, got: {stderr_prisma}"
+    );
+
+    // 2. Diesel layout: collects only up.sql and ignores destructive down.sql
+    let diesel_dir = tempfile::tempdir().unwrap();
+    let diesel_root = diesel_dir.path().canonicalize().unwrap();
+    let d1 = diesel_root.join("2025-01-01-000001_init");
+    let d2 = diesel_root.join("2025-01-02-000001_add_note");
+    fs::create_dir_all(&d1).unwrap();
+    fs::create_dir_all(&d2).unwrap();
+    fs::write(
+        d1.join("up.sql"),
+        "SET lock_timeout = '2s';\nSET statement_timeout = '5s';\nCREATE TABLE IF NOT EXISTS public.items (id BIGINT PRIMARY KEY);",
+    )
+    .unwrap();
+    // Destructive down.sql must NOT be linted (would trigger drop-table Tier1 HALT).
+    fs::write(d1.join("down.sql"), "DROP TABLE public.legacy_items;").unwrap();
+    fs::write(
+        d2.join("up.sql"),
+        "SET lock_timeout = '2s';\nSET statement_timeout = '5s';\nALTER TABLE public.items ADD COLUMN IF NOT EXISTS note TEXT;",
+    )
+    .unwrap();
+    fs::write(
+        d2.join("down.sql"),
+        "ALTER TABLE public.legacy_items DROP COLUMN note;",
+    )
+    .unwrap();
+
+    let mut cmd_diesel = crate::common::safe_migrate_command();
+    let assert_diesel = cmd_diesel
+        .arg("lint-chain")
+        .arg("--dir")
+        .arg(&diesel_root)
+        .arg("--no-cache")
+        .arg("--json")
+        .assert()
+        .success();
+    let report_diesel = parse_json_stdout(assert_diesel.get_output());
+    assert!(
+        report_diesel["violations"].as_array().unwrap().is_empty(),
+        "down.sql should be excluded from Diesel lint-chain: {report_diesel}"
+    );
+    let stderr_diesel = String::from_utf8_lossy(&assert_diesel.get_output().stderr);
+    assert!(
+        stderr_diesel.contains("(layout: diesel)"),
+        "expected diesel layout in stderr, got: {stderr_diesel}"
+    );
+}
+
+#[test]
+fn test_cli_lint_chain_drizzle_supabase_and_flyway_layouts() {
+    // 1. Drizzle v0 layout: ignores meta/ directory
+    let drizzle_dir = tempfile::tempdir().unwrap();
+    let drizzle_root = drizzle_dir.path().canonicalize().unwrap();
+    let meta = drizzle_root.join("meta");
+    fs::create_dir_all(&meta).unwrap();
+    fs::write(meta.join("_journal.json"), "{}").unwrap();
+    fs::write(meta.join("bad.sql"), "DROP TABLE public.prod_users;").unwrap();
+    fs::write(
+        drizzle_root.join("0000_init.sql"),
+        "SET lock_timeout = '2s';\nSET statement_timeout = '5s';\nCREATE TABLE IF NOT EXISTS public.notes (id BIGINT PRIMARY KEY);",
+    )
+    .unwrap();
+
+    let mut cmd_drizzle = crate::common::safe_migrate_command();
+    let assert_drizzle = cmd_drizzle
+        .arg("lint-chain")
+        .arg("--dir")
+        .arg(&drizzle_root)
+        .arg("--no-cache")
+        .arg("--json")
+        .assert()
+        .success();
+    let report_drizzle = parse_json_stdout(assert_drizzle.get_output());
+    assert!(
+        report_drizzle["violations"].as_array().unwrap().is_empty(),
+        "meta/bad.sql should be excluded from Drizzle lint-chain: {report_drizzle}"
+    );
+    let stderr_drizzle = String::from_utf8_lossy(&assert_drizzle.get_output().stderr);
+    assert!(
+        stderr_drizzle.contains("(layout: drizzle)"),
+        "expected drizzle layout in stderr, got: {stderr_drizzle}"
+    );
+
+    // 2. Supabase explicit layout
+    let supa_dir = tempfile::tempdir().unwrap();
+    let supa_root = supa_dir.path().canonicalize().unwrap();
+    fs::write(
+        supa_root.join("20250101000000_init.sql"),
+        "SET lock_timeout = '2s';\nSET statement_timeout = '5s';\nCREATE TABLE IF NOT EXISTS public.profiles (id BIGINT PRIMARY KEY);",
+    )
+    .unwrap();
+    let mut cmd_supa = crate::common::safe_migrate_command();
+    let assert_supa = cmd_supa
+        .arg("lint-chain")
+        .arg("--dir")
+        .arg(&supa_root)
+        .arg("--layout")
+        .arg("supabase")
+        .arg("--no-cache")
+        .arg("--json")
+        .assert()
+        .success();
+    let report_supa = parse_json_stdout(assert_supa.get_output());
+    assert!(report_supa["violations"].as_array().unwrap().is_empty());
+    let stderr_supa = String::from_utf8_lossy(&assert_supa.get_output().stderr);
+    assert!(
+        stderr_supa.contains("(layout: supabase)"),
+        "expected supabase layout in stderr, got: {stderr_supa}"
+    );
+
+    // 3. Flyway layout: recursive V*__*.sql numeric ordering, R__*.sql last, U*__*.sql excluded
+    let flyway_dir = tempfile::tempdir().unwrap();
+    let flyway_root = flyway_dir.path().canonicalize().unwrap();
+    let sub = flyway_root.join("repeatable");
+    fs::create_dir_all(&sub).unwrap();
+    // V2 creates the table, V10 alters it (numeric order V2 < V10, unlike lexicographical "V10" < "V2")
+    fs::write(
+        flyway_root.join("V2__create_events.sql"),
+        "SET lock_timeout = '2s';\nSET statement_timeout = '5s';\nCREATE TABLE IF NOT EXISTS public.events (id BIGINT PRIMARY KEY);",
+    )
+    .unwrap();
+    fs::write(
+        flyway_root.join("V10__add_payload.sql"),
+        "SET lock_timeout = '2s';\nSET statement_timeout = '5s';\nALTER TABLE public.events ADD COLUMN IF NOT EXISTS payload JSONB;",
+    )
+    .unwrap();
+    // Undo migration must be excluded (would trigger Tier 1 HALT if linted).
+    fs::write(
+        flyway_root.join("U10__undo_payload.sql"),
+        "DROP TABLE public.legacy_events;",
+    )
+    .unwrap();
+    // Repeatable migration runs after V10 and references payload added in V10.
+    fs::write(
+        sub.join("R__events_view.sql"),
+        "SET lock_timeout = '2s';\nSET statement_timeout = '5s';\nCREATE OR REPLACE VIEW public.v_events AS SELECT id, payload FROM public.events;",
+    )
+    .unwrap();
+
+    let mut cmd_flyway = crate::common::safe_migrate_command();
+    let assert_flyway = cmd_flyway
+        .arg("lint-chain")
+        .arg("--dir")
+        .arg(&flyway_root)
+        .arg("--no-cache")
+        .arg("--json")
+        .assert()
+        .success();
+    let report_flyway = parse_json_stdout(assert_flyway.get_output());
+    assert!(
+        report_flyway["violations"].as_array().unwrap().is_empty(),
+        "expected clean Flyway chain with U10 excluded and V2 -> V10 -> R__ order: {report_flyway}"
+    );
+    let stderr_flyway = String::from_utf8_lossy(&assert_flyway.get_output().stderr);
+    assert!(
+        stderr_flyway.contains("(layout: flyway)"),
+        "expected flyway layout in stderr, got: {stderr_flyway}"
+    );
+}
