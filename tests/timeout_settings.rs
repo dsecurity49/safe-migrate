@@ -363,3 +363,117 @@ fn timeout_finding_reports_an_unknown_subject_when_there_is_none() {
     assert_eq!(timeout.object_kind, ObjectKind::Unknown);
     assert_eq!(timeout.object_name, "unknown statement");
 }
+
+#[test]
+fn strict_lock_timeout_escalates_access_exclusive_ddl_to_tier1_only() {
+    use safe_migrate::_internal::report::violations::ViolationTier;
+
+    // Default config keeps require-lock-timeout at Tier 2 even on ACCESS EXCLUSIVE DDL.
+    let mut default_state = AnalysisState::with_baseline(crate::common::synced_cache(), false);
+    let default_findings = SafeMigrateEngine::new(Config::default())
+        .analyze("ALTER TABLE users ADD COLUMN bio text;", &mut default_state)
+        .unwrap();
+    let default_timeout = default_findings
+        .iter()
+        .find(|v| v.rule_id == "require-lock-timeout")
+        .expect("require-lock-timeout must fire");
+    assert_eq!(default_timeout.tier, ViolationTier::Tier2);
+
+    // Opt-in strict_lock_timeout escalates ACCESS EXCLUSIVE DDL to Tier 1.
+    let strict_engine = SafeMigrateEngine::new(Config::default().with_strict_lock_timeout(true));
+    for sql in [
+        "ALTER TABLE users ADD COLUMN bio text;",
+        "DROP TABLE users;",
+        "TRUNCATE TABLE users;",
+        "VACUUM FULL users;",
+    ] {
+        let mut state = AnalysisState::with_baseline(crate::common::synced_cache(), false);
+        let findings = strict_engine.analyze(sql, &mut state).unwrap();
+        let timeout = findings
+            .iter()
+            .find(|v| v.rule_id == "require-lock-timeout")
+            .unwrap_or_else(|| panic!("expected require-lock-timeout for `{sql}`"));
+        assert_eq!(
+            timeout.tier,
+            ViolationTier::Tier1,
+            "expected Tier 1 escalation for `{sql}`, got {timeout:?}"
+        );
+        assert!(timeout.reason.contains("strict_lock_timeout"));
+    }
+
+    // Non-ACCESS EXCLUSIVE statements remain Tier 2 even under strict_lock_timeout.
+    for sql in [
+        "CREATE INDEX idx_users_bio ON users (bio);",
+        "CREATE INDEX CONCURRENTLY idx_users_bio ON users (bio);",
+        "CREATE TABLE fresh_table (id bigint);",
+        "COMMENT ON SCHEMA public IS 'non-table lock';",
+    ] {
+        let mut state = AnalysisState::with_baseline(crate::common::synced_cache(), false);
+        let findings = strict_engine.analyze(sql, &mut state).unwrap();
+        for timeout in findings
+            .iter()
+            .filter(|v| v.rule_id == "require-lock-timeout")
+        {
+            assert_eq!(
+                timeout.tier,
+                ViolationTier::Tier2,
+                "non-ACCESS EXCLUSIVE `{sql}` must stay Tier 2, got {timeout:?}"
+            );
+        }
+    }
+
+    // Setting a valid lock_timeout satisfies strict_lock_timeout.
+    let mut bounded_state = AnalysisState::with_baseline(crate::common::synced_cache(), false);
+    let bounded = strict_engine
+        .analyze(
+            "SET lock_timeout = '2s'; ALTER TABLE users ADD COLUMN bio text;",
+            &mut bounded_state,
+        )
+        .unwrap();
+    assert!(
+        !bounded.iter().any(|v| v.rule_id == "require-lock-timeout"),
+        "bounded lock_timeout must satisfy strict_lock_timeout"
+    );
+}
+
+#[test]
+fn strict_lock_timeout_does_not_escalate_temp_table_and_survives_prior_tier2_dedup() {
+    use safe_migrate::_internal::report::violations::ViolationTier;
+
+    let strict_engine = SafeMigrateEngine::new(Config::default().with_strict_lock_timeout(true));
+
+    // Session-local TEMP table ACCESS EXCLUSIVE cannot block other sessions.
+    let mut temp_state = AnalysisState::new(cache_with_timeouts(0, 0));
+    let temp_findings = strict_engine
+        .analyze(
+            "CREATE TEMP TABLE scratch (id int); ALTER TABLE scratch ADD COLUMN note text;",
+            &mut temp_state,
+        )
+        .unwrap();
+    for timeout in temp_findings
+        .iter()
+        .filter(|v| v.rule_id == "require-lock-timeout")
+    {
+        assert_eq!(
+            timeout.tier,
+            ViolationTier::Tier2,
+            "TEMP table ALTER must not escalate to Tier 1"
+        );
+    }
+
+    // A prior non-ACCESS EXCLUSIVE Tier 2 finding must not deduplicate away a
+    // subsequent ACCESS EXCLUSIVE Tier 1 escalation in the same migration.
+    let mut mixed_state = AnalysisState::with_baseline(crate::common::synced_cache(), false);
+    let mixed_findings = strict_engine
+        .analyze(
+            "CREATE INDEX idx_users_a ON users (a); ALTER TABLE users ADD COLUMN b text;",
+            &mut mixed_state,
+        )
+        .unwrap();
+    assert!(
+        mixed_findings
+            .iter()
+            .any(|v| v.rule_id == "require-lock-timeout" && v.tier == ViolationTier::Tier1),
+        "later ACCESS EXCLUSIVE DDL must still emit Tier 1 require-lock-timeout: {mixed_findings:?}"
+    );
+}

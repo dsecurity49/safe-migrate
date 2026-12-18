@@ -38,7 +38,7 @@
 
 pub(crate) mod config;
 
-pub use config::{Config, RuleConfig};
+pub use config::{Config, FrameworkPreset, RuleConfig};
 
 /// Current schema version emitted by [`AnalysisOutcome::json`].
 pub const REPORT_SCHEMA_VERSION: u32 = InternalReporter::JSON_SCHEMA_VERSION;

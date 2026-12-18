@@ -172,6 +172,7 @@ pub(crate) enum Mutation {
     /// the object the statement acts on, absent when it has no single one.
     CheckTimeouts {
         subject: Option<(crate::_internal::report::violations::ObjectKind, String)>,
+        acquires_access_exclusive: bool,
     },
     Sleep {
         function: String,

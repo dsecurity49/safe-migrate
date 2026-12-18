@@ -232,6 +232,7 @@ fn public_api_values_remain_send_and_sync() {
     assert_send_sync::<api::Error>();
     assert_send_sync::<api::DatabaseUrl>();
     assert_send_sync::<api::CacheKey>();
+    assert_send_sync::<api::FrameworkPreset>();
 }
 
 #[test]
@@ -336,4 +337,58 @@ fn unsafe_conservative_defaults_are_rejected_at_the_api_boundary() {
             "unsupported assumed PostgreSQL version {unsupported} was accepted"
         );
     }
+}
+
+#[test]
+fn public_api_framework_preset_and_strict_lock_timeout_control_verdicts() {
+    let prisma = api::Config::default().with_framework(api::FrameworkPreset::Prisma);
+    assert_eq!(prisma.framework(), Some(api::FrameworkPreset::Prisma));
+    assert!(prisma.assume_in_transaction());
+
+    let concurrent_outcome = api::analyze(
+        &prisma,
+        "20260101_add_idx.sql",
+        "CREATE INDEX CONCURRENTLY idx_users_email ON users (email);",
+        &api::Baseline::unavailable(),
+    )
+    .unwrap();
+    assert_eq!(concurrent_outcome.verdict(), api::Verdict::Halt);
+    assert!(
+        concurrent_outcome
+            .findings()
+            .iter()
+            .any(|f| f.rule_id == "concurrent-in-transaction" && f.tier == api::Tier::Tier1)
+    );
+
+    let strict = api::Config::default().with_strict_lock_timeout(true);
+    assert!(strict.strict_lock_timeout());
+    let alter_outcome = api::analyze(
+        &strict,
+        "20260102_alter_users.sql",
+        "ALTER TABLE users ADD COLUMN nickname text;",
+        &api::Baseline::unavailable(),
+    )
+    .unwrap();
+    assert_eq!(alter_outcome.verdict(), api::Verdict::Halt);
+    assert!(
+        alter_outcome
+            .findings()
+            .iter()
+            .any(|f| f.rule_id == "require-lock-timeout" && f.tier == api::Tier::Tier1)
+    );
+
+    let create_table_outcome = api::analyze(
+        &strict,
+        "20260103_create_events.sql",
+        "CREATE TABLE IF NOT EXISTS events (id bigint);",
+        &api::Baseline::unavailable(),
+    )
+    .unwrap();
+    assert_eq!(create_table_outcome.verdict(), api::Verdict::Safe);
+    assert!(
+        !create_table_outcome
+            .findings()
+            .iter()
+            .any(|f| f.rule_id == "require-lock-timeout" && f.tier == api::Tier::Tier1)
+    );
 }

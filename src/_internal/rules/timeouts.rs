@@ -15,6 +15,7 @@ impl RequireLockTimeoutRule {
         match context.mutation() {
             Mutation::CheckTimeouts {
                 subject: Some(subject),
+                ..
             } => subject.clone(),
             _ => (ObjectKind::Unknown, "unknown statement".to_string()),
         }
@@ -52,8 +53,16 @@ impl Rule for RequireLockTimeoutRule {
             return Vec::new();
         }
         let subject = Self::subject(context);
+        let acquires_access_exclusive = matches!(
+            context.mutation(),
+            Mutation::CheckTimeouts {
+                acquires_access_exclusive: true,
+                ..
+            }
+        );
+        let escalated = context.config().strict_lock_timeout() && acquires_access_exclusive;
 
-        let reason = match context.state().effective_lock_timeout() {
+        let mut reason = match context.state().effective_lock_timeout() {
             None => "No lock_timeout is known from SQL or a synchronized cache.".to_string(),
             Some(0) => "lock_timeout is disabled (0).".to_string(),
             Some(lock_timeout) => match context.state().effective_statement_timeout() {
@@ -67,6 +76,24 @@ impl Rule for RequireLockTimeoutRule {
                 _ => return Vec::new(),
             },
         };
+        if escalated {
+            reason.push_str(
+                " Escalated to Tier 1 by strict_lock_timeout because this statement acquires ACCESS EXCLUSIVE.",
+            );
+        }
+
+        let tier = if escalated {
+            ViolationTier::Tier1
+        } else {
+            self.default_tier()
+        };
+        // Keep escalated Tier 1 findings distinct from earlier Tier 2 timeout
+        // findings on non-ACCESS EXCLUSIVE statements in the same migration.
+        let dedup_key = if escalated {
+            format!("{}:tier1", self.id())
+        } else {
+            self.id().to_string()
+        };
 
         vec![Violation {
             source_range: None,
@@ -74,10 +101,10 @@ impl Rule for RequireLockTimeoutRule {
 
             object_kind: subject.0,
             object_name: subject.1,
-            tier: self.default_tier(),
+            tier,
             reason,
             recipe: self.recipe(),
-            dedup_key: Some(self.id().to_string()),
+            dedup_key: Some(dedup_key),
             sql: None,
         }]
     }
@@ -90,6 +117,7 @@ impl RequireStatementTimeoutRule {
         match context.mutation() {
             Mutation::CheckTimeouts {
                 subject: Some(subject),
+                ..
             } => subject.clone(),
             _ => (ObjectKind::Unknown, "unknown statement".to_string()),
         }

@@ -7,6 +7,122 @@ use std::path::Path;
 
 use super::Error;
 
+/// Migration framework preset controlling default execution assumptions
+/// (such as whether each migration file runs inside an implicit transaction).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+#[non_exhaustive]
+pub enum FrameworkPreset {
+    /// Prisma Migrate (multi-statement PostgreSQL migrations execute in an implicit transaction block).
+    Prisma,
+    /// Drizzle ORM / Drizzle Kit (wraps PostgreSQL migrations in a transaction by default).
+    Drizzle,
+    /// Flyway (`executeInTransaction = true` by default on PostgreSQL).
+    Flyway,
+    /// Liquibase (`runInTransaction = true` by default on PostgreSQL).
+    Liquibase,
+    /// Diesel (`run_in_transaction = true` by default).
+    Diesel,
+    /// SQLx (`sqlx migrate` runs each migration in a transaction by default).
+    Sqlx,
+    /// Pressly Goose (runs each migration in a transaction by default).
+    Goose,
+    /// Alembic (uses transactional DDL by default on PostgreSQL).
+    Alembic,
+    /// Ruby on Rails ActiveRecord (wraps migrations in a transaction by default).
+    Rails,
+    /// Supabase CLI (runs each migration file in its own transaction by default).
+    Supabase,
+    /// golang-migrate (does not wrap migrations in an explicit transaction by default).
+    GolangMigrate,
+}
+
+impl FrameworkPreset {
+    /// Every supported framework preset in canonical order.
+    pub const ALL: &'static [Self] = &[
+        Self::Prisma,
+        Self::Drizzle,
+        Self::Flyway,
+        Self::Liquibase,
+        Self::Diesel,
+        Self::Sqlx,
+        Self::Goose,
+        Self::Alembic,
+        Self::Rails,
+        Self::Supabase,
+        Self::GolangMigrate,
+    ];
+
+    /// Return the canonical kebab-case preset identifier used in TOML and CLI flags.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Prisma => "prisma",
+            Self::Drizzle => "drizzle",
+            Self::Flyway => "flyway",
+            Self::Liquibase => "liquibase",
+            Self::Diesel => "diesel",
+            Self::Sqlx => "sqlx",
+            Self::Goose => "goose",
+            Self::Alembic => "alembic",
+            Self::Rails => "rails",
+            Self::Supabase => "supabase",
+            Self::GolangMigrate => "golang-migrate",
+        }
+    }
+
+    /// Return whether this framework runs migration files inside an implicit
+    /// transaction block by default on PostgreSQL.
+    pub fn assumes_in_transaction(self) -> bool {
+        match self {
+            Self::Prisma
+            | Self::Drizzle
+            | Self::Flyway
+            | Self::Liquibase
+            | Self::Diesel
+            | Self::Sqlx
+            | Self::Goose
+            | Self::Alembic
+            | Self::Rails
+            | Self::Supabase => true,
+            Self::GolangMigrate => false,
+        }
+    }
+}
+
+impl std::fmt::Display for FrameworkPreset {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl std::str::FromStr for FrameworkPreset {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "prisma" => Ok(Self::Prisma),
+            "drizzle" => Ok(Self::Drizzle),
+            "flyway" => Ok(Self::Flyway),
+            "liquibase" => Ok(Self::Liquibase),
+            "diesel" => Ok(Self::Diesel),
+            "sqlx" => Ok(Self::Sqlx),
+            "goose" => Ok(Self::Goose),
+            "alembic" => Ok(Self::Alembic),
+            "rails" => Ok(Self::Rails),
+            "supabase" => Ok(Self::Supabase),
+            "golang-migrate" => Ok(Self::GolangMigrate),
+            _ => Err(format!(
+                "unknown framework preset '{s}'; valid presets: {}",
+                Self::ALL
+                    .iter()
+                    .map(|preset| preset.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )),
+        }
+    }
+}
+
 /// Per-rule configuration accepted by `safe-migrate.toml`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
@@ -67,7 +183,11 @@ pub struct Config {
     pub(crate) auto_sync: bool,
     pub(crate) cache_encryption: bool,
     pub(crate) allow_inline_suppressions: bool,
-    pub(crate) assume_in_transaction: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) framework: Option<FrameworkPreset>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) assume_in_transaction: Option<bool>,
+    pub(crate) strict_lock_timeout: bool,
     pub(crate) rules: BTreeMap<String, RuleConfig>,
     pub(crate) assume_pg_version: Option<u32>,
     /// The database the migrations are applied to. Analysis runs offline, so
@@ -90,7 +210,9 @@ impl Default for Config {
             auto_sync: false,
             cache_encryption: false,
             allow_inline_suppressions: false,
-            assume_in_transaction: false,
+            framework: None,
+            assume_in_transaction: None,
+            strict_lock_timeout: false,
             assume_pg_version: None,
             target_database: None,
             disabled_rules: BTreeSet::new(),
@@ -253,16 +375,57 @@ impl Config {
         self
     }
 
-    /// Return whether each migration file is assumed to execute inside an
-    /// implicit transaction block (for runners like Flyway, Liquibase, Goose,
-    /// or ActiveRecord).
-    pub fn assume_in_transaction(&self) -> bool {
-        self.assume_in_transaction
+    /// Return the configured migration framework preset, if any.
+    pub fn framework(&self) -> Option<FrameworkPreset> {
+        self.framework
     }
 
-    /// Assume each migration file runs inside an implicit transaction block.
+    /// Configure a migration framework preset for default execution assumptions.
+    ///
+    /// Explicit `assume_in_transaction` settings (from TOML, CLI flags, or
+    /// [`Self::with_assume_in_transaction`]) always take precedence over the
+    /// framework preset default.
+    pub fn with_framework(mut self, framework: FrameworkPreset) -> Self {
+        self.framework = Some(framework);
+        self
+    }
+
+    /// Clear any configured migration framework preset.
+    pub fn without_framework(mut self) -> Self {
+        self.framework = None;
+        self
+    }
+
+    /// Return whether each migration file is assumed to execute inside an
+    /// implicit transaction block (for runners like Prisma, Drizzle, Flyway,
+    /// Liquibase, Goose, Diesel, SQLx, Alembic, Supabase, or ActiveRecord).
+    ///
+    /// Explicit `assume_in_transaction` settings override the configured
+    /// [`FrameworkPreset`].
+    pub fn assume_in_transaction(&self) -> bool {
+        self.assume_in_transaction
+            .or_else(|| self.framework.map(FrameworkPreset::assumes_in_transaction))
+            .unwrap_or(false)
+    }
+
+    /// Explicitly set whether each migration file runs inside an implicit
+    /// transaction block, overriding any [`FrameworkPreset`] default.
     pub fn with_assume_in_transaction(mut self, enabled: bool) -> Self {
-        self.assume_in_transaction = enabled;
+        self.assume_in_transaction = Some(enabled);
+        self
+    }
+
+    /// Return whether missing or ineffective `lock_timeout` on `ACCESS EXCLUSIVE`
+    /// DDL escalates `require-lock-timeout` from Tier 2 to Tier 1 (blocking).
+    pub fn strict_lock_timeout(&self) -> bool {
+        self.strict_lock_timeout
+    }
+
+    /// Opt in to escalating `require-lock-timeout` to Tier 1 (blocking) when a
+    /// statement acquires an `ACCESS EXCLUSIVE` lock without an effective
+    /// `lock_timeout`.
+    pub fn with_strict_lock_timeout(mut self, enabled: bool) -> Self {
+        self.strict_lock_timeout = enabled;
         self
     }
 
@@ -533,5 +696,91 @@ mod tests {
                 .to_string();
         assert!(per_rule.contains("unknown field `tier1_threshold_row`"));
         assert!(per_rule.contains("tier1_threshold_rows"));
+    }
+
+    #[test]
+    fn framework_presets_infer_transaction_defaults_and_honor_explicit_override() {
+        for preset in FrameworkPreset::ALL {
+            let parsed: FrameworkPreset = preset.as_str().parse().expect("round-trip preset name");
+            assert_eq!(parsed, *preset);
+            assert_eq!(preset.to_string(), preset.as_str());
+
+            let cfg: Config = toml::from_str(&format!(r#"framework = "{}""#, preset.as_str()))
+                .expect("framework preset must deserialize from TOML");
+            assert_eq!(cfg.framework(), Some(*preset));
+            assert_eq!(cfg.assume_in_transaction(), preset.assumes_in_transaction());
+        }
+
+        assert!(FrameworkPreset::Prisma.assumes_in_transaction());
+        assert!(FrameworkPreset::Drizzle.assumes_in_transaction());
+        assert!(FrameworkPreset::Flyway.assumes_in_transaction());
+        assert!(FrameworkPreset::Liquibase.assumes_in_transaction());
+        assert!(FrameworkPreset::Diesel.assumes_in_transaction());
+        assert!(FrameworkPreset::Sqlx.assumes_in_transaction());
+        assert!(FrameworkPreset::Goose.assumes_in_transaction());
+        assert!(FrameworkPreset::Alembic.assumes_in_transaction());
+        assert!(FrameworkPreset::Rails.assumes_in_transaction());
+        assert!(FrameworkPreset::Supabase.assumes_in_transaction());
+        assert!(!FrameworkPreset::GolangMigrate.assumes_in_transaction());
+
+        // Explicit assume_in_transaction in TOML overrides the framework preset.
+        let prisma_no_tx: Config = toml::from_str(
+            r#"
+            framework = "prisma"
+            assume_in_transaction = false
+            "#,
+        )
+        .expect("explicit false overrides prisma preset");
+        assert_eq!(prisma_no_tx.framework(), Some(FrameworkPreset::Prisma));
+        assert!(!prisma_no_tx.assume_in_transaction());
+
+        let golang_with_tx: Config = toml::from_str(
+            r#"
+            framework = "golang-migrate"
+            assume_in_transaction = true
+            "#,
+        )
+        .expect("explicit true overrides golang-migrate preset");
+        assert_eq!(
+            golang_with_tx.framework(),
+            Some(FrameworkPreset::GolangMigrate)
+        );
+        assert!(golang_with_tx.assume_in_transaction());
+
+        // Builder precedence matches TOML precedence regardless of call order.
+        let overridden_builder = Config::default()
+            .with_assume_in_transaction(false)
+            .with_framework(FrameworkPreset::Flyway);
+        assert!(!overridden_builder.assume_in_transaction());
+
+        let cleared = Config::default()
+            .with_framework(FrameworkPreset::Drizzle)
+            .without_framework();
+        assert_eq!(cleared.framework(), None);
+        assert!(!cleared.assume_in_transaction());
+    }
+
+    #[test]
+    fn unknown_framework_preset_is_rejected() {
+        let toml_err = toml::from_str::<Config>(r#"framework = "unknown-runner""#)
+            .expect_err("unknown framework preset must fail TOML parsing")
+            .to_string();
+        assert!(toml_err.contains("unknown variant `unknown-runner`"));
+
+        let str_err = "unknown-runner"
+            .parse::<FrameworkPreset>()
+            .expect_err("unknown framework preset must fail FromStr");
+        assert!(str_err.contains("unknown framework preset 'unknown-runner'"));
+        assert!(str_err.contains("prisma"));
+        assert!(str_err.contains("golang-migrate"));
+    }
+
+    #[test]
+    fn strict_lock_timeout_defaults_false_and_loads_from_toml() {
+        assert!(!Config::default().strict_lock_timeout());
+        let cfg: Config = toml::from_str("strict_lock_timeout = true")
+            .expect("strict_lock_timeout must deserialize from TOML");
+        assert!(cfg.strict_lock_timeout());
+        assert!(!cfg.with_strict_lock_timeout(false).strict_lock_timeout());
     }
 }

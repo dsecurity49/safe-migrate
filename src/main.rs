@@ -3,7 +3,8 @@
 use anyhow::{Context, Result, anyhow};
 use clap::{Parser, Subcommand};
 use safe_migrate::api::{
-    self, AnalysisOutcome, AutoSyncStatus, Baseline, BaselineInspection, Config, Migration, Rule,
+    self, AnalysisOutcome, AutoSyncStatus, Baseline, BaselineInspection, Config, FrameworkPreset,
+    Migration, Rule,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -110,13 +111,25 @@ enum Commands {
         #[arg(long)]
         no_auto_sync: bool,
 
+        /// Migration framework preset for default transaction assumptions (e.g. prisma, drizzle, flyway, diesel, sqlx, goose, alembic, rails, liquibase, supabase, golang-migrate)
+        #[arg(long)]
+        framework: Option<FrameworkPreset>,
+
         /// Assume the migration executes inside an implicit transaction block
         #[arg(long, conflicts_with = "no_assume_in_transaction")]
         assume_in_transaction: bool,
 
-        /// Disable implicit transaction block assumption (overrides assume_in_transaction = true in TOML)
+        /// Disable implicit transaction block assumption (overrides framework preset and assume_in_transaction = true in TOML)
         #[arg(long, conflicts_with = "assume_in_transaction")]
         no_assume_in_transaction: bool,
+
+        /// Escalate missing lock_timeout on ACCESS EXCLUSIVE DDL to Tier 1 (blocking)
+        #[arg(long, conflicts_with = "no_strict_lock_timeout")]
+        strict_lock_timeout: bool,
+
+        /// Disable strict lock_timeout escalation (overrides strict_lock_timeout = true in TOML)
+        #[arg(long, conflicts_with = "strict_lock_timeout")]
+        no_strict_lock_timeout: bool,
 
         /// Assume a specific PostgreSQL version number (e.g. 160000 for PG 16)
         #[arg(long)]
@@ -180,13 +193,25 @@ enum Commands {
         #[arg(long)]
         no_auto_sync: bool,
 
+        /// Migration framework preset for default transaction assumptions (e.g. prisma, drizzle, flyway, diesel, sqlx, goose, alembic, rails, liquibase, supabase, golang-migrate)
+        #[arg(long)]
+        framework: Option<FrameworkPreset>,
+
         /// Assume each migration file executes inside an implicit transaction block
         #[arg(long, conflicts_with = "no_assume_in_transaction")]
         assume_in_transaction: bool,
 
-        /// Disable implicit transaction block assumption (overrides assume_in_transaction = true in TOML)
+        /// Disable implicit transaction block assumption (overrides framework preset and assume_in_transaction = true in TOML)
         #[arg(long, conflicts_with = "assume_in_transaction")]
         no_assume_in_transaction: bool,
+
+        /// Escalate missing lock_timeout on ACCESS EXCLUSIVE DDL to Tier 1 (blocking)
+        #[arg(long, conflicts_with = "no_strict_lock_timeout")]
+        strict_lock_timeout: bool,
+
+        /// Disable strict lock_timeout escalation (overrides strict_lock_timeout = true in TOML)
+        #[arg(long, conflicts_with = "strict_lock_timeout")]
+        no_strict_lock_timeout: bool,
 
         /// Assume a specific PostgreSQL version number (e.g. 160000 for PG 16)
         #[arg(long)]
@@ -318,8 +343,11 @@ fn run() -> Result<()> {
             no_cache,
             encrypted_cache,
             no_auto_sync,
+            framework,
             assume_in_transaction,
             no_assume_in_transaction,
+            strict_lock_timeout,
+            no_strict_lock_timeout,
             assume_pg_version,
             target_database,
             json,
@@ -333,8 +361,11 @@ fn run() -> Result<()> {
             no_cache,
             encrypted_cache,
             no_auto_sync,
+            framework,
             assume_in_transaction,
             no_assume_in_transaction,
+            strict_lock_timeout,
+            no_strict_lock_timeout,
             assume_pg_version,
             target_database.as_deref(),
             OutputMode::from_flags(json, markdown, interactive, report_dir),
@@ -349,8 +380,11 @@ fn run() -> Result<()> {
             no_cache,
             encrypted_cache,
             no_auto_sync,
+            framework,
             assume_in_transaction,
             no_assume_in_transaction,
+            strict_lock_timeout,
+            no_strict_lock_timeout,
             assume_pg_version,
             target_database,
             json,
@@ -366,8 +400,11 @@ fn run() -> Result<()> {
             no_cache,
             encrypted_cache,
             no_auto_sync,
+            framework,
             assume_in_transaction,
             no_assume_in_transaction,
+            strict_lock_timeout,
+            no_strict_lock_timeout,
             assume_pg_version,
             target_database.as_deref(),
             OutputMode::from_flags(json, markdown, interactive, report_dir),
@@ -513,8 +550,11 @@ fn run_lint(
     no_cache: bool,
     encrypted_cache: bool,
     no_auto_sync: bool,
+    framework: Option<FrameworkPreset>,
     assume_in_transaction: bool,
     no_assume_in_transaction: bool,
+    strict_lock_timeout: bool,
+    no_strict_lock_timeout: bool,
     assume_pg_version: Option<u32>,
     target_database: Option<&str>,
     output_mode: OutputMode,
@@ -527,10 +567,18 @@ fn run_lint(
     if encrypted_cache {
         config = config.with_cache_encryption(true);
     }
+    if let Some(framework) = framework {
+        config = config.with_framework(framework);
+    }
     if assume_in_transaction {
         config = config.with_assume_in_transaction(true);
     } else if no_assume_in_transaction {
         config = config.with_assume_in_transaction(false);
+    }
+    if strict_lock_timeout {
+        config = config.with_strict_lock_timeout(true);
+    } else if no_strict_lock_timeout {
+        config = config.with_strict_lock_timeout(false);
     }
     if let Some(version) = assume_pg_version {
         config = config.with_assumed_postgres_version(version);
@@ -701,8 +749,11 @@ fn run_lint_chain(
     no_cache: bool,
     encrypted_cache: bool,
     no_auto_sync: bool,
+    framework: Option<FrameworkPreset>,
     assume_in_transaction: bool,
     no_assume_in_transaction: bool,
+    strict_lock_timeout: bool,
+    no_strict_lock_timeout: bool,
     assume_pg_version: Option<u32>,
     target_database: Option<&str>,
     output_mode: OutputMode,
@@ -722,10 +773,18 @@ fn run_lint_chain(
     if encrypted_cache {
         config = config.with_cache_encryption(true);
     }
+    if let Some(framework) = framework {
+        config = config.with_framework(framework);
+    }
     if assume_in_transaction {
         config = config.with_assume_in_transaction(true);
     } else if no_assume_in_transaction {
         config = config.with_assume_in_transaction(false);
+    }
+    if strict_lock_timeout {
+        config = config.with_strict_lock_timeout(true);
+    } else if no_strict_lock_timeout {
+        config = config.with_strict_lock_timeout(false);
     }
     if let Some(version) = assume_pg_version {
         config = config.with_assumed_postgres_version(version);

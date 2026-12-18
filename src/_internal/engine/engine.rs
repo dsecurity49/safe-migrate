@@ -936,7 +936,10 @@ impl SafeMigrateEngine {
                                     stmt_muts.push(m);
                                 }
                                 if squawk_linter::analyze::possibly_slow_stmt(&inner_stmt) {
-                                    stmt_muts.push(Mutation::CheckTimeouts { subject });
+                                    stmt_muts.push(Mutation::CheckTimeouts {
+                                        subject,
+                                        acquires_access_exclusive: false,
+                                    });
                                 }
                             }
                             if AstVisitor::stmt_executes_embedded_sleep(&inner_stmt)
@@ -1024,7 +1027,10 @@ impl SafeMigrateEngine {
                 // Name the object the statement acts on. Diagnostic mutations
                 // have no subject, so they are never mistaken for one.
                 let subject = mutations.iter().find_map(|m| m.primary_object());
-                mutations.push(Mutation::CheckTimeouts { subject });
+                mutations.push(Mutation::CheckTimeouts {
+                    subject,
+                    acquires_access_exclusive: false,
+                });
                 if !do_mutation_meta.is_empty() {
                     do_mutation_meta.push(DoMutationMeta::plain());
                 }
@@ -1051,7 +1057,8 @@ impl SafeMigrateEngine {
             let mut embedded_ctx_active = false;
             let mut conditional_checkpoint: Option<StatementCheckpoint> = None;
             let mut skip_conditional_group = false;
-            for (mutation_idx, mutation) in mutations.into_iter().enumerate() {
+            let mut stmt_acquires_access_exclusive = false;
+            for (mutation_idx, mut mutation) in mutations.into_iter().enumerate() {
                 let meta_is_cond = do_mutation_meta
                     .get(mutation_idx)
                     .is_some_and(|m| m.is_conditional);
@@ -1070,6 +1077,7 @@ impl SafeMigrateEngine {
                 }
                 if meta_cond_start {
                     skip_conditional_group = false;
+                    stmt_acquires_access_exclusive = false;
                     conditional_checkpoint =
                         Some(StatementCheckpoint::capture(state, &[], true, true));
                 }
@@ -1096,14 +1104,33 @@ impl SafeMigrateEngine {
                     }
                     PreStateCaptureMode::Full => PreStateReadSet::full(),
                 };
+                if let Mutation::CheckTimeouts {
+                    acquires_access_exclusive,
+                    ..
+                } = &mut mutation
+                {
+                    *acquires_access_exclusive = stmt_acquires_access_exclusive;
+                    stmt_acquires_access_exclusive = false;
+                }
                 state.capture_pre_state_into(&mut pre_state, &reads);
                 let result = state.apply(&mutation, pre_cascade.as_ref());
+                if !matches!(mutation, Mutation::CheckTimeouts { .. })
+                    && !result.is_noop()
+                    && !result.is_conflict()
+                    && result != crate::_internal::analysis::state::MutationResult::NotExecuted
+                    && crate::_internal::rules::locks::acquires_access_exclusive(
+                        &mutation, &pre_state, state,
+                    )
+                {
+                    stmt_acquires_access_exclusive = true;
+                }
 
                 statement_failed = matches!(
                     result,
                     crate::_internal::analysis::state::MutationResult::Conflict(_)
                 );
                 if statement_failed {
+                    stmt_acquires_access_exclusive = false;
                     if meta_is_cond {
                         if let Some(mut cp) = conditional_checkpoint.take()
                             && let Err(error) = cp.restore(state)

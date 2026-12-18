@@ -1616,3 +1616,146 @@ fn test_cli_rejects_json_and_interactive_together() {
 
     assert!(String::from_utf8_lossy(&assert.get_output().stderr).contains("cannot be used with"));
 }
+
+#[test]
+fn test_cli_framework_preset_and_override_flags() {
+    let mut sql_file = tempfile::NamedTempFile::new().unwrap();
+    writeln!(
+        sql_file,
+        "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_users_email ON users (email);"
+    )
+    .unwrap();
+
+    // --framework prisma implies assume_in_transaction = true -> Tier 1 exit code 2
+    let mut cmd = crate::common::safe_migrate_command();
+    let assert = cmd
+        .arg("lint")
+        .arg("--file")
+        .arg(sql_file.path())
+        .arg("--no-cache")
+        .arg("--framework")
+        .arg("prisma")
+        .arg("--json")
+        .assert()
+        .code(2);
+    let report = parse_json_stdout(assert.get_output());
+    assert_eq!(report["verdict"], "HALT");
+    assert!(
+        report["violations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v["rule_id"] == "concurrent-in-transaction" && v["tier"] == "Tier1")
+    );
+
+    // Explicit --no-assume-in-transaction overrides --framework prisma -> exit code 0
+    let mut cmd_override = crate::common::safe_migrate_command();
+    let assert_override = cmd_override
+        .arg("lint")
+        .arg("--file")
+        .arg(sql_file.path())
+        .arg("--no-cache")
+        .arg("--framework")
+        .arg("prisma")
+        .arg("--no-assume-in-transaction")
+        .arg("--json")
+        .assert()
+        .success();
+    let report_override = parse_json_stdout(assert_override.get_output());
+    assert_eq!(report_override["verdict"], "CAUTIOUS");
+    assert!(
+        !report_override["violations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v["rule_id"] == "concurrent-in-transaction")
+    );
+
+    // Unknown framework preset fails with helpful error message.
+    let mut cmd_invalid = crate::common::safe_migrate_command();
+    let assert_invalid = cmd_invalid
+        .arg("lint")
+        .arg("--file")
+        .arg(sql_file.path())
+        .arg("--no-cache")
+        .arg("--framework")
+        .arg("not-a-framework")
+        .assert()
+        .failure();
+    let stderr = String::from_utf8_lossy(&assert_invalid.get_output().stderr);
+    assert!(
+        stderr.contains("unknown framework preset 'not-a-framework'"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn test_cli_strict_lock_timeout_and_toml_override() {
+    let dir = tempfile::tempdir().unwrap();
+    let sql_path = dir.path().join("001_alter_users.sql");
+    fs::write(&sql_path, "ALTER TABLE users ADD COLUMN nickname text;").unwrap();
+
+    // --strict-lock-timeout escalates missing lock_timeout on ALTER TABLE to Tier 1 (exit 2)
+    let mut cmd = crate::common::safe_migrate_command();
+    let assert = cmd
+        .arg("lint")
+        .arg("--file")
+        .arg(&sql_path)
+        .arg("--no-cache")
+        .arg("--strict-lock-timeout")
+        .arg("--json")
+        .assert()
+        .code(2);
+    let report = parse_json_stdout(assert.get_output());
+    assert_eq!(report["verdict"], "HALT");
+    assert!(
+        report["violations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v["rule_id"] == "require-lock-timeout" && v["tier"] == "Tier1")
+    );
+
+    // safe-migrate.toml strict_lock_timeout = true overridden by --no-strict-lock-timeout
+    let cfg_path = dir.path().join("safe-migrate.toml");
+    fs::write(
+        &cfg_path,
+        "strict_lock_timeout = true
+",
+    )
+    .unwrap();
+
+    let mut cmd_toml = crate::common::safe_migrate_command();
+    cmd_toml
+        .arg("lint")
+        .arg("--file")
+        .arg(&sql_path)
+        .arg("--config")
+        .arg(&cfg_path)
+        .arg("--no-cache")
+        .arg("--json")
+        .assert()
+        .code(2);
+
+    let mut cmd_no_strict = crate::common::safe_migrate_command();
+    let assert_no_strict = cmd_no_strict
+        .arg("lint")
+        .arg("--file")
+        .arg(&sql_path)
+        .arg("--config")
+        .arg(&cfg_path)
+        .arg("--no-cache")
+        .arg("--no-strict-lock-timeout")
+        .arg("--json")
+        .assert()
+        .success();
+    let report_no_strict = parse_json_stdout(assert_no_strict.get_output());
+    assert_eq!(report_no_strict["verdict"], "CAUTIOUS");
+    assert!(
+        report_no_strict["violations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v["rule_id"] == "require-lock-timeout" && v["tier"] == "Tier2")
+    );
+}

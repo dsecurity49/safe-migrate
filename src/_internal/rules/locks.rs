@@ -447,6 +447,77 @@ fn format_reason(operation: &str, work: LockWork, targets: &[LockTarget]) -> Str
     )
 }
 
+/// Return whether `mutation` is predicted to acquire an `ACCESS EXCLUSIVE`
+/// lock on at least one non-temporary relation (including metadata-only
+/// `ALTER TABLE` actions and `DROP`/`RENAME`/`REINDEX`/`VACUUM FULL`/`CLUSTER`
+/// statements that still queue behind active readers even without a baseline).
+pub(crate) fn acquires_access_exclusive(
+    mutation: &Mutation,
+    pre_state: &PreState,
+    state: &AnalysisState,
+) -> bool {
+    let direct = match mutation {
+        Mutation::AlterTable(alter) => {
+            !target_is_temporary(pre_state, &alter.id)
+                && AnalysisState::alter_table_strong_lock_mode(&alter.action)
+                    == Some(LockModeFact::AccessExclusive)
+        }
+        Mutation::DropTable(drop) => drop
+            .ids
+            .iter()
+            .any(|id| !target_is_temporary(pre_state, id)),
+        Mutation::DropView(drop) => drop
+            .ids
+            .iter()
+            .any(|id| !target_is_temporary(pre_state, id)),
+        Mutation::DropMaterializedView(drop) => drop
+            .ids
+            .iter()
+            .any(|id| !target_is_temporary(pre_state, id)),
+        Mutation::DropIndex(drop) if !drop.concurrently => drop
+            .ids
+            .iter()
+            .any(|id| !target_is_temporary(pre_state, id)),
+        Mutation::LockTable(lock) if !lock.nowait && lock.mode == LockModeFact::AccessExclusive => {
+            lock.targets
+                .iter()
+                .any(|target| !target_is_temporary(pre_state, &target.id))
+        }
+        Mutation::Vacuum {
+            table_id,
+            is_full: true,
+        } => table_id
+            .as_ref()
+            .is_none_or(|id| !target_is_temporary(pre_state, id)),
+        Mutation::Cluster(cluster) => cluster
+            .table
+            .as_ref()
+            .is_none_or(|id| !target_is_temporary(pre_state, id)),
+        Mutation::Reindex {
+            target,
+            concurrently: false,
+        } => match target {
+            Some(ReindexTargetMutation::Table(id) | ReindexTargetMutation::Index(id)) => {
+                !target_is_temporary(pre_state, id)
+            }
+            _ => true,
+        },
+        Mutation::Rename(rename) => !target_is_temporary(pre_state, &rename.old_id),
+        _ => false,
+    };
+    if direct {
+        return true;
+    }
+    predict_locks(mutation, pre_state, state)
+        .iter()
+        .any(|prediction| {
+            prediction.targets.iter().any(|target| {
+                target.mode == LockModeFact::AccessExclusive
+                    && !target_is_temporary(pre_state, &target.relation)
+            })
+        })
+}
+
 /// Translate a mutation into the locks PostgreSQL would take.
 fn predict_locks(
     mutation: &Mutation,
