@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use safe_migrate::_internal::analysis::state::{AnalysisState, Confidence};
 use safe_migrate::_internal::db::cache::DbCache;
 use safe_migrate::_internal::engine::engine::SafeMigrateEngine;
-use safe_migrate::_internal::report::violations::Violation;
+use safe_migrate::_internal::report::violations::{Violation, ViolationTier};
 use safe_migrate::api::{Config, RuleConfig};
 
 fn cache_with_timeouts(lock_timeout_ms: u64, statement_timeout_ms: u64) -> DbCache {
@@ -475,5 +475,110 @@ fn strict_lock_timeout_does_not_escalate_temp_table_and_survives_prior_tier2_ded
             .iter()
             .any(|v| v.rule_id == "require-lock-timeout" && v.tier == ViolationTier::Tier1),
         "later ACCESS EXCLUSIVE DDL must still emit Tier 1 require-lock-timeout: {mixed_findings:?}"
+    );
+}
+
+#[test]
+fn strict_lock_timeout_audit_regressions_policy_cluster_dedup_and_do_isolation() {
+    let strict_cfg = Config::default().with_strict_lock_timeout(true);
+
+    // 1. RLS policy and rewrite rule DDL acquire ACCESS EXCLUSIVE and escalate to Tier1.
+    for sql in [
+        "CREATE POLICY p_users ON users FOR SELECT USING (user_id = current_user);",
+        "CREATE RULE r_users AS ON DELETE TO users DO INSTEAD NOTHING;",
+    ] {
+        let engine = SafeMigrateEngine::new(strict_cfg.clone());
+        let outcome = engine
+            .analyze(sql, &mut AnalysisState::new(DbCache::new()))
+            .expect("analysis should succeed");
+        let lock_findings: Vec<_> = outcome
+            .iter()
+            .filter(|v| v.rule_id == "require-lock-timeout")
+            .collect();
+        assert_eq!(
+            lock_findings.len(),
+            1,
+            "expected one require-lock-timeout for `{sql}`, got: {:?}",
+            lock_findings
+        );
+        assert_eq!(
+            lock_findings[0].tier,
+            ViolationTier::Tier1,
+            "expected Tier1 escalation for `{sql}`"
+        );
+    }
+
+    // 2. ALTER TABLE ... SET WITHOUT CLUSTER (SHARE UPDATE EXCLUSIVE) and
+    //    ALTER CONSTRAINT ... DEFERRABLE (SHARE ROW EXCLUSIVE) stay Tier2.
+    for sql in [
+        "ALTER TABLE users SET WITHOUT CLUSTER;",
+        "ALTER TABLE users ALTER CONSTRAINT fk_org DEFERRABLE;",
+    ] {
+        let engine = SafeMigrateEngine::new(strict_cfg.clone());
+        let outcome = engine
+            .analyze(sql, &mut AnalysisState::new(DbCache::new()))
+            .expect("analysis should succeed");
+        let lock_findings: Vec<_> = outcome
+            .iter()
+            .filter(|v| v.rule_id == "require-lock-timeout")
+            .collect();
+        assert_eq!(
+            lock_findings.len(),
+            1,
+            "expected one require-lock-timeout for `{sql}`, got: {:?}",
+            lock_findings
+        );
+        assert_eq!(
+            lock_findings[0].tier,
+            ViolationTier::Tier2,
+            "expected Tier2 (no false escalation) for `{sql}`"
+        );
+    }
+
+    // 3. Reverse dedup order: Tier1 lock-timeout suppresses subsequent Tier2 in same file.
+    let reverse_sql = "ALTER TABLE users ADD COLUMN bio text;
+CREATE INDEX idx_users_email ON users (email);
+";
+    let reverse_outcome = SafeMigrateEngine::new(strict_cfg.clone())
+        .analyze(reverse_sql, &mut AnalysisState::new(DbCache::new()))
+        .expect("reverse dedup analysis should succeed");
+    let reverse_lock: Vec<_> = reverse_outcome
+        .iter()
+        .filter(|v| v.rule_id == "require-lock-timeout")
+        .collect();
+    assert_eq!(
+        reverse_lock.len(),
+        1,
+        "Tier1 require-lock-timeout should suppress later Tier2 in the same file: {:?}",
+        reverse_lock
+    );
+    assert_eq!(reverse_lock[0].tier, ViolationTier::Tier1);
+
+    // 4. DO block inner statement isolation: an inner ACCESS EXCLUSIVE statement without
+    //    CheckTimeouts must not leak into a subsequent SHARE-lock CREATE INDEX.
+    let do_sql = "DO $$
+BEGIN
+    CREATE TABLE events_2026 PARTITION OF events FOR VALUES IN (2026);
+    CREATE INDEX idx_other_a ON other (a);
+END
+$$;
+";
+    let do_outcome = SafeMigrateEngine::new(strict_cfg)
+        .analyze(do_sql, &mut AnalysisState::new(DbCache::new()))
+        .expect("DO block analysis should succeed");
+    let do_lock: Vec<_> = do_outcome
+        .iter()
+        .filter(|v| v.rule_id == "require-lock-timeout")
+        .collect();
+    assert_eq!(
+        do_lock.len(),
+        1,
+        "expected one require-lock-timeout inside DO block, got: {:?}",
+        do_lock
+    );
+    assert_eq!(
+        do_lock[0].tier,
+        ViolationTier::Tier2,
+        "inner CREATE TABLE PARTITION OF must not leak ACCESS EXCLUSIVE to CREATE INDEX"
     );
 }

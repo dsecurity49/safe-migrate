@@ -6,7 +6,7 @@ use crate::_internal::analysis::facts::{
 };
 use crate::_internal::analysis::graph::DependencyKind;
 use crate::_internal::analysis::mutations::{
-    AlterTableActionMutation, Mutation, ReindexTargetMutation,
+    AlterIndexActionMutation, AlterTableActionMutation, Mutation, ReindexTargetMutation,
 };
 use crate::_internal::analysis::state::{AnalysisState, PreState};
 use crate::_internal::ast::identifiers::ObjectId;
@@ -502,6 +502,25 @@ pub(crate) fn acquires_access_exclusive(
             }
             _ => true,
         },
+        Mutation::CreatePolicy(p) => !target_is_temporary(pre_state, &p.table),
+        Mutation::AlterPolicy(p) => !target_is_temporary(pre_state, &p.table),
+        Mutation::DropPolicy(p) => !target_is_temporary(pre_state, &p.table),
+        Mutation::CreateRule(r) => !target_is_temporary(pre_state, &r.table),
+        Mutation::AlterRule(r) => !target_is_temporary(pre_state, &r.table),
+        Mutation::DropRule(r) => !target_is_temporary(pre_state, &r.table),
+        Mutation::ChangeRelationOwner { id, .. } | Mutation::SetColumnDefault { id, .. } => {
+            !target_is_temporary(pre_state, id)
+        }
+        Mutation::AlterIndex(alter) => {
+            !target_is_temporary(pre_state, &alter.index_id)
+                && alter.actions.iter().any(|action| {
+                    matches!(
+                        action,
+                        AlterIndexActionMutation::RenameTo { .. }
+                            | AlterIndexActionMutation::SetTablespace { .. }
+                    )
+                })
+        }
         Mutation::Rename(rename) => !target_is_temporary(pre_state, &rename.old_id),
         _ => false,
     };

@@ -23,6 +23,7 @@ impl AnalysisState {
             | AlterTableActionMutation::ResetTableOptions { .. }
             | AlterTableActionMutation::SetColumnOptions { .. }
             | AlterTableActionMutation::ResetColumnOptions { .. }
+            | AlterTableActionMutation::SetCluster { .. }
             | AlterTableActionMutation::DetachPartition {
                 mode:
                     crate::_internal::analysis::facts::DetachPartitionMode::Concurrently
@@ -30,6 +31,7 @@ impl AnalysisState {
                 ..
             } => None,
             AlterTableActionMutation::AddForeignKey { .. }
+            | AlterTableActionMutation::AlterConstraint { enforced: None, .. }
             | AlterTableActionMutation::EnableTrigger { .. }
             | AlterTableActionMutation::DisableTrigger { .. }
             | AlterTableActionMutation::SetTriggerMode { .. }

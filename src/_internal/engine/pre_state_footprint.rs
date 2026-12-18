@@ -438,6 +438,22 @@ pub(crate) fn for_mutation(
         Mutation::RenameTrigger(t) => {
             reads.relations.insert(t.table.clone());
         }
+        Mutation::ChangeRelationOwner { id, .. } | Mutation::SetColumnDefault { id, .. } => {
+            reads.relations.insert(id.clone());
+        }
+        Mutation::AlterIndex(alter) => {
+            reads.indexes.insert(alter.index_id.clone());
+            reads.relations.insert(alter.index_id.clone());
+            let idx_set = HashSet::from([alter.index_id.clone()]);
+            for edge in state.local.graph.edges_for_dependents(&idx_set) {
+                if matches!(
+                    edge.kind,
+                    crate::_internal::analysis::graph::DependencyKind::IndexOnRelation { .. }
+                ) {
+                    reads.relations.insert(edge.referenced.clone());
+                }
+            }
+        }
         Mutation::CreateSchema(_)
         | Mutation::AlterSchema(_)
         | Mutation::DropSchema(_)
@@ -452,12 +468,9 @@ pub(crate) fn for_mutation(
         | Mutation::CreateType(_)
         | Mutation::RenameType(_)
         | Mutation::RenameDomain(_)
-        | Mutation::AlterIndex(_)
         | Mutation::AlterIndexAllInTablespace(_)
-        | Mutation::ChangeRelationOwner { .. }
         | Mutation::SetReloptions { .. }
         | Mutation::ResetReloptions { .. }
-        | Mutation::SetColumnDefault { .. }
         | Mutation::CommentOnRelation { .. }
         | Mutation::CommentOnColumn { .. }
         | Mutation::CommentOnSchema { .. }

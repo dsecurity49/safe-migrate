@@ -734,6 +734,7 @@ impl SafeMigrateEngine {
                 is_conditional: bool,
                 conditional_group_start: bool,
                 conditional_group_end: bool,
+                inner_stmt_start: bool,
                 is_inner_tx_commit: bool,
                 compound_alter_targets: HashSet<crate::_internal::ast::identifiers::ObjectId>,
             }
@@ -743,6 +744,7 @@ impl SafeMigrateEngine {
                         is_conditional: false,
                         conditional_group_start: false,
                         conditional_group_end: false,
+                        inner_stmt_start: false,
                         is_inner_tx_commit: false,
                         compound_alter_targets: HashSet::new(),
                     }
@@ -889,6 +891,7 @@ impl SafeMigrateEngine {
                                                 is_conditional: is_cond,
                                                 conditional_group_start: is_cond && idx == 0,
                                                 conditional_group_end: is_cond && idx + 1 == len,
+                                                inner_stmt_start: idx == 0,
                                                 is_inner_tx_commit: false,
                                                 compound_alter_targets: HashSet::new(),
                                             },
@@ -972,6 +975,7 @@ impl SafeMigrateEngine {
                                         is_conditional: is_cond,
                                         conditional_group_start: is_cond && idx == 0,
                                         conditional_group_end: is_cond && idx + 1 == len,
+                                        inner_stmt_start: idx == 0,
                                         is_inner_tx_commit: is_inner_commit,
                                         compound_alter_targets: compound_targets.clone(),
                                     },
@@ -1074,6 +1078,9 @@ impl SafeMigrateEngine {
                 if let Some(meta) = do_mutation_meta.get(mutation_idx) {
                     state.local.compound_alter_access_exclusive_targets =
                         meta.compound_alter_targets.clone();
+                    if meta.inner_stmt_start {
+                        stmt_acquires_access_exclusive = false;
+                    }
                 }
                 if meta_cond_start {
                     skip_conditional_group = false;
@@ -1327,11 +1334,17 @@ impl SafeMigrateEngine {
                     }
 
                     for v in violations {
-                        if let Some(key) = &v.dedup_key
-                            && (warned_keys.contains(key)
-                                || !statement_warned_keys.insert(key.clone()))
-                        {
-                            continue;
+                        if let Some(key) = &v.dedup_key {
+                            if warned_keys.contains(key)
+                                || !statement_warned_keys.insert(key.clone())
+                            {
+                                continue;
+                            }
+                            // Once a strict Tier 1 lock-timeout violation has fired in this file,
+                            // suppress subsequent Tier 2 lock-timeout findings for weaker locks.
+                            if key == "require-lock-timeout:tier1" {
+                                statement_warned_keys.insert("require-lock-timeout".to_string());
+                            }
                         }
                         let mut v = v;
                         if v.source_range.is_none() {
