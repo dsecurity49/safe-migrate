@@ -831,6 +831,30 @@ impl Rule for ReversibilityRule {
             if matches!(mutation, Mutation::DropDatabase(_)) {
                 return violations;
             }
+            let created_in_current_tx = |id: &crate::_internal::ast::identifiers::ObjectId| {
+                state.in_transaction()
+                    && pre_state
+                        .relations
+                        .get(id)
+                        .is_some_and(|rel| rel.created_at_tx_depth > 0)
+            };
+            let all_targets_created_in_current_tx = match mutation {
+                Mutation::AlterTable(a) => created_in_current_tx(&a.id),
+                Mutation::DropTable(d) => {
+                    !d.ids.is_empty() && d.ids.iter().all(created_in_current_tx)
+                }
+                Mutation::Truncate(truncate) => {
+                    !truncate.targets.is_empty()
+                        && truncate
+                            .targets
+                            .iter()
+                            .all(|target| created_in_current_tx(&target.id))
+                }
+                _ => false,
+            };
+            if all_targets_created_in_current_tx {
+                return violations;
+            }
             let mut rows = if let Mutation::AlterTable(a) = mutation {
                 pre_state
                     .relations

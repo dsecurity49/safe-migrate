@@ -40,6 +40,13 @@ impl AnalysisState {
             while self.local.transactions.pop().is_some() {}
             self.restore_persistent_role_context();
             self.apply_on_commit_actions();
+            // Committed relations become visible to other sessions and are no
+            // longer scoped to an uncommitted transaction.
+            for overlay in self.local.relations.values_mut() {
+                if let RelationOverlay::Present(relation) = overlay {
+                    relation.created_at_tx_depth = 0;
+                }
+            }
         }
         self.local.transaction_aborted = false;
         if chain {

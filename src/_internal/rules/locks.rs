@@ -410,6 +410,22 @@ fn target_is_temporary(pre_state: &PreState, id: &ObjectId) -> bool {
             .is_some_and(|relation| is_temporary(pre_state, &relation))
 }
 
+/// Return whether `id` (or the relation an index belongs to) is invisible to
+/// other sessions: either a session-local `TEMPORARY` relation or a relation
+/// created earlier in the current uncommitted transaction.
+fn target_is_session_private(pre_state: &PreState, state: &AnalysisState, id: &ObjectId) -> bool {
+    is_session_private(pre_state, state, id)
+        || relation_for_index(pre_state, id)
+            .is_some_and(|relation| is_session_private(pre_state, state, &relation))
+}
+
+fn is_session_private(pre_state: &PreState, state: &AnalysisState, id: &ObjectId) -> bool {
+    pre_state.relations.get(id).is_some_and(|relation| {
+        relation.persistence == Persistence::Temporary
+            || (state.in_transaction() && relation.created_at_tx_depth > 0)
+    })
+}
+
 fn is_temporary(pre_state: &PreState, id: &ObjectId) -> bool {
     pre_state
         .relations
@@ -458,61 +474,61 @@ pub(crate) fn acquires_access_exclusive(
 ) -> bool {
     let direct = match mutation {
         Mutation::AlterTable(alter) => {
-            !target_is_temporary(pre_state, &alter.id)
+            !target_is_session_private(pre_state, state, &alter.id)
                 && AnalysisState::alter_table_strong_lock_mode(&alter.action)
                     == Some(LockModeFact::AccessExclusive)
         }
         Mutation::DropTable(drop) => drop
             .ids
             .iter()
-            .any(|id| !target_is_temporary(pre_state, id)),
+            .any(|id| !target_is_session_private(pre_state, state, id)),
         Mutation::DropView(drop) => drop
             .ids
             .iter()
-            .any(|id| !target_is_temporary(pre_state, id)),
+            .any(|id| !target_is_session_private(pre_state, state, id)),
         Mutation::DropMaterializedView(drop) => drop
             .ids
             .iter()
-            .any(|id| !target_is_temporary(pre_state, id)),
+            .any(|id| !target_is_session_private(pre_state, state, id)),
         Mutation::DropIndex(drop) if !drop.concurrently => drop
             .ids
             .iter()
-            .any(|id| !target_is_temporary(pre_state, id)),
+            .any(|id| !target_is_session_private(pre_state, state, id)),
         Mutation::LockTable(lock) if !lock.nowait && lock.mode == LockModeFact::AccessExclusive => {
             lock.targets
                 .iter()
-                .any(|target| !target_is_temporary(pre_state, &target.id))
+                .any(|target| !target_is_session_private(pre_state, state, &target.id))
         }
         Mutation::Vacuum {
             table_id,
             is_full: true,
         } => table_id
             .as_ref()
-            .is_none_or(|id| !target_is_temporary(pre_state, id)),
+            .is_none_or(|id| !target_is_session_private(pre_state, state, id)),
         Mutation::Cluster(cluster) => cluster
             .table
             .as_ref()
-            .is_none_or(|id| !target_is_temporary(pre_state, id)),
+            .is_none_or(|id| !target_is_session_private(pre_state, state, id)),
         Mutation::Reindex {
             target,
             concurrently: false,
         } => match target {
             Some(ReindexTargetMutation::Table(id) | ReindexTargetMutation::Index(id)) => {
-                !target_is_temporary(pre_state, id)
+                !target_is_session_private(pre_state, state, id)
             }
             _ => true,
         },
-        Mutation::CreatePolicy(p) => !target_is_temporary(pre_state, &p.table),
-        Mutation::AlterPolicy(p) => !target_is_temporary(pre_state, &p.table),
-        Mutation::DropPolicy(p) => !target_is_temporary(pre_state, &p.table),
-        Mutation::CreateRule(r) => !target_is_temporary(pre_state, &r.table),
-        Mutation::AlterRule(r) => !target_is_temporary(pre_state, &r.table),
-        Mutation::DropRule(r) => !target_is_temporary(pre_state, &r.table),
+        Mutation::CreatePolicy(p) => !target_is_session_private(pre_state, state, &p.table),
+        Mutation::AlterPolicy(p) => !target_is_session_private(pre_state, state, &p.table),
+        Mutation::DropPolicy(p) => !target_is_session_private(pre_state, state, &p.table),
+        Mutation::CreateRule(r) => !target_is_session_private(pre_state, state, &r.table),
+        Mutation::AlterRule(r) => !target_is_session_private(pre_state, state, &r.table),
+        Mutation::DropRule(r) => !target_is_session_private(pre_state, state, &r.table),
         Mutation::ChangeRelationOwner { id, .. } | Mutation::SetColumnDefault { id, .. } => {
-            !target_is_temporary(pre_state, id)
+            !target_is_session_private(pre_state, state, id)
         }
         Mutation::AlterIndex(alter) => {
-            !target_is_temporary(pre_state, &alter.index_id)
+            !target_is_session_private(pre_state, state, &alter.index_id)
                 && alter.actions.iter().any(|action| {
                     matches!(
                         action,
@@ -521,7 +537,7 @@ pub(crate) fn acquires_access_exclusive(
                     )
                 })
         }
-        Mutation::Rename(rename) => !target_is_temporary(pre_state, &rename.old_id),
+        Mutation::Rename(rename) => !target_is_session_private(pre_state, state, &rename.old_id),
         _ => false,
     };
     if direct {
@@ -532,7 +548,7 @@ pub(crate) fn acquires_access_exclusive(
         .any(|prediction| {
             prediction.targets.iter().any(|target| {
                 target.mode == LockModeFact::AccessExclusive
-                    && !target_is_temporary(pre_state, &target.relation)
+                    && !target_is_session_private(pre_state, state, &target.relation)
             })
         })
 }

@@ -582,3 +582,139 @@ $$;
         "inner CREATE TABLE PARTITION OF must not leak ACCESS EXCLUSIVE to CREATE INDEX"
     );
 }
+
+#[test]
+fn def009_strict_lock_timeout_skips_escalation_for_same_transaction_relations() {
+    use crate::common::object_id;
+    use safe_migrate::_internal::model::relation::{Persistence, RelationKind, RelationState};
+    use safe_migrate::_internal::model::schema::SchemaState;
+    use safe_migrate::_internal::report::violations::ViolationTier;
+
+    let make_core_cache = || {
+        let mut cache = cache_with_timeouts(0, 0);
+        cache.schemas.insert(
+            "core".to_string(),
+            SchemaState {
+                name: "core".to_string(),
+                owner: object_id("", "postgres"),
+                generation: 0,
+            },
+        );
+        cache.insert_baseline(
+            object_id("core", "existing_tbl"),
+            RelationState::new(
+                object_id("core", "existing_tbl"),
+                object_id("", "postgres"),
+                0,
+                Some(100),
+                RelationKind::Table,
+                Persistence::Permanent,
+                0,
+            ),
+        );
+        cache
+    };
+
+    // 1. Exact DEF-009 repro: CREATE TABLE + DROP TABLE under --assume-in-transaction
+    //    and --strict-lock-timeout must not escalate require-lock-timeout to Tier 1
+    //    or emit irreversible-migration.
+    let assumed_strict = SafeMigrateEngine::new(
+        Config::default()
+            .with_assume_in_transaction(true)
+            .with_strict_lock_timeout(true),
+    );
+    let mut state = AnalysisState::new(make_core_cache());
+    let findings = assumed_strict
+        .analyze(
+            "CREATE TABLE core.tmp_chk (id int); DROP TABLE core.tmp_chk;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        findings.iter().all(|v| v.tier != ViolationTier::Tier1),
+        "same-transaction CREATE+DROP must not halt under strict_lock_timeout: {findings:?}"
+    );
+    assert!(
+        findings
+            .iter()
+            .all(|v| v.rule_id != "irreversible-migration"),
+        "same-transaction CREATE+DROP must not emit irreversible-migration: {findings:?}"
+    );
+
+    // 2. SAVEPOINT + RELEASE SAVEPOINT keeps the table uncommitted in the enclosing
+    //    transaction, so ALTER/TRUNCATE/DROP still do not escalate.
+    let explicit_strict = SafeMigrateEngine::new(Config::default().with_strict_lock_timeout(true));
+    let mut sp_state = AnalysisState::new(make_core_cache());
+    let sp_findings = explicit_strict
+        .analyze(
+            "BEGIN; SAVEPOINT s; CREATE TABLE core.tmp_sp (id int); RELEASE SAVEPOINT s; \
+             ALTER TABLE core.tmp_sp ADD COLUMN note text; TRUNCATE core.tmp_sp; \
+             DROP TABLE core.tmp_sp; COMMIT;",
+            &mut sp_state,
+        )
+        .unwrap();
+    assert!(
+        sp_findings.iter().all(|v| v.tier != ViolationTier::Tier1),
+        "savepoint-created uncommitted table must not escalate to Tier 1: {sp_findings:?}"
+    );
+    assert!(
+        sp_findings
+            .iter()
+            .all(|v| v.rule_id != "irreversible-migration"),
+        "savepoint-created uncommitted table must not emit irreversible-migration: {sp_findings:?}"
+    );
+
+    // 3. Once COMMIT finishes, the relation is visible to other sessions, so a later
+    //    transaction dropping it MUST escalate to Tier 1 under strict_lock_timeout.
+    let mut committed_state = AnalysisState::new(make_core_cache());
+    let committed_findings = explicit_strict
+        .analyze(
+            "BEGIN; CREATE TABLE core.tmp_committed (id int); COMMIT; \
+             BEGIN; DROP TABLE core.tmp_committed; COMMIT;",
+            &mut committed_state,
+        )
+        .unwrap();
+    assert!(
+        committed_findings
+            .iter()
+            .any(|v| v.rule_id == "require-lock-timeout" && v.tier == ViolationTier::Tier1),
+        "DROP TABLE in a new transaction after COMMIT must escalate to Tier 1: {committed_findings:?}"
+    );
+
+    // 4. COMMIT AND CHAIN also commits visibility before starting the next transaction.
+    let mut chain_state = AnalysisState::new(make_core_cache());
+    let chain_findings = explicit_strict
+        .analyze(
+            "BEGIN; CREATE TABLE core.tmp_chained (id int); COMMIT AND CHAIN; \
+             DROP TABLE core.tmp_chained; COMMIT;",
+            &mut chain_state,
+        )
+        .unwrap();
+    assert!(
+        chain_findings
+            .iter()
+            .any(|v| v.rule_id == "require-lock-timeout" && v.tier == ViolationTier::Tier1),
+        "DROP TABLE after COMMIT AND CHAIN must escalate to Tier 1: {chain_findings:?}"
+    );
+
+    // 5. Mixed DROP TABLE (same-tx table + pre-existing table) MUST still escalate.
+    let mut mixed_state = AnalysisState::new(make_core_cache());
+    let mixed_findings = assumed_strict
+        .analyze(
+            "CREATE TABLE core.tmp_chk (id int); DROP TABLE core.tmp_chk, core.existing_tbl;",
+            &mut mixed_state,
+        )
+        .unwrap();
+    assert!(
+        mixed_findings
+            .iter()
+            .any(|v| v.rule_id == "require-lock-timeout" && v.tier == ViolationTier::Tier1),
+        "mixed DROP TABLE with a pre-existing relation must still escalate: {mixed_findings:?}"
+    );
+    assert!(
+        mixed_findings
+            .iter()
+            .any(|v| v.rule_id == "irreversible-migration" && v.tier == ViolationTier::Tier1),
+        "mixed DROP TABLE with a pre-existing non-empty relation must still emit irreversible-migration: {mixed_findings:?}"
+    );
+}
