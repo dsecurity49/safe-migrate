@@ -1971,3 +1971,215 @@ fn test_cli_lint_chain_drizzle_supabase_and_flyway_layouts() {
         "expected flyway layout in stderr, got: {stderr_flyway}"
     );
 }
+
+fn build_demo_cache() -> safe_migrate::_internal::db::cache::DbCache {
+    use safe_migrate::_internal::model::column::Column;
+    use safe_migrate::_internal::model::role::RoleState;
+
+    let mut cache = crate::common::synced_cache();
+    cache.pg_version_num = Some(160_004);
+    cache.search_path = vec!["public".to_string()];
+    cache.metadata.created_at_unix_secs = Some(1_797_600_000);
+    cache.metadata.source_database = Some("demo_app".to_string());
+    cache.metadata.source_role = Some("postgres".to_string());
+    cache.metadata.source_session_role = Some("postgres".to_string());
+    cache.metadata.source_search_path = Some(vec!["public".to_string()]);
+    cache.metadata.source_existing_schemas = Some(vec!["public".to_string()]);
+    cache.metadata.schemas = Some(vec!["public".to_string()]);
+    cache.coverage = CatalogCoverage::for_families(
+        SchemaCoverage::from_sync_scope(Some(&["public".to_string()])),
+        CatalogFamily::ALL,
+    );
+    cache.schemas.insert(
+        "public".to_string(),
+        SchemaState {
+            name: "public".to_string(),
+            owner: ObjectId::new("", "postgres"),
+            generation: 0,
+        },
+    );
+    cache.roles.insert(
+        ObjectId::new("", "postgres"),
+        RoleState {
+            id: ObjectId::new("", "postgres"),
+            can_login: true,
+            is_superuser: true,
+            inherits: true,
+            member_of: Vec::new(),
+            can_administer_membership: Vec::new(),
+            can_inherit_from: Vec::new(),
+            can_set_role_to: Vec::new(),
+        },
+    );
+
+    let owner = ObjectId::new("", "postgres");
+    let analyzed_at = Some("2026-12-01T00:00:00Z".to_string());
+
+    let users_id = ObjectId::new("public", "users");
+    let mut users = RelationState::new(
+        users_id.clone(),
+        owner.clone(),
+        0,
+        Some(500_000),
+        RelationKind::Table,
+        Persistence::Permanent,
+        0,
+    );
+    users.last_analyze.clone_from(&analyzed_at);
+    users.columns = vec![
+        Column::migration_created("id".to_string(), Some("bigint".to_string()), false, None),
+        Column::migration_created("email".to_string(), Some("text".to_string()), false, None),
+        Column::migration_created(
+            "status".to_string(),
+            Some("character varying".to_string()),
+            false,
+            None,
+        ),
+        Column::migration_created(
+            "created_at".to_string(),
+            Some("timestamp with time zone".to_string()),
+            false,
+            None,
+        ),
+    ];
+    cache.insert_baseline(users_id, users);
+
+    let orders_id = ObjectId::new("public", "orders");
+    let mut orders = RelationState::new(
+        orders_id.clone(),
+        owner,
+        0,
+        Some(2_500_000),
+        RelationKind::Table,
+        Persistence::Permanent,
+        0,
+    );
+    orders.last_analyze = analyzed_at;
+    orders.columns = vec![
+        Column::migration_created("id".to_string(), Some("bigint".to_string()), false, None),
+        Column::migration_created(
+            "user_id".to_string(),
+            Some("bigint".to_string()),
+            false,
+            None,
+        ),
+        Column::migration_created(
+            "total_cents".to_string(),
+            Some("integer".to_string()),
+            false,
+            None,
+        ),
+        Column::migration_created(
+            "created_at".to_string(),
+            Some("timestamp with time zone".to_string()),
+            false,
+            None,
+        ),
+    ];
+    cache.insert_baseline(orders_id, orders);
+
+    cache
+}
+
+#[test]
+#[ignore = "run explicitly when bumping cache format to refresh examples/demo/.safe-migrate.cache"]
+fn regenerate_demo_cache() {
+    let demo_cache = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("examples")
+        .join("demo")
+        .join(".safe-migrate.cache");
+    write_cache_file(&demo_cache, build_demo_cache());
+}
+
+#[test]
+fn demo_cache_and_migrations_match_documented_verdicts() {
+    let demo_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("examples")
+        .join("demo");
+    let demo_cache = demo_dir.join(".safe-migrate.cache");
+    let demo_config = demo_dir.join("safe-migrate.toml");
+
+    // 1. cache inspect must load the checked-in V13 demo snapshot cleanly.
+    let inspect_out = crate::common::safe_migrate_command()
+        .args(["cache", "inspect", "--cache"])
+        .arg(&demo_cache)
+        .arg("--json")
+        .assert()
+        .success()
+        .get_output()
+        .clone();
+    let inspect_json = parse_json_stdout(&inspect_out);
+    assert_eq!(inspect_json["source_database"], "demo_app");
+    assert_eq!(inspect_json["postgresql_version_num"], 160_004);
+    assert_eq!(inspect_json["contents"]["relations"], 2);
+
+    // 2. 001_safe_migration.sql must pass cleanly (exit 0, SAFE).
+    let safe_out = crate::common::safe_migrate_command()
+        .args(["lint", "--cache"])
+        .arg(&demo_cache)
+        .arg("--config")
+        .arg(&demo_config)
+        .arg("--file")
+        .arg(demo_dir.join("001_safe_migration.sql"))
+        .arg("--json")
+        .assert()
+        .success()
+        .get_output()
+        .clone();
+    let safe_json = parse_json_stdout(&safe_out);
+    assert_eq!(safe_json["verdict"], "SAFE");
+    assert!(
+        safe_json["violations"].as_array().unwrap().is_empty(),
+        "expected zero violations for 001_safe_migration.sql: {safe_json}"
+    );
+
+    // 3. 002_blocking_index.sql must HALT (exit 2) with require-concurrent-index.
+    let idx_out = crate::common::safe_migrate_command()
+        .args(["lint", "--cache"])
+        .arg(&demo_cache)
+        .arg("--config")
+        .arg(&demo_config)
+        .arg("--file")
+        .arg(demo_dir.join("002_blocking_index.sql"))
+        .arg("--json")
+        .assert()
+        .code(2)
+        .get_output()
+        .clone();
+    let idx_json = parse_json_stdout(&idx_out);
+    assert_eq!(idx_json["verdict"], "HALT");
+    assert!(
+        idx_json["violations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v["rule_id"] == "require-concurrent-index"),
+        "expected require-concurrent-index in 002_blocking_index.sql: {idx_json}"
+    );
+
+    // 4. 003_dangerous_rewrite.sql must HALT (exit 2) with alter-column-type and unbounded-dml.
+    let rewrite_out = crate::common::safe_migrate_command()
+        .args(["lint", "--cache"])
+        .arg(&demo_cache)
+        .arg("--config")
+        .arg(&demo_config)
+        .arg("--file")
+        .arg(demo_dir.join("003_dangerous_rewrite.sql"))
+        .arg("--json")
+        .assert()
+        .code(2)
+        .get_output()
+        .clone();
+    let rewrite_json = parse_json_stdout(&rewrite_out);
+    assert_eq!(rewrite_json["verdict"], "HALT");
+    let rule_ids: Vec<&str> = rewrite_json["violations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v["rule_id"].as_str())
+        .collect();
+    assert!(
+        rule_ids.contains(&"type-change-rewrite") && rule_ids.contains(&"unbounded-dml"),
+        "expected type-change-rewrite and unbounded-dml in 003_dangerous_rewrite.sql, got {rule_ids:?}"
+    );
+}

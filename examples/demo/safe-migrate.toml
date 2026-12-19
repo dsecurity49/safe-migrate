@@ -1,0 +1,3 @@
+# Demo configuration for the checked-in sample snapshot (`examples/demo/.safe-migrate.cache`).
+# Keeps the sample snapshot fresh over time without needing a live PostgreSQL server.
+stale_stats_days = 36500

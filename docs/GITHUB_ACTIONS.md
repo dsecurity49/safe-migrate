@@ -1,10 +1,88 @@
 # GitHub Action Guide
 
-safe-migrate checks pull-request migrations offline against an encrypted
-snapshot of your PostgreSQL catalog. It never executes migration SQL.
+safe-migrate checks pull-request migrations offline without ever executing your
+migration SQL. You can start in 30 seconds with **Tier-0 zero-secret linting**
+(`no-cache: 'true'`) and upgrade to **Tier-1 encrypted catalog baselines** when
+you want exact row counts, index checks, and cross-object dependency analysis.
 
-To keep database credentials out of pull requests, the integration uses two
-workflows:
+## Tier-0 starter workflow (zero secrets, no database)
+
+Drop `.github/workflows/safe-migrate.yml` into any repository—no
+`DATABASE_URL`, no `SAFE_MIGRATE_CACHE_KEY`, and no GitHub environment needed:
+
+```yaml
+name: Check migrations
+on:
+  pull_request:
+    branches: [main]
+  merge_group:
+
+permissions:
+  contents: read
+
+jobs:
+  safe-migrate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: dsecurity49/safe-migrate@v0.16.0
+        with:
+          path: migrations
+          no-cache: 'true'
+          changed-only: 'true'
+```
+
+`no-cache: 'true'` evaluates all 32 syntactic and intra-migration safety rules
+immediately and annotates PR diffs directly. When you want full catalog-backed
+checks (table row counts, existing indexes, views, triggers, and replication),
+switch to the two-workflow encrypted baseline below.
+
+## Framework CI snippets
+
+Set `path` to your framework's migration directory and pass `config` with your
+`framework` preset in `safe-migrate.toml` so safe-migrate matches your runner's
+transaction behavior (works with both `no-cache: 'true'` and encrypted
+baselines):
+
+| Framework | `path` | `safe-migrate.toml` | Notes |
+| --- | --- | --- | --- |
+| **Prisma** | `prisma/migrations` | `framework = "prisma"` | `changed-only: 'true'` lints added `migration.sql` files and flags edits to applied migrations. |
+| **Drizzle** | `drizzle` | `framework = "drizzle"` | Ignores `meta/` snapshots automatically in directory mode; `changed-only: 'true'` inspects only `.sql` files. |
+| **Supabase** | `supabase/migrations` | `framework = "supabase"` | Timestamp-ordered SQL files under `supabase/migrations/`. |
+| **Flyway** | `db/migration` | `framework = "flyway"` | Repeatable `R__*.sql` files are exempt from the modified-migration check in `changed-only: 'true'`. |
+| **Diesel** | `migrations` | `framework = "diesel"` | Use `changed-only: 'false'` (or CLI `--layout diesel`) so `lint-chain --dir` automatically excludes `down.sql` rollback files. |
+
+Example for **Prisma** (with `safe-migrate.toml` containing `framework = "prisma"`):
+
+```yaml
+      - uses: dsecurity49/safe-migrate@v0.16.0
+        with:
+          path: prisma/migrations
+          config: safe-migrate.toml
+          config-ref: ${{ github.event.pull_request.base.sha }}
+          no-cache: 'true'
+          changed-only: 'true'
+```
+
+Example for **Diesel** (directory mode excludes `down.sql` automatically):
+
+```yaml
+      - uses: dsecurity49/safe-migrate@v0.16.0
+        with:
+          path: migrations
+          config: safe-migrate.toml
+          config-ref: ${{ github.event.pull_request.base.sha }}
+          no-cache: 'true'
+```
+
+## Tier-1 encrypted baseline architecture
+
+To keep database credentials out of pull requests, the full catalog-backed
+integration uses two workflows:
 1. **Baseline refresh (`.github/workflows/safe-migrate-baseline.yml`)**: runs
    in a protected GitHub environment (`safe-migrate-baseline`) with access to
    `SAFE_MIGRATE_DATABASE_URL`, runs `safe-migrate sync` in a read-only
@@ -214,14 +292,14 @@ jobs:
 | `path` | `""` | Migration file or directory to analyze. Omit only when `sync: 'true'` for refresh-only jobs. |
 | `mode` | `auto` | `auto` (`lint` for file, `lint-chain` for directory, `sync-only` when `path` is empty and `sync: 'true'`), `lint`, `lint-chain`, or `sync-only`. |
 | `sync` | `"false"` | Refresh the baseline from `DATABASE_URL` in this trusted job. |
-| `schemas` | `""` | Optional comma-separated schema filter passed to `sync`. |
+| `schemas` | `""` | Optional comma-separated schema scope passed to `sync`. |
 | `baseline` | `default` | Logical managed-cache name (use distinct names for multiple target databases). |
 | `baseline-retention-days` | `"30"` | Retention period in days (`1`–`90`) for the encrypted durable baseline artifact fallback. |
 | `cache` | `""` | Explicit cache file path; disables automatic GitHub cache/artifact restore and save. |
 | `config` | `""` | Explicit `safe-migrate.toml` path (when empty, built-in defaults apply). |
 | `config-ref` | `""` | Optional trusted git ref (e.g., `origin/main`) to read `config` from via `git cat-file blob`. |
 | `encrypted-cache` | `"true"` | Encrypt/decrypt the cache with `SAFE_MIGRATE_CACHE_KEY` (passes `--encrypted-cache` to the CLI). |
-| `no-cache` | `"false"` | Explicit degraded SQL-only mode (`Tainted` confidence). |
+| `no-cache` | `"false"` | Explicit degraded SQL-only analysis (`Tainted` confidence); requires no secrets or database. |
 | `changed-only` | `"false"` | Analyze only SQL migrations changed in `pull_request` or `merge_group` diffs. |
 | `output-dir` | `safe-migrate-artifacts` | Workspace-relative directory for JSON, Markdown, and diagnostic logs. |
 | `advisory` | `"false"` | Do not fail the job on exit `2` (Tier 1 findings); operational errors (exit `1`) still fail. |
