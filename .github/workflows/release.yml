@@ -315,7 +315,7 @@ jobs:
             local pkg_name pkg_ver
             pkg_name="$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).name)' "$pkg_dir/package.json")"
             pkg_ver="$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).version)' "$pkg_dir/package.json")"
-            if npm view "${pkg_name}@${pkg_ver}" version >/dev/null 2>&1; then
+            if [ "$(npm view "${pkg_name}@${pkg_ver}" version 2>/dev/null || true)" = "${pkg_ver}" ]; then
               echo "Skipping ${pkg_name}@${pkg_ver} (already published)."
               return 0
             fi
@@ -396,20 +396,26 @@ jobs:
             echo "::notice title=Homebrew Tap Update Skipped::HOMEBREW_TAP_TOKEN secret is not set; rendered Formula/safe-migrate.rb was uploaded as a workflow artifact."
             exit 0
           fi
-          auth_header="$(printf 'x-access-token:%s' "$HOMEBREW_TAP_TOKEN" | base64 -w 0)"
+          if ! [[ "$HOMEBREW_TAP_REPO" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]]; then
+            echo "Invalid HOMEBREW_TAP_REPO format: ${HOMEBREW_TAP_REPO}" >&2
+            exit 1
+          fi
+          auth_header="$(printf 'x-access-token:%s' "$HOMEBREW_TAP_TOKEN" | base64 | tr -d '\n')"
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
+          export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${auth_header}"
           tap_dir="${RUNNER_TEMP}/homebrew-tap"
           rm -rf "$tap_dir"
-          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth_header}" \
-            clone --depth 1 "https://github.com/${HOMEBREW_TAP_REPO}.git" "$tap_dir"
+          git clone --depth 1 "https://github.com/${HOMEBREW_TAP_REPO}.git" "$tap_dir"
           mkdir -p "$tap_dir/Formula"
           cp "${RUNNER_TEMP}/homebrew/safe-migrate.rb" "$tap_dir/Formula/safe-migrate.rb"
           cd "$tap_dir"
-          if git diff --quiet -- Formula/safe-migrate.rb; then
+          git add Formula/safe-migrate.rb
+          if git diff --cached --quiet -- Formula/safe-migrate.rb; then
             echo "Homebrew tap formula is already up to date for v${RELEASE_VERSION}."
             exit 0
           fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add Formula/safe-migrate.rb
           git commit -m "chore(formula): update safe-migrate to v${RELEASE_VERSION}"
-          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth_header}" push origin HEAD
+          git push origin HEAD
