@@ -197,6 +197,11 @@ jobs:
           --draft=false
           --latest
 
+      - name: Emit GitHub Marketplace release notice
+        shell: bash
+        run: |
+          echo "::notice title=GitHub Marketplace Listing::Release ${GITHUB_REF_NAME} is published. To update the GitHub Marketplace action listing, open https://github.com/${GITHUB_REPOSITORY}/releases/edit/${GITHUB_REF_NAME}, check 'Publish this Action to the GitHub Marketplace', and click 'Update release'."
+
   publish-crate:
     name: Publish crate to crates.io
     needs:
@@ -234,3 +239,177 @@ jobs:
             exit 1
           fi
           cargo publish --locked
+
+  publish-npm:
+    name: Publish npm packages
+    needs:
+      - build-release
+      - publish-release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+          registry-url: 'https://registry.npmjs.org'
+          package-manager-cache: false
+
+      - name: Verify release tag matches Cargo package version
+        id: version
+        shell: bash
+        run: |
+          package_version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
+          test -n "$package_version"
+          test "$GITHUB_REF_NAME" = "v$package_version"
+          echo "value=${package_version}" >> "$GITHUB_OUTPUT"
+
+      - name: Download all packaged release assets
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Verify release asset checksums
+        shell: bash
+        working-directory: release-assets
+        run: |
+          for checksum in *.sha256; do
+            sha256sum --check "$checksum"
+          done
+
+      - name: Stage and dry-run npm packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          stage_dir="${RUNNER_TEMP}/npm-stage"
+          scripts/stage-npm-packages \
+            --version "${{ steps.version.outputs.value }}" \
+            --assets-dir release-assets \
+            --out-dir "$stage_dir"
+          for pkg_dir in "$stage_dir"/platforms/* "$stage_dir/safe-migrate"; do
+            (cd "$pkg_dir" && npm pack --dry-run >/dev/null)
+          done
+
+      - name: Publish npm packages with provenance
+        shell: bash
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${NODE_AUTH_TOKEN:-}" ]; then
+            echo "::warning title=npm Publish Skipped::NPM_TOKEN secret is not set; staged packages passed npm pack --dry-run but were not published."
+            exit 0
+          fi
+          stage_dir="${RUNNER_TEMP}/npm-stage"
+          publish_if_needed() {
+            local pkg_dir="$1"
+            local pkg_name pkg_ver
+            pkg_name="$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).name)' "$pkg_dir/package.json")"
+            pkg_ver="$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).version)' "$pkg_dir/package.json")"
+            if npm view "${pkg_name}@${pkg_ver}" version >/dev/null 2>&1; then
+              echo "Skipping ${pkg_name}@${pkg_ver} (already published)."
+              return 0
+            fi
+            (cd "$pkg_dir" && npm publish --access public --provenance)
+          }
+          for pkg_dir in "$stage_dir"/platforms/*; do
+            publish_if_needed "$pkg_dir"
+          done
+          publish_if_needed "$stage_dir/safe-migrate"
+
+  publish-homebrew:
+    name: Update Homebrew formula
+    needs:
+      - build-release
+      - publish-release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Verify release tag matches Cargo package version
+        id: version
+        shell: bash
+        run: |
+          package_version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
+          test -n "$package_version"
+          test "$GITHUB_REF_NAME" = "v$package_version"
+          echo "value=${package_version}" >> "$GITHUB_OUTPUT"
+
+      - name: Download all packaged release assets
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Verify release asset checksums
+        shell: bash
+        working-directory: release-assets
+        run: |
+          for checksum in *.sha256; do
+            sha256sum --check "$checksum"
+          done
+
+      - name: Render and validate Homebrew formula
+        shell: bash
+        run: |
+          set -euo pipefail
+          formula_out="${RUNNER_TEMP}/homebrew/safe-migrate.rb"
+          scripts/render-homebrew-formula \
+            --version "${{ steps.version.outputs.value }}" \
+            --assets-dir release-assets \
+            --output "$formula_out"
+          if command -v ruby >/dev/null 2>&1; then
+            ruby -c "$formula_out"
+          fi
+
+      - name: Upload rendered Homebrew formula artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: homebrew-formula
+          path: ${{ runner.temp }}/homebrew/safe-migrate.rb
+          if-no-files-found: error
+
+      - name: Push updated formula to Homebrew tap
+        shell: bash
+        env:
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          HOMEBREW_TAP_REPO: ${{ vars.HOMEBREW_TAP_REPO || 'dsecurity49/homebrew-tap' }}
+          RELEASE_VERSION: ${{ steps.version.outputs.value }}
+        run: |
+          set -euo pipefail
+          if [ -z "${HOMEBREW_TAP_TOKEN:-}" ]; then
+            echo "::notice title=Homebrew Tap Update Skipped::HOMEBREW_TAP_TOKEN secret is not set; rendered Formula/safe-migrate.rb was uploaded as a workflow artifact."
+            exit 0
+          fi
+          auth_header="$(printf 'x-access-token:%s' "$HOMEBREW_TAP_TOKEN" | base64 -w 0)"
+          tap_dir="${RUNNER_TEMP}/homebrew-tap"
+          rm -rf "$tap_dir"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth_header}" \
+            clone --depth 1 "https://github.com/${HOMEBREW_TAP_REPO}.git" "$tap_dir"
+          mkdir -p "$tap_dir/Formula"
+          cp "${RUNNER_TEMP}/homebrew/safe-migrate.rb" "$tap_dir/Formula/safe-migrate.rb"
+          cd "$tap_dir"
+          if git diff --quiet -- Formula/safe-migrate.rb; then
+            echo "Homebrew tap formula is already up to date for v${RELEASE_VERSION}."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Formula/safe-migrate.rb
+          git commit -m "chore(formula): update safe-migrate to v${RELEASE_VERSION}"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth_header}" push origin HEAD

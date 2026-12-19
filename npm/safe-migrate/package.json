@@ -1,0 +1,49 @@
+{
+  "name": "safe-migrate",
+  "version": "0.16.0",
+  "description": "Check PostgreSQL migrations against a synchronized database baseline",
+  "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/dsecurity49/safe-migrate.git",
+    "directory": "npm/safe-migrate"
+  },
+  "homepage": "https://github.com/dsecurity49/safe-migrate",
+  "bugs": {
+    "url": "https://github.com/dsecurity49/safe-migrate/issues"
+  },
+  "keywords": [
+    "postgres",
+    "postgresql",
+    "migration",
+    "linter",
+    "sql",
+    "database",
+    "prisma",
+    "drizzle"
+  ],
+  "bin": {
+    "safe-migrate": "bin/safe-migrate.js"
+  },
+  "files": [
+    "bin/safe-migrate.js",
+    "README.md",
+    "LICENSE-MIT",
+    "LICENSE-APACHE"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "optionalDependencies": {
+    "@safe-migrate/cli-darwin-arm64": "0.16.0",
+    "@safe-migrate/cli-darwin-x64": "0.16.0",
+    "@safe-migrate/cli-linux-arm64-gnu": "0.16.0",
+    "@safe-migrate/cli-linux-arm64-musl": "0.16.0",
+    "@safe-migrate/cli-linux-x64-gnu": "0.16.0",
+    "@safe-migrate/cli-linux-x64-musl": "0.16.0",
+    "@safe-migrate/cli-win32-x64-msvc": "0.16.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

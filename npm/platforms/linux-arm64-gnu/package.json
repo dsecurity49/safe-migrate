@@ -1,0 +1,29 @@
+{
+  "name": "@safe-migrate/cli-linux-arm64-gnu",
+  "version": "0.16.0",
+  "description": "Prebuilt Linux arm64 (glibc) binary for safe-migrate",
+  "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/dsecurity49/safe-migrate.git",
+    "directory": "npm/platforms/linux-arm64-gnu"
+  },
+  "homepage": "https://github.com/dsecurity49/safe-migrate",
+  "os": [
+    "linux"
+  ],
+  "cpu": [
+    "arm64"
+  ],
+  "libc": [
+    "glibc"
+  ],
+  "files": [
+    "bin/safe-migrate",
+    "LICENSE-MIT",
+    "LICENSE-APACHE"
+  ],
+  "publishConfig": {
+    "access": "public"
+  }
+}

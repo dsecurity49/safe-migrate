@@ -1,0 +1,118 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+  cat >&2 <<'EOF'
+Usage: scripts/render-homebrew-formula --version <X.Y.Z> --assets-dir <dir> --output <file>
+
+Renders Formula/safe-migrate.rb using the 4 macOS/Linux release `.sha256` files
+in `--assets-dir` and writes the result to `--output`.
+EOF
+  exit 1
+}
+
+version=""
+assets_dir=""
+output_file=""
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --version)
+      [ $# -ge 2 ] || usage
+      version="$2"
+      shift 2
+      ;;
+    --assets-dir)
+      [ $# -ge 2 ] || usage
+      assets_dir="$2"
+      shift 2
+      ;;
+    --output)
+      [ $# -ge 2 ] || usage
+      output_file="$2"
+      shift 2
+      ;;
+    *)
+      usage
+      ;;
+  esac
+done
+
+[ -n "$version" ] || usage
+[ -n "$assets_dir" ] || usage
+[ -n "$output_file" ] || usage
+
+if ! printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)?$'; then
+  echo "Invalid Homebrew formula version: $version" >&2
+  exit 1
+fi
+
+read_sha256() {
+  local target="$1"
+  local sha_file="$assets_dir/safe-migrate-${target}.sha256"
+  if [ ! -f "$sha_file" ]; then
+    echo "Missing checksum file: $sha_file" >&2
+    exit 1
+  fi
+  local digest
+  digest="$(awk 'NR == 1 { print $1 }' "$sha_file")"
+  if ! printf '%s\n' "$digest" | grep -Eq '^[0-9a-fA-F]{64}$'; then
+    echo "Invalid SHA256 digest in $sha_file: $digest" >&2
+    exit 1
+  fi
+  printf '%s' "$digest" | tr '[:upper:]' '[:lower:]'
+}
+
+sha_darwin_arm64="$(read_sha256 aarch64-apple-darwin)"
+sha_darwin_x64="$(read_sha256 x86_64-apple-darwin)"
+sha_linux_arm64="$(read_sha256 aarch64-unknown-linux-gnu)"
+sha_linux_x64="$(read_sha256 x86_64-unknown-linux-gnu)"
+
+mkdir -p "$(dirname "$output_file")"
+tmp_file="$(mktemp "${output_file}.XXXXXX")"
+trap 'rm -f "$tmp_file"' EXIT
+
+cat >"$tmp_file" <<EOF
+class SafeMigrate < Formula
+  desc "Check PostgreSQL migrations against a synchronized database baseline"
+  homepage "https://github.com/dsecurity49/safe-migrate"
+  version "${version}"
+  license any_of: ["MIT", "Apache-2.0"]
+
+  on_macos do
+    on_arm do
+      url "https://github.com/dsecurity49/safe-migrate/releases/download/v#{version}/safe-migrate-aarch64-apple-darwin.tar.gz"
+      sha256 "${sha_darwin_arm64}"
+    end
+
+    on_intel do
+      url "https://github.com/dsecurity49/safe-migrate/releases/download/v#{version}/safe-migrate-x86_64-apple-darwin.tar.gz"
+      sha256 "${sha_darwin_x64}"
+    end
+  end
+
+  on_linux do
+    on_arm do
+      url "https://github.com/dsecurity49/safe-migrate/releases/download/v#{version}/safe-migrate-aarch64-unknown-linux-gnu.tar.gz"
+      sha256 "${sha_linux_arm64}"
+    end
+
+    on_intel do
+      url "https://github.com/dsecurity49/safe-migrate/releases/download/v#{version}/safe-migrate-x86_64-unknown-linux-gnu.tar.gz"
+      sha256 "${sha_linux_x64}"
+    end
+  end
+
+  def install
+    bin.install "safe-migrate"
+  end
+
+  test do
+    assert_match version.to_s, shell_output("#{bin}/safe-migrate --version")
+  end
+end
+EOF
+
+mv "$tmp_file" "$output_file"
+trap - EXIT
+echo "Rendered Homebrew formula for safe-migrate v${version} to ${output_file}"

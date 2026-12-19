@@ -58,6 +58,9 @@ jobs:
       - name: Verify Action shell contracts
         run: sh scripts/test-action-contract
 
+      - name: Verify distribution packaging
+        run: bash scripts/test-dist-packaging
+
       - name: Build (locked)
         run: cargo build --locked --verbose
 

@@ -1,0 +1,26 @@
+{
+  "name": "@safe-migrate/cli-darwin-x64",
+  "version": "0.16.0",
+  "description": "Prebuilt macOS x64 binary for safe-migrate",
+  "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/dsecurity49/safe-migrate.git",
+    "directory": "npm/platforms/darwin-x64"
+  },
+  "homepage": "https://github.com/dsecurity49/safe-migrate",
+  "os": [
+    "darwin"
+  ],
+  "cpu": [
+    "x64"
+  ],
+  "files": [
+    "bin/safe-migrate",
+    "LICENSE-MIT",
+    "LICENSE-APACHE"
+  ],
+  "publishConfig": {
+    "access": "public"
+  }
+}

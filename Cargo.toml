@@ -12,6 +12,8 @@ readme = "README.md"
 exclude = [
     "live_tests/.safe-migrate.cache",
     "/ROADMAP.md",
+    "/npm",
+    "/Formula",
     "/log.txt",
     "/heap.c.*",
     "/pg_*.h.*",
