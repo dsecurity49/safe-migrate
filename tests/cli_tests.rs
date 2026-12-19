@@ -1979,7 +1979,7 @@ fn build_demo_cache() -> safe_migrate::_internal::db::cache::DbCache {
     let mut cache = crate::common::synced_cache();
     cache.pg_version_num = Some(160_004);
     cache.search_path = vec!["public".to_string()];
-    cache.metadata.created_at_unix_secs = Some(1_797_600_000);
+    cache.metadata.created_at_unix_secs = Some(1_700_000_000);
     cache.metadata.source_database = Some("demo_app".to_string());
     cache.metadata.source_role = Some("postgres".to_string());
     cache.metadata.source_session_role = Some("postgres".to_string());

@@ -36,8 +36,9 @@ jobs:
           changed-only: 'true'
 ```
 
-`no-cache: 'true'` evaluates all 32 syntactic and intra-migration safety rules
-immediately and annotates PR diffs directly. When you want full catalog-backed
+`no-cache: 'true'` evaluates syntactic and intra-migration safety rules
+immediately, annotates PR diffs directly, and lists any skipped
+catalog-dependent checks. When you want full catalog-backed
 checks (table row counts, existing indexes, views, triggers, and replication),
 switch to the two-workflow encrypted baseline below.
 
@@ -63,7 +64,7 @@ Example for **Prisma** (with `safe-migrate.toml` containing `framework = "prisma
         with:
           path: prisma/migrations
           config: safe-migrate.toml
-          config-ref: ${{ github.event.pull_request.base.sha }}
+          config-ref: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
           no-cache: 'true'
           changed-only: 'true'
 ```
@@ -75,7 +76,7 @@ Example for **Diesel** (directory mode excludes `down.sql` automatically):
         with:
           path: migrations
           config: safe-migrate.toml
-          config-ref: ${{ github.event.pull_request.base.sha }}
+          config-ref: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
           no-cache: 'true'
 ```
 
@@ -253,7 +254,7 @@ jobs:
   with a single `safe-migrate.toml` locally (plaintext) and in CI (encrypted),
   because the Action passes `--encrypted-cache` directly to the CLI. To load
   `safe-migrate.toml` from a trusted branch rather than the PR working tree,
-  set `config: safe-migrate.toml` together with `config-ref: ${{ github.event.pull_request.base.sha }}` (or `origin/main`
+  set `config: safe-migrate.toml` together with `config-ref: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}` (or `origin/main`
   when `actions/checkout` fetches `main`; reads the blob directly via
   `git cat-file` and falls back to built-in defaults if absent).
 - **SHA-pinned binary fast path**: pinning `dsecurity49/safe-migrate@<40-char-sha>`
