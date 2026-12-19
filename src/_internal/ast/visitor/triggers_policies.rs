@@ -647,42 +647,8 @@ impl AstVisitor {
     /// Extract `ALTER SYSTEM SET param = value` or `ALTER SYSTEM RESET param | ALL`.
     pub(super) fn extract_alter_system(node: &ast::AlterSystem) -> Option<StatementFact> {
         let action = match node.action()? {
-            ast::AlterSystemAction::SetConfigParam(scp) => {
-                let param = scp
-                    .config_parameter_ref()
-                    .and_then(|cpr| cpr.path_ref())
-                    .and_then(|pr| Self::path_ref_to_qualified_name(&pr))
-                    .map(|qn| {
-                        if let Some(schema) = qn.schema {
-                            format!("{}.{}", schema.resolve(), qn.name.resolve())
-                        } else {
-                            qn.name.resolve()
-                        }
-                    })
-                    .unwrap_or_default();
-                crate::_internal::analysis::facts::AlterRoleConfigActionFact::Set {
-                    param,
-                    value: None,
-                    from_current: false,
-                }
-            }
-            ast::AlterSystemAction::ResetConfigParam(rcp) => {
-                let param = if rcp.all_token().is_some() {
-                    None
-                } else {
-                    rcp.config_parameter_ref()
-                        .and_then(|cpr| cpr.path_ref())
-                        .and_then(|pr| Self::path_ref_to_qualified_name(&pr))
-                        .map(|qn| {
-                            if let Some(schema) = qn.schema {
-                                format!("{}.{}", schema.resolve(), qn.name.resolve())
-                            } else {
-                                qn.name.resolve()
-                            }
-                        })
-                };
-                crate::_internal::analysis::facts::AlterRoleConfigActionFact::Reset { param }
-            }
+            ast::AlterSystemAction::SetConfigParam(scp) => Self::extract_set_config_param(&scp),
+            ast::AlterSystemAction::ResetConfigParam(rcp) => Self::extract_reset_config_param(&rcp),
         };
         Some(StatementFact::AlterSystem(
             crate::_internal::analysis::facts::AlterSystemFact { action },

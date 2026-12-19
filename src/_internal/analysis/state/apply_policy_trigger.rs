@@ -1172,6 +1172,10 @@ impl AnalysisState {
                 "ALTER SYSTEM cannot run inside a transaction block".to_string(),
             );
         }
+        // Cluster-wide configuration in postgresql.auto.conf is outside the
+        // per-database schema model, so record unmodeled-state taint rather than
+        // claiming an exact state transition.
+        self.taint(EvidenceCode::UnmodeledState, EvidenceScope::Chain);
         MutationResult::Applied
     }
 }

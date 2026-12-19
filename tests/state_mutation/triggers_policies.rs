@@ -497,6 +497,69 @@ fn tablespace_cluster_and_alter_system_rewrite_and_transaction_guards() {
         sys_in_tx.iter().any(|v| v.rule_id == "chain-conflict"),
         "expected ALTER SYSTEM inside transaction to conflict: {sys_in_tx:?}"
     );
+
+    let parse = squawk_syntax::SourceFile::parse(
+        "ALTER SYSTEM SET work_mem = '64MB'; ALTER SYSTEM RESET ALL;",
+    );
+    assert!(
+        parse.errors().is_empty(),
+        "parse errors: {:?}",
+        parse.errors()
+    );
+    let extracted: Vec<_> = parse
+        .tree()
+        .stmts()
+        .flat_map(|stmt| safe_migrate::_internal::ast::visitor::AstVisitor::extract(&stmt))
+        .collect();
+    assert!(
+        matches!(
+            extracted.first(),
+            Some(safe_migrate::_internal::analysis::facts::StatementFact::AlterSystem(f))
+                if matches!(
+                    &f.action,
+                    safe_migrate::_internal::analysis::facts::AlterRoleConfigActionFact::Set {
+                        param,
+                        value: Some(v),
+                        from_current: false,
+                    } if param == "work_mem" && v == "64MB"
+                )
+        ),
+        "expected ALTER SYSTEM SET to extract param and value: {extracted:?}"
+    );
+    assert!(
+        matches!(
+            extracted.get(1),
+            Some(safe_migrate::_internal::analysis::facts::StatementFact::AlterSystem(f))
+                if matches!(
+                    &f.action,
+                    safe_migrate::_internal::analysis::facts::AlterRoleConfigActionFact::Reset {
+                        param: None,
+                    }
+                )
+        ),
+        "expected ALTER SYSTEM RESET ALL to extract Reset(None): {extracted:?}"
+    );
+
+    let mut clean_state = setup_state();
+    let sys_ok = engine
+        .analyze("ALTER SYSTEM SET work_mem = '64MB';", &mut clean_state)
+        .unwrap();
+    assert!(
+        !sys_ok.iter().any(|v| v.rule_id == "chain-conflict"),
+        "ALTER SYSTEM outside transaction must not conflict: {sys_ok:?}"
+    );
+    assert_eq!(
+        clean_state.confidence(),
+        &safe_migrate::_internal::analysis::state::Confidence::Tainted,
+        "ALTER SYSTEM must taint unmodeled cluster state"
+    );
+    assert!(
+        clean_state.evidence().iter().any(|e| {
+            e.code == safe_migrate::_internal::analysis::evidence::EvidenceCode::UnmodeledState
+        }),
+        "ALTER SYSTEM must record UnmodeledState evidence: {:?}",
+        clean_state.evidence()
+    );
 }
 
 #[test]

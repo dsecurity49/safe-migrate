@@ -394,7 +394,7 @@ impl AstVisitor {
     }
 
     /// Extract a `SET param = value` or `SET param FROM CURRENT` configuration action.
-    fn extract_set_config_param(
+    pub(super) fn extract_set_config_param(
         scp: &ast::SetConfigParam,
     ) -> crate::_internal::analysis::facts::AlterRoleConfigActionFact {
         let param = scp
@@ -438,7 +438,7 @@ impl AstVisitor {
     }
 
     /// Extract a `RESET param` or `RESET ALL` configuration action.
-    fn extract_reset_config_param(
+    pub(super) fn extract_reset_config_param(
         rcp: &ast::ResetConfigParam,
     ) -> crate::_internal::analysis::facts::AlterRoleConfigActionFact {
         let param = if rcp.all_token().is_some() {
