@@ -10,6 +10,7 @@ use squawk_rowan::TextRange;
 use squawk_syntax::{
     SourceFile, SyntaxKind, SyntaxNode,
     ast::{self, AstNode},
+    body::BodyLanguage,
     decoded_text::DecodedText,
     plpgsql::Plpgsql,
 };
@@ -38,10 +39,67 @@ pub(crate) struct DoBlockExtraction {
     pub has_opaque_plpgsql: bool,
 }
 
+enum ParsedDoPlpgsql {
+    Typed(Plpgsql),
+    CaseInsensitive {
+        tree: ast::Plpgsql,
+        decoded: DecodedText,
+        has_errors: bool,
+    },
+}
+
+impl ParsedDoPlpgsql {
+    fn from_do(do_node: &ast::Do) -> Option<Self> {
+        if let Some(plpgsql) = do_node.plpgsql() {
+            return Some(Self::Typed(plpgsql));
+        }
+        // `ast::Do::plpgsql()` matches quoted LANGUAGE string literals case-sensitively
+        // (`'plpgsql'` only), whereas PostgreSQL folds `'PLPGSQL'` case-insensitively.
+        let is_plpgsql = match do_node.do_language() {
+            None => true,
+            Some(lang) => lang
+                .language_name()
+                .is_some_and(|l| l.name.eq_ignore_ascii_case("plpgsql")),
+        };
+        if !is_plpgsql {
+            return None;
+        }
+        let decoded = do_node.body()?.decoded_value()?;
+        let (green, errors) = <ast::Plpgsql as BodyLanguage>::parse_text(decoded.text());
+        let tree = ast::Plpgsql::cast(SyntaxNode::new_root(green))?;
+        Some(Self::CaseInsensitive {
+            tree,
+            decoded,
+            has_errors: !errors.is_empty(),
+        })
+    }
+
+    fn has_errors(&self) -> bool {
+        match self {
+            Self::Typed(p) => !p.errors().is_empty(),
+            Self::CaseInsensitive { has_errors, .. } => *has_errors,
+        }
+    }
+
+    fn source_range(&self, range: TextRange) -> TextRange {
+        match self {
+            Self::Typed(p) => p.source_range(range),
+            Self::CaseInsensitive { decoded, .. } => decoded.source_range(range),
+        }
+    }
+
+    fn block(&self) -> Option<ast::PlpgsqlBlock> {
+        match self {
+            Self::Typed(p) => p.tree().block(),
+            Self::CaseInsensitive { tree, .. } => tree.block(),
+        }
+    }
+}
+
 /// Extract static SQL statements and transaction controls from a PL/pgSQL `DO`
 /// block. Returns `None` for non-PL/pgSQL languages (e.g. `plpython3u`, `sql`).
 pub(crate) fn extract_do_block(do_node: &ast::Do) -> Option<DoBlockExtraction> {
-    let plpgsql = do_node.plpgsql()?;
+    let plpgsql = ParsedDoPlpgsql::from_do(do_node)?;
     let mut out = DoBlockExtraction {
         items: Vec::new(),
         has_exception_handler: false,
@@ -52,7 +110,7 @@ pub(crate) fn extract_do_block(do_node: &ast::Do) -> Option<DoBlockExtraction> {
 }
 
 fn extract_plpgsql(
-    plpgsql: &Plpgsql,
+    plpgsql: &ParsedDoPlpgsql,
     parent_map: &dyn Fn(TextRange) -> TextRange,
     is_conditional: bool,
     depth: usize,
@@ -62,11 +120,11 @@ fn extract_plpgsql(
         out.has_opaque_plpgsql = true;
         return;
     }
-    if !plpgsql.errors().is_empty() {
+    if plpgsql.has_errors() {
         out.has_opaque_plpgsql = true;
     }
     let map_range = |r: TextRange| parent_map(plpgsql.source_range(r));
-    let Some(block) = plpgsql.tree().block() else {
+    let Some(block) = plpgsql.block() else {
         out.has_opaque_plpgsql = true;
         return;
     };
@@ -187,7 +245,7 @@ fn visit_stmt(
         }
         ast::PlpgsqlStmt::PlpgsqlDoStmt(nested_do) => {
             if let Some(inner_do) = nested_do.do_()
-                && let Some(inner_plpgsql) = inner_do.plpgsql()
+                && let Some(inner_plpgsql) = ParsedDoPlpgsql::from_do(&inner_do)
             {
                 extract_plpgsql(&inner_plpgsql, map_range, is_conditional, depth + 1, out);
             } else {
@@ -204,7 +262,7 @@ fn visit_stmt(
                     let inner_map = |r: TextRange| map_range(decoded.source_range(r));
                     for inner_stmt in inner_parse.tree().stmts() {
                         if let ast::Stmt::Do(inner_do) = inner_stmt {
-                            if let Some(inner_plpgsql) = inner_do.plpgsql() {
+                            if let Some(inner_plpgsql) = ParsedDoPlpgsql::from_do(&inner_do) {
                                 extract_plpgsql(
                                     &inner_plpgsql,
                                     &inner_map,
@@ -491,6 +549,17 @@ mod tests {
     fn non_plpgsql_language_returns_none() {
         let sql = "DO LANGUAGE plpython3u $$ return 1 $$;";
         assert!(extract_do_block(&parse_do(sql)).is_none());
+    }
+
+    #[test]
+    fn uppercase_quoted_plpgsql_language_extracts_statements() {
+        let sql = "DO LANGUAGE 'PLPGSQL' $$ BEGIN DROP TABLE users; END $$;";
+        let extracted = extract_do_block(&parse_do(sql)).expect("uppercase quoted PLPGSQL");
+        assert_eq!(extracted.items.len(), 1);
+        assert!(!extracted.has_opaque_plpgsql);
+        let start = usize::from(extracted.items[0].source_range.start());
+        let end = usize::from(extracted.items[0].source_range.end());
+        assert_eq!(&sql[start..end], "DROP TABLE users;");
     }
 
     #[test]
