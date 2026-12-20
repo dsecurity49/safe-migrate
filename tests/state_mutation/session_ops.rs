@@ -404,3 +404,53 @@ fn prepare_execute_deallocate_session_lifecycle() {
         "PREPARE must survive ROLLBACK in PostgreSQL, got: {v_rb:#?}"
     );
 }
+
+#[test]
+fn copy_skips_missing_column_conflict_when_columns_incomplete() {
+    let engine = setup_engine();
+    let mut cache = synced_cache();
+    let tid = object_id("public", "partial_tbl");
+    cache.relations.insert(
+        tid.clone(),
+        RelationState {
+            id: tid,
+            kind: RelationKind::Table,
+            persistence: Persistence::Permanent,
+            columns: vec![Column::migration_created(
+                "id".to_string(),
+                Some("integer".to_string()),
+                true,
+                None,
+            )],
+            columns_complete: false,
+            ..Default::default()
+        },
+    );
+    let mut state = AnalysisState::new(cache);
+    let v = engine
+        .analyze(
+            "COPY partial_tbl (id, uncached_col) FROM STDIN;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        !v.iter().any(|v| v.rule_id == "chain-conflict"),
+        "incomplete column list must not falsely conflict on COPY, got: {v:#?}"
+    );
+}
+
+#[test]
+fn call_dropped_overload_does_not_conflict_different_arity_on_non_authoritative_state() {
+    let engine = setup_engine();
+    let mut state = AnalysisState::new(safe_migrate::_internal::db::cache::DbCache::default());
+    let v = engine
+        .analyze(
+            "CREATE PROCEDURE ov(int) LANGUAGE sql AS $$ SELECT 1; $$;              DROP PROCEDURE ov(int);              CALL ov(1, 2);",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        !v.iter().any(|v| v.rule_id == "chain-conflict"),
+        "dropping ov(int) must not conflict with CALL ov(1, 2) on non-authoritative state, got: {v:#?}"
+    );
+}

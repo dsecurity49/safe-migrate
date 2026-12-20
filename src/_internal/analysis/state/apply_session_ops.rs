@@ -106,9 +106,12 @@ impl AnalysisState {
                 ));
             }
             let Some(col_state) = rel.columns.iter().find(|c| c.name == *col_name) else {
-                return MutationResult::conflict(format!(
-                    "column \"{col_name}\" of relation \"{target_id}\" does not exist"
-                ));
+                if rel.columns_complete {
+                    return MutationResult::conflict(format!(
+                        "column \"{col_name}\" of relation \"{target_id}\" does not exist"
+                    ));
+                }
+                continue;
             };
             if copy.is_from
                 && (rel.generated_columns.contains_key(col_name)
@@ -188,7 +191,9 @@ impl AnalysisState {
                 let fn_state = match overlay {
                     FunctionOverlay::Present(state) => state,
                     FunctionOverlay::Dropped => {
-                        saw_tombstone = true;
+                        if Self::signature_arity(&fn_id.name) == Some(call.arg_count) {
+                            saw_tombstone = true;
+                        }
                         continue;
                     }
                 };
@@ -196,7 +201,12 @@ impl AnalysisState {
                     .parameters
                     .iter()
                     .any(|p| p.mode == ParameterMode::Variadic);
-                let max_args = fn_state.parameters.len().max(fn_state.arg_types.len());
+                let callable_param_count = fn_state
+                    .parameters
+                    .iter()
+                    .filter(|p| p.mode != ParameterMode::Table)
+                    .count();
+                let max_args = callable_param_count.max(fn_state.arg_types.len());
                 let min_args = max_args.saturating_sub(fn_state.default_count as usize);
                 let arity_ok =
                     call.arg_count >= min_args && (has_variadic || call.arg_count <= max_args);
@@ -289,5 +299,24 @@ impl AnalysisState {
                 }
             }
         }
+    }
+
+    fn signature_arity(sig: &str) -> Option<usize> {
+        let (_, rest) = sig.split_once('(')?;
+        let params = rest.strip_suffix(')').unwrap_or(rest).trim();
+        if params.is_empty() {
+            return Some(0);
+        }
+        let mut count = 1usize;
+        let mut depth = 0usize;
+        for ch in params.chars() {
+            match ch {
+                '(' => depth += 1,
+                ')' => depth = depth.saturating_sub(1),
+                ',' if depth == 0 => count += 1,
+                _ => {}
+            }
+        }
+        Some(count)
     }
 }
