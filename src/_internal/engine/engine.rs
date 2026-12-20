@@ -517,7 +517,9 @@ impl SafeMigrateEngine {
             None => match self.config.framework() {
                 Some(crate::api::FrameworkPreset::Prisma) => stmts.len() > 1,
                 Some(crate::api::FrameworkPreset::Flyway) => {
-                    !stmts.iter().any(Self::stmt_disallows_transaction_block)
+                    // Flyway defaults to mixed=false: only pure non-transactional scripts
+                    // run outside an implicit transaction; mixed scripts are rejected.
+                    stmts.is_empty() || !stmts.iter().all(Self::stmt_disallows_transaction_block)
                 }
                 Some(preset) => preset.assumes_in_transaction(),
                 None => false,
@@ -1222,8 +1224,13 @@ impl SafeMigrateEngine {
                 state.capture_pre_state_into(&mut pre_state, &reads);
                 let result = state.apply(&mutation, pre_cascade.as_ref());
                 if !matches!(mutation, Mutation::CheckTimeouts { .. })
-                    // PostgreSQL acquires the ALTER TABLE lock before evaluating IF [NOT] EXISTS no-op subcommands.
-                    && (!result.is_noop() || matches!(mutation, Mutation::AlterTable(_)))
+                    // PostgreSQL acquires the ALTER TABLE lock before evaluating IF [NOT] EXISTS
+                    // subcommands on an existing table, but skips absent ALTER TABLE IF EXISTS targets.
+                    && (!result.is_noop()
+                        || matches!(
+                            &mutation,
+                            Mutation::AlterTable(alter) if pre_state.relations.contains_key(&alter.id)
+                        ))
                     && !result.is_conflict()
                     && result != crate::_internal::analysis::state::MutationResult::NotExecuted
                     && crate::_internal::rules::locks::acquires_access_exclusive(

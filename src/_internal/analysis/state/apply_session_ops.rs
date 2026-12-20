@@ -173,10 +173,11 @@ impl AnalysisState {
         };
 
         let mut found_wrong_kind_schema: Option<String> = None;
+        let mut earlier_non_proc_sigs: Vec<(Vec<String>, String)> = Vec::new();
 
         for schema in &candidate_schemas {
-            let mut matched_proc = false;
-            let mut matched_non_proc = false;
+            let mut schema_procs: Vec<Vec<String>> = Vec::new();
+            let mut schema_non_procs: Vec<Vec<String>> = Vec::new();
 
             for (fn_id, overlay) in &self.local.functions {
                 if fn_id.schema != *schema {
@@ -210,20 +211,34 @@ impl AnalysisState {
                 if !arity_ok {
                     continue;
                 }
+                let sig: Vec<String> = fn_state
+                    .arg_types
+                    .iter()
+                    .map(|t| self.canonical_cast_type(t))
+                    .collect();
                 if fn_state.routine_kind == RoutineKind::Procedure {
-                    matched_proc = true;
-                    break;
+                    schema_procs.push(sig);
                 } else {
-                    matched_non_proc = true;
+                    schema_non_procs.push(sig);
                 }
             }
 
-            if matched_proc {
+            // PostgreSQL search_path resolution masks a later routine with the exact same
+            // argument signature as an earlier function/aggregate/window routine.
+            let unmasked_proc = schema_procs.iter().any(|proc_sig| {
+                !earlier_non_proc_sigs
+                    .iter()
+                    .any(|(non_proc_sig, _)| non_proc_sig == proc_sig)
+            });
+            if unmasked_proc {
                 self.taint(EvidenceCode::UnmodeledState, EvidenceScope::Chain);
                 return MutationResult::Applied;
             }
-            if matched_non_proc && found_wrong_kind_schema.is_none() {
+            if !schema_non_procs.is_empty() && found_wrong_kind_schema.is_none() {
                 found_wrong_kind_schema = Some(schema.clone());
+            }
+            for sig in schema_non_procs {
+                earlier_non_proc_sigs.push((sig, schema.clone()));
             }
         }
 
@@ -277,6 +292,7 @@ impl AnalysisState {
             // Validate the prepared body against a clone so parse/analyze errors fail PREPARE
             // without executing DML or mutating live catalog/row state.
             let mut probe = self.clone();
+            probe.local.prepare_validation_only = true;
             for body_mutation in &prepare.body {
                 if let MutationResult::Conflict(msg) = probe.apply(body_mutation, None) {
                     return MutationResult::Conflict(msg);

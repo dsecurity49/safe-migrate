@@ -117,7 +117,14 @@ impl AstVisitor {
                                 | ast::LitKind::UnicodeEscString(_)
                                 | ast::LitKind::NationalString(_),
                             ) => Some("text".to_string()),
-                            Some(ast::LitKind::IntNumber(_)) => Some("integer".to_string()),
+                            Some(ast::LitKind::IntNumber(_)) => {
+                                let ty = match lit.integer_value_u64() {
+                                    Some(v) if i32::try_from(v).is_ok() => "integer",
+                                    Some(v) if i64::try_from(v).is_ok() => "bigint",
+                                    _ => "numeric",
+                                };
+                                Some(ty.to_string())
+                            }
                             Some(ast::LitKind::NumericNumber(_)) => Some("numeric".to_string()),
                             _ => None,
                         };

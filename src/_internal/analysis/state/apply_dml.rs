@@ -455,7 +455,8 @@ impl AnalysisState {
             }
             let discarded_by_overriding_user = overriding == Some(DmlOverridingKind::UserValue)
                 && rel.identity_columns.contains_key(col_name);
-            if !has_row_trigger
+            if !self.local.prepare_validation_only
+                && !has_row_trigger
                 && !discarded_by_overriding_user
                 && rel.kind == RelationKind::Table
                 && let Some(col_meta) = rel.columns.iter().find(|c| &c.name == col_name)
@@ -492,7 +493,11 @@ impl AnalysisState {
             } => !*definitely_empty,
             DmlInsertSourceFact::Other => false,
         };
-        if !has_row_trigger && rel.kind == RelationKind::Table && source_may_produce_rows {
+        if !self.local.prepare_validation_only
+            && !has_row_trigger
+            && rel.kind == RelationKind::Table
+            && source_may_produce_rows
+        {
             for col in &rel.columns {
                 if !target_col_names.contains(&col.name)
                     && !col.is_nullable
@@ -555,7 +560,8 @@ impl AnalysisState {
                         col.name
                     )));
                 }
-                if !has_row_trigger
+                if !self.local.prepare_validation_only
+                    && !has_row_trigger
                     && !where_is_const_false
                     && rel.kind == RelationKind::Table
                     && !col_meta.is_nullable

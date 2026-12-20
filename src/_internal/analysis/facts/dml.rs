@@ -140,7 +140,7 @@ pub(crate) struct CopyFact {
     pub is_from: bool,
     pub has_where: bool,
     pub is_query: bool,
-    pub query_stmt: Option<Box<super::StatementFact>>,
+    pub query_stmt: Vec<super::StatementFact>,
 }
 
 /// AST summary of a `CALL procedure_name(...)` statement.
@@ -154,14 +154,14 @@ pub(crate) struct CallFact {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ExplainFact {
     pub is_analyze: bool,
-    pub inner: Option<Box<super::StatementFact>>,
+    pub inner: Vec<super::StatementFact>,
 }
 
 /// AST summary of a `PREPARE name [(types)] AS <stmt>` statement.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PrepareFact {
     pub name: String,
-    pub stmt: Option<Box<super::StatementFact>>,
+    pub stmt: Vec<super::StatementFact>,
 }
 
 /// AST summary of a `DEALLOCATE [PREPARE] { name | ALL }` statement.

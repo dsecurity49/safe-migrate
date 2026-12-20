@@ -1101,10 +1101,6 @@ mod tests {
     #[test]
     fn named_subdir_and_drizzle_propagate_permission_errors() {
         use std::os::unix::fs::PermissionsExt;
-        // Skip if running as root where mode 0o000 is still readable.
-        if std::env::var("USER").as_deref() == Ok("root") {
-            return;
-        }
         for (layout, subfile) in [
             (MigrationLayout::Prisma, "migration.sql"),
             (MigrationLayout::Drizzle, "migration.sql"),
@@ -1116,6 +1112,11 @@ mod tests {
             write_file(&good.join(subfile), "SELECT 1;");
             write_file(&blocked.join(subfile), "SELECT 1;");
             fs::set_permissions(&blocked, fs::Permissions::from_mode(0o000)).unwrap();
+            if fs::symlink_metadata(blocked.join(subfile)).is_ok() {
+                // Mode 0o000 does not restrict this process (for example, root).
+                fs::set_permissions(&blocked, fs::Permissions::from_mode(0o755)).unwrap();
+                continue;
+            }
             let result = discover_dir_migrations(root, layout, None, no_op_validate);
             fs::set_permissions(&blocked, fs::Permissions::from_mode(0o755)).unwrap();
             assert!(

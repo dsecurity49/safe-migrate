@@ -2017,8 +2017,13 @@ impl AnalysisState {
         }
         // Without authoritative absence, CREATE TABLE IF NOT EXISTS may be a no-op on a
         // populated pre-existing table, so do not assume 0 rows or current-tx creation.
+        let locally_dropped = matches!(
+            self.local.relations.get(&create.id),
+            Some(RelationOverlay::Dropped)
+        );
         let may_already_exist = create.if_not_exists
             && !matches!(create.persistence, PersistenceMutation::Temporary)
+            && !locally_dropped
             && !self.relation_absence_is_authoritative(&create.id);
         let initial_estimated_rows = if create.as_select || may_already_exist {
             None

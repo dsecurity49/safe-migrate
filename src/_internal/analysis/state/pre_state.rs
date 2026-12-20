@@ -47,6 +47,15 @@ where
     pub(crate) fn require_all(&mut self) {
         *self = Self::All;
     }
+
+    pub(crate) fn merge(&mut self, other: Self) {
+        match (&mut *self, other) {
+            (Self::All, _) | (_, Self::None) => {}
+            (_, Self::All) => *self = Self::All,
+            (Self::None, other) => *self = other,
+            (Self::Selected(dst), Self::Selected(src)) => dst.extend(src),
+        }
+    }
 }
 
 /// The pre-state footprint of one transition.
@@ -73,6 +82,23 @@ pub(crate) struct PreStateReadSet {
 impl PreStateReadSet {
     pub(crate) fn none() -> Self {
         Self::default()
+    }
+
+    pub(crate) fn merge(&mut self, other: Self) {
+        self.relations.merge(other.relations);
+        self.functions.merge(other.functions);
+        self.roles.merge(other.roles);
+        self.publications.merge(other.publications);
+        self.publication_rel_columns
+            .merge(other.publication_rel_columns);
+        self.subscriptions.merge(other.subscriptions);
+        self.sequences.merge(other.sequences);
+        self.extensions.merge(other.extensions);
+        self.types.merge(other.types);
+        self.indexes.merge(other.indexes);
+        self.constraints.merge(other.constraints);
+        self.baseline_foreign_keys
+            .merge(other.baseline_foreign_keys);
     }
 
     #[cfg(test)]

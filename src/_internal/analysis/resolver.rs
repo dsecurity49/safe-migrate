@@ -1123,7 +1123,7 @@ impl Resolver {
                 mutations.push(Self::resolve_alter_system(fact));
             }
             StatementFact::Copy(copy) => {
-                if let Some(query_stmt) = &copy.query_stmt {
+                for query_stmt in &copy.query_stmt {
                     mutations.extend(Self::resolve(query_stmt, state));
                 }
                 let target_id = copy
@@ -1150,10 +1150,10 @@ impl Resolver {
                 ));
             }
             StatementFact::Explain(explain) => {
-                if explain.is_analyze
-                    && let Some(inner) = &explain.inner
-                {
-                    mutations.extend(Self::resolve(inner, state));
+                if explain.is_analyze && !explain.inner.is_empty() {
+                    for inner in &explain.inner {
+                        mutations.extend(Self::resolve(inner, state));
+                    }
                 } else {
                     mutations.push(Mutation::Explain(
                         crate::_internal::analysis::mutations::ExplainMutation {
@@ -1163,11 +1163,10 @@ impl Resolver {
                 }
             }
             StatementFact::Prepare(prep) => {
-                let body = prep
-                    .stmt
-                    .as_deref()
-                    .map(|inner| Self::resolve(inner, state))
-                    .unwrap_or_default();
+                let mut body = Vec::new();
+                for inner in &prep.stmt {
+                    body.extend(Self::resolve(inner, state));
+                }
                 mutations.push(Mutation::Prepare(
                     crate::_internal::analysis::mutations::PrepareMutation {
                         name: prep.name.clone(),

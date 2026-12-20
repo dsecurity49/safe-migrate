@@ -269,6 +269,7 @@ pub(crate) struct LocalState {
     pub confidence: Confidence,
     pub evidence: EvidenceLog,
     pub current_evidence_location: Option<EvidenceLocation>,
+    pub prepare_validation_only: bool,
     pub transactions: Vec<TransactionFrame>,
     /// Undo log for the autocommit statement currently being applied. `None`
     /// outside a statement; explicit transactions use the innermost frame.

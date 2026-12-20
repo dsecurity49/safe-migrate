@@ -832,3 +832,67 @@ fn strict_lock_timeout_escalates_alter_table_noop_and_alter_view() {
         "ALTER MATERIALIZED VIEW SET (fillfactor) acquires SHARE UPDATE EXCLUSIVE and must not escalate to Tier1: {v_mv:#?}"
     );
 }
+
+#[test]
+fn strict_lock_timeout_skips_absent_alter_table_if_exists_and_temp_view_alter() {
+    use crate::_internal::ast::identifiers::ObjectId;
+    use crate::_internal::model::column::Column;
+    use crate::_internal::model::relation::{Persistence, RelationKind, RelationState};
+    use crate::common::synced_cache;
+
+    let cfg = Config {
+        strict_lock_timeout: true,
+        ..Default::default()
+    };
+    let engine = SafeMigrateEngine::new(cfg);
+
+    // #10: ALTER TABLE IF EXISTS on a proven-absent table is a NoOp and must not escalate lock_timeout.
+    let mut cache = synced_cache();
+    let tid = ObjectId::new("public", "existing");
+    cache.relations.insert(
+        tid.clone(),
+        RelationState {
+            id: tid,
+            kind: RelationKind::Table,
+            persistence: Persistence::Permanent,
+            columns: vec![Column::migration_created(
+                "id".to_string(),
+                Some("integer".to_string()),
+                false,
+                None,
+            )],
+            columns_complete: true,
+            estimated_rows: Some(50_000),
+            ..Default::default()
+        },
+    );
+    let mut state = AnalysisState::new(cache);
+    let v_absent = engine
+        .analyze(
+            "ALTER TABLE IF EXISTS public.missing ADD COLUMN x int;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        !v_absent
+            .iter()
+            .any(|v| v.rule_id == "require-lock-timeout" && v.tier == ViolationTier::Tier1),
+        "absent ALTER TABLE IF EXISTS must not escalate require-lock-timeout to Tier1: {v_absent:#?}"
+    );
+
+    // #11: Same-transaction view must be captured in AlterViewFamily pre-state footprint
+    // so ALTER VIEW does not escalate strict_lock_timeout to Tier1.
+    let mut v_state = AnalysisState::new(DbCache::new());
+    let v_same_tx = engine
+        .analyze(
+            "BEGIN; CREATE VIEW v_same_tx AS SELECT 1 AS id; ALTER VIEW v_same_tx RENAME TO v_same_tx2; COMMIT;",
+            &mut v_state,
+        )
+        .unwrap();
+    assert!(
+        !v_same_tx
+            .iter()
+            .any(|v| v.rule_id == "require-lock-timeout" && v.tier == ViolationTier::Tier1),
+        "ALTER VIEW on same-tx view must not escalate require-lock-timeout to Tier1: {v_same_tx:#?}"
+    );
+}

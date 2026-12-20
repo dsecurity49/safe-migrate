@@ -445,6 +445,13 @@ pub(crate) fn for_mutation(
         Mutation::ChangeRelationOwner { id, .. } | Mutation::SetColumnDefault { id, .. } => {
             reads.relations.insert(id.clone());
         }
+        Mutation::AlterViewFamily(alter) => {
+            reads.relations.insert(alter.id.clone());
+            for action in &alter.actions {
+                let nested = for_mutation(state, action, cascade);
+                reads.merge(nested);
+            }
+        }
         Mutation::AlterIndex(alter) => {
             reads.indexes.insert(alter.index_id.clone());
             reads.relations.insert(alter.index_id.clone());
@@ -463,7 +470,6 @@ pub(crate) fn for_mutation(
         | Mutation::DropSchema(_)
         | Mutation::CreateView(_)
         | Mutation::CreateMaterializedView(_)
-        | Mutation::AlterViewFamily(_)
         | Mutation::AlterDefaultPrivileges(_)
         | Mutation::ReassignOwned(_)
         | Mutation::DropOwned(_)

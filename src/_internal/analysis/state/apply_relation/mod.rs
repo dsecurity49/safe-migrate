@@ -597,7 +597,41 @@ fn parse_typed_bound(bound: &str) -> Option<TypedBound> {
     }
 }
 
+fn is_numeric_partition_key_type(ty: &str) -> bool {
+    let base = ty
+        .split('(')
+        .next()
+        .unwrap_or(ty)
+        .trim()
+        .to_ascii_lowercase();
+    matches!(
+        base.as_str(),
+        "smallint"
+            | "int2"
+            | "integer"
+            | "int"
+            | "int4"
+            | "bigint"
+            | "int8"
+            | "numeric"
+            | "decimal"
+            | "real"
+            | "float4"
+            | "double precision"
+            | "float8"
+    )
+}
+
+#[cfg(test)]
 fn compare_bound_datum(a: &BoundDatum, b: &BoundDatum) -> Option<std::cmp::Ordering> {
+    compare_bound_datum_typed(a, b, None)
+}
+
+fn compare_bound_datum_typed(
+    a: &BoundDatum,
+    b: &BoundDatum,
+    key_type: Option<&str>,
+) -> Option<std::cmp::Ordering> {
     use std::cmp::Ordering;
     match (&a.kind, &b.kind) {
         (DatumKind::UnboundedMin, DatumKind::UnboundedMin) => Some(Ordering::Equal),
@@ -676,34 +710,62 @@ fn compare_bound_datum(a: &BoundDatum, b: &BoundDatum) -> Option<std::cmp::Order
                 let s = s.split("::").next().unwrap_or(s).trim();
                 DecodedBound::Text(s.trim_matches('\'').to_string())
             }
+            let numeric_key = key_type.map(is_numeric_partition_key_type);
             match (decode_bound(&a.text), decode_bound(&b.text)) {
                 (DecodedBound::Int(na), DecodedBound::Int(nb)) => Some(na.cmp(&nb)),
-                (DecodedBound::Text(sa), DecodedBound::Text(sb)) => {
-                    if let (Ok(na), Ok(nb)) = (sa.parse::<i128>(), sb.parse::<i128>()) {
-                        return Some(na.cmp(&nb));
+                (DecodedBound::Text(sa), DecodedBound::Text(sb)) => match numeric_key {
+                    Some(true) => {
+                        if let (Ok(na), Ok(nb)) = (sa.parse::<i128>(), sb.parse::<i128>()) {
+                            Some(na.cmp(&nb))
+                        } else if let (Ok(fa), Ok(fb)) = (sa.parse::<f64>(), sb.parse::<f64>()) {
+                            fa.partial_cmp(&fb)
+                        } else {
+                            None
+                        }
                     }
-                    if let (Ok(fa), Ok(fb)) = (sa.parse::<f64>(), sb.parse::<f64>()) {
-                        return fa.partial_cmp(&fb);
+                    Some(false) => {
+                        // Non-numeric keys (text, date, timestamp, etc.) must never use numeric ordering.
+                        Some(sa.cmp(&sb))
                     }
-                    // ISO-8601 dates/timestamps and quoted strings compare lexicographically.
-                    Some(sa.cmp(&sb))
-                }
+                    None => {
+                        let lex_ord = sa.cmp(&sb);
+                        let num_ord = if let (Ok(na), Ok(nb)) =
+                            (sa.parse::<i128>(), sb.parse::<i128>())
+                        {
+                            Some(na.cmp(&nb))
+                        } else if let (Ok(fa), Ok(fb)) = (sa.parse::<f64>(), sb.parse::<f64>()) {
+                            fa.partial_cmp(&fb)
+                        } else {
+                            None
+                        };
+                        match num_ord {
+                            Some(ord) if ord != lex_ord => None,
+                            _ => Some(lex_ord),
+                        }
+                    }
+                },
                 (DecodedBound::Int(na), DecodedBound::Text(sb)) => {
+                    if numeric_key == Some(false) {
+                        return None;
+                    }
                     if let Ok(nb) = sb.parse::<i128>() {
                         Some(na.cmp(&nb))
                     } else if let Ok(fb) = sb.parse::<f64>() {
                         (na as f64).partial_cmp(&fb)
                     } else {
-                        Some(na.to_string().cmp(&sb))
+                        None
                     }
                 }
                 (DecodedBound::Text(sa), DecodedBound::Int(nb)) => {
+                    if numeric_key == Some(false) {
+                        return None;
+                    }
                     if let Ok(na) = sa.parse::<i128>() {
                         Some(na.cmp(&nb))
                     } else if let Ok(fa) = sa.parse::<f64>() {
                         fa.partial_cmp(&(nb as f64))
                     } else {
-                        Some(sa.cmp(&nb.to_string()))
+                        None
                     }
                 }
             }
@@ -711,12 +773,17 @@ fn compare_bound_datum(a: &BoundDatum, b: &BoundDatum) -> Option<std::cmp::Order
     }
 }
 
-fn compare_bound_tuples(a: &[BoundDatum], b: &[BoundDatum]) -> Option<std::cmp::Ordering> {
+fn compare_bound_tuples(
+    a: &[BoundDatum],
+    b: &[BoundDatum],
+    key_types: &[Option<String>],
+) -> Option<std::cmp::Ordering> {
     if a.len() != b.len() || a.is_empty() {
         return None;
     }
-    for (x, y) in a.iter().zip(b.iter()) {
-        let ord = compare_bound_datum(x, y)?;
+    for (idx, (x, y)) in a.iter().zip(b.iter()).enumerate() {
+        let key_ty = key_types.get(idx).and_then(|t| t.as_deref());
+        let ord = compare_bound_datum_typed(x, y, key_ty)?;
         if ord != std::cmp::Ordering::Equal {
             return Some(ord);
         }
@@ -738,6 +805,26 @@ fn gcd_i64(mut a: i64, mut b: i64) -> i64 {
 }
 
 impl AnalysisState {
+    /// Resolves declared column data types for each partition key position on `parent_id`,
+    /// returning an empty vec when keys are expression-based, collated, or unknown.
+    fn partition_key_types(&self, parent_id: &ObjectId) -> Vec<Option<String>> {
+        let Some(RelationOverlay::Present(parent)) = self.local.relations.get(parent_id) else {
+            return Vec::new();
+        };
+        let Some(keys) = self.partition_key_columns(parent_id) else {
+            return Vec::new();
+        };
+        keys.iter()
+            .map(|(col_name, _)| {
+                parent
+                    .columns
+                    .iter()
+                    .find(|c| c.name == *col_name)
+                    .and_then(|c| c.data_type.clone())
+            })
+            .collect()
+    }
+
     /// Computes the merged partition bound for `ALTER TABLE ... MERGE PARTITIONS (sources...) INTO target`.
     /// Validates RANGE contiguity (no gaps) and LIST union; rejects HASH partitioning.
     pub(super) fn compute_merged_partition_bound(
@@ -784,6 +871,9 @@ impl AnalysisState {
             .filter(|(_, b)| !matches!(b, TypedBound::Default))
             .collect();
 
+        let key_types = self.partition_key_types(parent_id);
+        let first_key_type = key_types.first().and_then(|t| t.as_deref());
+
         if strategy_upper.contains("RANGE") {
             let mut ranges: Vec<(ObjectId, Vec<BoundDatum>, Vec<BoundDatum>)> = Vec::new();
             for (src_id, bound) in non_default_sources {
@@ -796,7 +886,7 @@ impl AnalysisState {
             let mut comparable = true;
             for i in 0..ranges.len() {
                 for j in (i + 1)..ranges.len() {
-                    if compare_bound_tuples(&ranges[i].1, &ranges[j].1).is_none() {
+                    if compare_bound_tuples(&ranges[i].1, &ranges[j].1, &key_types).is_none() {
                         comparable = false;
                         break;
                     }
@@ -806,12 +896,14 @@ impl AnalysisState {
                 return Ok(None);
             }
             ranges.sort_by(|a, b| {
-                compare_bound_tuples(&a.1, &b.1).unwrap_or(std::cmp::Ordering::Equal)
+                compare_bound_tuples(&a.1, &b.1, &key_types).unwrap_or(std::cmp::Ordering::Equal)
             });
             for window in ranges.windows(2) {
                 let (_, _, prev_to) = &window[0];
                 let (next_id, next_from, _) = &window[1];
-                if compare_bound_tuples(prev_to, next_from) != Some(std::cmp::Ordering::Equal) {
+                if compare_bound_tuples(prev_to, next_from, &key_types)
+                    != Some(std::cmp::Ordering::Equal)
+                {
                     return Err(MutationResult::conflict(format!(
                         "lower bound of partition '{}' does not match upper bound of previous partition",
                         next_id
@@ -852,7 +944,8 @@ impl AnalysisState {
                 };
                 for v in vals {
                     if !all_vals.iter().any(|existing| {
-                        compare_bound_datum(existing, &v) == Some(std::cmp::Ordering::Equal)
+                        compare_bound_datum_typed(existing, &v, first_key_type)
+                            == Some(std::cmp::Ordering::Equal)
                     }) {
                         all_vals.push(v);
                     }
@@ -907,6 +1000,8 @@ impl AnalysisState {
             _ => None,
         };
 
+        let key_types = self.partition_key_types(parent_id);
+        let first_key_type = key_types.first().and_then(|t| t.as_deref());
         let mut all_modeled = source_bound.is_some();
         let mut parsed_targets: Vec<(ObjectId, TypedBound)> = Vec::new();
         let mut default_count = 0usize;
@@ -936,7 +1031,7 @@ impl AnalysisState {
                     }
                 }
                 (TypedBound::FromTo { from, to }, s) if s.contains("RANGE") => {
-                    if let Some(ord) = compare_bound_tuples(from, to)
+                    if let Some(ord) = compare_bound_tuples(from, to, &key_types)
                         && ord != std::cmp::Ordering::Less
                     {
                         return Err(MutationResult::conflict(format!(
@@ -977,8 +1072,8 @@ impl AnalysisState {
                             )));
                         }
                         match (
-                            compare_bound_tuples(tf, src_from),
-                            compare_bound_tuples(tt, src_to),
+                            compare_bound_tuples(tf, src_from, &key_types),
+                            compare_bound_tuples(tt, src_to, &key_types),
                         ) {
                             (Some(lo), Some(hi)) => {
                                 if lo == std::cmp::Ordering::Less
@@ -998,7 +1093,8 @@ impl AnalysisState {
                     (TypedBound::In(src_vals), TypedBound::In(t_vals)) => {
                         for tv in t_vals {
                             let in_src = src_vals.iter().any(|sv| {
-                                compare_bound_datum(sv, tv) == Some(std::cmp::Ordering::Equal)
+                                compare_bound_datum_typed(sv, tv, first_key_type)
+                                    == Some(std::cmp::Ordering::Equal)
                             });
                             if !in_src {
                                 return Err(MutationResult::conflict(format!(
@@ -1023,7 +1119,10 @@ impl AnalysisState {
                     (
                         TypedBound::FromTo { from: f1, to: t1 },
                         TypedBound::FromTo { from: f2, to: t2 },
-                    ) => match (compare_bound_tuples(f1, t2), compare_bound_tuples(f2, t1)) {
+                    ) => match (
+                        compare_bound_tuples(f1, t2, &key_types),
+                        compare_bound_tuples(f2, t1, &key_types),
+                    ) {
                         (Some(o1), Some(o2)) => {
                             if o1 == std::cmp::Ordering::Less && o2 == std::cmp::Ordering::Less {
                                 return Err(MutationResult::conflict(format!(
@@ -1039,7 +1138,8 @@ impl AnalysisState {
                     (TypedBound::In(v1), TypedBound::In(v2))
                         if v1.iter().any(|a| {
                             v2.iter().any(|b| {
-                                compare_bound_datum(a, b) == Some(std::cmp::Ordering::Equal)
+                                compare_bound_datum_typed(a, b, first_key_type)
+                                    == Some(std::cmp::Ordering::Equal)
                             })
                         }) =>
                     {
@@ -1080,7 +1180,10 @@ impl AnalysisState {
                     (
                         TypedBound::FromTo { from: f1, to: t1 },
                         TypedBound::FromTo { from: f2, to: t2 },
-                    ) => match (compare_bound_tuples(f1, t2), compare_bound_tuples(f2, t1)) {
+                    ) => match (
+                        compare_bound_tuples(f1, t2, &key_types),
+                        compare_bound_tuples(f2, t1, &key_types),
+                    ) {
                         (Some(o1), Some(o2)) => {
                             if o1 == std::cmp::Ordering::Less && o2 == std::cmp::Ordering::Less {
                                 return Err(MutationResult::conflict(format!(
@@ -1096,7 +1199,8 @@ impl AnalysisState {
                     (TypedBound::In(v1), TypedBound::In(v2))
                         if v1.iter().any(|a| {
                             v2.iter().any(|b| {
-                                compare_bound_datum(a, b) == Some(std::cmp::Ordering::Equal)
+                                compare_bound_datum_typed(a, b, first_key_type)
+                                    == Some(std::cmp::Ordering::Equal)
                             })
                         }) =>
                     {
@@ -1167,9 +1271,12 @@ impl AnalysisState {
             }
         }
 
+        let key_types = self.partition_key_types(parent_id);
+        let first_key_type = key_types.first().and_then(|t| t.as_deref());
+
         // ERR-3: Reversed or empty RANGE bound
         if let TypedBound::FromTo { from, to } = &parsed
-            && let Some(ord) = compare_bound_tuples(from, to)
+            && let Some(ord) = compare_bound_tuples(from, to, &key_types)
             && ord != std::cmp::Ordering::Less
         {
             return Err(MutationResult::conflict(format!(
@@ -1227,9 +1334,10 @@ impl AnalysisState {
                     TypedBound::FromTo { from: f1, to: t1 },
                     TypedBound::FromTo { from: f2, to: t2 },
                 ) => {
-                    if let (Some(o1), Some(o2)) =
-                        (compare_bound_tuples(f1, t2), compare_bound_tuples(f2, t1))
-                        && o1 == std::cmp::Ordering::Less
+                    if let (Some(o1), Some(o2)) = (
+                        compare_bound_tuples(f1, t2, &key_types),
+                        compare_bound_tuples(f2, t1, &key_types),
+                    ) && o1 == std::cmp::Ordering::Less
                         && o2 == std::cmp::Ordering::Less
                     {
                         return Err(MutationResult::conflict(format!(
@@ -1241,7 +1349,8 @@ impl AnalysisState {
                 (TypedBound::In(vals1), TypedBound::In(vals2)) => {
                     let overlaps = vals1.iter().any(|v1| {
                         vals2.iter().any(|v2| {
-                            compare_bound_datum(v1, v2) == Some(std::cmp::Ordering::Equal)
+                            compare_bound_datum_typed(v1, v2, first_key_type)
+                                == Some(std::cmp::Ordering::Equal)
                         })
                     });
                     if overlaps {
@@ -1378,7 +1487,8 @@ impl AnalysisState {
     pub(crate) fn truncate_affected_relations(&self, truncate: &TruncateMutation) -> Vec<ObjectId> {
         let mut affected = Vec::new();
         let mut seen = HashSet::new();
-        let mut expanded_descendants = HashSet::new();
+        let mut expanded_inherited = HashSet::new();
+        let mut expanded_partitions = HashSet::new();
         let mut expanded_cascade = HashSet::new();
         let mut queue = std::collections::VecDeque::new();
         for target in &truncate.targets {
@@ -1386,23 +1496,34 @@ impl AnalysisState {
             if seen.insert(resolved.clone()) {
                 affected.push(resolved.clone());
             }
-            queue.push_back((resolved, target.only));
+            // Explicit non-ONLY targets expand both traditional INHERITS and partition children.
+            queue.push_back((resolved, !target.only, !target.only));
         }
-        while let Some((rel, only)) = queue.pop_front() {
-            if !only && expanded_descendants.insert(rel.clone()) {
-                for desc in self
-                    .inherited_descendants(&rel)
-                    .into_iter()
-                    .chain(self.partition_descendants(&rel))
-                {
+        while let Some((rel, expand_inh, expand_part)) = queue.pop_front() {
+            if expand_inh && expanded_inherited.insert(rel.clone()) {
+                for desc in self.inherited_descendants(&rel) {
                     let resolved = self.local.graph.resolve_rename(&desc).clone();
                     if seen.insert(resolved.clone()) {
                         affected.push(resolved.clone());
                     }
-                    if !expanded_descendants.contains(&resolved)
+                    if !expanded_inherited.contains(&resolved)
+                        || !expanded_partitions.contains(&resolved)
                         || (truncate.cascade && !expanded_cascade.contains(&resolved))
                     {
-                        queue.push_back((resolved, false));
+                        queue.push_back((resolved, true, true));
+                    }
+                }
+            }
+            if expand_part && expanded_partitions.insert(rel.clone()) {
+                for desc in self.partition_descendants(&rel) {
+                    let resolved = self.local.graph.resolve_rename(&desc).clone();
+                    if seen.insert(resolved.clone()) {
+                        affected.push(resolved.clone());
+                    }
+                    if !expanded_partitions.contains(&resolved)
+                        || (truncate.cascade && !expanded_cascade.contains(&resolved))
+                    {
+                        queue.push_back((resolved, false, true));
                     }
                 }
             }
@@ -1419,10 +1540,12 @@ impl AnalysisState {
                             if seen.insert(dependent.clone()) {
                                 affected.push(dependent.clone());
                             }
-                            if !expanded_descendants.contains(&dependent)
+                            // PG TRUNCATE CASCADE follows FKs (which partitions inherit) but does
+                            // not pull in unrelated traditional INHERITS children.
+                            if !expanded_partitions.contains(&dependent)
                                 || !expanded_cascade.contains(&dependent)
                             {
-                                queue.push_back((dependent, false));
+                                queue.push_back((dependent, false, true));
                             }
                         }
                     }
@@ -1561,6 +1684,40 @@ mod bound_datum_tests {
         assert_eq!(
             compare_bound_datum(&const_datum("-0x10"), &const_datum("-10")),
             Some(Ordering::Less)
+        );
+    }
+
+    #[test]
+    fn truncate_cascade_excludes_traditional_inherits_child_of_fk_cascaded_table() {
+        use crate::_internal::analysis::mutations::{RelationTargetMutation, TruncateMutation};
+        use crate::_internal::engine::engine::SafeMigrateEngine;
+        use crate::api::Config;
+
+        let engine = SafeMigrateEngine::new(Config::default());
+        let mut state = AnalysisState::new(crate::_internal::db::cache::DbCache::new());
+        let sql = "
+            CREATE TABLE a (id int PRIMARY KEY);
+            CREATE TABLE b (id int PRIMARY KEY, a_id int REFERENCES a(id));
+            CREATE TABLE c (extra text) INHERITS (b);
+        ";
+        let v = engine.analyze(sql, &mut state).unwrap();
+        assert!(
+            !v.iter().any(|x| x.rule_id == "chain-conflict"),
+            "setup failed: {v:#?}"
+        );
+        let affected = state.truncate_affected_relations(&TruncateMutation {
+            targets: vec![RelationTargetMutation {
+                id: ObjectId::new("public", "a"),
+                only: false,
+            }],
+            cascade: true,
+            restart_identity: false,
+        });
+        assert!(affected.contains(&ObjectId::new("public", "a")));
+        assert!(affected.contains(&ObjectId::new("public", "b")));
+        assert!(
+            !affected.contains(&ObjectId::new("public", "c")),
+            "traditional INHERITS child 'c' of FK-cascaded table 'b' must not be truncated"
         );
     }
 }

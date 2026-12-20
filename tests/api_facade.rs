@@ -376,20 +376,34 @@ fn public_api_framework_preset_and_strict_lock_timeout_control_verdicts() {
             .any(|f| f.rule_id == "concurrent-in-transaction" && f.tier == api::Tier::Tier1)
     );
 
-    // Flyway skips its implicit transaction for scripts containing non-transactional statements.
+    // Flyway runs pure non-transactional scripts outside an implicit transaction,
+    // while mixed transactional + non-transactional scripts stay transactional under mixed=false.
     let flyway = api::Config::default().with_framework(api::FrameworkPreset::Flyway);
-    let flyway_concurrent = api::analyze(
+    let flyway_pure_concurrent = api::analyze(
         &flyway,
         "V1__add_idx.sql",
+        "CREATE INDEX CONCURRENTLY idx_users_email ON users (email);",
+        &api::Baseline::unavailable(),
+    )
+    .unwrap();
+    assert!(
+        !flyway_pure_concurrent
+            .findings()
+            .iter()
+            .any(|f| f.rule_id == "concurrent-in-transaction")
+    );
+    let flyway_mixed = api::analyze(
+        &flyway,
+        "V1b__mixed_idx.sql",
         "SET lock_timeout = '2s'; CREATE INDEX CONCURRENTLY idx_users_email ON users (email);",
         &api::Baseline::unavailable(),
     )
     .unwrap();
     assert!(
-        !flyway_concurrent
+        flyway_mixed
             .findings()
             .iter()
-            .any(|f| f.rule_id == "concurrent-in-transaction")
+            .any(|f| f.rule_id == "concurrent-in-transaction" && f.tier == api::Tier::Tier1)
     );
     // Explicit override still forces an implicit transaction even under Flyway.
     let flyway_forced = flyway.with_assume_in_transaction(true);

@@ -1338,7 +1338,7 @@ fn coderabbit_group_c_set_access_method_truncate_cascade_and_pg_temp_partition_r
         "TRUNCATE ONLY inh_child, inh_parent must still expand inh_child descendants via non-ONLY inh_parent: {v_inh_both:#?}"
     );
 
-    // RB1#2: pg_temp partitioned table detach without baseline must not emit partition-lock.
+    // RB1#2: pg_temp partitioned table detach without baseline must not emit blocking-partition-mutation.
     let mut s_tmp = no_baseline_state();
     let v_tmp = engine
         .analyze(
@@ -1347,7 +1347,9 @@ fn coderabbit_group_c_set_access_method_truncate_cascade_and_pg_temp_partition_r
         )
         .unwrap();
     assert!(
-        v_tmp.iter().all(|v| v.rule_id != "partition-lock"),
-        "pg_temp partition detach must not emit partition-lock: {v_tmp:#?}"
+        v_tmp
+            .iter()
+            .all(|v| v.rule_id != "blocking-partition-mutation"),
+        "pg_temp partition detach must not emit blocking-partition-mutation: {v_tmp:#?}"
     );
 }

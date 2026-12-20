@@ -18,13 +18,9 @@ impl AstVisitor {
         Self::identifier_from_token(text).resolve()
     }
 
-    pub(super) fn identifier_from_token(text: impl AsRef<str>) -> Ident {
-        Self::identifier_from_name(text, false)
-    }
-
     /// Builds an [`Ident`] from raw token text, decoding `U&"..."` unicode-escaped identifiers
     /// and stripping outer double quotes / unescaping `""` for quoted identifiers.
-    pub(super) fn identifier_from_name(text: impl AsRef<str>, quoted: bool) -> Ident {
+    pub(super) fn identifier_from_token(text: impl AsRef<str>) -> Ident {
         let text = text.as_ref();
         if let Some(inner) = text
             .strip_prefix(['u', 'U'])
@@ -45,14 +41,27 @@ impl AstVisitor {
             .and_then(|rest| rest.strip_suffix('"'))
         {
             Some(inner) => Ident::new(inner.replace("\"\"", "\""), true),
-            None => Ident::new(text.to_string(), quoted),
+            None => Ident::new(text.to_string(), false),
         }
+    }
+
+    /// Builds an [`Ident`] from already-decoded `squawk-syntax` accessor text without re-decoding.
+    pub(super) fn identifier_from_name(text: impl AsRef<str>, quoted: bool) -> Ident {
+        Ident::new(text.as_ref().to_string(), quoted)
+    }
+
+    fn is_unicode_quoted_node(syntax: &squawk_syntax::SyntaxNode) -> bool {
+        let raw = syntax.text().to_string();
+        let trimmed = raw.trim_start();
+        trimmed
+            .strip_prefix(['u', 'U'])
+            .is_some_and(|rest| rest.starts_with("&\""))
     }
 
     pub(super) fn segment_ident(segment: PathSegment) -> Option<Ident> {
         Some(Self::identifier_from_name(
             segment.text(),
-            segment.is_quoted(),
+            segment.is_quoted() || Self::is_unicode_quoted_node(segment.syntax()),
         ))
     }
 
@@ -67,7 +76,7 @@ impl AstVisitor {
             if let Some(segment) = pr.segment() {
                 segments.push(Self::identifier_from_name(
                     segment.text(),
-                    segment.is_quoted(),
+                    segment.is_quoted() || Self::is_unicode_quoted_node(segment.syntax()),
                 ));
             }
             current_ref = pr.qualifier();
@@ -97,7 +106,7 @@ impl AstVisitor {
                 ast::Expr::NameRef(name) => {
                     segments.push(AstVisitor::identifier_from_name(
                         name.text(),
-                        name.is_quoted(),
+                        name.is_quoted() || AstVisitor::is_unicode_quoted_node(name.syntax()),
                     ));
                     true
                 }
@@ -113,7 +122,7 @@ impl AstVisitor {
                     };
                     segments.push(AstVisitor::identifier_from_name(
                         name.text(),
-                        name.is_quoted(),
+                        name.is_quoted() || AstVisitor::is_unicode_quoted_node(name.syntax()),
                     ));
                     true
                 }
@@ -143,7 +152,10 @@ impl AstVisitor {
             let mut current_ref = Some(pr);
             while let Some(r) = current_ref {
                 if let Some(seg) = r.segment() {
-                    segments.push(Self::identifier_from_name(seg.text(), seg.is_quoted()));
+                    segments.push(Self::identifier_from_name(
+                        seg.text(),
+                        seg.is_quoted() || Self::is_unicode_quoted_node(seg.syntax()),
+                    ));
                 }
                 current_ref = r.qualifier();
             }

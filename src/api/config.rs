@@ -72,6 +72,11 @@ impl FrameworkPreset {
 
     /// Return whether this framework runs migration files inside an implicit
     /// transaction block by default on PostgreSQL.
+    ///
+    /// This is a configuration default; the engine applies script-sensitive
+    /// exceptions when `assume_in_transaction` is not explicitly overridden
+    /// (for example, Prisma single-statement scripts and Flyway scripts
+    /// containing only non-transactional statements run outside a transaction).
     pub fn assumes_in_transaction(self) -> bool {
         match self {
             Self::Prisma
@@ -396,12 +401,15 @@ impl Config {
         self
     }
 
-    /// Return whether each migration file is assumed to execute inside an
-    /// implicit transaction block (for runners like Prisma, Drizzle, Flyway,
+    /// Return the configured default for whether migration files execute inside
+    /// an implicit transaction block (for runners like Prisma, Drizzle, Flyway,
     /// Liquibase, Goose, Diesel, SQLx, Alembic, Supabase, or ActiveRecord).
     ///
     /// Explicit `assume_in_transaction` settings override the configured
-    /// [`FrameworkPreset`].
+    /// [`FrameworkPreset`]. When inferred from a preset without an explicit
+    /// override, the engine may still skip the implicit transaction for
+    /// script-sensitive cases such as Prisma single-statement scripts or Flyway
+    /// scripts containing only non-transactional statements.
     pub fn assume_in_transaction(&self) -> bool {
         self.assume_in_transaction
             .or_else(|| self.framework.map(FrameworkPreset::assumes_in_transaction))

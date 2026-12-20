@@ -851,6 +851,7 @@ impl AnalysisState {
                 confidence: Confidence::Exact,
                 evidence: EvidenceLog::default(),
                 current_evidence_location: None,
+                prepare_validation_only: false,
                 transactions: Vec::new(),
                 statement_undo_log: None,
                 statement_snapshot_ids: HashSet::new(),

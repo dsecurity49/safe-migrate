@@ -2033,3 +2033,20 @@ fn split_partition_validates_bound_containment_non_overlap_and_lifecycle() {
         "split target with wrong column count must conflict: {v_arity:#?}"
     );
 }
+
+#[test]
+fn range_partition_text_key_with_c_collation_does_not_use_numeric_order() {
+    let engine = setup_engine();
+    let mut state = setup_state();
+    let sql = r#"
+        CREATE TABLE p_coll (k text) PARTITION BY RANGE (k COLLATE "C");
+        CREATE TABLE p_coll_1 PARTITION OF p_coll FOR VALUES FROM (E'10') TO (E'2');
+        CREATE TABLE p_text (k text) PARTITION BY RANGE (k);
+        CREATE TABLE p_text_1 PARTITION OF p_text FOR VALUES FROM ('10') TO ('2');
+    "#;
+    let v = engine.analyze(sql, &mut state).unwrap();
+    assert!(
+        !v.iter().any(|x| x.rule_id == "chain-conflict"),
+        "text/collated RANGE bounds FROM ('10') TO ('2') must not false-conflict as empty range, got: {v:#?}"
+    );
+}

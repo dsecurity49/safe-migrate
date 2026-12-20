@@ -327,6 +327,7 @@ impl AstVisitor {
             name,
             "current_user"
                 | "session_user"
+                | "system_user"
                 | "current_role"
                 | "user"
                 | "current_catalog"

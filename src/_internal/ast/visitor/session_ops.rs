@@ -68,8 +68,8 @@ impl AstVisitor {
         let query_stmt = copy
             .copy_query()
             .and_then(|q| q.preparable_stmt())
-            .and_then(|ps| Self::extract_preparable_stmt(&ps))
-            .map(Box::new);
+            .map(|ps| Self::extract_preparable_stmt(&ps))
+            .unwrap_or_default();
 
         Some(StatementFact::Copy(CopyFact {
             target,
@@ -95,56 +95,66 @@ impl AstVisitor {
         let inner = if is_analyze {
             explain
                 .explain_stmt()
-                .and_then(|es| Self::extract_explain_stmt(&es))
-                .map(Box::new)
+                .map(|es| Self::extract_explain_stmt(&es))
+                .unwrap_or_default()
         } else {
-            None
+            Vec::new()
         };
         Some(StatementFact::Explain(ExplainFact { is_analyze, inner }))
     }
 
-    fn extract_explain_stmt(stmt: &ast::ExplainStmt) -> Option<StatementFact> {
+    fn extract_explain_stmt(stmt: &ast::ExplainStmt) -> Vec<StatementFact> {
         match stmt {
-            ast::ExplainStmt::CreateTableAs(n) => Self::extract_create_table_as(n),
+            ast::ExplainStmt::CreateTableAs(n) => {
+                Self::extract_create_table_as(n).into_iter().collect()
+            }
             ast::ExplainStmt::CreateMaterializedView(n) => {
                 Self::extract_create_materialized_view(n)
+                    .into_iter()
+                    .collect()
             }
-            ast::ExplainStmt::SelectInto(n) => Self::extract_select_into(n),
-            ast::ExplainStmt::Insert(n) => Self::extract_insert_dml(n),
-            ast::ExplainStmt::Update(n) => Self::extract_update_dml(n),
-            ast::ExplainStmt::Delete(n) => Self::extract_delete_dml(n),
-            ast::ExplainStmt::Merge(n) => Self::extract_merge_dml(n),
-            ast::ExplainStmt::Execute(_) => Some(StatementFact::Execute),
-            ast::ExplainStmt::Select(n) => Self::extract_select_fact(n),
+            ast::ExplainStmt::SelectInto(n) => Self::extract_select_into(n).into_iter().collect(),
+            ast::ExplainStmt::Insert(n) => Self::extract_insert_dml(n).into_iter().collect(),
+            ast::ExplainStmt::Update(n) => Self::extract_update_dml(n).into_iter().collect(),
+            ast::ExplainStmt::Delete(n) => Self::extract_delete_dml(n).into_iter().collect(),
+            ast::ExplainStmt::Merge(n) => Self::extract_merge_dml(n).into_iter().collect(),
+            ast::ExplainStmt::Execute(_) => vec![StatementFact::Execute],
+            ast::ExplainStmt::Select(n) => Self::extract_select_facts(n),
             ast::ExplainStmt::CompoundSelect(_)
             | ast::ExplainStmt::ParenSelect(_)
             | ast::ExplainStmt::Table(_)
             | ast::ExplainStmt::Values(_)
-            | ast::ExplainStmt::Declare(_) => None,
+            | ast::ExplainStmt::Declare(_) => Vec::new(),
         }
     }
 
-    fn extract_select_fact(select: &ast::Select) -> Option<StatementFact> {
+    fn extract_select_facts(select: &ast::Select) -> Vec<StatementFact> {
+        let mut facts = Vec::new();
         let mut cte_dml = Self::extract_with_clause_dml_facts(select.with_clause());
         if let Some(mut primary) = cte_dml.pop() {
             primary.cte_dml_facts.splice(0..0, cte_dml);
-            return Some(StatementFact::Dml(primary));
+            facts.push(StatementFact::Dml(primary));
         }
-        Self::extract_select_set_config(select)
+        if let Some(set_cfg) = Self::extract_select_set_config(select) {
+            facts.push(set_cfg);
+        }
+        facts
     }
 
-    fn extract_preparable_stmt(stmt: &ast::PreparableStmt) -> Option<StatementFact> {
+    fn extract_preparable_stmt(stmt: &ast::PreparableStmt) -> Vec<StatementFact> {
         match stmt {
-            ast::PreparableStmt::Insert(n) => Self::extract_insert_dml(n),
-            ast::PreparableStmt::Update(n) => Self::extract_update_dml(n),
-            ast::PreparableStmt::Delete(n) => Self::extract_delete_dml(n),
-            ast::PreparableStmt::Merge(n) => Self::extract_merge_dml(n),
-            ast::PreparableStmt::SelectInto(n) => Self::extract_select_into(n),
-            ast::PreparableStmt::Select(n) => Self::extract_select_fact(n),
+            ast::PreparableStmt::Insert(n) => Self::extract_insert_dml(n).into_iter().collect(),
+            ast::PreparableStmt::Update(n) => Self::extract_update_dml(n).into_iter().collect(),
+            ast::PreparableStmt::Delete(n) => Self::extract_delete_dml(n).into_iter().collect(),
+            ast::PreparableStmt::Merge(n) => Self::extract_merge_dml(n).into_iter().collect(),
+            ast::PreparableStmt::SelectInto(n) => {
+                Self::extract_select_into(n).into_iter().collect()
+            }
+            ast::PreparableStmt::Select(n) => Self::extract_select_facts(n),
             ast::PreparableStmt::CompoundSelect(_)
             | ast::PreparableStmt::ParenSelect(_)
             | ast::PreparableStmt::Table(_)
-            | ast::PreparableStmt::Values(_) => None,
+            | ast::PreparableStmt::Values(_) => Vec::new(),
         }
     }
 
@@ -154,8 +164,8 @@ impl AstVisitor {
             .and_then(|n| Self::first_non_trivia_ident(n.syntax()))?;
         let stmt = prepare
             .stmt()
-            .and_then(|ps| Self::extract_preparable_stmt(&ps))
-            .map(Box::new);
+            .map(|ps| Self::extract_preparable_stmt(&ps))
+            .unwrap_or_default();
         Some(StatementFact::Prepare(PrepareFact { name, stmt }))
     }
 

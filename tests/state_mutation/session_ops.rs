@@ -476,7 +476,7 @@ fn copy_from_view_with_instead_of_insert_trigger_succeeds() {
 #[test]
 fn call_searches_later_schemas_and_stays_unresolved_without_routine_baseline() {
     let engine = setup_engine();
-    // Later schema procedure must be found even when an earlier schema has a same-arity function.
+    // Earlier schema function with identical canonical signature masks a later schema procedure.
     let mut state = setup_state();
     let sql = "
         CREATE SCHEMA s1;
@@ -488,8 +488,25 @@ fn call_searches_later_schemas_and_stays_unresolved_without_routine_baseline() {
     ";
     let v = engine.analyze(sql, &mut state).unwrap();
     assert!(
-        !v.iter().any(|x| x.rule_id == "chain-conflict"),
-        "CALL must continue checking later search_path schemas, got: {v:#?}"
+        v.iter()
+            .any(|x| x.rule_id == "chain-conflict" && x.reason.contains("is not a procedure")),
+        "earlier-schema function with identical signature must mask later procedure, got: {v:#?}"
+    );
+
+    // Earlier schema function with a DIFFERENT signature does not mask a later schema procedure.
+    let mut state_diff = setup_state();
+    let sql_diff = "
+        CREATE SCHEMA s1;
+        CREATE SCHEMA s2;
+        SET search_path TO s1, s2;
+        CREATE FUNCTION s1.run_job(int, int) RETURNS int LANGUAGE sql AS $$ SELECT 1; $$;
+        CREATE PROCEDURE s2.run_job(int) LANGUAGE sql AS $$ SELECT 1; $$;
+        CALL run_job(1);
+    ";
+    let v_diff = engine.analyze(sql_diff, &mut state_diff).unwrap();
+    assert!(
+        !v_diff.iter().any(|x| x.rule_id == "chain-conflict"),
+        "earlier-schema function with different signature must not mask later procedure, got: {v_diff:#?}"
     );
 
     // Without authoritative routine catalog, dropping one overload must not conflict same-arity call.
@@ -615,5 +632,46 @@ fn explain_last_analyze_option_wins_and_cte_dml_executes_in_explain_analyze_and_
         rows_of(&s_cte_copy, "cte_c"),
         Some(0),
         "COPY (WITH data-modifying CTE) TO STDOUT must execute CTE DML"
+    );
+}
+
+#[test]
+fn prepare_skips_execution_time_not_null_checks() {
+    let engine = setup_engine();
+    let mut state = setup_state();
+    let sql = "
+        CREATE TABLE prep_nn (id int NOT NULL, label text NOT NULL);
+        PREPARE p_ins AS INSERT INTO prep_nn (id, label) VALUES (NULL, 'ok');
+        PREPARE p_upd AS UPDATE prep_nn SET label = NULL WHERE id = 1;
+    ";
+    let v = engine.analyze(sql, &mut state).unwrap();
+    assert!(
+        !v.iter().any(|x| x.rule_id == "chain-conflict"),
+        "PREPARE only parses/analyzes and must not run execution-time NOT NULL checks, got: {v:#?}"
+    );
+}
+
+#[test]
+fn explain_analyze_extracts_both_cte_dml_and_select_set_config() {
+    let engine = setup_engine();
+    let mut state = setup_state();
+    let sql = "
+        CREATE SCHEMA s2;
+        CREATE TABLE public.log_t (id int);
+        EXPLAIN ANALYZE
+            WITH ins AS (INSERT INTO public.log_t VALUES (1) RETURNING 1)
+            SELECT set_config('search_path', 's2', false);
+        CREATE TABLE in_s2 (id int);
+    ";
+    let v = engine.analyze(sql, &mut state).unwrap();
+    assert!(
+        !v.iter().any(|x| x.rule_id == "chain-conflict"),
+        "EXPLAIN ANALYZE with CTE DML + set_config must succeed, got: {v:#?}"
+    );
+    assert!(
+        state.local.relations.contains_key(
+            &safe_migrate::_internal::ast::identifiers::ObjectId::new("s2", "in_s2")
+        ),
+        "set_config inside EXPLAIN ANALYZE CTE SELECT must update search_path to s2"
     );
 }

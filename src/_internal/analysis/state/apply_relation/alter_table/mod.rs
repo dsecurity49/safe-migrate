@@ -2417,6 +2417,7 @@ impl AnalysisState {
                             | "localtimestamp"
                             | "current_user"
                             | "session_user"
+                            | "system_user"
                             | "user"
                             | "current_role"
                             | "current_catalog"

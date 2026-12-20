@@ -413,6 +413,7 @@ impl ExprIr {
                         | "current_user"
                         | "current_role"
                         | "session_user"
+                        | "system_user"
                         | "user"
                         | "current_schema"
                         | "current_schemas"
