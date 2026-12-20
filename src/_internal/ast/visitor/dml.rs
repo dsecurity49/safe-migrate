@@ -727,7 +727,9 @@ impl AstVisitor {
     }
 
     /// Extract data-modifying CTEs (`WITH cte AS (INSERT/UPDATE/DELETE/MERGE ...)`) in execution order.
-    fn extract_with_clause_dml_facts(with_clause: Option<ast::WithClause>) -> Vec<DmlFact> {
+    pub(super) fn extract_with_clause_dml_facts(
+        with_clause: Option<ast::WithClause>,
+    ) -> Vec<DmlFact> {
         let Some(with_clause) = with_clause else {
             return Vec::new();
         };

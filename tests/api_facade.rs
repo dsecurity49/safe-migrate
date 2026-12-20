@@ -345,16 +345,63 @@ fn public_api_framework_preset_and_strict_lock_timeout_control_verdicts() {
     assert_eq!(prisma.framework(), Some(api::FrameworkPreset::Prisma));
     assert!(prisma.assume_in_transaction());
 
-    let concurrent_outcome = api::analyze(
+    // Single-statement Prisma script does NOT open an implicit transaction block.
+    let single_prisma_outcome = api::analyze(
         &prisma,
         "20260101_add_idx.sql",
         "CREATE INDEX CONCURRENTLY idx_users_email ON users (email);",
         &api::Baseline::unavailable(),
     )
     .unwrap();
-    assert_eq!(concurrent_outcome.verdict(), api::Verdict::Halt);
     assert!(
-        concurrent_outcome
+        !single_prisma_outcome
+            .findings()
+            .iter()
+            .any(|f| f.rule_id == "concurrent-in-transaction")
+    );
+
+    // Multi-statement Prisma script DOES run inside an implicit transaction block.
+    let multi_prisma_outcome = api::analyze(
+        &prisma,
+        "20260101_add_idx_multi.sql",
+        "SET lock_timeout = '2s'; CREATE INDEX CONCURRENTLY idx_users_email ON users (email);",
+        &api::Baseline::unavailable(),
+    )
+    .unwrap();
+    assert_eq!(multi_prisma_outcome.verdict(), api::Verdict::Halt);
+    assert!(
+        multi_prisma_outcome
+            .findings()
+            .iter()
+            .any(|f| f.rule_id == "concurrent-in-transaction" && f.tier == api::Tier::Tier1)
+    );
+
+    // Flyway skips its implicit transaction for scripts containing non-transactional statements.
+    let flyway = api::Config::default().with_framework(api::FrameworkPreset::Flyway);
+    let flyway_concurrent = api::analyze(
+        &flyway,
+        "V1__add_idx.sql",
+        "SET lock_timeout = '2s'; CREATE INDEX CONCURRENTLY idx_users_email ON users (email);",
+        &api::Baseline::unavailable(),
+    )
+    .unwrap();
+    assert!(
+        !flyway_concurrent
+            .findings()
+            .iter()
+            .any(|f| f.rule_id == "concurrent-in-transaction")
+    );
+    // Explicit override still forces an implicit transaction even under Flyway.
+    let flyway_forced = flyway.with_assume_in_transaction(true);
+    let flyway_forced_outcome = api::analyze(
+        &flyway_forced,
+        "V2__add_idx.sql",
+        "CREATE INDEX CONCURRENTLY idx_users_email ON users (email);",
+        &api::Baseline::unavailable(),
+    )
+    .unwrap();
+    assert!(
+        flyway_forced_outcome
             .findings()
             .iter()
             .any(|f| f.rule_id == "concurrent-in-transaction" && f.tier == api::Tier::Tier1)

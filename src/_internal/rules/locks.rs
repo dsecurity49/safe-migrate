@@ -542,6 +542,13 @@ pub(crate) fn acquires_access_exclusive(
                     )
                 })
         }
+        Mutation::AlterViewFamily(alter) => {
+            !target_is_session_private(pre_state, state, &alter.id)
+                && alter
+                    .actions
+                    .iter()
+                    .any(|action| acquires_access_exclusive(action, pre_state, state))
+        }
         Mutation::Rename(rename) => !target_is_session_private(pre_state, state, &rename.old_id),
         _ => false,
     };

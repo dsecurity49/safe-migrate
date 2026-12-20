@@ -401,8 +401,17 @@ fn collect_named_subdir_file(dir: &Path, target_file: &str) -> Result<Vec<PathBu
     let mut paths = Vec::new();
     for (_, subdir) in subdirs {
         let candidate = subdir.join(target_file);
-        if fs::symlink_metadata(&candidate).is_ok() {
-            paths.push(candidate);
+        match fs::symlink_metadata(&candidate) {
+            Ok(_) => paths.push(candidate),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => {
+                return Err(err).with_context(|| {
+                    format!(
+                        "Failed to inspect entry: {}",
+                        crate::display_path(&candidate)
+                    )
+                });
+            }
         }
     }
     Ok(paths)
@@ -437,8 +446,17 @@ fn collect_drizzle(dir: &Path) -> Result<Vec<PathBuf>> {
             items.push((name, path));
         } else if meta.file_type().is_dir() {
             let candidate = path.join("migration.sql");
-            if fs::symlink_metadata(&candidate).is_ok() {
-                items.push((name, candidate));
+            match fs::symlink_metadata(&candidate) {
+                Ok(_) => items.push((name, candidate)),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => {
+                    return Err(err).with_context(|| {
+                        format!(
+                            "Failed to inspect entry: {}",
+                            crate::display_path(&candidate)
+                        )
+                    });
+                }
             }
         }
     }
@@ -477,7 +495,7 @@ fn parse_flyway_filename(file_name: &str) -> Option<FlywayKind> {
 
     if prefix_and_ver == "R" {
         return Some(FlywayKind::Repeatable {
-            description: description.to_string(),
+            description: description.replace('_', " "),
         });
     }
 
@@ -1060,5 +1078,50 @@ mod tests {
         })
         .expect_err("symlinked migration.sql must be rejected by validator");
         assert!(err.to_string().contains("symlink file rejected"));
+    }
+
+    #[test]
+    fn flyway_repeatable_sorts_underscores_as_spaces_like_flyway() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path();
+        write_file(&root.join("R__a-view.sql"), "SELECT 1;");
+        write_file(&root.join("R__a_view.sql"), "SELECT 1;");
+        let discovered =
+            discover_dir_migrations(root, MigrationLayout::Flyway, None, no_op_validate).unwrap();
+        let names: Vec<String> = discovered
+            .paths
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().to_string())
+            .collect();
+        // Flyway replaces '_' with ' ' before comparing descriptions: "a view" < "a-view".
+        assert_eq!(names, vec!["R__a_view.sql", "R__a-view.sql"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn named_subdir_and_drizzle_propagate_permission_errors() {
+        use std::os::unix::fs::PermissionsExt;
+        // Skip if running as root where mode 0o000 is still readable.
+        if std::env::var("USER").as_deref() == Ok("root") {
+            return;
+        }
+        for (layout, subfile) in [
+            (MigrationLayout::Prisma, "migration.sql"),
+            (MigrationLayout::Drizzle, "migration.sql"),
+        ] {
+            let temp = tempfile::tempdir().expect("tempdir");
+            let root = temp.path();
+            let good = root.join("0001_good");
+            let blocked = root.join("0002_blocked");
+            write_file(&good.join(subfile), "SELECT 1;");
+            write_file(&blocked.join(subfile), "SELECT 1;");
+            fs::set_permissions(&blocked, fs::Permissions::from_mode(0o000)).unwrap();
+            let result = discover_dir_migrations(root, layout, None, no_op_validate);
+            fs::set_permissions(&blocked, fs::Permissions::from_mode(0o755)).unwrap();
+            assert!(
+                result.is_err(),
+                "expected permission error for {layout:?}, got {result:?}"
+            );
+        }
     }
 }

@@ -996,6 +996,65 @@ impl AnalysisState {
         MutationResult::Applied
     }
 
+    /// Returns all relations truncated by `truncate`, including inherited and partition
+    /// descendants (unless `ONLY`) and transitive foreign-key dependents when `CASCADE`.
+    pub(crate) fn truncate_affected_relations(&self, truncate: &TruncateMutation) -> Vec<ObjectId> {
+        let mut affected = Vec::new();
+        let mut seen = HashSet::new();
+        let mut expanded_descendants = HashSet::new();
+        let mut expanded_cascade = HashSet::new();
+        let mut queue = std::collections::VecDeque::new();
+        for target in &truncate.targets {
+            let resolved = self.local.graph.resolve_rename(&target.id).clone();
+            if seen.insert(resolved.clone()) {
+                affected.push(resolved.clone());
+            }
+            queue.push_back((resolved, target.only));
+        }
+        while let Some((rel, only)) = queue.pop_front() {
+            if !only && expanded_descendants.insert(rel.clone()) {
+                for desc in self
+                    .inherited_descendants(&rel)
+                    .into_iter()
+                    .chain(self.partition_descendants(&rel))
+                {
+                    let resolved = self.local.graph.resolve_rename(&desc).clone();
+                    if seen.insert(resolved.clone()) {
+                        affected.push(resolved.clone());
+                    }
+                    if !expanded_descendants.contains(&resolved)
+                        || (truncate.cascade && !expanded_cascade.contains(&resolved))
+                    {
+                        queue.push_back((resolved, false));
+                    }
+                }
+            }
+            if truncate.cascade && expanded_cascade.insert(rel.clone()) {
+                for edge in self.local.graph.edges() {
+                    if !self.dependency_edge_is_current(edge) {
+                        continue;
+                    }
+                    if matches!(edge.kind, DependencyKind::ForeignKey { .. }) {
+                        let referenced = self.local.graph.resolve_rename(&edge.referenced);
+                        if referenced == &rel {
+                            let dependent =
+                                self.local.graph.resolve_rename(&edge.dependent).clone();
+                            if seen.insert(dependent.clone()) {
+                                affected.push(dependent.clone());
+                            }
+                            if !expanded_descendants.contains(&dependent)
+                                || !expanded_cascade.contains(&dependent)
+                            {
+                                queue.push_back((dependent, false));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        affected
+    }
+
     pub(in crate::_internal::analysis::state) fn apply_truncate(
         &mut self,
         truncate: &TruncateMutation,

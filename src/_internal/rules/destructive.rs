@@ -844,11 +844,8 @@ impl Rule for ReversibilityRule {
                     !d.ids.is_empty() && d.ids.iter().all(created_in_current_tx)
                 }
                 Mutation::Truncate(truncate) => {
-                    !truncate.targets.is_empty()
-                        && truncate
-                            .targets
-                            .iter()
-                            .all(|target| created_in_current_tx(&target.id))
+                    let affected = state.truncate_affected_relations(truncate);
+                    !affected.is_empty() && affected.iter().all(created_in_current_tx)
                 }
                 _ => false,
             };
@@ -868,13 +865,13 @@ impl Rule for ReversibilityRule {
                     .max()
                     .unwrap_or(config.default_rows)
             } else if let Mutation::Truncate(truncate) = mutation {
-                truncate
-                    .targets
+                state
+                    .truncate_affected_relations(truncate)
                     .iter()
-                    .filter_map(|target| {
+                    .filter_map(|id| {
                         pre_state
                             .relations
-                            .get(&target.id)
+                            .get(id)
                             .and_then(|relation| relation.estimated_rows)
                     })
                     .max()

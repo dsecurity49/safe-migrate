@@ -368,6 +368,46 @@ impl SafeMigrateEngine {
         ))
     }
 
+    /// Returns `true` when `stmt` cannot run inside a PostgreSQL transaction block,
+    /// matching Flyway's automatic non-transactional script detection.
+    fn stmt_disallows_transaction_block(stmt: &squawk_syntax::ast::Stmt) -> bool {
+        use crate::_internal::analysis::facts::{AlterTableActionFact, StatementFact};
+        if matches!(stmt, squawk_syntax::ast::Stmt::Discard(_)) {
+            return true;
+        }
+        match AstVisitor::extract(stmt) {
+            Some(
+                StatementFact::CreateIndex {
+                    concurrently: true, ..
+                }
+                | StatementFact::DropIndex {
+                    concurrently: true, ..
+                }
+                | StatementFact::Reindex {
+                    concurrently: true, ..
+                }
+                | StatementFact::Vacuum { .. }
+                | StatementFact::CreateDatabase { .. }
+                | StatementFact::DropDatabase { .. }
+                | StatementFact::CreateTablespace { .. }
+                | StatementFact::DropTablespace { .. }
+                | StatementFact::AlterSystem { .. }
+                | StatementFact::CreateSubscription(_)
+                | StatementFact::DropSubscription(_),
+            ) => true,
+            Some(StatementFact::AlterTable { actions, .. }) => actions.iter().any(|action| {
+                matches!(
+                    action,
+                    AlterTableActionFact::DetachPartition {
+                        mode: crate::_internal::analysis::facts::DetachPartitionMode::Concurrently,
+                        ..
+                    }
+                )
+            }),
+            _ => false,
+        }
+    }
+
     /// Analyze one migration and return immutable findings, confidence, and
     /// conservative-analysis evidence together.
     #[cfg(test)]
@@ -469,12 +509,24 @@ impl SafeMigrateEngine {
             );
         }
 
-        let opened_implicit_tx = self.config.assume_in_transaction() && !state.in_transaction();
+        let stmts: Vec<_> = parsed.tree().stmts().collect();
+        let should_open_implicit_tx = match self.config.explicit_assume_in_transaction() {
+            Some(explicit) => explicit,
+            None => match self.config.framework() {
+                Some(crate::api::FrameworkPreset::Prisma) => stmts.len() > 1,
+                Some(crate::api::FrameworkPreset::Flyway) => {
+                    !stmts.iter().any(Self::stmt_disallows_transaction_block)
+                }
+                Some(preset) => preset.assumes_in_transaction(),
+                None => false,
+            },
+        };
+        let opened_implicit_tx = should_open_implicit_tx && !state.in_transaction();
         if opened_implicit_tx {
             let _ = state.apply(&Mutation::BeginTransaction, None);
         }
 
-        for (statement_offset, stmt) in parsed.tree().stmts().enumerate() {
+        for (statement_offset, stmt) in stmts.into_iter().enumerate() {
             state.set_evidence_location(Some(EvidenceLocation {
                 file: filename.to_string(),
                 statement_index: statement_offset + 1,
@@ -1168,7 +1220,8 @@ impl SafeMigrateEngine {
                 state.capture_pre_state_into(&mut pre_state, &reads);
                 let result = state.apply(&mutation, pre_cascade.as_ref());
                 if !matches!(mutation, Mutation::CheckTimeouts { .. })
-                    && !result.is_noop()
+                    // PostgreSQL acquires the ALTER TABLE lock before evaluating IF [NOT] EXISTS no-op subcommands.
+                    && (!result.is_noop() || matches!(mutation, Mutation::AlterTable(_)))
                     && !result.is_conflict()
                     && result != crate::_internal::analysis::state::MutationResult::NotExecuted
                     && crate::_internal::rules::locks::acquires_access_exclusive(

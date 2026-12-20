@@ -508,11 +508,30 @@ fn strict_lock_timeout_audit_regressions_policy_cluster_dedup_and_do_isolation()
         );
     }
 
+    // 1b. ALTER CONSTRAINT ... DEFERRABLE acquires ACCESS EXCLUSIVE in PostgreSQL.
+    {
+        let sql = "ALTER TABLE users ALTER CONSTRAINT fk_org DEFERRABLE;";
+        let engine = SafeMigrateEngine::new(strict_cfg.clone());
+        let outcome = engine
+            .analyze(sql, &mut AnalysisState::new(DbCache::new()))
+            .expect("analysis should succeed");
+        let lock_findings: Vec<_> = outcome
+            .iter()
+            .filter(|v| v.rule_id == "require-lock-timeout")
+            .collect();
+        assert_eq!(lock_findings.len(), 1, "got: {:?}", lock_findings);
+        assert_eq!(
+            lock_findings[0].tier,
+            ViolationTier::Tier1,
+            "expected Tier1 escalation for `{sql}`"
+        );
+    }
+
     // 2. ALTER TABLE ... SET WITHOUT CLUSTER (SHARE UPDATE EXCLUSIVE) and
-    //    ALTER CONSTRAINT ... DEFERRABLE (SHARE ROW EXCLUSIVE) stay Tier2.
+    //    ENABLE TRIGGER ALL (SHARE ROW EXCLUSIVE) stay Tier2.
     for sql in [
         "ALTER TABLE users SET WITHOUT CLUSTER;",
-        "ALTER TABLE users ALTER CONSTRAINT fk_org DEFERRABLE;",
+        "ALTER TABLE users ENABLE TRIGGER ALL;",
     ] {
         let engine = SafeMigrateEngine::new(strict_cfg.clone());
         let outcome = engine
@@ -716,5 +735,100 @@ fn def009_strict_lock_timeout_skips_escalation_for_same_transaction_relations() 
             .iter()
             .any(|v| v.rule_id == "irreversible-migration" && v.tier == ViolationTier::Tier1),
         "mixed DROP TABLE with a pre-existing non-empty relation must still emit irreversible-migration: {mixed_findings:?}"
+    );
+}
+
+#[test]
+fn strict_lock_timeout_escalates_alter_table_noop_and_alter_view() {
+    use crate::_internal::ast::identifiers::ObjectId;
+    use crate::_internal::model::column::Column;
+    use crate::_internal::model::relation::{Persistence, RelationKind, RelationState};
+    use crate::common::synced_cache;
+    let cfg = Config {
+        strict_lock_timeout: true,
+        ..Default::default()
+    };
+    let engine = SafeMigrateEngine::new(cfg);
+
+    // #04: ALTER TABLE ADD COLUMN IF NOT EXISTS still acquires ACCESS EXCLUSIVE before no-op check.
+    let mut cache = synced_cache();
+    let tid = ObjectId::new("public", "users");
+    cache.relations.insert(
+        tid.clone(),
+        RelationState {
+            id: tid,
+            kind: RelationKind::Table,
+            persistence: Persistence::Permanent,
+            columns: vec![Column::migration_created(
+                "id".to_string(),
+                Some("integer".to_string()),
+                false,
+                None,
+            )],
+            columns_complete: true,
+            estimated_rows: Some(50_000),
+            ..Default::default()
+        },
+    );
+    let mut state = AnalysisState::new(cache);
+    let v_noop = engine
+        .analyze(
+            "ALTER TABLE users ADD COLUMN IF NOT EXISTS id int;",
+            &mut state,
+        )
+        .unwrap();
+    let lock_noop: Vec<_> = v_noop
+        .iter()
+        .filter(|v| v.rule_id == "require-lock-timeout")
+        .collect();
+    assert_eq!(
+        lock_noop.len(),
+        1,
+        "expected lock-timeout finding, got: {v_noop:#?}"
+    );
+    assert_eq!(
+        lock_noop[0].tier,
+        ViolationTier::Tier1,
+        "ALTER TABLE no-op must still escalate strict lock_timeout to Tier1"
+    );
+
+    // RB1#1: ALTER VIEW acquires ACCESS EXCLUSIVE and must escalate under strict_lock_timeout.
+    let mut v_state = AnalysisState::new(DbCache::new());
+    let v_view = engine
+        .analyze(
+            "ALTER VIEW active_users RENAME TO legacy_users;",
+            &mut v_state,
+        )
+        .unwrap();
+    let lock_view: Vec<_> = v_view
+        .iter()
+        .filter(|v| v.rule_id == "require-lock-timeout")
+        .collect();
+    assert_eq!(
+        lock_view.len(),
+        1,
+        "expected lock-timeout finding, got: {v_view:#?}"
+    );
+    assert_eq!(
+        lock_view[0].tier,
+        ViolationTier::Tier1,
+        "ALTER VIEW must escalate strict lock_timeout to Tier1"
+    );
+
+    // Non-ACCESS-EXCLUSIVE matview action (SET fillfactor) must not escalate to Tier1.
+    let mut mv_state = AnalysisState::new(DbCache::new());
+    let v_mv = engine
+        .analyze(
+            "ALTER MATERIALIZED VIEW metrics_mv SET (fillfactor = 80);",
+            &mut mv_state,
+        )
+        .unwrap();
+    let lock_mv: Vec<_> = v_mv
+        .iter()
+        .filter(|v| v.rule_id == "require-lock-timeout")
+        .collect();
+    assert!(
+        lock_mv.iter().all(|v| v.tier != ViolationTier::Tier1),
+        "ALTER MATERIALIZED VIEW SET (fillfactor) acquires SHARE UPDATE EXCLUSIVE and must not escalate to Tier1: {v_mv:#?}"
     );
 }

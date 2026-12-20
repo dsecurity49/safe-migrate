@@ -744,7 +744,7 @@ fn step2_intra_migration_safe_controls_beat_stateless_linters() {
     let mut state = no_baseline_state();
     let violations = engine
         .analyze(
-            "CREATE TABLE IF NOT EXISTS fresh (id int); CREATE INDEX IF NOT EXISTS idx_fresh_id ON fresh (id);",
+            "CREATE TABLE fresh (id int); CREATE INDEX idx_fresh_id ON fresh (id);",
             &mut state,
         )
         .unwrap();
@@ -755,11 +755,26 @@ fn step2_intra_migration_safe_controls_beat_stateless_linters() {
         "CREATE INDEX on brand-new table created in same migration must not false-positive: {violations:#?}"
     );
 
+    // 1b. CREATE TABLE IF NOT EXISTS without a baseline may hit an existing populated table.
+    let mut state = no_baseline_state();
+    let violations = engine
+        .analyze(
+            "CREATE TABLE IF NOT EXISTS fresh (id int); CREATE INDEX idx_fresh_id ON fresh (id);",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        violations
+            .iter()
+            .any(|v| v.rule_id == "require-concurrent-index"),
+        "CREATE INDEX after CREATE TABLE IF NOT EXISTS without baseline must still flag: {violations:#?}"
+    );
+
     // 2. CREATE TABLE then ADD COLUMN NOT NULL without DEFAULT in same migration: empty table is safe.
     let mut state = no_baseline_state();
     let violations = engine
         .analyze(
-            "CREATE TABLE IF NOT EXISTS fresh (id int); ALTER TABLE fresh ADD COLUMN IF NOT EXISTS email text NOT NULL;",
+            "CREATE TABLE fresh (id int); ALTER TABLE fresh ADD COLUMN email text NOT NULL;",
             &mut state,
         )
         .unwrap();
@@ -1217,4 +1232,122 @@ fn scoped_cache_alter_policy_avoids_double_reporting_and_reindex_omits_suffix_fo
             v.reason
         );
     }
+}
+
+#[test]
+fn coderabbit_group_c_set_access_method_truncate_cascade_and_pg_temp_partition_regressions() {
+    let engine = setup_engine();
+
+    // #05: Unresolved ALTER TABLE ... SET ACCESS METHOD heap must stay in not_evaluated (not silently pass).
+    let mut s_am = no_baseline_state();
+    let _ = engine
+        .analyze("ALTER TABLE unknown_tbl SET ACCESS METHOD heap;", &mut s_am)
+        .unwrap();
+    assert!(
+        s_am.not_evaluated()
+            .iter()
+            .any(|ne| ne.rule_id == "blocking-constraint"),
+        "unresolved SET ACCESS METHOD must record blocking-constraint in not_evaluated: {:#?}",
+        s_am.not_evaluated()
+    );
+
+    // #06: TRUNCATE on a newly created parent with a pre-existing child or FK CASCADE target must not be suppressed.
+    let mut cache = synced_cache();
+    let parent_id = ObjectId::new("public", "existing_child");
+    cache.relations.insert(
+        parent_id.clone(),
+        RelationState {
+            id: parent_id,
+            kind: RelationKind::Table,
+            persistence: Persistence::Permanent,
+            estimated_rows: Some(5_000),
+            ..Default::default()
+        },
+    );
+    let mut s_tr = AnalysisState::new(cache);
+    let v_tr = engine
+        .analyze(
+            "BEGIN;              CREATE TABLE fresh_parent (id int PRIMARY KEY);              ALTER TABLE existing_child ADD COLUMN parent_id int REFERENCES fresh_parent(id);              TRUNCATE fresh_parent CASCADE;              COMMIT;",
+            &mut s_tr,
+        )
+        .unwrap();
+    assert!(
+        v_tr.iter()
+            .any(|v| v.rule_id == "irreversible-migration" && v.tier == ViolationTier::Tier1),
+        "TRUNCATE CASCADE affecting pre-existing populated FK child must emit Tier1 irreversible-destructive: {v_tr:#?}"
+    );
+
+    // #06b: TRUNCATE ONLY child, parent must still expand child's descendants via non-ONLY parent.
+    let mut inh_cache = synced_cache();
+    let gc_id = ObjectId::new("public", "inh_grandchild");
+    inh_cache.relations.insert(
+        gc_id.clone(),
+        RelationState {
+            id: gc_id,
+            kind: RelationKind::Table,
+            persistence: Persistence::Permanent,
+            columns: vec![Column {
+                type_id: Some(ObjectId::new("pg_catalog", "int4")),
+                ..Column::migration_created(
+                    "id".to_string(),
+                    Some("integer".to_string()),
+                    true,
+                    None,
+                )
+            }],
+            columns_complete: true,
+            estimated_rows: Some(2_000),
+            ..Default::default()
+        },
+    );
+    let mut s_inh_only = AnalysisState::new(inh_cache.clone());
+    let v_inh_only = engine
+        .analyze(
+            "BEGIN;
+             CREATE TABLE inh_parent (id integer);
+             CREATE TABLE inh_child () INHERITS (inh_parent);
+             ALTER TABLE inh_grandchild INHERIT inh_child;
+             TRUNCATE ONLY inh_child;
+             COMMIT;",
+            &mut s_inh_only,
+        )
+        .unwrap();
+    assert!(
+        v_inh_only
+            .iter()
+            .all(|v| v.rule_id != "irreversible-migration"),
+        "TRUNCATE ONLY newly created child must not reach populated grandchild: {v_inh_only:#?}"
+    );
+
+    let mut s_inh_both = AnalysisState::new(inh_cache);
+    let v_inh_both = engine
+        .analyze(
+            "BEGIN;
+             CREATE TABLE inh_parent (id integer);
+             CREATE TABLE inh_child () INHERITS (inh_parent);
+             ALTER TABLE inh_grandchild INHERIT inh_child;
+             TRUNCATE ONLY inh_child, inh_parent;
+             COMMIT;",
+            &mut s_inh_both,
+        )
+        .unwrap();
+    assert!(
+        v_inh_both
+            .iter()
+            .any(|v| v.rule_id == "irreversible-migration" && v.tier == ViolationTier::Tier1),
+        "TRUNCATE ONLY inh_child, inh_parent must still expand inh_child descendants via non-ONLY inh_parent: {v_inh_both:#?}"
+    );
+
+    // RB1#2: pg_temp partitioned table detach without baseline must not emit partition-lock.
+    let mut s_tmp = no_baseline_state();
+    let v_tmp = engine
+        .analyze(
+            "ALTER TABLE pg_temp.tmp_parent DETACH PARTITION pg_temp.tmp_child;",
+            &mut s_tmp,
+        )
+        .unwrap();
+    assert!(
+        v_tmp.iter().all(|v| v.rule_id != "partition-lock"),
+        "pg_temp partition detach must not emit partition-lock: {v_tmp:#?}"
+    );
 }

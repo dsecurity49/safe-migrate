@@ -31,7 +31,6 @@ impl AnalysisState {
                 ..
             } => None,
             AlterTableActionMutation::AddForeignKey { .. }
-            | AlterTableActionMutation::AlterConstraint { enforced: None, .. }
             | AlterTableActionMutation::EnableTrigger { .. }
             | AlterTableActionMutation::DisableTrigger { .. }
             | AlterTableActionMutation::SetTriggerMode { .. }

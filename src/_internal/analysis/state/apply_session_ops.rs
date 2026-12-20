@@ -3,6 +3,7 @@
 
 use super::{AnalysisState, MutationResult, ObjectLookup};
 use crate::_internal::analysis::evidence::{EvidenceCode, EvidenceScope};
+use crate::_internal::analysis::facts::DmlKind;
 use crate::_internal::analysis::mutations::{
     CallMutation, CopyMutation, DeallocateMutation, ExplainMutation, PrepareMutation,
 };
@@ -76,9 +77,11 @@ impl AnalysisState {
         if copy.is_from {
             match rel.kind {
                 RelationKind::View => {
-                    return MutationResult::conflict(format!(
-                        "cannot copy to view \"{target_id}\""
-                    ));
+                    if !self.has_view_dml_trigger(target_id, &rel, DmlKind::Insert) {
+                        return MutationResult::conflict(format!(
+                            "cannot copy to view \"{target_id}\""
+                        ));
+                    }
                 }
                 RelationKind::MaterializedView => {
                     return MutationResult::conflict(format!(
@@ -170,7 +173,6 @@ impl AnalysisState {
         };
 
         let mut found_wrong_kind_schema: Option<String> = None;
-        let mut saw_tombstone = false;
 
         for schema in &candidate_schemas {
             let mut matched_proc = false;
@@ -190,12 +192,7 @@ impl AnalysisState {
                 }
                 let fn_state = match overlay {
                     FunctionOverlay::Present(state) => state,
-                    FunctionOverlay::Dropped => {
-                        if Self::signature_arity(&fn_id.name) == Some(call.arg_count) {
-                            saw_tombstone = true;
-                        }
-                        continue;
-                    }
+                    FunctionOverlay::Dropped => continue,
                 };
                 let has_variadic = fn_state
                     .parameters
@@ -225,17 +222,9 @@ impl AnalysisState {
                 self.taint(EvidenceCode::UnmodeledState, EvidenceScope::Chain);
                 return MutationResult::Applied;
             }
-            if matched_non_proc {
+            if matched_non_proc && found_wrong_kind_schema.is_none() {
                 found_wrong_kind_schema = Some(schema.clone());
-                break;
             }
-        }
-
-        if let Some(schema) = found_wrong_kind_schema {
-            return MutationResult::conflict(format!(
-                "\"{schema}.{}\" is not a procedure",
-                call.name
-            ));
         }
 
         let authoritative = if let Some(schema) = &call.schema {
@@ -255,7 +244,13 @@ impl AnalysisState {
                 })
         };
 
-        if authoritative || saw_tombstone {
+        if authoritative {
+            if let Some(schema) = found_wrong_kind_schema {
+                return MutationResult::conflict(format!(
+                    "\"{schema}.{}\" is not a procedure",
+                    call.name
+                ));
+            }
             let display = match &call.schema {
                 Some(s) => format!("{s}.{}", call.name),
                 None => call.name.clone(),
@@ -278,6 +273,16 @@ impl AnalysisState {
                 prepare.name
             ));
         }
+        if !prepare.body.is_empty() {
+            // Validate the prepared body against a clone so parse/analyze errors fail PREPARE
+            // without executing DML or mutating live catalog/row state.
+            let mut probe = self.clone();
+            for body_mutation in &prepare.body {
+                if let MutationResult::Conflict(msg) = probe.apply(body_mutation, None) {
+                    return MutationResult::Conflict(msg);
+                }
+            }
+        }
         // PostgreSQL prepared statements are session-scoped and survive transaction ROLLBACK.
         self.local.prepared_statements.insert(prepare.name.clone());
         MutationResult::Applied
@@ -299,24 +304,5 @@ impl AnalysisState {
                 }
             }
         }
-    }
-
-    fn signature_arity(sig: &str) -> Option<usize> {
-        let (_, rest) = sig.split_once('(')?;
-        let params = rest.strip_suffix(')').unwrap_or(rest).trim();
-        if params.is_empty() {
-            return Some(0);
-        }
-        let mut count = 1usize;
-        let mut depth = 0usize;
-        for ch in params.chars() {
-            match ch {
-                '(' => depth += 1,
-                ')' => depth = depth.saturating_sub(1),
-                ',' if depth == 0 => count += 1,
-                _ => {}
-            }
-        }
-        Some(count)
     }
 }

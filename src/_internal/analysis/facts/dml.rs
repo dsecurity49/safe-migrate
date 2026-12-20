@@ -158,9 +158,10 @@ pub(crate) struct ExplainFact {
 }
 
 /// AST summary of a `PREPARE name [(types)] AS <stmt>` statement.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PrepareFact {
     pub name: String,
+    pub stmt: Option<Box<super::StatementFact>>,
 }
 
 /// AST summary of a `DEALLOCATE [PREPARE] { name | ALL }` statement.

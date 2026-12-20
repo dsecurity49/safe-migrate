@@ -1589,9 +1589,10 @@ pub(crate) struct ExplainMutation {
     pub is_analyze: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PrepareMutation {
     pub name: String,
+    pub body: Vec<Mutation>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

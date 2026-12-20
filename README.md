@@ -11,7 +11,7 @@
 </p>
 
 safe-migrate catches dangerous PostgreSQL migrations before they reach production.
-It parses your `.sql` files, simulates schema changes step by step without running your SQL, and reports what will lock, break, or fail. Run it instantly with `--no-cache`, or against a local **schema cache** (`.safe-migrate.cache`) synced read-only from your database for exact row counts, indexes, and dependencies.
+It parses your `.sql` files, simulates schema changes step by step without running your SQL, and reports what will lock, break, or fail. Run it instantly with `--no-cache`, or against a local **schema cache** (`.safe-migrate.cache`) synced read-only from your database for estimated row counts, indexes, and dependencies.
 
 Supports **PostgreSQL 14–18**.
 

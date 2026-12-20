@@ -215,8 +215,8 @@ fn call_validates_procedure_existence_kind_and_taints_unmodeled_state() {
         "CALL should taint UnmodeledState"
     );
 
-    // Calling a function instead of a procedure
-    let mut s_fn = setup_state();
+    // Calling a function instead of a procedure against authoritative catalog
+    let mut s_fn = AnalysisState::new(synced_cache());
     let v_fn = engine
         .analyze(
             "CREATE FUNCTION compute(a int) RETURNS int LANGUAGE sql AS $$ SELECT a; $$; \
@@ -227,11 +227,11 @@ fn call_validates_procedure_existence_kind_and_taints_unmodeled_state() {
     assert!(
         v_fn.iter()
             .any(|v| v.rule_id == "chain-conflict" && v.reason.contains("is not a procedure")),
-        "CALL on a function should conflict, got: {v_fn:#?}"
+        "CALL on a function should conflict on authoritative catalog, got: {v_fn:#?}"
     );
 
-    // Calling a dropped procedure (tombstone)
-    let mut s_drop = setup_state();
+    // Calling a dropped procedure against authoritative catalog
+    let mut s_drop = AnalysisState::new(synced_cache());
     let v_drop = engine
         .analyze(
             "CREATE PROCEDURE temp_proc() LANGUAGE sql AS $$ SELECT 1; $$; \
@@ -244,7 +244,7 @@ fn call_validates_procedure_existence_kind_and_taints_unmodeled_state() {
         v_drop
             .iter()
             .any(|v| v.rule_id == "chain-conflict" && v.reason.contains("does not exist")),
-        "CALL on dropped procedure should conflict, got: {v_drop:#?}"
+        "CALL on dropped procedure should conflict on authoritative catalog, got: {v_drop:#?}"
     );
 
     // Calling missing procedure against authoritative synced catalog
@@ -452,5 +452,168 @@ fn call_dropped_overload_does_not_conflict_different_arity_on_non_authoritative_
     assert!(
         !v.iter().any(|v| v.rule_id == "chain-conflict"),
         "dropping ov(int) must not conflict with CALL ov(1, 2) on non-authoritative state, got: {v:#?}"
+    );
+}
+
+#[test]
+fn copy_from_view_with_instead_of_insert_trigger_succeeds() {
+    let engine = setup_engine();
+    let mut state = AnalysisState::new(synced_cache());
+    let sql = "
+        CREATE TABLE base_t (id int);
+        CREATE VIEW v_t AS SELECT id FROM base_t;
+        CREATE FUNCTION ins_v_t() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END; $$;
+        CREATE TRIGGER trg_v_t INSTEAD OF INSERT ON v_t FOR EACH ROW EXECUTE FUNCTION ins_v_t();
+        COPY v_t FROM STDIN;
+    ";
+    let v = engine.analyze(sql, &mut state).unwrap();
+    assert!(
+        !v.iter().any(|x| x.rule_id == "chain-conflict"),
+        "COPY FROM view with INSTEAD OF INSERT trigger must succeed, got: {v:#?}"
+    );
+}
+
+#[test]
+fn call_searches_later_schemas_and_stays_unresolved_without_routine_baseline() {
+    let engine = setup_engine();
+    // Later schema procedure must be found even when an earlier schema has a same-arity function.
+    let mut state = setup_state();
+    let sql = "
+        CREATE SCHEMA s1;
+        CREATE SCHEMA s2;
+        SET search_path TO s1, s2;
+        CREATE FUNCTION s1.run_job(int) RETURNS int LANGUAGE sql AS $$ SELECT 1; $$;
+        CREATE PROCEDURE s2.run_job(int) LANGUAGE sql AS $$ SELECT 1; $$;
+        CALL run_job(1);
+    ";
+    let v = engine.analyze(sql, &mut state).unwrap();
+    assert!(
+        !v.iter().any(|x| x.rule_id == "chain-conflict"),
+        "CALL must continue checking later search_path schemas, got: {v:#?}"
+    );
+
+    // Without authoritative routine catalog, dropping one overload must not conflict same-arity call.
+    let mut s_non_auth = AnalysisState::new(safe_migrate::_internal::db::cache::DbCache::default());
+    let v_non_auth = engine
+        .analyze(
+            "CREATE PROCEDURE ov(int) LANGUAGE sql AS $$ SELECT 1; $$;              DROP PROCEDURE ov(int);              CALL ov('other_type');",
+            &mut s_non_auth,
+        )
+        .unwrap();
+    assert!(
+        !v_non_auth.iter().any(|x| x.rule_id == "chain-conflict"),
+        "dropping ov(int) without authoritative routine catalog must not conflict, got: {v_non_auth:#?}"
+    );
+}
+
+#[test]
+fn prepare_validates_body_without_mutating_state_and_rejects_invalid_body() {
+    let engine = setup_engine();
+    let mut state = AnalysisState::new(synced_cache());
+    let sql_bad = "PREPARE bad_plan AS INSERT INTO missing_tbl VALUES (1);";
+    let v_bad = engine.analyze(sql_bad, &mut state).unwrap();
+    assert!(
+        v_bad.iter().any(|x| x.rule_id == "chain-conflict"),
+        "PREPARE with missing target table must conflict, got: {v_bad:#?}"
+    );
+    // Failed PREPARE must not have registered bad_plan.
+    let v_dealloc = engine.analyze("DEALLOCATE bad_plan;", &mut state).unwrap();
+    assert!(
+        v_dealloc
+            .iter()
+            .any(|x| x.rule_id == "chain-conflict" && x.reason.contains("does not exist")),
+        "failed PREPARE must not register statement name, got: {v_dealloc:#?}"
+    );
+
+    // Valid PREPARE must not mutate target table row estimate.
+    let mut s_ok = AnalysisState::new(synced_cache());
+    let v_ok = engine
+        .analyze(
+            "CREATE TABLE prep_t (id int); PREPARE good_plan AS INSERT INTO prep_t VALUES (1);",
+            &mut s_ok,
+        )
+        .unwrap();
+    assert!(
+        !v_ok.iter().any(|x| x.rule_id == "chain-conflict"),
+        "valid PREPARE should succeed, got: {v_ok:#?}"
+    );
+    let rows_of = |st: &AnalysisState, name: &str| match st.get_relation(&object_id("public", name))
+    {
+        Some(safe_migrate::_internal::model::relation::RelationOverlay::Present(r)) => {
+            r.estimated_rows
+        }
+        other => panic!("expected present relation {name}, got {other:?}"),
+    };
+    assert_eq!(
+        rows_of(&s_ok, "prep_t"),
+        Some(0),
+        "PREPARE must not execute INSERT or change estimated_rows"
+    );
+}
+
+#[test]
+fn explain_last_analyze_option_wins_and_cte_dml_executes_in_explain_analyze_and_copy() {
+    let rows_of = |st: &AnalysisState, name: &str| match st.get_relation(&object_id("public", name))
+    {
+        Some(safe_migrate::_internal::model::relation::RelationOverlay::Present(r)) => {
+            r.estimated_rows
+        }
+        other => panic!("expected present relation {name}, got {other:?}"),
+    };
+    let engine = setup_engine();
+    let mut s_false = AnalysisState::new(synced_cache());
+    let v_false = engine
+        .analyze(
+            "CREATE TABLE ex_t (id int); EXPLAIN (ANALYZE true, ANALYZE false) INSERT INTO ex_t VALUES (1);",
+            &mut s_false,
+        )
+        .unwrap();
+    assert!(!v_false.iter().any(|x| x.rule_id == "chain-conflict"));
+    assert_eq!(
+        rows_of(&s_false, "ex_t"),
+        Some(0),
+        "EXPLAIN (ANALYZE true, ANALYZE false) must not execute INSERT"
+    );
+
+    let mut s_true = AnalysisState::new(synced_cache());
+    let v_true = engine
+        .analyze(
+            "CREATE TABLE ex_t (id int); EXPLAIN (ANALYZE false, ANALYZE true) INSERT INTO ex_t VALUES (1);",
+            &mut s_true,
+        )
+        .unwrap();
+    assert!(!v_true.iter().any(|x| x.rule_id == "chain-conflict"));
+    assert_ne!(
+        rows_of(&s_true, "ex_t"),
+        Some(0),
+        "EXPLAIN (ANALYZE false, ANALYZE true) must execute INSERT"
+    );
+
+    let mut s_cte_ex = AnalysisState::new(synced_cache());
+    let v_cte_ex = engine
+        .analyze(
+            "CREATE TABLE cte_t (id int); EXPLAIN ANALYZE WITH ins AS (INSERT INTO cte_t VALUES (1) RETURNING *) SELECT * FROM ins;",
+            &mut s_cte_ex,
+        )
+        .unwrap();
+    assert!(!v_cte_ex.iter().any(|x| x.rule_id == "chain-conflict"));
+    assert_ne!(
+        rows_of(&s_cte_ex, "cte_t"),
+        Some(0),
+        "EXPLAIN ANALYZE WITH data-modifying CTE must execute CTE DML"
+    );
+
+    let mut s_cte_copy = AnalysisState::new(synced_cache());
+    let v_cte_copy = engine
+        .analyze(
+            "CREATE TABLE cte_c (id int); COPY (WITH ins AS (INSERT INTO cte_c VALUES (1) RETURNING *) SELECT * FROM ins) TO STDOUT;",
+            &mut s_cte_copy,
+        )
+        .unwrap();
+    assert!(!v_cte_copy.iter().any(|x| x.rule_id == "chain-conflict"));
+    assert_ne!(
+        rows_of(&s_cte_copy, "cte_c"),
+        Some(0),
+        "COPY (WITH data-modifying CTE) TO STDOUT must execute CTE DML"
     );
 }

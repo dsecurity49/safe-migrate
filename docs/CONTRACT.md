@@ -166,7 +166,7 @@ use std::path::Path;
 fn lint_file() -> Result<(), Box<dyn std::error::Error>> {
     let config = Config::load_from_file(Path::new("safe-migrate.toml"))?;
     let baseline = Baseline::load_optional(Path::new(".safe-migrate.cache"), &config)?;
-    let outcome = api::analyze(&config, "migrations/20261126_add_index.sql", "CREATE INDEX ...", &baseline)?;
+    let outcome = api::analyze(&config, "migrations/20261126_add_index.sql", "CREATE INDEX orders_user_id_idx ON public.orders (user_id);", &baseline)?;
 
     if outcome.should_halt() {
         eprintln!("{}", outcome.markdown());

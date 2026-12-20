@@ -2015,14 +2015,29 @@ impl AnalysisState {
         {
             self.validate_partition_bound_for_parent(parent_id, &create.id, bound_str)?;
         }
+        // Without authoritative absence, CREATE TABLE IF NOT EXISTS may be a no-op on a
+        // populated pre-existing table, so do not assume 0 rows or current-tx creation.
+        let may_already_exist = create.if_not_exists
+            && !matches!(create.persistence, PersistenceMutation::Temporary)
+            && !self.relation_absence_is_authoritative(&create.id);
+        let initial_estimated_rows = if create.as_select || may_already_exist {
+            None
+        } else {
+            Some(0)
+        };
+        let created_tx_depth = if may_already_exist {
+            0
+        } else {
+            self.local.transactions.len()
+        };
         let mut rel_state = RelationState::new(
             create.id.clone(),
             ObjectId::new("", &self.local.current_role),
             generation,
-            if create.as_select { None } else { Some(0) },
+            initial_estimated_rows,
             RelationKind::Table,
             resolved_persistence,
-            self.local.transactions.len(),
+            created_tx_depth,
         );
         if matches!(create.persistence, PersistenceMutation::Temporary) {
             self.note_temp_object_created();

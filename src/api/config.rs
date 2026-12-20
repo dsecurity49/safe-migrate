@@ -408,6 +408,10 @@ impl Config {
             .unwrap_or(false)
     }
 
+    pub(crate) fn explicit_assume_in_transaction(&self) -> Option<bool> {
+        self.assume_in_transaction
+    }
+
     /// Explicitly set whether each migration file runs inside an implicit
     /// transaction block, overriding any [`FrameworkPreset`] default.
     pub fn with_assume_in_transaction(mut self, enabled: bool) -> Self {

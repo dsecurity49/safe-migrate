@@ -1163,9 +1163,15 @@ impl Resolver {
                 }
             }
             StatementFact::Prepare(prep) => {
+                let body = prep
+                    .stmt
+                    .as_deref()
+                    .map(|inner| Self::resolve(inner, state))
+                    .unwrap_or_default();
                 mutations.push(Mutation::Prepare(
                     crate::_internal::analysis::mutations::PrepareMutation {
                         name: prep.name.clone(),
+                        body,
                     },
                 ));
             }

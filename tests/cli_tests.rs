@@ -1622,7 +1622,7 @@ fn test_cli_framework_preset_and_override_flags() {
     let mut sql_file = tempfile::NamedTempFile::new().unwrap();
     writeln!(
         sql_file,
-        "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_users_email ON users (email);"
+        "SET lock_timeout = '2s';\nCREATE INDEX CONCURRENTLY IF NOT EXISTS idx_users_email ON users (email);"
     )
     .unwrap();
 

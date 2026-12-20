@@ -98,27 +98,52 @@ function resolveBinaryPath() {
 
 function main() {
   const binaryPath = resolveBinaryPath();
-  const result = childProcess.spawnSync(binaryPath, process.argv.slice(2), {
+  const child = childProcess.spawn(binaryPath, process.argv.slice(2), {
     stdio: "inherit",
   });
 
-  if (result.error) {
+  const forwardedSignals = process.platform === "win32"
+    ? ["SIGINT", "SIGTERM"]
+    : ["SIGINT", "SIGTERM", "SIGHUP"];
+  const handlers = new Map();
+  for (const sig of forwardedSignals) {
+    const handler = () => {
+      try {
+        child.kill(sig);
+      } catch {
+        // Child may already have exited.
+      }
+    };
+    handlers.set(sig, handler);
+    process.on(sig, handler);
+  }
+
+  const cleanup = () => {
+    for (const [sig, handler] of handlers.entries()) {
+      process.removeListener(sig, handler);
+    }
+  };
+
+  child.on("error", (err) => {
+    cleanup();
     process.stderr.write(
-      `safe-migrate: failed to execute ${binaryPath}: ${result.error.message}\n`
+      `safe-migrate: failed to execute ${binaryPath}: ${err.message}\n`
     );
     process.exit(1);
-  }
+  });
 
-  if (result.signal) {
-    try {
-      process.kill(process.pid, result.signal);
-    } catch {
-      process.exit(1);
+  child.on("exit", (code, signal) => {
+    cleanup();
+    if (signal) {
+      try {
+        process.kill(process.pid, signal);
+      } catch {
+        process.exit(1);
+      }
+      return;
     }
-    return;
-  }
-
-  process.exit(typeof result.status === "number" ? result.status : 1);
+    process.exit(typeof code === "number" ? code : 1);
+  });
 }
 
 main();

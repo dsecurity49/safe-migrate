@@ -108,7 +108,10 @@ impl PartitionLockRule {
                     .as_ref()
                     .is_some_and(|kind| kind.to_uppercase().contains("HASH")),
             ),
-            None => (false, false),
+            None => (
+                crate::_internal::analysis::namespace::is_session_temp_schema(&parent.schema),
+                false,
+            ),
         };
         if is_temp {
             return Vec::new();
@@ -116,11 +119,18 @@ impl PartitionLockRule {
         let mut total = 0u64;
         let mut sources = Vec::new();
         let mut stale_leaves = Vec::new();
+        let mut used_default_estimate = false;
         for default in context.state().default_partitions_of(parent) {
             if &default == child {
                 continue;
             }
-            if accumulate_scan_rows(context, &default, &mut total, &mut stale_leaves) {
+            if accumulate_scan_rows(
+                context,
+                &default,
+                &mut total,
+                &mut stale_leaves,
+                &mut used_default_estimate,
+            ) {
                 sources.push(format!("default partition {default}"));
             }
         }
@@ -134,7 +144,7 @@ impl PartitionLockRule {
         } else if tier == ViolationTier::Tier3 {
             return violations;
         }
-        let reason = if !context.state().baseline_is_available() {
+        let reason = if used_default_estimate || !context.state().baseline_is_available() {
             format!(
                 "Creating partition {} of {} takes ACCESS EXCLUSIVE on parent and {} and scans the default partition{}",
                 child,
@@ -182,7 +192,10 @@ impl PartitionLockRule {
                     .as_ref()
                     .is_some_and(|kind| kind.to_uppercase().contains("HASH")),
             ),
-            None => (false, false),
+            None => (
+                crate::_internal::analysis::namespace::is_session_temp_schema(&parent.schema),
+                false,
+            ),
         };
         if is_temp {
             return Vec::new();
@@ -192,10 +205,17 @@ impl PartitionLockRule {
         let mut default_total = 0u64;
         let mut sources = Vec::new();
         let mut stale_leaves = Vec::new();
+        let mut used_default_estimate = false;
         let child_lacks_check =
             !Self::child_has_validated_partition_bound_check(context, parent, child);
         if child_lacks_check
-            && accumulate_scan_rows(context, child, &mut child_total, &mut stale_leaves)
+            && accumulate_scan_rows(
+                context,
+                child,
+                &mut child_total,
+                &mut stale_leaves,
+                &mut used_default_estimate,
+            )
         {
             sources.push(format!("partition {child}"));
         }
@@ -203,7 +223,13 @@ impl PartitionLockRule {
             if &default == child {
                 continue;
             }
-            if accumulate_scan_rows(context, &default, &mut default_total, &mut stale_leaves) {
+            if accumulate_scan_rows(
+                context,
+                &default,
+                &mut default_total,
+                &mut stale_leaves,
+                &mut used_default_estimate,
+            ) {
                 sources.push(format!("default partition {default}"));
             }
         }
@@ -238,9 +264,10 @@ impl PartitionLockRule {
             return violations;
         }
 
-        let unknown_without_baseline = !context.state().baseline_is_available()
-            && !context.pre_state().relations.contains_key(child);
-        let mut reason = if unknown_without_baseline {
+        let unknown_row_count = used_default_estimate
+            || (!context.state().baseline_is_available()
+                && !context.pre_state().relations.contains_key(child));
+        let mut reason = if unknown_row_count {
             format!(
                 "Attaching {} to {} scans the partition",
                 sources.join(" and "),
@@ -257,7 +284,7 @@ impl PartitionLockRule {
         if is_hash_partitioned {
             reason.push_str(" [HASH partitioning escalates lock severity]");
         }
-        if unknown_without_baseline {
+        if unknown_row_count {
             reason.push_str(crate::_internal::rules::UNKNOWN_ROW_COUNT_SUFFIX);
         } else if !stale_leaves.is_empty() {
             reason.push_str(" [WARNING: Based on offline/stale statistics]");
@@ -573,7 +600,7 @@ impl PartitionLockRule {
                     )
                 }
                 None => (
-                    false,
+                    crate::_internal::analysis::namespace::is_session_temp_schema(&parent.schema),
                     context.state().baseline_covers_object(parent),
                     !baseline_available,
                     context.config().default_rows,
@@ -668,6 +695,7 @@ fn accumulate_scan_rows(
     root: &crate::_internal::ast::identifiers::ObjectId,
     total: &mut u64,
     stale_leaves: &mut Vec<crate::_internal::ast::identifiers::ObjectId>,
+    used_default_estimate: &mut bool,
 ) -> bool {
     let leaves = context.state().partition_scan_relations(root);
     if leaves.is_empty() {
@@ -676,11 +704,14 @@ fn accumulate_scan_rows(
     for leaf in leaves {
         match context.pre_state().relations.get(&leaf) {
             Some(relation) => {
-                *total = total.saturating_add(
-                    relation
-                        .estimated_rows
-                        .unwrap_or(context.config().default_rows),
-                );
+                let rows = match relation.estimated_rows {
+                    Some(rows) => rows,
+                    None => {
+                        *used_default_estimate = true;
+                        context.config().default_rows
+                    }
+                };
+                *total = total.saturating_add(rows);
                 if context.state().baseline_relation_is_known(&leaf)
                     && (relation.is_stale() || relation.estimated_rows.is_none())
                 {
@@ -688,6 +719,7 @@ fn accumulate_scan_rows(
                 }
             }
             None => {
+                *used_default_estimate = true;
                 *total = total.saturating_add(context.config().default_rows);
                 if context.state().baseline_covers_object(&leaf) {
                     stale_leaves.push(leaf);

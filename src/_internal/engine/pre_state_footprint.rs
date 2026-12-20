@@ -234,16 +234,8 @@ pub(crate) fn for_mutation(
         }
         Mutation::Truncate(truncate) => {
             reads.publications.require_all();
-            for target in &truncate.targets {
-                reads.relations.insert(target.id.clone());
-                if !target.only {
-                    for child in state.local.graph.partition_descendants(&target.id) {
-                        reads.relations.insert(child);
-                    }
-                    for child in state.inherited_descendants(&target.id) {
-                        reads.relations.insert(child);
-                    }
-                }
+            for id in state.truncate_affected_relations(truncate) {
+                reads.relations.insert(id);
             }
         }
         Mutation::DropIndex(drop) => {

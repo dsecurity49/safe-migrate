@@ -160,7 +160,7 @@ impl AnalysisState {
 
     /// Returns `true` if `view_id` has an `INSTEAD OF` trigger or `DO INSTEAD` rewrite rule for `dml_kind`,
     /// making an otherwise non-updatable view accept the DML statement.
-    fn has_view_dml_trigger(
+    pub(super) fn has_view_dml_trigger(
         &self,
         table_id: &ObjectId,
         rel: &RelationState,

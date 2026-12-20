@@ -22,24 +22,26 @@ impl AstVisitor {
         match explain.explain_mode() {
             Some(ast::ExplainMode::ExplainAnalyze(_)) => true,
             Some(ast::ExplainMode::ExplainOptionList(opts)) => {
-                opts.explain_options().any(|opt| {
+                let mut analyze = false;
+                for opt in opts.explain_options() {
                     let Some(name_node) = opt.explain_option_name() else {
-                        return false;
+                        continue;
                     };
                     let Some(name) = Self::first_non_trivia_ident(name_node.syntax()) else {
-                        return false;
+                        continue;
                     };
                     if !matches!(name.as_str(), "analyze" | "analyse") {
-                        return false;
+                        continue;
                     }
-                    // Omitted boolean value in `EXPLAIN (ANALYZE)` defaults to true.
+                    // Omitted boolean value in `EXPLAIN (ANALYZE)` defaults to true; last option wins.
                     let is_false = opt.explain_option_value().is_some_and(|val| {
                         let raw = val.syntax().text().to_string();
                         let trimmed = raw.trim().trim_matches('\'').to_ascii_lowercase();
                         matches!(trimmed.as_str(), "false" | "off" | "0" | "no")
                     });
-                    !is_false
-                })
+                    analyze = !is_false;
+                }
+                analyze
             }
             Some(ast::ExplainMode::ExplainVerbose(_)) | None => false,
         }
@@ -113,13 +115,22 @@ impl AstVisitor {
             ast::ExplainStmt::Delete(n) => Self::extract_delete_dml(n),
             ast::ExplainStmt::Merge(n) => Self::extract_merge_dml(n),
             ast::ExplainStmt::Execute(_) => Some(StatementFact::Execute),
-            ast::ExplainStmt::Select(n) => Self::extract_select_set_config(n),
+            ast::ExplainStmt::Select(n) => Self::extract_select_fact(n),
             ast::ExplainStmt::CompoundSelect(_)
             | ast::ExplainStmt::ParenSelect(_)
             | ast::ExplainStmt::Table(_)
             | ast::ExplainStmt::Values(_)
             | ast::ExplainStmt::Declare(_) => None,
         }
+    }
+
+    fn extract_select_fact(select: &ast::Select) -> Option<StatementFact> {
+        let mut cte_dml = Self::extract_with_clause_dml_facts(select.with_clause());
+        if let Some(mut primary) = cte_dml.pop() {
+            primary.cte_dml_facts.splice(0..0, cte_dml);
+            return Some(StatementFact::Dml(primary));
+        }
+        Self::extract_select_set_config(select)
     }
 
     fn extract_preparable_stmt(stmt: &ast::PreparableStmt) -> Option<StatementFact> {
@@ -129,7 +140,7 @@ impl AstVisitor {
             ast::PreparableStmt::Delete(n) => Self::extract_delete_dml(n),
             ast::PreparableStmt::Merge(n) => Self::extract_merge_dml(n),
             ast::PreparableStmt::SelectInto(n) => Self::extract_select_into(n),
-            ast::PreparableStmt::Select(n) => Self::extract_select_set_config(n),
+            ast::PreparableStmt::Select(n) => Self::extract_select_fact(n),
             ast::PreparableStmt::CompoundSelect(_)
             | ast::PreparableStmt::ParenSelect(_)
             | ast::PreparableStmt::Table(_)
@@ -141,7 +152,11 @@ impl AstVisitor {
         let name = prepare
             .name()
             .and_then(|n| Self::first_non_trivia_ident(n.syntax()))?;
-        Some(StatementFact::Prepare(PrepareFact { name }))
+        let stmt = prepare
+            .stmt()
+            .and_then(|ps| Self::extract_preparable_stmt(&ps))
+            .map(Box::new);
+        Some(StatementFact::Prepare(PrepareFact { name, stmt }))
     }
 
     pub(super) fn extract_deallocate(deallocate: &ast::Deallocate) -> Option<StatementFact> {

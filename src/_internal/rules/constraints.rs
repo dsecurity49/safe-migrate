@@ -41,8 +41,11 @@ impl Rule for BlockingConstraintRule {
         &self,
         transition: &crate::_internal::rules::TransitionRecord<'_>,
     ) -> bool {
-        matches!(transition.mutation(), Mutation::AlterTable(_))
-            && self.is_relevant_to(transition.mutation())
+        matches!(
+            transition.mutation(),
+            Mutation::AlterTable(alter)
+                if !matches!(alter.action, AlterTableActionMutation::SetAccessMethod { .. })
+        ) && self.is_relevant_to(transition.mutation())
     }
 
     fn is_relevant_to(&self, mutation: &Mutation) -> bool {

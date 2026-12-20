@@ -3,7 +3,7 @@
 safe-migrate checks pull-request migrations offline without ever executing your
 migration SQL. Start in 30 seconds with **Quick setup (no database)**
 (`no-cache: 'true'`), and upgrade to **Full accuracy (encrypted cache)** when
-you want exact row counts, index checks, and cross-object dependency analysis.
+you want estimated row counts, index checks, and cross-object dependency analysis.
 
 > **Terminology note:** In GitHub Action inputs, outputs, and workflow names,
 > the synced **schema cache** (`.safe-migrate.cache`) is referred to as the
@@ -63,7 +63,7 @@ transaction behavior (works with both `no-cache: 'true'` and encrypted caches):
 Example for **Prisma** (requires `safe-migrate.toml` with `framework = "prisma"` on the base branch; falls back to built-in defaults if absent):
 
 ```yaml
-      - uses: dsecurity49/safe-migrate@v0.16.0
+      - uses: dsecurity49/safe-migrate@v0.17.0
         with:
           path: prisma/migrations
           config: safe-migrate.toml
@@ -75,7 +75,7 @@ Example for **Prisma** (requires `safe-migrate.toml` with `framework = "prisma"`
 Example for **Diesel** (directory mode excludes `down.sql` automatically):
 
 ```yaml
-      - uses: dsecurity49/safe-migrate@v0.16.0
+      - uses: dsecurity49/safe-migrate@v0.17.0
         with:
           path: migrations
           config: safe-migrate.toml
