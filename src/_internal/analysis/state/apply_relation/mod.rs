@@ -609,21 +609,104 @@ fn compare_bound_datum(a: &BoundDatum, b: &BoundDatum) -> Option<std::cmp::Order
         (DatumKind::Null, DatumKind::Null) => Some(Ordering::Equal),
         (DatumKind::Null, _) | (_, DatumKind::Null) => None,
         (DatumKind::Const, DatumKind::Const) => {
-            let strip_cast = |s: &str| -> String {
-                let s = s.trim();
+            enum DecodedBound {
+                Int(i128),
+                Text(String),
+            }
+            fn decode_bound(raw: &str) -> DecodedBound {
+                let parsed = squawk_syntax::SourceFile::parse(&format!("SELECT {raw}"));
+                let inner_expr = parsed
+                    .errors()
+                    .is_empty()
+                    .then(|| {
+                        let mut stmts = parsed.tree().stmts();
+                        let squawk_syntax::ast::Stmt::Select(sel) = stmts.next()? else {
+                            return None;
+                        };
+                        if stmts.next().is_some() {
+                            return None;
+                        }
+                        let mut targets = sel.select_clause()?.target_list()?.targets();
+                        let mut expr = targets.next()?.expr()?;
+                        if targets.next().is_some() {
+                            return None;
+                        }
+                        loop {
+                            expr = expr.unparen();
+                            match expr {
+                                squawk_syntax::ast::Expr::CastExpr(cast) => {
+                                    expr = cast.expr()?;
+                                }
+                                other => break Some(other),
+                            }
+                        }
+                    })
+                    .flatten();
+                if let Some(expr) = inner_expr {
+                    match expr {
+                        squawk_syntax::ast::Expr::Literal(lit) => {
+                            if let Some(v) = lit.integer_value_u64() {
+                                return DecodedBound::Int(i128::from(v));
+                            }
+                            if lit.is_string()
+                                && let Some(text) = lit.string_value()
+                            {
+                                return DecodedBound::Text(text);
+                            }
+                        }
+                        squawk_syntax::ast::Expr::PrefixExpr(pe) => {
+                            if let Some(lit) = pe.expr().and_then(|e| e.unparen().as_literal())
+                                && let Some(v) = lit.integer_value_u64()
+                            {
+                                match pe.op() {
+                                    Some(squawk_syntax::ast::PrefixOp::Minus(_)) => {
+                                        return DecodedBound::Int(-i128::from(v));
+                                    }
+                                    Some(squawk_syntax::ast::PrefixOp::Plus(_)) => {
+                                        return DecodedBound::Int(i128::from(v));
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                let s = raw.trim();
                 let s = s.split("::").next().unwrap_or(s).trim();
-                s.trim_matches('\'').to_string()
-            };
-            let sa = strip_cast(&a.text);
-            let sb = strip_cast(&b.text);
-            if let (Ok(na), Ok(nb)) = (sa.parse::<i128>(), sb.parse::<i128>()) {
-                return Some(na.cmp(&nb));
+                DecodedBound::Text(s.trim_matches('\'').to_string())
             }
-            if let (Ok(fa), Ok(fb)) = (sa.parse::<f64>(), sb.parse::<f64>()) {
-                return fa.partial_cmp(&fb);
+            match (decode_bound(&a.text), decode_bound(&b.text)) {
+                (DecodedBound::Int(na), DecodedBound::Int(nb)) => Some(na.cmp(&nb)),
+                (DecodedBound::Text(sa), DecodedBound::Text(sb)) => {
+                    if let (Ok(na), Ok(nb)) = (sa.parse::<i128>(), sb.parse::<i128>()) {
+                        return Some(na.cmp(&nb));
+                    }
+                    if let (Ok(fa), Ok(fb)) = (sa.parse::<f64>(), sb.parse::<f64>()) {
+                        return fa.partial_cmp(&fb);
+                    }
+                    // ISO-8601 dates/timestamps and quoted strings compare lexicographically.
+                    Some(sa.cmp(&sb))
+                }
+                (DecodedBound::Int(na), DecodedBound::Text(sb)) => {
+                    if let Ok(nb) = sb.parse::<i128>() {
+                        Some(na.cmp(&nb))
+                    } else if let Ok(fb) = sb.parse::<f64>() {
+                        (na as f64).partial_cmp(&fb)
+                    } else {
+                        Some(na.to_string().cmp(&sb))
+                    }
+                }
+                (DecodedBound::Text(sa), DecodedBound::Int(nb)) => {
+                    if let Ok(na) = sa.parse::<i128>() {
+                        Some(na.cmp(&nb))
+                    } else if let Ok(fa) = sa.parse::<f64>() {
+                        fa.partial_cmp(&(nb as f64))
+                    } else {
+                        Some(sa.cmp(&nb.to_string()))
+                    }
+                }
             }
-            // ISO-8601 dates/timestamps and quoted strings compare lexicographically.
-            Some(sa.cmp(&sb))
         }
     }
 }
@@ -1014,5 +1097,34 @@ impl AnalysisState {
         // but do not claim an exact post-VACUUM catalog state.
         self.taint(EvidenceCode::UnsupportedSemantics, EvidenceScope::Statement);
         MutationResult::Applied
+    }
+}
+
+#[cfg(test)]
+mod bound_datum_tests {
+    use super::*;
+    use std::cmp::Ordering;
+
+    fn const_datum(text: &str) -> BoundDatum {
+        BoundDatum {
+            kind: DatumKind::Const,
+            text: text.to_string(),
+        }
+    }
+
+    #[test]
+    fn compares_cast_strings_with_double_colons_and_pg16_radix_bounds() {
+        assert_eq!(
+            compare_bound_datum(&const_datum("'a::b'::text"), &const_datum("'a::c'::text")),
+            Some(Ordering::Less)
+        );
+        assert_eq!(
+            compare_bound_datum(&const_datum("1_000"), &const_datum("0x3e8")),
+            Some(Ordering::Equal)
+        );
+        assert_eq!(
+            compare_bound_datum(&const_datum("-0x10"), &const_datum("-10")),
+            Some(Ordering::Less)
+        );
     }
 }

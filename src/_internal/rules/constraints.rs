@@ -967,7 +967,7 @@ fn check_definition_proves_not_null(definition: &str, column: &str) -> bool {
     let trimmed = strip_outer_parentheses(definition.trim());
     if let Some(lhs) = strip_keyword_suffix(trimmed, "IS NOT NULL") {
         let lhs = strip_outer_parentheses(lhs.trim());
-        let quoted = format!("\"{}\"", column.replace('"', "\"\""));
+        let quoted = squawk_syntax::quote::quote_ident_always(column);
         if lhs == column || lhs == quoted {
             return true;
         }

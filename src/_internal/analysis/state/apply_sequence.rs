@@ -326,7 +326,7 @@ impl AnalysisState {
                 .trim_matches('"')
                 .to_string()
         };
-        let quote = |identifier: &str| format!("\"{}\"", identifier.replace('"', "\"\""));
+        let quote = squawk_syntax::quote::quote_ident_always;
         [
             format!("{}.{}", sequence.schema, sequence.name),
             format!("{}.{}", quote(&sequence.schema), quote(&sequence.name)),

@@ -184,6 +184,59 @@ impl AstVisitor {
         Some(literal.decoded_value()?.into_text())
     }
 
+    /// Parses a non-negative integer expression using `squawk_syntax` radix/underscore decoding,
+    /// unwrapping parentheses, casts, and unary `+`.
+    fn resolve_u64_expr(expr: &ast::Expr) -> Option<u64> {
+        match expr.unparen() {
+            ast::Expr::Literal(lit) => lit.integer_value_u64(),
+            ast::Expr::CastExpr(cast) => cast.expr().and_then(|e| Self::resolve_u64_expr(&e)),
+            ast::Expr::PrefixExpr(prefix)
+                if matches!(prefix.op(), Some(ast::PrefixOp::Plus(_))) =>
+            {
+                prefix.expr().and_then(|e| Self::resolve_u64_expr(&e))
+            }
+            _ => None,
+        }
+    }
+
+    /// Parses a signed 64-bit integer expression (including PG 16+ `1_000`, `0x10`, `0o20`, `0b10`
+    /// literals and unary `-`/`+` prefix operators).
+    fn resolve_i64_expr(expr: &ast::Expr) -> Option<i64> {
+        match expr.unparen() {
+            ast::Expr::Literal(lit) => i64::try_from(lit.integer_value_u64()?).ok(),
+            ast::Expr::PrefixExpr(prefix) => {
+                let inner = prefix.expr()?.unparen();
+                match prefix.op()? {
+                    ast::PrefixOp::Plus(_) => Self::resolve_i64_expr(&inner),
+                    ast::PrefixOp::Minus(_) => {
+                        let ast::Expr::Literal(lit) = inner else {
+                            return None;
+                        };
+                        let mag = lit.integer_value_u64()?;
+                        if mag == (i64::MAX as u64) + 1 {
+                            Some(i64::MIN)
+                        } else {
+                            i64::try_from(mag).ok().and_then(i64::checked_neg)
+                        }
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    fn resolve_i32_expr(expr: &ast::Expr) -> Option<i32> {
+        Self::resolve_i64_expr(expr).and_then(|v| i32::try_from(v).ok())
+    }
+
+    fn expr_is_null_literal(expr: &ast::Expr) -> bool {
+        matches!(
+            expr.unparen().as_literal().and_then(|lit| lit.kind()),
+            Some(ast::LitKind::Null(_))
+        )
+    }
+
     fn resolve_name(n: PathSegment) -> String {
         Self::identifier_from_name(n.text(), n.is_quoted()).resolve()
     }
@@ -193,6 +246,14 @@ impl AstVisitor {
     }
 
     fn resolve_ast_identifier(node: &impl AstNode) -> String {
+        if let Some(tok) = node
+            .syntax()
+            .descendants_with_tokens()
+            .filter_map(|e| e.into_token())
+            .find(|t| !t.kind().is_trivia())
+        {
+            return Self::resolve_identifier_token(tok.text());
+        }
         Self::resolve_identifier_token(node.syntax().text().to_string().trim())
     }
 
@@ -521,14 +582,10 @@ impl AstVisitor {
                         None
                     }
                     ast::CommentObject::ObjectType(o) => {
-                        let raw = o.syntax().text().to_string();
-                        let trimmed = raw.trim();
-                        let ty = trimmed
-                            .strip_prefix("TYPE")
-                            .or_else(|| trimmed.strip_prefix("type"))
-                            .unwrap_or(trimmed)
-                            .trim()
-                            .to_string();
+                        let ty = o
+                            .type_name_ref()
+                            .map(|r| r.syntax().text().to_string().trim().to_string())
+                            .unwrap_or_default();
                         if !ty.is_empty() {
                             return Some(StatementFact::CommentOnType { ty });
                         }
@@ -702,5 +759,158 @@ impl AstVisitor {
         }
 
         None
+    }
+}
+
+#[cfg(test)]
+mod squawk_accessor_tests {
+    use super::*;
+    use crate::_internal::analysis::facts::{
+        DmlInsertSourceFact, DmlValueExprFact, StatementFact, TimeoutSetting, TimeoutSettingValue,
+    };
+
+    fn parse_single_fact(sql: &str) -> StatementFact {
+        let parsed = squawk_syntax::SourceFile::parse(sql);
+        assert!(
+            parsed.errors().is_empty(),
+            "unexpected parse errors for `{sql}`: {:?}",
+            parsed.errors()
+        );
+        let stmt = parsed.tree().stmts().next().expect("expected statement");
+        AstVisitor::extract(&stmt).expect("expected StatementFact")
+    }
+
+    #[test]
+    fn decodes_pg16_radix_and_underscore_integers_across_ddl_and_dml() {
+        let StatementFact::CreateSequence { options, .. } = parse_single_fact(
+            "CREATE SEQUENCE s INCREMENT BY 1_000 MINVALUE -0x10 MAXVALUE 0o200 START WITH 0b101;",
+        ) else {
+            panic!("expected CreateSequence");
+        };
+        assert_eq!(options.increment, Some(1000));
+        assert_eq!(options.min_value, Some(Some(-16)));
+        assert_eq!(options.max_value, Some(Some(128)));
+        assert_eq!(options.start_value, Some(5));
+
+        let StatementFact::CreateRole(role) =
+            parse_single_fact("CREATE ROLE r CONNECTION LIMIT 1_000;")
+        else {
+            panic!("expected CreateRole");
+        };
+        assert_eq!(role.connection_limit, Some(1000));
+
+        let StatementFact::Dml(dml) = parse_single_fact("INSERT INTO t SELECT * FROM s LIMIT 0x0;")
+        else {
+            panic!("expected Dml");
+        };
+        let Some(DmlInsertSourceFact::Select {
+            definitely_empty,
+            limit,
+            ..
+        }) = dml.insert_source
+        else {
+            panic!("expected Select insert source");
+        };
+        assert!(definitely_empty);
+        assert_eq!(limit, Some(0));
+    }
+
+    #[test]
+    fn handles_group_by_empty_set_and_const_false_via_typed_ast() {
+        let StatementFact::Dml(dml) = parse_single_fact(
+            "INSERT INTO t SELECT count(*) FROM s WHERE 1 /*c*/ = 0 GROUP BY f();",
+        ) else {
+            panic!("expected Dml");
+        };
+        let Some(DmlInsertSourceFact::Select {
+            definitely_empty, ..
+        }) = dml.insert_source
+        else {
+            panic!("expected Select insert source");
+        };
+        assert!(
+            definitely_empty,
+            "GROUP BY f() must not be misclassified as an empty grouping set"
+        );
+
+        let StatementFact::Dml(dml) = parse_single_fact(
+            "INSERT INTO t SELECT count(*) FROM s WHERE NOT TRUE GROUP BY /*c*/ ();",
+        ) else {
+            panic!("expected Dml");
+        };
+        let Some(DmlInsertSourceFact::Select {
+            definitely_empty, ..
+        }) = dml.insert_source
+        else {
+            panic!("expected Select insert source");
+        };
+        assert!(
+            !definitely_empty,
+            "GROUP BY () emits one row even on empty input"
+        );
+
+        let StatementFact::Dml(dml) = parse_single_fact(
+            "INSERT INTO t SELECT count(*) FROM s WHERE FALSE GROUP BY GROUPING SETS ((a), (b));",
+        ) else {
+            panic!("expected Dml");
+        };
+        let Some(DmlInsertSourceFact::Select {
+            definitely_empty, ..
+        }) = dml.insert_source
+        else {
+            panic!("expected Select insert source");
+        };
+        assert!(
+            definitely_empty,
+            "GROUPING SETS without () must not emit a row on empty input"
+        );
+    }
+
+    #[test]
+    fn decodes_unicode_identifiers_collations_comments_and_set_config() {
+        let StatementFact::CreateTable { name, columns, .. } =
+            parse_single_fact(r#"CREATE TABLE U&"\0061" (c text COLLATE "my""col");"#)
+        else {
+            panic!("expected CreateTable");
+        };
+        assert_eq!(name.name.resolve(), "a");
+        assert_eq!(columns[0].collation.as_deref(), Some(r#"my"col"#));
+
+        let StatementFact::CommentOnType { ty } =
+            parse_single_fact("COMMENT ON TYPE /*c*/ my_type IS 'hi';")
+        else {
+            panic!("expected CommentOnType");
+        };
+        assert_eq!(ty, "my_type");
+
+        let StatementFact::SetTimeout {
+            setting,
+            value,
+            local,
+        } = parse_single_fact("SELECT set_config($$lock_timeout$$, E'5s', true);")
+        else {
+            panic!("expected SetTimeout");
+        };
+        assert_eq!(setting, TimeoutSetting::Lock);
+        assert_eq!(value, TimeoutSettingValue::Milliseconds(5_000));
+        assert!(local);
+
+        let StatementFact::Dml(dml) =
+            parse_single_fact("INSERT INTO t VALUES (DEFAULT, NULL, $$hi'there$$, E'a\\nb');")
+        else {
+            panic!("expected Dml");
+        };
+        let Some(DmlInsertSourceFact::Values { rows, .. }) = dml.insert_source else {
+            panic!("expected Values insert source");
+        };
+        assert_eq!(
+            rows,
+            vec![vec![
+                DmlValueExprFact::Default,
+                DmlValueExprFact::ExplicitNull,
+                DmlValueExprFact::StringLiteral("hi'there".into()),
+                DmlValueExprFact::StringLiteral("a\nb".into()),
+            ]]
+        );
     }
 }

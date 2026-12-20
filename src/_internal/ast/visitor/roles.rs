@@ -188,11 +188,7 @@ impl AstVisitor {
                     }
                 }
                 ast::RoleOption::RoleOptionConnectionLimit(cl) => {
-                    let raw = cl
-                        .expr()
-                        .map(|e| e.syntax().text().to_string())
-                        .unwrap_or_default();
-                    if let Ok(limit) = raw.trim().parse::<i32>() {
+                    if let Some(limit) = cl.expr().and_then(|e| Self::resolve_i32_expr(&e)) {
                         out.connection_limit = Some(limit);
                     } else {
                         out.unsupported = true;

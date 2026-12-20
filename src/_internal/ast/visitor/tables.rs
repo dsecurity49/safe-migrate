@@ -468,7 +468,7 @@ impl AstVisitor {
         options: impl Iterator<Item = ast::SequenceOption>,
     ) -> Option<crate::_internal::analysis::facts::IdentitySequenceOptionsFact> {
         let mut result = crate::_internal::analysis::facts::IdentitySequenceOptionsFact::default();
-        let integer = |expr: ast::Expr| expr.syntax().text().to_string().trim().parse::<i64>().ok();
+        let integer = |expr: ast::Expr| Self::resolve_i64_expr(&expr);
         for option in options {
             match option {
                 ast::SequenceOption::OptionAsType(option) => {
@@ -546,19 +546,18 @@ impl AstVisitor {
             )
         });
         let collation = col.clauses().find_map(|clause| {
-            if let ast::ColumnClause::Collate(collate) = clause {
-                let text = collate.syntax().text().to_string();
-                let rest = text
-                    .trim()
-                    .strip_prefix("COLLATE")
-                    .or_else(|| text.trim().strip_prefix("collate"))
-                    .unwrap_or(text.trim())
-                    .trim();
-                let cleaned = rest.trim_matches('"').to_string();
-                (!cleaned.is_empty()).then_some(cleaned)
-            } else {
-                None
-            }
+            let ast::ColumnClause::Collate(collate) = clause else {
+                return None;
+            };
+            let qn = collate
+                .collation_ref()
+                .and_then(|c| c.path_ref())
+                .and_then(|pr| Self::path_ref_to_qualified_name(&pr))?;
+            let formatted = match qn.schema {
+                Some(schema) => format!("{}.{}", schema.resolve(), qn.name.resolve()),
+                None => qn.name.resolve(),
+            };
+            (!formatted.is_empty()).then_some(formatted)
         });
         let primary_key_constraint_name = Self::column_constraints(col).find_map(|constraint| {
             let ColumnConstraint::PrimaryKeyConstraint(primary_key) = constraint else {

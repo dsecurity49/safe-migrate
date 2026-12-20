@@ -104,33 +104,24 @@ impl AstVisitor {
                         })
                     }
                     ast::Expr::Literal(lit) => {
-                        let raw = lit.syntax().text().to_string();
-                        let trimmed = raw.trim();
-                        let declared_type = if trimmed.eq_ignore_ascii_case("true")
-                            || trimmed.eq_ignore_ascii_case("false")
-                        {
-                            Some("boolean".to_string())
-                        } else if trimmed.eq_ignore_ascii_case("null")
-                            || trimmed.starts_with('\'')
-                            || trimmed.starts_with("E\'")
-                            || trimmed.starts_with("e\'")
-                            || (trimmed.starts_with('$')
-                                && trimmed.ends_with('$')
-                                && trimmed.len() >= 2)
-                        {
-                            Some("text".to_string())
-                        } else if trimmed.chars().all(|c| c.is_ascii_digit() || c == '_') {
-                            Some("integer".to_string())
-                        } else if trimmed.chars().all(|c| {
-                            c.is_ascii_digit() || matches!(c, '.' | 'e' | 'E' | '+' | '-' | '_')
-                        }) {
-                            Some("numeric".to_string())
-                        } else {
-                            None
+                        let kind = lit.kind();
+                        let declared_type = match kind {
+                            Some(ast::LitKind::True(_) | ast::LitKind::False(_)) => {
+                                Some("boolean".to_string())
+                            }
+                            Some(
+                                ast::LitKind::Null(_)
+                                | ast::LitKind::String(_)
+                                | ast::LitKind::EscString(_)
+                                | ast::LitKind::DollarQuotedString(_)
+                                | ast::LitKind::UnicodeEscString(_)
+                                | ast::LitKind::NationalString(_),
+                            ) => Some("text".to_string()),
+                            Some(ast::LitKind::IntNumber(_)) => Some("integer".to_string()),
+                            Some(ast::LitKind::NumericNumber(_)) => Some("numeric".to_string()),
+                            _ => None,
                         };
-                        let default_name = if trimmed.eq_ignore_ascii_case("true")
-                            || trimmed.eq_ignore_ascii_case("false")
-                        {
+                        let default_name = if lit.bool_value().is_some() {
                             "bool".to_string()
                         } else {
                             "?column?".to_string()

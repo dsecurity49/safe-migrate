@@ -459,7 +459,7 @@ impl AnalysisState {
             if unquoted {
                 identifier.to_string()
             } else {
-                format!("\"{}\"", identifier.replace('"', "\"\""))
+                squawk_syntax::quote::quote_ident_always(identifier)
             }
         };
 

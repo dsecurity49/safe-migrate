@@ -222,21 +222,64 @@ fn where_is_provably_nonselective_on_target(
     }
 }
 
+fn parse_single_select_expr(raw: &str) -> Option<squawk_syntax::ast::Expr> {
+    let parsed = squawk_syntax::SourceFile::parse(&format!("SELECT {raw}"));
+    if !parsed.errors().is_empty() {
+        return None;
+    }
+    let mut stmts = parsed.tree().stmts();
+    let squawk_syntax::ast::Stmt::Select(sel) = stmts.next()? else {
+        return None;
+    };
+    if stmts.next().is_some() {
+        return None;
+    }
+    let mut targets = sel.select_clause()?.target_list()?.targets();
+    let target = targets.next()?;
+    if targets.next().is_some() {
+        return None;
+    }
+    target.expr()
+}
+
+fn decode_sql_string_literal(lit: &str) -> Option<String> {
+    let lit_node = parse_single_select_expr(lit)?.unparen().as_literal()?;
+    if !lit_node.is_string() {
+        return None;
+    }
+    lit_node.string_value()
+}
+
 fn unquote_sql_literal(lit: &str) -> String {
     let trimmed = lit.trim();
-    if let Some(inner) = trimmed
-        .strip_prefix('\'')
-        .and_then(|s| s.strip_suffix('\''))
-    {
-        inner.replace("''", "'")
-    } else {
-        trimmed.to_string()
+    if let Some(decoded) = decode_sql_string_literal(trimmed) {
+        return decoded;
     }
+    trimmed.to_string()
 }
 
 fn parse_numeric_value(raw: &str) -> Option<f64> {
     let s = unquote_sql_literal(raw);
-    s.trim().parse::<f64>().ok().filter(|v| v.is_finite())
+    let trimmed = s.trim();
+    if let Ok(v) = trimmed.parse::<f64>()
+        && v.is_finite()
+    {
+        return Some(v);
+    }
+    // Handle PG 16+ underscore/radix integer literals (`1_000`, `0x10`, `0o20`, `0b10`).
+    let expr = parse_single_select_expr(trimmed)?.unparen();
+    match expr {
+        squawk_syntax::ast::Expr::Literal(lit) => lit.integer_value_u64().map(|v| v as f64),
+        squawk_syntax::ast::Expr::PrefixExpr(pe) => {
+            let mag = pe.expr()?.unparen().as_literal()?.integer_value_u64()? as f64;
+            match pe.op()? {
+                squawk_syntax::ast::PrefixOp::Minus(_) => Some(-mag),
+                squawk_syntax::ast::PrefixOp::Plus(_) => Some(mag),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
 }
 
 fn extract_literal_text(expr: &ExprIr) -> Option<String> {
@@ -1799,12 +1842,8 @@ impl Rule for UnindexedDmlScanRule {
                     } else if op_up == "LIKE" {
                         if let (ExprIr::ColumnRef(c), ExprIr::Literal(lit)) =
                             (left.as_ref(), right.as_ref())
-                            && let Some(inner) = lit
-                                .trim()
-                                .strip_prefix('\'')
-                                .and_then(|s| s.strip_suffix('\''))
+                            && let Some(unquoted) = decode_sql_string_literal(lit.trim())
                         {
-                            let unquoted = inner.replace("''", "'");
                             if !unquoted.contains('%')
                                 && !unquoted.contains('_')
                                 && !unquoted.contains('\\')
@@ -3078,5 +3117,39 @@ impl Rule for SleepWhileHoldingLockRule {
             }];
         }
         Vec::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decodes_extended_sql_string_literals_and_rejects_multi_target_input() {
+        assert_eq!(decode_sql_string_literal("'hello'"), Some("hello".into()));
+        assert_eq!(
+            decode_sql_string_literal("E'line1\\nline2'"),
+            Some("line1\nline2".into())
+        );
+        assert_eq!(
+            decode_sql_string_literal("$$foo'bar$$"),
+            Some("foo'bar".into())
+        );
+        assert_eq!(
+            decode_sql_string_literal("U&'d\\0061t\\+000061'"),
+            Some("data".into())
+        );
+        assert_eq!(decode_sql_string_literal("'a', 'b'"), None);
+        assert_eq!(decode_sql_string_literal("42"), None);
+    }
+
+    #[test]
+    fn parses_pg16_underscore_and_radix_numeric_literals() {
+        assert_eq!(parse_numeric_value("1_000"), Some(1000.0));
+        assert_eq!(parse_numeric_value("0x10"), Some(16.0));
+        assert_eq!(parse_numeric_value("0o20"), Some(16.0));
+        assert_eq!(parse_numeric_value("0b1010"), Some(10.0));
+        assert_eq!(parse_numeric_value("-0x10"), Some(-16.0));
+        assert_eq!(parse_numeric_value("1, 2"), None);
     }
 }

@@ -22,10 +22,24 @@ impl AstVisitor {
         Self::identifier_from_name(text, false)
     }
 
-    /// Builds an [`Ident`] from raw token text, stripping outer double quotes and unescaping `""`
-    /// for quoted identifiers.
+    /// Builds an [`Ident`] from raw token text, decoding `U&"..."` unicode-escaped identifiers
+    /// and stripping outer double quotes / unescaping `""` for quoted identifiers.
     pub(super) fn identifier_from_name(text: impl AsRef<str>, quoted: bool) -> Ident {
         let text = text.as_ref();
+        if let Some(inner) = text
+            .strip_prefix(['u', 'U'])
+            .and_then(|rest| rest.strip_prefix("&\""))
+            .and_then(|rest| rest.strip_suffix('"'))
+        {
+            let unescaped = inner.replace("\"\"", "\"");
+            let mut decoded = String::with_capacity(unescaped.len());
+            squawk_syntax::unescape::escape_unicode_esc_str(&unescaped, '\\', |_range, res| {
+                if let Ok(ch) = res {
+                    decoded.push(ch);
+                }
+            });
+            return Ident::new(decoded, true);
+        }
         match text
             .strip_prefix('"')
             .and_then(|rest| rest.strip_suffix('"'))
