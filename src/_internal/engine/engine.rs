@@ -476,15 +476,17 @@ impl SafeMigrateEngine {
                 .collect();
             return Err(errors);
         }
-        for node in parsed.tree().syntax().descendants() {
-            if matches!(
-                node.kind(),
-                SyntaxKind::MERGE_PARTITIONS | SyntaxKind::SPLIT_PARTITION
-            ) {
-                return Err(vec![
-                    "syntax error: MERGE PARTITIONS / SPLIT PARTITION is not supported in PostgreSQL 14-18"
-                        .to_string(),
-                ]);
+        if state.pg_version().num().is_none_or(|v| v < 190_000) {
+            for node in parsed.tree().syntax().descendants() {
+                if matches!(
+                    node.kind(),
+                    SyntaxKind::MERGE_PARTITIONS | SyntaxKind::SPLIT_PARTITION
+                ) {
+                    return Err(vec![
+                        "syntax error: MERGE PARTITIONS / SPLIT PARTITION is not supported in PostgreSQL 14-18"
+                            .to_string(),
+                    ]);
+                }
             }
         }
 

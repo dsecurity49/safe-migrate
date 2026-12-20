@@ -71,51 +71,37 @@ impl AnalysisState {
             }
             return None;
         }
-        let routine_option = matches!(
-            key.as_str(),
-            "sfunc"
-                | "sfunc1"
-                | "finalfunc"
-                | "combinefunc"
-                | "serialfunc"
-                | "deserialfunc"
-                | "msfunc"
-                | "mfunc"
-                | "minvfunc"
-                | "mfinalfunc"
-        );
         let type_option = matches!(key.as_str(), "stype" | "stype1" | "mstype" | "basetype");
-        if !routine_option && !type_option {
+        if !type_option {
             return None;
         }
         let name = attribute.value.trim();
         if key == "basetype" && matches!(name.to_ascii_lowercase().as_str(), "any" | "*") {
             return None;
         }
-        // A qualified name is resolved against schemas this build may not hold.
-        if name.contains('.') {
-            self.taint(EvidenceCode::UnknownObjectState, EvidenceScope::Chain);
-            return None;
-        }
-        let resolved = if type_option {
-            self.resolve_type_reference(name).is_some()
-                || self.builtin_types().resolve(name).is_some()
-        } else {
-            self.routine_named(name)
-        };
+        let resolved = name.eq_ignore_ascii_case("internal")
+            || Self::is_polymorphic_aggregate_type(name)
+            || self.resolve_type_reference(name).is_some()
+            || self.builtin_types().resolve(name).is_some();
         if resolved {
             return None;
         }
-        // Absence is only provable for a name the baseline was able to answer
-        // for. A routine can live in `pg_catalog`, which synchronization never
-        // reads, so an unresolved routine name is never proof. A type is
-        // different: the built-in catalogue is complete, so an unscoped
-        // baseline plus no built-in match is a real absence.
-        let provable = type_option
-            && self.baseline_schemas.is_none()
-            && self
-                .baseline_coverage
-                .has(crate::_internal::db::cache::CatalogFamily::Types);
+        let provable = if let Some((schema, _)) = name.rsplit_once('.') {
+            let norm_schema = Self::normalize_sql_identifier(schema.trim());
+            norm_schema != "pg_catalog"
+                && self
+                    .baseline_coverage
+                    .has(crate::_internal::db::cache::CatalogFamily::Types)
+                && self
+                    .baseline_schemas
+                    .as_ref()
+                    .is_none_or(|scoped| scoped.contains(&norm_schema))
+        } else {
+            self.baseline_schemas.is_none()
+                && self
+                    .baseline_coverage
+                    .has(crate::_internal::db::cache::CatalogFamily::Types)
+        };
         if provable {
             return Some(MutationResult::conflict(format!(
                 "type \"{name}\" does not exist"
@@ -123,6 +109,306 @@ impl AnalysisState {
         }
         self.taint(EvidenceCode::UnknownObjectState, EvidenceScope::Chain);
         None
+    }
+
+    fn is_polymorphic_aggregate_type(ty: &str) -> bool {
+        matches!(
+            ty.trim().to_ascii_lowercase().as_str(),
+            "any"
+                | "anyelement"
+                | "anyarray"
+                | "anynonarray"
+                | "anyenum"
+                | "anyrange"
+                | "anymultirange"
+                | "anycompatible"
+                | "anycompatiblearray"
+                | "anycompatiblenonarray"
+                | "anycompatiblerange"
+                | "anycompatiblemultirange"
+        )
+    }
+
+    fn aggregate_type_matches_param(&self, expected: &str, param_ty: &str) -> bool {
+        let exp_canon = self.canonical_cast_type(expected);
+        let param_canon = self.canonical_cast_type(param_ty);
+        if Self::is_polymorphic_aggregate_type(&exp_canon)
+            || Self::is_polymorphic_aggregate_type(&param_canon)
+        {
+            return true;
+        }
+        if exp_canon == param_canon {
+            return true;
+        }
+        let exp_base = self
+            .resolve_type_reference(expected)
+            .and_then(|id| self.domain_base_type_string(&id))
+            .map(|base| self.canonical_cast_type(&base))
+            .unwrap_or_else(|| exp_canon.clone());
+        exp_base == param_canon
+            || self
+                .local
+                .casts
+                .is_binary_coercible(&exp_base, &param_canon)
+    }
+
+    fn domain_base_type_string(&self, id: &ObjectId) -> Option<String> {
+        let mut current = id.clone();
+        let mut visited = HashSet::new();
+        while visited.insert(current.clone()) {
+            let Some(TypeOverlay::Present(TypeState {
+                kind:
+                    TypeKind::Domain {
+                        base_type,
+                        base_type_id,
+                        ..
+                    },
+                ..
+            })) = self.local.types.get(&current)
+            else {
+                return None;
+            };
+            if let Some(next_id) = base_type_id
+                && matches!(
+                    self.local.types.get(next_id),
+                    Some(TypeOverlay::Present(TypeState {
+                        kind: TypeKind::Domain { .. },
+                        ..
+                    }))
+                )
+            {
+                current = next_id.clone();
+                continue;
+            }
+            return Some(base_type.clone());
+        }
+        None
+    }
+
+    fn routine_catalog_authoritative_for_schema(&self, schema: &str) -> bool {
+        if schema == "pg_catalog" {
+            return false;
+        }
+        if !self
+            .baseline_coverage
+            .has(crate::_internal::db::cache::CatalogFamily::Routines)
+        {
+            return false;
+        }
+        match &self.baseline_schemas {
+            None => true,
+            Some(scoped) => scoped.contains(schema),
+        }
+    }
+
+    /// Resolves and validates a `CREATE AGGREGATE` support function (`SFUNC`, `FINALFUNC`,
+    /// `COMBINEFUNC`, `SERIALFUNC`, `DESERIALFUNC`, `MSFUNC`, `MINVFUNC`, `MFINALFUNC`) against
+    /// PostgreSQL's required argument signature, implicit coercions, routine kind, and return type.
+    fn validate_aggregate_support_function(
+        &mut self,
+        option_name: &str,
+        raw_name: &str,
+        expected_args: &[String],
+        expected_return: Option<&str>,
+    ) -> Result<Option<ObjectId>, MutationResult> {
+        let (schema_hint, bare_name) = match raw_name.rsplit_once('.') {
+            Some((s, n)) => (
+                Some(Self::normalize_sql_identifier(s.trim())),
+                Self::normalize_sql_identifier(n.trim()),
+            ),
+            None => (None, Self::normalize_sql_identifier(raw_name.trim())),
+        };
+        let expected_sig = expected_args.join(",");
+        let exact_id = self.resolve_internal_routine_id(raw_name, &expected_sig);
+
+        let resolved: Option<(ObjectId, FunctionState)> = if let Some(id) = exact_id
+            && let Some(FunctionOverlay::Present(state)) = self.local.functions.get(&id)
+        {
+            Some((id, state.clone()))
+        } else {
+            let schemas: Vec<String> = match &schema_hint {
+                Some(schema) => vec![schema.clone()],
+                None => self
+                    .routine_search_path()
+                    .into_iter()
+                    .filter_map(|entry| entry.searched_schema().map(str::to_string))
+                    .collect(),
+            };
+            let mut chosen: Option<(ObjectId, FunctionState)> = None;
+            for schema in &schemas {
+                let mut exact_matches = Vec::new();
+                let mut coerced_matches = Vec::new();
+                for (id, overlay) in &self.local.functions {
+                    let FunctionOverlay::Present(fn_state) = overlay else {
+                        continue;
+                    };
+                    if id.schema != *schema || fn_state.bare_name() != bare_name {
+                        continue;
+                    }
+                    let is_variadic = fn_state
+                        .parameters
+                        .iter()
+                        .rfind(|p| p.mode.is_input())
+                        .is_some_and(|p| {
+                            matches!(
+                                p.mode,
+                                crate::_internal::model::function::ParameterMode::Variadic
+                            )
+                        });
+                    let max_args = fn_state.arg_types.len();
+                    let min_args = max_args.saturating_sub(fn_state.default_count as usize);
+                    if is_variadic {
+                        if expected_args.len() < min_args.saturating_sub(1) {
+                            continue;
+                        }
+                    } else if expected_args.len() < min_args || expected_args.len() > max_args {
+                        continue;
+                    }
+                    let param_for_idx = |idx: usize| -> String {
+                        if is_variadic && idx + 1 >= max_args {
+                            let vty = fn_state.arg_types.last().map(String::as_str).unwrap_or("");
+                            if let Some(elem) = vty.strip_suffix("[]") {
+                                elem.to_string()
+                            } else {
+                                vty.to_string()
+                            }
+                        } else {
+                            fn_state.arg_types[idx].clone()
+                        }
+                    };
+                    let is_exact = !is_variadic
+                        && expected_args.iter().enumerate().all(|(idx, exp)| {
+                            self.canonical_cast_type(exp)
+                                == self.canonical_cast_type(&param_for_idx(idx))
+                        });
+                    if is_exact {
+                        exact_matches.push((id.clone(), fn_state.clone()));
+                        continue;
+                    }
+                    let is_coercible = expected_args.iter().enumerate().all(|(idx, exp)| {
+                        self.aggregate_type_matches_param(exp, &param_for_idx(idx))
+                    });
+                    if is_coercible {
+                        coerced_matches.push((id.clone(), fn_state.clone()));
+                    }
+                }
+                if exact_matches.len() == 1 {
+                    chosen = exact_matches.pop();
+                    break;
+                }
+                if !exact_matches.is_empty() {
+                    self.taint(EvidenceCode::UnknownObjectState, EvidenceScope::Chain);
+                    return Ok(None);
+                }
+                if coerced_matches.len() == 1 {
+                    chosen = coerced_matches.pop();
+                    break;
+                }
+                if !coerced_matches.is_empty() {
+                    self.taint(EvidenceCode::UnknownObjectState, EvidenceScope::Chain);
+                    return Ok(None);
+                }
+            }
+            chosen
+        };
+
+        if let Some((id, fn_state)) = resolved {
+            match fn_state.routine_kind {
+                RoutineKind::Procedure => {
+                    return Err(MutationResult::conflict(format!(
+                        "function {}({}) is a procedure",
+                        raw_name,
+                        expected_args.join(", ")
+                    )));
+                }
+                RoutineKind::Aggregate => {
+                    return Err(MutationResult::conflict(format!(
+                        "function {}({}) is an aggregate",
+                        raw_name,
+                        expected_args.join(", ")
+                    )));
+                }
+                RoutineKind::Window => {
+                    return Err(MutationResult::conflict(format!(
+                        "function {}({}) is a window function",
+                        raw_name,
+                        expected_args.join(", ")
+                    )));
+                }
+                RoutineKind::Function => {}
+            }
+            if let Some(exp_ret) = expected_return
+                && !fn_state.return_type.is_empty()
+            {
+                let exp_canon = self.canonical_cast_type(exp_ret);
+                let got_canon = self.canonical_cast_type(&fn_state.return_type);
+                let exp_poly = Self::is_polymorphic_aggregate_type(&exp_canon);
+                let got_poly = Self::is_polymorphic_aggregate_type(&got_canon);
+                if !exp_poly && !got_poly && exp_canon != got_canon {
+                    return Err(MutationResult::conflict(format!(
+                        "return type of {option_name} function {raw_name} is {}, not {exp_ret}",
+                        fn_state.return_type
+                    )));
+                }
+                if !exp_poly && got_poly {
+                    let has_poly_arg = fn_state
+                        .arg_types
+                        .iter()
+                        .any(|t| Self::is_polymorphic_aggregate_type(&self.canonical_cast_type(t)));
+                    let shape_ok = match got_canon.as_str() {
+                        "anyarray" | "anycompatiblearray" => exp_canon.ends_with("[]"),
+                        "anyrange" | "anycompatiblerange" => {
+                            exp_canon.ends_with("range") && !exp_canon.ends_with("multirange")
+                        }
+                        "anymultirange" | "anycompatiblemultirange" => {
+                            exp_canon.ends_with("multirange")
+                        }
+                        _ => true,
+                    };
+                    if !has_poly_arg || !shape_ok {
+                        return Err(MutationResult::conflict(format!(
+                            "return type of {option_name} function {raw_name} is {}, not {exp_ret}",
+                            fn_state.return_type
+                        )));
+                    }
+                }
+            }
+            return Ok(Some(id));
+        }
+
+        // Built-in pg_catalog routines are not synced into self.local.functions.
+        let could_be_builtin = schema_hint
+            .as_deref()
+            .is_none_or(|schema| schema == "pg_catalog")
+            && crate::_internal::model::builtin_routine::is_builtin_pg_catalog_routine_for_version(
+                &bare_name,
+                self.pg_version().num(),
+            );
+        if could_be_builtin {
+            return Ok(None);
+        }
+
+        let provable = match &schema_hint {
+            Some(schema) => self.routine_catalog_authoritative_for_schema(schema),
+            None => {
+                let path = self.routine_search_path();
+                !path.is_empty()
+                    && path.iter().all(|entry| match entry.searched_schema() {
+                        Some("pg_catalog") => true,
+                        Some(schema) => self.routine_catalog_authoritative_for_schema(schema),
+                        None => false,
+                    })
+            }
+        };
+        if provable {
+            return Err(MutationResult::conflict(format!(
+                "function {}({}) does not exist",
+                raw_name,
+                expected_args.join(", ")
+            )));
+        }
+        self.taint(EvidenceCode::UnknownObjectState, EvidenceScope::Chain);
+        Ok(None)
     }
 
     /// Validates and applies `CREATE [OR REPLACE] AGGREGATE`, checking `SFUNC`, `STYPE`, `FINALFUNC`,
@@ -190,6 +476,12 @@ impl AnalysisState {
                 return MutationResult::conflict("aggregate sfunc must be specified".to_string());
             }
             if has_option(&["mstype"]) {
+                if aggregate.kind != crate::_internal::model::aggregate::AggregateKind::Normal {
+                    return MutationResult::conflict(
+                        "moving-aggregate mode is not supported for ordered-set aggregates"
+                            .to_string(),
+                    );
+                }
                 if !has_option(&["msfunc"]) {
                     return MutationResult::conflict(
                         "aggregate msfunc must be specified when mstype is specified".to_string(),
@@ -255,25 +547,141 @@ impl AnalysisState {
                 return result;
             }
         }
-        let stype_raw = aggregate
-            .definition
-            .iter()
-            .find(|attr| {
-                attr.name.eq_ignore_ascii_case("stype") || attr.name.eq_ignore_ascii_case("stype1")
+        let find_opt = |names: &[&str]| -> Option<String> {
+            aggregate
+                .definition
+                .iter()
+                .find(|attr| names.iter().any(|n| attr.name.eq_ignore_ascii_case(n)))
+                .map(|attr| attr.value.trim().to_string())
+        };
+        let bool_opt = |name: &str| -> bool {
+            aggregate.definition.iter().any(|attr| {
+                attr.name.eq_ignore_ascii_case(name)
+                    && !matches!(
+                        attr.value.trim().to_ascii_lowercase().as_str(),
+                        "false" | "f" | "0" | "no" | "off"
+                    )
             })
-            .map(|attr| attr.value.trim().to_string());
-        let finalfunc_raw = aggregate
-            .definition
-            .iter()
-            .find(|attr| attr.name.eq_ignore_ascii_case("finalfunc"))
-            .map(|attr| attr.value.trim().to_string());
-        let finalfunc_extra = aggregate.definition.iter().any(|attr| {
-            attr.name.eq_ignore_ascii_case("finalfunc_extra")
-                && !matches!(
-                    attr.value.trim().to_ascii_lowercase().as_str(),
-                    "false" | "f" | "0" | "no" | "off"
-                )
-        });
+        };
+        let stype_raw = find_opt(&["stype", "stype1"]);
+        let sfunc_raw = find_opt(&["sfunc", "sfunc1"]);
+        let finalfunc_raw = find_opt(&["finalfunc"]);
+        let combinefunc_raw = find_opt(&["combinefunc"]);
+        let serialfunc_raw = find_opt(&["serialfunc"]);
+        let deserialfunc_raw = find_opt(&["deserialfunc"]);
+        let mstype_raw = find_opt(&["mstype"]);
+        let msfunc_raw = find_opt(&["msfunc"]);
+        let minvfunc_raw = find_opt(&["minvfunc"]);
+        let mfinalfunc_raw = find_opt(&["mfinalfunc"]);
+        let finalfunc_extra = bool_opt("finalfunc_extra");
+        let mfinalfunc_extra = bool_opt("mfinalfunc_extra");
+
+        if (serialfunc_raw.is_some() || deserialfunc_raw.is_some())
+            && let Some(stype) = stype_raw.as_deref()
+            && !self
+                .canonical_cast_type(stype)
+                .eq_ignore_ascii_case("internal")
+        {
+            return MutationResult::conflict(
+                "serialization functions may be specified only when the aggregate transition data type is internal"
+                    .to_string(),
+            );
+        }
+
+        let aggregated_params: &[crate::_internal::analysis::facts::ParamFact] =
+            if aggregate.kind == crate::_internal::model::aggregate::AggregateKind::Normal {
+                &aggregate.params[..]
+            } else {
+                &aggregate.params[aggregate.direct_count.min(aggregate.params.len())..]
+            };
+        let mut resolved_support_ids: Vec<(String, ObjectId)> = Vec::new();
+
+        if let (Some(stype), Some(sfunc)) = (stype_raw.as_deref(), sfunc_raw.as_deref()) {
+            let mut sfunc_args = vec![self.canonical_cast_type(stype)];
+            for p in aggregated_params {
+                sfunc_args.push(self.canonical_cast_type(&p.ty));
+            }
+            match self.validate_aggregate_support_function("sfunc", sfunc, &sfunc_args, Some(stype))
+            {
+                Ok(Some(id)) => resolved_support_ids.push(("sfunc".to_string(), id)),
+                Ok(None) => {}
+                Err(conflict) => return conflict,
+            }
+        }
+
+        if let (Some(stype), Some(combinefunc)) = (stype_raw.as_deref(), combinefunc_raw.as_deref())
+        {
+            let stype_canon = self.canonical_cast_type(stype);
+            let args = vec![stype_canon.clone(), stype_canon];
+            match self.validate_aggregate_support_function(
+                "combinefunc",
+                combinefunc,
+                &args,
+                Some(stype),
+            ) {
+                Ok(Some(id)) => resolved_support_ids.push(("combinefunc".to_string(), id)),
+                Ok(None) => {}
+                Err(conflict) => return conflict,
+            }
+        }
+
+        if let Some(serialfunc) = serialfunc_raw.as_deref() {
+            let args = vec!["internal".to_string()];
+            match self.validate_aggregate_support_function(
+                "serialfunc",
+                serialfunc,
+                &args,
+                Some("bytea"),
+            ) {
+                Ok(Some(id)) => resolved_support_ids.push(("serialfunc".to_string(), id)),
+                Ok(None) => {}
+                Err(conflict) => return conflict,
+            }
+        }
+
+        if let Some(deserialfunc) = deserialfunc_raw.as_deref() {
+            let args = vec!["bytea".to_string(), "internal".to_string()];
+            match self.validate_aggregate_support_function(
+                "deserialfunc",
+                deserialfunc,
+                &args,
+                Some("internal"),
+            ) {
+                Ok(Some(id)) => resolved_support_ids.push(("deserialfunc".to_string(), id)),
+                Ok(None) => {}
+                Err(conflict) => return conflict,
+            }
+        }
+
+        if let (Some(mstype), Some(msfunc)) = (mstype_raw.as_deref(), msfunc_raw.as_deref()) {
+            let mut args = vec![self.canonical_cast_type(mstype)];
+            for p in aggregated_params {
+                args.push(self.canonical_cast_type(&p.ty));
+            }
+            match self.validate_aggregate_support_function("msfunc", msfunc, &args, Some(mstype)) {
+                Ok(Some(id)) => resolved_support_ids.push(("msfunc".to_string(), id)),
+                Ok(None) => {}
+                Err(conflict) => return conflict,
+            }
+        }
+
+        if let (Some(mstype), Some(minvfunc)) = (mstype_raw.as_deref(), minvfunc_raw.as_deref()) {
+            let mut args = vec![self.canonical_cast_type(mstype)];
+            for p in aggregated_params {
+                args.push(self.canonical_cast_type(&p.ty));
+            }
+            match self.validate_aggregate_support_function(
+                "minvfunc",
+                minvfunc,
+                &args,
+                Some(mstype),
+            ) {
+                Ok(Some(id)) => resolved_support_ids.push(("minvfunc".to_string(), id)),
+                Ok(None) => {}
+                Err(conflict) => return conflict,
+            }
+        }
+
         let (derived_return_type, derived_return_type_id, resolved_finalfunc_id) =
             match finalfunc_raw.as_deref() {
                 Some(ff_name) => {
@@ -297,10 +705,22 @@ impl AnalysisState {
                             ff_args.push(self.canonical_cast_type(&p.ty));
                         }
                     }
-                    let ff_sig = ff_args.join(",");
-                    let routine_id = (!ff_sig.is_empty())
-                        .then(|| self.resolve_internal_routine_id(ff_name, &ff_sig))
-                        .flatten();
+                    let routine_id = if !ff_args.is_empty() {
+                        match self.validate_aggregate_support_function(
+                            "finalfunc",
+                            ff_name,
+                            &ff_args,
+                            None,
+                        ) {
+                            Ok(id) => id,
+                            Err(conflict) => return conflict,
+                        }
+                    } else {
+                        None
+                    };
+                    if let Some(ref rid) = routine_id {
+                        resolved_support_ids.push(("finalfunc".to_string(), rid.clone()));
+                    }
                     if let Some(ref rid) = routine_id
                         && let Some(FunctionOverlay::Present(ff_state)) =
                             self.local.functions.get(rid)
@@ -322,6 +742,51 @@ impl AnalysisState {
                     None,
                 ),
             };
+
+        if let Some(mstype) = mstype_raw.as_deref() {
+            let moving_return_type = match mfinalfunc_raw.as_deref() {
+                Some(mff_name) => {
+                    let mut mff_args = vec![self.canonical_cast_type(mstype)];
+                    if mfinalfunc_extra {
+                        for p in &aggregate.params {
+                            mff_args.push(self.canonical_cast_type(&p.ty));
+                        }
+                    }
+                    let mff_id = match self.validate_aggregate_support_function(
+                        "mfinalfunc",
+                        mff_name,
+                        &mff_args,
+                        None,
+                    ) {
+                        Ok(id) => id,
+                        Err(conflict) => return conflict,
+                    };
+                    if let Some(ref rid) = mff_id {
+                        resolved_support_ids.push(("mfinalfunc".to_string(), rid.clone()));
+                    }
+                    mff_id
+                        .and_then(|rid| match self.local.functions.get(&rid) {
+                            Some(FunctionOverlay::Present(st)) => Some(st.return_type.clone()),
+                            _ => None,
+                        })
+                        .unwrap_or_default()
+                }
+                None => mstype.to_string(),
+            };
+            if !derived_return_type.is_empty() && !moving_return_type.is_empty() {
+                let reg_canon = self.canonical_cast_type(&derived_return_type);
+                let mov_canon = self.canonical_cast_type(&moving_return_type);
+                if !Self::is_polymorphic_aggregate_type(&reg_canon)
+                    && !Self::is_polymorphic_aggregate_type(&mov_canon)
+                    && reg_canon != mov_canon
+                {
+                    return MutationResult::conflict(format!(
+                        "moving-aggregate return type {} does not match aggregate return type {}",
+                        moving_return_type, derived_return_type
+                    ));
+                }
+            }
+        }
         if aggregate.or_replace
             && let Some(existing) = self.existing_routine(&aggregate.id)
         {
@@ -419,7 +884,8 @@ impl AnalysisState {
                 config: Vec::new(),
             }),
         );
-        self.record_aggregate_dependencies(aggregate, resolved_finalfunc_id.as_ref());
+        let _ = resolved_finalfunc_id;
+        self.record_aggregate_dependencies(aggregate, &resolved_support_ids);
         MutationResult::Applied
     }
 
@@ -855,41 +1321,6 @@ impl AnalysisState {
         }
     }
 
-    pub(in crate::_internal::analysis::state) fn resolve_unique_routine_by_name(
-        &self,
-        raw_name: &str,
-    ) -> Option<ObjectId> {
-        let trimmed = raw_name.trim();
-        let (schema_filter, bare_name) = match trimmed.split_once('.') {
-            Some((schema, name)) => (
-                Some(Self::normalize_sql_identifier(schema)),
-                Self::normalize_sql_identifier(name),
-            ),
-            None => (None, Self::normalize_sql_identifier(trimmed)),
-        };
-        let matches: Vec<ObjectId> = self
-            .local
-            .functions
-            .iter()
-            .filter_map(|(id, overlay)| {
-                let FunctionOverlay::Present(state) = overlay else {
-                    return None;
-                };
-                let (id_schema, id_bare) = (id.schema.as_str(), state.bare_name());
-                if id_bare != bare_name {
-                    return None;
-                }
-                if let Some(ref schema) = schema_filter
-                    && id_schema != schema
-                {
-                    return None;
-                }
-                Some(id.clone())
-            })
-            .collect();
-        (matches.len() == 1).then(|| matches[0].clone())
-    }
-
     fn unwrap_domain_to_canonical_type(&self, raw_type: &str) -> String {
         let mut current = raw_type.trim().to_string();
         for _ in 0..8 {
@@ -1190,7 +1621,7 @@ impl AnalysisState {
     fn record_aggregate_dependencies(
         &mut self,
         aggregate: &CreateAggregateMutation,
-        resolved_finalfunc_id: Option<&ObjectId>,
+        resolved_support_ids: &[(String, ObjectId)],
     ) {
         self.snapshot_graph_full();
         self.local.graph.retain_edges(|edge| {
@@ -1202,57 +1633,35 @@ impl AnalysisState {
                         | DependencyKind::RoutineUsesRelation { .. }
                 ))
         });
-        for attr in &aggregate.definition {
-            let key = attr.name.to_ascii_lowercase();
-            if matches!(key.as_str(), "stype" | "stype1" | "mstype") {
-                if let Some(type_id) = self.resolve_type_reference(attr.value.trim()) {
-                    self.local.graph.add_edge(DependencyEdge::new(
-                        aggregate.id.clone(),
-                        type_id,
-                        DependencyKind::RoutineUsesType,
-                    ));
-                }
-            } else if matches!(
-                key.as_str(),
-                "sfunc"
-                    | "sfunc1"
-                    | "finalfunc"
-                    | "combinefunc"
-                    | "serialfunc"
-                    | "deserialfunc"
-                    | "msfunc"
-                    | "mfunc"
-                    | "minvfunc"
-                    | "mfinalfunc"
-            ) && let Some(routine_id) = if key == "finalfunc" {
-                resolved_finalfunc_id.cloned().or_else(|| {
-                    let raw = attr.value.trim();
-                    let bare = raw.rsplit_once('.').map_or(raw, |(_, b)| b);
-                    (!crate::_internal::model::builtin_routine::is_builtin_pg_catalog_routine_for_version(
-                        &Self::normalize_sql_identifier(bare),
-                        self.pg_version().num(),
-                    ))
-                    .then(|| self.resolve_unique_routine_by_name(raw))
-                    .flatten()
-                })
-            } else {
-                let raw = attr.value.trim();
-                let bare = raw.rsplit_once('.').map_or(raw, |(_, b)| b);
-                (!crate::_internal::model::builtin_routine::is_builtin_pg_catalog_routine_for_version(
-                    &Self::normalize_sql_identifier(bare),
-                    self.pg_version().num(),
-                ))
-                .then(|| self.resolve_unique_routine_by_name(raw))
-                .flatten()
-            } {
+        for param in &aggregate.params {
+            if let Some(type_id) = self.resolve_type_reference(param.ty.trim()) {
                 self.local.graph.add_edge(DependencyEdge::new(
                     aggregate.id.clone(),
-                    routine_id,
-                    DependencyKind::RoutineUsesRoutine {
-                        unresolved_name: None,
-                    },
+                    type_id,
+                    DependencyKind::RoutineUsesType,
                 ));
             }
+        }
+        for attr in &aggregate.definition {
+            let key = attr.name.to_ascii_lowercase();
+            if matches!(key.as_str(), "stype" | "stype1" | "mstype" | "basetype")
+                && let Some(type_id) = self.resolve_type_reference(attr.value.trim())
+            {
+                self.local.graph.add_edge(DependencyEdge::new(
+                    aggregate.id.clone(),
+                    type_id,
+                    DependencyKind::RoutineUsesType,
+                ));
+            }
+        }
+        for (_, routine_id) in resolved_support_ids {
+            self.local.graph.add_edge(DependencyEdge::new(
+                aggregate.id.clone(),
+                routine_id.clone(),
+                DependencyKind::RoutineUsesRoutine {
+                    unresolved_name: None,
+                },
+            ));
         }
     }
 

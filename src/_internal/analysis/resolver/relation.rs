@@ -735,9 +735,41 @@ impl Resolver {
                 AlterTableActionFact::Inherit { .. } | AlterTableActionFact::NoInherit { .. } => {
                     AlterTableActionMutation::AlterColumnInheritance
                 }
-                AlterTableActionFact::MergePartitions { .. }
-                | AlterTableActionFact::SplitPartition => {
-                    AlterTableActionMutation::PartitionReshape
+                AlterTableActionFact::MergePartitions { sources, target } => {
+                    let resolved_sources = sources
+                        .iter()
+                        .map(|src| Self::resolve_relation_lookup_name(src, state))
+                        .collect();
+                    let resolved_target = if let Some(schema) = &target.schema {
+                        ObjectId::new(schema.resolve(), target.name.resolve())
+                    } else {
+                        ObjectId::new(id.schema.clone(), target.name.resolve())
+                    };
+                    AlterTableActionMutation::MergePartitions {
+                        sources: resolved_sources,
+                        target: resolved_target,
+                    }
+                }
+                AlterTableActionFact::SplitPartition { source, targets } => {
+                    let resolved_source = Self::resolve_relation_lookup_name(source, state);
+                    let resolved_targets = targets
+                        .iter()
+                        .map(|t| {
+                            let target_id = if let Some(schema) = &t.name.schema {
+                                ObjectId::new(schema.resolve(), t.name.name.resolve())
+                            } else {
+                                ObjectId::new(id.schema.clone(), t.name.name.resolve())
+                            };
+                            crate::_internal::analysis::mutations::SplitPartitionTargetMutation {
+                                id: target_id,
+                                bound: t.bound.clone(),
+                            }
+                        })
+                        .collect();
+                    AlterTableActionMutation::SplitPartition {
+                        source: resolved_source,
+                        targets: resolved_targets,
+                    }
                 }
                 AlterTableActionFact::OwnerTo { new_owner } => AlterTableActionMutation::OwnerTo {
                     new_owner: new_owner.clone(),

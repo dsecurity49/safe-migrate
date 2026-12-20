@@ -1686,3 +1686,350 @@ fn attach_partition_adopts_an_equivalent_foreign_key_and_suffixes_collisions() {
         .expect("a same-named constraint forces PostgreSQL's numeric suffix");
     assert_eq!(cloned.kind, ConstraintKind::ForeignKey);
 }
+
+#[test]
+fn merge_partitions_validates_range_contiguity_list_union_hash_rejection_and_lifecycle() {
+    let engine = setup_engine();
+
+    // PG 14-18 reject MERGE PARTITIONS with a syntax error (reverted from PG 17 before GA)
+    let mut pg18_cache = synced_cache();
+    pg18_cache.pg_version_num = Some(180_000);
+    let mut pg18_state = AnalysisState::new(pg18_cache);
+    engine
+        .analyze(
+            "CREATE TABLE rp(id int) PARTITION BY RANGE (id);
+             CREATE TABLE rp1 PARTITION OF rp FOR VALUES FROM (1) TO (10);
+             CREATE TABLE rp2 PARTITION OF rp FOR VALUES FROM (10) TO (20);",
+            &mut pg18_state,
+        )
+        .unwrap();
+    let err18 = engine
+        .analyze(
+            "ALTER TABLE rp MERGE PARTITIONS (rp1, rp2) INTO rp12;",
+            &mut pg18_state,
+        )
+        .expect_err("PG 18 must reject MERGE PARTITIONS with a syntax error");
+    assert!(
+        err18
+            .iter()
+            .any(|e| e.contains("not supported in PostgreSQL 14-18")),
+        "unexpected PG 18 error: {err18:#?}"
+    );
+
+    // PG 19+ RANGE contiguity, lifecycle, and ROLLBACK
+    let mut cache = synced_cache();
+    cache.pg_version_num = Some(190_000);
+    let mut state = AnalysisState::new(cache);
+    engine
+        .analyze(
+            "CREATE TABLE rp(id int) PARTITION BY RANGE (id);
+             CREATE TABLE rp1 PARTITION OF rp FOR VALUES FROM (1) TO (10);
+             CREATE TABLE rp2 PARTITION OF rp FOR VALUES FROM (10) TO (20);
+             CREATE TABLE rp_gap PARTITION OF rp FOR VALUES FROM (30) TO (40);",
+            &mut state,
+        )
+        .unwrap();
+
+    // Non-contiguous RANGE partitions -> conflict
+    let v_gap = engine
+        .analyze(
+            "ALTER TABLE rp MERGE PARTITIONS (rp1, rp_gap) INTO rp_bad;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        v_gap
+            .iter()
+            .any(|v| v.rule_id == "chain-conflict"
+                && v.reason.contains("does not match upper bound")),
+        "non-contiguous RANGE merge must conflict: {v_gap:#?}"
+    );
+
+    // Valid contiguous RANGE merge inside a transaction + ROLLBACK restores rp1 & rp2
+    engine
+        .analyze(
+            "BEGIN;
+             ALTER TABLE rp MERGE PARTITIONS (rp1, rp2) INTO rp12;
+             ROLLBACK;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(matches!(
+        state.local.relations.get(&ObjectId::new("public", "rp1")),
+        Some(RelationOverlay::Present(_))
+    ));
+    assert!(!matches!(
+        state.local.relations.get(&ObjectId::new("public", "rp12")),
+        Some(RelationOverlay::Present(_))
+    ));
+
+    // Committed RANGE merge drops rp1/rp2 and creates rp12 with [1, 20)
+    let v_ok = engine
+        .analyze(
+            "ALTER TABLE rp MERGE PARTITIONS (rp1, rp2) INTO rp12;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        v_ok.iter().all(|v| v.rule_id != "chain-conflict"),
+        "contiguous RANGE merge must succeed: {v_ok:#?}"
+    );
+    assert!(matches!(
+        state.local.relations.get(&ObjectId::new("public", "rp1")),
+        Some(RelationOverlay::Dropped)
+    ));
+    assert!(matches!(
+        state.local.relations.get(&ObjectId::new("public", "rp12")),
+        Some(RelationOverlay::Present(_))
+    ));
+    // Overlapping [15, 25) against merged rp12 [1, 20) must conflict; [20, 30) succeeds
+    let v_ov = engine
+        .analyze(
+            "CREATE TABLE rp_ov PARTITION OF rp FOR VALUES FROM (15) TO (25);",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        v_ov.iter()
+            .any(|v| v.rule_id == "chain-conflict" && v.reason.contains("overlap")),
+        "overlap with merged partition bound must conflict: {v_ov:#?}"
+    );
+    let v_adj = engine
+        .analyze(
+            "CREATE TABLE rp_adj PARTITION OF rp FOR VALUES FROM (20) TO (30);",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        v_adj.iter().all(|v| v.rule_id != "chain-conflict"),
+        "adjacent partition after merged bound must succeed: {v_adj:#?}"
+    );
+
+    // LIST merge & HASH rejection
+    let v_list = engine
+        .analyze(
+            "CREATE TABLE lp(k text) PARTITION BY LIST (k);
+             CREATE TABLE lp1 PARTITION OF lp FOR VALUES IN ('a');
+             CREATE TABLE lp2 PARTITION OF lp FOR VALUES IN ('b');
+             ALTER TABLE lp MERGE PARTITIONS (lp1, lp2) INTO lp12;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        v_list.iter().all(|v| v.rule_id != "chain-conflict"),
+        "LIST merge must succeed: {v_list:#?}"
+    );
+
+    let v_hash = engine
+        .analyze(
+            "CREATE TABLE hp(id int) PARTITION BY HASH (id);
+             CREATE TABLE hp0 PARTITION OF hp FOR VALUES WITH (MODULUS 2, REMAINDER 0);
+             CREATE TABLE hp1 PARTITION OF hp FOR VALUES WITH (MODULUS 2, REMAINDER 1);
+             ALTER TABLE hp MERGE PARTITIONS (hp0, hp1) INTO hp_all;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        v_hash
+            .iter()
+            .any(|v| v.rule_id == "chain-conflict" && v.reason.contains("hash-partitioned")),
+        "HASH merge must conflict: {v_hash:#?}"
+    );
+}
+
+#[test]
+fn split_partition_validates_bound_containment_non_overlap_and_lifecycle() {
+    let engine = setup_engine();
+    let mut cache = synced_cache();
+    cache.pg_version_num = Some(190_000);
+    let mut state = AnalysisState::new(cache);
+
+    engine
+        .analyze(
+            "CREATE TABLE sp(id int) PARTITION BY RANGE (id);
+             CREATE TABLE sp12 PARTITION OF sp FOR VALUES FROM (1) TO (20);
+             CREATE TABLE sp_def PARTITION OF sp DEFAULT;",
+            &mut state,
+        )
+        .unwrap();
+
+    // Target exceeding source bound -> conflict
+    let v_exc = engine
+        .analyze(
+            "ALTER TABLE sp SPLIT PARTITION sp12 INTO (
+                 PARTITION sp1 FOR VALUES FROM (0) TO (10),
+                 PARTITION sp2 FOR VALUES FROM (10) TO (20)
+             );",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        v_exc
+            .iter()
+            .any(|v| v.rule_id == "chain-conflict" && v.reason.contains("exceeds bounds")),
+        "split target exceeding source bound must conflict: {v_exc:#?}"
+    );
+
+    // Overlapping targets -> conflict
+    let v_ov = engine
+        .analyze(
+            "ALTER TABLE sp SPLIT PARTITION sp12 INTO (
+                 PARTITION sp1 FOR VALUES FROM (1) TO (12),
+                 PARTITION sp2 FOR VALUES FROM (10) TO (20)
+             );",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        v_ov.iter()
+            .any(|v| v.rule_id == "chain-conflict" && v.reason.contains("overlap")),
+        "overlapping split targets must conflict: {v_ov:#?}"
+    );
+
+    // Valid RANGE split drops sp12 and creates sp1 & sp2
+    let v_ok = engine
+        .analyze(
+            "ALTER TABLE sp SPLIT PARTITION sp12 INTO (
+                 PARTITION sp1 FOR VALUES FROM (1) TO (10),
+                 PARTITION sp2 FOR VALUES FROM (10) TO (20)
+             );",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        v_ok.iter().all(|v| v.rule_id != "chain-conflict"),
+        "valid RANGE split must succeed: {v_ok:#?}"
+    );
+    assert!(matches!(
+        state.local.relations.get(&ObjectId::new("public", "sp12")),
+        Some(RelationOverlay::Dropped)
+    ));
+    assert!(matches!(
+        state.local.relations.get(&ObjectId::new("public", "sp1")),
+        Some(RelationOverlay::Present(_))
+    ));
+    assert!(matches!(
+        state.local.relations.get(&ObjectId::new("public", "sp2")),
+        Some(RelationOverlay::Present(_))
+    ));
+
+    // Splitting DEFAULT partition into concrete range + new DEFAULT succeeds
+    let v_def = engine
+        .analyze(
+            "ALTER TABLE sp SPLIT PARTITION sp_def INTO (
+                 PARTITION sp3 FOR VALUES FROM (20) TO (30),
+                 PARTITION sp_def_new DEFAULT
+             );",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        v_def.iter().all(|v| v.rule_id != "chain-conflict"),
+        "splitting DEFAULT partition into concrete + DEFAULT must succeed: {v_def:#?}"
+    );
+
+    // LIST split rejecting value outside source partition
+    let v_list_bad = engine
+        .analyze(
+            "CREATE TABLE lsp(k text) PARTITION BY LIST (k);
+             CREATE TABLE lsp12 PARTITION OF lsp FOR VALUES IN ('a', 'b');
+             ALTER TABLE lsp SPLIT PARTITION lsp12 INTO (
+                 PARTITION lsp1 FOR VALUES IN ('a'),
+                 PARTITION lsp2 FOR VALUES IN ('c')
+             );",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        v_list_bad
+            .iter()
+            .any(|v| v.rule_id == "chain-conflict" && v.reason.contains("not in split partition")),
+        "LIST split with value outside source partition must conflict: {v_list_bad:#?}"
+    );
+
+    // Sub-partitioned source rejected in both MERGE and SPLIT
+    engine
+        .analyze(
+            "CREATE TABLE subp(id int, k int) PARTITION BY RANGE (id);
+             CREATE TABLE subp_mid PARTITION OF subp FOR VALUES FROM (1) TO (20) PARTITION BY LIST (k);
+             CREATE TABLE subp_leaf PARTITION OF subp_mid FOR VALUES IN (1);
+             CREATE TABLE subp_other PARTITION OF subp FOR VALUES FROM (20) TO (30);",
+            &mut state,
+        )
+        .unwrap();
+    let v_sub_merge = engine
+        .analyze(
+            "ALTER TABLE subp MERGE PARTITIONS (subp_mid, subp_other) INTO subp_all;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        v_sub_merge
+            .iter()
+            .any(|v| v.rule_id == "chain-conflict" && v.reason.contains("leaf partition")),
+        "merging a sub-partitioned intermediate table must conflict: {v_sub_merge:#?}"
+    );
+    let v_sub_split = engine
+        .analyze(
+            "ALTER TABLE subp SPLIT PARTITION subp_mid INTO (
+                 PARTITION subp_a FOR VALUES FROM (1) TO (10),
+                 PARTITION subp_b FOR VALUES FROM (10) TO (20)
+             );",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        v_sub_split
+            .iter()
+            .any(|v| v.rule_id == "chain-conflict" && v.reason.contains("leaf partition")),
+        "splitting a sub-partitioned intermediate table must conflict: {v_sub_split:#?}"
+    );
+
+    // Merging DEFAULT with non-contiguous RANGE partitions must still reject the gap
+    engine
+        .analyze(
+            "CREATE TABLE dgp(id int) PARTITION BY RANGE (id);
+             CREATE TABLE dgp1 PARTITION OF dgp FOR VALUES FROM (1) TO (10);
+             CREATE TABLE dgp3 PARTITION OF dgp FOR VALUES FROM (30) TO (40);
+             CREATE TABLE dgp_def PARTITION OF dgp DEFAULT;",
+            &mut state,
+        )
+        .unwrap();
+    let v_def_gap = engine
+        .analyze(
+            "ALTER TABLE dgp MERGE PARTITIONS (dgp1, dgp3, dgp_def) INTO dgp_merged;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        v_def_gap
+            .iter()
+            .any(|v| v.rule_id == "chain-conflict"
+                && v.reason.contains("does not match upper bound")),
+        "merging DEFAULT with non-contiguous RANGE partitions must conflict: {v_def_gap:#?}"
+    );
+
+    // Multi-column RANGE arity mismatch in SPLIT must conflict
+    engine
+        .analyze(
+            "CREATE TABLE mcp(a int, b int) PARTITION BY RANGE (a, b);
+             CREATE TABLE mcp12 PARTITION OF mcp FOR VALUES FROM (1, 1) TO (10, 10);",
+            &mut state,
+        )
+        .unwrap();
+    let v_arity = engine
+        .analyze(
+            "ALTER TABLE mcp SPLIT PARTITION mcp12 INTO (
+                 PARTITION mcp_a FOR VALUES FROM (1) TO (5),
+                 PARTITION mcp_b FOR VALUES FROM (5) TO (10)
+             );",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        v_arity
+            .iter()
+            .any(|v| v.rule_id == "chain-conflict" && v.reason.contains("mismatched column count")),
+        "split target with wrong column count must conflict: {v_arity:#?}"
+    );
+}

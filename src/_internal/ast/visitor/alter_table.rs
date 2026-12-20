@@ -668,14 +668,57 @@ impl AstVisitor {
                 }
                 AlterTableAction::NotOf(_) => actions.push(AlterTableActionFact::NotOf),
                 AlterTableAction::MergePartitions(mp) => {
-                    if let Some(path) = mp.table_name().and_then(|t| t.path())
-                        && let Some(parent) = Self::path_to_qualified_name(&path)
+                    let sources: Vec<QualifiedName> = mp
+                        .table_name_ref_list()
+                        .map(|list| {
+                            list.table_name_refs()
+                                .filter_map(|t| {
+                                    t.path_ref()
+                                        .and_then(|p| Self::path_ref_to_qualified_name(&p))
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    if let Some(target) = mp
+                        .table_name()
+                        .and_then(|t| t.path())
+                        .and_then(|p| Self::path_to_qualified_name(&p))
                     {
-                        actions.push(AlterTableActionFact::MergePartitions { parent });
+                        actions.push(AlterTableActionFact::MergePartitions { sources, target });
+                    } else {
+                        unsupported_action = true;
                     }
                 }
-                AlterTableAction::SplitPartition(_sp) => {
-                    actions.push(AlterTableActionFact::SplitPartition);
+                AlterTableAction::SplitPartition(sp) => {
+                    let source = sp
+                        .table_name_ref()
+                        .and_then(|t| t.path_ref())
+                        .and_then(|p| Self::path_ref_to_qualified_name(&p));
+                    let targets: Vec<crate::_internal::analysis::facts::SplitPartitionTargetFact> = sp
+                        .partition_list()
+                        .map(|list| {
+                            list.partitions()
+                                .filter_map(|part| {
+                                    let name = part
+                                        .table_name_ref()
+                                        .and_then(|t| t.path_ref())
+                                        .and_then(|p| Self::path_ref_to_qualified_name(&p))?;
+                                    let bound = part
+                                        .partition_type()
+                                        .map(|pt| pt.syntax().text().to_string().trim().to_string())?;
+                                    Some(crate::_internal::analysis::facts::SplitPartitionTargetFact {
+                                        name,
+                                        bound,
+                                    })
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    if let Some(source) = source {
+                        actions.push(AlterTableActionFact::SplitPartition { source, targets });
+                    } else {
+                        unsupported_action = true;
+                    }
                 }
                 AlterTableAction::ForceRls(_) => {
                     actions.push(AlterTableActionFact::ForceRls);

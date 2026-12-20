@@ -1142,6 +1142,45 @@ fn predict_alter_table(
                 targets,
             }]
         }
+        AlterTableActionMutation::MergePartitions { sources, .. } => {
+            let mut targets = vec![LockTarget {
+                relation: subject.clone(),
+                mode: LockModeFact::AccessExclusive,
+                role: LockTargetRole::Parent,
+            }];
+            let mut seen = HashSet::from([subject.clone()]);
+            for src in sources {
+                push_partition_target(&mut targets, &mut seen, src.clone(), LockTargetRole::Child);
+            }
+            vec![LockPrediction {
+                object_kind: ObjectKind::Table,
+                object_name: subject.to_string(),
+                operation: "Merging partitions",
+                work: LockWork::TableRewrite,
+                targets,
+            }]
+        }
+        AlterTableActionMutation::SplitPartition { source, .. } => {
+            let mut targets = vec![LockTarget {
+                relation: subject.clone(),
+                mode: LockModeFact::AccessExclusive,
+                role: LockTargetRole::Parent,
+            }];
+            let mut seen = HashSet::from([subject.clone()]);
+            push_partition_target(
+                &mut targets,
+                &mut seen,
+                source.clone(),
+                LockTargetRole::Child,
+            );
+            vec![LockPrediction {
+                object_kind: ObjectKind::Table,
+                object_name: subject.to_string(),
+                operation: "Splitting a partition",
+                work: LockWork::TableRewrite,
+                targets,
+            }]
+        }
         _ => Vec::new(),
     }
 }

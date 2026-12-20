@@ -186,6 +186,18 @@ pub(crate) fn for_mutation(
                 AlterTableActionMutation::DetachPartition { child, .. } => {
                     reads.relations.insert(child.clone());
                 }
+                AlterTableActionMutation::MergePartitions { sources, target } => {
+                    for src in sources {
+                        reads.relations.insert(src.clone());
+                    }
+                    reads.relations.insert(target.clone());
+                }
+                AlterTableActionMutation::SplitPartition { source, targets } => {
+                    reads.relations.insert(source.clone());
+                    for t in targets {
+                        reads.relations.insert(t.id.clone());
+                    }
+                }
                 AlterTableActionMutation::SetNotNull { .. } => {
                     for (table_id, name) in state.local.constraints.keys() {
                         if table_id == &alter.id {

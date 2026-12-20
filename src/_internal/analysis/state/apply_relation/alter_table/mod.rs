@@ -2641,6 +2641,145 @@ impl AnalysisState {
                     )));
                 }
             }
+            AlterTableActionMutation::MergePartitions { sources, target } => {
+                if self.pg_version().num().is_some_and(|v| v < 190_000) {
+                    return Some(MutationResult::conflict(
+                        "MERGE PARTITIONS requires PostgreSQL 19 or later".to_string(),
+                    ));
+                }
+                if sources.len() < 2 {
+                    return Some(MutationResult::conflict(
+                        "at least two partitions are required to merge".to_string(),
+                    ));
+                }
+                let mut seen_sources = HashSet::new();
+                for src in sources {
+                    if !seen_sources.insert(src.clone()) {
+                        return Some(MutationResult::conflict(format!(
+                            "partition '{}' is specified more than once",
+                            src
+                        )));
+                    }
+                    if let Err(result) = self.ensure_relation_target(
+                        src,
+                        |kind| *kind == RelationKind::Table,
+                        format!("partition '{}' does not exist", src),
+                        format!("relation '{}' is not a leaf partition table", src),
+                    ) {
+                        return Some(result);
+                    }
+                    let is_child = self.local.graph.edges().iter().any(|edge| {
+                        self.dependency_edge_is_current(edge)
+                            && matches!(edge.kind, DependencyKind::PartitionOf)
+                            && edge.dependent == *src
+                            && edge.referenced == alter.id
+                    });
+                    if !is_child {
+                        return Some(MutationResult::conflict(format!(
+                            "relation '{}' is not a partition of '{}'",
+                            src, alter.id
+                        )));
+                    }
+                    let is_subpartitioned = matches!(
+                        self.local.relations.get(src),
+                        Some(RelationOverlay::Present(r)) if r.partition_type.is_some()
+                    ) || self.local.graph.edges().iter().any(|edge| {
+                        self.dependency_edge_is_current(edge)
+                            && matches!(edge.kind, DependencyKind::PartitionOf)
+                            && edge.referenced == *src
+                    });
+                    if is_subpartitioned {
+                        return Some(MutationResult::conflict(format!(
+                            "cannot merge partitioned table '{}': source partition must be a leaf partition",
+                            src
+                        )));
+                    }
+                }
+                let target_reuses_source = sources.iter().any(|s| s == target);
+                if !target_reuses_source
+                    && matches!(
+                        self.local.relations.get(target),
+                        Some(RelationOverlay::Present(_))
+                    )
+                {
+                    return Some(MutationResult::conflict(format!(
+                        "relation '{}' already exists",
+                        target
+                    )));
+                }
+                if let Err(err) = self.compute_merged_partition_bound(&alter.id, sources) {
+                    return Some(err);
+                }
+            }
+            AlterTableActionMutation::SplitPartition { source, targets } => {
+                if self.pg_version().num().is_some_and(|v| v < 190_000) {
+                    return Some(MutationResult::conflict(
+                        "SPLIT PARTITION requires PostgreSQL 19 or later".to_string(),
+                    ));
+                }
+                if targets.len() < 2 {
+                    return Some(MutationResult::conflict(
+                        "at least two target partitions are required to split".to_string(),
+                    ));
+                }
+                if let Err(result) = self.ensure_relation_target(
+                    source,
+                    |kind| *kind == RelationKind::Table,
+                    format!("partition '{}' does not exist", source),
+                    format!("relation '{}' is not a leaf partition table", source),
+                ) {
+                    return Some(result);
+                }
+                let is_child = self.local.graph.edges().iter().any(|edge| {
+                    self.dependency_edge_is_current(edge)
+                        && matches!(edge.kind, DependencyKind::PartitionOf)
+                        && edge.dependent == *source
+                        && edge.referenced == alter.id
+                });
+                if !is_child {
+                    return Some(MutationResult::conflict(format!(
+                        "relation '{}' is not a partition of '{}'",
+                        source, alter.id
+                    )));
+                }
+                let is_subpartitioned = matches!(
+                    self.local.relations.get(source),
+                    Some(RelationOverlay::Present(r)) if r.partition_type.is_some()
+                ) || self.local.graph.edges().iter().any(|edge| {
+                    self.dependency_edge_is_current(edge)
+                        && matches!(edge.kind, DependencyKind::PartitionOf)
+                        && edge.referenced == *source
+                });
+                if is_subpartitioned {
+                    return Some(MutationResult::conflict(format!(
+                        "cannot split partitioned table '{}': source partition must be a leaf partition",
+                        source
+                    )));
+                }
+                let mut seen_targets = HashSet::new();
+                for t in targets {
+                    if !seen_targets.insert(t.id.clone()) {
+                        return Some(MutationResult::conflict(format!(
+                            "target partition '{}' is specified more than once",
+                            t.id
+                        )));
+                    }
+                    if t.id != *source
+                        && matches!(
+                            self.local.relations.get(&t.id),
+                            Some(RelationOverlay::Present(_))
+                        )
+                    {
+                        return Some(MutationResult::conflict(format!(
+                            "relation '{}' already exists",
+                            t.id
+                        )));
+                    }
+                }
+                if let Err(err) = self.validate_split_partition_bounds(&alter.id, source, targets) {
+                    return Some(err);
+                }
+            }
             AlterTableActionMutation::InheritTable { parent }
             | AlterTableActionMutation::NoInheritTable { parent } => {
                 if let Err(result) = self.ensure_relation_target(

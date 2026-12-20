@@ -1211,6 +1211,13 @@ pub(crate) enum OpaqueMutation {
     SyntaxConflict(String),
 }
 
+/// A single resolved target partition in `ALTER TABLE ... SPLIT PARTITION ... INTO (...)`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SplitPartitionTargetMutation {
+    pub id: ObjectId,
+    pub bound: String,
+}
+
 #[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum AlterTableActionMutation {
@@ -1347,7 +1354,14 @@ pub(crate) enum AlterTableActionMutation {
         attributes: Vec<crate::_internal::analysis::facts::AttributeFact>,
     },
     AlterColumnInheritance,
-    PartitionReshape,
+    MergePartitions {
+        sources: Vec<ObjectId>,
+        target: ObjectId,
+    },
+    SplitPartition {
+        source: ObjectId,
+        targets: Vec<SplitPartitionTargetMutation>,
+    },
     ValidateConstraint {
         constraint_name: String,
     },

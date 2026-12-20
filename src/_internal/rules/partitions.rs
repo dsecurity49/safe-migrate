@@ -40,6 +40,8 @@ impl Rule for PartitionLockRule {
                             mode: crate::_internal::analysis::facts::DetachPartitionMode::Immediate,
                             ..
                         }
+                        | AlterTableActionMutation::MergePartitions { .. }
+                        | AlterTableActionMutation::SplitPartition { .. }
                 )
         )
     }
@@ -56,6 +58,8 @@ impl Rule for PartitionLockRule {
                                 mode: crate::_internal::analysis::facts::DetachPartitionMode::Immediate,
                                 ..
                             }
+                            | AlterTableActionMutation::MergePartitions { .. }
+                            | AlterTableActionMutation::SplitPartition { .. }
                     )
             )
     }
@@ -85,12 +89,110 @@ impl Rule for PartitionLockRule {
                     self.evaluate_detach(context, alter)
                 }
             }
+            AlterTableActionMutation::MergePartitions { sources, .. } => {
+                self.evaluate_reshape(context, alter, sources, true)
+            }
+            AlterTableActionMutation::SplitPartition { source, .. } => {
+                self.evaluate_reshape(context, alter, std::slice::from_ref(source), false)
+            }
             _ => Vec::new(),
         }
     }
 }
 
 impl PartitionLockRule {
+    fn evaluate_reshape(
+        &self,
+        context: &RuleContext<'_>,
+        alter: &crate::_internal::analysis::mutations::AlterTable,
+        sources: &[crate::_internal::ast::identifiers::ObjectId],
+        is_merge: bool,
+    ) -> Vec<Violation> {
+        let parent = &alter.id;
+        let baseline_available = context.state().baseline_is_available();
+        let Some(parent_state) = context.pre_state().relations.get(parent) else {
+            if crate::_internal::analysis::namespace::is_session_temp_schema(&parent.schema) {
+                return Vec::new();
+            }
+            let tier = self.tier_for(context, context.config().default_rows, false);
+            if tier == ViolationTier::Tier3 {
+                return Vec::new();
+            }
+            let op = if is_merge {
+                "Merging partitions"
+            } else {
+                "Splitting a partition"
+            };
+            let mut reason = format!(
+                "{op} on parent table {parent} acquires ACCESS EXCLUSIVE lock while copying rows"
+            );
+            if !baseline_available {
+                reason.push_str(crate::_internal::rules::UNKNOWN_ROW_COUNT_SUFFIX);
+            }
+            return vec![Violation {
+                source_range: None,
+                rule_id: self.id(),
+                object_kind: ObjectKind::Table,
+                object_name: parent.to_string(),
+                tier,
+                reason,
+                recipe: self.recipe(),
+                dedup_key: None,
+                sql: None,
+            }];
+        };
+        if parent_state.persistence == Persistence::Temporary
+            || parent_state.created_at_tx_depth > 0
+        {
+            return Vec::new();
+        }
+        let mut total_rows: u64 = 0;
+        let mut used_default = false;
+        for src in sources {
+            match context
+                .pre_state()
+                .relations
+                .get(src)
+                .and_then(|r| r.estimated_rows)
+            {
+                Some(rows) => total_rows = total_rows.saturating_add(rows),
+                None => {
+                    used_default = true;
+                    total_rows = total_rows.saturating_add(context.config().default_rows);
+                }
+            }
+        }
+        let tier = self.tier_for(context, total_rows, false);
+        if tier == ViolationTier::Tier3 {
+            return Vec::new();
+        }
+        let op = if is_merge {
+            "Merging partitions"
+        } else {
+            "Splitting a partition"
+        };
+        let reason = if used_default {
+            format!(
+                "{op} on parent table {parent} acquires ACCESS EXCLUSIVE lock while copying rows{}",
+                crate::_internal::rules::UNKNOWN_ROW_COUNT_SUFFIX
+            )
+        } else {
+            format!(
+                "{op} on parent table {parent} acquires ACCESS EXCLUSIVE lock while copying ~{total_rows} rows"
+            )
+        };
+        vec![Violation {
+            source_range: None,
+            rule_id: self.id(),
+            object_kind: ObjectKind::Table,
+            object_name: parent.to_string(),
+            tier,
+            reason,
+            recipe: self.recipe(),
+            dedup_key: None,
+            sql: None,
+        }]
+    }
     /// Flags `CREATE TABLE child PARTITION OF parent` when `parent` has a `DEFAULT` partition,
     /// since PostgreSQL acquires `ACCESS EXCLUSIVE` on both parent and default partition and scans
     /// the default partition.

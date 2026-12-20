@@ -530,12 +530,131 @@ impl AnalysisState {
                     generated.expression = Some(expression_sql.clone());
                 }
             }
-            AlterTableActionMutation::AlterColumnInheritance
-            | AlterTableActionMutation::PartitionReshape => {
-                // These forms have a typed parse but change physical or
-                // inheritance metadata that RelationState cannot yet
-                // represent. Never leave subsequent statements exact.
+            AlterTableActionMutation::AlterColumnInheritance => {
+                // This form has a typed parse but changes inheritance metadata
+                // that RelationState cannot yet represent. Never leave
+                // subsequent statements exact.
                 self.taint(EvidenceCode::UnsupportedSemantics, EvidenceScope::Chain);
+            }
+            AlterTableActionMutation::MergePartitions { sources, target } => {
+                let merged_bound = self
+                    .compute_merged_partition_bound(&alter.id, sources)
+                    .ok()
+                    .flatten();
+                if merged_bound.is_none() {
+                    self.taint(EvidenceCode::UnsupportedSemantics, EvidenceScope::Chain);
+                }
+                let mut all_known_rows = true;
+                let mut total_rows: u64 = 0;
+                for src in sources {
+                    match self.local.relations.get(src) {
+                        Some(RelationOverlay::Present(r)) => match r.estimated_rows {
+                            Some(rows) => total_rows = total_rows.saturating_add(rows),
+                            None => all_known_rows = false,
+                        },
+                        _ => all_known_rows = false,
+                    }
+                }
+                let parent_template = match self.local.relations.get(&alter.id) {
+                    Some(RelationOverlay::Present(parent)) => Some((
+                        parent.columns.clone(),
+                        parent.columns_complete,
+                        parent.persistence.clone(),
+                        parent.owner.clone(),
+                    )),
+                    _ => None,
+                };
+                self.snapshot_graph_full();
+                for src in sources {
+                    self.snapshot_relation(src);
+                    if src != target {
+                        self.local
+                            .relations
+                            .insert(src.clone(), RelationOverlay::Dropped);
+                    }
+                    self.local.graph.retain_edges(|edge| {
+                        !(matches!(edge.kind, DependencyKind::PartitionOf)
+                            && edge.dependent == *src
+                            && edge.referenced == alter.id)
+                    });
+                }
+                self.snapshot_relation(target);
+                let mut new_rel = RelationState {
+                    id: target.clone(),
+                    kind: RelationKind::Table,
+                    created_at_tx_depth: self.local.transactions.len(),
+                    partition_bound: merged_bound,
+                    estimated_rows: all_known_rows.then_some(total_rows),
+                    ..Default::default()
+                };
+                if let Some((cols, cols_complete, persistence, owner)) = parent_template {
+                    new_rel.columns = cols;
+                    new_rel.columns_complete = cols_complete;
+                    new_rel.persistence = persistence;
+                    new_rel.owner = owner;
+                }
+                self.local
+                    .relations
+                    .insert(target.clone(), RelationOverlay::Present(new_rel));
+                self.local.graph.add_edge(DependencyEdge::new(
+                    target.clone(),
+                    alter.id.clone(),
+                    DependencyKind::PartitionOf,
+                ));
+            }
+            AlterTableActionMutation::SplitPartition { source, targets } => {
+                let all_bounds_modeled = self
+                    .validate_split_partition_bounds(&alter.id, source, targets)
+                    .unwrap_or(false);
+                if !all_bounds_modeled {
+                    self.taint(EvidenceCode::UnsupportedSemantics, EvidenceScope::Chain);
+                }
+                let parent_template = match self.local.relations.get(&alter.id) {
+                    Some(RelationOverlay::Present(parent)) => Some((
+                        parent.columns.clone(),
+                        parent.columns_complete,
+                        parent.persistence.clone(),
+                        parent.owner.clone(),
+                    )),
+                    _ => None,
+                };
+                self.snapshot_graph_full();
+                self.snapshot_relation(source);
+                let source_reused = targets.iter().any(|t| t.id == *source);
+                if !source_reused {
+                    self.local
+                        .relations
+                        .insert(source.clone(), RelationOverlay::Dropped);
+                }
+                self.local.graph.retain_edges(|edge| {
+                    !(matches!(edge.kind, DependencyKind::PartitionOf)
+                        && edge.dependent == *source
+                        && edge.referenced == alter.id)
+                });
+                for t in targets {
+                    self.snapshot_relation(&t.id);
+                    let mut new_rel = RelationState {
+                        id: t.id.clone(),
+                        kind: RelationKind::Table,
+                        partition_bound: Some(canonical_partition_bound(&t.bound)),
+                        created_at_tx_depth: self.local.transactions.len(),
+                        ..Default::default()
+                    };
+                    if let Some((cols, cols_complete, persistence, owner)) = &parent_template {
+                        new_rel.columns = cols.clone();
+                        new_rel.columns_complete = *cols_complete;
+                        new_rel.persistence = persistence.clone();
+                        new_rel.owner = owner.clone();
+                    }
+                    self.local
+                        .relations
+                        .insert(t.id.clone(), RelationOverlay::Present(new_rel));
+                    self.local.graph.add_edge(DependencyEdge::new(
+                        t.id.clone(),
+                        alter.id.clone(),
+                        DependencyKind::PartitionOf,
+                    ));
+                }
             }
             _ => {}
         }

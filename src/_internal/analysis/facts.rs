@@ -1221,6 +1221,13 @@ pub(crate) enum AlterDomainActionFact {
     },
 }
 
+/// A single target partition specification in `ALTER TABLE ... SPLIT PARTITION ... INTO (...)`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SplitPartitionTargetFact {
+    pub name: QualifiedName,
+    pub bound: String,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum AlterTableActionFact {
     AddColumn {
@@ -1417,9 +1424,13 @@ pub(crate) enum AlterTableActionFact {
     },
     NotOf,
     MergePartitions {
-        parent: QualifiedName,
+        sources: Vec<QualifiedName>,
+        target: QualifiedName,
     },
-    SplitPartition,
+    SplitPartition {
+        source: QualifiedName,
+        targets: Vec<SplitPartitionTargetFact>,
+    },
     SetSchema {
         new_schema: String,
     },

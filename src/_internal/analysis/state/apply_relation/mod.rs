@@ -738,6 +738,381 @@ fn gcd_i64(mut a: i64, mut b: i64) -> i64 {
 }
 
 impl AnalysisState {
+    /// Computes the merged partition bound for `ALTER TABLE ... MERGE PARTITIONS (sources...) INTO target`.
+    /// Validates RANGE contiguity (no gaps) and LIST union; rejects HASH partitioning.
+    pub(super) fn compute_merged_partition_bound(
+        &self,
+        parent_id: &ObjectId,
+        sources: &[ObjectId],
+    ) -> Result<Option<String>, MutationResult> {
+        let Some(RelationOverlay::Present(parent)) = self.local.relations.get(parent_id) else {
+            return Ok(None);
+        };
+        let Some(strategy) = parent.partition_type.as_deref() else {
+            return Err(MutationResult::conflict(format!(
+                "partition parent '{}' is not partitioned",
+                parent_id
+            )));
+        };
+        let strategy_upper = strategy.to_ascii_uppercase();
+        if strategy_upper.contains("HASH") {
+            return Err(MutationResult::conflict(format!(
+                "cannot merge partitions of hash-partitioned table '{}'",
+                parent_id
+            )));
+        }
+
+        let mut parsed_sources: Vec<(ObjectId, TypedBound)> = Vec::new();
+        for src in sources {
+            let Some(RelationOverlay::Present(rel)) = self.local.relations.get(src) else {
+                return Ok(None);
+            };
+            let Some(bound_str) = rel.partition_bound.as_deref() else {
+                return Ok(None);
+            };
+            let Some(parsed) = parse_typed_bound(bound_str) else {
+                return Ok(None);
+            };
+            parsed_sources.push((src.clone(), parsed));
+        }
+
+        let has_default = parsed_sources
+            .iter()
+            .any(|(_, b)| matches!(b, TypedBound::Default));
+        let non_default_sources: Vec<(ObjectId, TypedBound)> = parsed_sources
+            .into_iter()
+            .filter(|(_, b)| !matches!(b, TypedBound::Default))
+            .collect();
+
+        if strategy_upper.contains("RANGE") {
+            let mut ranges: Vec<(ObjectId, Vec<BoundDatum>, Vec<BoundDatum>)> = Vec::new();
+            for (src_id, bound) in non_default_sources {
+                let TypedBound::FromTo { from, to } = bound else {
+                    return Ok(None);
+                };
+                ranges.push((src_id, from, to));
+            }
+            // Sort by lower bound; bail out gracefully if any pair is incomparable.
+            let mut comparable = true;
+            for i in 0..ranges.len() {
+                for j in (i + 1)..ranges.len() {
+                    if compare_bound_tuples(&ranges[i].1, &ranges[j].1).is_none() {
+                        comparable = false;
+                        break;
+                    }
+                }
+            }
+            if !comparable || ranges.is_empty() {
+                return Ok(None);
+            }
+            ranges.sort_by(|a, b| {
+                compare_bound_tuples(&a.1, &b.1).unwrap_or(std::cmp::Ordering::Equal)
+            });
+            for window in ranges.windows(2) {
+                let (_, _, prev_to) = &window[0];
+                let (next_id, next_from, _) = &window[1];
+                if compare_bound_tuples(prev_to, next_from) != Some(std::cmp::Ordering::Equal) {
+                    return Err(MutationResult::conflict(format!(
+                        "lower bound of partition '{}' does not match upper bound of previous partition",
+                        next_id
+                    )));
+                }
+            }
+            if has_default {
+                return Ok(Some("DEFAULT".to_string()));
+            }
+            let min_from = ranges
+                .first()
+                .map(|(_, f, _)| {
+                    f.iter()
+                        .map(|d| d.text.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                })
+                .unwrap_or_default();
+            let max_to = ranges
+                .last()
+                .map(|(_, _, t)| {
+                    t.iter()
+                        .map(|d| d.text.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                })
+                .unwrap_or_default();
+            return Ok(Some(canonical_partition_bound(&format!(
+                "FOR VALUES FROM ({min_from}) TO ({max_to})"
+            ))));
+        }
+
+        if strategy_upper.contains("LIST") {
+            let mut all_vals: Vec<BoundDatum> = Vec::new();
+            for (_, bound) in non_default_sources {
+                let TypedBound::In(vals) = bound else {
+                    return Ok(None);
+                };
+                for v in vals {
+                    if !all_vals.iter().any(|existing| {
+                        compare_bound_datum(existing, &v) == Some(std::cmp::Ordering::Equal)
+                    }) {
+                        all_vals.push(v);
+                    }
+                }
+            }
+            if has_default {
+                return Ok(Some("DEFAULT".to_string()));
+            }
+            let joined = all_vals
+                .iter()
+                .map(|d| d.text.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Ok(Some(canonical_partition_bound(&format!(
+                "FOR VALUES IN ({joined})"
+            ))));
+        }
+
+        Ok(None)
+    }
+
+    /// Validates target partition bounds for `ALTER TABLE ... SPLIT PARTITION source INTO (targets...)`.
+    /// Checks strategy match, non-empty RANGE bounds, pairwise non-overlap, sibling non-overlap,
+    /// and containment within `source`'s bound when `source` is not a DEFAULT partition.
+    pub(super) fn validate_split_partition_bounds(
+        &self,
+        parent_id: &ObjectId,
+        source_id: &ObjectId,
+        targets: &[crate::_internal::analysis::mutations::SplitPartitionTargetMutation],
+    ) -> Result<bool, MutationResult> {
+        let Some(RelationOverlay::Present(parent)) = self.local.relations.get(parent_id) else {
+            return Ok(false);
+        };
+        let Some(strategy) = parent.partition_type.as_deref() else {
+            return Err(MutationResult::conflict(format!(
+                "partition parent '{}' is not partitioned",
+                parent_id
+            )));
+        };
+        let strategy_upper = strategy.to_ascii_uppercase();
+        if strategy_upper.contains("HASH") {
+            return Err(MutationResult::conflict(format!(
+                "cannot split partition of hash-partitioned table '{}'",
+                parent_id
+            )));
+        }
+
+        let source_bound = match self.local.relations.get(source_id) {
+            Some(RelationOverlay::Present(rel)) => {
+                rel.partition_bound.as_deref().and_then(parse_typed_bound)
+            }
+            _ => None,
+        };
+
+        let mut all_modeled = source_bound.is_some();
+        let mut parsed_targets: Vec<(ObjectId, TypedBound)> = Vec::new();
+        let mut default_count = 0usize;
+        for t in targets {
+            let Some(parsed) = parse_typed_bound(&t.bound) else {
+                all_modeled = false;
+                continue;
+            };
+            match (&parsed, strategy_upper.as_str()) {
+                (TypedBound::Default, _) => {
+                    default_count += 1;
+                    if default_count > 1 {
+                        return Err(MutationResult::conflict(format!(
+                            "partition '{}' conflicts with another default partition in SPLIT PARTITION",
+                            t.id
+                        )));
+                    }
+                    let existing_other_default = self
+                        .default_partitions_of(parent_id)
+                        .into_iter()
+                        .find(|d| d != source_id);
+                    if let Some(existing) = existing_other_default {
+                        return Err(MutationResult::conflict(format!(
+                            "partition '{}' conflicts with existing default partition '{}'",
+                            t.id, existing
+                        )));
+                    }
+                }
+                (TypedBound::FromTo { from, to }, s) if s.contains("RANGE") => {
+                    if let Some(ord) = compare_bound_tuples(from, to)
+                        && ord != std::cmp::Ordering::Less
+                    {
+                        return Err(MutationResult::conflict(format!(
+                            "empty range bound specified for partition '{}'",
+                            t.id
+                        )));
+                    }
+                }
+                (TypedBound::In(_), s) if s.contains("LIST") => {}
+                _ => {
+                    return Err(MutationResult::conflict(format!(
+                        "invalid bound specification '{}' for {} partitioned table '{}'",
+                        t.bound, strategy_upper, parent_id
+                    )));
+                }
+            }
+            // Containment check against non-DEFAULT source partition
+            if let Some(ref src_b) = source_bound {
+                match (src_b, &parsed) {
+                    (TypedBound::Default, _) => {}
+                    (_, TypedBound::Default) => {
+                        return Err(MutationResult::conflict(format!(
+                            "cannot create DEFAULT partition '{}' when splitting non-default partition '{}'",
+                            t.id, source_id
+                        )));
+                    }
+                    (
+                        TypedBound::FromTo {
+                            from: src_from,
+                            to: src_to,
+                        },
+                        TypedBound::FromTo { from: tf, to: tt },
+                    ) => {
+                        if tf.len() != src_from.len() || tt.len() != src_to.len() {
+                            return Err(MutationResult::conflict(format!(
+                                "partition bound of '{}' has mismatched column count for split partition '{}'",
+                                t.id, source_id
+                            )));
+                        }
+                        match (
+                            compare_bound_tuples(tf, src_from),
+                            compare_bound_tuples(tt, src_to),
+                        ) {
+                            (Some(lo), Some(hi)) => {
+                                if lo == std::cmp::Ordering::Less
+                                    || hi == std::cmp::Ordering::Greater
+                                {
+                                    return Err(MutationResult::conflict(format!(
+                                        "partition bound of '{}' exceeds bounds of split partition '{}'",
+                                        t.id, source_id
+                                    )));
+                                }
+                            }
+                            _ => {
+                                all_modeled = false;
+                            }
+                        }
+                    }
+                    (TypedBound::In(src_vals), TypedBound::In(t_vals)) => {
+                        for tv in t_vals {
+                            let in_src = src_vals.iter().any(|sv| {
+                                compare_bound_datum(sv, tv) == Some(std::cmp::Ordering::Equal)
+                            });
+                            if !in_src {
+                                return Err(MutationResult::conflict(format!(
+                                    "partition bound of '{}' contains value '{}' not in split partition '{}'",
+                                    t.id, tv.text, source_id
+                                )));
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            parsed_targets.push((t.id.clone(), parsed));
+        }
+
+        // Pairwise overlap among new split targets
+        for i in 0..parsed_targets.len() {
+            for j in (i + 1)..parsed_targets.len() {
+                let (id1, b1) = &parsed_targets[i];
+                let (id2, b2) = &parsed_targets[j];
+                match (b1, b2) {
+                    (
+                        TypedBound::FromTo { from: f1, to: t1 },
+                        TypedBound::FromTo { from: f2, to: t2 },
+                    ) => match (compare_bound_tuples(f1, t2), compare_bound_tuples(f2, t1)) {
+                        (Some(o1), Some(o2)) => {
+                            if o1 == std::cmp::Ordering::Less && o2 == std::cmp::Ordering::Less {
+                                return Err(MutationResult::conflict(format!(
+                                    "partition '{}' would overlap partition '{}'",
+                                    id2, id1
+                                )));
+                            }
+                        }
+                        _ => {
+                            all_modeled = false;
+                        }
+                    },
+                    (TypedBound::In(v1), TypedBound::In(v2))
+                        if v1.iter().any(|a| {
+                            v2.iter().any(|b| {
+                                compare_bound_datum(a, b) == Some(std::cmp::Ordering::Equal)
+                            })
+                        }) =>
+                    {
+                        return Err(MutationResult::conflict(format!(
+                            "partition '{}' would overlap partition '{}'",
+                            id2, id1
+                        )));
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        // Overlap against existing sibling partitions (excluding source_id)
+        let siblings: Vec<(ObjectId, TypedBound)> = self
+            .local
+            .graph
+            .edges()
+            .iter()
+            .filter(|e| {
+                self.dependency_edge_is_current(e)
+                    && matches!(e.kind, DependencyKind::PartitionOf)
+                    && e.referenced == *parent_id
+                    && e.dependent != *source_id
+            })
+            .filter_map(|e| {
+                let RelationOverlay::Present(rel) = self.local.relations.get(&e.dependent)? else {
+                    return None;
+                };
+                let parsed = parse_typed_bound(rel.partition_bound.as_deref()?)?;
+                Some((e.dependent.clone(), parsed))
+            })
+            .collect();
+
+        for (tid, tb) in &parsed_targets {
+            for (sib_id, sib_b) in &siblings {
+                match (tb, sib_b) {
+                    (
+                        TypedBound::FromTo { from: f1, to: t1 },
+                        TypedBound::FromTo { from: f2, to: t2 },
+                    ) => match (compare_bound_tuples(f1, t2), compare_bound_tuples(f2, t1)) {
+                        (Some(o1), Some(o2)) => {
+                            if o1 == std::cmp::Ordering::Less && o2 == std::cmp::Ordering::Less {
+                                return Err(MutationResult::conflict(format!(
+                                    "partition '{}' would overlap partition '{}'",
+                                    tid, sib_id
+                                )));
+                            }
+                        }
+                        _ => {
+                            all_modeled = false;
+                        }
+                    },
+                    (TypedBound::In(v1), TypedBound::In(v2))
+                        if v1.iter().any(|a| {
+                            v2.iter().any(|b| {
+                                compare_bound_datum(a, b) == Some(std::cmp::Ordering::Equal)
+                            })
+                        }) =>
+                    {
+                        return Err(MutationResult::conflict(format!(
+                            "partition '{}' would overlap partition '{}'",
+                            tid, sib_id
+                        )));
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        Ok(all_modeled)
+    }
+
     /// Validates a partition bound specification against the parent's partitioning strategy
     /// and existing sibling partitions (`ERR-1` .. `ERR-5`).
     pub(super) fn validate_partition_bound_for_parent(
@@ -967,10 +1342,12 @@ fn alter_table_action_permits(
         | Action::SetRowSecurity { .. }
         | Action::SetForceRowSecurity { .. }
         | Action::SetRuleMode { .. }
-        | Action::SetOfType { .. }
-        | Action::PartitionReshape => table || partitioned_table,
+        | Action::SetOfType { .. } => table || partitioned_table,
         Action::RenameConstraint { .. } => table_like,
-        Action::AttachPartition { .. } | Action::DetachPartition { .. } => partitioned_table,
+        Action::AttachPartition { .. }
+        | Action::DetachPartition { .. }
+        | Action::MergePartitions { .. }
+        | Action::SplitPartition { .. } => partitioned_table,
         Action::OwnerTo { .. } => table_like || view || matview,
     }
 }
