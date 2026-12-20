@@ -835,6 +835,7 @@ impl AnalysisState {
                     },
                 ),
                 created_tablespaces,
+                prepared_statements: HashSet::new(),
                 tx_added_enum_values: HashMap::new(),
                 current_role,
                 current_role_known,

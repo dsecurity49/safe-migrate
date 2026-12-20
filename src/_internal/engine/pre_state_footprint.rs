@@ -532,7 +532,16 @@ pub(crate) fn for_mutation(
         | Mutation::CreateEventTrigger(_)
         | Mutation::AlterEventTrigger(_)
         | Mutation::DropEventTrigger(_)
-        | Mutation::AlterSystem(_) => {}
+        | Mutation::AlterSystem(_)
+        | Mutation::Call(_)
+        | Mutation::Explain(_)
+        | Mutation::Prepare(_)
+        | Mutation::Deallocate(_) => {}
+        Mutation::Copy(copy) => {
+            if let Some(target_id) = &copy.target_id {
+                reads.relations.insert(target_id.clone());
+            }
+        }
         Mutation::LockTable(lt) if lt.mode.blocks_writes() => {
             for target in &lt.targets {
                 reads.relations.insert(target.id.clone());

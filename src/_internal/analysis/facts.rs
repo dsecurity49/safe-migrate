@@ -584,6 +584,11 @@ pub(crate) enum StatementFact {
     AlterEventTrigger(AlterEventTriggerFact),
     DropEventTrigger(DropEventTriggerFact),
     AlterSystem(AlterSystemFact),
+    Copy(CopyFact),
+    Call(CallFact),
+    Explain(ExplainFact),
+    Prepare(PrepareFact),
+    Deallocate(DeallocateFact),
     Dml(DmlFact),
 }
 
@@ -868,9 +873,10 @@ mod routines;
 #[path = "facts/security.rs"]
 mod security;
 pub(crate) use dml::{
-    DmlAssignmentFact, DmlConflictActionFact, DmlConflictTargetFact, DmlFact, DmlInsertSourceFact,
-    DmlKind, DmlMergeActionFact, DmlOnConflictFact, DmlOverridingKind, DmlTargetColumnFact,
-    DmlValueExprFact,
+    CallFact, CopyFact, DeallocateFact, DmlAssignmentFact, DmlConflictActionFact,
+    DmlConflictTargetFact, DmlFact, DmlInsertSourceFact, DmlKind, DmlMergeActionFact,
+    DmlOnConflictFact, DmlOverridingKind, DmlTargetColumnFact, DmlValueExprFact, ExplainFact,
+    PrepareFact,
 };
 pub(crate) use replication::*;
 pub(crate) use routines::*;

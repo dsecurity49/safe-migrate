@@ -128,5 +128,43 @@ pub(crate) struct DmlFact {
     pub referenced_relations: Vec<RoutineRelationReferenceFact>,
     pub multi_table_scope: bool,
     pub has_returning: bool,
+    pub has_merge_not_matched_by_source: bool,
     pub cte_dml_facts: Vec<DmlFact>,
+}
+
+/// AST summary of a `COPY table [(cols)] FROM/TO ...` or `COPY (query) TO ...` statement.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct CopyFact {
+    pub target: Option<QualifiedName>,
+    pub columns: Vec<String>,
+    pub is_from: bool,
+    pub has_where: bool,
+    pub is_query: bool,
+    pub query_stmt: Option<Box<super::StatementFact>>,
+}
+
+/// AST summary of a `CALL procedure_name(...)` statement.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CallFact {
+    pub name: QualifiedName,
+    pub arg_count: usize,
+}
+
+/// AST summary of an `EXPLAIN [ANALYZE] <stmt>` statement.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ExplainFact {
+    pub is_analyze: bool,
+    pub inner: Option<Box<super::StatementFact>>,
+}
+
+/// AST summary of a `PREPARE name [(types)] AS <stmt>` statement.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PrepareFact {
+    pub name: String,
+}
+
+/// AST summary of a `DEALLOCATE [PREPARE] { name | ALL }` statement.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct DeallocateFact {
+    pub name: Option<String>,
 }

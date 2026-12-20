@@ -91,6 +91,7 @@ mod roles;
 mod routines;
 mod scope_evidence;
 mod sequences;
+mod session_ops;
 mod statement_semantics;
 mod tables_constraints;
 mod triggers_policies;

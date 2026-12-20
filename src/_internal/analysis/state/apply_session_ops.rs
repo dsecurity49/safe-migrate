@@ -1,0 +1,293 @@
+//! State transitions for session and utility execution statements:
+//! `COPY`, `CALL`, `EXPLAIN`, `PREPARE`, and `DEALLOCATE`.
+
+use super::{AnalysisState, MutationResult, ObjectLookup};
+use crate::_internal::analysis::evidence::{EvidenceCode, EvidenceScope};
+use crate::_internal::analysis::mutations::{
+    CallMutation, CopyMutation, DeallocateMutation, ExplainMutation, PrepareMutation,
+};
+use crate::_internal::analysis::namespace::SearchPathEntry;
+use crate::_internal::ast::identifiers::ObjectId;
+use crate::_internal::db::cache::CatalogFamily;
+use crate::_internal::model::function::{FunctionOverlay, ParameterMode, RoutineKind};
+use crate::_internal::model::relation::{Persistence, RelationKind, RelationOverlay};
+use std::collections::HashSet;
+
+impl AnalysisState {
+    pub(super) fn apply_copy(&mut self, copy: &CopyMutation) -> MutationResult {
+        if copy.is_query {
+            if copy.is_from {
+                return MutationResult::conflict("COPY FROM cannot have a query".to_string());
+            }
+            if copy.has_where {
+                return MutationResult::conflict(
+                    "WHERE clause is not supported with COPY TO".to_string(),
+                );
+            }
+            return MutationResult::NoOp;
+        }
+
+        if copy.has_where && !copy.is_from {
+            return MutationResult::conflict(
+                "WHERE clause is not supported with COPY TO".to_string(),
+            );
+        }
+
+        let Some(target_id) = &copy.target_id else {
+            return MutationResult::NoOp;
+        };
+
+        match self.relation_lookup(target_id, |_| true) {
+            ObjectLookup::Present => {}
+            ObjectLookup::WrongKind => {
+                let dir = if copy.is_from { "to" } else { "from" };
+                if self.sequence_is_present(target_id) {
+                    return MutationResult::conflict(format!(
+                        "cannot copy {dir} sequence \"{target_id}\""
+                    ));
+                }
+                return MutationResult::conflict(format!(
+                    "cannot copy {dir} relation \"{target_id}\""
+                ));
+            }
+            ObjectLookup::AuthoritativelyAbsent | ObjectLookup::Tombstone => {
+                return MutationResult::conflict(format!(
+                    "relation \"{target_id}\" does not exist"
+                ));
+            }
+            ObjectLookup::Unknown => {
+                if copy.is_from {
+                    self.record_dml_activity(target_id, target_id.schema == "pg_temp");
+                    self.taint(EvidenceCode::UnmodeledState, EvidenceScope::Chain);
+                }
+                return self.unresolved(EvidenceCode::UnknownObjectState);
+            }
+        }
+
+        let Some(RelationOverlay::Present(rel)) = self.local.relations.get(target_id).cloned()
+        else {
+            if copy.is_from {
+                self.record_dml_activity(target_id, target_id.schema == "pg_temp");
+                self.taint(EvidenceCode::UnmodeledState, EvidenceScope::Chain);
+            }
+            return self.unresolved(EvidenceCode::UnknownObjectState);
+        };
+
+        if copy.is_from {
+            match rel.kind {
+                RelationKind::View => {
+                    return MutationResult::conflict(format!(
+                        "cannot copy to view \"{target_id}\""
+                    ));
+                }
+                RelationKind::MaterializedView => {
+                    return MutationResult::conflict(format!(
+                        "cannot copy to materialized view \"{target_id}\""
+                    ));
+                }
+                _ => {}
+            }
+        } else {
+            if rel.kind == RelationKind::View {
+                return MutationResult::conflict(format!("cannot copy from view \"{target_id}\""));
+            }
+            if rel.partition_type.is_some() {
+                return MutationResult::conflict(format!(
+                    "cannot copy from partitioned table \"{target_id}\""
+                ));
+            }
+        }
+
+        let mut seen_cols = HashSet::new();
+        for col_name in &copy.columns {
+            if !seen_cols.insert(col_name.as_str()) {
+                return MutationResult::conflict(format!(
+                    "column \"{col_name}\" specified more than once"
+                ));
+            }
+            let Some(col_state) = rel.columns.iter().find(|c| c.name == *col_name) else {
+                return MutationResult::conflict(format!(
+                    "column \"{col_name}\" of relation \"{target_id}\" does not exist"
+                ));
+            };
+            if copy.is_from
+                && (rel.generated_columns.contains_key(col_name)
+                    || col_state.generated == Some(true))
+            {
+                return MutationResult::conflict(format!(
+                    "column \"{col_name}\" is a generated column"
+                ));
+            }
+        }
+
+        if copy.is_from {
+            let needs_row_update = rel.estimated_rows == Some(0);
+            let needs_stats_invalidation = rel.generation == 0 && !rel.column_stats.is_empty();
+            if needs_row_update || needs_stats_invalidation {
+                self.snapshot_relation(target_id);
+                if let Some(RelationOverlay::Present(target_rel)) =
+                    self.local.relations.get_mut(target_id)
+                {
+                    if needs_row_update {
+                        target_rel.estimated_rows = if target_rel.generation > 0 {
+                            Some(1)
+                        } else {
+                            None
+                        };
+                    }
+                    if needs_stats_invalidation {
+                        target_rel.column_stats.clear();
+                    }
+                }
+            }
+            let is_temp_or_new = target_id.schema == "pg_temp"
+                || rel.persistence == Persistence::Temporary
+                || rel.generation > 0;
+            self.record_dml_activity(target_id, is_temp_or_new);
+            self.taint(EvidenceCode::UnmodeledState, EvidenceScope::Chain);
+            MutationResult::Applied
+        } else {
+            MutationResult::NoOp
+        }
+    }
+
+    pub(super) fn apply_call(&mut self, call: &CallMutation) -> MutationResult {
+        let candidate_schemas: Vec<String> = if let Some(schema) = &call.schema {
+            vec![schema.clone()]
+        } else {
+            let mut schemas = Vec::new();
+            for entry in &self.local.search_path {
+                if let SearchPathEntry::Schema(s) = entry
+                    && !schemas.contains(s)
+                {
+                    schemas.push(s.clone());
+                }
+            }
+            schemas
+        };
+
+        let mut found_wrong_kind_schema: Option<String> = None;
+        let mut saw_tombstone = false;
+
+        for schema in &candidate_schemas {
+            let mut matched_proc = false;
+            let mut matched_non_proc = false;
+
+            for (fn_id, overlay) in &self.local.functions {
+                if fn_id.schema != *schema {
+                    continue;
+                }
+                let bare = fn_id
+                    .name
+                    .split_once('(')
+                    .map(|(n, _)| n)
+                    .unwrap_or(fn_id.name.as_str());
+                if bare != call.name {
+                    continue;
+                }
+                let fn_state = match overlay {
+                    FunctionOverlay::Present(state) => state,
+                    FunctionOverlay::Dropped => {
+                        saw_tombstone = true;
+                        continue;
+                    }
+                };
+                let has_variadic = fn_state
+                    .parameters
+                    .iter()
+                    .any(|p| p.mode == ParameterMode::Variadic);
+                let max_args = fn_state.parameters.len().max(fn_state.arg_types.len());
+                let min_args = max_args.saturating_sub(fn_state.default_count as usize);
+                let arity_ok =
+                    call.arg_count >= min_args && (has_variadic || call.arg_count <= max_args);
+                if !arity_ok {
+                    continue;
+                }
+                if fn_state.routine_kind == RoutineKind::Procedure {
+                    matched_proc = true;
+                    break;
+                } else {
+                    matched_non_proc = true;
+                }
+            }
+
+            if matched_proc {
+                self.taint(EvidenceCode::UnmodeledState, EvidenceScope::Chain);
+                return MutationResult::Applied;
+            }
+            if matched_non_proc {
+                found_wrong_kind_schema = Some(schema.clone());
+                break;
+            }
+        }
+
+        if let Some(schema) = found_wrong_kind_schema {
+            return MutationResult::conflict(format!(
+                "\"{schema}.{}\" is not a procedure",
+                call.name
+            ));
+        }
+
+        let authoritative = if let Some(schema) = &call.schema {
+            let probe = ObjectId::new(schema, &call.name);
+            self.baseline_covers_family_object(&probe, CatalogFamily::Routines)
+        } else {
+            let has_unresolved = self
+                .local
+                .search_path
+                .iter()
+                .any(|e| matches!(e, SearchPathEntry::Unresolved { .. }));
+            !has_unresolved
+                && !candidate_schemas.is_empty()
+                && candidate_schemas.iter().all(|schema| {
+                    let probe = ObjectId::new(schema, &call.name);
+                    self.baseline_covers_family_object(&probe, CatalogFamily::Routines)
+                })
+        };
+
+        if authoritative || saw_tombstone {
+            let display = match &call.schema {
+                Some(s) => format!("{s}.{}", call.name),
+                None => call.name.clone(),
+            };
+            return MutationResult::conflict(format!("procedure \"{display}\" does not exist"));
+        }
+
+        self.taint(EvidenceCode::UnmodeledState, EvidenceScope::Chain);
+        self.unresolved(EvidenceCode::UnknownObjectState)
+    }
+
+    pub(super) fn apply_explain(&mut self, _explain: &ExplainMutation) -> MutationResult {
+        MutationResult::NoOp
+    }
+
+    pub(super) fn apply_prepare(&mut self, prepare: &PrepareMutation) -> MutationResult {
+        if self.local.prepared_statements.contains(&prepare.name) {
+            return MutationResult::conflict(format!(
+                "prepared statement \"{}\" already exists",
+                prepare.name
+            ));
+        }
+        // PostgreSQL prepared statements are session-scoped and survive transaction ROLLBACK.
+        self.local.prepared_statements.insert(prepare.name.clone());
+        MutationResult::Applied
+    }
+
+    pub(super) fn apply_deallocate(&mut self, deallocate: &DeallocateMutation) -> MutationResult {
+        match &deallocate.name {
+            None => {
+                self.local.prepared_statements.clear();
+                MutationResult::Applied
+            }
+            Some(name) => {
+                if self.local.prepared_statements.remove(name) {
+                    MutationResult::Applied
+                } else {
+                    MutationResult::conflict(format!(
+                        "prepared statement \"{name}\" does not exist"
+                    ))
+                }
+            }
+        }
+    }
+}

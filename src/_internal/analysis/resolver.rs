@@ -1122,6 +1122,60 @@ impl Resolver {
             StatementFact::AlterSystem(fact) => {
                 mutations.push(Self::resolve_alter_system(fact));
             }
+            StatementFact::Copy(copy) => {
+                if let Some(query_stmt) = &copy.query_stmt {
+                    mutations.extend(Self::resolve(query_stmt, state));
+                }
+                let target_id = copy
+                    .target
+                    .as_ref()
+                    .map(|t| Self::resolve_relation_lookup_name(t, state));
+                mutations.push(Mutation::Copy(
+                    crate::_internal::analysis::mutations::CopyMutation {
+                        target_id,
+                        columns: copy.columns.clone(),
+                        is_from: copy.is_from,
+                        has_where: copy.has_where,
+                        is_query: copy.is_query,
+                    },
+                ));
+            }
+            StatementFact::Call(call) => {
+                mutations.push(Mutation::Call(
+                    crate::_internal::analysis::mutations::CallMutation {
+                        schema: call.name.schema.as_ref().map(|s| s.resolve()),
+                        name: call.name.name.resolve(),
+                        arg_count: call.arg_count,
+                    },
+                ));
+            }
+            StatementFact::Explain(explain) => {
+                if explain.is_analyze
+                    && let Some(inner) = &explain.inner
+                {
+                    mutations.extend(Self::resolve(inner, state));
+                } else {
+                    mutations.push(Mutation::Explain(
+                        crate::_internal::analysis::mutations::ExplainMutation {
+                            is_analyze: explain.is_analyze,
+                        },
+                    ));
+                }
+            }
+            StatementFact::Prepare(prep) => {
+                mutations.push(Mutation::Prepare(
+                    crate::_internal::analysis::mutations::PrepareMutation {
+                        name: prep.name.clone(),
+                    },
+                ));
+            }
+            StatementFact::Deallocate(dealloc) => {
+                mutations.push(Mutation::Deallocate(
+                    crate::_internal::analysis::mutations::DeallocateMutation {
+                        name: dealloc.name.clone(),
+                    },
+                ));
+            }
             StatementFact::Dml(dml) => {
                 for single in dml.cte_dml_facts.iter().chain(std::iter::once(dml)) {
                     let target_id = Self::resolve_relation_lookup_name(&single.target, state);
@@ -1363,6 +1417,7 @@ impl Resolver {
                             predicate_target_columns,
                             referenced_columns,
                             has_returning: single.has_returning,
+                            has_merge_not_matched_by_source: single.has_merge_not_matched_by_source,
                         },
                     ));
                 }

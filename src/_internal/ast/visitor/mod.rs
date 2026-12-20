@@ -41,6 +41,7 @@ mod roles;
 mod routines;
 mod schemas;
 mod sequences;
+mod session_ops;
 mod settings;
 mod tables;
 mod transactions;
@@ -221,6 +222,7 @@ impl AstVisitor {
             Stmt::CreateMaterializedView(mv) => {
                 !matches!(mv.data_option(), Some(ast::DataOption::WithNoData(_)))
             }
+            Stmt::Explain(explain) => Self::explain_is_analyze(explain),
             _ => false,
         }
     }
@@ -359,6 +361,11 @@ impl AstVisitor {
             Stmt::Update(node) => return Self::extract_update_dml(node),
             Stmt::Delete(node) => return Self::extract_delete_dml(node),
             Stmt::Merge(node) => return Self::extract_merge_dml(node),
+            Stmt::Copy(node) => return Self::extract_copy(node),
+            Stmt::Call(node) => return Self::extract_call(node),
+            Stmt::Explain(node) => return Self::extract_explain(node),
+            Stmt::Prepare(node) => return Self::extract_prepare(node),
+            Stmt::Deallocate(node) => return Self::extract_deallocate(node),
             _ => {}
         }
 

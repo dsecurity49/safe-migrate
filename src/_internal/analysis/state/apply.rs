@@ -424,6 +424,11 @@ impl AnalysisState {
             Mutation::AlterEventTrigger(aet) => self.apply_alter_event_trigger(aet),
             Mutation::DropEventTrigger(det) => self.apply_drop_event_trigger(det),
             Mutation::AlterSystem(asys) => self.apply_alter_system(asys),
+            Mutation::Copy(copy) => self.apply_copy(copy),
+            Mutation::Call(call) => self.apply_call(call),
+            Mutation::Explain(explain) => self.apply_explain(explain),
+            Mutation::Prepare(prepare) => self.apply_prepare(prepare),
+            Mutation::Deallocate(deallocate) => self.apply_deallocate(deallocate),
             Mutation::CreateDatabase(create_database) => {
                 self.apply_create_database(create_database)
             }

@@ -1241,6 +1241,7 @@ impl AstVisitor {
             referenced_relations,
             multi_table_scope: false,
             has_returning: insert.returning_clause().is_some(),
+            has_merge_not_matched_by_source: false,
             cte_dml_facts,
         }))
     }
@@ -1355,6 +1356,7 @@ impl AstVisitor {
             referenced_relations,
             multi_table_scope,
             has_returning: update.returning_clause().is_some(),
+            has_merge_not_matched_by_source: false,
             cte_dml_facts,
         }))
     }
@@ -1468,6 +1470,7 @@ impl AstVisitor {
             referenced_relations,
             multi_table_scope,
             has_returning: delete.returning_clause().is_some(),
+            has_merge_not_matched_by_source: false,
             cte_dml_facts,
         }))
     }
@@ -1544,7 +1547,7 @@ impl AstVisitor {
             .map(|t| Self::resolve_identifier_token(t.text()))
             .unwrap_or_else(|| rel_qname.name.resolve());
         let target_binding = AggregateBindingFact {
-            alias: target_alias,
+            alias: target_alias.clone(),
             relation: Some(rel_qname.clone()),
             column_aliases: Vec::new(),
         };
@@ -1567,10 +1570,14 @@ impl AstVisitor {
         };
 
         let mut merge_actions = Vec::new();
+        let mut has_merge_not_matched_by_source = false;
         for when_clause in merge.merge_when_clauses() {
             let action_opt = match &when_clause {
                 ast::MergeWhenClause::MergeWhenMatched(m) => m.merge_action(),
-                ast::MergeWhenClause::MergeWhenNotMatchedSource(ms) => ms.merge_action(),
+                ast::MergeWhenClause::MergeWhenNotMatchedSource(ms) => {
+                    has_merge_not_matched_by_source = true;
+                    ms.merge_action()
+                }
                 ast::MergeWhenClause::MergeWhenNotMatchedTarget(mt) => mt.merge_action(),
             };
             if let Some(action) = action_opt {
@@ -1658,6 +1665,13 @@ impl AstVisitor {
                 Self::extract_merge_using_source_fact(&item, merge.with_clause(), &cte_names)
             });
 
+        let where_expr_ir = merge
+            .using_on_clause()
+            .and_then(|u| u.on_clause())
+            .and_then(|on_c| on_c.expr())
+            .map(ExprVisitor::convert)
+            .map(|ir| ir.normalize_target_qualifier(&target_alias));
+
         Some(StatementFact::Dml(DmlFact {
             kind: DmlKind::Merge,
             target: rel_qname,
@@ -1671,12 +1685,13 @@ impl AstVisitor {
             merge_actions,
             has_where: true,
             where_is_const_false: false,
-            where_expr_ir: None,
+            where_expr_ir,
             has_from_or_using: true,
             predicate_target_columns,
             referenced_relations,
             multi_table_scope: true,
             has_returning: merge.returning_clause().is_some(),
+            has_merge_not_matched_by_source,
             cte_dml_facts,
         }))
     }

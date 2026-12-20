@@ -47,6 +47,7 @@ mod apply_role;
 mod apply_routine;
 mod apply_schema;
 mod apply_sequence;
+mod apply_session_ops;
 mod apply_settings;
 mod apply_statistics;
 mod apply_transaction;
@@ -238,6 +239,7 @@ pub(crate) struct LocalState {
     pub check_function_bodies: ScopedSetting<bool>,
     pub timezone_is_utc: ScopedSetting<bool>,
     pub created_tablespaces: HashSet<String>,
+    pub prepared_statements: HashSet<String>,
     pub tx_added_enum_values: HashMap<ObjectId, HashSet<String>>,
     /// Role currently active for this session context (updated by SET ROLE /
     /// SET SESSION AUTHORIZATION). Begins equal to `session_role`.

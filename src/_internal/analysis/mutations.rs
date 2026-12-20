@@ -238,6 +238,11 @@ pub(crate) enum Mutation {
     AlterEventTrigger(AlterEventTriggerMutation),
     DropEventTrigger(DropEventTriggerMutation),
     AlterSystem(AlterSystemMutation),
+    Copy(CopyMutation),
+    Call(CallMutation),
+    Explain(ExplainMutation),
+    Prepare(PrepareMutation),
+    Deallocate(DeallocateMutation),
     Opaque(OpaqueMutation),
     Reindex {
         target: Option<ReindexTargetMutation>,
@@ -1560,6 +1565,38 @@ pub(crate) struct DmlMutation {
     pub predicate_target_columns: Vec<String>,
     pub referenced_columns: Vec<DmlReferencedColumnMutation>,
     pub has_returning: bool,
+    pub has_merge_not_matched_by_source: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CopyMutation {
+    pub target_id: Option<ObjectId>,
+    pub columns: Vec<String>,
+    pub is_from: bool,
+    pub has_where: bool,
+    pub is_query: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CallMutation {
+    pub schema: Option<String>,
+    pub name: String,
+    pub arg_count: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ExplainMutation {
+    pub is_analyze: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PrepareMutation {
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct DeallocateMutation {
+    pub name: Option<String>,
 }
 
 impl Mutation {
@@ -1626,6 +1663,17 @@ impl Mutation {
                 .map(|id| (ObjectKind::Table, id.to_string())),
             Mutation::LockTable(m) => relation_target(&m.targets),
             Mutation::Truncate(m) => relation_target(&m.targets),
+            Mutation::Copy(m) => m
+                .target_id
+                .as_ref()
+                .map(|id| (ObjectKind::Table, id.to_string())),
+            Mutation::Call(m) => Some((
+                ObjectKind::Procedure,
+                match &m.schema {
+                    Some(schema) => format!("{schema}.{}", m.name),
+                    None => m.name.clone(),
+                },
+            )),
             Mutation::Dml(m) => one(ObjectKind::Table, &m.target_id),
 
             _ => None,
