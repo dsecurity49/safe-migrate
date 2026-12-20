@@ -1023,4 +1023,114 @@ mod transaction_lifecycle_tests {
             "standalone pg_sleep outside transaction must not fire: {standalone:#?}"
         );
     }
+
+    #[test]
+    fn do_block_reports_exact_inner_statement_location_and_sql() {
+        let engine = setup_engine();
+        let mut cache = synced_cache();
+        cache.insert_baseline(
+            object_id("public", "orders"),
+            large_table_with_cols("orders", 2_000_000, &[("id", "bigint", false)]),
+        );
+        let mut state = AnalysisState::new(cache);
+        let sql = "SET lock_timeout = '5s';
+SET statement_timeout = '30s';
+DO $$
+BEGIN
+  ALTER TABLE orders ADD COLUMN token uuid DEFAULT gen_random_uuid();
+END $$;";
+        let findings = engine
+            .analyze_with_locations("001.sql".to_string(), sql.to_string(), &mut state)
+            .unwrap();
+        let finding = findings
+            .iter()
+            .find(|f| f.violation.rule_id == "size-aware-add-column")
+            .expect("expected size-aware-add-column inside DO block");
+        let loc = finding.location.as_ref().expect("expected source location");
+        assert_eq!(
+            loc.line, 5,
+            "finding should point to inner ALTER TABLE line"
+        );
+        assert_eq!(
+            loc.column, 3,
+            "finding should point to inner ALTER TABLE column"
+        );
+        assert_eq!(
+            finding.violation.sql.as_deref(),
+            Some("ALTER TABLE orders ADD COLUMN token uuid DEFAULT gen_random_uuid();")
+        );
+
+        // Escaped E'...' DO body maps back through escape sequences to the original file range.
+        let mut cache2 = synced_cache();
+        cache2.insert_baseline(
+            object_id("public", "orders"),
+            large_table_with_cols("orders", 2_000_000, &[("id", "bigint", false)]),
+        );
+        let mut state2 = AnalysisState::new(cache2);
+        let escaped_sql = r#"SET lock_timeout = '5s';
+SET statement_timeout = '30s';
+DO E'BEGIN
+  ALTER TABLE orders ADD COLUMN token2 uuid DEFAULT gen_random_uuid();
+END;';"#;
+        let findings2 = engine
+            .analyze_with_locations("002.sql".to_string(), escaped_sql.to_string(), &mut state2)
+            .unwrap();
+        let finding2 = findings2
+            .iter()
+            .find(|f| f.violation.rule_id == "size-aware-add-column")
+            .expect("expected size-aware-add-column inside escaped DO block");
+        assert_eq!(
+            finding2.violation.sql.as_deref(),
+            Some("ALTER TABLE orders ADD COLUMN token2 uuid DEFAULT gen_random_uuid();")
+        );
+    }
+
+    #[test]
+    fn syntax_error_includes_line_and_column_location() {
+        let engine = setup_engine();
+        let mut state = AnalysisState::new(synced_cache());
+        let errors = engine
+            .analyze(
+                "SELECT 1;
+SELECT FROM;",
+                &mut state,
+            )
+            .expect_err("invalid SQL should fail parsing");
+        assert!(
+            errors.iter().any(|e| e.contains("(line 2, col ")),
+            "syntax error should include line and column: {errors:?}"
+        );
+    }
+
+    #[test]
+    fn sql_body_routine_validation_catches_missing_table() {
+        let engine = setup_engine();
+        let mut state = AnalysisState::new(synced_cache());
+        let fn_violations = engine
+            .analyze(
+                "CREATE FUNCTION f() RETURNS int LANGUAGE sql AS $$ SELECT count(*)::int FROM nonexistent_tbl $$;",
+                &mut state,
+            )
+            .unwrap();
+        assert!(
+            fn_violations
+                .iter()
+                .any(|v| v.rule_id == "chain-conflict" && v.reason.contains("nonexistent_tbl")),
+            "LANGUAGE sql function referencing missing table should fire chain-conflict: {fn_violations:#?}"
+        );
+
+        let mut proc_state = AnalysisState::new(synced_cache());
+        let proc_violations = engine
+            .analyze(
+                "CREATE PROCEDURE p() LANGUAGE sql AS $$ INSERT INTO nonexistent_tbl VALUES (1) $$;",
+                &mut proc_state,
+            )
+            .unwrap();
+        assert!(
+            proc_violations
+                .iter()
+                .any(|v| v.rule_id == "chain-conflict" && v.reason.contains("nonexistent_tbl")),
+            "LANGUAGE sql procedure referencing missing table should fire chain-conflict: {proc_violations:#?}"
+        );
+    }
 }

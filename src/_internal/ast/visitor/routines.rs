@@ -1518,6 +1518,42 @@ impl AstVisitor {
         )
     }
 
+    /// Prefer `squawk_syntax`'s typed `SqlBody` when available so `LANGUAGE sql`
+    /// definitions avoid manual `AS` option extraction and re-parsing, falling
+    /// back for omitted `LANGUAGE`, uppercase `'SQL'`, or `EXECUTE` normalization.
+    fn extract_sql_body_validation_dependencies(
+        sql_body: Option<squawk_syntax::sql_body::SqlBody>,
+        options: &[crate::_internal::analysis::facts::FuncOptionFact],
+        params: &[crate::_internal::analysis::facts::ParamFact],
+    ) -> crate::_internal::analysis::facts::RoutineBodyDependenciesFact {
+        let Some(body) = sql_body else {
+            return Self::extract_sql_string_validation_dependencies(options, params);
+        };
+        let trimmed = body.text().trim();
+        if trimmed.is_empty() {
+            return crate::_internal::analysis::facts::RoutineBodyDependenciesFact::default();
+        }
+        if body.errors().is_empty() {
+            return Self::extract_routine_body_dependencies_from_syntax(
+                &body.syntax(),
+                params,
+                false,
+            );
+        }
+        let normalized =
+            crate::_internal::engine::engine::SafeMigrateEngine::normalize_execute(trimmed);
+        if normalized != trimmed {
+            let parsed = squawk_syntax::SourceFile::parse(&normalized);
+            let has_syntax_error = !parsed.errors().is_empty();
+            return Self::extract_routine_body_dependencies_from_syntax(
+                parsed.tree().syntax(),
+                params,
+                has_syntax_error,
+            );
+        }
+        Self::extract_routine_body_dependencies_from_syntax(&body.syntax(), params, true)
+    }
+
     /// Extracts a `CREATE [OR REPLACE] FUNCTION` statement along with its body and validation dependencies.
     pub(super) fn extract_create_function(
         node: &squawk_syntax::ast::CreateFunction,
@@ -1543,7 +1579,7 @@ impl AstVisitor {
         let validation_dependencies = if node.body().is_some() {
             body_dependencies.clone()
         } else {
-            Self::extract_sql_string_validation_dependencies(&options, &params)
+            Self::extract_sql_body_validation_dependencies(node.sql_body(), &options, &params)
         };
         Some(StatementFact::CreateFunction(
             crate::_internal::analysis::facts::CreateFunctionFact {
@@ -1667,7 +1703,7 @@ impl AstVisitor {
         let validation_dependencies = if node.body().is_some() {
             body_dependencies.clone()
         } else {
-            Self::extract_sql_string_validation_dependencies(&options, &params)
+            Self::extract_sql_body_validation_dependencies(node.sql_body(), &options, &params)
         };
         Some(StatementFact::CreateProcedure(
             crate::_internal::analysis::facts::CreateProcedureFact {
