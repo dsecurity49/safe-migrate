@@ -1,30 +1,37 @@
 # CLI and Report Contract
 
 Technical reference for safe-migrate v0.16.0: CLI flags, `safe-migrate.toml`,
-exit codes, JSON v3 schemas, Cache V13 (`SMCACHE13`), and precision boundaries.
+exit codes, JSON v3 schemas, Cache V13 (`SMCACHE13`), precision boundaries, and
+the Rust library API. In JSON reports and GitHub Action inputs, the synced
+**schema cache** is referred to as `baseline`.
 
 ## 1. CLI commands and flags
 
 | Command | Behavior |
 | --- | --- |
-| `lint --file <path>` | Analyze a single `.sql` file. |
-| `lint-chain --dir <path>` | Analyze `.sql` files in order (`--dir`, repeated `--file`, or `--file-list-nul`), carrying schema state across files. |
-| `sync` | Read PostgreSQL catalogs in a `READ ONLY, REPEATABLE READ` transaction and atomically write the cache (`--out <path>`, default `.safe-migrate.cache`). Supports localhost, Unix sockets, or remote TLS (`sslmode=require\|verify-ca\|verify-full`, optional `sslrootcert`); plaintext remote connections are rejected. |
-| `cache inspect` | Print cache provenance, PostgreSQL version, timeouts, and object counts offline (`--cache <path>`, `--json`). Never prints object, role, column, or dependency names. |
-| `rules` | List all 47 primary rules (`--rule <id>` for one rule, `--json` for machine output). |
-| `init github-actions --path <dir>` | Write `.github/workflows/safe-migrate-baseline.yml` and `.github/workflows/safe-migrate.yml` (`--branch <name>`, `--configure-secrets`). |
+| `lint --file <path>` | Analyze a single `.sql` file (`-f`). |
+| `lint-chain --dir <path>` | Analyze `.sql` files in order (`-d`/`--dir`, repeated `--file`, or `--file-list-nul`), carrying schema state across files. |
+| `sync` | Read PostgreSQL catalogs in a `READ ONLY, REPEATABLE READ` transaction and atomically write the schema cache (`--out <path>`, default `.safe-migrate.cache`). Supports localhost, Unix sockets, or remote TLS (`sslmode=require\|verify-ca\|verify-full`, optional `sslrootcert`); plaintext remote connections are rejected. |
+| `cache inspect` | Print cache provenance, PostgreSQL version, timeouts, and object counts offline (`--cache <path>`, `--config <path>`, `--encrypted-cache`, `--json`). Never prints object, role, column, or dependency names. |
+| `rules` | List all 47 primary rules (`--rule <id>` for one rule, `--config <path>`, `--json` for machine output). |
+| `init github-actions --path <dir>` | Write `.github/workflows/safe-migrate-baseline.yml` and `.github/workflows/safe-migrate.yml` (`--branch <name>`, `--output-dir <dir>`, `--force`, `--configure-secrets`). |
 | `init cache-key` | Generate a 32-byte (64-char hex) encryption key (`--set-github-secret` pipes to `gh secret set SAFE_MIGRATE_CACHE_KEY`). |
+
+Global flag: `--no-color` disables ANSI color output.
 
 ### Key flags
 
 | Flag | Commands | Purpose |
 | --- | --- | --- |
-| `--config <path>` | `lint`, `lint-chain`, `sync` | Explicit TOML config (must exist); otherwise loads `safe-migrate.toml` if present. Unknown keys or rule IDs exit `1`. |
-| `--cache <path>` / `--no-cache` | `lint`, `lint-chain` | Cache file path (default `.safe-migrate.cache`), or bypass cache (`Tainted` confidence). |
-| `--encrypted-cache` | `lint`, `lint-chain`, `sync` | Require `SAFE_MIGRATE_CACHE_KEY` to read/write encrypted caches (overrides TOML). |
+| `--config <path>` | `lint`, `lint-chain`, `sync`, `cache inspect`, `rules` | Explicit TOML config (must exist); otherwise loads `safe-migrate.toml` if present. Unknown keys or rule IDs exit `1`. |
+| `--cache <path>` / `--no-cache` | `lint`, `lint-chain` | Schema cache file path (default `.safe-migrate.cache`), or bypass cache (`Tainted` confidence). |
+| `--encrypted-cache` | `lint`, `lint-chain`, `sync`, `cache inspect` | Require `SAFE_MIGRATE_CACHE_KEY` to read/write encrypted caches (overrides TOML). |
 | `--no-auto-sync` | `lint`, `lint-chain` | Skip `auto_sync = true` refresh for this run. |
-| `--assume-in-transaction` / `--no-assume-in-transaction` | `lint`, `lint-chain` | Assume each file runs inside an implicit transaction block (or override TOML). |
-| `--assume-pg-version <num>` | `lint`, `lint-chain` | Assume PostgreSQL version (e.g. `170000`, `180000`); caps baseline version downward when lower. |
+| `--framework <name>` | `lint`, `lint-chain` | Runner preset (`prisma`, `drizzle`, `flyway`, `liquibase`, `diesel`, `sqlx`, `goose`, `alembic`, `rails`, `supabase`, `golang-migrate`). All except `golang-migrate` default `assume_in_transaction` to `true`. |
+| `--layout <name>` | `lint-chain` | Directory discovery layout (`auto`, `flat`, `prisma`, `diesel`, `drizzle`, `supabase`, `flyway`). |
+| `--assume-in-transaction` / `--no-assume-in-transaction` | `lint`, `lint-chain` | Assume each file runs inside an implicit transaction block (overrides `framework` and TOML). |
+| `--strict-lock-timeout` / `--no-strict-lock-timeout` | `lint`, `lint-chain` | Escalate missing `lock_timeout` findings to blocking `Tier1` (`HALT`). |
+| `--assume-pg-version <num>` | `lint`, `lint-chain` | Assume PostgreSQL version (e.g. `170000`, `180000`); caps cache version downward when lower. |
 | `--target-database <name>` | `lint`, `lint-chain` | Target database name for database-qualified statements (e.g. `REINDEX DATABASE`). |
 | `--schemas <a,b>` | `sync` | Limit sync to specific user schemas (overrides TOML `schemas`). |
 
@@ -33,29 +40,32 @@ exit codes, JSON v3 schemas, Cache V13 (`SMCACHE13`), and precision boundaries.
 | Key | Default | Purpose |
 | --- | --- | --- |
 | `schemas` | all user schemas | Limit sync and resolution to listed schemas. |
+| `framework` | none | Runner preset (same 11 values as `--framework`); sets default `assume_in_transaction` when not explicitly set. |
 | `tier1_threshold_rows` / `tier2_threshold_rows` | `100000` / `10000` | Row thresholds for `Tier1` (`HALT`) and `Tier2` (`CAUTIOUS`) size-aware rules. |
 | `default_rows` | `10000` | Fallback row estimate when table stats are missing. |
 | `toast_width_threshold_bytes` | `2048` | Average row width threshold for TOAST rewrite escalation. |
 | `stale_stats_days` | `7` | Days before a cache is marked `"stale"`. |
-| `auto_sync` | `false` | Refresh cache before linting; falls back to existing V13 cache (`auto_sync: "failed"`) or no baseline (`Tainted`) on error. |
+| `auto_sync` | `false` | Refresh cache before linting; falls back to existing V13 cache (`auto_sync: "failed"`) or no cache (`Tainted`) on error. |
 | `cache_encryption` | `false` | Require encrypted caches (`SMENC001`) via `SAFE_MIGRATE_CACHE_KEY`. |
-| `allow_inline_suppressions` | `false` | Allow `-- safe-migrate: ignore(<id>)` in SQL; when `false`, emits a `Tier1` finding. |
-| `assume_in_transaction` | `false` | Treat each migration file as wrapped in a transaction block. |
+| `allow_inline_suppressions` | `false` | Allow `-- safe-migrate: ignore(<id>)` in SQL; when `false`, emits a blocking `Tier1` finding. |
+| `assume_in_transaction` | none (`false` if no `framework`) | Override whether each migration file runs inside an implicit transaction block. |
+| `strict_lock_timeout` | `false` | Escalate missing `lock_timeout` findings to blocking `Tier1` (`HALT`). |
 | `assume_pg_version` | none | Assumed `server_version_num` (`140000`–`189999`). |
 | `target_database` | none | Target database name for database-level DDL. |
-| `[rules.<id>]` | — | Per-rule `disabled = true\|false` and (where supported) `tier1_threshold_rows` / `tier2_threshold_rows`. |
+| `[rules.<id>]` | none | Per-rule `disabled = true\|false` and (where supported) `tier1_threshold_rows` / `tier2_threshold_rows`. Legacy `disabled_rules = ["<id>"]` is also accepted. |
 
 ## 2. Output modes and exit codes
 
-Output modes (`--json`, `--markdown`, `--interactive`, `--report-dir <dir>`) are mutually exclusive; combining them exits `2`. Warnings and errors always go to `stderr`; `--json` and `--markdown` write clean output to `stdout`; `--report-dir` writes both `safe-migrate-report.json` and `safe-migrate-report.md` in one pass.
+Output modes (`--json`, `--markdown`, `-i`/`--interactive`, `--report-dir <dir>`) are mutually exclusive; combining them exits `2`. Warnings and errors always go to `stderr`; `--json` and `--markdown` write clean output to `stdout`; `--report-dir` writes both `safe-migrate-report.json` and `safe-migrate-report.md` in one pass.
 
-| Verdict | Condition | Exit code |
-| --- | --- | --- |
-| `HALT` | At least one `Tier1` finding | `2` |
-| `CAUTIOUS` | No `Tier1`, and at least one `Tier2` finding or unevaluated `Tier1`-capable check | `0` |
-| `SAFE WITH RISK` | Only `irreversible-migration` (`Tier3`) | `0` |
-| `SAFE` | Clean or advisory-only | `0` |
-| Operational error | Syntax, I/O, invalid TOML, corrupt/outdated cache, missing key, or bad flags (`2`) | `1` (or `2` for CLI usage) |
+| Verdict | Finding label / tier | Condition | Exit code |
+| --- | --- | --- | --- |
+| `HALT` | `[HALT]` (`Tier1`) | At least one `Tier1` finding | `2` |
+| `CAUTIOUS` | `[WARN]` (`Tier2`) | No `Tier1`, and at least one `Tier2` finding or unevaluated `Tier1`-capable check | `0` |
+| `SAFE WITH RISK` | `[SAFE]` (`Tier3`) | Only `irreversible-migration` (`Tier3`) | `0` |
+| `SAFE` | `[SAFE]` (`Tier3`) | Clean or advisory-only | `0` |
+| Operational error | n/a | Syntax, I/O, invalid TOML, corrupt/outdated cache, or missing key | `1` |
+| CLI usage error | n/a | Invalid flags or arguments (emitted by argument parser; note overlap with `HALT` exit `2`) | `2` |
 
 ## 3. JSON schemas (Version 3)
 
@@ -82,8 +92,7 @@ Output modes (`--json`, `--markdown`, `--interactive`, `--report-dir <dir>`) are
       "tier": "Tier1",
       "cause": "missing_table_statistics",
       "sql": "ALTER TABLE items ADD COLUMN c text;",
-      "recipe": "Run `safe-migrate sync` after `ANALYZE` so row statistics are available.",
-      "missing_schemas": []
+      "recipe": "Run `safe-migrate sync` after `ANALYZE` so row statistics are available."
     }
   ],
   "rules": {
@@ -117,10 +126,12 @@ Output modes (`--json`, `--markdown`, `--interactive`, `--report-dir <dir>`) are
 }
 ```
 
-- `violations[*].certainty` is omitted when `"Exact"`.
+- `violations[*].certainty` is omitted when `"Exact"` and otherwise `"Assumed"` or `"Tainted"`.
+- `not_evaluated[*].missing_schemas` is omitted when empty.
 - `rules` maps every `rule_id` appearing in `violations` or `not_evaluated` to its human title.
 - Disabled or inline-suppressed rules are omitted from both `violations` and `not_evaluated`.
 - `baseline.status` is `"available"`, `"stale"`, or `"unavailable"`; `baseline.auto_sync` is `"not_requested"`, `"refreshed"`, `"failed"`, or `"bypassed"`.
+- When the GitHub Action exits `1` with an operational error, it writes a fallback `{ "artifact_schema_version": 1, "status": "operational_error", "exit_code": 1, "message": "..." }` to `safe-migrate-report.json`.
 
 ### Rule catalog (`rules --json`)
 
@@ -130,11 +141,11 @@ Run `safe-migrate rules --json` for the live `schema_version: 3` catalog of all 
 
 - **Encryption envelope (`SMENC001`)**: when `cache_encryption = true` or `--encrypted-cache` is set, the file wraps the compressed payload in `SMENC001` + 24-byte nonce + `XChaCha20-Poly1305` ciphertext using `SAFE_MIGRATE_CACHE_KEY` (32 bytes, 64 hex chars). Plaintext and encrypted modes never mix.
 - **Compressed payload**: zstd frame (capped at 256 MiB decompressed) containing the 9-byte magic `SMCACHE13` and a deterministic `bincode` `DbCache` payload (sorted maps/sets, strict rejection of pre-V13 caches and trailing bytes; run `safe-migrate sync` to upgrade older caches).
-- **What is synced**: PostgreSQL version, session user/search_path/timeouts, schemas, roles/ACLs, relations/columns/stats (`reltuples` and per-column `pg_stats` summaries—use `--encrypted-cache` for production databases), constraints, indexes, partitions, views/dependencies, types, routines, casts, sequences, extensions, and logical replication metadata (publications, slots, redacted subscriptions—passwords and `subconninfo` are never read).
+- **What is synced**: PostgreSQL version, session user/search_path/timeouts, schemas, roles/ACLs, relations/columns/stats (`reltuples` and per-column `pg_stats` summaries; use `--encrypted-cache` for production databases), constraints, indexes, partitions, views/dependencies, types, routines, casts, sequences, extensions, and logical replication metadata (publications, slots, and redacted subscriptions; passwords and `subconninfo` are never read).
 
 ## 5. Confidence boundaries
 
-`confidence` is `"Exact"` when every statement and referenced object is modeled from a fresh baseline, and `"Tainted"` when safe-migrate encounters unmodeled SQL or incomplete baseline evidence:
+`confidence` is `"Exact"` when every statement and referenced object is modeled from a fresh schema cache, and `"Tainted"` when safe-migrate encounters unmodeled SQL or incomplete cache evidence:
 
 | Area | Exact | Tainted boundary |
 | --- | --- | --- |
@@ -143,3 +154,25 @@ Run `safe-migrate rules --json` for the live `schema_version: 3` catalog of all 
 | Routines & casts | Signatures, `OR REPLACE` compatibility, `LANGUAGE sql` / `BEGIN ATOMIC` bodies, `CREATE`/`DROP CAST`. | Non-SQL string bodies (`AS '...'`), overloaded aggregate support functions, or `--no-cache` cast lookups. |
 | Roles, policies & replication | Explicit grants, `SET ROLE` chains, publication membership, disconnected subscriptions. | `GRANT ... ON ALL TABLES IN SCHEMA`, policy expression rewrites, partitioned publication edits without `ONLY`, connected subscription DDL. |
 | Timeouts & stats | Session/`SET LOCAL`/`RESET`/savepoint timeout tracking and synced `pg_stats`. | Running with `--no-cache` or unanalyzed tables (`reltuples = -1`). |
+
+## 6. Rust library API (`safe_migrate::api`)
+
+Embed safe-migrate directly in Rust tools via `safe_migrate::api` (`Config`, `Baseline`, `AnalysisOutcome`):
+
+```rust
+use safe_migrate::api::{self, Baseline, Config};
+use std::path::Path;
+
+fn lint_file() -> Result<(), Box<dyn std::error::Error>> {
+    let config = Config::load_from_file(Path::new("safe-migrate.toml"))?;
+    let baseline = Baseline::load_optional(Path::new(".safe-migrate.cache"), &config)?;
+    let outcome = api::analyze(&config, "migrations/20261126_add_index.sql", "CREATE INDEX ...", &baseline)?;
+
+    if outcome.should_halt() {
+        eprintln!("{}", outcome.markdown());
+    }
+    Ok(())
+}
+```
+
+See [docs.rs/safe-migrate](https://docs.rs/safe-migrate) for the full API reference.

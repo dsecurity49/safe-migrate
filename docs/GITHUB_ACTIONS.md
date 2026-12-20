@@ -1,13 +1,17 @@
 # GitHub Action Guide
 
 safe-migrate checks pull-request migrations offline without ever executing your
-migration SQL. You can start in 30 seconds with **Tier-0 zero-secret linting**
-(`no-cache: 'true'`) and upgrade to **Tier-1 encrypted catalog baselines** when
+migration SQL. Start in 30 seconds with **Quick setup (no database)**
+(`no-cache: 'true'`), and upgrade to **Full accuracy (encrypted cache)** when
 you want exact row counts, index checks, and cross-object dependency analysis.
 
-## Tier-0 starter workflow (zero secrets, no database)
+> **Terminology note:** In GitHub Action inputs, outputs, and workflow names,
+> the synced **schema cache** (`.safe-migrate.cache`) is referred to as the
+> `baseline`.
 
-Drop `.github/workflows/safe-migrate.yml` into any repository—no
+## Quick setup (no database)
+
+Drop `.github/workflows/safe-migrate.yml` into any repository with no
 `DATABASE_URL`, no `SAFE_MIGRATE_CACHE_KEY`, and no GitHub environment needed:
 
 ```yaml
@@ -38,16 +42,15 @@ jobs:
 
 `no-cache: 'true'` evaluates syntactic and intra-migration safety rules
 immediately, annotates PR diffs directly, and lists any skipped
-catalog-dependent checks. When you want full catalog-backed
-checks (table row counts, existing indexes, views, triggers, and replication),
-switch to the two-workflow encrypted baseline below.
+cache-dependent checks. When you want full schema-cache checks (table row
+counts, existing indexes, views, triggers, and replication), switch to the
+two-workflow encrypted cache setup below.
 
 ## Framework CI snippets
 
 Set `path` to your framework's migration directory and pass `config` with your
 `framework` preset in `safe-migrate.toml` so safe-migrate matches your runner's
-transaction behavior (works with both `no-cache: 'true'` and encrypted
-baselines):
+transaction behavior (works with both `no-cache: 'true'` and encrypted caches):
 
 | Framework | `path` | `safe-migrate.toml` | Notes |
 | --- | --- | --- | --- |
@@ -57,7 +60,7 @@ baselines):
 | **Flyway** | `db/migration` | `framework = "flyway"` | Repeatable `R__*.sql` files are exempt from the modified-migration check in `changed-only: 'true'`. |
 | **Diesel** | `migrations` | `framework = "diesel"` | Use `changed-only: 'false'` (or CLI `--layout diesel`) so `lint-chain --dir` automatically excludes `down.sql` rollback files. |
 
-Example for **Prisma** (with `safe-migrate.toml` containing `framework = "prisma"`):
+Example for **Prisma** (requires `safe-migrate.toml` with `framework = "prisma"` on the base branch; falls back to built-in defaults if absent):
 
 ```yaml
       - uses: dsecurity49/safe-migrate@v0.16.0
@@ -80,19 +83,19 @@ Example for **Diesel** (directory mode excludes `down.sql` automatically):
           no-cache: 'true'
 ```
 
-## Tier-1 encrypted baseline architecture
+## Full accuracy (encrypted cache)
 
-To keep database credentials out of pull requests, the full catalog-backed
+To keep database credentials out of pull requests, the full schema-cache
 integration uses two workflows:
-1. **Baseline refresh (`.github/workflows/safe-migrate-baseline.yml`)**: runs
+1. **Cache refresh (`.github/workflows/safe-migrate-baseline.yml`)**: runs
    in a protected GitHub environment (`safe-migrate-baseline`) with access to
    `SAFE_MIGRATE_DATABASE_URL`, runs `safe-migrate sync` in a read-only
-   transaction, encrypts the snapshot with `SAFE_MIGRATE_CACHE_KEY`, and saves
-   it to both the GitHub Actions cache (fast path) and a durable encrypted
+   transaction, encrypts the schema cache with `SAFE_MIGRATE_CACHE_KEY`, and
+   saves it to both the GitHub Actions cache (fast path) and a durable encrypted
    artifact fallback.
 2. **Pull-request check (`.github/workflows/safe-migrate.yml`)**: runs on
    `pull_request` and `merge_group` with `contents: read`, `actions: read`, and
-   only `SAFE_MIGRATE_CACHE_KEY`, restores the encrypted snapshot read-only
+   only `SAFE_MIGRATE_CACHE_KEY`, restores the encrypted schema cache read-only
    (falling back to the durable encrypted artifact if the LRU cache was
    evicted), lints changed migrations offline, and uploads
    `safe-migrate-reports`.
@@ -103,13 +106,15 @@ integration uses two workflows:
 | --- | --- |
 | `safe-migrate-baseline` GitHub environment | Protects `SAFE_MIGRATE_DATABASE_URL`. Restrict deployment branches to your default branch (and add required reviewers if you want manual approval before refreshes). |
 | Local, socket, tunneled, or TLS PostgreSQL access on the refresh runner | `safe-migrate sync` connects over localhost/Unix socket directly, or to remote hosts over `rustls` TLS when `DATABASE_URL` specifies `sslmode=require`, `verify-ca`, or `verify-full` (with optional `sslrootcert=/path/to/ca.pem` for private CAs). Plaintext remote connections are rejected. |
-| GitHub-hosted runner or self-hosted runner `>= 2.327.1` | Supports the Node.js 24 runtime used by the pinned Actions. |
+| GitHub-hosted runner or self-hosted runner `>= 2.327.1` | Supports the Node.js 24 runtime used by the pinned Actions. Linux, macOS, and Windows x64 are supported (`Windows:ARM64` is unsupported). |
 
-## Quick setup
+## Encrypted cache setup
 
 ### Option A: Automated setup with GitHub CLI
 
-From the repository root, with `gh` authenticated:
+From the repository root, in an **interactive terminal (TTY)** with an existing
+relative migrations directory, `origin/HEAD` (or `--branch <name>`), and `gh`
+authenticated:
 
 ```bash
 safe-migrate init github-actions \
@@ -125,9 +130,12 @@ This command:
 - generates a 32-byte `SAFE_MIGRATE_CACHE_KEY` and uploads it as a repository
   secret without printing it;
 - writes `.github/workflows/safe-migrate-baseline.yml` and
-  `.github/workflows/safe-migrate.yml` atomically.
+  `.github/workflows/safe-migrate.yml` atomically (using SHA-pinned Action refs).
 
 ### Option B: Manual secret setup
+
+Requires `gh` CLI authenticated for secret upload and an existing relative
+`migrations` directory (pass `--branch <name>` if `origin/HEAD` is unset):
 
 ```bash
 safe-migrate init github-actions --path migrations
@@ -135,23 +143,25 @@ gh secret set SAFE_MIGRATE_DATABASE_URL --env safe-migrate-baseline
 safe-migrate init cache-key --set-github-secret
 ```
 
-### Bootstrap the first baseline
+### Bootstrap the first schema cache
 
 1. Add any required tunnel, TLS CA certificate, or self-hosted `runs-on` label
    to `.github/workflows/safe-migrate-baseline.yml`.
 2. Trigger **Refresh safe-migrate baseline** once from the **Actions** tab so
-   the encrypted baseline exists before making the PR check required.
+   the encrypted schema cache exists before making the PR check required.
 
 > **Upgrading across cache format versions (e.g. `v0.15.x` V12 → `v0.16.0` V13):**
 > `v0.16.0` bumps the cache format to V13 (`SMCACHE13`) and isolates cache keys
 > with `enableCrossOsArchive: true`. Update and rebase PR workflows to the new
-> Action tag *before* running the baseline refresh workflow (or set an explicit
+> Action tag *before* running the refresh workflow (or set an explicit
 > versioned `baseline` input such as `baseline: prod-v13` on both workflows) so
-> refreshed baselines and PR checks stay aligned.
+> refreshed caches and PR checks stay aligned.
 
 ## Workflow examples
 
-### Baseline refresh workflow (`.github/workflows/safe-migrate-baseline.yml`)
+> **Note:** Examples below show `@v7` for readability; `safe-migrate init github-actions` writes full 40-character commit SHAs for `actions/checkout` and `actions/upload-artifact`.
+
+### Cache refresh workflow (`.github/workflows/safe-migrate-baseline.yml`)
 
 ```yaml
 name: Refresh safe-migrate baseline
@@ -240,16 +250,9 @@ jobs:
   emits a blocking `IMMUTABLE_MIGRATION_MODIFIED` or `MIGRATION_DELETED`
   finding (Flyway-style repeatable `R__*.sql` files are exempt from the
   immutability error).
-- **Two-layer durable baseline store**: fast restores come from `actions/cache`
-  (OS-independent key prefix `safe-migrate-v13-<mode>-<baseline>-`, with
-  automatic fallback to OS-scoped keys). When
-  `encrypted-cache: 'true'`, `sync: 'true'` also uploads the `SMENC001`
-  ciphertext as a durable workflow artifact (`safe-migrate-baseline-<baseline>`,
-  retained for `baseline-retention-days`). On a cache miss, PR jobs with
-  `actions: read` restore the latest non-expired artifact produced on the
-  repository's default branch with bounded zip extraction (64 MiB cap,
-  zip-slip/symlink checks, and `SMENC001` magic verification). Plaintext caches
-  are never uploaded as artifacts.
+- **Two-layer durable cache store**:
+  - *Fast path (`actions/cache`)*: restores from OS-independent key prefix `safe-migrate-v13-<mode>-<baseline>-` (with automatic fallback to OS-scoped keys).
+  - *Durable fallback (encrypted artifact)*: when `encrypted-cache: 'true'`, `sync: 'true'` also uploads the `SMENC001` ciphertext as a workflow artifact (`safe-migrate-baseline-<baseline>`, retained for `baseline-retention-days`). On a cache miss, PR jobs with `actions: read` restore the latest default-branch artifact with bounded zip extraction (64 MiB cap, zip-slip/symlink checks, and `SMENC001` magic verification). Plaintext caches are never uploaded as artifacts.
 - **Trusted configuration (`config` & `config-ref`)**: passing `config` works
   with a single `safe-migrate.toml` locally (plaintext) and in CI (encrypted),
   because the Action passes `--encrypted-cache` directly to the CLI. To load
@@ -261,7 +264,7 @@ jobs:
   attempts to download the matching release binary and verify its SLSA build
   provenance via `gh attestation verify` (asserting the exact commit digest and
   repository ID), falling back cleanly to `cargo install --locked` for
-  unreleased commits.
+  unreleased commits or when `gh`/`python3` is unavailable.
 - **Database login**: `sync` records `current_user`, `session_user`, role
   memberships, `search_path`, and `lock_timeout` / `statement_timeout`. A
   dedicated read-only catalog user minimizes credential blast radius, while
@@ -283,8 +286,8 @@ jobs:
 | --- | --- | --- |
 | No cache or artifact restored, or outdated cache format (`< V13`) | Exit `1` (operational failure) | Run **Refresh safe-migrate baseline** (and ensure `actions: read` is set for artifact fallback). |
 | Missing or non-64-hex `SAFE_MIGRATE_CACHE_KEY` | Exit `1` before DB or SQL access | Rotate key with `safe-migrate init cache-key --set-github-secret` and refresh. |
-| Baseline older than `stale_stats_days` (default `7`) | Analysis runs with `Tainted` confidence and stderr warning | Run **Refresh safe-migrate baseline**. |
-| Tier 1 finding (or modified/deleted versioned migration) | Exit `2` (or exit `0` when `advisory: 'true'`) | Fix the migration SQL per the reported `recipe`. |
+| Schema cache older than `stale_stats_days` (default `7`) | Analysis runs with `Tainted` confidence and stderr warning | Run **Refresh safe-migrate baseline**. |
+| `Tier1` finding (or modified/deleted versioned migration) | Exit `2` (or exit `0` when `advisory: 'true'`) | Fix the migration SQL per the reported `recipe`. |
 
 ## Action inputs and outputs
 
@@ -292,25 +295,25 @@ jobs:
 | --- | --- | --- |
 | `path` | `""` | Migration file or directory to analyze. Omit only when `sync: 'true'` for refresh-only jobs. |
 | `mode` | `auto` | `auto` (`lint` for file, `lint-chain` for directory, `sync-only` when `path` is empty and `sync: 'true'`), `lint`, `lint-chain`, or `sync-only`. |
-| `sync` | `"false"` | Refresh the baseline from `DATABASE_URL` in this trusted job. |
-| `schemas` | `""` | Optional comma-separated schema scope passed to `sync`. |
+| `sync` | `"false"` | Refresh the schema cache from `DATABASE_URL` in this trusted job. |
+| `schemas` | `""` | Optional comma-separated schema scope passed to `sync` (requires `sync: 'true'`). |
 | `baseline` | `default` | Logical managed-cache name (use distinct names for multiple target databases). |
-| `baseline-retention-days` | `"30"` | Retention period in days (`1`–`90`) for the encrypted durable baseline artifact fallback. |
+| `baseline-retention-days` | `"30"` | Retention period in days (`1`–`90`) for the encrypted durable artifact fallback. |
 | `cache` | `""` | Explicit cache file path; disables automatic GitHub cache/artifact restore and save. |
 | `config` | `""` | Explicit `safe-migrate.toml` path (when empty, built-in defaults apply). |
-| `config-ref` | `""` | Optional trusted git ref (e.g., `origin/main`) to read `config` from via `git cat-file blob`. |
+| `config-ref` | `""` | Optional trusted git ref (e.g., `origin/main`) to read `config` from via `git cat-file blob` (requires `config`). |
 | `encrypted-cache` | `"true"` | Encrypt/decrypt the cache with `SAFE_MIGRATE_CACHE_KEY` (passes `--encrypted-cache` to the CLI). |
-| `no-cache` | `"false"` | Explicit degraded SQL-only analysis (`Tainted` confidence); requires no secrets or database. |
+| `no-cache` | `"false"` | Explicit degraded SQL-only analysis (`Tainted` confidence); requires no secrets or database. Incompatible with `cache`, `sync`, and `schemas`. |
 | `changed-only` | `"false"` | Analyze only SQL migrations changed in `pull_request` or `merge_group` diffs. |
 | `output-dir` | `safe-migrate-artifacts` | Workspace-relative directory for JSON, Markdown, and diagnostic logs. |
-| `advisory` | `"false"` | Do not fail the job on exit `2` (Tier 1 findings); operational errors (exit `1`) still fail. |
+| `advisory` | `"false"` | Do not fail the job on exit `2` (`Tier1` findings); operational errors (exit `1`) still fail. |
 
 | Output | Description |
 | --- | --- |
 | `json-report` | Path to `safe-migrate-report.json` (empty on sync-only runs). |
 | `markdown-report` | Path to `safe-migrate-report.md` (empty on sync-only runs). |
 | `diagnostic-log` | Path to captured stderr diagnostics. |
-| `exit-code` | `0` (clean/Tier 2/3), `1` (operational error), or `2` (Tier 1 findings). |
+| `exit-code` | `0` (clean/`Tier2`/`Tier3`), `1` (operational error), or `2` (`Tier1` findings). |
 | `cache-path` | Resolved cache file path. |
 | `sync-status` | `not-requested`, `refreshed`, or `failed`. |
 | `baseline-source` | `synced`, `github-cache`, `github-artifact`, `explicit-file`, or `unavailable`. |
