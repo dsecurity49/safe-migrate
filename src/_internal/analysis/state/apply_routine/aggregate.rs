@@ -255,13 +255,13 @@ impl AnalysisState {
                                 crate::_internal::model::function::ParameterMode::Variadic
                             )
                         });
+                    // PostgreSQL's lookup_agg_function does not expand default arguments.
                     let max_args = fn_state.arg_types.len();
-                    let min_args = max_args.saturating_sub(fn_state.default_count as usize);
                     if is_variadic {
-                        if expected_args.len() < min_args.saturating_sub(1) {
+                        if expected_args.len() < max_args.saturating_sub(1) {
                             continue;
                         }
-                    } else if expected_args.len() < min_args || expected_args.len() > max_args {
+                    } else if expected_args.len() != max_args {
                         continue;
                     }
                     let param_for_idx = |idx: usize| -> String {
@@ -725,11 +725,19 @@ impl AnalysisState {
                         && let Some(FunctionOverlay::Present(ff_state)) =
                             self.local.functions.get(rid)
                     {
-                        (
-                            ff_state.return_type.clone(),
-                            ff_state.return_type_id.clone(),
-                            Some(rid.clone()),
-                        )
+                        if Self::is_polymorphic_aggregate_type(&ff_state.return_type) {
+                            let resolved_ty = stype_raw.clone().unwrap_or_default();
+                            let resolved_id = stype_raw
+                                .as_deref()
+                                .and_then(|ty| self.resolve_type_reference(ty));
+                            (resolved_ty, resolved_id, Some(rid.clone()))
+                        } else {
+                            (
+                                ff_state.return_type.clone(),
+                                ff_state.return_type_id.clone(),
+                                Some(rid.clone()),
+                            )
+                        }
                     } else {
                         (String::new(), None, routine_id)
                     }
@@ -766,7 +774,13 @@ impl AnalysisState {
                     }
                     mff_id
                         .and_then(|rid| match self.local.functions.get(&rid) {
-                            Some(FunctionOverlay::Present(st)) => Some(st.return_type.clone()),
+                            Some(FunctionOverlay::Present(st)) => {
+                                if Self::is_polymorphic_aggregate_type(&st.return_type) {
+                                    Some(mstype.to_string())
+                                } else {
+                                    Some(st.return_type.clone())
+                                }
+                            }
                             _ => None,
                         })
                         .unwrap_or_default()

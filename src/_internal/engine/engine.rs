@@ -371,7 +371,9 @@ impl SafeMigrateEngine {
     /// Returns `true` when `stmt` cannot run inside a PostgreSQL transaction block,
     /// matching Flyway's automatic non-transactional script detection.
     fn stmt_disallows_transaction_block(stmt: &squawk_syntax::ast::Stmt) -> bool {
-        use crate::_internal::analysis::facts::{AlterTableActionFact, StatementFact};
+        use crate::_internal::analysis::facts::{
+            AlterTableActionFact, ReindexTargetKindFact, StatementFact,
+        };
         if matches!(stmt, squawk_syntax::ast::Stmt::Discard(_)) {
             return true;
         }
@@ -386,6 +388,13 @@ impl SafeMigrateEngine {
                 | StatementFact::Reindex {
                     concurrently: true, ..
                 }
+                | StatementFact::Reindex {
+                    target_kind:
+                        ReindexTargetKindFact::Schema
+                        | ReindexTargetKindFact::Database
+                        | ReindexTargetKindFact::System,
+                    ..
+                }
                 | StatementFact::Vacuum { .. }
                 | StatementFact::CreateDatabase { .. }
                 | StatementFact::DropDatabase { .. }
@@ -395,6 +404,7 @@ impl SafeMigrateEngine {
                 | StatementFact::CreateSubscription(_)
                 | StatementFact::DropSubscription(_),
             ) => true,
+            Some(StatementFact::Cluster(cluster)) if cluster.table.is_none() => true,
             Some(StatementFact::AlterTable { actions, .. }) => actions.iter().any(|action| {
                 matches!(
                     action,

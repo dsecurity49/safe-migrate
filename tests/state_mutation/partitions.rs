@@ -2050,3 +2050,262 @@ fn range_partition_text_key_with_c_collation_does_not_use_numeric_order() {
         "text/collated RANGE bounds FROM ('10') TO ('2') must not false-conflict as empty range, got: {v:#?}"
     );
 }
+
+#[test]
+fn merge_and_split_partition_inheritance_row_estimates_schema_and_namespace_checks() {
+    let engine = setup_engine();
+    let mut cache = synced_cache();
+    cache.pg_version_num = Some(190_000);
+    let mut state = AnalysisState::new(cache);
+    engine
+        .analyze(
+            "CREATE TABLE mp_inh (id int, val text) PARTITION BY RANGE (id);
+             CREATE TABLE mp_inh_1 PARTITION OF mp_inh FOR VALUES FROM (1) TO (10);
+             CREATE TABLE mp_inh_2 PARTITION OF mp_inh FOR VALUES FROM (10) TO (20);
+             ALTER TABLE mp_inh MERGE PARTITIONS (mp_inh_1, mp_inh_2) INTO mp_inh_m;",
+            &mut state,
+        )
+        .unwrap();
+    let v_ren_m = engine
+        .analyze(
+            "ALTER TABLE mp_inh_m RENAME COLUMN val TO val2;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        v_ren_m
+            .iter()
+            .any(|x| x.rule_id == "chain-conflict" && x.reason.contains("inherited")),
+        "renaming inherited column on MERGE target must conflict: {v_ren_m:#?}"
+    );
+
+    // Split populated source -> target estimated_rows is None; split empty source -> Some(0)
+    if let Some(RelationOverlay::Present(rel)) = state
+        .local
+        .relations
+        .get_mut(&object_id("public", "mp_inh_m"))
+    {
+        rel.estimated_rows = Some(500);
+    }
+    engine
+        .analyze(
+            "ALTER TABLE mp_inh SPLIT PARTITION mp_inh_m INTO (
+                 PARTITION mp_inh_s1 FOR VALUES FROM (1) TO (10),
+                 PARTITION mp_inh_s2 FOR VALUES FROM (10) TO (20)
+             );",
+            &mut state,
+        )
+        .unwrap();
+    let v_ren_s = engine
+        .analyze(
+            "ALTER TABLE mp_inh_s1 RENAME COLUMN val TO val2;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        v_ren_s
+            .iter()
+            .any(|x| x.rule_id == "chain-conflict" && x.reason.contains("inherited")),
+        "renaming inherited column on SPLIT target must conflict: {v_ren_s:#?}"
+    );
+    let rows_s1 = match state.get_relation(&object_id("public", "mp_inh_s1")) {
+        Some(RelationOverlay::Present(r)) => r.estimated_rows,
+        other => panic!("expected mp_inh_s1, got {other:?}"),
+    };
+    assert_eq!(
+        rows_s1, None,
+        "splitting a populated partition must leave target estimated_rows unknown (None)"
+    );
+
+    // Empty source partition preserves Some(0)
+    engine
+        .analyze(
+            "CREATE TABLE ep_src (id int) PARTITION BY RANGE (id);
+             CREATE TABLE ep_all PARTITION OF ep_src FOR VALUES FROM (1) TO (20);
+             ALTER TABLE ep_src SPLIT PARTITION ep_all INTO (
+                 PARTITION ep_a FOR VALUES FROM (1) TO (10),
+                 PARTITION ep_b FOR VALUES FROM (10) TO (20)
+             );",
+            &mut state,
+        )
+        .unwrap();
+    let rows_ep_a = match state.get_relation(&object_id("public", "ep_a")) {
+        Some(RelationOverlay::Present(r)) => r.estimated_rows,
+        other => panic!("expected ep_a, got {other:?}"),
+    };
+    assert_eq!(
+        rows_ep_a,
+        Some(0),
+        "splitting a known-empty partition preserves estimated_rows = Some(0)"
+    );
+
+    // Absent creation schema for non-reused merge/split target
+    let v_ghost_merge = engine
+        .analyze(
+            "ALTER TABLE ep_src MERGE PARTITIONS (ep_a, ep_b) INTO ghost_schema.ep_merged;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        v_ghost_merge
+            .iter()
+            .any(|x| x.rule_id == "chain-conflict" && x.reason.contains("ghost_schema")),
+        "MERGE target in nonexistent schema must conflict: {v_ghost_merge:#?}"
+    );
+    let v_ghost_split = engine
+        .analyze(
+            "ALTER TABLE ep_src SPLIT PARTITION ep_a INTO (
+                 PARTITION ghost_schema.ep_a1 FOR VALUES FROM (1) TO (5),
+                 PARTITION ep_a2 FOR VALUES FROM (5) TO (10)
+             );",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        v_ghost_split
+            .iter()
+            .any(|x| x.rule_id == "chain-conflict" && x.reason.contains("ghost_schema")),
+        "SPLIT target in nonexistent schema must conflict: {v_ghost_split:#?}"
+    );
+
+    // Relation-namespace collision with existing sequence
+    engine
+        .analyze("CREATE SEQUENCE clash_seq;", &mut state)
+        .unwrap();
+    let v_seq_merge = engine
+        .analyze(
+            "ALTER TABLE ep_src MERGE PARTITIONS (ep_a, ep_b) INTO clash_seq;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        v_seq_merge
+            .iter()
+            .any(|x| x.rule_id == "chain-conflict" && x.reason.contains("already exists")),
+        "MERGE target colliding with existing sequence must conflict: {v_seq_merge:#?}"
+    );
+    let v_seq_split = engine
+        .analyze(
+            "ALTER TABLE ep_src SPLIT PARTITION ep_a INTO (
+                 PARTITION clash_seq FOR VALUES FROM (1) TO (5),
+                 PARTITION ep_a2 FOR VALUES FROM (5) TO (10)
+             );",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        v_seq_split
+            .iter()
+            .any(|x| x.rule_id == "chain-conflict" && x.reason.contains("already exists")),
+        "SPLIT target colliding with existing sequence must conflict: {v_seq_split:#?}"
+    );
+}
+
+#[test]
+fn partition_bounds_qualified_numeric_unknown_adjacency_and_split_coverage() {
+    let engine = setup_engine();
+    let mut cache = synced_cache();
+    cache.pg_version_num = Some(190_000);
+    let mut state = AnalysisState::new(cache);
+
+    // pg_catalog.int4 uses numeric bound ordering
+    let v_num = engine
+        .analyze(
+            "CREATE TABLE qnum (id pg_catalog.int4) PARTITION BY RANGE (id);
+             CREATE TABLE qnum_ok PARTITION OF qnum FOR VALUES FROM (2) TO (10);
+             CREATE TABLE qnum_bad PARTITION OF qnum FOR VALUES FROM (20) TO (15);",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        v_num
+            .iter()
+            .any(|x| x.rule_id == "chain-conflict" && x.reason.contains("empty range")),
+        "pg_catalog.int4 must reject inverted numeric bounds FROM (20) TO (15): {v_num:#?}"
+    );
+
+    // Unknown comparison on expression key must not false-conflict in MERGE
+    let v_expr = engine
+        .analyze(
+            "CREATE TABLE expr_m (id numeric) PARTITION BY RANGE ((id + 0));
+             CREATE TABLE expr_m1 PARTITION OF expr_m FOR VALUES FROM ('0') TO ('1.0');
+             CREATE TABLE expr_m2 PARTITION OF expr_m FOR VALUES FROM ('1.00') TO ('2');
+             ALTER TABLE expr_m MERGE PARTITIONS (expr_m1, expr_m2) INTO expr_m_all;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        !v_expr.iter().any(|x| x.rule_id == "chain-conflict"),
+        "expression-key MERGE with unprovable adjacency must not false-conflict: {v_expr:#?}"
+    );
+
+    // SPLIT coverage gap rejection for RANGE without DEFAULT
+    engine
+        .analyze(
+            "CREATE TABLE sp_r (id int) PARTITION BY RANGE (id);
+             CREATE TABLE sp_r_all PARTITION OF sp_r FOR VALUES FROM (1) TO (100);",
+            &mut state,
+        )
+        .unwrap();
+    let v_r_gap = engine
+        .analyze(
+            "ALTER TABLE sp_r SPLIT PARTITION sp_r_all INTO (
+                 PARTITION sp_r_1 FOR VALUES FROM (1) TO (40),
+                 PARTITION sp_r_2 FOR VALUES FROM (60) TO (100)
+             );",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        v_r_gap
+            .iter()
+            .any(|x| x.rule_id == "chain-conflict"
+                && x.reason.contains("does not match upper bound")),
+        "RANGE SPLIT with gap [40, 60) and no DEFAULT must conflict: {v_r_gap:#?}"
+    );
+
+    // Same RANGE SPLIT is allowed when a DEFAULT partition exists
+    engine
+        .analyze(
+            "CREATE TABLE sp_r_def PARTITION OF sp_r DEFAULT;",
+            &mut state,
+        )
+        .unwrap();
+    let v_r_with_def = engine
+        .analyze(
+            "ALTER TABLE sp_r SPLIT PARTITION sp_r_all INTO (
+                 PARTITION sp_r_1 FOR VALUES FROM (1) TO (40),
+                 PARTITION sp_r_2 FOR VALUES FROM (60) TO (100)
+             );",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        !v_r_with_def.iter().any(|x| x.rule_id == "chain-conflict"),
+        "RANGE SPLIT with gap should succeed when DEFAULT partition exists: {v_r_with_def:#?}"
+    );
+
+    // SPLIT coverage gap rejection for LIST without DEFAULT
+    engine
+        .analyze(
+            "CREATE TABLE sp_l (k int) PARTITION BY LIST (k);
+             CREATE TABLE sp_l_all PARTITION OF sp_l FOR VALUES IN (1, 2, 3);",
+            &mut state,
+        )
+        .unwrap();
+    let v_l_gap = engine
+        .analyze(
+            "ALTER TABLE sp_l SPLIT PARTITION sp_l_all INTO (
+                 PARTITION sp_l_1 FOR VALUES IN (1),
+                 PARTITION sp_l_2 FOR VALUES IN (3)
+             );",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        v_l_gap
+            .iter()
+            .any(|x| x.rule_id == "chain-conflict" && x.reason.contains("do not cover")),
+        "LIST SPLIT dropping value 2 without DEFAULT must conflict: {v_l_gap:#?}"
+    );
+}

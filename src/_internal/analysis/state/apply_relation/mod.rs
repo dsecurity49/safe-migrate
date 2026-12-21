@@ -597,29 +597,50 @@ fn parse_typed_bound(bound: &str) -> Option<TypedBound> {
     }
 }
 
-fn is_numeric_partition_key_type(ty: &str) -> bool {
-    let base = ty
-        .split('(')
-        .next()
-        .unwrap_or(ty)
-        .trim()
-        .to_ascii_lowercase();
-    matches!(
-        base.as_str(),
-        "smallint"
-            | "int2"
-            | "integer"
-            | "int"
-            | "int4"
-            | "bigint"
-            | "int8"
-            | "numeric"
-            | "decimal"
-            | "real"
-            | "float4"
-            | "double precision"
-            | "float8"
-    )
+fn classify_partition_key_numeric(ty: &str) -> Option<bool> {
+    let without_mod = ty.split('(').next().unwrap_or(ty).trim();
+    let (schema_opt, name_part) = match without_mod.rsplit_once('.') {
+        Some((s, n)) => (Some(s.trim().trim_matches('"')), n.trim().trim_matches('"')),
+        None => (None, without_mod.trim_matches('"')),
+    };
+    if let Some(schema) = schema_opt
+        && !schema.eq_ignore_ascii_case("pg_catalog")
+    {
+        return None;
+    }
+    let base = name_part.to_ascii_lowercase();
+    match base.as_str() {
+        "smallint" | "int2" | "integer" | "int" | "int4" | "bigint" | "int8" | "numeric"
+        | "decimal" | "real" | "float4" | "double precision" | "float8" => Some(true),
+        "text"
+        | "varchar"
+        | "character varying"
+        | "char"
+        | "character"
+        | "bpchar"
+        | "name"
+        | "bytea"
+        | "uuid"
+        | "date"
+        | "time"
+        | "timetz"
+        | "time without time zone"
+        | "time with time zone"
+        | "timestamp"
+        | "timestamptz"
+        | "timestamp without time zone"
+        | "timestamp with time zone"
+        | "bool"
+        | "boolean"
+        | "inet"
+        | "cidr"
+        | "macaddr"
+        | "macaddr8"
+        | "bit"
+        | "varbit"
+        | "bit varying" => Some(false),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -710,7 +731,7 @@ fn compare_bound_datum_typed(
                 let s = s.split("::").next().unwrap_or(s).trim();
                 DecodedBound::Text(s.trim_matches('\'').to_string())
             }
-            let numeric_key = key_type.map(is_numeric_partition_key_type);
+            let numeric_key = key_type.and_then(classify_partition_key_numeric);
             match (decode_bound(&a.text), decode_bound(&b.text)) {
                 (DecodedBound::Int(na), DecodedBound::Int(nb)) => Some(na.cmp(&nb)),
                 (DecodedBound::Text(sa), DecodedBound::Text(sb)) => match numeric_key {
@@ -901,13 +922,15 @@ impl AnalysisState {
             for window in ranges.windows(2) {
                 let (_, _, prev_to) = &window[0];
                 let (next_id, next_from, _) = &window[1];
-                if compare_bound_tuples(prev_to, next_from, &key_types)
-                    != Some(std::cmp::Ordering::Equal)
-                {
-                    return Err(MutationResult::conflict(format!(
-                        "lower bound of partition '{}' does not match upper bound of previous partition",
-                        next_id
-                    )));
+                match compare_bound_tuples(prev_to, next_from, &key_types) {
+                    Some(std::cmp::Ordering::Equal) => {}
+                    Some(_) => {
+                        return Err(MutationResult::conflict(format!(
+                            "lower bound of partition '{}' does not match upper bound of previous partition",
+                            next_id
+                        )));
+                    }
+                    None => return Ok(None),
                 }
             }
             if has_default {
@@ -1211,6 +1234,130 @@ impl AnalysisState {
                     }
                     _ => {}
                 }
+            }
+        }
+
+        // Coverage check: when no DEFAULT partition is involved (neither source, nor a new target,
+        // nor an existing sibling), the new targets must cover the split partition's bound exactly.
+        let has_sibling_default = siblings
+            .iter()
+            .any(|(_, b)| matches!(b, TypedBound::Default));
+        if default_count == 0
+            && !has_sibling_default
+            && parsed_targets.len() == targets.len()
+            && let Some(ref src_b) = source_bound
+        {
+            match src_b {
+                TypedBound::FromTo {
+                    from: src_from,
+                    to: src_to,
+                } => {
+                    let mut ranges: Vec<(&ObjectId, &Vec<BoundDatum>, &Vec<BoundDatum>)> =
+                        Vec::new();
+                    for (tid, tb) in &parsed_targets {
+                        if let TypedBound::FromTo { from, to } = tb {
+                            ranges.push((tid, from, to));
+                        }
+                    }
+                    if ranges.len() == parsed_targets.len() && !ranges.is_empty() {
+                        let mut comparable = true;
+                        for i in 0..ranges.len() {
+                            for j in (i + 1)..ranges.len() {
+                                if compare_bound_tuples(ranges[i].1, ranges[j].1, &key_types)
+                                    .is_none()
+                                {
+                                    comparable = false;
+                                    break;
+                                }
+                            }
+                        }
+                        if !comparable {
+                            all_modeled = false;
+                        } else {
+                            ranges.sort_by(|a, b| {
+                                compare_bound_tuples(a.1, b.1, &key_types)
+                                    .unwrap_or(std::cmp::Ordering::Equal)
+                            });
+                            if let Some((first_id, first_from, _)) = ranges.first() {
+                                match compare_bound_tuples(first_from, src_from, &key_types) {
+                                    Some(std::cmp::Ordering::Equal) => {}
+                                    Some(_) => {
+                                        return Err(MutationResult::conflict(format!(
+                                            "split partition '{}' does not cover lower bound of split partition '{}'",
+                                            first_id, source_id
+                                        )));
+                                    }
+                                    None => all_modeled = false,
+                                }
+                            }
+                            for window in ranges.windows(2) {
+                                let (_, _, prev_to) = window[0];
+                                let (next_id, next_from, _) = window[1];
+                                match compare_bound_tuples(prev_to, next_from, &key_types) {
+                                    Some(std::cmp::Ordering::Equal) => {}
+                                    Some(_) => {
+                                        return Err(MutationResult::conflict(format!(
+                                            "lower bound of split partition '{}' does not match upper bound of previous partition",
+                                            next_id
+                                        )));
+                                    }
+                                    None => all_modeled = false,
+                                }
+                            }
+                            if let Some((last_id, _, last_to)) = ranges.last() {
+                                match compare_bound_tuples(last_to, src_to, &key_types) {
+                                    Some(std::cmp::Ordering::Equal) => {}
+                                    Some(_) => {
+                                        return Err(MutationResult::conflict(format!(
+                                            "split partition '{}' does not cover upper bound of split partition '{}'",
+                                            last_id, source_id
+                                        )));
+                                    }
+                                    None => all_modeled = false,
+                                }
+                            }
+                        }
+                    }
+                }
+                TypedBound::In(src_vals) => {
+                    let mut all_target_vals: Vec<&BoundDatum> = Vec::new();
+                    let mut all_in = true;
+                    for (_, tb) in &parsed_targets {
+                        if let TypedBound::In(vals) = tb {
+                            all_target_vals.extend(vals.iter());
+                        } else {
+                            all_in = false;
+                            break;
+                        }
+                    }
+                    if all_in {
+                        for sv in src_vals {
+                            let mut matched = false;
+                            let mut uncertain = false;
+                            for tv in &all_target_vals {
+                                match compare_bound_datum_typed(sv, tv, first_key_type) {
+                                    Some(std::cmp::Ordering::Equal) => {
+                                        matched = true;
+                                        break;
+                                    }
+                                    None => uncertain = true,
+                                    Some(_) => {}
+                                }
+                            }
+                            if !matched {
+                                if uncertain {
+                                    all_modeled = false;
+                                } else {
+                                    return Err(MutationResult::conflict(format!(
+                                        "split partition bounds do not cover value '{}' of split partition '{}'",
+                                        sv.text, source_id
+                                    )));
+                                }
+                            }
+                        }
+                    }
+                }
+                _ => {}
             }
         }
 

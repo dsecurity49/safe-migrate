@@ -2163,3 +2163,70 @@ fn double_quoted_u_ampersand_identifier_is_not_unicode_decoded() {
         "unicode-decoded identifier ab must exist in state"
     );
 }
+
+#[test]
+fn quoted_immutable_system_user_function_allowed_in_generated_column() {
+    let engine = setup_engine();
+    let mut state = setup_state();
+    let ok = r#"
+        CREATE FUNCTION "system_user"() RETURNS text LANGUAGE sql IMMUTABLE AS $$ SELECT 'ok' $$;
+        CREATE TABLE t_quoted_su_ok (
+            id int,
+            v text GENERATED ALWAYS AS ("system_user"()) STORED
+        );
+    "#;
+    let v_ok = engine.analyze(ok, &mut state).unwrap();
+    assert!(
+        !v_ok.iter().any(|x| x.rule_id == "chain-conflict"),
+        "quoted IMMUTABLE \"system_user\"() must be allowed in GENERATED STORED, got: {v_ok:#?}"
+    );
+
+    let bad_volatile = r#"
+        CREATE FUNCTION "system_user"(int) RETURNS text LANGUAGE sql VOLATILE AS $$ SELECT 'no' $$;
+        CREATE TABLE t_quoted_su_bad (
+            id int,
+            v text GENERATED ALWAYS AS ("system_user"(id)) STORED
+        );
+    "#;
+    let v_vol = engine.analyze(bad_volatile, &mut state).unwrap();
+    assert!(
+        v_vol
+            .iter()
+            .any(|x| x.rule_id == "chain-conflict" && x.reason.contains("immutable")),
+        "quoted VOLATILE \"system_user\"(int) must still conflict in GENERATED STORED, got: {v_vol:#?}"
+    );
+
+    let bad_builtin = r#"
+        CREATE TABLE t_unquoted_su (
+            id int,
+            v text GENERATED ALWAYS AS (SYSTEM_USER) STORED
+        );
+    "#;
+    let v_bi = engine.analyze(bad_builtin, &mut state).unwrap();
+    assert!(
+        v_bi.iter()
+            .any(|x| x.rule_id == "chain-conflict" && x.reason.contains("immutable")),
+        "unquoted SYSTEM_USER must still conflict in GENERATED STORED, got: {v_bi:#?}"
+    );
+
+    let bad_quoted_builtins = r#"
+        CREATE TABLE t_quoted_now (
+            id int,
+            ts timestamptz GENERATED ALWAYS AS ("now"()) STORED
+        );
+        CREATE TABLE t_quoted_random (
+            id int,
+            r double precision GENERATED ALWAYS AS ("random"()) STORED
+        );
+    "#;
+    let v_qb = engine.analyze(bad_quoted_builtins, &mut state).unwrap();
+    let qb_conflicts: Vec<_> = v_qb
+        .iter()
+        .filter(|x| x.rule_id == "chain-conflict" && x.reason.contains("immutable"))
+        .collect();
+    assert_eq!(
+        qb_conflicts.len(),
+        2,
+        "quoted \"now\"() and \"random\"() must still conflict in GENERATED STORED, got: {v_qb:#?}"
+    );
+}

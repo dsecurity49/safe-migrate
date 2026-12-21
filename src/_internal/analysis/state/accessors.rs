@@ -167,10 +167,15 @@ impl AnalysisState {
                     || self.expr_has_user_function_matching(right, predicate)
             }
             ExprIr::FunctionCall { name, args } => {
-                let bare = name.rsplit('.').next().unwrap_or(name.as_str());
+                let bare = name
+                    .rsplit('.')
+                    .next()
+                    .unwrap_or(name.as_str())
+                    .trim()
+                    .trim_matches('"');
                 let schema_hint = name
-                    .contains('.')
-                    .then(|| name.rsplit_once('.').map(|(s, _)| s).unwrap_or("public"));
+                    .rsplit_once('.')
+                    .map(|(s, _)| s.trim().trim_matches('"'));
                 let matches_fn = self.local.functions.values().any(|overlay| {
                     let crate::_internal::model::function::FunctionOverlay::Present(func) = overlay
                     else {

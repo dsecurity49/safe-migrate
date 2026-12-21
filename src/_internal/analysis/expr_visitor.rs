@@ -308,6 +308,25 @@ impl ExprVisitor {
         let name = ce
             .expr()
             .map(|e| match e {
+                Expr::NameRef(nr)
+                    if nr.is_quoted()
+                        && matches!(
+                            nr.text().to_ascii_lowercase().as_str(),
+                            "current_timestamp"
+                                | "current_date"
+                                | "current_time"
+                                | "localtime"
+                                | "localtimestamp"
+                                | "current_user"
+                                | "current_role"
+                                | "session_user"
+                                | "system_user"
+                                | "user"
+                                | "current_catalog"
+                        ) =>
+                {
+                    nr.syntax().text().to_string()
+                }
                 Expr::NameRef(nr) => nr.text().to_string(),
                 other => other.syntax().text().to_string(),
             })

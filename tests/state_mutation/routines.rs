@@ -2485,3 +2485,77 @@ fn hydrated_sql_routine_dependencies_and_v12_0_cast_coverage_taint() {
         "ANALYZE pg_catalog.pg_aios must conflict on PG 17: {pg17_aios:?}"
     );
 }
+
+#[test]
+fn aggregate_support_function_ignores_defaults_and_resolves_polymorphic_finalfunc() {
+    let engine = setup_engine();
+    let mut state = setup_state();
+    engine
+        .analyze(
+            "CREATE FUNCTION public.sf_with_default(integer, integer, integer DEFAULT 0) RETURNS integer
+                 LANGUAGE sql AS $$ SELECT $1 + $2 + $3 $$;
+             CREATE FUNCTION public.sf_int(integer, integer) RETURNS integer
+                 LANGUAGE sql AS $$ SELECT $1 + $2 $$;
+             CREATE FUNCTION public.msf_int(integer, integer) RETURNS integer
+                 LANGUAGE sql AS $$ SELECT $1 + $2 $$;
+             CREATE FUNCTION public.minvf_int(integer, integer) RETURNS integer
+                 LANGUAGE sql AS $$ SELECT $1 - $2 $$;
+             CREATE FUNCTION public.msf_big(bigint, integer) RETURNS bigint
+                 LANGUAGE sql AS $$ SELECT $1 + $2 $$;
+             CREATE FUNCTION public.minvf_big(bigint, integer) RETURNS bigint
+                 LANGUAGE sql AS $$ SELECT $1 - $2 $$;
+             CREATE FUNCTION public.poly_fin(anyelement) RETURNS anyelement
+                 LANGUAGE sql AS $$ SELECT $1 $$;",
+            &mut state,
+        )
+        .unwrap();
+
+    // Default arguments are not expanded for aggregate support functions
+    assert!(
+        conflict_reason(
+            &engine,
+            &mut state,
+            "CREATE AGGREGATE public.agg_default_sf(integer) (sfunc = sf_with_default, stype = integer);",
+        )
+        .contains("does not exist"),
+        "SFUNC with extra DEFAULT parameter must not match aggregate signature"
+    );
+
+    // Polymorphic FINALFUNC + MFINALFUNC with matching STYPE/MSTYPE -> succeeds
+    assert_eq!(
+        conflict_reason(
+            &engine,
+            &mut state,
+            "CREATE AGGREGATE public.agg_poly_ok(integer) (
+                 sfunc = sf_int,
+                 stype = integer,
+                 finalfunc = poly_fin,
+                 msfunc = msf_int,
+                 minvfunc = minvf_int,
+                 mstype = integer,
+                 mfinalfunc = poly_fin
+             );",
+        ),
+        "",
+        "polymorphic FINALFUNC/MFINALFUNC with matching STYPE/MSTYPE must succeed"
+    );
+
+    // Polymorphic MFINALFUNC with mismatched MSTYPE (bigint vs integer) -> conflicts
+    assert!(
+        conflict_reason(
+            &engine,
+            &mut state,
+            "CREATE AGGREGATE public.agg_poly_bad_mfinal(integer) (
+                 sfunc = sf_int,
+                 stype = integer,
+                 finalfunc = poly_fin,
+                 msfunc = msf_big,
+                 minvfunc = minvf_big,
+                 mstype = bigint,
+                 mfinalfunc = poly_fin
+             );",
+        )
+        .contains("moving-aggregate return type"),
+        "polymorphic MFINALFUNC returning bigint when FINALFUNC returns integer must conflict"
+    );
+}

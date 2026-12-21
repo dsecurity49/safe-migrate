@@ -675,3 +675,27 @@ fn explain_analyze_extracts_both_cte_dml_and_select_set_config() {
         "set_config inside EXPLAIN ANALYZE CTE SELECT must update search_path to s2"
     );
 }
+
+#[test]
+fn call_masking_uses_resolved_parameter_type_identities_across_schemas() {
+    let engine = setup_engine();
+    let mut state = setup_state();
+    let sql = "
+        CREATE SCHEMA a;
+        CREATE SCHEMA b;
+        CREATE TYPE a.kind AS ENUM ('x');
+        CREATE TYPE b.kind AS ENUM ('y');
+        SET search_path TO a;
+        CREATE FUNCTION a.run(kind) RETURNS int LANGUAGE sql AS $$ SELECT 1; $$;
+        SET search_path TO b;
+        CREATE PROCEDURE b.run(kind) LANGUAGE sql AS $$ SELECT 1; $$;
+        SET search_path TO a, b;
+        CALL run('y'::b.kind);
+    ";
+    let v = engine.analyze(sql, &mut state).unwrap();
+    assert!(
+        !v.iter()
+            .any(|x| x.rule_id == "chain-conflict" && x.reason.contains("is not a procedure")),
+        "a.run(a.kind) must not mask b.run(b.kind) when parameter type identities differ, got: {v:#?}"
+    );
+}

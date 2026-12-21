@@ -588,6 +588,15 @@ impl AnalysisState {
                     ..Default::default()
                 };
                 if let Some((cols, cols_complete, persistence, owner)) = parent_template {
+                    for col in &cols {
+                        new_rel.column_inheritance.insert(
+                            col.name.clone(),
+                            crate::_internal::model::relation::ColumnInheritance {
+                                parent_count: 1,
+                                is_local: false,
+                            },
+                        );
+                    }
                     new_rel.columns = cols;
                     new_rel.columns_complete = cols_complete;
                     new_rel.persistence = persistence;
@@ -618,6 +627,15 @@ impl AnalysisState {
                     )),
                     _ => None,
                 };
+                let source_estimated_rows = match self.local.relations.get(source) {
+                    Some(RelationOverlay::Present(rel)) => rel.estimated_rows,
+                    _ => None,
+                };
+                let target_estimated_rows = if source_estimated_rows == Some(0) {
+                    Some(0)
+                } else {
+                    None
+                };
                 self.snapshot_graph_full();
                 self.snapshot_relation(source);
                 let source_reused = targets.iter().any(|t| t.id == *source);
@@ -637,10 +655,20 @@ impl AnalysisState {
                         id: t.id.clone(),
                         kind: RelationKind::Table,
                         partition_bound: Some(canonical_partition_bound(&t.bound)),
+                        estimated_rows: target_estimated_rows,
                         created_at_tx_depth: self.local.transactions.len(),
                         ..Default::default()
                     };
                     if let Some((cols, cols_complete, persistence, owner)) = &parent_template {
+                        for col in cols {
+                            new_rel.column_inheritance.insert(
+                                col.name.clone(),
+                                crate::_internal::model::relation::ColumnInheritance {
+                                    parent_count: 1,
+                                    is_local: false,
+                                },
+                            );
+                        }
                         new_rel.columns = cols.clone();
                         new_rel.columns_complete = *cols_complete;
                         new_rel.persistence = persistence.clone();

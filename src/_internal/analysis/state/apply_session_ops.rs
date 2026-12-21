@@ -211,11 +211,7 @@ impl AnalysisState {
                 if !arity_ok {
                     continue;
                 }
-                let sig: Vec<String> = fn_state
-                    .arg_types
-                    .iter()
-                    .map(|t| self.canonical_cast_type(t))
-                    .collect();
+                let sig: Vec<String> = fn_state.signature_arg_identities();
                 if fn_state.routine_kind == RoutineKind::Procedure {
                     schema_procs.push(sig);
                 } else {

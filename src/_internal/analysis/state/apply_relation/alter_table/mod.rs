@@ -2707,16 +2707,16 @@ impl AnalysisState {
                     }
                 }
                 let target_reuses_source = sources.iter().any(|s| s == target);
-                if !target_reuses_source
-                    && matches!(
-                        self.local.relations.get(target),
-                        Some(RelationOverlay::Present(_))
-                    )
-                {
-                    return Some(MutationResult::conflict(format!(
-                        "relation '{}' already exists",
-                        target
-                    )));
+                if !target_reuses_source {
+                    if let Err(err) = self.ensure_schema_target(&target.schema) {
+                        return Some(err);
+                    }
+                    if self.relation_namespace_is_taken(target) {
+                        return Some(MutationResult::conflict(format!(
+                            "relation '{}' already exists",
+                            target
+                        )));
+                    }
                 }
                 if let Err(err) = self.compute_merged_partition_bound(&alter.id, sources) {
                     return Some(err);
@@ -2775,16 +2775,16 @@ impl AnalysisState {
                             t.id
                         )));
                     }
-                    if t.id != *source
-                        && matches!(
-                            self.local.relations.get(&t.id),
-                            Some(RelationOverlay::Present(_))
-                        )
-                    {
-                        return Some(MutationResult::conflict(format!(
-                            "relation '{}' already exists",
-                            t.id
-                        )));
+                    if t.id != *source {
+                        if let Err(err) = self.ensure_schema_target(&t.id.schema) {
+                            return Some(err);
+                        }
+                        if self.relation_namespace_is_taken(&t.id) {
+                            return Some(MutationResult::conflict(format!(
+                                "relation '{}' already exists",
+                                t.id
+                            )));
+                        }
                     }
                 }
                 if let Err(err) = self.validate_split_partition_bounds(&alter.id, source, targets) {

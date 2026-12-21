@@ -453,3 +453,22 @@ fn public_api_framework_preset_and_strict_lock_timeout_control_verdicts() {
             .any(|f| f.rule_id == "require-lock-timeout" && f.tier == api::Tier::Tier1)
     );
 }
+
+#[test]
+fn flyway_non_transactional_scripts_include_reindex_schema_and_targetless_cluster() {
+    let flyway = api::Config::default().with_framework(api::FrameworkPreset::Flyway);
+    for (filename, sql) in [
+        ("V1__reindex_schema.sql", "VACUUM; REINDEX SCHEMA public;"),
+        ("V2__cluster_all.sql", "VACUUM; CLUSTER;"),
+    ] {
+        let outcome = api::analyze(&flyway, filename, sql, &api::Baseline::unavailable()).unwrap();
+        assert!(
+            !outcome
+                .findings()
+                .iter()
+                .any(|f| f.rule_id == "concurrent-in-transaction"),
+            "{filename} should stay non-transactional under Flyway: {:?}",
+            outcome.findings()
+        );
+    }
+}
