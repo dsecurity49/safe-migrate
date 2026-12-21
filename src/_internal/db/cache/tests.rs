@@ -75,11 +75,32 @@ fn every_legacy_cache_variant_is_rejected_generically() {
 }
 
 #[test]
-fn current_cache_format_is_v13() {
-    assert_eq!(CACHE_FORMAT_VERSION, 13);
-    assert_eq!(DbCacheVersioned::V13(Box::default()).format_version(), 13);
-    assert_eq!(DbCacheVersioned::V13(Box::default()).minor_version(), 0);
-    assert_eq!(CACHE_MAGIC, b"SMCACHE13");
+fn current_cache_format_is_v14() {
+    assert_eq!(CACHE_FORMAT_VERSION, 14);
+    assert_eq!(DbCacheVersioned::V14(Box::default()).format_version(), 14);
+    assert_eq!(DbCacheVersioned::V14(Box::default()).minor_version(), 0);
+    assert_eq!(CACHE_MAGIC, b"SMCACHE14");
+    assert_eq!(DbCacheVersioned::V13.format_version(), 13);
+    assert_eq!(
+        DbCacheVersioned::V13.into_cache().unwrap_err(),
+        "This cache format is unsupported. Run `safe-migrate sync` to rebuild it."
+    );
+}
+
+#[test]
+fn v13_cache_file_returns_clean_resync_error() {
+    use crate::api::{Baseline, Config};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("legacy_v13.cache");
+    let compressed = zstd::stream::encode_all(b"SMCACHE13legacy".as_slice(), 1).unwrap();
+    std::fs::write(&path, compressed).unwrap();
+    let err = Baseline::load(&path, &Config::default())
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("unsupported cache format") && err.contains("safe-migrate sync"),
+        "expected clean V13 resync error, got: {err}"
+    );
 }
 
 #[test]
@@ -1624,18 +1645,18 @@ fn v12_0_and_v12_1_caches_coexist_under_major_v12_while_older_versions_fail() {
 
     let config = bincode::config::standard().with_variable_int_encoding();
 
-    // V13 preserves full typed CastEntry records natively in CastCatalogue.
-    let v13 = DbCacheVersioned::current(cache);
-    assert_eq!(v13.format_version(), 13);
-    assert_eq!(v13.minor_version(), 0);
-    let bytes_13 = bincode::serde::encode_to_vec(&v13, config).unwrap();
-    let decoded_13: DbCacheVersioned = bincode::serde::decode_from_slice(&bytes_13, config)
+    // V14 preserves full typed CastEntry records natively in CastCatalogue.
+    let v14 = DbCacheVersioned::current(cache);
+    assert_eq!(v14.format_version(), 14);
+    assert_eq!(v14.minor_version(), 0);
+    let bytes_14 = bincode::serde::encode_to_vec(&v14, config).unwrap();
+    let decoded_14: DbCacheVersioned = bincode::serde::decode_from_slice(&bytes_14, config)
         .unwrap()
         .0;
-    assert_eq!(decoded_13.format_version(), 13);
-    assert_eq!(decoded_13.minor_version(), 0);
-    let hydrated_13 = decoded_13.into_cache().expect("V13 must decode cleanly");
-    let hydrated_casts = hydrated_13.casts.as_ref().unwrap();
+    assert_eq!(decoded_14.format_version(), 14);
+    assert_eq!(decoded_14.minor_version(), 0);
+    let hydrated_14 = decoded_14.into_cache().expect("V14 must decode cleanly");
+    let hydrated_casts = hydrated_14.casts.as_ref().unwrap();
     assert!(hydrated_casts.coerces_implicitly("smallint", "integer"));
     assert!(hydrated_casts.has_cast("public.src_t", "public.dst_t"));
     assert!(
@@ -1778,7 +1799,7 @@ fn v12_4_extension_roundtrips_replication_metadata_and_server_timezone() {
         | CAPABILITY_SERVER_TIMEZONE;
 
     let versioned = DbCacheVersioned::current(cache);
-    assert_eq!(versioned.format_version(), 13);
+    assert_eq!(versioned.format_version(), 14);
     assert_eq!(versioned.minor_version(), 0);
     let config = bincode::config::standard().with_variable_int_encoding();
     let bytes = bincode::serde::encode_to_vec(&versioned, config).unwrap();
@@ -2048,7 +2069,7 @@ fn v12_5_column_stats_roundtrip_and_validation() {
     cache.capability_bits |= CAPABILITY_COLUMN_STATS;
 
     let versioned = DbCacheVersioned::current(cache.clone());
-    assert_eq!(versioned.format_version(), 13);
+    assert_eq!(versioned.format_version(), 14);
     assert_eq!(versioned.minor_version(), 0);
     let config = bincode::config::standard().with_variable_int_encoding();
     let bytes = bincode::serde::encode_to_vec(&versioned, config).unwrap();
@@ -2536,4 +2557,225 @@ fn validate_semantics_preserves_mixed_case_publication_columns_and_scoped_cross_
         "mixed-case publication columns and out-of-scope OF type must validate cleanly: {:?}",
         cache.validate_semantics()
     );
+}
+
+#[test]
+fn v14_cluster_objects_and_non_table_privileges_roundtrip() {
+    use crate::_internal::model::relation::{Privilege, PrivilegeMatrix};
+
+    let mut cache = DbCache::new();
+    cache.coverage = fully_covering(None);
+    cache.capability_bits |= CAPABILITY_ACCESS_METHODS
+        | CAPABILITY_TABLESPACES
+        | CAPABILITY_EVENT_TRIGGERS
+        | CAPABILITY_DEFAULT_ACLS
+        | CAPABILITY_NON_TABLE_PRIVILEGES;
+
+    let mut ams = std::collections::BTreeMap::new();
+    ams.insert(
+        "orioledb".to_string(),
+        AccessMethodCache {
+            name: "orioledb".to_string(),
+            kind: AccessMethodKind::Table,
+            handler: Some(ObjectId::new("public", "orioledb_tableam_handler")),
+        },
+    );
+    cache.access_methods = Some(ams);
+
+    let mut tbs = std::collections::BTreeMap::new();
+    tbs.insert(
+        "fast_ssd".to_string(),
+        TablespaceCache {
+            name: "fast_ssd".to_string(),
+            owner: Some("postgres".to_string()),
+        },
+    );
+    cache.tablespaces = Some(tbs);
+
+    let mut evts = std::collections::BTreeMap::new();
+    evts.insert(
+        "audit_ddl".to_string(),
+        EventTriggerCache {
+            name: "audit_ddl".to_string(),
+            event: "ddl_command_end".to_string(),
+            function_id: ObjectId::new("public", "on_ddl_end()"),
+            owner: Some("postgres".to_string()),
+            enabled: 'O',
+        },
+    );
+    cache.event_triggers = Some(evts);
+
+    cache.default_acls = Some(vec![DefaultAclCache {
+        role: "postgres".to_string(),
+        schema: Some("public".to_string()),
+        objtype: 'r',
+        grantee: "app_reader".to_string(),
+        grantor: "postgres".to_string(),
+        privilege: "SELECT".to_string(),
+        is_grantable: false,
+    }]);
+
+    let grantee = ObjectId::new("", "app_reader");
+    let mut schema_matrix = PrivilegeMatrix::default();
+    schema_matrix.grant(
+        grantee.clone(),
+        std::collections::HashSet::from([Privilege::Usage]),
+    );
+    cache
+        .schema_privileges
+        .insert("public".to_string(), schema_matrix);
+
+    let mut fn_matrix = PrivilegeMatrix::default();
+    fn_matrix.grant(
+        grantee.clone(),
+        std::collections::HashSet::from([Privilege::Execute]),
+    );
+    cache
+        .function_privileges
+        .insert(ObjectId::new("public", "my_fn(integer)"), fn_matrix);
+
+    let mut type_matrix = PrivilegeMatrix::default();
+    type_matrix.grant(
+        grantee.clone(),
+        std::collections::HashSet::from([Privilege::Usage]),
+    );
+    cache
+        .type_privileges
+        .insert(ObjectId::new("public", "status_enum"), type_matrix);
+
+    let mut seq_matrix = PrivilegeMatrix::default();
+    seq_matrix.grant(
+        grantee.clone(),
+        std::collections::HashSet::from([Privilege::Usage]),
+    );
+    cache
+        .sequence_privileges
+        .insert(ObjectId::new("public", "orders_id_seq"), seq_matrix);
+
+    let versioned = DbCacheVersioned::current(cache);
+    assert_eq!(versioned.format_version(), 14);
+    assert_eq!(versioned.minor_version(), 0);
+
+    let cfg = bincode::config::standard().with_variable_int_encoding();
+    let encoded = bincode::serde::encode_to_vec(&versioned, cfg).unwrap();
+    let decoded: DbCacheVersioned = bincode::serde::decode_from_slice(&encoded, cfg).unwrap().0;
+    assert_eq!(decoded.format_version(), 14);
+    let hydrated = decoded.into_cache().expect("V14 must decode cleanly");
+
+    assert_eq!(
+        hydrated
+            .access_methods
+            .as_ref()
+            .and_then(|m| m.get("orioledb"))
+            .map(|a| a.kind),
+        Some(AccessMethodKind::Table)
+    );
+    assert!(
+        hydrated
+            .tablespaces
+            .as_ref()
+            .is_some_and(|m| m.contains_key("fast_ssd"))
+    );
+    assert!(
+        hydrated
+            .event_triggers
+            .as_ref()
+            .is_some_and(|m| m.contains_key("audit_ddl"))
+    );
+    assert_eq!(hydrated.default_acls.as_ref().map(Vec::len), Some(1));
+    assert!(
+        hydrated
+            .schema_privileges
+            .get("public")
+            .is_some_and(|m| m.has_privilege(&grantee, Privilege::Usage))
+    );
+    assert!(
+        hydrated
+            .function_privileges
+            .get(&ObjectId::new("public", "my_fn(integer)"))
+            .is_some_and(|m| m.has_privilege(&grantee, Privilege::Execute))
+    );
+    assert!(
+        hydrated
+            .type_privileges
+            .get(&ObjectId::new("public", "status_enum"))
+            .is_some_and(|m| m.has_privilege(&grantee, Privilege::Usage))
+    );
+    assert!(
+        hydrated
+            .sequence_privileges
+            .get(&ObjectId::new("public", "orders_id_seq"))
+            .is_some_and(|m| m.has_privilege(&grantee, Privilege::Usage))
+    );
+}
+
+#[test]
+fn v14_validate_semantics_rejects_missing_capability_bits_and_malformed_entries() {
+    use crate::_internal::model::relation::{Privilege, PrivilegeMatrix};
+
+    let mut base = DbCache::new();
+    base.coverage = fully_covering(None);
+
+    // 1. access_methods without CAPABILITY_ACCESS_METHODS
+    let mut bad_am = base.clone();
+    bad_am.access_methods = Some(std::collections::BTreeMap::from([(
+        "orioledb".to_string(),
+        AccessMethodCache {
+            name: "orioledb".to_string(),
+            kind: AccessMethodKind::Table,
+            handler: None,
+        },
+    )]));
+    assert!(bad_am.validate_semantics().is_err());
+
+    // 2. mismatched map key vs entry.name
+    let mut mismatch_ts = base.clone();
+    mismatch_ts.capability_bits |= CAPABILITY_TABLESPACES;
+    mismatch_ts.tablespaces = Some(std::collections::BTreeMap::from([(
+        "ts_a".to_string(),
+        TablespaceCache {
+            name: "ts_b".to_string(),
+            owner: None,
+        },
+    )]));
+    assert!(mismatch_ts.validate_semantics().is_err());
+
+    // 3. invalid event trigger enabled char
+    let mut bad_evt = base.clone();
+    bad_evt.capability_bits |= CAPABILITY_EVENT_TRIGGERS;
+    bad_evt.event_triggers = Some(std::collections::BTreeMap::from([(
+        "ev1".to_string(),
+        EventTriggerCache {
+            name: "ev1".to_string(),
+            event: "ddl_command_end".to_string(),
+            function_id: ObjectId::new("public", "fn()"),
+            owner: None,
+            enabled: 'X',
+        },
+    )]));
+    assert!(bad_evt.validate_semantics().is_err());
+
+    // 4. invalid default_acl objtype
+    let mut bad_acl = base.clone();
+    bad_acl.capability_bits |= CAPABILITY_DEFAULT_ACLS;
+    bad_acl.default_acls = Some(vec![DefaultAclCache {
+        role: "postgres".to_string(),
+        schema: None,
+        objtype: 'Z',
+        grantee: "app".to_string(),
+        grantor: "postgres".to_string(),
+        privilege: "SELECT".to_string(),
+        is_grantable: false,
+    }]);
+    assert!(bad_acl.validate_semantics().is_err());
+
+    // 5. non-table privilege without CAPABILITY_NON_TABLE_PRIVILEGES
+    let mut bad_priv = base;
+    let mut m = PrivilegeMatrix::default();
+    m.grant(
+        ObjectId::new("", "app"),
+        std::collections::HashSet::from([Privilege::Usage]),
+    );
+    bad_priv.schema_privileges.insert("public".to_string(), m);
+    assert!(bad_priv.validate_semantics().is_err());
 }

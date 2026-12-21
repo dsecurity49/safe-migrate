@@ -42,7 +42,7 @@ fn sync_v13_cache(database_url: &str, schemas: &[String]) -> DbCache {
     let bytes = zstd::stream::decode_all(raw.as_slice()).expect("decompress V13 cache");
     let payload = bytes
         .strip_prefix(CACHE_MAGIC)
-        .expect("synced cache must have SMCACHE13 magic");
+        .expect("synced cache must have SMCACHE14 magic");
     let cfg = bincode::config::standard().with_variable_int_encoding();
     let ver: DbCacheVersioned = bincode::serde::decode_from_slice(payload, cfg)
         .expect("decode V13 cache")

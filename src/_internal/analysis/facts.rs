@@ -250,6 +250,7 @@ pub(crate) enum StatementFact {
         select_source: Option<QualifiedName>,
         select_outputs: Vec<SelectOutputFact>,
         select_projection_complete: bool,
+        access_method: Option<String>,
         tablespace: Option<String>,
         options: Vec<AttributeFact>,
     },

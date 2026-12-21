@@ -49,6 +49,7 @@ impl Resolver {
         select_source: &Option<QualifiedName>,
         select_outputs: &[SelectOutputFact],
         select_projection_complete: bool,
+        access_method: &Option<String>,
         tablespace: &Option<String>,
         options: &[crate::_internal::analysis::facts::AttributeFact],
         state: &AnalysisState,
@@ -260,6 +261,7 @@ impl Resolver {
                 })
                 .collect(),
             of_type,
+            access_method: access_method.clone(),
             tablespace: tablespace.clone(),
             options: options.to_vec(),
         })

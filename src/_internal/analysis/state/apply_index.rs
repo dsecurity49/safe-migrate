@@ -88,13 +88,16 @@ impl AnalysisState {
             return result;
         }
         if let Some(ts) = &create.tablespace
-            && self.database_default_tablespace.is_some()
-            && !ts.eq_ignore_ascii_case("pg_default")
-            && !ts.eq_ignore_ascii_case("pg_global")
-            && self.database_default_tablespace.as_deref() != Some(ts.as_str())
-            && !self.local.created_tablespaces.contains(ts)
+            && let Err(result) =
+                self.validate_tablespace(ts, self.database_default_tablespace.is_none())
         {
-            return MutationResult::conflict(format!("tablespace '{}' does not exist", ts));
+            return result;
+        }
+        if let Some(am) = &create.using_method
+            && let Err(result) = self
+                .validate_access_method(am, crate::_internal::db::cache::AccessMethodKind::Index)
+        {
+            return result;
         }
         if self.database_default_tablespace.is_some() {
             for coll in create.key_collations.iter().flatten() {
@@ -806,16 +809,10 @@ impl AnalysisState {
                 AlterIndexActionMutation::SetTablespace {
                     tablespace_name: tablespace,
                 } => {
-                    if self.database_default_tablespace.is_some()
-                        && !tablespace.eq_ignore_ascii_case("pg_default")
-                        && !tablespace.eq_ignore_ascii_case("pg_global")
-                        && self.database_default_tablespace.as_deref() != Some(tablespace.as_str())
-                        && !self.local.created_tablespaces.contains(tablespace)
+                    if let Err(result) = self
+                        .validate_tablespace(tablespace, self.database_default_tablespace.is_none())
                     {
-                        return MutationResult::conflict(format!(
-                            "tablespace '{}' does not exist",
-                            tablespace
-                        ));
+                        return result;
                     }
                 }
                 AlterIndexActionMutation::SetOptions { options } => {

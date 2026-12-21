@@ -370,6 +370,9 @@ pub(super) fn normalize_privilege(privilege: Privilege) -> String {
         Privilege::Trigger => "trigger",
         Privilege::All => "all",
         Privilege::Maintain => "maintain",
+        Privilege::Usage => "usage",
+        Privilege::Create => "create",
+        Privilege::Execute => "execute",
     }
     .to_string()
 }

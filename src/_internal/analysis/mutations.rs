@@ -729,6 +729,7 @@ pub(crate) struct CreateTable {
     /// rejected until their complete lifecycles are represented.
     pub like_sources: Vec<LikeSourceMutation>,
     pub of_type: Option<ObjectId>,
+    pub access_method: Option<String>,
     pub tablespace: Option<String>,
     pub options: Vec<crate::_internal::analysis::facts::AttributeFact>,
 }

@@ -24,6 +24,12 @@ pub(crate) enum Privilege {
     /// Keep this variant after the historical variants so V6 cache enum
     /// discriminants remain stable for caches written before PostgreSQL 17.
     Maintain,
+    /// Schema, sequence, and type USAGE privilege (Cache V14+).
+    Usage,
+    /// Schema CREATE privilege (Cache V14+).
+    Create,
+    /// Routine EXECUTE privilege (Cache V14+).
+    Execute,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]

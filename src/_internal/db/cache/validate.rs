@@ -114,6 +114,107 @@ impl DbCache {
         Ok(())
     }
 
+    fn validate_cluster_objects_and_non_table_privileges(&self) -> Result<(), String> {
+        if let Some(access_methods) = &self.access_methods {
+            if (self.capability_bits & CAPABILITY_ACCESS_METHODS) == 0 {
+                return Err(
+                    "access_methods populated without CAPABILITY_ACCESS_METHODS bit".to_string(),
+                );
+            }
+            for (key, entry) in access_methods {
+                if key.is_empty() || entry.name != *key {
+                    return Err(format!(
+                        "access_methods entry '{}' has empty or mismatched name '{}'",
+                        key, entry.name
+                    ));
+                }
+            }
+        }
+        if let Some(tablespaces) = &self.tablespaces {
+            if (self.capability_bits & CAPABILITY_TABLESPACES) == 0 {
+                return Err("tablespaces populated without CAPABILITY_TABLESPACES bit".to_string());
+            }
+            for (key, entry) in tablespaces {
+                if key.is_empty() || entry.name != *key {
+                    return Err(format!(
+                        "tablespaces entry '{}' has empty or mismatched name '{}'",
+                        key, entry.name
+                    ));
+                }
+            }
+        }
+        if let Some(event_triggers) = &self.event_triggers {
+            if (self.capability_bits & CAPABILITY_EVENT_TRIGGERS) == 0 {
+                return Err(
+                    "event_triggers populated without CAPABILITY_EVENT_TRIGGERS bit".to_string(),
+                );
+            }
+            for (key, entry) in event_triggers {
+                if key.is_empty() || entry.name != *key {
+                    return Err(format!(
+                        "event_triggers entry '{}' has empty or mismatched name '{}'",
+                        key, entry.name
+                    ));
+                }
+                if entry.event.is_empty() || entry.function_id.name.is_empty() {
+                    return Err(format!(
+                        "event_triggers entry '{}' has empty event or handler identity",
+                        key
+                    ));
+                }
+                if !matches!(entry.enabled, 'O' | 'D' | 'R' | 'A') {
+                    return Err(format!(
+                        "event_triggers entry '{}' has invalid enabled mode '{}'",
+                        key, entry.enabled
+                    ));
+                }
+            }
+        }
+        if let Some(default_acls) = &self.default_acls {
+            if (self.capability_bits & CAPABILITY_DEFAULT_ACLS) == 0 {
+                return Err(
+                    "default_acls populated without CAPABILITY_DEFAULT_ACLS bit".to_string()
+                );
+            }
+            for entry in default_acls {
+                if entry.role.is_empty()
+                    || entry.grantee.is_empty()
+                    || entry.grantor.is_empty()
+                    || entry.privilege.is_empty()
+                {
+                    return Err(
+                        "default_acls contains an entry with empty identity or privilege"
+                            .to_string(),
+                    );
+                }
+                if !matches!(entry.objtype, 'r' | 'S' | 'f' | 'T' | 'n') {
+                    return Err(format!(
+                        "default_acls entry has invalid objtype '{}'",
+                        entry.objtype
+                    ));
+                }
+            }
+        }
+        let has_non_table_privs = !self.schema_privileges.is_empty()
+            || !self.function_privileges.is_empty()
+            || !self.type_privileges.is_empty()
+            || !self.sequence_privileges.is_empty();
+        if has_non_table_privs && (self.capability_bits & CAPABILITY_NON_TABLE_PRIVILEGES) == 0 {
+            return Err(
+                "non-table privileges populated without CAPABILITY_NON_TABLE_PRIVILEGES bit"
+                    .to_string(),
+            );
+        }
+        if self.schema_privileges.keys().any(String::is_empty)
+            || self.function_privileges.keys().any(|id| id.name.is_empty())
+            || self.type_privileges.keys().any(|id| id.name.is_empty())
+            || self.sequence_privileges.keys().any(|id| id.name.is_empty())
+        {
+            return Err("non-table privileges contain an empty object key".to_string());
+        }
+        Ok(())
+    }
+
     /// Validates PostgreSQL version support, schema scope metadata, search path,
     /// required catalog-family coverage, and scoped external dependency edges.
     fn validate_metadata_and_coverage(&self) -> Result<(), String> {
@@ -275,6 +376,7 @@ impl DbCache {
         {
             return Err("column_stats populated without CAPABILITY_COLUMN_STATS bit".to_string());
         }
+        self.validate_cluster_objects_and_non_table_privileges()?;
 
         for schema in &self.search_path {
             if schema.is_empty() {

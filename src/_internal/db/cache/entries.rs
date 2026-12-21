@@ -281,3 +281,42 @@ pub(crate) struct SubscriptionRelCache {
     pub relation: ObjectId,
     pub state: String,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub(crate) enum AccessMethodKind {
+    Table,
+    Index,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct AccessMethodCache {
+    pub name: String,
+    pub kind: AccessMethodKind,
+    pub handler: Option<ObjectId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct TablespaceCache {
+    pub name: String,
+    pub owner: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct EventTriggerCache {
+    pub name: String,
+    pub event: String,
+    pub function_id: ObjectId,
+    pub owner: Option<String>,
+    pub enabled: char,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub(crate) struct DefaultAclCache {
+    pub role: String,
+    pub schema: Option<String>,
+    pub objtype: char,
+    pub grantee: String,
+    pub grantor: String,
+    pub privilege: String,
+    pub is_grantable: bool,
+}

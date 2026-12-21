@@ -524,6 +524,7 @@ impl Resolver {
                 select_source,
                 select_outputs,
                 select_projection_complete,
+                access_method,
                 tablespace,
                 options,
             } => {
@@ -548,6 +549,7 @@ impl Resolver {
                     select_source,
                     select_outputs,
                     *select_projection_complete,
+                    access_method,
                     tablespace,
                     options,
                     state,

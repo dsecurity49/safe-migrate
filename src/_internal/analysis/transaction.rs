@@ -114,6 +114,24 @@ pub(crate) enum StateChange {
     CreatedTablespacesSnapshot {
         previous: HashSet<String>,
     },
+    AccessMethodsSnapshot {
+        previous: HashMap<String, crate::_internal::db::cache::AccessMethodCache>,
+    },
+    TablespacesSnapshot {
+        previous: HashMap<String, crate::_internal::db::cache::TablespaceCache>,
+    },
+    EventTriggersSnapshot {
+        previous: HashMap<String, crate::_internal::db::cache::EventTriggerCache>,
+    },
+    DefaultAclsSnapshot {
+        previous: Vec<crate::_internal::db::cache::DefaultAclCache>,
+    },
+    NonTablePrivilegesSnapshot {
+        schemas: HashMap<String, crate::_internal::model::relation::PrivilegeMatrix>,
+        functions: HashMap<ObjectId, crate::_internal::model::relation::PrivilegeMatrix>,
+        types: HashMap<ObjectId, crate::_internal::model::relation::PrivilegeMatrix>,
+        sequences: HashMap<ObjectId, crate::_internal::model::relation::PrivilegeMatrix>,
+    },
     TxAddedEnumValuesSnapshot {
         previous: HashMap<ObjectId, HashSet<String>>,
     },

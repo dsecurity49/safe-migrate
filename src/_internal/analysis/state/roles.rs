@@ -620,10 +620,109 @@ impl AnalysisState {
                 }
             }
         }
-        self.taint(
-            EvidenceCode::CatalogCoverageIncomplete,
-            EvidenceScope::Chain,
-        );
+        let objtype = match target {
+            DefaultPrivilegeTargetFact::Tables => 'r',
+            DefaultPrivilegeTargetFact::Sequences => 'S',
+            DefaultPrivilegeTargetFact::Functions | DefaultPrivilegeTargetFact::Routines => 'f',
+            DefaultPrivilegeTargetFact::Types => 'T',
+            DefaultPrivilegeTargetFact::Schemas => 'n',
+            DefaultPrivilegeTargetFact::LargeObjects => 'L',
+        };
+        let target_roles: Vec<String> = if adp.for_roles.is_empty() {
+            vec![if self.local.current_role_known {
+                self.local.current_role.clone()
+            } else {
+                "CURRENT_USER".to_string()
+            }]
+        } else {
+            adp.for_roles
+                .iter()
+                .filter_map(|r| self.role_fact_identity(r).map(|(n, _)| n))
+                .collect()
+        };
+        let schemas_opt: Vec<Option<String>> = if adp.in_schemas.is_empty() {
+            vec![None]
+        } else {
+            adp.in_schemas.iter().cloned().map(Some).collect()
+        };
+        let priv_names: Vec<String> = match privileges {
+            PrivilegeSpec::All => vec!["ALL".to_string()],
+            PrivilegeSpec::List(list) => list
+                .iter()
+                .map(|p| format!("{p:?}").to_ascii_uppercase())
+                .collect(),
+        };
+        let grantee_names: Vec<String> = roles
+            .iter()
+            .filter_map(|r| self.role_fact_identity(r).map(|(n, _)| n))
+            .collect();
+        let grantor = if self.local.current_role_known {
+            self.local.current_role.clone()
+        } else {
+            "CURRENT_USER".to_string()
+        };
+        self.snapshot_default_acls();
+        match &adp.action {
+            AlterDefaultPrivilegesActionFact::Grant {
+                with_grant_option, ..
+            } => {
+                for role in &target_roles {
+                    for schema in &schemas_opt {
+                        for grantee in &grantee_names {
+                            for priv_name in &priv_names {
+                                if let Some(existing) =
+                                    self.local.default_acls.iter_mut().find(|e| {
+                                        e.role == *role
+                                            && e.schema == *schema
+                                            && e.objtype == objtype
+                                            && e.grantee == *grantee
+                                            && e.grantor == grantor
+                                            && e.privilege == *priv_name
+                                    })
+                                {
+                                    existing.is_grantable |= *with_grant_option;
+                                } else {
+                                    self.local.default_acls.push(
+                                        crate::_internal::db::cache::DefaultAclCache {
+                                            role: role.clone(),
+                                            schema: schema.clone(),
+                                            objtype,
+                                            grantee: grantee.clone(),
+                                            grantor: grantor.clone(),
+                                            privilege: priv_name.clone(),
+                                            is_grantable: *with_grant_option,
+                                        },
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            AlterDefaultPrivilegesActionFact::Revoke {
+                grant_option_only, ..
+            } => {
+                let matches_target = |entry: &crate::_internal::db::cache::DefaultAclCache| {
+                    target_roles.contains(&entry.role)
+                        && schemas_opt.contains(&entry.schema)
+                        && entry.objtype == objtype
+                        && grantee_names.contains(&entry.grantee)
+                        && (matches!(privileges, PrivilegeSpec::All)
+                            || priv_names.contains(&entry.privilege))
+                };
+                if *grant_option_only {
+                    for entry in &mut self.local.default_acls {
+                        if matches_target(entry) {
+                            entry.is_grantable = false;
+                        }
+                    }
+                } else {
+                    self.local
+                        .default_acls
+                        .retain(|entry| !matches_target(entry));
+                }
+            }
+        }
         MutationResult::Applied
     }
 

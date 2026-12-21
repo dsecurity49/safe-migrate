@@ -286,6 +286,26 @@ pub(super) fn populate_cache_from_client(
     cache.role_membership_grantors_complete = true;
     coverage.record(CatalogFamily::Roles);
 
+    // Cache V14 cluster & non-table Batch 6/7 catalogs.
+    cache.access_methods = Some(load_cluster_objects::load_access_methods(client)?);
+    cache.capability_bits |= crate::_internal::db::cache::CAPABILITY_ACCESS_METHODS;
+    cache.tablespaces = Some(load_cluster_objects::load_tablespaces(client)?);
+    cache.capability_bits |= crate::_internal::db::cache::CAPABILITY_TABLESPACES;
+    cache.event_triggers = Some(load_cluster_objects::load_event_triggers(client)?);
+    cache.capability_bits |= crate::_internal::db::cache::CAPABILITY_EVENT_TRIGGERS;
+    cache.default_acls = Some(load_cluster_objects::load_default_acls(
+        client,
+        &schema_values,
+    )?);
+    cache.capability_bits |= crate::_internal::db::cache::CAPABILITY_DEFAULT_ACLS;
+    let non_table_privs =
+        load_cluster_objects::load_non_table_privileges(client, &schema_values, &builtin_types)?;
+    cache.schema_privileges = non_table_privs.schemas;
+    cache.function_privileges = non_table_privs.functions;
+    cache.type_privileges = non_table_privs.types;
+    cache.sequence_privileges = non_table_privs.sequences;
+    cache.capability_bits |= crate::_internal::db::cache::CAPABILITY_NON_TABLE_PRIVILEGES;
+
     // Every loader above is fallible, so reaching this point means each one
     // completed and recorded its own family.
     cache.coverage = coverage.finish();

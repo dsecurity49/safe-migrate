@@ -1853,3 +1853,229 @@ fn roles_groups_users_default_privileges_and_owned_objects_lifecycle() {
         Some(RelationOverlay::Dropped)
     ));
 }
+
+#[test]
+fn v14_default_acls_and_non_table_privileges_track_grant_revoke_and_rollback() {
+    use safe_migrate::_internal::db::cache::{
+        CAPABILITY_DEFAULT_ACLS, CAPABILITY_NON_TABLE_PRIVILEGES, DefaultAclCache,
+    };
+
+    let engine = setup_engine();
+    let mut cache = synced_cache();
+    cache.capability_bits |= CAPABILITY_DEFAULT_ACLS | CAPABILITY_NON_TABLE_PRIVILEGES;
+    let reader = ObjectId::new("", "app_reader");
+    cache.roles.insert(
+        reader.clone(),
+        RoleState {
+            id: reader.clone(),
+            can_login: true,
+            is_superuser: false,
+            inherits: true,
+            member_of: Vec::new(),
+            can_administer_membership: Vec::new(),
+            can_inherit_from: Vec::new(),
+            can_set_role_to: Vec::new(),
+        },
+    );
+    cache.default_acls = Some(vec![DefaultAclCache {
+        role: "postgres".to_string(),
+        schema: Some("public".to_string()),
+        objtype: 'r',
+        grantee: "app_reader".to_string(),
+        grantor: "postgres".to_string(),
+        privilege: "SELECT".to_string(),
+        is_grantable: false,
+    }]);
+
+    let mut state = AnalysisState::new(cache);
+    assert_eq!(state.local.default_acls.len(), 1);
+
+    // Non-table GRANT on schema, sequence, function, type + ALTER DEFAULT PRIVILEGES
+    let grant_v = engine
+        .analyze(
+            "CREATE SEQUENCE inv_seq;
+             CREATE TYPE mood_enum AS ENUM ('ok', 'bad');
+             CREATE FUNCTION ping(int) RETURNS int LANGUAGE sql AS 'SELECT $1';
+             GRANT USAGE ON SCHEMA public TO app_reader;
+             GRANT USAGE, SELECT ON SEQUENCE inv_seq TO app_reader;
+             GRANT EXECUTE ON FUNCTION ping(int) TO app_reader;
+             GRANT USAGE ON TYPE mood_enum TO app_reader;
+             ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT INSERT ON TABLES TO app_reader;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        !grant_v.iter().any(|v| v.rule_id == "chain-conflict"),
+        "non-table grants and ALTER DEFAULT PRIVILEGES must succeed: {grant_v:?}"
+    );
+    assert!(
+        state
+            .local
+            .schema_privileges
+            .get("public")
+            .is_some_and(|m| m.has_privilege(&reader, Privilege::Usage))
+    );
+    assert!(
+        state
+            .local
+            .sequence_privileges
+            .get(&ObjectId::new("public", "inv_seq"))
+            .is_some_and(|m| {
+                m.has_privilege(&reader, Privilege::Usage)
+                    && m.has_privilege(&reader, Privilege::Select)
+            })
+    );
+    assert!(
+        state
+            .local
+            .function_privileges
+            .get(&ObjectId::new("public", "ping(integer)"))
+            .is_some_and(|m| m.has_privilege(&reader, Privilege::Execute))
+    );
+    assert!(
+        state
+            .local
+            .type_privileges
+            .get(&ObjectId::new("public", "mood_enum"))
+            .is_some_and(|m| m.has_privilege(&reader, Privilege::Usage))
+    );
+    assert!(
+        state
+            .local
+            .default_acls
+            .iter()
+            .any(|d| d.privilege == "INSERT" && d.grantee == "app_reader")
+    );
+
+    // Transactional REVOKE + ROLLBACK restores both non-table privileges and default ACLs
+    let rb_v = engine
+        .analyze(
+            "BEGIN;
+             REVOKE USAGE ON SCHEMA public FROM app_reader;
+             REVOKE EXECUTE ON FUNCTION ping(int) FROM app_reader;
+             ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE INSERT ON TABLES FROM app_reader;
+             ROLLBACK;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        !rb_v.iter().any(|v| v.rule_id == "chain-conflict"),
+        "transactional revoke + rollback must succeed: {rb_v:?}"
+    );
+    assert!(
+        state
+            .local
+            .schema_privileges
+            .get("public")
+            .is_some_and(|m| m.has_privilege(&reader, Privilege::Usage)),
+        "ROLLBACK must restore schema privilege"
+    );
+    assert!(
+        state
+            .local
+            .function_privileges
+            .get(&ObjectId::new("public", "ping(integer)"))
+            .is_some_and(|m| m.has_privilege(&reader, Privilege::Execute)),
+        "ROLLBACK must restore function privilege"
+    );
+    assert!(
+        state
+            .local
+            .default_acls
+            .iter()
+            .any(|d| d.privilege == "INSERT" && d.grantee == "app_reader"),
+        "ROLLBACK must restore default ACL"
+    );
+}
+
+#[test]
+fn v14_default_acls_grant_option_upgrade_and_revoke_grant_option_for() {
+    use safe_migrate::_internal::db::cache::{CAPABILITY_DEFAULT_ACLS, DefaultAclCache};
+
+    let engine = setup_engine();
+    let mut cache = synced_cache();
+    cache.capability_bits |= CAPABILITY_DEFAULT_ACLS;
+    cache.metadata.source_role = Some("postgres".to_string());
+    cache.metadata.source_session_role = Some("postgres".to_string());
+    let pg = ObjectId::new("", "postgres");
+    cache.roles.insert(
+        pg.clone(),
+        RoleState {
+            id: pg,
+            can_login: true,
+            is_superuser: true,
+            inherits: true,
+            member_of: Vec::new(),
+            can_administer_membership: Vec::new(),
+            can_inherit_from: Vec::new(),
+            can_set_role_to: Vec::new(),
+        },
+    );
+    let reader = ObjectId::new("", "app_reader");
+    cache.roles.insert(
+        reader.clone(),
+        RoleState {
+            id: reader,
+            can_login: true,
+            is_superuser: false,
+            inherits: true,
+            member_of: Vec::new(),
+            can_administer_membership: Vec::new(),
+            can_inherit_from: Vec::new(),
+            can_set_role_to: Vec::new(),
+        },
+    );
+    cache.default_acls = Some(vec![DefaultAclCache {
+        role: "postgres".to_string(),
+        schema: Some("public".to_string()),
+        objtype: 'r',
+        grantee: "app_reader".to_string(),
+        grantor: "postgres".to_string(),
+        privilege: "SELECT".to_string(),
+        is_grantable: false,
+    }]);
+
+    let mut state = AnalysisState::new(cache);
+
+    // Upgrade existing privilege in place with WITH GRANT OPTION (no duplicate entry)
+    let v1 = engine
+        .analyze(
+            "ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON TABLES TO app_reader WITH GRANT OPTION;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(!v1.iter().any(|v| v.rule_id == "chain-conflict"), "{v1:?}");
+    let select_entries: Vec<_> = state
+        .local
+        .default_acls
+        .iter()
+        .filter(|e| e.privilege == "SELECT" && e.grantee == "app_reader")
+        .collect();
+    assert_eq!(
+        select_entries.len(),
+        1,
+        "must upgrade in place without duplicating"
+    );
+    assert!(select_entries[0].is_grantable);
+
+    // REVOKE GRANT OPTION FOR keeps base privilege and clears is_grantable
+    let v2 = engine
+        .analyze(
+            "ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE GRANT OPTION FOR SELECT ON TABLES FROM app_reader;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(!v2.iter().any(|v| v.rule_id == "chain-conflict"), "{v2:?}");
+    let select_entries: Vec<_> = state
+        .local
+        .default_acls
+        .iter()
+        .filter(|e| e.privilege == "SELECT" && e.grantee == "app_reader")
+        .collect();
+    assert_eq!(
+        select_entries.len(),
+        1,
+        "base privilege must remain after REVOKE GRANT OPTION FOR"
+    );
+    assert!(!select_entries[0].is_grantable);
+}

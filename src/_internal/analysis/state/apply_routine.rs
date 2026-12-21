@@ -1647,6 +1647,32 @@ impl AnalysisState {
                             id, dependent_stats[0]
                         ));
                     }
+                    let dependent_event_triggers: Vec<String> = self
+                        .local
+                        .event_triggers
+                        .values()
+                        .filter(|et| et.function_id == id)
+                        .map(|et| et.name.clone())
+                        .collect();
+                    if !dependent_event_triggers.is_empty() && !function.cascade {
+                        return MutationResult::conflict(format!(
+                            "cannot drop function {} because event trigger {} depends on it; use CASCADE",
+                            id, dependent_event_triggers[0]
+                        ));
+                    }
+                    let dependent_access_methods: Vec<String> = self
+                        .local
+                        .access_methods
+                        .values()
+                        .filter(|am| am.handler.as_ref() == Some(&id))
+                        .map(|am| am.name.clone())
+                        .collect();
+                    if !dependent_access_methods.is_empty() && !function.cascade {
+                        return MutationResult::conflict(format!(
+                            "cannot drop function {} because access method {} depends on it; use CASCADE",
+                            id, dependent_access_methods[0]
+                        ));
+                    }
                     if !targets.iter().any(|(existing, _, _)| existing == &id) {
                         targets.push((id, dependent_triggers, dependent_views));
                     }
@@ -1683,6 +1709,32 @@ impl AnalysisState {
         let mut surviving_reference = false;
         for (id, dependent_triggers, dependent_views) in &targets {
             if function.cascade {
+                let et_names: Vec<String> = self
+                    .local
+                    .event_triggers
+                    .iter()
+                    .filter(|(_, et)| &et.function_id == id)
+                    .map(|(k, _)| k.clone())
+                    .collect();
+                if !et_names.is_empty() {
+                    self.snapshot_event_triggers();
+                    for name in et_names {
+                        self.local.event_triggers.remove(&name);
+                    }
+                }
+                let am_names: Vec<String> = self
+                    .local
+                    .access_methods
+                    .iter()
+                    .filter(|(_, am)| am.handler.as_ref() == Some(id))
+                    .map(|(k, _)| k.clone())
+                    .collect();
+                if !am_names.is_empty() {
+                    self.snapshot_access_methods();
+                    for name in am_names {
+                        self.local.access_methods.remove(&name);
+                    }
+                }
                 if self.apply_routine_cascade_drop(
                     id,
                     dependent_triggers,

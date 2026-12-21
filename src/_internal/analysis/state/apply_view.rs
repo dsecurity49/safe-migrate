@@ -920,20 +920,27 @@ impl AnalysisState {
                 }
             }
         }
-        if let Some(am) = &create.access_method
-            && self.database_default_tablespace.is_some()
-            && !am.eq_ignore_ascii_case("heap")
-        {
-            return MutationResult::conflict(format!("access method \"{am}\" does not exist"));
+        if let Some(am) = &create.access_method {
+            if let Err(result) = self
+                .validate_access_method(am, crate::_internal::db::cache::AccessMethodKind::Table)
+            {
+                return result;
+            }
+            if !self.local.access_methods_authoritative
+                && self.database_default_tablespace.is_some()
+                && !self
+                    .local
+                    .access_methods
+                    .contains_key(&am.to_ascii_lowercase())
+            {
+                return MutationResult::conflict(format!("access method \"{am}\" does not exist"));
+            }
         }
         if let Some(ts) = &create.tablespace
-            && self.database_default_tablespace.is_some()
-            && !ts.eq_ignore_ascii_case("pg_default")
-            && !ts.eq_ignore_ascii_case("pg_global")
-            && self.database_default_tablespace.as_deref() != Some(ts.as_str())
-            && !self.local.created_tablespaces.contains(ts)
+            && let Err(result) =
+                self.validate_tablespace(ts, self.database_default_tablespace.is_none())
         {
-            return MutationResult::conflict(format!("tablespace \"{ts}\" does not exist"));
+            return result;
         }
         if let Err(result) = self.validate_reloptions(
             &create.options,

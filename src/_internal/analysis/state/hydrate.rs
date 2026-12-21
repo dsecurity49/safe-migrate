@@ -731,6 +731,88 @@ impl AnalysisState {
             })
             .collect();
 
+        let access_methods_authoritative = baseline_available && cache.access_methods.is_some();
+        let access_methods: HashMap<String, crate::_internal::db::cache::AccessMethodCache> =
+            if let Some(synced_ams) = cache.access_methods.clone() {
+                synced_ams.into_iter().collect()
+            } else {
+                use crate::_internal::db::cache::{AccessMethodCache, AccessMethodKind};
+                [
+                    ("heap", AccessMethodKind::Table),
+                    ("btree", AccessMethodKind::Index),
+                    ("hash", AccessMethodKind::Index),
+                    ("gist", AccessMethodKind::Index),
+                    ("spgist", AccessMethodKind::Index),
+                    ("gin", AccessMethodKind::Index),
+                    ("brin", AccessMethodKind::Index),
+                ]
+                .into_iter()
+                .map(|(name, kind)| {
+                    (
+                        name.to_string(),
+                        AccessMethodCache {
+                            name: name.to_string(),
+                            kind,
+                            handler: None,
+                        },
+                    )
+                })
+                .collect()
+            };
+
+        let tablespaces_authoritative = baseline_available && cache.tablespaces.is_some();
+        let mut tablespaces: HashMap<String, crate::_internal::db::cache::TablespaceCache> =
+            if let Some(synced_ts) = cache.tablespaces.clone() {
+                synced_ts.into_iter().collect()
+            } else {
+                HashMap::new()
+            };
+        for builtin_ts in ["pg_default", "pg_global"] {
+            tablespaces
+                .entry(builtin_ts.to_string())
+                .or_insert_with(|| crate::_internal::db::cache::TablespaceCache {
+                    name: builtin_ts.to_string(),
+                    owner: None,
+                });
+        }
+        if let Some(default_ts) = cache.database_default_tablespace.as_ref() {
+            tablespaces.entry(default_ts.clone()).or_insert_with(|| {
+                crate::_internal::db::cache::TablespaceCache {
+                    name: default_ts.clone(),
+                    owner: None,
+                }
+            });
+        }
+        for ts_name in &created_tablespaces {
+            tablespaces.entry(ts_name.clone()).or_insert_with(|| {
+                crate::_internal::db::cache::TablespaceCache {
+                    name: ts_name.clone(),
+                    owner: None,
+                }
+            });
+        }
+
+        let event_triggers_authoritative = baseline_available && cache.event_triggers.is_some();
+        let event_triggers: HashMap<String, crate::_internal::db::cache::EventTriggerCache> = cache
+            .event_triggers
+            .clone()
+            .map(|m| m.into_iter().collect())
+            .unwrap_or_default();
+
+        let default_acls = cache.default_acls.clone().unwrap_or_default();
+        let schema_privileges: HashMap<String, crate::_internal::model::relation::PrivilegeMatrix> =
+            cache.schema_privileges.clone().into_iter().collect();
+        let function_privileges: HashMap<
+            ObjectId,
+            crate::_internal::model::relation::PrivilegeMatrix,
+        > = cache.function_privileges.clone().into_iter().collect();
+        let type_privileges: HashMap<ObjectId, crate::_internal::model::relation::PrivilegeMatrix> =
+            cache.type_privileges.clone().into_iter().collect();
+        let sequence_privileges: HashMap<
+            ObjectId,
+            crate::_internal::model::relation::PrivilegeMatrix,
+        > = cache.sequence_privileges.clone().into_iter().collect();
+
         let mut state = Self {
             pg_version_num: cache.pg_version_num,
             not_evaluated: Vec::new(),
@@ -835,6 +917,17 @@ impl AnalysisState {
                     },
                 ),
                 created_tablespaces,
+                access_methods,
+                access_methods_authoritative,
+                tablespaces,
+                tablespaces_authoritative,
+                event_triggers,
+                event_triggers_authoritative,
+                default_acls,
+                schema_privileges,
+                function_privileges,
+                type_privileges,
+                sequence_privileges,
                 prepared_statements: HashSet::new(),
                 tx_added_enum_values: HashMap::new(),
                 current_role,

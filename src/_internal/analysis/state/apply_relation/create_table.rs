@@ -284,18 +284,12 @@ impl AnalysisState {
                 crate::_internal::model::reloption::ToastOptions::Unknown,
             )?;
         }
+        if let Some(am) = &create.access_method {
+            self.validate_access_method(am, crate::_internal::db::cache::AccessMethodKind::Table)?;
+        }
         // ERR-13: Unknown tablespace
-        if let Some(ts) = &create.tablespace
-            && self.baseline_is_available()
-            && !ts.eq_ignore_ascii_case("pg_default")
-            && !ts.eq_ignore_ascii_case("pg_global")
-            && self.database_default_tablespace.as_deref() != Some(ts.as_str())
-            && !self.local.created_tablespaces.contains(ts)
-        {
-            return Err(MutationResult::conflict(format!(
-                "tablespace '{}' does not exist",
-                ts
-            )));
+        if let Some(ts) = &create.tablespace {
+            self.validate_tablespace(ts, false)?;
         }
         // ERR-16: Using newly added enum value in same transaction via DEFAULT
         if !self.local.tx_added_enum_values.is_empty() {
@@ -2059,6 +2053,8 @@ impl AnalysisState {
             }
         });
         rel_state.of_type = create.of_type.clone();
+        rel_state.access_method = create.access_method.clone();
+        rel_state.tablespace = create.tablespace.clone();
         rel_state.columns = inherited_columns;
         rel_state.columns_complete =
             sources_complete && (!create.as_select || create.as_select_columns_known);

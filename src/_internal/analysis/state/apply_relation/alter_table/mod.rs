@@ -300,11 +300,21 @@ impl AnalysisState {
                 ));
             }
         }
-        // Note: Cache V13 does not inventory all cluster `pg_tablespace` entries (only
-        // `database_default_tablespace` and per-relation `reltablespace`), so `ALTER TABLE ...
-        // SET TABLESPACE` targeting a custom cluster tablespace (e.g. a newly provisioned NVMe
-        // tablespace with 0 tables yet) must not be rejected as a conflict; let
-        // `table-rewrite-access-method` evaluate its table-rewrite lock impact instead.
+        // Cache V14: validate SET TABLESPACE against synced pg_tablespace (when authoritative)
+        // and SET ACCESS METHOD against synced/built-in pg_am TABLE access methods.
+        if let AlterTableActionMutation::SetTablespace { tablespace } = &alter.action
+            && let Err(result) = self.validate_tablespace(tablespace, true)
+        {
+            return result;
+        }
+        if let AlterTableActionMutation::SetAccessMethod {
+            access_method: Some(am),
+        } = &alter.action
+            && let Err(result) = self
+                .validate_access_method(am, crate::_internal::db::cache::AccessMethodKind::Table)
+        {
+            return result;
+        }
         // Wave 4: ADD CONSTRAINT ... UNIQUE NULLS NOT DISTINCT requires PostgreSQL 15+
         if let AlterTableActionMutation::AddUniqueConstraint {
             nulls_not_distinct: true,

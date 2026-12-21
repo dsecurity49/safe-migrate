@@ -116,6 +116,55 @@ impl AnalysisState {
             .push_undo(StateChange::CreatedTablespacesSnapshot { previous });
     }
 
+    pub(super) fn snapshot_access_methods(&mut self) {
+        if !self.local.records_undo() {
+            return;
+        }
+        let previous = self.local.access_methods.clone();
+        self.local
+            .push_undo(StateChange::AccessMethodsSnapshot { previous });
+    }
+
+    pub(super) fn snapshot_tablespaces(&mut self) {
+        if !self.local.records_undo() {
+            return;
+        }
+        let previous = self.local.tablespaces.clone();
+        self.local
+            .push_undo(StateChange::TablespacesSnapshot { previous });
+    }
+
+    pub(super) fn snapshot_event_triggers(&mut self) {
+        if !self.local.records_undo() {
+            return;
+        }
+        let previous = self.local.event_triggers.clone();
+        self.local
+            .push_undo(StateChange::EventTriggersSnapshot { previous });
+    }
+
+    pub(super) fn snapshot_default_acls(&mut self) {
+        if !self.local.records_undo() {
+            return;
+        }
+        let previous = self.local.default_acls.clone();
+        self.local
+            .push_undo(StateChange::DefaultAclsSnapshot { previous });
+    }
+
+    pub(super) fn snapshot_non_table_privileges(&mut self) {
+        if !self.local.records_undo() {
+            return;
+        }
+        self.local
+            .push_undo(StateChange::NonTablePrivilegesSnapshot {
+                schemas: self.local.schema_privileges.clone(),
+                functions: self.local.function_privileges.clone(),
+                types: self.local.type_privileges.clone(),
+                sequences: self.local.sequence_privileges.clone(),
+            });
+    }
+
     pub(super) fn snapshot_casts(&mut self) {
         if !self.local.records_undo() {
             return;

@@ -86,6 +86,11 @@ impl AstVisitor {
             None => (Vec::new(), Vec::new(), Vec::new(), Vec::new()),
         };
 
+        let access_method = node
+            .using_method()
+            .and_then(|method| method.access_method_ref())
+            .and_then(|method| method.ident_token())
+            .map(|tok| Self::resolve_identifier_token(tok.text()));
         let tablespace = node
             .tablespace_clause()
             .and_then(|clause| clause.tablespace_ref())
@@ -119,6 +124,7 @@ impl AstVisitor {
             select_source: None,
             select_outputs: Vec::new(),
             select_projection_complete: false,
+            access_method,
             tablespace,
             options,
         })
@@ -174,6 +180,11 @@ impl AstVisitor {
             select_source: None,
             select_outputs: Vec::new(),
             select_projection_complete: false,
+            access_method: node
+                .using_method()
+                .and_then(|method| method.access_method_ref())
+                .and_then(|method| method.ident_token())
+                .map(|tok| Self::resolve_identifier_token(tok.text())),
             tablespace: node
                 .tablespace_clause()
                 .and_then(|clause| clause.tablespace_ref())
@@ -240,6 +251,7 @@ impl AstVisitor {
             select_source,
             select_outputs: select_outputs.unwrap_or_default(),
             select_projection_complete,
+            access_method: None,
             tablespace: None,
             options: Vec::new(),
         })

@@ -305,6 +305,29 @@ impl AnalysisState {
                 StateChange::CreatedTablespacesSnapshot { previous } => {
                     self.local.created_tablespaces = previous;
                 }
+                StateChange::AccessMethodsSnapshot { previous } => {
+                    self.local.access_methods = previous;
+                }
+                StateChange::TablespacesSnapshot { previous } => {
+                    self.local.tablespaces = previous;
+                }
+                StateChange::EventTriggersSnapshot { previous } => {
+                    self.local.event_triggers = previous;
+                }
+                StateChange::DefaultAclsSnapshot { previous } => {
+                    self.local.default_acls = previous;
+                }
+                StateChange::NonTablePrivilegesSnapshot {
+                    schemas,
+                    functions,
+                    types,
+                    sequences,
+                } => {
+                    self.local.schema_privileges = schemas;
+                    self.local.function_privileges = functions;
+                    self.local.type_privileges = types;
+                    self.local.sequence_privileges = sequences;
+                }
                 StateChange::TxAddedEnumValuesSnapshot { previous } => {
                     self.local.tx_added_enum_values = previous;
                 }

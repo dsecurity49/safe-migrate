@@ -641,3 +641,252 @@ fn dml_after_trigger_or_policy_in_transaction_flags_access_exclusive_hold() {
         "DML in same transaction after DROP TRIGGER on a 250k-row table must trigger dml-after-access-exclusive-lock: {v:?}"
     );
 }
+
+#[test]
+fn v14_access_method_tablespace_and_event_trigger_lifecycles_and_rollback() {
+    use safe_migrate::_internal::db::cache::{
+        AccessMethodCache, AccessMethodKind, CAPABILITY_ACCESS_METHODS, CAPABILITY_EVENT_TRIGGERS,
+        CAPABILITY_TABLESPACES, EventTriggerCache, TablespaceCache,
+    };
+
+    let engine = setup_engine();
+
+    // 1. Access methods: wrong kind rejected; synced custom TABLE AM accepted; unknown rejected when authoritative.
+    let mut cache = synced_cache();
+    cache.capability_bits |=
+        CAPABILITY_ACCESS_METHODS | CAPABILITY_TABLESPACES | CAPABILITY_EVENT_TRIGGERS;
+    let mut ams = std::collections::BTreeMap::new();
+    for (name, kind) in [
+        ("heap", AccessMethodKind::Table),
+        ("btree", AccessMethodKind::Index),
+        ("hash", AccessMethodKind::Index),
+        ("orioledb", AccessMethodKind::Table),
+    ] {
+        ams.insert(
+            name.to_string(),
+            AccessMethodCache {
+                name: name.to_string(),
+                kind,
+                handler: None,
+            },
+        );
+    }
+    cache.access_methods = Some(ams);
+
+    let mut tbs = std::collections::BTreeMap::new();
+    for name in ["pg_default", "pg_global", "fast_ssd"] {
+        tbs.insert(
+            name.to_string(),
+            TablespaceCache {
+                name: name.to_string(),
+                owner: Some("postgres".to_string()),
+            },
+        );
+    }
+    cache.tablespaces = Some(tbs);
+    cache.event_triggers = Some(std::collections::BTreeMap::from([(
+        "existing_evt".to_string(),
+        EventTriggerCache {
+            name: "existing_evt".to_string(),
+            event: "ddl_command_start".to_string(),
+            function_id: object_id("public", "evt_fn()"),
+            owner: Some("postgres".to_string()),
+            enabled: 'O',
+        },
+    )]));
+
+    let mut state = AnalysisState::new(cache);
+
+    // Valid custom synced TABLE AM and custom synced TABLESPACE
+    let ok = engine
+        .analyze(
+            "CREATE TABLE items (id int) USING orioledb TABLESPACE fast_ssd;
+             ALTER TABLE items SET ACCESS METHOD heap;
+             ALTER TABLE items SET TABLESPACE pg_default;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        !ok.iter().any(|v| v.rule_id == "chain-conflict"),
+        "synced custom AM and tablespace must succeed: {ok:?}"
+    );
+
+    // Wrong AM kind: CREATE INDEX ... USING heap must conflict
+    let wrong_idx_am = engine
+        .analyze("CREATE INDEX idx_bad ON items USING heap (id);", &mut state)
+        .unwrap();
+    assert!(
+        wrong_idx_am.iter().any(|v| v.rule_id == "chain-conflict"),
+        "table access method 'heap' must be rejected for CREATE INDEX: {wrong_idx_am:?}"
+    );
+
+    // Wrong AM kind: ALTER TABLE ... SET ACCESS METHOD btree must conflict
+    let wrong_tbl_am = engine
+        .analyze("ALTER TABLE items SET ACCESS METHOD btree;", &mut state)
+        .unwrap();
+    assert!(
+        wrong_tbl_am.iter().any(|v| v.rule_id == "chain-conflict"),
+        "index access method 'btree' must be rejected for ALTER TABLE SET ACCESS METHOD: {wrong_tbl_am:?}"
+    );
+
+    // Unknown AM rejected when authoritative
+    let unknown_am = engine
+        .analyze(
+            "CREATE TABLE t_bad (id int) USING nonexistent_am;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        unknown_am.iter().any(|v| v.rule_id == "chain-conflict"),
+        "unknown AM must conflict when access_methods is authoritative: {unknown_am:?}"
+    );
+
+    // Unknown tablespace rejected when authoritative
+    let unknown_ts = engine
+        .analyze(
+            "ALTER TABLE items SET TABLESPACE nonexistent_ts;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        unknown_ts.iter().any(|v| v.rule_id == "chain-conflict"),
+        "unknown tablespace must conflict when tablespaces is authoritative: {unknown_ts:?}"
+    );
+
+    // Tablespace lifecycle: CREATE, duplicate conflict, RENAME, DROP + rollback
+    let ts_life = engine
+        .analyze(
+            "CREATE TABLESPACE cold_archive LOCATION '/tmp/cold_archive';
+             ALTER TABLESPACE cold_archive RENAME TO warm_archive;
+             DROP TABLESPACE warm_archive;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        !ts_life.iter().any(|v| v.rule_id == "chain-conflict"),
+        "tablespace create/rename/drop lifecycle must succeed: {ts_life:?}"
+    );
+    assert!(!state.local.tablespaces.contains_key("warm_archive"));
+
+    // Event trigger lifecycle + DROP FUNCTION dependency + CASCADE + rollback
+    let evt_setup = engine
+        .analyze(
+            "CREATE FUNCTION on_ddl() RETURNS event_trigger LANGUAGE plpgsql AS 'BEGIN END;';
+             CREATE EVENT TRIGGER track_ddl ON ddl_command_end EXECUTE FUNCTION on_ddl();
+             ALTER EVENT TRIGGER track_ddl DISABLE;
+             ALTER EVENT TRIGGER track_ddl RENAME TO track_ddl_v2;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        !evt_setup.iter().any(|v| v.rule_id == "chain-conflict"),
+        "event trigger create/alter/rename must succeed: {evt_setup:?}"
+    );
+    assert!(state.local.event_triggers.contains_key("track_ddl_v2"));
+
+    // DROP FUNCTION without CASCADE must conflict because track_ddl_v2 depends on on_ddl()
+    let drop_blocked = engine
+        .analyze("DROP FUNCTION on_ddl();", &mut state)
+        .unwrap();
+    assert!(
+        drop_blocked.iter().any(|v| v.rule_id == "chain-conflict"),
+        "DROP FUNCTION without CASCADE must conflict when event trigger depends on it: {drop_blocked:?}"
+    );
+
+    // Rollback restores event trigger dropped by DROP FUNCTION ... CASCADE
+    let cascade_rollback = engine
+        .analyze(
+            "BEGIN;
+             DROP FUNCTION on_ddl() CASCADE;
+             ROLLBACK;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        !cascade_rollback
+            .iter()
+            .any(|v| v.rule_id == "chain-conflict"),
+        "DROP FUNCTION CASCADE + ROLLBACK must succeed: {cascade_rollback:?}"
+    );
+    assert!(
+        state.local.event_triggers.contains_key("track_ddl_v2"),
+        "ROLLBACK must restore cascade-dropped event trigger"
+    );
+
+    // Permanent DROP FUNCTION CASCADE removes track_ddl_v2
+    let cascade_ok = engine
+        .analyze("DROP FUNCTION on_ddl() CASCADE;", &mut state)
+        .unwrap();
+    assert!(
+        !cascade_ok.iter().any(|v| v.rule_id == "chain-conflict"),
+        "DROP FUNCTION CASCADE must succeed: {cascade_ok:?}"
+    );
+    assert!(!state.local.event_triggers.contains_key("track_ddl_v2"));
+
+    // Access method DROP FUNCTION dependency + CASCADE
+    let am_dep = engine
+        .analyze(
+            "CREATE FUNCTION my_am_handler(internal) RETURNS table_am_handler LANGUAGE c AS 'my_am';
+             CREATE ACCESS METHOD my_custom_am TYPE TABLE HANDLER my_am_handler;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        !am_dep.iter().any(|v| v.rule_id == "chain-conflict"),
+        "CREATE ACCESS METHOD must succeed: {am_dep:?}"
+    );
+    assert!(state.local.access_methods.contains_key("my_custom_am"));
+
+    let am_fn_blocked = engine
+        .analyze("DROP FUNCTION my_am_handler(internal);", &mut state)
+        .unwrap();
+    assert!(
+        am_fn_blocked.iter().any(|v| v.rule_id == "chain-conflict"),
+        "DROP FUNCTION without CASCADE must conflict when access method depends on handler: {am_fn_blocked:?}"
+    );
+
+    let am_fn_cascade = engine
+        .analyze("DROP FUNCTION my_am_handler(internal) CASCADE;", &mut state)
+        .unwrap();
+    assert!(
+        !am_fn_cascade.iter().any(|v| v.rule_id == "chain-conflict"),
+        "DROP FUNCTION CASCADE must drop dependent access method: {am_fn_cascade:?}"
+    );
+    assert!(!state.local.access_methods.contains_key("my_custom_am"));
+}
+
+#[test]
+fn v14_create_table_persists_tablespace_and_access_method_for_drop_checks() {
+    let engine = setup_engine();
+    let mut state = AnalysisState::new(synced_cache());
+
+    let setup = engine
+        .analyze(
+            "CREATE TABLESPACE hot_nvme LOCATION '/tmp/hot_nvme';
+             CREATE FUNCTION custom_am_h(internal) RETURNS table_am_handler LANGUAGE c AS 'custom_am';
+             CREATE ACCESS METHOD custom_tbl_am TYPE TABLE HANDLER custom_am_h;
+             CREATE TABLE placed_tbl (id int) USING custom_tbl_am TABLESPACE hot_nvme;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        !setup.iter().any(|v| v.rule_id == "chain-conflict"),
+        "setup must succeed: {setup:?}"
+    );
+
+    let drop_ts = engine
+        .analyze("DROP TABLESPACE hot_nvme;", &mut state)
+        .unwrap();
+    assert!(
+        drop_ts.iter().any(|v| v.rule_id == "chain-conflict"),
+        "DROP TABLESPACE must conflict while placed_tbl resides in it: {drop_ts:?}"
+    );
+
+    let drop_am = engine
+        .analyze("DROP ACCESS METHOD custom_tbl_am;", &mut state)
+        .unwrap();
+    assert!(
+        drop_am.iter().any(|v| v.rule_id == "chain-conflict"),
+        "DROP ACCESS METHOD must conflict while placed_tbl uses it: {drop_am:?}"
+    );
+}
