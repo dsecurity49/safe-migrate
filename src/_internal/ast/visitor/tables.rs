@@ -571,34 +571,47 @@ impl AstVisitor {
             };
             (!formatted.is_empty()).then_some(formatted)
         });
-        let primary_key_constraint_name = Self::column_constraints(col).find_map(|constraint| {
+        let primary_key_info = Self::column_constraints(col).find_map(|constraint| {
             let ColumnConstraint::PrimaryKeyConstraint(primary_key) = constraint else {
                 return None;
             };
-            Some(
-                primary_key
-                    .constraint_name_clause()
-                    .and_then(|clause| clause.constraint_name())
-                    .and_then(|name| name.ident_token())
-                    .map(|token| Self::resolve_identifier_token(token.text())),
-            )
+            let name = primary_key
+                .constraint_name_clause()
+                .and_then(|clause| clause.constraint_name())
+                .and_then(|name| name.ident_token())
+                .map(|token| Self::resolve_identifier_token(token.text()));
+            let is_deferrable = primary_key.constraint_options().any(|opt| {
+                matches!(
+                    opt,
+                    ast::ConstraintOption::DeferrableConstraintOption(_)
+                        | ast::ConstraintOption::InitiallyDeferredConstraintOption(_)
+                )
+            });
+            Some((name, is_deferrable))
         });
-        let is_primary_key = primary_key_constraint_name.is_some();
-        let primary_key_constraint_name = primary_key_constraint_name.flatten();
-        let unique_constraint_name = Self::column_constraints(col).find_map(|constraint| {
+        let is_primary_key = primary_key_info.is_some();
+        let (primary_key_constraint_name, primary_key_is_deferrable) =
+            primary_key_info.unwrap_or((None, false));
+        let unique_info = Self::column_constraints(col).find_map(|constraint| {
             let ColumnConstraint::UniqueConstraint(unique) = constraint else {
                 return None;
             };
-            Some(
-                unique
-                    .constraint_name_clause()
-                    .and_then(|clause| clause.constraint_name())
-                    .and_then(|name| name.ident_token())
-                    .map(|token| Self::resolve_identifier_token(token.text())),
-            )
+            let name = unique
+                .constraint_name_clause()
+                .and_then(|clause| clause.constraint_name())
+                .and_then(|name| name.ident_token())
+                .map(|token| Self::resolve_identifier_token(token.text()));
+            let is_deferrable = unique.constraint_options().any(|opt| {
+                matches!(
+                    opt,
+                    ast::ConstraintOption::DeferrableConstraintOption(_)
+                        | ast::ConstraintOption::InitiallyDeferredConstraintOption(_)
+                )
+            });
+            Some((name, is_deferrable))
         });
-        let is_unique = unique_constraint_name.is_some();
-        let unique_constraint_name = unique_constraint_name.flatten();
+        let is_unique = unique_info.is_some();
+        let (unique_constraint_name, unique_is_deferrable) = unique_info.unwrap_or((None, false));
         let default = Self::column_constraints(col).find_map(|c| {
             if let ColumnConstraint::DefaultConstraint(dc) = c {
                 Some(crate::_internal::analysis::expr_visitor::ExprVisitor::convert(dc.expr()?))
@@ -645,8 +658,10 @@ impl AstVisitor {
             not_null,
             is_primary_key,
             primary_key_constraint_name,
+            primary_key_is_deferrable,
             is_unique,
             unique_constraint_name,
+            unique_is_deferrable,
             default,
             generation,
             identity_sequence,

@@ -79,8 +79,10 @@ impl Resolver {
                 not_null: column.not_null,
                 is_primary_key: column.is_primary_key,
                 primary_key_constraint_name: column.primary_key_constraint_name.clone(),
+                primary_key_is_deferrable: column.primary_key_is_deferrable,
                 is_unique: column.is_unique,
                 unique_constraint_name: column.unique_constraint_name.clone(),
+                unique_is_deferrable: column.unique_is_deferrable,
                 default: column.default.clone(),
                 generation: column.generation,
                 identity_sequence: column.identity_sequence.as_ref().map(|options| {
@@ -139,8 +141,10 @@ impl Resolver {
                                 not_null: false,
                                 is_primary_key: false,
                                 primary_key_constraint_name: None,
+                                primary_key_is_deferrable: false,
                                 is_unique: false,
                                 unique_constraint_name: None,
+                                unique_is_deferrable: false,
                                 default: None,
                                 generation:
                                     crate::_internal::analysis::facts::ColumnGeneration::Ordinary,
@@ -167,8 +171,10 @@ impl Resolver {
                                 not_null: false,
                                 is_primary_key: false,
                                 primary_key_constraint_name: None,
+                                primary_key_is_deferrable: false,
                                 is_unique: false,
                                 unique_constraint_name: None,
+                                unique_is_deferrable: false,
                                 default: None,
                                 generation:
                                     crate::_internal::analysis::facts::ColumnGeneration::Ordinary,
@@ -191,8 +197,10 @@ impl Resolver {
                                 not_null: false,
                                 is_primary_key: false,
                                 primary_key_constraint_name: None,
+                                primary_key_is_deferrable: false,
                                 is_unique: false,
                                 unique_constraint_name: None,
+                                unique_is_deferrable: false,
                                 default: None,
                                 generation:
                                     crate::_internal::analysis::facts::ColumnGeneration::Ordinary,

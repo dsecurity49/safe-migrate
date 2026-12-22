@@ -1753,7 +1753,7 @@ impl AnalysisState {
                     column.unique_constraint_name.clone(),
                     vec![column.name.clone()],
                     false,
-                    false,
+                    column.unique_is_deferrable,
                 )
             })
             .chain(create.table_constraints.iter().filter_map(|constraint| {
@@ -2471,6 +2471,10 @@ impl AnalysisState {
                     _ => None,
                 })
                 .unwrap_or_else(|| {
+                    let is_deferrable = create
+                        .columns
+                        .iter()
+                        .any(|column| column.is_primary_key && column.primary_key_is_deferrable);
                     (
                         create
                             .columns
@@ -2479,7 +2483,7 @@ impl AnalysisState {
                             .map(|column| column.name.clone())
                             .collect(),
                         false,
-                        false,
+                        is_deferrable,
                     )
                 });
             self.snapshot_graph();

@@ -83,7 +83,7 @@ impl AstVisitor {
                 let is_false = opt.copy_option_value().is_some_and(|val| {
                     let raw = val.syntax().text().to_string();
                     let trimmed = raw.trim().trim_matches('\'').to_ascii_lowercase();
-                    matches!(trimmed.as_str(), "false" | "off" | "0" | "no")
+                    matches!(trimmed.as_str(), "false" | "off" | "0" | "no" | "f" | "n")
                 });
                 freeze = !is_false;
             }

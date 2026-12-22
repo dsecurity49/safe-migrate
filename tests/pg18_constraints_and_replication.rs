@@ -693,6 +693,36 @@ fn replica_identity_using_index_rejects_deferrable_unique_constraint() {
         "REPLICA IDENTITY USING INDEX on DEFERRABLE unique constraint must emit chain-conflict: {def_violations:?}"
     );
 
+    let mut inline_def_state = AnalysisState::new(synced_pg_cache(180_000));
+    let inline_def_violations = engine
+        .analyze(
+            "CREATE TABLE public.inline_def_t (id int NOT NULL UNIQUE DEFERRABLE);
+             ALTER TABLE public.inline_def_t REPLICA IDENTITY USING INDEX inline_def_t_id_key;",
+            &mut inline_def_state,
+        )
+        .unwrap();
+    assert!(
+        inline_def_violations
+            .iter()
+            .any(|v| v.rule_id == "chain-conflict"),
+        "REPLICA IDENTITY USING INDEX on inline UNIQUE DEFERRABLE must emit chain-conflict: {inline_def_violations:?}"
+    );
+
+    let mut inline_pk_def_state = AnalysisState::new(synced_pg_cache(180_000));
+    let inline_pk_def_violations = engine
+        .analyze(
+            "CREATE TABLE public.inline_pk_def_t (id int PRIMARY KEY INITIALLY DEFERRED);
+             ALTER TABLE public.inline_pk_def_t REPLICA IDENTITY USING INDEX inline_pk_def_t_pkey;",
+            &mut inline_pk_def_state,
+        )
+        .unwrap();
+    assert!(
+        inline_pk_def_violations
+            .iter()
+            .any(|v| v.rule_id == "chain-conflict"),
+        "REPLICA IDENTITY USING INDEX on inline PRIMARY KEY INITIALLY DEFERRED must emit chain-conflict: {inline_pk_def_violations:?}"
+    );
+
     let mut imm_state = AnalysisState::new(synced_pg_cache(180_000));
     let imm_violations = engine
         .analyze(
@@ -886,6 +916,8 @@ fn copy_freeze_on_foreign_table_emits_chain_conflict() {
     for sql in [
         "COPY public.ext_csv_feed FROM '/dev/null';",
         "COPY public.ext_csv_feed FROM '/dev/null' WITH (FREEZE false);",
+        "COPY public.ext_csv_feed FROM '/dev/null' WITH (FREEZE 'f');",
+        "COPY public.ext_csv_feed FROM '/dev/null' WITH (FREEZE 'n');",
     ] {
         let mut state = AnalysisState::new(cache.clone());
         let violations = engine.analyze(sql, &mut state).unwrap();
