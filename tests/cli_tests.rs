@@ -2183,3 +2183,92 @@ fn demo_cache_and_migrations_match_documented_verdicts() {
         "expected type-change-rewrite and unbounded-dml in 003_dangerous_rewrite.sql, got {rule_ids:?}"
     );
 }
+
+#[test]
+fn test_cli_lint_chain_file_list_nul_orders_flyway_v2_before_v10() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let migrations = root.join("migrations");
+    fs::create_dir_all(&migrations).unwrap();
+
+    let cache_path = root.join(".safe-migrate.cache");
+    write_cache_file(&cache_path, build_demo_cache());
+
+    // V2 creates a new table absent from the demo cache; V10 alters it.
+    // Alphabetical sorting would place V10 before V2 and emit a false HALT
+    // ("relation does not exist", Confidence: Exact).
+    let v2 = migrations.join("V2__create_events.sql");
+    let v10 = migrations.join("V10__alter_events.sql");
+    fs::write(&v2, "CREATE TABLE public.events (id BIGINT PRIMARY KEY);").unwrap();
+    fs::write(&v10, "ALTER TABLE public.events ADD COLUMN payload JSONB;").unwrap();
+
+    // Put V10 before V2 in the NUL list (matching git diff -z alphabetical order).
+    let nul_list = root.join("changed.nul");
+    let mut nul_bytes = Vec::new();
+    nul_bytes.extend_from_slice(b"migrations/V10__alter_events.sql");
+    nul_bytes.push(0);
+    nul_bytes.extend_from_slice(b"migrations/V2__create_events.sql");
+    nul_bytes.push(0);
+    fs::write(&nul_list, &nul_bytes).unwrap();
+
+    let dir_out = crate::common::safe_migrate_command()
+        .current_dir(&root)
+        .args(["lint-chain", "--dir"])
+        .arg(&migrations)
+        .args(["--cache"])
+        .arg(&cache_path)
+        .arg("--json")
+        .assert()
+        .success()
+        .get_output()
+        .clone();
+    let dir_json = parse_json_stdout(&dir_out);
+
+    let files_out = crate::common::safe_migrate_command()
+        .current_dir(&root)
+        .args(["lint-chain", "--file"])
+        .arg(&v2)
+        .args(["--file"])
+        .arg(&v10)
+        .args(["--cache"])
+        .arg(&cache_path)
+        .arg("--json")
+        .assert()
+        .success()
+        .get_output()
+        .clone();
+    let files_json = parse_json_stdout(&files_out);
+
+    let nul_out = crate::common::safe_migrate_command()
+        .current_dir(&root)
+        .args(["lint-chain", "--file-list-nul"])
+        .arg(&nul_list)
+        .args(["--cache"])
+        .arg(&cache_path)
+        .arg("--json")
+        .assert()
+        .success()
+        .get_output()
+        .clone();
+    let nul_json = parse_json_stdout(&nul_out);
+
+    assert_eq!(dir_json["verdict"], "CAUTIOUS", "dir verdict: {dir_json}");
+    assert_eq!(
+        files_json["verdict"], "CAUTIOUS",
+        "files verdict: {files_json}"
+    );
+    assert_eq!(
+        nul_json["verdict"], "CAUTIOUS",
+        "file-list-nul verdict: {nul_json}"
+    );
+    assert!(
+        !nul_json["violations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v["reason"]
+                .as_str()
+                .is_some_and(|r| r.contains("does not exist"))),
+        "expected no false 'does not exist' violation in --file-list-nul: {nul_json}"
+    );
+}

@@ -568,11 +568,7 @@ struct FlywayRepeatableEntry {
 ///
 /// Rejects duplicate version numbers (including numerically equivalent versions
 /// such as `V01` and `V1.0`), matching Flyway's runtime invariant.
-fn collect_flyway(dir: &Path) -> Result<Vec<PathBuf>> {
-    let mut versioned = Vec::new();
-    let mut repeatable = Vec::new();
-    walk_flyway_dir(dir, 0, &mut versioned, &mut repeatable)?;
-
+fn sort_flyway_versioned(versioned: &mut [FlywayVersionedEntry]) -> Result<()> {
     versioned.sort_by(|a, b| {
         compare_flyway_versions(&a.segments, &b.segments)
             .then_with(|| a.raw_version.cmp(&b.raw_version))
@@ -599,12 +595,74 @@ fn collect_flyway(dir: &Path) -> Result<Vec<PathBuf>> {
             );
         }
     }
+    Ok(())
+}
 
+fn sort_flyway_repeatable(repeatable: &mut [FlywayRepeatableEntry]) {
     repeatable.sort_by(|a, b| {
         a.description
             .cmp(&b.description)
             .then_with(|| a.path.cmp(&b.path))
     });
+}
+
+/// Deduplicates and orders an explicit file list (such as `--file-list-nul`).
+///
+/// Reuses Flyway version-aware ordering (`V<ver>__<desc>.sql` by numeric version,
+/// followed by `R__<desc>.sql` by description) whenever Flyway-named files are
+/// present, and sorts any remaining non-Flyway paths lexicographically.
+pub fn order_file_list(mut paths: Vec<PathBuf>) -> Result<Vec<PathBuf>> {
+    paths.sort();
+    paths.dedup();
+
+    let mut versioned = Vec::new();
+    let mut repeatable = Vec::new();
+    let mut other = Vec::new();
+
+    for path in paths {
+        let flyway_kind = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(parse_flyway_filename);
+        match flyway_kind {
+            Some(FlywayKind::Versioned {
+                segments,
+                raw_version,
+                description,
+            }) => versioned.push(FlywayVersionedEntry {
+                segments,
+                raw_version,
+                description,
+                path,
+            }),
+            Some(FlywayKind::Repeatable { description }) => {
+                repeatable.push(FlywayRepeatableEntry { description, path });
+            }
+            Some(FlywayKind::Undo | FlywayKind::Baseline) | None => other.push(path),
+        }
+    }
+
+    if versioned.is_empty() && repeatable.is_empty() {
+        return Ok(other);
+    }
+
+    sort_flyway_versioned(&mut versioned)?;
+    sort_flyway_repeatable(&mut repeatable);
+
+    let mut ordered = Vec::with_capacity(versioned.len() + repeatable.len() + other.len());
+    ordered.extend(versioned.into_iter().map(|e| e.path));
+    ordered.extend(repeatable.into_iter().map(|e| e.path));
+    ordered.extend(other);
+    Ok(ordered)
+}
+
+fn collect_flyway(dir: &Path) -> Result<Vec<PathBuf>> {
+    let mut versioned = Vec::new();
+    let mut repeatable = Vec::new();
+    walk_flyway_dir(dir, 0, &mut versioned, &mut repeatable)?;
+
+    sort_flyway_versioned(&mut versioned)?;
+    sort_flyway_repeatable(&mut repeatable);
 
     let mut paths = Vec::with_capacity(versioned.len() + repeatable.len());
     paths.extend(versioned.into_iter().map(|e| e.path));
@@ -1124,5 +1182,55 @@ mod tests {
                 "expected permission error for {layout:?}, got {result:?}"
             );
         }
+    }
+
+    #[test]
+    fn order_file_list_uses_flyway_version_order_and_deduplicates() {
+        let input = vec![
+            PathBuf::from("migrations/R__views.sql"),
+            PathBuf::from("migrations/V10__alter_events.sql"),
+            PathBuf::from("migrations/V2__create_events.sql"),
+            PathBuf::from("migrations/V2__create_events.sql"),
+            PathBuf::from("migrations/V1.2__seed.sql"),
+            PathBuf::from("migrations/V1.10__more_seed.sql"),
+        ];
+        let ordered = order_file_list(input).expect("flyway file list should order cleanly");
+        assert_eq!(
+            ordered,
+            vec![
+                PathBuf::from("migrations/V1.2__seed.sql"),
+                PathBuf::from("migrations/V1.10__more_seed.sql"),
+                PathBuf::from("migrations/V2__create_events.sql"),
+                PathBuf::from("migrations/V10__alter_events.sql"),
+                PathBuf::from("migrations/R__views.sql"),
+            ]
+        );
+
+        // Distinct files with numerically equivalent versions must still be rejected.
+        let dup_err = order_file_list(vec![
+            PathBuf::from("migrations/V01__a.sql"),
+            PathBuf::from("migrations/V1.0__b.sql"),
+        ])
+        .expect_err("duplicate Flyway versions must be rejected");
+        assert!(
+            dup_err
+                .to_string()
+                .contains("Duplicate Flyway migration version")
+        );
+
+        // Non-Flyway paths keep deterministic lexicographical ordering.
+        let flat = order_file_list(vec![
+            PathBuf::from("migrations/002_second.sql"),
+            PathBuf::from("migrations/001_first.sql"),
+            PathBuf::from("migrations/001_first.sql"),
+        ])
+        .expect("flat file list should order cleanly");
+        assert_eq!(
+            flat,
+            vec![
+                PathBuf::from("migrations/001_first.sql"),
+                PathBuf::from("migrations/002_second.sql"),
+            ]
+        );
     }
 }

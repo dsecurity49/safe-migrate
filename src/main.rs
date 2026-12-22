@@ -720,8 +720,7 @@ fn resolve_chain_files(
         if paths.is_empty() {
             anyhow::bail!("No migration files listed in {}", display_path(list_path));
         }
-        paths.sort();
-        paths.dedup();
+        let paths = cli_layout::order_file_list(paths)?;
         let label = format!("({} file(s) from {})", paths.len(), display_path(list_path));
         return Ok((paths, label));
     }
