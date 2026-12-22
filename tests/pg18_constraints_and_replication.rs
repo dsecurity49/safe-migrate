@@ -633,6 +633,94 @@ fn temporal_period_foreign_key_matches_without_overlaps_primary_key() {
 }
 
 #[test]
+fn temporal_period_fk_rejects_cascading_or_set_actions() {
+    let engine = setup_engine();
+
+    for (label, action) in [
+        ("ON DELETE CASCADE", "ON DELETE CASCADE"),
+        ("ON DELETE SET NULL", "ON DELETE SET NULL"),
+        ("ON DELETE SET DEFAULT", "ON DELETE SET DEFAULT"),
+        ("ON UPDATE CASCADE", "ON UPDATE CASCADE"),
+        ("ON UPDATE SET NULL", "ON UPDATE SET NULL"),
+        ("ON UPDATE SET DEFAULT", "ON UPDATE SET DEFAULT"),
+    ] {
+        let mut state = AnalysisState::new(synced_pg_cache(180_000));
+        let sql = format!(
+            "CREATE TABLE public.room_bookings (
+                 room_id int NOT NULL,
+                 during daterange NOT NULL,
+                 PRIMARY KEY (room_id, during WITHOUT OVERLAPS)
+             );
+             CREATE TABLE public.booking_notes (
+                 room_id int,
+                 during daterange,
+                 note text,
+                 FOREIGN KEY (room_id, PERIOD during)
+                     REFERENCES public.room_bookings (room_id, PERIOD during)
+                     {action}
+             );"
+        );
+        let violations = engine.analyze(&sql, &mut state).unwrap();
+        assert!(
+            violations
+                .iter()
+                .any(|v| { v.rule_id == "chain-conflict" && v.reason.contains("PERIOD") }),
+            "CREATE TABLE PERIOD FK with {label} must emit chain-conflict: {violations:?}"
+        );
+
+        let mut alter_state = AnalysisState::new(synced_pg_cache(180_000));
+        let alter_sql = format!(
+            "CREATE TABLE public.room_bookings (
+                 room_id int NOT NULL,
+                 during daterange NOT NULL,
+                 PRIMARY KEY (room_id, during WITHOUT OVERLAPS)
+             );
+             CREATE TABLE public.booking_tags (room_id int, during daterange, tag text);
+             ALTER TABLE public.booking_tags
+                 ADD CONSTRAINT booking_tags_fk
+                 FOREIGN KEY (room_id, PERIOD during)
+                 REFERENCES public.room_bookings (room_id, PERIOD during)
+                 {action};"
+        );
+        let alter_violations = engine.analyze(&alter_sql, &mut alter_state).unwrap();
+        assert!(
+            alter_violations
+                .iter()
+                .any(|v| { v.rule_id == "chain-conflict" && v.reason.contains("PERIOD") }),
+            "ALTER TABLE PERIOD FK with {label} must emit chain-conflict: {alter_violations:?}"
+        );
+    }
+
+    for action in [
+        "ON DELETE NO ACTION",
+        "ON DELETE RESTRICT",
+        "ON UPDATE RESTRICT",
+    ] {
+        let mut state = AnalysisState::new(synced_pg_cache(180_000));
+        let sql = format!(
+            "CREATE TABLE public.room_bookings (
+                 room_id int NOT NULL,
+                 during daterange NOT NULL,
+                 PRIMARY KEY (room_id, during WITHOUT OVERLAPS)
+             );
+             CREATE TABLE public.booking_notes (
+                 room_id int,
+                 during daterange,
+                 note text,
+                 FOREIGN KEY (room_id, PERIOD during)
+                     REFERENCES public.room_bookings (room_id, PERIOD during)
+                     {action}
+             );"
+        );
+        let violations = engine.analyze(&sql, &mut state).unwrap();
+        assert!(
+            !violations.iter().any(|v| v.rule_id == "chain-conflict"),
+            "valid PERIOD FK with {action} must not emit chain-conflict: {violations:?}"
+        );
+    }
+}
+
+#[test]
 fn alter_typed_table_rejects_column_structure_changes() {
     let engine = setup_engine();
 

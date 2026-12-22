@@ -229,6 +229,7 @@ impl Resolver {
                 to_columns: foreign_key.to_columns.clone(),
                 on_delete_cascade: foreign_key.on_delete_cascade,
                 on_update_cascade: foreign_key.on_update_cascade,
+                unsupported_period_action: foreign_key.unsupported_period_action.clone(),
                 not_enforced: foreign_key.not_enforced,
                 has_enforced_clause: foreign_key.has_enforced_clause,
             })
@@ -400,6 +401,7 @@ impl Resolver {
                     has_enforced_clause,
                     on_delete_cascade,
                     on_update_cascade,
+                    unsupported_period_action,
                 } => {
                     let to_table = Self::resolve_relation_lookup_name(references, state);
                     AlterTableActionMutation::AddForeignKey {
@@ -412,6 +414,7 @@ impl Resolver {
                         has_enforced_clause: *has_enforced_clause,
                         on_delete_cascade: *on_delete_cascade,
                         on_update_cascade: *on_update_cascade,
+                        unsupported_period_action: unsupported_period_action.clone(),
                         inline_with_add_column: false,
                     }
                 }

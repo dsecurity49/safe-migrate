@@ -837,6 +837,7 @@ pub(crate) struct FkMutation {
     pub to_columns: Vec<String>,
     pub on_delete_cascade: bool,
     pub on_update_cascade: bool,
+    pub unsupported_period_action: Option<String>,
     pub not_enforced: bool,
     pub has_enforced_clause: bool,
 }
@@ -1309,6 +1310,7 @@ pub(crate) enum AlterTableActionMutation {
         has_enforced_clause: bool,
         on_delete_cascade: bool,
         on_update_cascade: bool,
+        unsupported_period_action: Option<String>,
         inline_with_add_column: bool,
     },
     AlterConstraint {

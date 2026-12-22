@@ -3172,9 +3172,15 @@ impl AnalysisState {
             to_table,
             from_columns,
             to_columns,
+            unsupported_period_action,
             ..
         } = &alter.action
         {
+            if let Some(action) = unsupported_period_action {
+                return Err(MutationResult::conflict(format!(
+                    "unsupported {action} action for foreign key constraint using PERIOD"
+                )));
+            }
             if from_columns.is_empty() {
                 return Err(MutationResult::conflict(format!(
                     "foreign key on relation '{}' has no source columns",

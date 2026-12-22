@@ -899,6 +899,7 @@ impl AstVisitor {
                             .unwrap_or_default(),
                         on_delete_cascade,
                         on_update_cascade,
+                        unsupported_period_action: None,
                         not_enforced,
                         has_enforced_clause,
                     })
@@ -947,6 +948,7 @@ impl AstVisitor {
                 || fkc
                     .constraint_options()
                     .any(|option| matches!(option, ast::ConstraintOption::Enforced(_)));
+            let unsupported_period_action = Self::foreign_key_unsupported_period_action(fkc);
             return Some(FkFact {
                 constraint_name,
                 references,
@@ -954,6 +956,7 @@ impl AstVisitor {
                 to_columns,
                 on_delete_cascade,
                 on_update_cascade,
+                unsupported_period_action,
                 not_enforced,
                 has_enforced_clause,
             });
@@ -969,6 +972,51 @@ impl AstVisitor {
             .filter_map(|column| column.syntax().first_token())
             .map(|token| Self::resolve_identifier_token(token.text()))
             .collect()
+    }
+
+    pub(super) fn foreign_key_unsupported_period_action(
+        constraint: &ast::ForeignKeyConstraint,
+    ) -> Option<String> {
+        let uses_period = constraint
+            .syntax()
+            .children()
+            .filter_map(ast::ForeignKeyColumnList::cast)
+            .any(|list| list.period_column().is_some());
+        if !uses_period {
+            return None;
+        }
+        // PG 18 rejects CASCADE / SET NULL / SET DEFAULT on PERIOD foreign keys
+        // (ERROR 0A000); only NO ACTION and RESTRICT are allowed.
+        for action in constraint.referential_actions() {
+            match action {
+                ast::ReferentialAction::OnDeleteAction(od)
+                    if matches!(
+                        od.ref_action(),
+                        Some(
+                            ast::RefAction::Cascade(_)
+                                | ast::RefAction::SetNullColumns(_)
+                                | ast::RefAction::SetDefaultColumns(_)
+                        )
+                    ) =>
+                {
+                    return Some("ON DELETE".to_string());
+                }
+                ast::ReferentialAction::OnUpdateAction(ou)
+                    if matches!(
+                        ou.ref_action(),
+                        Some(
+                            ast::RefAction::Cascade(_)
+                                | ast::RefAction::SetNullColumns(_)
+                                | ast::RefAction::SetDefaultColumns(_)
+                        )
+                    ) =>
+                {
+                    return Some("ON UPDATE".to_string());
+                }
+                _ => {}
+            }
+        }
+        None
     }
 
     pub(super) fn extract_foreign_key_column_lists(

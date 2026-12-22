@@ -1349,6 +1349,11 @@ impl AnalysisState {
             // retaining the relation identity.  Do not turn that absence into
             // a false column conflict; key/index eligibility is checked
             // separately and remains conservative.
+            if let Some(action) = &fk.unsupported_period_action {
+                return Err(MutationResult::conflict(format!(
+                    "unsupported {action} action for foreign key constraint using PERIOD"
+                )));
+            }
             let target_columns_known =
                 !self.baseline_relation_is_known(&fk.to_table) || !target_columns.is_empty();
             if target_columns_known

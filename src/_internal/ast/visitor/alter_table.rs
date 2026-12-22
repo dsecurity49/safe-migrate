@@ -273,6 +273,7 @@ impl AstVisitor {
                                         has_enforced_clause,
                                         on_delete_cascade,
                                         on_update_cascade,
+                                        unsupported_period_action: None,
                                     });
                                 }
                                 Constraint::CheckConstraint(cc) => {
@@ -1219,6 +1220,7 @@ impl AstVisitor {
                             if matches!(ou.ref_action(), Some(ast::RefAction::Cascade(_)))
                     )
                 });
+                let unsupported_period_action = Self::foreign_key_unsupported_period_action(&fkc);
                 Some(AlterTableActionFact::AddForeignKey {
                     constraint_name,
                     references,
@@ -1229,6 +1231,7 @@ impl AstVisitor {
                     has_enforced_clause,
                     on_delete_cascade,
                     on_update_cascade,
+                    unsupported_period_action,
                 })
             }
             ast::Constraint::CheckConstraint(cc) => {

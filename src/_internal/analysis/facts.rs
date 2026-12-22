@@ -1173,6 +1173,7 @@ pub(crate) struct FkFact {
     pub to_columns: Vec<String>,
     pub on_delete_cascade: bool,
     pub on_update_cascade: bool,
+    pub unsupported_period_action: Option<String>,
     pub not_enforced: bool,
     pub has_enforced_clause: bool,
 }
@@ -1319,6 +1320,7 @@ pub(crate) enum AlterTableActionFact {
         has_enforced_clause: bool,
         on_delete_cascade: bool,
         on_update_cascade: bool,
+        unsupported_period_action: Option<String>,
     },
     AlterConstraint {
         name: Option<String>,
