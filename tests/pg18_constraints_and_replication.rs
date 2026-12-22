@@ -1307,3 +1307,138 @@ fn sequence_duplicate_option_enum_label_length_and_role_connection_limit() {
         );
     }
 }
+
+#[test]
+fn publication_row_filter_subquery_and_invalid_publish_option() {
+    let engine = setup_engine();
+    let mut state = AnalysisState::new(synced_pg_cache(180_000));
+    engine
+        .analyze(
+            "CREATE TABLE public.orders (id bigint PRIMARY KEY, status text);
+             CREATE TABLE public.other (id bigint PRIMARY KEY);",
+            &mut state,
+        )
+        .unwrap();
+
+    for sql in [
+        // RL061
+        "CREATE PUBLICATION p_subq FOR TABLE public.orders WHERE (id IN (SELECT id FROM public.other));",
+        // RL063
+        "CREATE PUBLICATION p_bogus FOR TABLE public.orders WITH (publish = 'bogus');",
+        "CREATE PUBLICATION p_bad_param FOR TABLE public.orders WITH (nonexistent_param = true);",
+    ] {
+        let mut s = state.clone();
+        let v = engine.analyze(sql, &mut s).unwrap();
+        assert!(
+            v.iter().any(|x| x.rule_id == "chain-conflict"),
+            "expected chain-conflict for `{sql}`, got: {v:?}"
+        );
+    }
+
+    // Valid publication options succeed.
+    let v_ok = engine
+        .analyze(
+            "CREATE PUBLICATION p_ok FOR TABLE public.orders WHERE (status = 'open') WITH (publish = 'insert, update');",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        !v_ok.iter().any(|x| x.rule_id == "chain-conflict"),
+        "expected valid publication to succeed, got: {v_ok:?}"
+    );
+}
+
+#[test]
+fn copy_on_error_reject_limit_and_vacuum_options_validation() {
+    let engine = setup_engine();
+    let mut state = AnalysisState::new(synced_pg_cache(180_000));
+    engine
+        .analyze(
+            "CREATE TABLE public.items (id bigint, label text);",
+            &mut state,
+        )
+        .unwrap();
+
+    for sql in [
+        // DM046
+        "COPY public.items FROM STDIN WITH (ON_ERROR bogus);",
+        // DM047
+        "COPY public.items FROM STDIN WITH (ON_ERROR ignore, REJECT_LIMIT 0);",
+        // DM048
+        "COPY public.items FROM STDIN WITH (REJECT_LIMIT 5);",
+        // DM033
+        "VACUUM (ONLY_DATABASE_STATS) public.items;",
+        // DM034
+        "VACUUM (BOGUS_OPT) public.items;",
+        // DM035
+        "VACUUM public.no_such_table;",
+    ] {
+        let mut s = state.clone();
+        let v = engine.analyze(sql, &mut s).unwrap();
+        assert!(
+            v.iter().any(|x| x.rule_id == "chain-conflict"),
+            "expected chain-conflict for `{sql}`, got: {v:?}"
+        );
+    }
+
+    // Valid COPY ON_ERROR ignore + REJECT_LIMIT 10 and valid VACUUM succeed.
+    for sql in [
+        "COPY public.items FROM STDIN WITH (ON_ERROR ignore, REJECT_LIMIT 10);",
+        "VACUUM (ONLY_DATABASE_STATS);",
+        "VACUUM (ANALYZE) public.items;",
+    ] {
+        let mut s = state.clone();
+        let v = engine.analyze(sql, &mut s).unwrap();
+        assert!(
+            !v.iter().any(|x| x.rule_id == "chain-conflict"),
+            "expected success for `{sql}`, got: {v:?}"
+        );
+    }
+}
+
+#[test]
+fn comment_on_missing_constraint_function_matview_ext_drop_plpgsql_and_transform_type() {
+    let engine = setup_engine();
+    let mut state = AnalysisState::new(synced_pg_cache(180_000));
+    engine
+        .analyze(
+            "CREATE TABLE public.orders (id bigint PRIMARY KEY);
+             CREATE MATERIALIZED VIEW public.mv_orders AS SELECT id FROM public.orders;
+             CREATE FUNCTION public.real_fn(int) RETURNS int LANGUAGE sql AS $$ SELECT $1 $$;",
+            &mut state,
+        )
+        .unwrap();
+
+    for sql in [
+        // DM062
+        "COMMENT ON CONSTRAINT no_such_c ON public.orders IS 'hi';",
+        // DM064
+        "COMMENT ON FUNCTION public.no_such_fn(int) IS 'hi';",
+        // VW024
+        "ALTER MATERIALIZED VIEW public.mv_orders DEPENDS ON EXTENSION no_such_ext;",
+        // EX031
+        "DROP LANGUAGE plpgsql;",
+        // EX066
+        "CREATE TRANSFORM FOR public.no_such_type LANGUAGE sql (FROM SQL WITH FUNCTION public.real_fn(internal), TO SQL WITH FUNCTION public.real_fn(internal));",
+    ] {
+        let mut s = state.clone();
+        let v = engine.analyze(sql, &mut s).unwrap();
+        assert!(
+            v.iter().any(|x| x.rule_id == "chain-conflict"),
+            "expected chain-conflict for `{sql}`, got: {v:?}"
+        );
+    }
+
+    // Valid COMMENT ON existing constraint and function succeed.
+    for sql in [
+        "COMMENT ON CONSTRAINT orders_pkey ON public.orders IS 'pk';",
+        "COMMENT ON FUNCTION public.real_fn(int) IS 'ok';",
+    ] {
+        let mut s = state.clone();
+        let v = engine.analyze(sql, &mut s).unwrap();
+        assert!(
+            !v.iter().any(|x| x.rule_id == "chain-conflict"),
+            "expected success for `{sql}`, got: {v:?}"
+        );
+    }
+}

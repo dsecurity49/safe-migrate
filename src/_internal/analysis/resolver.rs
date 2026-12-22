@@ -480,6 +480,26 @@ impl Resolver {
             StatementFact::CommentOnType { ty } => {
                 mutations.push(Mutation::CommentOnType { ty: ty.clone() });
             }
+            StatementFact::CommentOnConstraint {
+                table,
+                domain,
+                constraint,
+            } => {
+                mutations.push(Mutation::CommentOnConstraint {
+                    table: table
+                        .as_ref()
+                        .map(|t| Self::resolve_relation_lookup_name(t, state)),
+                    domain: domain.clone(),
+                    constraint: constraint.clone(),
+                });
+            }
+            StatementFact::CommentOnFunction { name, arg_types } => {
+                mutations.push(Mutation::CommentOnFunction {
+                    name: Self::resolve_routine_namespace_name(name, state),
+                    explicit_schema: name.schema.is_some(),
+                    arg_types: arg_types.clone(),
+                });
+            }
             StatementFact::SchemaNeutralNoop => mutations.push(Mutation::NoStateChange {
                 reason: "metadata outside the modeled schema state",
             }),
@@ -998,12 +1018,29 @@ impl Resolver {
                 function: function.clone(),
             }),
             StatementFact::Execute => mutations.push(Mutation::Opaque(OpaqueMutation::Execute)),
-            StatementFact::Vacuum { relations, is_full } => {
+            StatementFact::Vacuum {
+                relations,
+                is_full,
+                only_database_stats,
+                invalid_option,
+            } => {
                 if relations.is_empty() {
-                    mutations.push(Self::resolve_vacuum(None, *is_full, state));
+                    mutations.push(Self::resolve_vacuum(
+                        None,
+                        *is_full,
+                        *only_database_stats,
+                        invalid_option.clone(),
+                        state,
+                    ));
                 } else {
                     for rel in relations {
-                        mutations.push(Self::resolve_vacuum(Some(rel), *is_full, state));
+                        mutations.push(Self::resolve_vacuum(
+                            Some(rel),
+                            *is_full,
+                            *only_database_stats,
+                            invalid_option.clone(),
+                            state,
+                        ));
                     }
                 }
             }
@@ -1162,6 +1199,8 @@ impl Resolver {
                         has_where: copy.has_where,
                         is_query: copy.is_query,
                         freeze: copy.freeze,
+                        on_error: copy.on_error.clone(),
+                        reject_limit: copy.reject_limit.clone(),
                     },
                 ));
             }

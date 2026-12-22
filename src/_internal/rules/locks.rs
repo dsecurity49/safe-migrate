@@ -409,6 +409,9 @@ fn lock_prediction_expected(mutation: &Mutation) -> bool {
         | Mutation::DropUserMapping(_)
         | Mutation::AlterForeignTable { .. }
         | Mutation::ImportForeignSchema(_)
+        | Mutation::CommentOnConstraint { .. }
+        | Mutation::CommentOnFunction { .. }
+        | Mutation::AlterMaterializedViewExtensionDependency { .. }
         | Mutation::Opaque(_) => false,
     }
 }
@@ -562,6 +565,7 @@ pub(crate) fn acquires_access_exclusive(
         Mutation::Vacuum {
             table_id,
             is_full: true,
+            ..
         } => table_id
             .as_ref()
             .is_none_or(|id| !target_is_session_private(pre_state, state, id)),
@@ -761,6 +765,7 @@ fn predict_locks(
         Mutation::Vacuum {
             table_id: Some(table),
             is_full: true,
+            ..
         } => vec![LockPrediction {
             object_kind: ObjectKind::Table,
             object_name: table.to_string(),

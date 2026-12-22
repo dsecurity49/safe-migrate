@@ -365,6 +365,92 @@ impl AnalysisState {
                 }
                 MutationResult::Applied
             }
+            Mutation::CommentOnConstraint {
+                table,
+                domain,
+                constraint,
+            } => {
+                if let Some(table_id) = table {
+                    match self.relation_lookup(table_id, |_| true) {
+                        ObjectLookup::Present => {
+                            if !self
+                                .local
+                                .constraints
+                                .contains_key(&(table_id.clone(), constraint.clone()))
+                                && (self.baseline_is_available()
+                                    || matches!(
+                                        self.local.relations.get(table_id),
+                                        Some(RelationOverlay::Present(rel)) if rel.generation > 0
+                                    ))
+                            {
+                                return MutationResult::conflict(format!(
+                                    "constraint \"{constraint}\" for table \"{table_id}\" does not exist"
+                                ));
+                            }
+                            MutationResult::Applied
+                        }
+                        ObjectLookup::AuthoritativelyAbsent | ObjectLookup::Tombstone => {
+                            MutationResult::conflict(format!(
+                                "relation '{table_id}' does not exist"
+                            ))
+                        }
+                        ObjectLookup::WrongKind | ObjectLookup::Unknown => MutationResult::Applied,
+                    }
+                } else if let Some(domain_ty) = domain {
+                    if self.database_default_tablespace.is_some()
+                        && !self.declared_type_resolves(domain_ty)
+                    {
+                        return MutationResult::conflict(format!(
+                            "type \"{domain_ty}\" does not exist"
+                        ));
+                    }
+                    MutationResult::Applied
+                } else {
+                    MutationResult::Applied
+                }
+            }
+            Mutation::CommentOnFunction {
+                name,
+                explicit_schema,
+                arg_types,
+            } => {
+                let is_builtin = (!*explicit_schema || name.schema == "pg_catalog")
+                    && crate::_internal::model::builtin_routine::is_builtin_pg_catalog_routine_for_version(
+                        &name.name,
+                        self.pg_version().num(),
+                    );
+                if is_builtin {
+                    return MutationResult::Applied;
+                }
+                let found = if let Some(args) = arg_types {
+                    let norm: Vec<String> = args
+                        .iter()
+                        .map(|a| {
+                            crate::_internal::analysis::resolver::Resolver::normalize_function_arg_type(
+                                a,
+                                self.builtin_types(),
+                            )
+                            .render()
+                        })
+                        .collect();
+                    let sig = ObjectId::new(
+                        name.schema.clone(),
+                        format!("{}({})", name.name, norm.join(",")),
+                    );
+                    matches!(
+                        self.local.functions.get(&sig),
+                        Some(crate::_internal::model::function::FunctionOverlay::Present(
+                            _
+                        ))
+                    )
+                } else {
+                    self.routine_overloads_under(name).next().is_some()
+                };
+                if !found && self.routine_catalog_authoritative_for_schema(&name.schema) {
+                    return MutationResult::conflict(format!("function {name} does not exist"));
+                }
+                MutationResult::Applied
+            }
             Mutation::NoStateChange { .. } => MutationResult::Applied,
             Mutation::ResetReloptions {
                 id,
@@ -468,6 +554,45 @@ impl AnalysisState {
             Mutation::AlterTriggerExtensionDependency(dep) => {
                 self.apply_alter_trigger_extension_dependency(dep)
             }
+            Mutation::AlterMaterializedViewExtensionDependency {
+                id,
+                extension,
+                is_no: _,
+            } => {
+                if let Err(result) = self.ensure_relation_target(
+                    id,
+                    |kind| {
+                        *kind == crate::_internal::model::relation::RelationKind::MaterializedView
+                    },
+                    format!("relation \"{id}\" does not exist"),
+                    format!("\"{id}\" is not a materialized view"),
+                ) {
+                    return result;
+                }
+                match self.local.extensions.get(extension) {
+                    Some(crate::_internal::model::extension::ExtensionOverlay::Present(_)) => {
+                        MutationResult::Applied
+                    }
+                    Some(crate::_internal::model::extension::ExtensionOverlay::Dropped) => {
+                        MutationResult::conflict(format!(
+                            "extension \"{extension}\" does not exist"
+                        ))
+                    }
+                    None if self.baseline_is_available()
+                        && self.baseline_has_coverage(
+                            crate::_internal::db::cache::CatalogFamily::Extensions,
+                        ) =>
+                    {
+                        MutationResult::conflict(format!(
+                            "extension \"{extension}\" does not exist"
+                        ))
+                    }
+                    None => {
+                        self.taint(EvidenceCode::UnknownObjectState, EvidenceScope::Chain);
+                        MutationResult::Applied
+                    }
+                }
+            }
             Mutation::CreateAccessMethod(cam) => self.apply_create_access_method(cam),
             Mutation::DropAccessMethod(dam) => self.apply_drop_access_method(dam),
             Mutation::CreateTablespace(cts) => self.apply_create_tablespace(cts),
@@ -534,7 +659,17 @@ impl AnalysisState {
             }
             Mutation::AlterDatabase(alter_database) => self.apply_alter_database(alter_database),
             Mutation::DropDatabase(drop_database) => self.apply_drop_database(drop_database),
-            Mutation::Vacuum { table_id, is_full } => self.apply_vacuum(table_id, *is_full),
+            Mutation::Vacuum {
+                table_id,
+                is_full,
+                only_database_stats,
+                invalid_option,
+            } => self.apply_vacuum(
+                table_id,
+                *is_full,
+                *only_database_stats,
+                invalid_option.as_deref(),
+            ),
             Mutation::Reindex {
                 target,
                 concurrently,

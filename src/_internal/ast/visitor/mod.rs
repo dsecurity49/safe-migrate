@@ -469,9 +469,54 @@ impl AstVisitor {
                             .collect()
                     })
                     .unwrap_or_default();
+                let mut only_database_stats = false;
+                let mut invalid_option: Option<String> = None;
+                if let Some(opt_list) = node.vacuum_option_list() {
+                    for opt in opt_list.vacuum_options() {
+                        let Some(name_node) = opt.vacuum_option_name() else {
+                            continue;
+                        };
+                        let opt_name = Self::resolve_identifier_token(
+                            name_node.syntax().text().to_string().trim(),
+                        );
+                        let low = opt_name.to_ascii_lowercase();
+                        let known = matches!(
+                            low.as_str(),
+                            "full"
+                                | "freeze"
+                                | "verbose"
+                                | "analyze"
+                                | "analyse"
+                                | "disable_page_skipping"
+                                | "skip_locked"
+                                | "index_cleanup"
+                                | "process_main"
+                                | "process_toast"
+                                | "truncate"
+                                | "parallel"
+                                | "skip_database_stats"
+                                | "only_database_stats"
+                                | "buffer_usage_limit"
+                        );
+                        if !known && invalid_option.is_none() {
+                            invalid_option = Some(opt_name);
+                        } else if low == "only_database_stats" {
+                            let is_false = opt.vacuum_option_value().is_some_and(|val| {
+                                let raw = val.syntax().text().to_string();
+                                let trimmed = raw.trim().trim_matches('\'').to_ascii_lowercase();
+                                matches!(trimmed.as_str(), "false" | "off" | "0" | "no" | "f" | "n")
+                            });
+                            if !is_false {
+                                only_database_stats = true;
+                            }
+                        }
+                    }
+                }
                 return Some(StatementFact::Vacuum {
                     relations,
                     is_full: node.is_full(),
+                    only_database_stats,
+                    invalid_option,
                 });
             }
             Stmt::Reindex(node) => return Self::extract_reindex_fact(node),
@@ -645,6 +690,47 @@ impl AstVisitor {
                             .unwrap_or_default();
                         if !ty.is_empty() {
                             return Some(StatementFact::CommentOnType { ty });
+                        }
+                        None
+                    }
+                    ast::CommentObject::ObjectConstraint(o) => {
+                        if let Some(c_ref) = o.constraint_name_ref() {
+                            let constraint = Self::resolve_identifier_token(
+                                c_ref.syntax().text().to_string().trim(),
+                            );
+                            let table = o
+                                .table_name_ref()
+                                .and_then(|t| t.path_ref())
+                                .and_then(|p| Self::path_ref_to_qualified_name(&p));
+                            let domain = o
+                                .domain_ref()
+                                .map(|d| d.syntax().text().to_string().trim().to_string())
+                                .filter(|s| !s.is_empty());
+                            if !constraint.is_empty() && (table.is_some() || domain.is_some()) {
+                                return Some(StatementFact::CommentOnConstraint {
+                                    table,
+                                    domain,
+                                    constraint,
+                                });
+                            }
+                        }
+                        None
+                    }
+                    ast::CommentObject::ObjectFunction(o) => {
+                        if let Some(sig) = o.function_sig()
+                            && let Some(path) = sig.function_name_ref().and_then(|r| r.path_ref())
+                            && let Some(name) = Self::path_ref_to_qualified_name(&path)
+                        {
+                            let arg_types = sig.param_list().map(|pl| {
+                                pl.params()
+                                    .filter_map(|p| {
+                                        p.func_type().map(|t| {
+                                            t.syntax().text().to_string().trim().to_string()
+                                        })
+                                    })
+                                    .collect::<Vec<_>>()
+                            });
+                            return Some(StatementFact::CommentOnFunction { name, arg_types });
                         }
                         None
                     }

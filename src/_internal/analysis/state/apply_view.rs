@@ -900,6 +900,14 @@ impl AnalysisState {
             let Some(clause) = routine.aggregate_only_clause else {
                 continue;
             };
+            if routine.name.inferred_schema
+                && self
+                    .aggregates()
+                    .signatures(&routine.name.name)
+                    .is_some_and(|sigs| !sigs.is_empty())
+            {
+                continue;
+            }
             if let Some(sig) = &routine.signature {
                 if let Some(FunctionOverlay::Present(func)) = self.local.functions.get(sig)
                     && func.routine_kind != RoutineKind::Aggregate

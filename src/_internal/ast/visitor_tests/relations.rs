@@ -648,7 +648,9 @@ fn test_vacuum_with_table() {
     let facts = parse_and_extract_statement(sql);
     assert!(facts.is_some());
     match facts.unwrap() {
-        StatementFact::Vacuum { relations, is_full } => {
+        StatementFact::Vacuum {
+            relations, is_full, ..
+        } => {
             assert!(is_full);
             assert_eq!(relations.len(), 1);
             let rel = &relations[0];

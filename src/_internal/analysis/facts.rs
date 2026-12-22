@@ -532,6 +532,15 @@ pub(crate) enum StatementFact {
     CommentOnType {
         ty: String,
     },
+    CommentOnConstraint {
+        table: Option<QualifiedName>,
+        domain: Option<String>,
+        constraint: String,
+    },
+    CommentOnFunction {
+        name: QualifiedName,
+        arg_types: Option<Vec<String>>,
+    },
     SchemaNeutralNoop,
     Reindex {
         target_kind: ReindexTargetKindFact,
@@ -541,6 +550,8 @@ pub(crate) enum StatementFact {
     Vacuum {
         relations: Vec<QualifiedName>,
         is_full: bool,
+        only_database_stats: bool,
+        invalid_option: Option<String>,
     },
     CreateFunction(CreateFunctionFact),
     AlterFunction(AlterFunctionFact),

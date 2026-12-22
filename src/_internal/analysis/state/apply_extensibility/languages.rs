@@ -108,6 +108,16 @@ impl AnalysisState {
         &mut self,
         fact: &DropLanguageFact,
     ) -> MutationResult {
+        if fact.name.eq_ignore_ascii_case("plpgsql")
+            && (matches!(
+                self.local.extensions.get("plpgsql"),
+                Some(crate::_internal::model::extension::ExtensionOverlay::Present(_))
+            ) || self.baseline_is_available())
+        {
+            return MutationResult::conflict(
+                "cannot drop language plpgsql because extension plpgsql requires it".to_string(),
+            );
+        }
         if !self.local.languages.contains_key(&fact.name) {
             if fact.if_exists {
                 return MutationResult::NoOp;
@@ -119,6 +129,25 @@ impl AnalysisState {
                 ));
             }
             return self.unresolved(EvidenceCode::UnknownObjectState);
+        }
+        let dep_functions: Vec<ObjectId> = self
+            .local
+            .functions
+            .iter()
+            .filter_map(|(id, overlay)| match overlay {
+                crate::_internal::model::function::FunctionOverlay::Present(func)
+                    if func.language.eq_ignore_ascii_case(&fact.name) =>
+                {
+                    Some(id.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        if !dep_functions.is_empty() && !fact.cascade {
+            return MutationResult::conflict(format!(
+                "cannot drop language \"{}\" because function {} depends on it; use CASCADE",
+                fact.name, dep_functions[0]
+            ));
         }
         let dep_transforms: Vec<(ObjectId, String)> = self
             .local
@@ -156,6 +185,13 @@ impl AnalysisState {
                 "language \"{}\" does not exist",
                 fact.language
             ));
+        }
+        if (self.database_default_tablespace.is_some()
+            || (self.baseline_is_available()
+                && self.baseline_has_coverage(crate::_internal::db::cache::CatalogFamily::Types)))
+            && !self.declared_type_resolves(&fact.type_name)
+        {
+            return MutationResult::conflict(format!("type \"{}\" does not exist", fact.type_name));
         }
         let type_id = self.resolve_extensibility_type_id(&fact.type_name);
         let key = (type_id.clone(), fact.language.clone());

@@ -141,6 +141,8 @@ pub(crate) struct CopyFact {
     pub has_where: bool,
     pub is_query: bool,
     pub freeze: bool,
+    pub on_error: Option<String>,
+    pub reject_limit: Option<String>,
     pub query_stmt: Vec<super::StatementFact>,
 }
 

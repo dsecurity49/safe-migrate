@@ -1865,13 +1865,31 @@ impl AnalysisState {
 
     pub(in crate::_internal::analysis::state) fn apply_vacuum(
         &mut self,
-        _table_id: &Option<ObjectId>,
-        _is_full: bool,
+        table_id: &Option<ObjectId>,
+        is_full: bool,
+        only_database_stats: bool,
+        invalid_option: Option<&str>,
     ) -> MutationResult {
         if self.in_transaction() {
             return MutationResult::conflict(
                 "VACUUM cannot run inside a transaction block".to_string(),
             );
+        }
+        if let Some(opt) = invalid_option {
+            return MutationResult::conflict(format!("unrecognized VACUUM option \"{opt}\""));
+        }
+        if only_database_stats && table_id.is_some() {
+            return MutationResult::conflict(
+                "ONLY_DATABASE_STATS cannot be specified with a list of tables".to_string(),
+            );
+        }
+        if !is_full && let Some(id) = table_id {
+            match self.relation_lookup(id, |_| true) {
+                ObjectLookup::AuthoritativelyAbsent | ObjectLookup::Tombstone => {
+                    return MutationResult::conflict(format!("relation \"{id}\" does not exist"));
+                }
+                _ => {}
+            }
         }
         // VACUUM changes physical visibility/storage state and may refresh
         // planner statistics, neither of which is represented in the

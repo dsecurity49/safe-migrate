@@ -181,7 +181,7 @@ mod reversibility_tests {
 
         assert_eq!(
             irreversible_tiers(&v),
-            vec![ViolationTier::Tier1, ViolationTier::Tier1],
+            vec![ViolationTier::Tier1],
             "savepoint rollback must not turn a pre-existing column into a transaction-created one: {v:?}"
         );
     }
@@ -202,7 +202,7 @@ mod reversibility_tests {
 
         assert_eq!(
             irreversible_tiers(&v),
-            vec![ViolationTier::Tier3, ViolationTier::Tier3],
+            vec![ViolationTier::Tier3],
             "savepoint rollback restores the transaction-created provenance: {v:?}"
         );
     }
@@ -336,7 +336,7 @@ mod reversibility_tests {
 
         assert_eq!(
             irreversible_tiers(&v),
-            vec![ViolationTier::Tier3, ViolationTier::Tier3],
+            vec![ViolationTier::Tier3],
             "rolling back a table rename must preserve the added column's provenance: {v:?}"
         );
     }

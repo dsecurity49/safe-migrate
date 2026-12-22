@@ -317,6 +317,7 @@ impl Rule for VacuumFullRule {
             Mutation::Vacuum {
                 is_full: true,
                 table_id,
+                ..
             } => Some((
                 table_id,
                 "VACUUM FULL rewrites the entire table",

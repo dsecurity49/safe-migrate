@@ -525,6 +525,7 @@ pub(crate) fn for_mutation(
         Mutation::Vacuum {
             is_full: true,
             table_id: Some(id),
+            ..
         }
         | Mutation::Cluster(crate::_internal::analysis::mutations::ClusterMutation {
             table: Some(id),
@@ -779,7 +780,10 @@ pub(crate) fn for_mutation(
         | Mutation::CreateUserMapping(_)
         | Mutation::AlterUserMapping(_)
         | Mutation::DropUserMapping(_)
-        | Mutation::ImportForeignSchema(_) => {}
+        | Mutation::ImportForeignSchema(_)
+        | Mutation::CommentOnConstraint { .. }
+        | Mutation::CommentOnFunction { .. }
+        | Mutation::AlterMaterializedViewExtensionDependency { .. } => {}
     }
 
     reads

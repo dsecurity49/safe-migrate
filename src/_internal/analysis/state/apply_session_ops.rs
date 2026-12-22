@@ -16,6 +16,44 @@ use std::collections::HashSet;
 
 impl AnalysisState {
     pub(super) fn apply_copy(&mut self, copy: &CopyMutation) -> MutationResult {
+        if let Some(on_error) = &copy.on_error {
+            if !copy.is_from {
+                return MutationResult::conflict(
+                    "COPY ON_ERROR cannot be used with COPY TO".to_string(),
+                );
+            }
+            if !matches!(on_error.to_ascii_lowercase().as_str(), "stop" | "ignore") {
+                return MutationResult::conflict(format!(
+                    "COPY ON_ERROR \"{on_error}\" not recognized"
+                ));
+            }
+        }
+        if let Some(reject_limit) = &copy.reject_limit {
+            if !copy.is_from {
+                return MutationResult::conflict(
+                    "COPY REJECT_LIMIT cannot be used with COPY TO".to_string(),
+                );
+            }
+            let on_error_is_ignore = copy
+                .on_error
+                .as_deref()
+                .is_some_and(|v| v.eq_ignore_ascii_case("ignore"));
+            if !on_error_is_ignore {
+                return MutationResult::conflict(
+                    "COPY REJECT_LIMIT requires ON_ERROR to be set to IGNORE".to_string(),
+                );
+            }
+            let valid_limit = reject_limit
+                .trim()
+                .parse::<i64>()
+                .ok()
+                .is_some_and(|n| n > 0);
+            if !valid_limit {
+                return MutationResult::conflict(format!(
+                    "REJECT_LIMIT ({reject_limit}) must be greater than zero"
+                ));
+            }
+        }
         if copy.is_query {
             if copy.is_from {
                 return MutationResult::conflict("COPY FROM cannot have a query".to_string());

@@ -155,6 +155,16 @@ pub(crate) enum Mutation {
     CommentOnType {
         ty: String,
     },
+    CommentOnConstraint {
+        table: Option<ObjectId>,
+        domain: Option<String>,
+        constraint: String,
+    },
+    CommentOnFunction {
+        name: ObjectId,
+        explicit_schema: bool,
+        arg_types: Option<Vec<String>>,
+    },
     NoStateChange {
         reason: &'static str,
     },
@@ -235,6 +245,11 @@ pub(crate) enum Mutation {
     ReassignOwned(ReassignOwnedMutation),
     DropOwned(DropOwnedMutation),
     AlterTriggerExtensionDependency(AlterTriggerExtensionDependencyMutation),
+    AlterMaterializedViewExtensionDependency {
+        id: ObjectId,
+        extension: String,
+        is_no: bool,
+    },
     CreateAccessMethod(CreateAccessMethodMutation),
     DropAccessMethod(DropAccessMethodMutation),
     CreateTablespace(CreateTablespaceMutation),
@@ -258,6 +273,8 @@ pub(crate) enum Mutation {
     Vacuum {
         table_id: Option<ObjectId>,
         is_full: bool,
+        only_database_stats: bool,
+        invalid_option: Option<String>,
     },
     Dml(DmlMutation),
     CreateLanguage(crate::_internal::analysis::facts::CreateLanguageFact),
@@ -1657,6 +1674,8 @@ pub(crate) struct CopyMutation {
     pub has_where: bool,
     pub is_query: bool,
     pub freeze: bool,
+    pub on_error: Option<String>,
+    pub reject_limit: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -93,6 +93,9 @@ impl AnalysisState {
             .local
             .current_role_known
             .then(|| self.local.current_role.clone());
+        if let Err(conflict) = self.validate_publication_params(&p.params) {
+            return conflict;
+        }
         self.local.publications.insert(
             p.name.clone(),
             crate::_internal::model::replication::PublicationOverlay::Present(
@@ -135,6 +138,79 @@ impl AnalysisState {
     /// the same defaults: `publish` (all four operations by default, kept in
     /// canonical order), `publish_via_partition_root` (default false), and,
     /// on PostgreSQL 18+, `publish_generated_columns` (default none).
+    fn validate_publication_params(
+        &self,
+        params: &[crate::_internal::analysis::facts::AttributeFact],
+    ) -> Result<(), MutationResult> {
+        for param in params {
+            let name = param.name.to_ascii_lowercase();
+            match name.as_str() {
+                "publish" => {
+                    let raw = param.value.as_deref().unwrap_or("");
+                    for part in raw.split(',') {
+                        let tok = part.trim();
+                        if tok.is_empty() {
+                            continue;
+                        }
+                        if !matches!(
+                            tok.to_ascii_lowercase().as_str(),
+                            "insert" | "update" | "delete" | "truncate"
+                        ) {
+                            return Err(MutationResult::conflict(format!(
+                                "unrecognized \"publish\" value: \"{tok}\""
+                            )));
+                        }
+                    }
+                }
+                "publish_via_partition_root" => {
+                    if let Some(raw) = param.value.as_deref() {
+                        let low = raw.trim().to_ascii_lowercase();
+                        if !matches!(
+                            low.as_str(),
+                            "true"
+                                | "false"
+                                | "on"
+                                | "off"
+                                | "yes"
+                                | "no"
+                                | "1"
+                                | "0"
+                                | "t"
+                                | "f"
+                                | "y"
+                                | "n"
+                        ) {
+                            return Err(MutationResult::conflict(format!(
+                                "publish_via_partition_root requires a Boolean value, got \"{raw}\""
+                            )));
+                        }
+                    }
+                }
+                "publish_generated_columns" => {
+                    if self.pg_version().conservative_num() < 180_000 {
+                        return Err(MutationResult::conflict(
+                            "unrecognized publication parameter \"publish_generated_columns\""
+                                .to_string(),
+                        ));
+                    }
+                    let raw = param.value.as_deref().unwrap_or("");
+                    if !matches!(raw.trim().to_ascii_lowercase().as_str(), "none" | "stored") {
+                        return Err(MutationResult::conflict(format!(
+                            "unrecognized value for publication parameter \"publish_generated_columns\": \"{raw}\""
+                        )));
+                    }
+                }
+                _ => {
+                    return Err(MutationResult::conflict(format!(
+                        "unrecognized publication parameter \"{}\"",
+                        param.name
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn effective_publication_params(
         &self,
         explicit: &[crate::_internal::analysis::facts::AttributeFact],
@@ -388,6 +464,9 @@ impl AnalysisState {
                     Some(crate::_internal::analysis::facts::PublicationScope::Explicit(objects));
             }
             AlterPublicationActionFact::SetOptions(options) => {
+                if let Err(conflict) = self.validate_publication_params(options) {
+                    return conflict;
+                }
                 let mut explicit = Vec::new();
                 if let Some(crate::_internal::model::replication::PublicationOverlay::Present(
                     publication,
@@ -1361,6 +1440,16 @@ impl AnalysisState {
                         expr,
                     )) = row_filter
                     {
+                        if matches!(
+                            expr,
+                            crate::_internal::analysis::expr_ir::ExprIr::Sentinel(s)
+                                if s.contains("subquery")
+                        ) {
+                            return Err(
+                                "invalid publication WHERE expression: subquery is not allowed"
+                                    .to_string(),
+                            );
+                        }
                         if expr.calls_non_immutable_builtin() {
                             return Err(
                                 "invalid publication WHERE expression: functions in publication WHERE expressions must be built-in immutable functions"

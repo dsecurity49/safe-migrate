@@ -1159,9 +1159,9 @@ fn create_aggregate_records_ordered_set_metadata() {
     engine
         .analyze(
             "CREATE AGGREGATE public.pctl(double precision ORDER BY double precision) (
-                    SFUNC = int8pl,
+                    SFUNC = float8pl,
                     STYPE = double precision,
-                    FINALFUNC = int8pl
+                    FINALFUNC = float8pl
                 );",
             &mut state,
         )

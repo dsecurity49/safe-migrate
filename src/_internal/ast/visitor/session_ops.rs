@@ -69,6 +69,8 @@ impl AstVisitor {
             Self::first_non_trivia_ident(opt.syntax())
                 .is_some_and(|ident| ident.eq_ignore_ascii_case("freeze"))
         });
+        let mut on_error: Option<String> = None;
+        let mut reject_limit: Option<String> = None;
         if let Some(opts) = copy.copy_option_list() {
             for opt in opts.copy_options() {
                 let Some(key) = opt
@@ -77,15 +79,27 @@ impl AstVisitor {
                 else {
                     continue;
                 };
-                if !key.eq_ignore_ascii_case("freeze") {
-                    continue;
-                }
-                let is_false = opt.copy_option_value().is_some_and(|val| {
-                    let raw = val.syntax().text().to_string();
-                    let trimmed = raw.trim().trim_matches('\'').to_ascii_lowercase();
-                    matches!(trimmed.as_str(), "false" | "off" | "0" | "no" | "f" | "n")
+                let val_str = opt.copy_option_value().map(|val| {
+                    val.syntax()
+                        .text()
+                        .to_string()
+                        .trim()
+                        .trim_matches('\'')
+                        .to_string()
                 });
-                freeze = !is_false;
+                if key.eq_ignore_ascii_case("freeze") {
+                    let is_false = val_str.as_deref().is_some_and(|trimmed| {
+                        matches!(
+                            trimmed.to_ascii_lowercase().as_str(),
+                            "false" | "off" | "0" | "no" | "f" | "n"
+                        )
+                    });
+                    freeze = !is_false;
+                } else if key.eq_ignore_ascii_case("on_error") {
+                    on_error = Some(val_str.unwrap_or_default());
+                } else if key.eq_ignore_ascii_case("reject_limit") {
+                    reject_limit = Some(val_str.unwrap_or_default());
+                }
             }
         }
         let query_stmt = copy
@@ -101,6 +115,8 @@ impl AstVisitor {
             has_where,
             is_query,
             freeze,
+            on_error,
+            reject_limit,
             query_stmt,
         }))
     }
