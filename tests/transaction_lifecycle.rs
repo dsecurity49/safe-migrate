@@ -1383,4 +1383,117 @@ SELECT FROM;",
             "GRANT role WITH ADMIN OPTION must fire Tier2 overbroad-grant: {violations:#?}"
         );
     }
+
+    #[test]
+    fn set_local_check_function_bodies_off_suppresses_body_validation() {
+        let engine = setup_engine();
+        let mut state = AnalysisState::new(synced_cache());
+        let violations = engine
+            .analyze(
+                "SET LOCAL check_function_bodies = off;
+                 CREATE FUNCTION public.lazy_fn() RETURNS int LANGUAGE sql AS $$ SELECT ghost FROM no_such_tbl $$;",
+                &mut state,
+            )
+            .unwrap();
+        assert!(
+            !violations.iter().any(|v| v.rule_id == "chain-conflict"),
+            "SET LOCAL check_function_bodies = off must not falsely halt on lazy SQL body: {violations:#?}"
+        );
+    }
+
+    #[test]
+    fn rollback_to_savepoint_prunes_rolled_back_irreversible_migration() {
+        let engine = setup_engine();
+        let mut state = AnalysisState::new(synced_cache());
+        engine
+            .analyze(
+                "CREATE TABLE public.tiny_lookup (code text, label text);",
+                &mut state,
+            )
+            .unwrap();
+        let violations = engine
+            .analyze(
+                "BEGIN;
+                 SAVEPOINT s1;
+                 ALTER TABLE public.tiny_lookup DROP COLUMN label;
+                 ROLLBACK TO SAVEPOINT s1;
+                 CREATE INDEX idx_sp_lbl ON public.tiny_lookup (label);
+                 COMMIT;",
+                &mut state,
+            )
+            .unwrap();
+        assert!(
+            !violations
+                .iter()
+                .any(|v| v.rule_id == "irreversible-migration"),
+            "rolled-back DROP COLUMN inside SAVEPOINT must not emit irreversible-migration: {violations:#?}"
+        );
+    }
+
+    #[test]
+    fn do_block_create_index_concurrently_emits_concurrent_in_transaction() {
+        let engine = setup_engine();
+        let mut state = AnalysisState::new(synced_cache());
+        engine
+            .analyze(
+                "CREATE TABLE public.orders (id int, created_at timestamptz);",
+                &mut state,
+            )
+            .unwrap();
+        let violations = engine
+            .analyze(
+                "DO $$ BEGIN CREATE INDEX CONCURRENTLY idx_do_c ON public.orders (created_at); END $$;",
+                &mut state,
+            )
+            .unwrap();
+        assert!(
+            violations
+                .iter()
+                .any(|v| v.rule_id == "concurrent-in-transaction" && v.tier == ViolationTier::Tier1),
+            "CREATE INDEX CONCURRENTLY inside DO block must emit concurrent-in-transaction:Tier1: {violations:#?}"
+        );
+    }
+
+    #[test]
+    fn add_column_nextval_default_blocks_drop_sequence_without_cascade() {
+        let engine = setup_engine();
+        let mut state = AnalysisState::new(synced_cache());
+        engine
+            .analyze("CREATE TABLE public.tiny_lookup (code text);", &mut state)
+            .unwrap();
+        let violations = engine
+            .analyze(
+                "CREATE SEQUENCE public.ch_seq;
+                 ALTER TABLE public.tiny_lookup ADD COLUMN seq_n bigint DEFAULT nextval('public.ch_seq');
+                 DROP SEQUENCE public.ch_seq;",
+                &mut state,
+            )
+            .unwrap();
+        assert!(
+            violations
+                .iter()
+                .any(|v| v.rule_id == "chain-conflict" && v.tier == ViolationTier::Tier1),
+            "DROP SEQUENCE referenced by ADD COLUMN nextval() default must emit chain-conflict: {violations:#?}"
+        );
+    }
+
+    #[test]
+    fn set_role_after_drop_role_conflicts_without_complete_role_catalog() {
+        let engine = setup_engine();
+        let mut state = AnalysisState::new(synced_cache());
+        let violations = engine
+            .analyze(
+                "CREATE ROLE ch_r2;
+                 DROP ROLE ch_r2;
+                 SET ROLE ch_r2;",
+                &mut state,
+            )
+            .unwrap();
+        assert!(
+            violations
+                .iter()
+                .any(|v| v.rule_id == "chain-conflict" && v.reason.contains("ch_r2")),
+            "SET ROLE targeting a locally dropped role must emit chain-conflict: {violations:#?}"
+        );
+    }
 }

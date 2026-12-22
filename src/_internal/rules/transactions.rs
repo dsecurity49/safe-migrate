@@ -56,7 +56,8 @@ impl Rule for ConcurrentInsideTransactionRule {
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
         let mut violations = Vec::new();
 
-        if context.state().in_transaction() {
+        if context.state().in_transaction() || context.result().is_concurrent_transaction_conflict()
+        {
             match context.mutation() {
                 Mutation::CreateIndex(c) if c.concurrently => {
                     violations.push(Violation { source_range: None,

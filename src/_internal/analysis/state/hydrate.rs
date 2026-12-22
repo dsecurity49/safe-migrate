@@ -1150,6 +1150,44 @@ impl AnalysisState {
         }
     }
 
+    /// Records `ColumnDefaultOnSequence` edges for `nextval(...)` calls inside a column's `DEFAULT` expression.
+    pub(super) fn record_column_default_sequence_deps(
+        &mut self,
+        table_id: &ObjectId,
+        column: &str,
+        default_expr: &crate::_internal::analysis::expr_ir::ExprIr,
+    ) {
+        if !Self::expression_contains_nextval(default_expr) {
+            return;
+        }
+        let matching_sequences = self
+            .local
+            .sequences
+            .iter()
+            .filter_map(|(id, overlay)| {
+                matches!(
+                    overlay,
+                    crate::_internal::model::sequence::SequenceOverlay::Present(_)
+                )
+                .then_some(id.clone())
+            })
+            .filter(|id| Self::expression_references_sequence(default_expr, id))
+            .collect::<Vec<_>>();
+        match matching_sequences.as_slice() {
+            [sequence] => self.local.graph.add_edge(DependencyEdge::new(
+                table_id.clone(),
+                sequence.clone(),
+                DependencyKind::ColumnDefaultOnSequence {
+                    column: column.to_string(),
+                },
+            )),
+            _ => self.taint(
+                EvidenceCode::CatalogCoverageIncomplete,
+                EvidenceScope::Chain,
+            ),
+        }
+    }
+
     /// Records `ColumnDefaultOnRoutine` edges for routine calls inside a column's `DEFAULT` expression.
     pub(super) fn record_column_default_routine_deps(
         &mut self,

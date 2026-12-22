@@ -2819,13 +2819,23 @@ impl AnalysisState {
         for column in &create.columns {
             if let Some(ref default_expr) = column.default {
                 let raw_routines = default_expr.extract_routine_refs();
-                if !raw_routines.is_empty() {
+                let has_nextval = Self::expression_contains_nextval(default_expr);
+                if !raw_routines.is_empty() || has_nextval {
                     self.snapshot_graph_full();
-                    self.record_column_default_routine_deps(
-                        &create.id,
-                        &column.name,
-                        &raw_routines,
-                    );
+                    if !raw_routines.is_empty() {
+                        self.record_column_default_routine_deps(
+                            &create.id,
+                            &column.name,
+                            &raw_routines,
+                        );
+                    }
+                    if has_nextval {
+                        self.record_column_default_sequence_deps(
+                            &create.id,
+                            &column.name,
+                            default_expr,
+                        );
+                    }
                 }
             }
         }

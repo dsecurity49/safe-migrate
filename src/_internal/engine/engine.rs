@@ -513,6 +513,7 @@ impl SafeMigrateEngine {
 
         let mut all_violations = Vec::new();
         let mut warned_keys = HashSet::new();
+        let mut tx_violation_marks: Vec<(Option<String>, usize)> = Vec::new();
         let mut pre_state = PreState::default();
 
         let mut file_ignores = HashMap::new();
@@ -678,6 +679,7 @@ impl SafeMigrateEngine {
             // ignoring it would claim exact confidence for later SQL.
             let mut statement_violations = Vec::new();
             let mut statement_warned_keys = HashSet::new();
+            let mut stmt_tx_events: Vec<(u8, Option<String>)> = Vec::new();
             let mut fallback_source_range: Option<squawk_rowan::TextRange> = None;
             // Syntax-level PostgreSQL version gates for options not carried in typed mutations.
             let syntax_version_conflict: Option<String> = state.pg_version().num().and_then(|ver| {
@@ -1252,6 +1254,23 @@ impl SafeMigrateEngine {
                 }
                 state.capture_pre_state_into(&mut pre_state, &reads);
                 let result = state.apply(&mutation, pre_cascade.as_ref());
+                if result == crate::_internal::analysis::state::MutationResult::Applied {
+                    match &mutation {
+                        Mutation::BeginTransaction => stmt_tx_events.push((0, None)),
+                        Mutation::Savepoint(sp) => stmt_tx_events.push((1, Some(sp.name.clone()))),
+                        Mutation::ReleaseSavepoint(rel) => {
+                            stmt_tx_events.push((2, Some(rel.name.clone())))
+                        }
+                        Mutation::CommitTransaction => stmt_tx_events.push((3, None)),
+                        Mutation::CommitAndChain => stmt_tx_events.push((4, None)),
+                        Mutation::RollbackToSavepoint(rb) => {
+                            stmt_tx_events.push((5, Some(rb.name.clone())))
+                        }
+                        Mutation::RollbackTransaction => stmt_tx_events.push((6, None)),
+                        Mutation::RollbackAndChain => stmt_tx_events.push((7, None)),
+                        _ => {}
+                    }
+                }
                 if !matches!(mutation, Mutation::CheckTimeouts { .. })
                     // PostgreSQL acquires the ALTER TABLE lock before evaluating IF [NOT] EXISTS
                     // subcommands on an existing table, but skips absent ALTER TABLE IF EXISTS targets.
@@ -1624,6 +1643,78 @@ impl SafeMigrateEngine {
 
             warned_keys.extend(statement_warned_keys);
             all_violations.extend(statement_violations);
+            if !statement_failed {
+                for (kind, sp_name) in stmt_tx_events {
+                    match kind {
+                        0 => tx_violation_marks.push((None, all_violations.len())),
+                        1 => tx_violation_marks.push((sp_name, all_violations.len())),
+                        2 => {
+                            if let Some(pos) = tx_violation_marks
+                                .iter()
+                                .rposition(|(sp, _)| sp.as_deref() == sp_name.as_deref())
+                            {
+                                tx_violation_marks.truncate(pos);
+                            }
+                        }
+                        3 => tx_violation_marks.clear(),
+                        4 => {
+                            tx_violation_marks.clear();
+                            tx_violation_marks.push((None, all_violations.len()));
+                        }
+                        5 => {
+                            if let Some(pos) = tx_violation_marks
+                                .iter()
+                                .rposition(|(sp, _)| sp.as_deref() == sp_name.as_deref())
+                            {
+                                let mark = tx_violation_marks[pos].1;
+                                tx_violation_marks.truncate(pos + 1);
+                                let mut idx = 0;
+                                all_violations.retain(|v| {
+                                    let keep = idx < mark
+                                        || !matches!(
+                                            v.rule_id,
+                                            "irreversible-migration"
+                                                | "destructive-object-drop"
+                                                | "destructive-cascade"
+                                        );
+                                    if !keep && let Some(key) = &v.dedup_key {
+                                        warned_keys.remove(key);
+                                    }
+                                    idx += 1;
+                                    keep
+                                });
+                            }
+                        }
+                        6 | 7 => {
+                            if let Some(pos) =
+                                tx_violation_marks.iter().rposition(|(sp, _)| sp.is_none())
+                            {
+                                let mark = tx_violation_marks[pos].1;
+                                tx_violation_marks.truncate(pos);
+                                let mut idx = 0;
+                                all_violations.retain(|v| {
+                                    let keep = idx < mark
+                                        || !matches!(
+                                            v.rule_id,
+                                            "irreversible-migration"
+                                                | "destructive-object-drop"
+                                                | "destructive-cascade"
+                                        );
+                                    if !keep && let Some(key) = &v.dedup_key {
+                                        warned_keys.remove(key);
+                                    }
+                                    idx += 1;
+                                    keep
+                                });
+                            }
+                            if kind == 7 {
+                                tx_violation_marks.push((None, all_violations.len()));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
         }
 
         if !self.config.allow_inline_suppressions && !file_ignores.is_empty() {

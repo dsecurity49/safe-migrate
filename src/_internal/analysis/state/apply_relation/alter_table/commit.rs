@@ -1866,9 +1866,15 @@ impl AnalysisState {
         } = &alter.action
         {
             let raw_routines = default_expr.extract_routine_refs();
-            if !raw_routines.is_empty() {
+            let has_nextval = Self::expression_contains_nextval(default_expr);
+            if !raw_routines.is_empty() || has_nextval {
                 self.snapshot_graph_full();
-                self.record_column_default_routine_deps(&alter.id, name, &raw_routines);
+                if !raw_routines.is_empty() {
+                    self.record_column_default_routine_deps(&alter.id, name, &raw_routines);
+                }
+                if has_nextval {
+                    self.record_column_default_sequence_deps(&alter.id, name, default_expr);
+                }
             }
         }
         if let AlterTableActionMutation::SetDefault { column, default } = &alter.action {
@@ -1889,32 +1895,7 @@ impl AnalysisState {
                 self.record_column_default_routine_deps(&alter.id, column, &raw_routines);
             }
             if let Some(default) = default {
-                let matching_sequences = self
-                    .local
-                    .sequences
-                    .iter()
-                    .filter_map(|(id, overlay)| {
-                        matches!(overlay, SequenceOverlay::Present(_)).then_some(id.clone())
-                    })
-                    .filter(|id| Self::expression_references_sequence(default, id))
-                    .collect::<Vec<_>>();
-                match matching_sequences.as_slice() {
-                    [sequence] => self.local.graph.add_edge(DependencyEdge::new(
-                        alter.id.clone(),
-                        sequence.clone(),
-                        DependencyKind::ColumnDefaultOnSequence {
-                            column: column.clone(),
-                        },
-                    )),
-                    [] if Self::expression_contains_nextval(default) => self.taint(
-                        EvidenceCode::CatalogCoverageIncomplete,
-                        EvidenceScope::Chain,
-                    ),
-                    _ => self.taint(
-                        EvidenceCode::CatalogCoverageIncomplete,
-                        EvidenceScope::Chain,
-                    ),
-                }
+                self.record_column_default_sequence_deps(&alter.id, column, default);
             }
         }
         // Phase 4: Refresh `ColumnGeneratedFrom` edges when a generated column expression is updated or dropped.

@@ -131,6 +131,12 @@ impl AnalysisState {
     }
 
     pub(super) fn can_set_role_to(&self, target: &str) -> Option<bool> {
+        if matches!(
+            self.local.roles.get(&ObjectId::new("", target)),
+            Some(crate::_internal::model::role::RoleOverlay::Dropped)
+        ) {
+            return Some(false);
+        }
         if !self.local.roles_known || !self.local.session_role_known {
             return None;
         }
@@ -402,6 +408,12 @@ impl AnalysisState {
     }
 
     pub(super) fn can_set_session_authorization_to(&self, target: &str) -> Option<bool> {
+        if matches!(
+            self.local.roles.get(&ObjectId::new("", target)),
+            Some(crate::_internal::model::role::RoleOverlay::Dropped)
+        ) {
+            return Some(false);
+        }
         if !self.local.roles_known || !self.local.authenticated_role_known {
             return None;
         }
