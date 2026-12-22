@@ -1,7 +1,7 @@
 # CLI and Report Contract
 
-Technical reference for safe-migrate v0.16.0: CLI flags, `safe-migrate.toml`,
-exit codes, JSON v3 schemas, Cache V13 (`SMCACHE13`), precision boundaries, and
+Technical reference for safe-migrate v0.17.0: CLI flags, `safe-migrate.toml`,
+exit codes, JSON v3 schemas, Cache V14 (`SMCACHE14`), precision boundaries, and
 the Rust library API. In JSON reports and GitHub Action inputs, the synced
 **schema cache** is referred to as `baseline`.
 
@@ -45,7 +45,7 @@ Global flag: `--no-color` disables ANSI color output.
 | `default_rows` | `10000` | Fallback row estimate when table stats are missing. |
 | `toast_width_threshold_bytes` | `2048` | Average row width threshold for TOAST rewrite escalation. |
 | `stale_stats_days` | `7` | Days before a cache is marked `"stale"`. |
-| `auto_sync` | `false` | Refresh cache before linting; falls back to existing V13 cache (`auto_sync: "failed"`) or no cache (`Tainted`) on error. |
+| `auto_sync` | `false` | Refresh cache before linting; falls back to existing V14 cache (`auto_sync: "failed"`) or no cache (`Tainted`) on error. |
 | `cache_encryption` | `false` | Require encrypted caches (`SMENC001`) via `SAFE_MIGRATE_CACHE_KEY`. |
 | `allow_inline_suppressions` | `false` | Allow `-- safe-migrate: ignore(<id>)` in SQL; when `false`, emits a blocking `Tier1` finding. |
 | `assume_in_transaction` | none (`false` if no `framework`) | Override whether each migration file runs inside an implicit transaction block. |
@@ -137,11 +137,11 @@ Output modes (`--json`, `--markdown`, `-i`/`--interactive`, `--report-dir <dir>`
 
 Run `safe-migrate rules --json` for the live `schema_version: 3` catalog of all 47 primary rules (`id`, `title`, `default_tier`, `impact`, `summary`, `recipe`, `supported_configuration_fields`, and `effective`).
 
-## 4. Cache V13 (`SMCACHE13`) and encryption
+## 4. Cache V14 (`SMCACHE14`) and encryption
 
 - **Encryption envelope (`SMENC001`)**: when `cache_encryption = true` or `--encrypted-cache` is set, the file wraps the compressed payload in `SMENC001` + 24-byte nonce + `XChaCha20-Poly1305` ciphertext using `SAFE_MIGRATE_CACHE_KEY` (32 bytes, 64 hex chars). Plaintext and encrypted modes never mix.
-- **Compressed payload**: zstd frame (capped at 256 MiB decompressed) containing the 9-byte magic `SMCACHE13` and a deterministic `bincode` `DbCache` payload (sorted maps/sets, strict rejection of pre-V13 caches and trailing bytes; run `safe-migrate sync` to upgrade older caches).
-- **What is synced**: PostgreSQL version, session user/search_path/timeouts, schemas, roles/ACLs, relations/columns/stats (`reltuples` and per-column `pg_stats` summaries; use `--encrypted-cache` for production databases), constraints, indexes, partitions, views/dependencies, types, routines, casts, sequences, extensions, and logical replication metadata (publications, slots, and redacted subscriptions; passwords and `subconninfo` are never read).
+- **Compressed payload**: zstd frame (capped at 256 MiB decompressed) containing the 9-byte magic `SMCACHE14` and a deterministic `bincode` `DbCache` payload (sorted maps/sets, strict rejection of pre-V14 caches and trailing bytes; run `safe-migrate sync` to upgrade older caches).
+- **What is synced**: PostgreSQL version, session user/search_path/timeouts, schemas, roles/default privileges/ACLs (including non-table privilege matrices), relations/columns/stats (`reltuples` and per-column `pg_stats` summaries; use `--encrypted-cache` for production databases), constraints, indexes, partitions, views/dependencies, types, routines, casts, sequences, extensions, cluster objects (access methods, tablespaces, event triggers), foreign-data wrappers (FDWs, servers, user mappings, foreign tables), extensibility catalogs (languages, transforms, operators, operator families/classes, collations, conversions, text search objects), and logical replication metadata (publications, slots, and redacted subscriptions; passwords and `subconninfo` are never read).
 
 ## 5. Confidence boundaries
 
@@ -174,5 +174,7 @@ fn lint_file() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 ```
+
+Cargo features `cli`, `sync`, and `cache-io` are enabled by default; building the library with `--no-default-features` produces a pure-Rust, WASM-compatible analyzer using `Baseline::unavailable()` or `Baseline::from_uncompressed_bytes(&[u8])`.
 
 See [docs.rs/safe-migrate](https://docs.rs/safe-migrate) for the full API reference.

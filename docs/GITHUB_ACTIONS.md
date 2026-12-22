@@ -33,7 +33,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: dsecurity49/safe-migrate@v0.16.0
+      - uses: dsecurity49/safe-migrate@v0.17.0
         with:
           path: migrations
           no-cache: 'true'
@@ -150,11 +150,11 @@ safe-migrate init cache-key --set-github-secret
 2. Trigger **Refresh safe-migrate baseline** once from the **Actions** tab so
    the encrypted schema cache exists before making the PR check required.
 
-> **Upgrading across cache format versions (e.g. `v0.15.x` V12 → `v0.16.0` V13):**
-> `v0.16.0` bumps the cache format to V13 (`SMCACHE13`) and isolates cache keys
+> **Upgrading across cache format versions (e.g. `v0.16.x` V13 → `v0.17.0` V14):**
+> `v0.17.0` bumps the cache format to V14 (`SMCACHE14`) and isolates cache keys
 > with `enableCrossOsArchive: true`. Update and rebase PR workflows to the new
 > Action tag *before* running the refresh workflow (or set an explicit
-> versioned `baseline` input such as `baseline: prod-v13` on both workflows) so
+> versioned `baseline` input such as `baseline: prod-v14` on both workflows) so
 > refreshed caches and PR checks stay aligned.
 
 ## Workflow examples
@@ -186,7 +186,7 @@ jobs:
     timeout-minutes: 15
     steps:
       # Use localhost/tunnel or a remote DATABASE_URL with sslmode=verify-full.
-      - uses: dsecurity49/safe-migrate@v0.16.0
+      - uses: dsecurity49/safe-migrate@v0.17.0
         with:
           sync: 'true'
         env:
@@ -221,7 +221,7 @@ jobs:
           persist-credentials: false
 
       - id: analyze
-        uses: dsecurity49/safe-migrate@v0.16.0
+        uses: dsecurity49/safe-migrate@v0.17.0
         with:
           path: migrations
           changed-only: 'true'
@@ -251,7 +251,7 @@ jobs:
   finding (Flyway-style repeatable `R__*.sql` files are exempt from the
   immutability error).
 - **Two-layer durable cache store**:
-  - *Fast path (`actions/cache`)*: restores from OS-independent key prefix `safe-migrate-v13-<mode>-<baseline>-` (with automatic fallback to OS-scoped keys).
+  - *Fast path (`actions/cache`)*: restores from OS-independent key prefix `safe-migrate-v14-<mode>-<baseline>-` (with automatic fallback to OS-scoped keys).
   - *Durable fallback (encrypted artifact)*: when `encrypted-cache: 'true'`, `sync: 'true'` also uploads the `SMENC001` ciphertext as a workflow artifact (`safe-migrate-baseline-<baseline>`, retained for `baseline-retention-days`). On a cache miss, PR jobs with `actions: read` restore the latest default-branch artifact with bounded zip extraction (64 MiB cap, zip-slip/symlink checks, and `SMENC001` magic verification). Plaintext caches are never uploaded as artifacts.
 - **Trusted configuration (`config` & `config-ref`)**: passing `config` works
   with a single `safe-migrate.toml` locally (plaintext) and in CI (encrypted),
@@ -271,7 +271,7 @@ jobs:
   connecting as the migration role yields exact `SET ROLE` and ownership checks.
 - **What is cached**: schema objects, dependencies, statistics (`reltuples`),
   roles, privileges, version, search path, and timeouts, encrypted with
-  XChaCha20-Poly1305 (`SMENC001` wrapping `SMCACHE13`). Password hashes,
+  XChaCha20-Poly1305 (`SMENC001` wrapping `SMCACHE14`). Password hashes,
   `DATABASE_URL`, and `pg_subscription.subconninfo` are never queried or stored.
 - **Forks & Dependabot**: fork PRs do not receive repository secrets and fail
   preflight before downloading the cache. Do not use `pull_request_target` to
@@ -284,7 +284,7 @@ jobs:
 
 | Condition | Outcome | Fix |
 | --- | --- | --- |
-| No cache or artifact restored, or outdated cache format (`< V13`) | Exit `1` (operational failure) | Run **Refresh safe-migrate baseline** (and ensure `actions: read` is set for artifact fallback). |
+| No cache or artifact restored, or outdated cache format (`< V14`) | Exit `1` (operational failure) | Run **Refresh safe-migrate baseline** (and ensure `actions: read` is set for artifact fallback). |
 | Missing or non-64-hex `SAFE_MIGRATE_CACHE_KEY` | Exit `1` before DB or SQL access | Rotate key with `safe-migrate init cache-key --set-github-secret` and refresh. |
 | Schema cache older than `stale_stats_days` (default `7`) | Analysis runs with `Tainted` confidence and stderr warning | Run **Refresh safe-migrate baseline**. |
 | `Tier1` finding (or modified/deleted versioned migration) | Exit `2` (or exit `0` when `advisory: 'true'`) | Fix the migration SQL per the reported `recipe`. |

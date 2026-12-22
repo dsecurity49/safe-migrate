@@ -1,7 +1,7 @@
 class SafeMigrate < Formula
   desc "Check PostgreSQL migrations against a synchronized database baseline"
   homepage "https://github.com/dsecurity49/safe-migrate"
-  version "0.16.0"
+  version "0.17.0"
   license any_of: ["MIT", "Apache-2.0"]
 
   on_macos do

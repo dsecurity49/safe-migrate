@@ -113,7 +113,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with: { persist-credentials: false }
-      - uses: dsecurity49/safe-migrate@v0.16.0 # check GitHub Releases for the latest tag
+      - uses: dsecurity49/safe-migrate@v0.17.0 # check GitHub Releases for the latest tag
         with:
           path: migrations
           no-cache: 'true'

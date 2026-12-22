@@ -12,7 +12,7 @@ inputs:
     required: false
     default: ""
   cache:
-    description: Explicit trusted Cache V13 path; disables managed GitHub cache restore and save.
+    description: Explicit trusted Cache V14 path; disables managed GitHub cache restore and save.
     required: false
     default: ""
   config:
@@ -128,7 +128,7 @@ runs:
           "$INPUT_CHANGED_ONLY" "$INPUT_CONFIG_REF" "$INPUT_BASELINE_RETENTION_DAYS")"
         printf '%s\n' "analysis-mode=${analysis_mode}" >> "$GITHUB_OUTPUT"
 
-        cache_format_version=13
+        cache_format_version=14
         cache_transport_path=""
         if [ -n "$INPUT_CACHE" ]; then
           cache_path="$INPUT_CACHE"

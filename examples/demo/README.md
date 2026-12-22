@@ -2,7 +2,7 @@
 
 Try `safe-migrate` offline in 30 seconds without connecting to PostgreSQL.
 
-This directory ships a pre-synced Cache V13 **schema cache** (`.safe-migrate.cache`) for a sample `demo_app` database on PostgreSQL 16.4 with two tables:
+This directory ships a pre-synced Cache V14 **schema cache** (`.safe-migrate.cache`) for a sample `demo_app` database on PostgreSQL 16.4 with two tables:
 
 - `public.users`: 500,000 rows (`id`, `email`, `status`, `created_at`)
 - `public.orders`: 2,500,000 rows (`id`, `user_id`, `total_cents`, `created_at`)

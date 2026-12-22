@@ -1,6 +1,6 @@
 {
   "name": "safe-migrate",
-  "version": "0.16.0",
+  "version": "0.17.0",
   "description": "Check PostgreSQL migrations against a synchronized database baseline",
   "license": "MIT OR Apache-2.0",
   "repository": {
@@ -35,13 +35,13 @@
     "node": ">=18"
   },
   "optionalDependencies": {
-    "@safe-migrate/cli-darwin-arm64": "0.16.0",
-    "@safe-migrate/cli-darwin-x64": "0.16.0",
-    "@safe-migrate/cli-linux-arm64-gnu": "0.16.0",
-    "@safe-migrate/cli-linux-arm64-musl": "0.16.0",
-    "@safe-migrate/cli-linux-x64-gnu": "0.16.0",
-    "@safe-migrate/cli-linux-x64-musl": "0.16.0",
-    "@safe-migrate/cli-win32-x64-msvc": "0.16.0"
+    "@safe-migrate/cli-darwin-arm64": "0.17.0",
+    "@safe-migrate/cli-darwin-x64": "0.17.0",
+    "@safe-migrate/cli-linux-arm64-gnu": "0.17.0",
+    "@safe-migrate/cli-linux-arm64-musl": "0.17.0",
+    "@safe-migrate/cli-linux-x64-gnu": "0.17.0",
+    "@safe-migrate/cli-linux-x64-musl": "0.17.0",
+    "@safe-migrate/cli-win32-x64-msvc": "0.17.0"
   },
   "publishConfig": {
     "access": "public"

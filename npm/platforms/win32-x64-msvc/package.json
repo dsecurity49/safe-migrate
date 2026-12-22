@@ -1,6 +1,6 @@
 {
   "name": "@safe-migrate/cli-win32-x64-msvc",
-  "version": "0.16.0",
+  "version": "0.17.0",
   "description": "Prebuilt Windows x64 (MSVC) binary for safe-migrate",
   "license": "MIT OR Apache-2.0",
   "repository": {

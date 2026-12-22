@@ -50,6 +50,6 @@ cargo test --release --locked --lib statement_undo_journal_matches_full_checkpoi
   against debug builds or across different machines.
 - **No CI wall-clock gates**: timing thresholds are intentionally omitted from
   CI to avoid runner-noise flakes; use these scenarios for local before/after
-  comparisons when optimizing parser, state, cache (V13), or graph hot paths.
+  comparisons when optimizing parser, state, cache (V14), or graph hot paths.
 - **Historical baselines**: earlier `v0.6.2`–`v0.8.0` point-in-time optimization
   logs are preserved in git history (`git log -p -- docs/BENCHMARKS.md`).
