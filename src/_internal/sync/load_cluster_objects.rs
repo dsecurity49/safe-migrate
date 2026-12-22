@@ -529,32 +529,35 @@ pub(super) fn load_foreign_servers(
     Ok(out)
 }
 
-/// Loads `(role_or_PUBLIC, server_name)` pairs from `pg_user_mapping` without reading `umoptions`
-/// so credentials/passwords are never queried or persisted into the cache.
+/// Loads `(role_or_PUBLIC, server_name)` pairs from the PUBLIC-readable `pg_user_mappings` view
+/// without reading `umoptions` so credentials/passwords are never queried or cached.
+/// Returns `Ok(None)` if the synchronizing role lacks privilege (`42501`) on `pg_user_mappings`.
 pub(super) fn load_user_mappings(
     client: &mut impl GenericClient,
-) -> Result<std::collections::BTreeSet<(String, String)>> {
-    let rows = client
-        .query(
-            r#"
-            SELECT
-                COALESCE(r.rolname, 'PUBLIC') AS role_name,
-                s.srvname AS server_name
-            FROM pg_catalog.pg_user_mapping um
-            JOIN pg_catalog.pg_foreign_server s ON s.oid = um.umserver
-            LEFT JOIN pg_catalog.pg_roles r ON r.oid = um.umuser
-            ORDER BY 1, 2
-            "#,
-            &[],
-        )
-        .context("Failed to query pg_user_mapping")?;
+) -> Result<Option<std::collections::BTreeSet<(String, String)>>> {
+    let query = r#"
+        SELECT
+            CASE WHEN umuser = 0 THEN 'PUBLIC' ELSE COALESCE(usename::text, 'PUBLIC') END AS role_name,
+            srvname::text AS server_name
+        FROM pg_catalog.pg_user_mappings
+        ORDER BY 1, 2
+    "#;
+    let Some(rows) = super::load_replication::query_optional_on_privilege(
+        client,
+        "sm_v14_user_mappings",
+        query,
+        "user mappings",
+    )?
+    else {
+        return Ok(None);
+    };
     let mut out = std::collections::BTreeSet::new();
     for row in rows {
         let role: String = row.try_get("role_name")?;
         let server_name: String = row.try_get("server_name")?;
         out.insert((role, server_name));
     }
-    Ok(out)
+    Ok(Some(out))
 }
 
 pub(super) fn load_foreign_table_servers(

@@ -223,7 +223,7 @@ pub(super) fn load_publications(
 /// under restricted monitoring roles. Uses a `SAVEPOINT` when running inside an
 /// active transaction and gracefully falls back to direct execution when called
 /// outside a transaction (`25P01`).
-fn query_optional_on_privilege(
+pub(super) fn query_optional_on_privilege(
     client: &mut impl GenericClient,
     savepoint: &str,
     query: &str,
