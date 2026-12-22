@@ -149,6 +149,7 @@ pub(crate) fn conflict_reason(
         .unwrap_or_default()
 }
 
+#[cfg(feature = "sync")]
 pub(crate) fn database_hosts_are_local(config: &postgres::Config) -> bool {
     config
         .get_hostaddrs()

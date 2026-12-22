@@ -487,10 +487,9 @@ impl DbCache {
     /// Validates PostgreSQL version support, schema scope metadata, search path,
     /// required catalog-family coverage, and scoped external dependency edges.
     fn validate_metadata_and_coverage(&self) -> Result<(), String> {
-        if self
-            .pg_version_num
-            .is_some_and(|version| !crate::_internal::sync::is_supported_postgres_version(version))
-        {
+        if self.pg_version_num.is_some_and(|version| {
+            !crate::_internal::db::cache::is_supported_postgres_version(version)
+        }) {
             return Err("This cache was synchronized from an unsupported PostgreSQL version; PostgreSQL 14 through 18 is required".to_string());
         }
 

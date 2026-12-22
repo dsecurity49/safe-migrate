@@ -23,6 +23,7 @@ pub(crate) struct ScopedDependencyEdge {
 }
 
 impl ScopedDependencyEdge {
+    #[cfg(any(feature = "sync", test))]
     pub(crate) fn new(family: CatalogFamily, scoped: ObjectId, external: ObjectId) -> Self {
         Self {
             family,
@@ -31,6 +32,7 @@ impl ScopedDependencyEdge {
         }
     }
 
+    #[cfg(any(feature = "sync", test))]
     pub(crate) fn unresolved_external(family: CatalogFamily, scoped: ObjectId) -> Self {
         Self {
             family,

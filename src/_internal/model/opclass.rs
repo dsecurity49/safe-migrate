@@ -38,6 +38,7 @@ pub(crate) struct OpclassCatalogue {
 }
 
 impl OpclassCatalogue {
+    #[cfg(any(feature = "sync", test))]
     pub(crate) fn from_entries(entries: Vec<OpclassEntry>) -> Self {
         let mut catalogue = Self::default();
         for entry in entries {

@@ -52,6 +52,7 @@ impl ParameterMode {
         matches!(self, Self::Out | Self::InOut | Self::Table)
     }
 
+    #[cfg(feature = "sync")]
     pub(crate) fn from_pg(code: &str) -> Option<Self> {
         Some(match code {
             "i" => Self::In,

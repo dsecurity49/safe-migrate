@@ -5,6 +5,7 @@
 //! crate-private implementation details.
 //!
 //! ```no_run
+//! # #[cfg(feature = "cache-io")]
 //! # fn main() -> Result<(), safe_migrate::api::Error> {
 //! use safe_migrate::api::{self, Baseline, Config};
 //! use std::path::Path;
@@ -16,6 +17,8 @@
 //! }
 //! # Ok(())
 //! # }
+//! # #[cfg(not(feature = "cache-io"))]
+//! # fn main() {}
 //! ```
 //!
 //! ```compile_fail
@@ -50,10 +53,12 @@ use crate::_internal::analysis::state::{
 };
 use crate::_internal::db::cache::{
     CACHE_FORMAT_VERSION, CACHE_MAGIC, DbCache as InternalDbCache, DbCacheVersioned,
+    MAX_CACHE_DECODE_BYTES,
 };
+#[cfg(feature = "cache-io")]
 use crate::_internal::db::cache_file::{
-    MAX_CACHE_DECODE_BYTES, decode_hex_key, is_encrypted_cache_bytes, read_cache_bytes,
-    unprotect_cache_bytes, unprotect_cache_bytes_with_key,
+    decode_hex_key, is_encrypted_cache_bytes, read_cache_bytes, unprotect_cache_bytes,
+    unprotect_cache_bytes_with_key,
 };
 use crate::_internal::engine::engine::SafeMigrateEngine;
 use crate::_internal::model::function::RoutineKind;
@@ -71,9 +76,14 @@ use crate::_internal::rules::registry::{
 use serde::Serialize;
 use std::fmt;
 use std::io::Read;
+#[cfg(any(feature = "cache-io", feature = "sync"))]
 use std::path::Path;
+#[cfg(not(target_arch = "wasm32"))]
 use std::time::{SystemTime, UNIX_EPOCH};
-use zeroize::{Zeroize, Zeroizing};
+#[cfg(any(feature = "cache-io", feature = "sync"))]
+use zeroize::Zeroize;
+#[cfg(feature = "cache-io")]
+use zeroize::Zeroizing;
 
 /// Broad category of a supported API failure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -125,6 +135,7 @@ impl Error {
         }
     }
 
+    #[cfg(any(feature = "cli", feature = "sync", feature = "cache-io"))]
     fn with_anyhow_source(
         kind: ErrorKind,
         message: impl Into<String>,
@@ -210,8 +221,10 @@ impl std::error::Error for Error {
 /// Its debug representation is always redacted. Connections must target
 /// localhost, a Unix socket, or a remote host using `rustls` TLS
 /// (`sslmode=require|verify-ca|verify-full`), matching the CLI security boundary.
+#[cfg(feature = "sync")]
 pub struct DatabaseUrl(String);
 
+#[cfg(feature = "sync")]
 impl DatabaseUrl {
     /// Validate and retain a PostgreSQL connection string without connecting.
     ///
@@ -238,12 +251,14 @@ impl DatabaseUrl {
     }
 }
 
+#[cfg(feature = "sync")]
 impl fmt::Debug for DatabaseUrl {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str("DatabaseUrl([REDACTED])")
     }
 }
 
+#[cfg(feature = "sync")]
 impl Drop for DatabaseUrl {
     fn drop(&mut self) {
         self.0.zeroize();
@@ -253,8 +268,10 @@ impl Drop for DatabaseUrl {
 /// Validated 256-bit key for encrypted baseline caches.
 ///
 /// Key material is never exposed through formatting or serialization.
+#[cfg(feature = "cache-io")]
 pub struct CacheKey(zeroize::Zeroizing<[u8; 32]>);
 
+#[cfg(feature = "cache-io")]
 impl CacheKey {
     /// Retain an already decoded 256-bit cache key.
     pub fn from_bytes(value: [u8; 32]) -> Self {
@@ -278,18 +295,21 @@ impl CacheKey {
     }
 }
 
+#[cfg(feature = "cache-io")]
 impl fmt::Debug for CacheKey {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str("CacheKey([REDACTED])")
     }
 }
 
+#[cfg(feature = "cache-io")]
 impl Drop for CacheKey {
     fn drop(&mut self) {
         self.0.zeroize();
     }
 }
 
+#[cfg(feature = "cache-io")]
 impl From<[u8; 32]> for CacheKey {
     fn from(value: [u8; 32]) -> Self {
         Self::from_bytes(value)
@@ -756,6 +776,7 @@ impl AnalysisOutcome {
     }
 
     /// Run the terminal report viewer.
+    #[cfg(feature = "cli")]
     pub fn run_interactive(&self) -> Result<(), Error> {
         crate::_internal::report::interactive::run_interactive(
             &self.inner.findings,
@@ -844,6 +865,55 @@ impl Baseline {
         }
     }
 
+    /// Decode an uncompressed `SMCACHE14` baseline payload from in-memory bytes.
+    ///
+    /// Intended for embedded and WebAssembly callers that supply a pre-synced
+    /// baseline without filesystem access, zstd decompression, or disk encryption.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ErrorKind::Cache`] when the magic header, format version,
+    /// decoded-size limit, trailing-byte check, or semantic validation fails.
+    pub fn from_uncompressed_bytes(bytes: &[u8]) -> Result<Self, Error> {
+        let (inner, format_version, format_minor_version) =
+            decode_uncompressed_cache_reader("<memory>", std::io::Cursor::new(bytes))?;
+        Ok(Self {
+            inner,
+            available: true,
+            encrypted: false,
+            format_version: Some(format_version),
+            format_minor_version: Some(format_minor_version),
+            path: None,
+        })
+    }
+
+    /// Encode this baseline as uncompressed `SMCACHE14` bytes suitable for
+    /// [`Baseline::from_uncompressed_bytes`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ErrorKind::Cache`] when the baseline is unavailable or
+    /// serialization fails.
+    pub fn to_uncompressed_bytes(&self) -> Result<Vec<u8>, Error> {
+        if !self.available {
+            return Err(Error::cache(
+                "cannot serialize an unavailable baseline; load or sync a baseline first",
+            ));
+        }
+        let versioned = DbCacheVersioned::current(self.inner.clone());
+        let codec = bincode::config::standard().with_variable_int_encoding();
+        let mut bytes = Vec::from(CACHE_MAGIC);
+        let payload = bincode::serde::encode_to_vec(&versioned, codec).map_err(|error| {
+            Error::with_source(
+                ErrorKind::Cache,
+                format!("failed to encode baseline cache: {error}"),
+                error,
+            )
+        })?;
+        bytes.extend_from_slice(&payload);
+        Ok(bytes)
+    }
+
     /// Load a synchronized cache, validate its structure, and keep its internal
     /// representation opaque to callers.
     ///
@@ -851,6 +921,7 @@ impl Baseline {
     ///
     /// Returns [`ErrorKind::Cache`] when the file cannot be read, its encryption
     /// configuration or key is wrong, or its encoded contents fail validation.
+    #[cfg(feature = "cache-io")]
     pub fn load(path: &Path, config: &Config) -> Result<Self, Error> {
         let (inner, format_version, format_minor_version, encrypted) =
             decode_cache(path, config.cache_encryption())?;
@@ -873,6 +944,7 @@ impl Baseline {
     ///
     /// Returns [`ErrorKind::Configuration`] when cache encryption is disabled,
     /// or [`ErrorKind::Cache`] when the cache cannot be authenticated or decoded.
+    #[cfg(feature = "cache-io")]
     pub fn load_with_key(path: &Path, config: &Config, key: &CacheKey) -> Result<Self, Error> {
         require_cache_encryption(config)?;
         let (inner, format_version, format_minor_version, encrypted) =
@@ -896,6 +968,7 @@ impl Baseline {
     /// # Errors
     ///
     /// Returns [`ErrorKind::Cache`] for any failure other than a missing file.
+    #[cfg(feature = "cache-io")]
     pub fn load_optional(path: &Path, config: &Config) -> Result<Self, Error> {
         match std::fs::metadata(path) {
             Ok(_) => Self::load(path, config),
@@ -917,6 +990,7 @@ impl Baseline {
     ///
     /// Returns [`ErrorKind::Configuration`] when cache encryption is disabled,
     /// or [`ErrorKind::Cache`] for any failure other than a missing file.
+    #[cfg(feature = "cache-io")]
     pub fn load_optional_with_key(
         path: &Path,
         config: &Config,
@@ -940,15 +1014,20 @@ impl Baseline {
     }
 
     /// Return whether the baseline is older than the supplied number of days.
+    ///
+    /// On `wasm32` targets without a host wall clock, staleness cannot be
+    /// measured and this method returns `false`.
     pub fn is_stale(&self, stale_days: u64) -> bool {
+        let Some(now) = now_unix_seconds() else {
+            return false;
+        };
         self.available
             && self
                 .inner
                 .metadata
                 .created_at_unix_secs
                 .is_none_or(|created_at| {
-                    now_unix_seconds()
-                        .checked_sub(created_at)
+                    now.checked_sub(created_at)
                         .is_none_or(|age| age > stale_days.saturating_mul(24 * 60 * 60))
                 })
     }
@@ -983,6 +1062,7 @@ impl Baseline {
     }
 }
 
+#[cfg(feature = "cache-io")]
 fn decode_cache(
     path: &Path,
     cache_encryption: bool,
@@ -1009,6 +1089,7 @@ fn decode_cache(
 
 /// Decode a compressed cache payload, enforcing the magic header, format
 /// version, decoded-size limit, and absence of trailing data.
+#[cfg(feature = "cache-io")]
 fn decode_cache_payload(
     path: &Path,
     decrypted: Vec<u8>,
@@ -1022,7 +1103,19 @@ fn decode_cache_payload(
             error,
         )
     })?;
-    let mut decoder = decoder.take(MAX_CACHE_DECODE_BYTES as u64 + 1);
+    let label = path.display().to_string();
+    let (cache, format_version, format_minor_version) =
+        decode_uncompressed_cache_reader(&label, decoder)?;
+    Ok((cache, format_version, format_minor_version, encrypted))
+}
+
+/// Decode an uncompressed `SMCACHE14` stream, enforcing the magic header,
+/// format version, decoded-size limit, and absence of trailing data.
+fn decode_uncompressed_cache_reader<R: Read>(
+    source_label: &str,
+    reader: R,
+) -> Result<(InternalDbCache, u32, u32), Error> {
+    let mut decoder = reader.take(MAX_CACHE_DECODE_BYTES as u64 + 1);
     let mut header = Vec::with_capacity(CACHE_MAGIC.len());
     decoder
         .by_ref()
@@ -1031,20 +1124,18 @@ fn decode_cache_payload(
         .map_err(|error| {
             Error::with_source(
                 ErrorKind::Cache,
-                format!("{} is truncated or corrupted", path.display()),
+                format!("{source_label} is truncated or corrupted"),
                 error,
             )
         })?;
     if header.len() < CACHE_MAGIC.len() && CACHE_MAGIC.starts_with(&header) {
         return Err(Error::cache(format!(
-            "{} is truncated or corrupted",
-            path.display()
+            "{source_label} is truncated or corrupted"
         )));
     }
     if header != CACHE_MAGIC {
         return Err(Error::cache(format!(
-            "{} uses an unsupported cache format; run `safe-migrate sync`",
-            path.display()
+            "{source_label} uses an unsupported cache format; run `safe-migrate sync`"
         )));
     }
     let codec = bincode::config::standard()
@@ -1066,8 +1157,7 @@ fn decode_cache_payload(
                 return Error::with_source(
                     ErrorKind::Cache,
                     format!(
-                        "{} uses an unsupported cache format; run `safe-migrate sync`",
-                        path.display()
+                        "{source_label} uses an unsupported cache format; run `safe-migrate sync`"
                     ),
                     error,
                 );
@@ -1082,7 +1172,7 @@ fn decode_cache_payload(
             };
             Error::with_source(
                 ErrorKind::Cache,
-                format!("{} is corrupted (bincode): {detail}", path.display()),
+                format!("{source_label} is corrupted (bincode): {detail}"),
                 error,
             )
         })?;
@@ -1090,36 +1180,34 @@ fn decode_cache_payload(
     std::io::copy(&mut decoder, &mut std::io::sink()).map_err(|error| {
         Error::with_source(
             ErrorKind::Cache,
-            format!("{} is corrupted while decompressing", path.display()),
+            format!("{source_label} is corrupted while decompressing"),
             error,
         )
     })?;
     let decompressed = (MAX_CACHE_DECODE_BYTES as u64 + 1) - decoder.limit();
     if decompressed > MAX_CACHE_DECODE_BYTES as u64 {
         return Err(Error::cache(format!(
-            "{} exceeds the {} MiB decoded-size limit",
-            path.display(),
+            "{source_label} exceeds the {} MiB decoded-size limit",
             MAX_CACHE_DECODE_BYTES / (1024 * 1024)
         )));
     }
     if decoder.limit() != remaining_before_trailing {
         return Err(Error::cache(format!(
-            "{} contains trailing payload data",
-            path.display()
+            "{source_label} contains trailing payload data"
         )));
     }
     let format_version = versioned.format_version();
     let format_minor_version = versioned.minor_version();
     if format_version != CACHE_FORMAT_VERSION {
         return Err(Error::cache(format!(
-            "{} has a mismatched cache format header",
-            path.display()
+            "{source_label} has a mismatched cache format header"
         )));
     }
     let cache = versioned.into_cache().map_err(Error::cache)?;
-    Ok((cache, format_version, format_minor_version, encrypted))
+    Ok((cache, format_version, format_minor_version))
 }
 
+#[cfg(feature = "cache-io")]
 fn decode_cache_with_key(
     path: &Path,
     key: &CacheKey,
@@ -1143,13 +1231,21 @@ fn decode_cache_with_key(
     decode_cache_payload(path, decrypted, true)
 }
 
-fn now_unix_seconds() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
+fn now_unix_seconds() -> Option<u64> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .ok()
+            .map(|duration| duration.as_secs())
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        None
+    }
 }
 
+#[cfg(feature = "cache-io")]
 fn require_cache_encryption(config: &Config) -> Result<(), Error> {
     if config.cache_encryption() {
         Ok(())
@@ -1393,10 +1489,12 @@ impl BaselineInspection {
             format_minor_version: baseline.format_minor_version,
             encrypted: baseline.encrypted,
             created_at_unix_secs: cache.metadata.created_at_unix_secs,
-            age_seconds: cache
-                .metadata
-                .created_at_unix_secs
-                .and_then(|created_at| now_unix_seconds().checked_sub(created_at)),
+            age_seconds: now_unix_seconds().and_then(|now| {
+                cache
+                    .metadata
+                    .created_at_unix_secs
+                    .and_then(|created_at| now.checked_sub(created_at))
+            }),
             source_database: cache.metadata.source_database.clone(),
             schemas: cache.metadata.schemas.clone(),
             coverage: BaselineCoverage {
@@ -1520,7 +1618,7 @@ pub fn validate_config(config: &Config) -> Result<(), Error> {
         ));
     }
     if let Some(assumed_version) = config.assumed_postgres_version()
-        && !crate::_internal::sync::is_supported_postgres_version(assumed_version)
+        && !crate::_internal::db::cache::is_supported_postgres_version(assumed_version)
     {
         return Err(Error::configuration(
             "assume_pg_version must be a PostgreSQL 14–18 version number",
@@ -1601,6 +1699,7 @@ pub fn rule(config: &Config, rule_id: &str) -> Result<Rule, Error> {
 /// Returns [`ErrorKind::Configuration`] for invalid settings and
 /// [`ErrorKind::Sync`] when the connection, catalog read, or durable cache
 /// replacement fails.
+#[cfg(feature = "sync")]
 pub fn sync(out: &Path, config: &Config, schemas: Option<&[String]>) -> Result<(), Error> {
     validate_config(config)?;
     let schemas = config.sync_schemas(schemas)?;
@@ -1621,6 +1720,7 @@ pub fn sync(out: &Path, config: &Config, schemas: Option<&[String]>) -> Result<(
 /// Returns [`ErrorKind::Configuration`] for invalid settings or an inconsistent
 /// cache-key choice, and [`ErrorKind::Sync`] for connection, catalog, or cache
 /// replacement failures.
+#[cfg(feature = "sync")]
 pub fn sync_with_secrets(
     out: &Path,
     config: &Config,
@@ -1914,14 +2014,75 @@ mod tests {
     fn unknown_minor_cache_variant_reports_unsupported_format_instead_of_corruption() {
         let mut raw = crate::_internal::db::cache::CACHE_MAGIC.to_vec();
         raw.extend_from_slice(&[99, 0, 0, 0]);
-        let payload = zstd::stream::encode_all(std::io::Cursor::new(raw), 1)
-            .expect("zstd encode should succeed");
-        let err = decode_cache_payload(Path::new("future_minor.cache"), payload, false)
+        let err = Baseline::from_uncompressed_bytes(&raw)
             .expect_err("unknown DbCacheVersioned variant should fail closed");
         let msg = err.to_string();
         assert!(
             msg.contains("uses an unsupported cache format; run `safe-migrate sync`"),
             "unexpected error message: {msg}"
         );
+
+        #[cfg(feature = "cache-io")]
+        {
+            let payload = zstd::stream::encode_all(std::io::Cursor::new(raw), 1)
+                .expect("zstd encode should succeed");
+            let err = decode_cache_payload(Path::new("future_minor.cache"), payload, false)
+                .expect_err("unknown DbCacheVersioned variant should fail closed");
+            assert!(
+                err.to_string()
+                    .contains("uses an unsupported cache format; run `safe-migrate sync`"),
+                "unexpected error message: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn uncompressed_baseline_round_trips_and_rejects_invalid_inputs() {
+        let unavailable_err = Baseline::unavailable()
+            .to_uncompressed_bytes()
+            .expect_err("unavailable baseline must not serialize");
+        assert_eq!(unavailable_err.kind(), ErrorKind::Cache);
+
+        let mut cache = crate::common::synced_cache();
+        cache.metadata.source_database = Some("demo_app".to_string());
+        cache.metadata.created_at_unix_secs = now_unix_seconds();
+        let original = Baseline {
+            inner: cache,
+            available: true,
+            encrypted: false,
+            format_version: Some(CACHE_FORMAT_VERSION),
+            format_minor_version: Some(0),
+            path: None,
+        };
+
+        let bytes = original
+            .to_uncompressed_bytes()
+            .expect("available baseline should serialize");
+        assert!(bytes.starts_with(CACHE_MAGIC));
+
+        let decoded = Baseline::from_uncompressed_bytes(&bytes)
+            .expect("serialized baseline should decode in memory");
+        assert!(decoded.is_available());
+        let inspection = decoded.inspect();
+        assert_eq!(inspection.format_version, Some(CACHE_FORMAT_VERSION));
+        assert_eq!(inspection.source_database.as_deref(), Some("demo_app"));
+        assert!(!inspection.encrypted);
+
+        let mut trailing = bytes.clone();
+        trailing.push(0xAA);
+        let trailing_err = Baseline::from_uncompressed_bytes(&trailing)
+            .expect_err("trailing payload bytes must fail closed");
+        assert_eq!(trailing_err.kind(), ErrorKind::Cache);
+        assert!(trailing_err.to_string().contains("trailing payload data"));
+
+        let truncated_err = Baseline::from_uncompressed_bytes(&CACHE_MAGIC[..4])
+            .expect_err("truncated header must fail closed");
+        assert_eq!(truncated_err.kind(), ErrorKind::Cache);
+        assert!(truncated_err.to_string().contains("truncated or corrupted"));
+
+        let legacy_err = Baseline::from_uncompressed_bytes(b"SMCACHE13legacy")
+            .expect_err("legacy magic must fail closed");
+        assert_eq!(legacy_err.kind(), ErrorKind::Cache);
+        assert!(legacy_err.to_string().contains("unsupported cache format"));
     }
 }

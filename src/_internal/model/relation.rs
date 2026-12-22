@@ -541,6 +541,7 @@ pub(crate) enum GeneratedColumnKind {
 }
 
 impl GeneratedColumnKind {
+    #[cfg(feature = "sync")]
     pub(crate) fn from_pg_code(code: char) -> Option<Self> {
         match code {
             's' => Some(Self::Stored),
@@ -569,6 +570,7 @@ pub(crate) struct ExtendedStatisticsState {
 }
 
 impl IdentityGeneration {
+    #[cfg(feature = "sync")]
     pub(crate) fn from_pg_code(code: char) -> Option<Self> {
         match code {
             'a' => Some(Self::Always),
@@ -579,6 +581,7 @@ impl IdentityGeneration {
 }
 
 impl RuleEnableMode {
+    #[cfg(feature = "sync")]
     pub(crate) fn from_pg_code(code: char) -> Option<Self> {
         match code {
             'O' => Some(Self::Origin),
@@ -851,6 +854,7 @@ impl RelationState {
         }
     }
 
+    #[cfg(any(feature = "sync", test))]
     pub(crate) fn mark_fk_dependency(&mut self) {
         self.is_fk_dependency = true;
     }

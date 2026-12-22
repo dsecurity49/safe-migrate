@@ -17,6 +17,7 @@ pub(crate) struct CollationCatalogue {
 }
 
 impl CollationCatalogue {
+    #[cfg(any(feature = "sync", test))]
     pub(crate) fn from_entries(entries: Vec<ResolvedName>) -> Self {
         Self {
             entries: entries.into_iter().collect(),

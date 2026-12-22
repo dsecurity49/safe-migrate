@@ -173,6 +173,7 @@ fn outcome_exposes_the_same_verdict_and_summary_as_its_reports() {
     );
 }
 
+#[cfg(feature = "cache-io")]
 #[test]
 fn optional_baseline_only_downgrades_a_missing_file() {
     let directory = tempfile::tempdir().unwrap();
@@ -197,6 +198,7 @@ fn configuration_errors_have_a_stable_kind_and_source() {
     assert_eq!(unknown.kind(), api::ErrorKind::UnknownRule);
 }
 
+#[cfg(all(feature = "sync", feature = "cache-io"))]
 #[test]
 fn public_io_and_validation_errors_retain_their_source_chain() {
     let remote = api::DatabaseUrl::new("postgres://db.example.com/app").unwrap_err();
@@ -230,11 +232,14 @@ fn public_api_values_remain_send_and_sync() {
     assert_send_sync::<api::Baseline>();
     assert_send_sync::<api::AnalysisOutcome>();
     assert_send_sync::<api::Error>();
+    #[cfg(feature = "sync")]
     assert_send_sync::<api::DatabaseUrl>();
+    #[cfg(feature = "cache-io")]
     assert_send_sync::<api::CacheKey>();
     assert_send_sync::<api::FrameworkPreset>();
 }
 
+#[cfg(all(feature = "sync", feature = "cache-io"))]
 #[test]
 fn public_secret_inputs_are_validated_and_redacted() {
     let secret_url = "postgres://private-user:private-password@localhost/app";
@@ -256,6 +261,7 @@ fn public_secret_inputs_are_validated_and_redacted() {
     assert!(api::CacheKey::from_hex("not-a-key").is_err());
 }
 
+#[cfg(all(feature = "sync", feature = "cache-io"))]
 #[test]
 fn explicit_sync_secrets_must_match_encryption_configuration() {
     let database_url = api::DatabaseUrl::new("postgres://localhost/app").unwrap();
@@ -470,5 +476,70 @@ fn flyway_non_transactional_scripts_include_reindex_schema_and_targetless_cluste
             "{filename} should stay non-transactional under Flyway: {:?}",
             outcome.findings()
         );
+    }
+}
+
+#[test]
+fn in_memory_baseline_rejects_malformed_bytes_without_native_io() {
+    let err = api::Baseline::from_uncompressed_bytes(b"not-a-cache").unwrap_err();
+    assert_eq!(err.kind(), api::ErrorKind::Cache);
+
+    let err = api::Baseline::unavailable()
+        .to_uncompressed_bytes()
+        .unwrap_err();
+    assert_eq!(err.kind(), api::ErrorKind::Cache);
+}
+
+#[cfg(feature = "cache-io")]
+#[test]
+fn demo_baseline_round_trips_through_uncompressed_bytes_with_identical_analysis() {
+    let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let demo_dir = manifest_dir.join("examples").join("demo");
+    let config = api::Config::load_required_from_file(&demo_dir.join("safe-migrate.toml"))
+        .expect("demo safe-migrate.toml should load");
+    let disk_baseline = api::Baseline::load(&demo_dir.join(".safe-migrate.cache"), &config)
+        .expect("demo .safe-migrate.cache should load");
+
+    let uncompressed = disk_baseline
+        .to_uncompressed_bytes()
+        .expect("demo baseline should serialize to uncompressed bytes");
+    let memory_baseline = api::Baseline::from_uncompressed_bytes(&uncompressed)
+        .expect("uncompressed demo baseline should decode in memory");
+
+    assert!(memory_baseline.is_available());
+    assert_eq!(
+        memory_baseline.inspect().contents,
+        disk_baseline.inspect().contents
+    );
+
+    for filename in [
+        "001_safe_migration.sql",
+        "002_blocking_index.sql",
+        "003_dangerous_rewrite.sql",
+    ] {
+        let sql = std::fs::read_to_string(demo_dir.join(filename))
+            .expect("demo migration SQL should be readable");
+        let disk_outcome = api::analyze(&config, filename, &sql, &disk_baseline)
+            .expect("disk baseline analysis should succeed");
+        let mem_outcome = api::analyze(&config, filename, &sql, &memory_baseline)
+            .expect("in-memory baseline analysis should succeed");
+
+        assert_eq!(mem_outcome.verdict(), disk_outcome.verdict(), "{filename}");
+        assert_eq!(
+            mem_outcome.findings().len(),
+            disk_outcome.findings().len(),
+            "{filename}"
+        );
+        let disk_rules: Vec<&str> = disk_outcome
+            .findings()
+            .iter()
+            .map(|f| f.rule_id.as_str())
+            .collect();
+        let mem_rules: Vec<&str> = mem_outcome
+            .findings()
+            .iter()
+            .map(|f| f.rule_id.as_str())
+            .collect();
+        assert_eq!(mem_rules, disk_rules, "{filename}");
     }
 }

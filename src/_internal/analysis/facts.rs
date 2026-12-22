@@ -60,6 +60,7 @@ pub(crate) enum PolicyCommand {
 }
 
 impl PolicyCommand {
+    #[cfg(feature = "sync")]
     pub(crate) fn from_pg_code(code: char) -> Option<Self> {
         match code {
             '*' => Some(Self::All),

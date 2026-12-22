@@ -49,6 +49,7 @@ impl IndexOrder {
     /// `can_order` is `pg_indexam_has_property(oid, 'can_order')`. The bits are
     /// access-method specific, so reading them under a hash or GiST index would
     /// invent an ordering that index does not have.
+    #[cfg(any(feature = "sync", test))]
     pub(crate) fn from_indoption(bits: u16, can_order: bool) -> Self {
         if !can_order {
             return Self::Default;

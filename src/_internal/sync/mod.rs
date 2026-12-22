@@ -4,6 +4,7 @@
 //! `pg_catalog` tables across all modeled object families, and writes a validated `.safe-migrate.cache` snapshot.
 
 use crate::_internal::ast::identifiers::ObjectId;
+use crate::_internal::db::cache::MAX_CACHE_DECODE_BYTES;
 use crate::_internal::db::cache::{
     CACHE_MAGIC, CatalogCoverageBuilder, CatalogFamily, ConstraintDependencyCache,
     ConstraintKeyCache, DbCache, DbCacheVersioned, DefaultSequenceDependencyCache, ForeignKeyCache,
@@ -11,8 +12,8 @@ use crate::_internal::db::cache::{
     ScopedDependencyEdge, ViewDependencyCache, ViewDependencyTarget,
 };
 use crate::_internal::db::cache_file::{
-    MAX_CACHE_DECODE_BYTES, MAX_CACHE_FILE_BYTES, protect_cache_bytes,
-    protect_cache_bytes_with_key, validate_cache_encryption_configuration,
+    MAX_CACHE_FILE_BYTES, protect_cache_bytes, protect_cache_bytes_with_key,
+    validate_cache_encryption_configuration,
 };
 use crate::_internal::model::builtin_type::BuiltinTypeCatalogue;
 use crate::_internal::model::index::{
@@ -33,12 +34,7 @@ use zeroize::Zeroizing;
 #[cfg(windows)]
 use std::fs;
 
-pub(crate) const MIN_POSTGRES_VERSION_NUM: u32 = 140_000;
-pub(crate) const MAX_POSTGRES_VERSION_NUM: u32 = 189_999;
-
-pub(crate) fn is_supported_postgres_version(version: u32) -> bool {
-    (MIN_POSTGRES_VERSION_NUM..=MAX_POSTGRES_VERSION_NUM).contains(&version)
-}
+pub(crate) use crate::_internal::db::cache::is_supported_postgres_version;
 const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub(crate) fn sync_cache(

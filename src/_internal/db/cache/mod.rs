@@ -295,6 +295,13 @@ pub(crate) const CACHE_FORMAT_VERSION: u32 = 14;
 /// (`pg_am`, `pg_tablespace`, `pg_event_trigger`, `pg_default_acl`) and
 /// non-table privilege matrices (schemas, routines, types, sequences).
 pub(crate) const CACHE_MAGIC: &[u8] = b"SMCACHE14";
+pub(crate) const MAX_CACHE_DECODE_BYTES: usize = 256 * 1024 * 1024;
+pub(crate) const MIN_POSTGRES_VERSION_NUM: u32 = 140_000;
+pub(crate) const MAX_POSTGRES_VERSION_NUM: u32 = 189_999;
+
+pub(crate) fn is_supported_postgres_version(version: u32) -> bool {
+    (MIN_POSTGRES_VERSION_NUM..=MAX_POSTGRES_VERSION_NUM).contains(&version)
+}
 
 // The prefix read in `api.rs` consumes a fixed number of bytes, so the magic
 // must stay the same width as the version grows. Two version digits fit.

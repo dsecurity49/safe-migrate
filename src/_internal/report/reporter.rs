@@ -134,10 +134,17 @@ pub(super) fn tier_label_with_color(tier: &ViolationTier, color: bool) -> String
 }
 
 fn terminal_width() -> usize {
-    terminal_size::terminal_size()
-        .map(|(w, _)| w.0 as usize)
-        .unwrap_or(80)
-        .max(60)
+    #[cfg(feature = "cli")]
+    {
+        terminal_size::terminal_size()
+            .map(|(w, _)| w.0 as usize)
+            .unwrap_or(80)
+            .max(60)
+    }
+    #[cfg(not(feature = "cli"))]
+    {
+        80
+    }
 }
 
 /// Rule titles for exactly the rules a report cites. Kept out of each finding

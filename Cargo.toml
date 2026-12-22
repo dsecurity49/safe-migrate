@@ -21,6 +21,20 @@ exclude = [
 keywords = ["postgres", "migration", "linter", "ast", "database"]
 categories = ["command-line-utilities", "database"]
 
+[features]
+default = ["cli", "sync", "cache-io"]
+cli = ["dep:clap", "dep:crossterm", "dep:terminal_size", "dep:tempfile"]
+sync = [
+    "cache-io",
+    "dep:postgres",
+    "dep:tokio-postgres-rustls",
+    "dep:rustls",
+    "dep:webpki-roots",
+    "dep:rustls-native-certs",
+    "dep:tempfile",
+]
+cache-io = ["dep:zstd", "dep:chacha20poly1305"]
+
 [dependencies]
 squawk-syntax = "=2.72.0"
 squawk-lexer  = "=2.72.0"
@@ -30,24 +44,30 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 toml = "1.2"
 anyhow = "1.0"
-clap = { version = "4.5", features = ["derive"] }
-postgres = "0.19"
-tokio-postgres-rustls = "0.14"
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
-webpki-roots = "1.0"
-rustls-native-certs = "0.8"
+clap = { version = "4.5", features = ["derive"], optional = true }
+postgres = { version = "0.19", optional = true }
+tokio-postgres-rustls = { version = "0.14", optional = true }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"], optional = true }
+webpki-roots = { version = "1.0", optional = true }
+rustls-native-certs = { version = "0.8", optional = true }
 owo-colors = "4"
-terminal_size = "0.4"
-comfy-table = "8"
+terminal_size = { version = "0.4", optional = true }
+comfy-table = { version = "8", default-features = false }
 bincode = { package = "bincode-next", version = "3.2", features = ["serde"] }
-zstd = "0.14"
-crossterm = "0.29.0"
-tempfile = "3.10"
-chacha20poly1305 = { version = "0.11", features = ["getrandom", "zeroize"] }
+zstd = { version = "0.14", optional = true }
+crossterm = { version = "0.29.0", optional = true }
+tempfile = { version = "3.10", optional = true }
+chacha20poly1305 = { version = "0.11", features = ["getrandom", "zeroize"], optional = true }
 zeroize = "1.8"
 
 [dev-dependencies]
 assert_cmd = "2.0"
+tempfile = "3.10"
+
+[[bin]]
+name = "safe-migrate"
+path = "src/main.rs"
+required-features = ["cli", "sync", "cache-io"]
 
 [[test]]
 name = "api_facade"

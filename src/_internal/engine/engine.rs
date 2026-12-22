@@ -221,6 +221,7 @@ impl SafeMigrateEngine {
 
     /// Returns primary rule IDs in evaluation order.
     #[cfg(test)]
+    #[cfg(feature = "cli")]
     pub(crate) fn primary_rule_ids(&self) -> Vec<&'static str> {
         registry::primary_rule_ids().collect()
     }

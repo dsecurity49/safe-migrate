@@ -87,6 +87,7 @@ fn current_cache_format_is_v14() {
     );
 }
 
+#[cfg(feature = "cache-io")]
 #[test]
 fn v13_cache_file_returns_clean_resync_error() {
     use crate::api::{Baseline, Config};
@@ -2422,6 +2423,7 @@ fn validate_semantics_rejects_nan_infinity_and_negative_zero_n_distinct() {
     }
 }
 
+#[cfg(feature = "cache-io")]
 #[test]
 fn adversarial_zstd_trailing_bytes_and_decompression_limit_fail_closed() {
     use crate::api::{Baseline, Config};

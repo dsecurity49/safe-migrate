@@ -4,18 +4,21 @@
 //! and legacy format detection.
 
 use anyhow::{Context, Result, anyhow, bail};
+#[cfg(any(feature = "sync", test))]
+use chacha20poly1305::aead::Generate;
 use chacha20poly1305::{
     XChaCha20Poly1305, XNonce,
-    aead::{Aead, Generate, KeyInit},
+    aead::{Aead, KeyInit},
 };
 use std::fs::File;
 use std::io::Read;
 use std::path::Path;
-use zeroize::{Zeroize, Zeroizing};
+#[cfg(any(feature = "sync", test))]
+use zeroize::Zeroize;
+use zeroize::Zeroizing;
 
 pub(crate) const CACHE_KEY_ENV: &str = "SAFE_MIGRATE_CACHE_KEY";
 pub(crate) const MAX_CACHE_FILE_BYTES: u64 = 64 * 1024 * 1024;
-pub(crate) const MAX_CACHE_DECODE_BYTES: usize = 256 * 1024 * 1024;
 // Not AEAD-bound: a modified marker fails the format check, and binding it
 // would not detect a cache transplanted from another database because offline
 // loading has no independent database identity to compare against.
@@ -55,6 +58,7 @@ pub(crate) fn is_encrypted_cache_bytes(cache_bytes: &[u8]) -> bool {
 /// Encrypts an encoded cache when cache encryption is enabled. The on-disk
 /// envelope includes only a format marker and random nonce; the authenticated
 /// ciphertext contains all cache metadata.
+#[cfg(any(feature = "sync", test))]
 pub(crate) fn protect_cache_bytes(
     cache_bytes: Vec<u8>,
     encryption_enabled: bool,
@@ -67,6 +71,7 @@ pub(crate) fn protect_cache_bytes(
     encrypt_cache_bytes(cache_bytes, &cipher)
 }
 
+#[cfg(any(feature = "sync", test))]
 pub(crate) fn protect_cache_bytes_with_key(
     cache_bytes: Vec<u8>,
     key: &[u8; 32],
@@ -76,6 +81,7 @@ pub(crate) fn protect_cache_bytes_with_key(
     encrypt_cache_bytes(cache_bytes, &cipher)
 }
 
+#[cfg(any(feature = "sync", test))]
 fn encrypt_cache_bytes(mut cache_bytes: Vec<u8>, cipher: &XChaCha20Poly1305) -> Result<Vec<u8>> {
     let nonce = XNonce::generate();
     let encrypted = cipher.encrypt(&nonce, cache_bytes.as_ref());
@@ -90,6 +96,7 @@ fn encrypt_cache_bytes(mut cache_bytes: Vec<u8>, cipher: &XChaCha20Poly1305) -> 
     Ok(envelope)
 }
 
+#[cfg(any(feature = "sync", test))]
 pub(crate) fn validate_cache_encryption_configuration(encryption_enabled: bool) -> Result<()> {
     if encryption_enabled {
         cipher_from_environment()?;
