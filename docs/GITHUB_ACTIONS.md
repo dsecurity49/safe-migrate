@@ -1,89 +1,18 @@
 # GitHub Action Guide
 
 safe-migrate checks pull-request migrations offline without ever executing your
-migration SQL. Start in 30 seconds with **Quick setup (no database)**
-(`no-cache: 'true'`), and upgrade to **Full accuracy (encrypted cache)** when
-you want estimated row counts, index checks, and cross-object dependency analysis.
+migration SQL. For full accuracy (estimated row counts, existing indexes,
+views/triggers, and replication checks), use the **Recommended: Encrypted schema
+cache** setup — one interactive CLI command generates both workflows and
+configures secrets. If you want to try PR annotations first without setting up
+secrets, start with the **Starter preview (no database)** workflow at the bottom
+and upgrade once you're ready.
 
 > **Terminology note:** In GitHub Action inputs, outputs, and workflow names,
 > the synced **schema cache** (`.safe-migrate.cache`) is referred to as the
 > `baseline`.
 
-## Quick setup (no database)
-
-Drop `.github/workflows/safe-migrate.yml` into any repository with no
-`DATABASE_URL`, no `SAFE_MIGRATE_CACHE_KEY`, and no GitHub environment needed:
-
-```yaml
-name: Check migrations
-on:
-  pull_request:
-    branches: [main]
-  merge_group:
-
-permissions:
-  contents: read
-
-jobs:
-  safe-migrate:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - uses: dsecurity49/safe-migrate@v0.17.0
-        with:
-          path: migrations
-          no-cache: 'true'
-          changed-only: 'true'
-```
-
-`no-cache: 'true'` evaluates syntactic and intra-migration safety rules
-immediately, annotates PR diffs directly, and lists any skipped
-cache-dependent checks. When you want full schema-cache checks (table row
-counts, existing indexes, views, triggers, and replication), switch to the
-two-workflow encrypted cache setup below.
-
-## Framework CI snippets
-
-Set `path` to your framework's migration directory and pass `config` with your
-`framework` preset in `safe-migrate.toml` so safe-migrate matches your runner's
-transaction behavior (works with both `no-cache: 'true'` and encrypted caches):
-
-| Framework | `path` | `safe-migrate.toml` | Notes |
-| --- | --- | --- | --- |
-| **Prisma** | `prisma/migrations` | `framework = "prisma"` | `changed-only: 'true'` lints added `migration.sql` files and flags edits to applied migrations. |
-| **Drizzle** | `drizzle` | `framework = "drizzle"` | Ignores `meta/` snapshots automatically in directory mode; `changed-only: 'true'` inspects only `.sql` files. |
-| **Supabase** | `supabase/migrations` | `framework = "supabase"` | Timestamp-ordered SQL files under `supabase/migrations/`. |
-| **Flyway** | `db/migration` | `framework = "flyway"` | Repeatable `R__*.sql` files are exempt from the modified-migration check in `changed-only: 'true'`. |
-| **Diesel** | `migrations` | `framework = "diesel"` | Use `changed-only: 'false'` (or CLI `--layout diesel`) so `lint-chain --dir` automatically excludes `down.sql` rollback files. |
-
-Example for **Prisma** (requires `safe-migrate.toml` with `framework = "prisma"` on the base branch; falls back to built-in defaults if absent):
-
-```yaml
-      - uses: dsecurity49/safe-migrate@v0.17.0
-        with:
-          path: prisma/migrations
-          config: safe-migrate.toml
-          config-ref: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
-          no-cache: 'true'
-          changed-only: 'true'
-```
-
-Example for **Diesel** (directory mode excludes `down.sql` automatically):
-
-```yaml
-      - uses: dsecurity49/safe-migrate@v0.17.0
-        with:
-          path: migrations
-          config: safe-migrate.toml
-          config-ref: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
-          no-cache: 'true'
-```
-
-## Full accuracy (encrypted cache)
+## Recommended: Encrypted schema cache
 
 To keep database credentials out of pull requests, the full schema-cache
 integration uses two workflows:
@@ -100,7 +29,7 @@ integration uses two workflows:
    evicted), lints changed migrations offline, and uploads
    `safe-migrate-reports`.
 
-## Prerequisites
+### Prerequisites
 
 | Requirement | Purpose |
 | --- | --- |
@@ -108,9 +37,7 @@ integration uses two workflows:
 | Local, socket, tunneled, or TLS PostgreSQL access on the refresh runner | `safe-migrate sync` connects over localhost/Unix socket directly, or to remote hosts over `rustls` TLS when `DATABASE_URL` specifies `sslmode=require`, `verify-ca`, or `verify-full` (with optional `sslrootcert=/path/to/ca.pem` for private CAs). Plaintext remote connections are rejected. |
 | GitHub-hosted runner or self-hosted runner `>= 2.327.1` | Supports the Node.js 24 runtime used by the pinned Actions. Linux, macOS, and Windows x64 are supported (`Windows:ARM64` is unsupported). |
 
-## Encrypted cache setup
-
-### Option A: Automated setup with GitHub CLI
+### Option A: 1-command setup with GitHub CLI (recommended)
 
 From the repository root, in an **interactive terminal (TTY)** with an existing
 relative migrations directory, `origin/HEAD` (or `--branch <name>`), and `gh`
@@ -156,6 +83,47 @@ safe-migrate init cache-key --set-github-secret
 > Action tag *before* running the refresh workflow (or set an explicit
 > versioned `baseline` input such as `baseline: prod-v14` on both workflows) so
 > refreshed caches and PR checks stay aligned.
+
+## Framework CI snippets
+
+Set `path` to your framework's migration directory and pass `config` with your
+`framework` preset in `safe-migrate.toml` so safe-migrate matches your runner's
+transaction behavior:
+
+| Framework | `path` | `safe-migrate.toml` | Notes |
+| --- | --- | --- | --- |
+| **Prisma** | `prisma/migrations` | `framework = "prisma"` | `changed-only: 'true'` lints added `migration.sql` files and flags edits to applied migrations. |
+| **Drizzle** | `drizzle` | `framework = "drizzle"` | Ignores `meta/` snapshots automatically in directory mode; `changed-only: 'true'` inspects only `.sql` files. |
+| **Supabase** | `supabase/migrations` | `framework = "supabase"` | Timestamp-ordered SQL files under `supabase/migrations/`. |
+| **Flyway** | `db/migration` | `framework = "flyway"` | Repeatable `R__*.sql` files are exempt from the modified-migration check in `changed-only: 'true'`. |
+| **Diesel** | `migrations` | `framework = "diesel"` | Use `changed-only: 'false'` (or CLI `--layout diesel`) so `lint-chain --dir` automatically excludes `down.sql` rollback files. |
+
+Example for **Prisma** (requires `safe-migrate.toml` with `framework = "prisma"` on the base branch; falls back to built-in defaults if absent):
+
+```yaml
+      - uses: dsecurity49/safe-migrate@v0.17.0
+        with:
+          path: prisma/migrations
+          config: safe-migrate.toml
+          config-ref: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          changed-only: 'true'
+        env:
+          SAFE_MIGRATE_CACHE_KEY: ${{ secrets.SAFE_MIGRATE_CACHE_KEY }}
+```
+
+Example for **Diesel** (directory mode excludes `down.sql` automatically):
+
+```yaml
+      - uses: dsecurity49/safe-migrate@v0.17.0
+        with:
+          path: migrations
+          config: safe-migrate.toml
+          config-ref: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+        env:
+          SAFE_MIGRATE_CACHE_KEY: ${{ secrets.SAFE_MIGRATE_CACHE_KEY }}
+```
+
+> To test either snippet before configuring `SAFE_MIGRATE_CACHE_KEY`, omit `env` and add `no-cache: 'true'` temporarily (see **Starter preview** below).
 
 ## Workflow examples
 
@@ -239,6 +207,44 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 ```
+
+## Starter preview (no database)
+
+If you want PR diff annotations running in 30 seconds before setting up
+`SAFE_MIGRATE_DATABASE_URL` and `SAFE_MIGRATE_CACHE_KEY`, drop
+`.github/workflows/safe-migrate.yml` into your repository with `no-cache: 'true'`:
+
+```yaml
+name: Check migrations
+on:
+  pull_request:
+    branches: [main]
+  merge_group:
+
+permissions:
+  contents: read
+
+jobs:
+  safe-migrate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: dsecurity49/safe-migrate@v0.17.0
+        with:
+          path: migrations
+          no-cache: 'true'
+          changed-only: 'true'
+```
+
+`no-cache: 'true'` runs with conservative assumptions on syntactic and
+intra-migration safety rules and lists any skipped cache-dependent checks.
+Because it cannot see table row counts, existing indexes, views/triggers, or
+replication state, treat it as a starter preview and switch to the encrypted
+schema cache above (`safe-migrate init github-actions --path migrations --configure-secrets`) for production repositories.
 
 ## Security & operational notes
 

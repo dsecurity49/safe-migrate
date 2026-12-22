@@ -853,7 +853,7 @@ impl Default for Baseline {
 }
 
 impl Baseline {
-    /// Use default worst-case assumptions when no synchronized baseline exists.
+    /// Use conservative assumptions when no synchronized baseline exists.
     pub fn unavailable() -> Self {
         Self {
             inner: InternalDbCache::new(),

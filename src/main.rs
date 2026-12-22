@@ -101,7 +101,7 @@ enum Commands {
         #[arg(long, default_value = ".safe-migrate.cache")]
         cache: PathBuf,
 
-        /// Bypass the local cache file and evaluate with default worst-case assumptions
+        /// Bypass the local cache file and evaluate with conservative assumptions (skips cache-dependent checks)
         #[arg(long)]
         no_cache: bool,
 
@@ -187,7 +187,7 @@ enum Commands {
         #[arg(long, default_value = ".safe-migrate.cache")]
         cache: PathBuf,
 
-        /// Bypass the local cache file and evaluate with default worst-case assumptions
+        /// Bypass the local cache file and evaluate with conservative assumptions (skips cache-dependent checks)
         #[arg(long)]
         no_cache: bool,
 
@@ -1017,7 +1017,9 @@ fn prepare_cache(
 ) -> Result<PreparedCache> {
     let auto_sync = maybe_auto_sync(config, cache, no_cache, no_auto_sync);
     let baseline = if no_cache {
-        eprintln!("[ INFO ] --no-cache passed. Running with default worst-case assumptions.");
+        eprintln!(
+            "[ INFO ] --no-cache passed. Running with conservative assumptions (table sizes, existing indexes, and dependency checks skipped)."
+        );
         Baseline::unavailable()
     } else {
         match fs::symlink_metadata(cache) {
@@ -1031,7 +1033,9 @@ fn prepare_cache(
                     );
                     let _ = api::CacheKey::from_hex(&raw_key).map_err(anyhow::Error::new)?;
                 }
-                eprintln!("[ INFO ] No cache found. Running with default worst-case assumptions.");
+                eprintln!(
+                    "[ WARN ] No schema cache found. Running with conservative assumptions (table sizes, existing indexes, and dependency checks skipped). Run `safe-migrate sync` for full accuracy."
+                );
                 Baseline::unavailable()
             }
             Err(err) => {

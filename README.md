@@ -11,7 +11,7 @@
 </p>
 
 safe-migrate catches dangerous PostgreSQL migrations before they reach production.
-It parses your `.sql` files, simulates schema changes step by step without running your SQL, and reports what will lock, break, or fail. Run it instantly with `--no-cache`, or against a local **schema cache** (`.safe-migrate.cache`) synced read-only from your database for estimated row counts, indexes, and dependencies.
+It parses your `.sql` files, simulates schema changes step by step without running your SQL, and reports what will lock, break, or fail against a read-only **schema cache** (`.safe-migrate.cache`) of your real table sizes, indexes, views, triggers, and replication state. You can also preview it in 10 seconds with `--no-cache` (conservative SQL-only checks, no database required).
 
 Supports **PostgreSQL 14–18**.
 
@@ -28,7 +28,7 @@ Supports **PostgreSQL 14–18**.
 
 ## Install
 
-Run immediately with Node.js (zero build, prebuilt native binary):
+Try immediately with Node.js (zero build, prebuilt native binary):
 
 ```bash
 npx -y safe-migrate lint --no-cache --file migrations/20261126_add_index.sql
@@ -54,33 +54,47 @@ curl -fsSL https://raw.githubusercontent.com/dsecurity49/safe-migrate/main/insta
 
 ## Quick start
 
-### Option 1: Instant lint (no database required)
+### Step 1: Preview on your migrations (10 seconds, no database)
 
-Lint a single migration or a full migration directory immediately without `DATABASE_URL`:
+Run a quick SQL-only check on a single file or a full migration directory without `DATABASE_URL`:
 
 ```bash
 safe-migrate lint --no-cache --file migrations/20261126_add_index.sql
 safe-migrate lint-chain --no-cache --dir migrations/
 ```
 
+`--no-cache` runs with **conservative assumptions** and catches syntactic and intra-migration hazards right away, while skipping checks that need real database metadata (table sizes, existing indexes, views/triggers, and replication).
+
 `lint-chain --dir` auto-detects **Prisma**, **Diesel**, **Drizzle**, **Supabase**, **Flyway**, and flat SQL directories (excluding rollback files such as `down.sql` and `U*__*.sql`). Pass `--framework <name>` to match your runner's implicit transaction behavior.
 
-### Option 2: Full accuracy (with a schema cache)
+### Step 2: Sync your schema cache (recommended)
 
-1. Sync a read-only schema cache (`.safe-migrate.cache`) from your database (localhost, Unix sockets, SSH tunnels, or remote TLS):
-   ```bash
-   export DATABASE_URL='postgres://readonly_user@localhost:5432/app'
-   safe-migrate sync
-   ```
-2. Lint offline against your real table sizes, indexes, constraints, views, and roles:
-   ```bash
-   safe-migrate lint --file migrations/20261126_add_index.sql
-   safe-migrate lint-chain --dir migrations/
-   ```
+Connect a read-only database user once to build `.safe-migrate.cache` (supports localhost, Unix sockets, SSH tunnels, or remote TLS — your migration SQL is never executed):
+
+```bash
+export DATABASE_URL='postgres://readonly_user@localhost:5432/app'
+safe-migrate sync
+```
+
+Then lint offline against your real schema:
+
+```bash
+safe-migrate lint --file migrations/20261126_add_index.sql
+safe-migrate lint-chain --dir migrations/
+```
+
+### What the schema cache unlocks
+
+| Check category | Preview (`--no-cache`) | Schema cache (recommended) |
+| --- | --- | --- |
+| Locks, rewrites & transaction-incompatible DDL | Checked with conservative assumptions | Sized against real `reltuples` (fewer false positives on tiny tables, exact severity on large ones) |
+| Heavy DML & unindexed scans / FK cascades | Skipped on existing tables | Checks real indexes, FK graphs, and column statistics |
+| Views, triggers, functions & schema drift | Intra-migration objects only | Full cross-object dependency graph and drift detection against live catalog |
+| Logical replication & CDC | Skipped on existing publications | Verifies `REPLICA IDENTITY`, published columns, and row filters |
 
 ### Try the offline demo
 
-This repo ships a sample schema cache and three example migrations in [`examples/demo/`](examples/demo/README.md) (`--config` disables staleness checks for the bundled sample cache):
+Want to see full schema-cache accuracy before connecting your own database? This repo ships a sample schema cache and three example migrations in [`examples/demo/`](examples/demo/README.md) (`--config` disables staleness checks for the bundled sample cache):
 
 ```bash
 safe-migrate cache inspect --cache examples/demo/.safe-migrate.cache
@@ -98,9 +112,21 @@ Run `safe-migrate rules` to browse all 47 built-in rules and their defaults.
 
 ## GitHub Actions
 
-### Quick setup (no database)
+### Recommended: Encrypted schema cache (1-command setup)
 
-Add PR migration linting with a single Action step using `no-cache: 'true'` (no `DATABASE_URL` or `SAFE_MIGRATE_CACHE_KEY` required):
+A scheduled workflow refreshes an encrypted schema cache using `SAFE_MIGRATE_DATABASE_URL`, and pull requests lint changed migrations offline with only the decryption key (`SAFE_MIGRATE_CACHE_KEY`) — keeping database credentials out of PR jobs.
+
+Generate both workflows and configure secrets in one interactive command (requires `gh` CLI):
+
+```bash
+safe-migrate init github-actions --path migrations --configure-secrets
+```
+
+See the [GitHub Action guide](docs/GITHUB_ACTIONS.md) for the encrypted cache architecture, **Prisma / Drizzle / Supabase / Flyway / Diesel** snippets, and all Action inputs and outputs.
+
+### Starter preview (no database)
+
+Want PR diff annotations running in 30 seconds before setting up secrets? Start with `no-cache: 'true'` (conservative SQL-only checks; skips table sizes, existing indexes, and dependency checks), then switch to `safe-migrate init github-actions` when ready:
 
 ```yaml
 name: Check migrations
@@ -119,16 +145,6 @@ jobs:
           no-cache: 'true'
           changed-only: 'true'
 ```
-
-### Full accuracy (encrypted cache)
-
-A scheduled workflow refreshes an encrypted schema cache using `SAFE_MIGRATE_DATABASE_URL`, and pull requests lint changed migrations offline with only the decryption key (`SAFE_MIGRATE_CACHE_KEY`). Run in an interactive terminal with the `gh` CLI installed:
-
-```bash
-safe-migrate init github-actions --path migrations --configure-secrets
-```
-
-See the [GitHub Action guide](docs/GITHUB_ACTIONS.md) for the encrypted cache architecture, **Prisma / Drizzle / Supabase / Flyway / Diesel** snippets, and all Action inputs and outputs.
 
 ## CLI commands and verdicts
 
@@ -170,7 +186,7 @@ See the [CLI and report contract](docs/CONTRACT.md) for all flags, TOML keys (`f
 
 ## AI coding agent hooks
 
-Catch unsafe AI-generated migrations before they leave your editor.
+Catch unsafe AI-generated migrations before they leave your editor. Both snippets below automatically use `.safe-migrate.cache` when present and fall back to conservative SQL-only checks until you run `safe-migrate sync`.
 
 ### Claude Code (`PostToolUse` hook)
 
@@ -185,7 +201,7 @@ Add to `.claude/settings.json` to lint every `.sql` file written or edited by Cl
         "hooks": [
           {
             "type": "command",
-            "command": "bash -c 'f=$(jq -r \".tool_input.file_path // empty\"); case \"$f\" in *.sql) npx -y safe-migrate lint --no-cache --file \"$f\" 1>&2 ;; esac'"
+            "command": "bash -c 'f=$(jq -r \".tool_input.file_path // empty\"); case \"$f\" in *.sql) npx -y safe-migrate lint --file \"$f\" 1>&2 ;; esac'"
           }
         ]
       }
@@ -204,7 +220,7 @@ globs: ["**/*.sql"]
 
 After creating or editing any PostgreSQL `.sql` migration file, run:
 
-`safe-migrate lint --no-cache --file <path-to-migration.sql>`
+`safe-migrate lint --file <path-to-migration.sql>`
 
 Fix all `[HALT]` (exit code 2) findings and review `[WARN]` findings before completing the task.
 ```
