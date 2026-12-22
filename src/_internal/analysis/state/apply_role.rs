@@ -975,6 +975,11 @@ impl AnalysisState {
             }
             ResolvedGrantTarget::Schemas(schemas) => {
                 let grantor = self.grantor_identity(grant.granted_by.as_ref());
+                if let Err(result) =
+                    self.validate_object_grantor(grant.granted_by.is_some(), grantor.as_ref())
+                {
+                    return result;
+                }
                 let privs = Self::non_table_privileges_for_target(&grant.privileges, &grant.target);
                 self.snapshot_non_table_privileges();
                 for schema in schemas {
@@ -995,6 +1000,11 @@ impl AnalysisState {
             }
             ResolvedGrantTarget::Sequences(ids) => {
                 let grantor = self.grantor_identity(grant.granted_by.as_ref());
+                if let Err(result) =
+                    self.validate_object_grantor(grant.granted_by.is_some(), grantor.as_ref())
+                {
+                    return result;
+                }
                 let privs = Self::non_table_privileges_for_target(&grant.privileges, &grant.target);
                 self.snapshot_non_table_privileges();
                 for id in ids {
@@ -1017,6 +1027,11 @@ impl AnalysisState {
             | ResolvedGrantTarget::Procedures(ids)
             | ResolvedGrantTarget::Routines(ids) => {
                 let grantor = self.grantor_identity(grant.granted_by.as_ref());
+                if let Err(result) =
+                    self.validate_object_grantor(grant.granted_by.is_some(), grantor.as_ref())
+                {
+                    return result;
+                }
                 let privs = Self::non_table_privileges_for_target(&grant.privileges, &grant.target);
                 self.snapshot_non_table_privileges();
                 for id in ids {
@@ -1037,6 +1052,11 @@ impl AnalysisState {
             }
             ResolvedGrantTarget::Types(ids) | ResolvedGrantTarget::Domains(ids) => {
                 let grantor = self.grantor_identity(grant.granted_by.as_ref());
+                if let Err(result) =
+                    self.validate_object_grantor(grant.granted_by.is_some(), grantor.as_ref())
+                {
+                    return result;
+                }
                 let privs = Self::non_table_privileges_for_target(&grant.privileges, &grant.target);
                 self.snapshot_non_table_privileges();
                 for id in ids {
@@ -1561,6 +1581,11 @@ impl AnalysisState {
             }
             ResolvedGrantTarget::Schemas(schemas) => {
                 let grantor = self.grantor_identity(revoke.granted_by.as_ref());
+                if let Err(result) =
+                    self.validate_object_grantor(revoke.granted_by.is_some(), grantor.as_ref())
+                {
+                    return result;
+                }
                 let privs =
                     Self::non_table_privileges_for_target(&revoke.privileges, &revoke.target);
                 self.snapshot_non_table_privileges();
@@ -1570,7 +1595,12 @@ impl AnalysisState {
                             if revoke.grant_option_only {
                                 matrix.revoke_grant_option_from(revokee, &privs, grantor.as_ref());
                             } else {
-                                matrix.revoke_from(revokee, &privs, grantor.as_ref());
+                                matrix.revoke_from_cascade(
+                                    revokee,
+                                    &privs,
+                                    grantor.as_ref(),
+                                    revoke.cascade,
+                                );
                             }
                         }
                     }
@@ -1578,6 +1608,11 @@ impl AnalysisState {
             }
             ResolvedGrantTarget::Sequences(ids) => {
                 let grantor = self.grantor_identity(revoke.granted_by.as_ref());
+                if let Err(result) =
+                    self.validate_object_grantor(revoke.granted_by.is_some(), grantor.as_ref())
+                {
+                    return result;
+                }
                 let privs =
                     Self::non_table_privileges_for_target(&revoke.privileges, &revoke.target);
                 self.snapshot_non_table_privileges();
@@ -1587,7 +1622,12 @@ impl AnalysisState {
                             if revoke.grant_option_only {
                                 matrix.revoke_grant_option_from(revokee, &privs, grantor.as_ref());
                             } else {
-                                matrix.revoke_from(revokee, &privs, grantor.as_ref());
+                                matrix.revoke_from_cascade(
+                                    revokee,
+                                    &privs,
+                                    grantor.as_ref(),
+                                    revoke.cascade,
+                                );
                             }
                         }
                     }
@@ -1597,6 +1637,11 @@ impl AnalysisState {
             | ResolvedGrantTarget::Procedures(ids)
             | ResolvedGrantTarget::Routines(ids) => {
                 let grantor = self.grantor_identity(revoke.granted_by.as_ref());
+                if let Err(result) =
+                    self.validate_object_grantor(revoke.granted_by.is_some(), grantor.as_ref())
+                {
+                    return result;
+                }
                 let privs =
                     Self::non_table_privileges_for_target(&revoke.privileges, &revoke.target);
                 self.snapshot_non_table_privileges();
@@ -1606,7 +1651,12 @@ impl AnalysisState {
                             if revoke.grant_option_only {
                                 matrix.revoke_grant_option_from(revokee, &privs, grantor.as_ref());
                             } else {
-                                matrix.revoke_from(revokee, &privs, grantor.as_ref());
+                                matrix.revoke_from_cascade(
+                                    revokee,
+                                    &privs,
+                                    grantor.as_ref(),
+                                    revoke.cascade,
+                                );
                             }
                         }
                     }
@@ -1614,6 +1664,11 @@ impl AnalysisState {
             }
             ResolvedGrantTarget::Types(ids) | ResolvedGrantTarget::Domains(ids) => {
                 let grantor = self.grantor_identity(revoke.granted_by.as_ref());
+                if let Err(result) =
+                    self.validate_object_grantor(revoke.granted_by.is_some(), grantor.as_ref())
+                {
+                    return result;
+                }
                 let privs =
                     Self::non_table_privileges_for_target(&revoke.privileges, &revoke.target);
                 self.snapshot_non_table_privileges();
@@ -1623,7 +1678,12 @@ impl AnalysisState {
                             if revoke.grant_option_only {
                                 matrix.revoke_grant_option_from(revokee, &privs, grantor.as_ref());
                             } else {
-                                matrix.revoke_from(revokee, &privs, grantor.as_ref());
+                                matrix.revoke_from_cascade(
+                                    revokee,
+                                    &privs,
+                                    grantor.as_ref(),
+                                    revoke.cascade,
+                                );
                             }
                         }
                     }

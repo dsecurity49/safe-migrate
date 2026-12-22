@@ -623,15 +623,25 @@ fn create_aggregate_validates_support_function_signatures_coercions_and_return_t
         "qualified support function on authoritative catalog must not taint UnknownObjectState"
     );
 
-    // VARIADIC support function -> accepted
-    assert_eq!(
+    // PostgreSQL lookup_agg_function does not expand VARIADIC parameters:
+    // sfunc_var(integer, VARIADIC integer[]) rejects (integer, integer) but accepts (integer[]).
+    assert!(
         conflict_reason(
             &engine,
             &mut state,
             "CREATE AGGREGATE public.agg_var(integer, integer) (sfunc = sfunc_var, stype = integer);",
+        )
+        .contains("does not exist"),
+        "VARIADIC support function must not expand across separate scalar aggregate inputs"
+    );
+    assert_eq!(
+        conflict_reason(
+            &engine,
+            &mut state,
+            "CREATE AGGREGATE public.agg_var_arr(integer[]) (sfunc = sfunc_var, stype = integer);",
         ),
         "",
-        "VARIADIC support function matching multiple aggregate inputs must succeed"
+        "VARIADIC support function must match an aggregate taking the array parameter directly"
     );
 
     // Ordered-set aggregate with moving-aggregate MSTYPE -> conflict

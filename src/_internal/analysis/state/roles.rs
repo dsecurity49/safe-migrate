@@ -646,7 +646,33 @@ impl AnalysisState {
             adp.in_schemas.iter().cloned().map(Some).collect()
         };
         let priv_names: Vec<String> = match privileges {
-            PrivilegeSpec::All => vec!["ALL".to_string()],
+            PrivilegeSpec::All => match objtype {
+                'r' => {
+                    let mut v = vec![
+                        "SELECT".to_string(),
+                        "INSERT".to_string(),
+                        "UPDATE".to_string(),
+                        "DELETE".to_string(),
+                        "TRUNCATE".to_string(),
+                        "REFERENCES".to_string(),
+                        "TRIGGER".to_string(),
+                    ];
+                    if self.pg_version().num().is_some_and(|ver| ver >= 170_000) {
+                        v.push("MAINTAIN".to_string());
+                    }
+                    v
+                }
+                'S' => vec![
+                    "USAGE".to_string(),
+                    "SELECT".to_string(),
+                    "UPDATE".to_string(),
+                ],
+                'f' => vec!["EXECUTE".to_string()],
+                'T' => vec!["USAGE".to_string()],
+                'n' => vec!["USAGE".to_string(), "CREATE".to_string()],
+                'L' => vec!["SELECT".to_string(), "UPDATE".to_string()],
+                _ => vec!["ALL".to_string()],
+            },
             PrivilegeSpec::List(list) => list
                 .iter()
                 .map(|p| format!("{p:?}").to_ascii_uppercase())
@@ -654,7 +680,15 @@ impl AnalysisState {
         };
         let grantee_names: Vec<String> = roles
             .iter()
-            .filter_map(|r| self.role_fact_identity(r).map(|(n, _)| n))
+            .filter_map(|r| {
+                self.role_fact_identity(r).map(|(n, _)| {
+                    if n.eq_ignore_ascii_case("public") {
+                        "PUBLIC".to_string()
+                    } else {
+                        n
+                    }
+                })
+            })
             .collect();
         let grantor = if self.local.current_role_known {
             self.local.current_role.clone()

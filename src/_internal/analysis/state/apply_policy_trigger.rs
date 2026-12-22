@@ -898,8 +898,7 @@ impl AnalysisState {
         am: &str,
         expected: crate::_internal::db::cache::AccessMethodKind,
     ) -> Result<(), MutationResult> {
-        let key = am.to_ascii_lowercase();
-        if let Some(entry) = self.local.access_methods.get(&key) {
+        if let Some(entry) = self.local.access_methods.get(am) {
             if entry.kind != expected {
                 let kind_label = match expected {
                     crate::_internal::db::cache::AccessMethodKind::Table => "TABLE",
@@ -1107,8 +1106,7 @@ impl AnalysisState {
         &mut self,
         cam: &crate::_internal::analysis::mutations::CreateAccessMethodMutation,
     ) -> MutationResult {
-        let key = cam.name.to_ascii_lowercase();
-        if self.local.access_methods.contains_key(&key) {
+        if self.local.access_methods.contains_key(&cam.name) {
             return MutationResult::conflict(format!(
                 "access method \"{}\" already exists",
                 cam.name
@@ -1157,7 +1155,7 @@ impl AnalysisState {
         }
         self.snapshot_access_methods();
         self.local.access_methods.insert(
-            key,
+            cam.name.clone(),
             crate::_internal::db::cache::AccessMethodCache {
                 name: cam.name.clone(),
                 kind,
@@ -1167,13 +1165,63 @@ impl AnalysisState {
         MutationResult::Applied
     }
 
+    pub(super) fn cascade_drop_access_method(&mut self, am_name: &str) {
+        self.snapshot_access_methods();
+        self.local.access_methods.remove(am_name);
+        let mut dependent_rels: Vec<ObjectId> = self
+            .local
+            .relations
+            .iter()
+            .filter_map(|(id, overlay)| match overlay {
+                RelationOverlay::Present(rel) if rel.access_method.as_deref() == Some(am_name) => {
+                    Some(id.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        dependent_rels.sort();
+        for rel_id in dependent_rels {
+            self.cascade_drop_relation_and_dependents(&rel_id);
+        }
+        let mut dependent_indexes: Vec<ObjectId> = self
+            .local
+            .graph
+            .edges()
+            .iter()
+            .filter_map(|edge| {
+                let DependencyKind::IndexOnRelation { definition, .. } = &edge.kind else {
+                    return None;
+                };
+                (definition.method.as_deref() == Some(am_name)
+                    && !matches!(
+                        self.local.relations.get(&edge.dependent),
+                        Some(RelationOverlay::Dropped)
+                    ))
+                .then(|| edge.dependent.clone())
+            })
+            .collect();
+        dependent_indexes.sort();
+        dependent_indexes.dedup();
+        if !dependent_indexes.is_empty() {
+            self.snapshot_graph_full();
+            for idx_id in dependent_indexes {
+                self.snapshot_relation(&idx_id);
+                self.local
+                    .relations
+                    .insert(idx_id.clone(), RelationOverlay::Dropped);
+                self.local
+                    .graph
+                    .retain_edges(|edge| edge.dependent != idx_id && edge.referenced != idx_id);
+            }
+        }
+    }
+
     pub(super) fn apply_drop_access_method(
         &mut self,
         dam: &crate::_internal::analysis::mutations::DropAccessMethodMutation,
     ) -> MutationResult {
-        let key = dam.name.to_ascii_lowercase();
         if matches!(
-            key.as_str(),
+            dam.name.as_str(),
             "heap" | "btree" | "hash" | "gist" | "spgist" | "gin" | "brin"
         ) {
             return MutationResult::conflict(format!(
@@ -1181,7 +1229,7 @@ impl AnalysisState {
                 dam.name
             ));
         }
-        if !self.local.access_methods.contains_key(&key) {
+        if !self.local.access_methods.contains_key(&dam.name) {
             if dam.if_exists {
                 return MutationResult::NoOp;
             }
@@ -1200,7 +1248,7 @@ impl AnalysisState {
                 };
                 rel.access_method
                     .as_deref()
-                    .filter(|am| am.eq_ignore_ascii_case(&dam.name))
+                    .filter(|am| *am == dam.name)
                     .map(|_| id.clone())
             });
             if let Some(rel_id) = dependent_rel {
@@ -1209,9 +1257,28 @@ impl AnalysisState {
                     dam.name, rel_id
                 ));
             }
+            let dependent_idx = self.local.graph.edges().iter().find_map(|edge| {
+                let DependencyKind::IndexOnRelation { definition, .. } = &edge.kind else {
+                    return None;
+                };
+                (definition.method.as_deref() == Some(dam.name.as_str())
+                    && !matches!(
+                        self.local.relations.get(&edge.dependent),
+                        Some(RelationOverlay::Dropped)
+                    ))
+                .then(|| edge.dependent.clone())
+            });
+            if let Some(idx_id) = dependent_idx {
+                return MutationResult::conflict(format!(
+                    "cannot drop access method \"{}\" because index '{}' depends on it; use CASCADE",
+                    dam.name, idx_id
+                ));
+            }
+            self.snapshot_access_methods();
+            self.local.access_methods.remove(&dam.name);
+        } else {
+            self.cascade_drop_access_method(&dam.name);
         }
-        self.snapshot_access_methods();
-        self.local.access_methods.remove(&key);
         MutationResult::Applied
     }
 
@@ -1304,6 +1371,32 @@ impl AnalysisState {
                 if let Some(mut ts) = self.local.tablespaces.remove(&ats.name) {
                     ts.name = new_name.clone();
                     self.local.tablespaces.insert(new_name.clone(), ts);
+                }
+                if new_name != &ats.name {
+                    if self.database_default_tablespace.as_deref() == Some(ats.name.as_str()) {
+                        self.database_default_tablespace = Some(new_name.clone());
+                    }
+                    let matching_rels: Vec<ObjectId> = self
+                        .local
+                        .relations
+                        .iter()
+                        .filter_map(|(id, overlay)| match overlay {
+                            RelationOverlay::Present(rel)
+                                if rel.tablespace.as_deref() == Some(ats.name.as_str()) =>
+                            {
+                                Some(id.clone())
+                            }
+                            _ => None,
+                        })
+                        .collect();
+                    for rel_id in matching_rels {
+                        self.snapshot_relation(&rel_id);
+                        if let Some(RelationOverlay::Present(rel)) =
+                            self.local.relations.get_mut(&rel_id)
+                        {
+                            rel.tablespace = Some(new_name.clone());
+                        }
+                    }
                 }
             }
             _ => {}

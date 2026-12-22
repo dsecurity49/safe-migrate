@@ -202,6 +202,7 @@ impl Rule for LockRiskRule {
 fn mutation_targets_only_temporary_relations(mutation: &Mutation, pre_state: &PreState) -> bool {
     let ids: Vec<&ObjectId> = match mutation {
         Mutation::DropTable(drop) => drop.ids.iter().collect(),
+        Mutation::DropForeignTable { targets, .. } => targets.iter().collect(),
         Mutation::DropView(drop) => drop.ids.iter().collect(),
         Mutation::DropMaterializedView(drop) => drop.ids.iter().collect(),
         Mutation::AlterViewFamily(alter) => vec![&alter.id],
@@ -249,6 +250,8 @@ fn mutation_targets_only_temporary_relations(mutation: &Mutation, pre_state: &Pr
 fn lock_prediction_expected(mutation: &Mutation) -> bool {
     match mutation {
         Mutation::CreateTable(create) => create.partition_of.is_some(),
+        Mutation::CreateForeignTable { table, .. } => lock_prediction_expected(table),
+        Mutation::DropForeignTable { .. } => true,
         Mutation::AlterTable(alter) => !alter_table_action_is_known_metadata_only(&alter.action),
         Mutation::CreateIndex(create) => !create.concurrently,
         Mutation::DropIndex(drop) => !drop.concurrently,
@@ -398,9 +401,7 @@ fn lock_prediction_expected(mutation: &Mutation) -> bool {
         | Mutation::CreateUserMapping(_)
         | Mutation::AlterUserMapping(_)
         | Mutation::DropUserMapping(_)
-        | Mutation::CreateForeignTable { .. }
         | Mutation::AlterForeignTable { .. }
-        | Mutation::DropForeignTable { .. }
         | Mutation::ImportForeignSchema(_)
         | Mutation::Opaque(_) => false,
     }
@@ -409,6 +410,13 @@ fn lock_prediction_expected(mutation: &Mutation) -> bool {
 /// Catalog-only actions that the lock predictor deliberately leaves silent.
 /// They take brief locks but do not scan or rewrite table data.
 fn alter_table_action_is_known_metadata_only(action: &AlterTableActionMutation) -> bool {
+    if let AlterTableActionMutation::SetTableOptions { attributes }
+    | AlterTableActionMutation::ResetTableOptions { attributes } = action
+    {
+        return !attributes
+            .iter()
+            .any(|a| a.namespace.is_none() && a.name.eq_ignore_ascii_case("user_catalog_table"));
+    }
     matches!(
         action,
         AlterTableActionMutation::AddColumn { .. }
@@ -420,8 +428,6 @@ fn alter_table_action_is_known_metadata_only(action: &AlterTableActionMutation) 
             | AlterTableActionMutation::SetDefault { .. }
             | AlterTableActionMutation::SetColumnOptions { .. }
             | AlterTableActionMutation::ResetColumnOptions { .. }
-            | AlterTableActionMutation::SetTableOptions { .. }
-            | AlterTableActionMutation::ResetTableOptions { .. }
             | AlterTableActionMutation::SetStatistics { .. }
             | AlterTableActionMutation::SetCompression { .. }
             | AlterTableActionMutation::DropGeneratedExpression { .. }
@@ -523,6 +529,9 @@ pub(crate) fn acquires_access_exclusive(
             .ids
             .iter()
             .any(|id| !target_is_session_private(pre_state, state, id)),
+        Mutation::DropForeignTable { targets, .. } => targets
+            .iter()
+            .any(|id| !target_is_session_private(pre_state, state, id)),
         Mutation::DropView(drop) => drop
             .ids
             .iter()
@@ -608,6 +617,7 @@ fn predict_locks(
     state: &AnalysisState,
 ) -> Vec<LockPrediction> {
     match mutation {
+        Mutation::CreateForeignTable { table, .. } => predict_locks(table, pre_state, state),
         Mutation::CreateTable(create) => {
             let Some(parent) = &create.partition_of else {
                 return Vec::new();

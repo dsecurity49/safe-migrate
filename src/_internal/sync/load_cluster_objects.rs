@@ -210,7 +210,7 @@ pub(super) fn load_non_table_privileges(
     let schema_acl_query = r#"
         SELECT
             n.nspname::text AS schema_name,
-            CASE WHEN acl.grantee = 0 THEN 'PUBLIC'
+            CASE WHEN acl.grantee = 0 THEN 'public'
                  ELSE pg_catalog.pg_get_userbyid(acl.grantee)::text END AS grantee_name,
             pg_catalog.pg_get_userbyid(acl.grantor)::text AS grantor_name,
             acl.privilege_type::text AS privilege_type,
@@ -245,9 +245,9 @@ pub(super) fn load_non_table_privileges(
             .context("schema privilege grantable")?;
         if let Some(priv_kind) = parse_privilege_name(&priv_str) {
             schemas.entry(schema_name).or_default().grant_from(
-                ObjectId::new("pg_catalog", grantee),
+                ObjectId::new("", grantee),
                 [priv_kind].into_iter().collect(),
-                Some(ObjectId::new("pg_catalog", grantor)),
+                Some(ObjectId::new("", grantor)),
                 is_grantable,
             );
         }
@@ -258,7 +258,7 @@ pub(super) fn load_non_table_privileges(
         SELECT
             n.nspname::text AS schema_name,
             c.relname::text AS seq_name,
-            CASE WHEN acl.grantee = 0 THEN 'PUBLIC'
+            CASE WHEN acl.grantee = 0 THEN 'public'
                  ELSE pg_catalog.pg_get_userbyid(acl.grantee)::text END AS grantee_name,
             pg_catalog.pg_get_userbyid(acl.grantor)::text AS grantor_name,
             acl.privilege_type::text AS privilege_type,
@@ -297,9 +297,9 @@ pub(super) fn load_non_table_privileges(
                 .entry(ObjectId::new(schema_name, seq_name))
                 .or_default()
                 .grant_from(
-                    ObjectId::new("pg_catalog", grantee),
+                    ObjectId::new("", grantee),
                     [priv_kind].into_iter().collect(),
-                    Some(ObjectId::new("pg_catalog", grantor)),
+                    Some(ObjectId::new("", grantor)),
                     is_grantable,
                 );
         }
@@ -310,7 +310,7 @@ pub(super) fn load_non_table_privileges(
         SELECT
             n.nspname::text AS schema_name,
             t.typname::text AS type_name,
-            CASE WHEN acl.grantee = 0 THEN 'PUBLIC'
+            CASE WHEN acl.grantee = 0 THEN 'public'
                  ELSE pg_catalog.pg_get_userbyid(acl.grantee)::text END AS grantee_name,
             pg_catalog.pg_get_userbyid(acl.grantor)::text AS grantor_name,
             acl.privilege_type::text AS privilege_type,
@@ -349,9 +349,9 @@ pub(super) fn load_non_table_privileges(
                 .entry(ObjectId::new(schema_name, type_name))
                 .or_default()
                 .grant_from(
-                    ObjectId::new("pg_catalog", grantee),
+                    ObjectId::new("", grantee),
                     [priv_kind].into_iter().collect(),
-                    Some(ObjectId::new("pg_catalog", grantor)),
+                    Some(ObjectId::new("", grantor)),
                     is_grantable,
                 );
         }
@@ -370,7 +370,7 @@ pub(super) fn load_non_table_privileges(
                 ),
                 ARRAY[]::text[]
             ) AS arg_types,
-            CASE WHEN acl.grantee = 0 THEN 'PUBLIC'
+            CASE WHEN acl.grantee = 0 THEN 'public'
                  ELSE pg_catalog.pg_get_userbyid(acl.grantee)::text END AS grantee_name,
             pg_catalog.pg_get_userbyid(acl.grantor)::text AS grantor_name,
             acl.privilege_type::text AS privilege_type,
@@ -419,9 +419,9 @@ pub(super) fn load_non_table_privileges(
             .context("routine privilege grantable")?;
         if let Some(priv_kind) = parse_privilege_name(&priv_str) {
             functions.entry(fn_id).or_default().grant_from(
-                ObjectId::new("pg_catalog", grantee),
+                ObjectId::new("", grantee),
                 [priv_kind].into_iter().collect(),
-                Some(ObjectId::new("pg_catalog", grantor)),
+                Some(ObjectId::new("", grantor)),
                 is_grantable,
             );
         }

@@ -111,6 +111,56 @@ impl AnalysisState {
         None
     }
 
+    fn resolve_polymorphic_aggregate_return_type(
+        &self,
+        fn_state: &crate::_internal::model::function::FunctionState,
+        actual_args: &[String],
+    ) -> Option<String> {
+        let ret = self.canonical_cast_type(&fn_state.return_type);
+        let mut bound_elem: Option<String> = None;
+        let mut bound_array: Option<String> = None;
+        for (param_ty, actual_ty) in fn_state.arg_types.iter().zip(actual_args.iter()) {
+            let p = self.canonical_cast_type(param_ty);
+            let a = self.canonical_cast_type(actual_ty);
+            if p == ret {
+                return Some(a);
+            }
+            match p.as_str() {
+                "anyelement"
+                | "anynonarray"
+                | "anyenum"
+                | "anycompatible"
+                | "anycompatiblenonarray" => {
+                    if bound_elem.is_none() {
+                        bound_elem = Some(a);
+                    }
+                }
+                "anyarray" | "anycompatiblearray" => {
+                    if let Some(elem) = a.strip_suffix("[]")
+                        && bound_elem.is_none()
+                    {
+                        bound_elem = Some(elem.to_string());
+                    }
+                    if bound_array.is_none() {
+                        bound_array = Some(a);
+                    }
+                }
+                _ => {}
+            }
+        }
+        match ret.as_str() {
+            "anyelement"
+            | "anynonarray"
+            | "anyenum"
+            | "anycompatible"
+            | "anycompatiblenonarray" => bound_elem,
+            "anyarray" | "anycompatiblearray" => {
+                bound_array.or_else(|| bound_elem.map(|e| format!("{e}[]")))
+            }
+            _ => None,
+        }
+    }
+
     fn is_polymorphic_aggregate_type(ty: &str) -> bool {
         matches!(
             ty.trim().to_ascii_lowercase().as_str(),
@@ -245,48 +295,21 @@ impl AnalysisState {
                     if id.schema != *schema || fn_state.bare_name() != bare_name {
                         continue;
                     }
-                    let is_variadic = fn_state
-                        .parameters
-                        .iter()
-                        .rfind(|p| p.mode.is_input())
-                        .is_some_and(|p| {
-                            matches!(
-                                p.mode,
-                                crate::_internal::model::function::ParameterMode::Variadic
-                            )
-                        });
-                    // PostgreSQL's lookup_agg_function does not expand default arguments.
-                    let max_args = fn_state.arg_types.len();
-                    if is_variadic {
-                        if expected_args.len() < max_args.saturating_sub(1) {
-                            continue;
-                        }
-                    } else if expected_args.len() != max_args {
+                    // PostgreSQL's lookup_agg_function expands neither defaults nor VARIADIC
+                    // parameters; a VARIADIC parameter stays an array parameter in pg_proc.
+                    if expected_args.len() != fn_state.arg_types.len() {
                         continue;
                     }
-                    let param_for_idx = |idx: usize| -> String {
-                        if is_variadic && idx + 1 >= max_args {
-                            let vty = fn_state.arg_types.last().map(String::as_str).unwrap_or("");
-                            if let Some(elem) = vty.strip_suffix("[]") {
-                                elem.to_string()
-                            } else {
-                                vty.to_string()
-                            }
-                        } else {
-                            fn_state.arg_types[idx].clone()
-                        }
-                    };
-                    let is_exact = !is_variadic
-                        && expected_args.iter().enumerate().all(|(idx, exp)| {
-                            self.canonical_cast_type(exp)
-                                == self.canonical_cast_type(&param_for_idx(idx))
-                        });
+                    let is_exact = expected_args.iter().enumerate().all(|(idx, exp)| {
+                        self.canonical_cast_type(exp)
+                            == self.canonical_cast_type(&fn_state.arg_types[idx])
+                    });
                     if is_exact {
                         exact_matches.push((id.clone(), fn_state.clone()));
                         continue;
                     }
                     let is_coercible = expected_args.iter().enumerate().all(|(idx, exp)| {
-                        self.aggregate_type_matches_param(exp, &param_for_idx(idx))
+                        self.aggregate_type_matches_param(exp, &fn_state.arg_types[idx])
                     });
                     if is_coercible {
                         coerced_matches.push((id.clone(), fn_state.clone()));
@@ -726,10 +749,10 @@ impl AnalysisState {
                             self.local.functions.get(rid)
                     {
                         if Self::is_polymorphic_aggregate_type(&ff_state.return_type) {
-                            let resolved_ty = stype_raw.clone().unwrap_or_default();
-                            let resolved_id = stype_raw
-                                .as_deref()
-                                .and_then(|ty| self.resolve_type_reference(ty));
+                            let resolved_ty = self
+                                .resolve_polymorphic_aggregate_return_type(ff_state, &ff_args)
+                                .unwrap_or_else(|| stype_raw.clone().unwrap_or_default());
+                            let resolved_id = self.resolve_type_reference(&resolved_ty);
                             (resolved_ty, resolved_id, Some(rid.clone()))
                         } else {
                             (
@@ -776,7 +799,12 @@ impl AnalysisState {
                         .and_then(|rid| match self.local.functions.get(&rid) {
                             Some(FunctionOverlay::Present(st)) => {
                                 if Self::is_polymorphic_aggregate_type(&st.return_type) {
-                                    Some(mstype.to_string())
+                                    Some(
+                                        self.resolve_polymorphic_aggregate_return_type(
+                                            st, &mff_args,
+                                        )
+                                        .unwrap_or_else(|| mstype.to_string()),
+                                    )
                                 } else {
                                     Some(st.return_type.clone())
                                 }

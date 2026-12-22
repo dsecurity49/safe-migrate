@@ -2757,7 +2757,21 @@ fn v14_validate_semantics_rejects_missing_capability_bits_and_malformed_entries(
     )]));
     assert!(bad_evt.validate_semantics().is_err());
 
-    // 4. invalid default_acl objtype
+    // 4a. valid 'L' (large objects) default_acl objtype
+    let mut large_obj_acl = base.clone();
+    large_obj_acl.capability_bits |= CAPABILITY_DEFAULT_ACLS;
+    large_obj_acl.default_acls = Some(vec![DefaultAclCache {
+        role: "postgres".to_string(),
+        schema: None,
+        objtype: 'L',
+        grantee: "app".to_string(),
+        grantor: "postgres".to_string(),
+        privilege: "SELECT".to_string(),
+        is_grantable: false,
+    }]);
+    assert!(large_obj_acl.validate_semantics().is_ok());
+
+    // 4b. invalid default_acl objtype
     let mut bad_acl = base.clone();
     bad_acl.capability_bits |= CAPABILITY_DEFAULT_ACLS;
     bad_acl.default_acls = Some(vec![DefaultAclCache {

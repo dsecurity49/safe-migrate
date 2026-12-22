@@ -101,6 +101,7 @@ pub(crate) struct CreateForeignTableFact {
     pub columns: Vec<ColumnFact>,
     pub foreign_keys: Vec<FkFact>,
     pub table_constraints: Vec<TableConstraintFact>,
+    pub like_sources: Vec<super::LikeSourceFact>,
     pub inherits: Vec<QualifiedName>,
     pub partition_of: Option<QualifiedName>,
     pub partition_bound: Option<String>,

@@ -16,11 +16,17 @@ impl AnalysisState {
     ) -> Option<crate::_internal::analysis::facts::LockModeFact> {
         use crate::_internal::analysis::facts::LockModeFact;
         match action {
+            AlterTableActionMutation::SetTableOptions { attributes }
+            | AlterTableActionMutation::ResetTableOptions { attributes }
+                if !attributes.iter().any(|a| {
+                    a.namespace.is_none() && a.name.eq_ignore_ascii_case("user_catalog_table")
+                }) =>
+            {
+                None
+            }
             AlterTableActionMutation::ValidateConstraint { .. }
             | AlterTableActionMutation::AttachPartition { .. }
             | AlterTableActionMutation::SetStatistics { .. }
-            | AlterTableActionMutation::SetTableOptions { .. }
-            | AlterTableActionMutation::ResetTableOptions { .. }
             | AlterTableActionMutation::SetColumnOptions { .. }
             | AlterTableActionMutation::ResetColumnOptions { .. }
             | AlterTableActionMutation::SetCluster { .. }

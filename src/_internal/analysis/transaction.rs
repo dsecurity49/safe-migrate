@@ -130,9 +130,11 @@ pub(crate) enum StateChange {
     },
     AccessMethodsSnapshot {
         previous: HashMap<String, crate::_internal::db::cache::AccessMethodCache>,
+        authoritative: bool,
     },
     TablespacesSnapshot {
         previous: HashMap<String, crate::_internal::db::cache::TablespaceCache>,
+        default_tablespace: Option<String>,
     },
     EventTriggersSnapshot {
         previous: HashMap<String, crate::_internal::db::cache::EventTriggerCache>,

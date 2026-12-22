@@ -131,8 +131,11 @@ impl AnalysisState {
             return;
         }
         let previous = self.local.access_methods.clone();
-        self.local
-            .push_undo(StateChange::AccessMethodsSnapshot { previous });
+        let authoritative = self.local.access_methods_authoritative;
+        self.local.push_undo(StateChange::AccessMethodsSnapshot {
+            previous,
+            authoritative,
+        });
     }
 
     pub(super) fn snapshot_tablespaces(&mut self) {
@@ -140,8 +143,11 @@ impl AnalysisState {
             return;
         }
         let previous = self.local.tablespaces.clone();
-        self.local
-            .push_undo(StateChange::TablespacesSnapshot { previous });
+        let default_tablespace = self.database_default_tablespace.clone();
+        self.local.push_undo(StateChange::TablespacesSnapshot {
+            previous,
+            default_tablespace,
+        });
     }
 
     pub(super) fn snapshot_event_triggers(&mut self) {
@@ -413,6 +419,45 @@ impl AnalysisState {
                 self.local.triggers.get_mut(&trigger_id)
             {
                 trigger.function_id = new_id.clone();
+            }
+        }
+        if self
+            .local
+            .event_triggers
+            .values()
+            .any(|et| et.function_id == *old_id)
+        {
+            self.snapshot_event_triggers();
+            for et in self.local.event_triggers.values_mut() {
+                if et.function_id == *old_id {
+                    et.function_id = new_id.clone();
+                }
+            }
+        }
+        if self
+            .local
+            .access_methods
+            .values()
+            .any(|am| am.handler.as_ref() == Some(old_id))
+        {
+            self.snapshot_access_methods();
+            for am in self.local.access_methods.values_mut() {
+                if am.handler.as_ref() == Some(old_id) {
+                    am.handler = Some(new_id.clone());
+                }
+            }
+        }
+        if self.local.foreign_data_wrappers.values().any(|fdw| {
+            fdw.handler.as_ref() == Some(old_id) || fdw.validator.as_ref() == Some(old_id)
+        }) {
+            self.snapshot_foreign_data_wrappers();
+            for fdw in self.local.foreign_data_wrappers.values_mut() {
+                if fdw.handler.as_ref() == Some(old_id) {
+                    fdw.handler = Some(new_id.clone());
+                }
+                if fdw.validator.as_ref() == Some(old_id) {
+                    fdw.validator = Some(new_id.clone());
+                }
             }
         }
         let support_users: Vec<ObjectId> = self

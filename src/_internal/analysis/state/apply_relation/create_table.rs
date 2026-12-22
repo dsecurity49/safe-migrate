@@ -284,9 +284,6 @@ impl AnalysisState {
                 crate::_internal::model::reloption::ToastOptions::Unknown,
             )?;
         }
-        if let Some(am) = &create.access_method {
-            self.validate_access_method(am, crate::_internal::db::cache::AccessMethodKind::Table)?;
-        }
         // ERR-13: Unknown tablespace
         if let Some(ts) = &create.tablespace {
             self.validate_tablespace(ts, false)?;
@@ -311,6 +308,9 @@ impl AnalysisState {
                 "relation '{}' already exists",
                 create.id
             )));
+        }
+        if let Some(am) = &create.access_method {
+            self.validate_access_method(am, crate::_internal::db::cache::AccessMethodKind::Table)?;
         }
         if let Some(type_id) = &create.of_type {
             match self.local.types.get(type_id) {

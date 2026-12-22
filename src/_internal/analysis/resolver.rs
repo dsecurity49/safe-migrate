@@ -1542,7 +1542,7 @@ impl Resolver {
                     &f.partition_of,
                     &f.partition_bound,
                     &f.inherits,
-                    &[],
+                    &f.like_sources,
                     &None,
                     &None,
                     &[],

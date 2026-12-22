@@ -1744,11 +1744,8 @@ impl AnalysisState {
                     .filter(|(_, am)| am.handler.as_ref() == Some(id))
                     .map(|(k, _)| k.clone())
                     .collect();
-                if !am_names.is_empty() {
-                    self.snapshot_access_methods();
-                    for name in am_names {
-                        self.local.access_methods.remove(&name);
-                    }
+                for name in am_names {
+                    self.cascade_drop_access_method(&name);
                 }
                 let fdw_names: Vec<String> = self
                     .local

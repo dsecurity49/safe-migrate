@@ -187,7 +187,7 @@ impl DbCache {
                             .to_string(),
                     );
                 }
-                if !matches!(entry.objtype, 'r' | 'S' | 'f' | 'T' | 'n') {
+                if !matches!(entry.objtype, 'r' | 'S' | 'f' | 'T' | 'n' | 'L') {
                     return Err(format!(
                         "default_acls entry has invalid objtype '{}'",
                         entry.objtype

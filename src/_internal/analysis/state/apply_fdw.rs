@@ -13,7 +13,7 @@ use crate::_internal::model::relation::{RelationKind, RelationOverlay};
 
 impl AnalysisState {
     fn resolve_fdw_support_routine(
-        &self,
+        &mut self,
         qn: &crate::_internal::ast::identifiers::QualifiedName,
         is_handler: bool,
     ) -> Result<Option<ObjectId>, MutationResult> {
@@ -23,55 +23,77 @@ impl AnalysisState {
         } else {
             format!("{name}(text[],oid)")
         };
-        let mut exact_candidates: Vec<ObjectId> = Vec::new();
-        let mut bare_candidates: Vec<ObjectId> = Vec::new();
         let schema_filter = qn.schema.as_ref().map(|s| s.resolve());
-        for (id, overlay) in &self.local.functions {
-            let crate::_internal::model::function::FunctionOverlay::Present(f) = overlay else {
-                continue;
-            };
-            if let Some(ref s) = schema_filter
-                && &id.schema != s
-            {
-                continue;
-            }
-            if f.bare_name() != name {
-                continue;
-            }
-            let sig_matches = if is_handler {
-                f.arg_types.is_empty()
-            } else {
-                f.arg_types.len() == 2
-                    && f.arg_types[0].eq_ignore_ascii_case("text[]")
-                    && f.arg_types[1].eq_ignore_ascii_case("oid")
-            };
-            if sig_matches || id.name == canonical_sig {
-                exact_candidates.push(id.clone());
-            } else {
-                bare_candidates.push(id.clone());
+        let search_schemas: Vec<String> = match &schema_filter {
+            Some(s) => vec![s.clone()],
+            None => self
+                .local
+                .search_path
+                .iter()
+                .filter_map(|e| e.name().map(str::to_string))
+                .collect(),
+        };
+        let mut matched: Option<(ObjectId, String)> = None;
+        'outer: for schema in &search_schemas {
+            let mut schema_matches: Vec<(ObjectId, String)> = self
+                .local
+                .functions
+                .iter()
+                .filter_map(|(id, overlay)| {
+                    let crate::_internal::model::function::FunctionOverlay::Present(f) = overlay
+                    else {
+                        return None;
+                    };
+                    if id.schema != *schema || f.bare_name() != name {
+                        return None;
+                    }
+                    let sig_matches = if is_handler {
+                        f.arg_types.is_empty()
+                    } else {
+                        f.arg_types.len() == 2
+                            && f.arg_types[0].eq_ignore_ascii_case("text[]")
+                            && f.arg_types[1].eq_ignore_ascii_case("oid")
+                    };
+                    (sig_matches || id.name == canonical_sig)
+                        .then(|| (id.clone(), f.return_type.clone()))
+                })
+                .collect();
+            schema_matches.sort_by(|a, b| a.0.cmp(&b.0));
+            if let Some(found) = schema_matches.into_iter().next() {
+                matched = Some(found);
+                break 'outer;
             }
         }
-        exact_candidates.sort();
-        if let Some(found) = exact_candidates.into_iter().next() {
-            return Ok(Some(found));
+        if let Some((found_id, return_type)) = matched {
+            if is_handler {
+                let ret = return_type.trim();
+                if ret.is_empty() {
+                    return Err(self.unresolved(EvidenceCode::UnknownObjectState));
+                }
+                let bare_ret = ret
+                    .rsplit_once('.')
+                    .map(|(_, t)| t.trim_matches('"'))
+                    .unwrap_or_else(|| ret.trim_matches('"'));
+                if !bare_ret.eq_ignore_ascii_case("fdw_handler") {
+                    return Err(MutationResult::conflict(format!(
+                        "function {} must return type fdw_handler",
+                        qn.name.resolve()
+                    )));
+                }
+            }
+            return Ok(Some(found_id));
         }
-        bare_candidates.sort();
-        if let Some(found) = bare_candidates.into_iter().next() {
-            return Ok(Some(found));
-        }
-        // Only reject missing routines when the routine catalog is authoritative for the schema.
+        // Only reject missing routines when the routine catalog is authoritative for the searched schemas.
         let routines_authoritative = self
             .baseline_coverage
             .has(crate::_internal::db::cache::CatalogFamily::Routines);
         if routines_authoritative {
-            let schema_in_scope = match &schema_filter {
-                Some(s) => self
-                    .baseline_schemas
+            let all_in_scope = search_schemas.iter().all(|s| {
+                self.baseline_schemas
                     .as_ref()
-                    .is_none_or(|scope| scope.contains(s)),
-                None => true,
-            };
-            if schema_in_scope
+                    .is_none_or(|scope| scope.contains(s))
+            });
+            if all_in_scope
                 && !crate::_internal::model::builtin_routine::is_builtin_pg_catalog_routine(&name)
             {
                 return Err(MutationResult::conflict(format!(
@@ -101,15 +123,28 @@ impl AnalysisState {
         }
     }
 
-    /// Transitively drops `table_id` and every dependent relation/index in its cascade closure.
+    /// Transitively drops `table_id` and every dependent relation, index, and routine in its cascade closure.
     pub(super) fn cascade_drop_relation_and_dependents(&mut self, table_id: &ObjectId) {
         let closure = self.get_cascade_closure(table_id);
+        let dropped_rel_set: HashSet<ObjectId> =
+            closure.dropped_relations.iter().cloned().collect();
+        let dependent_routines: Vec<ObjectId> = self
+            .local
+            .graph
+            .edges()
+            .iter()
+            .filter(|edge| {
+                matches!(edge.kind, DependencyKind::RoutineUsesRelation { .. })
+                    && dropped_rel_set.contains(&edge.referenced)
+            })
+            .map(|edge| edge.dependent.clone())
+            .collect();
+        self.snapshot_graph_full();
         for rel_id in closure.dropped_relations {
             self.snapshot_relation(&rel_id);
             self.local
                 .relations
                 .insert(rel_id.clone(), RelationOverlay::Dropped);
-            self.snapshot_graph();
             self.local
                 .graph
                 .retain_edges(|edge| edge.dependent != rel_id && edge.referenced != rel_id);
@@ -119,10 +154,19 @@ impl AnalysisState {
             self.local
                 .relations
                 .insert(idx_id.clone(), RelationOverlay::Dropped);
-            self.snapshot_graph();
             self.local
                 .graph
                 .retain_edges(|edge| edge.dependent != idx_id && edge.referenced != idx_id);
+        }
+        for routine_id in dependent_routines {
+            self.snapshot_function(&routine_id);
+            self.local.functions.insert(
+                routine_id.clone(),
+                crate::_internal::model::function::FunctionOverlay::Dropped,
+            );
+            self.local
+                .graph
+                .retain_edges(|edge| edge.dependent != routine_id && edge.referenced != routine_id);
         }
     }
 
@@ -494,6 +538,9 @@ impl AnalysisState {
                         rel_id
                     ));
                 }
+                if self.baseline_schemas.is_some() {
+                    return self.unresolved(EvidenceCode::CatalogCoverageIncomplete);
+                }
             }
             present_names.push(name.clone());
         }
@@ -622,6 +669,7 @@ impl AnalysisState {
         {
             rel.kind = RelationKind::ForeignTable;
             rel.foreign_server = Some(server_name.to_string());
+            rel.estimated_rows = None;
         }
         res
     }
@@ -710,6 +758,17 @@ impl AnalysisState {
                         id, edge.dependent
                     ));
                 }
+                let routine_dep = self.local.graph.edges().iter().find(|edge| {
+                    matches!(edge.kind, DependencyKind::RoutineUsesRelation { .. })
+                        && edge.referenced == *id
+                        && !target_set.contains(&edge.dependent)
+                });
+                if let Some(edge) = routine_dep {
+                    return MutationResult::conflict(format!(
+                        "cannot drop foreign table '{}' because function '{}' depends on it; use CASCADE",
+                        id, edge.dependent
+                    ));
+                }
             }
         }
         for id in present {
@@ -720,7 +779,7 @@ impl AnalysisState {
                 self.local
                     .relations
                     .insert(id.clone(), RelationOverlay::Dropped);
-                self.snapshot_graph();
+                self.snapshot_graph_full();
                 self.local
                     .graph
                     .retain_edges(|edge| edge.dependent != id && edge.referenced != id);

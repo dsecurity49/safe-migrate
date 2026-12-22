@@ -275,8 +275,7 @@ impl AstVisitor {
                 .collect::<Option<Vec<_>>>()?,
             None => Vec::new(),
         };
-        let (columns, foreign_keys, table_constraints, _like_sources) = match node.table_arg_list()
-        {
+        let (columns, foreign_keys, table_constraints, like_sources) = match node.table_arg_list() {
             Some(args) => Self::extract_table_body(args.args())?,
             None => (Vec::new(), Vec::new(), Vec::new(), Vec::new()),
         };
@@ -288,6 +287,7 @@ impl AstVisitor {
             columns,
             foreign_keys,
             table_constraints,
+            like_sources,
             inherits,
             partition_of,
             partition_bound,

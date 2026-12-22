@@ -19,6 +19,20 @@ fn fdw_synced_cache() -> safe_migrate::_internal::db::cache::DbCache {
 
 fn fdw_seeded_state() -> AnalysisState {
     let mut cache = fdw_synced_cache();
+    let pg_role = object_id("", "postgres");
+    cache.roles.insert(
+        pg_role.clone(),
+        RoleState {
+            id: pg_role,
+            can_login: true,
+            is_superuser: true,
+            inherits: true,
+            member_of: Vec::new(),
+            can_administer_membership: Vec::new(),
+            can_inherit_from: Vec::new(),
+            can_set_role_to: Vec::new(),
+        },
+    );
     let app_role = object_id("", "app_user");
     cache.roles.insert(
         app_role.clone(),
@@ -524,11 +538,11 @@ fn fdw_alter_owner_server_version_and_user_mapping_lifecycle() {
         .analyze(
             r#"
             CREATE FOREIGN DATA WRAPPER fdw1 HANDLER public.fdw_handler;
-            ALTER FOREIGN DATA WRAPPER fdw1 OWNER TO app_user;
-            CREATE SERVER srv1 FOREIGN DATA WRAPPER fdw1;
+            ALTER FOREIGN DATA WRAPPER fdw1 OWNER TO postgres;
+            CREATE SERVER srv1 FOREIGN DATA WRAPPER fdw1 OPTIONS (host 'old.internal');
             ALTER SERVER srv1 VERSION '17' OPTIONS (SET host 'new.internal');
             ALTER SERVER srv1 OWNER TO app_user;
-            CREATE USER MAPPING FOR app_user SERVER srv1;
+            CREATE USER MAPPING FOR app_user SERVER srv1 OPTIONS (user 'reader');
             ALTER USER MAPPING FOR app_user SERVER srv1 OPTIONS (SET user 'writer');
             DROP USER MAPPING FOR app_user SERVER srv1;
             DROP USER MAPPING IF EXISTS FOR app_user SERVER srv1;
@@ -546,7 +560,7 @@ fn fdw_alter_owner_server_version_and_user_mapping_lifecycle() {
             .foreign_data_wrappers
             .get("fdw1")
             .and_then(|f| f.owner.as_deref()),
-        Some("app_user")
+        Some("postgres")
     );
     let srv = state
         .local

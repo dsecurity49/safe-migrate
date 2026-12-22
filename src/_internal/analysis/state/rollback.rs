@@ -315,11 +315,19 @@ impl AnalysisState {
                 StateChange::CreatedTablespacesSnapshot { previous } => {
                     self.local.created_tablespaces = previous;
                 }
-                StateChange::AccessMethodsSnapshot { previous } => {
+                StateChange::AccessMethodsSnapshot {
+                    previous,
+                    authoritative,
+                } => {
                     self.local.access_methods = previous;
+                    self.local.access_methods_authoritative = authoritative;
                 }
-                StateChange::TablespacesSnapshot { previous } => {
+                StateChange::TablespacesSnapshot {
+                    previous,
+                    default_tablespace,
+                } => {
                     self.local.tablespaces = previous;
+                    self.database_default_tablespace = default_tablespace;
                 }
                 StateChange::EventTriggersSnapshot { previous } => {
                     self.local.event_triggers = previous;

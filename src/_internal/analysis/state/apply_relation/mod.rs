@@ -668,9 +668,63 @@ fn compare_bound_datum_typed(
                 Int(i128),
                 Text(String),
             }
-            fn decode_bound(raw: &str) -> DecodedBound {
+            fn decode_literal(expr: &squawk_syntax::ast::Expr) -> Option<DecodedBound> {
+                use squawk_syntax::ast::AstNode;
+                match expr {
+                    squawk_syntax::ast::Expr::Literal(lit) => {
+                        if let Some(v) = lit.integer_value_u64() {
+                            return Some(DecodedBound::Int(i128::from(v)));
+                        }
+                        if lit.is_string()
+                            && let Some(text) = lit.string_value()
+                        {
+                            return Some(DecodedBound::Text(text));
+                        }
+                        let text = lit.syntax().text().to_string();
+                        let trimmed = text.trim();
+                        if trimmed.parse::<f64>().is_ok() {
+                            return Some(DecodedBound::Text(trimmed.to_string()));
+                        }
+                        None
+                    }
+                    squawk_syntax::ast::Expr::PrefixExpr(pe) => {
+                        let inner = pe.expr()?.unparen();
+                        let squawk_syntax::ast::Expr::Literal(lit) = inner else {
+                            return None;
+                        };
+                        if let Some(v) = lit.integer_value_u64() {
+                            return match pe.op() {
+                                Some(squawk_syntax::ast::PrefixOp::Minus(_)) => {
+                                    Some(DecodedBound::Int(-i128::from(v)))
+                                }
+                                Some(squawk_syntax::ast::PrefixOp::Plus(_)) => {
+                                    Some(DecodedBound::Int(i128::from(v)))
+                                }
+                                _ => None,
+                            };
+                        }
+                        let raw_num = lit.syntax().text().to_string();
+                        let trimmed = raw_num.trim();
+                        if trimmed.parse::<f64>().is_ok() {
+                            return match pe.op() {
+                                Some(squawk_syntax::ast::PrefixOp::Minus(_)) => {
+                                    Some(DecodedBound::Text(format!("-{trimmed}")))
+                                }
+                                Some(squawk_syntax::ast::PrefixOp::Plus(_)) => {
+                                    Some(DecodedBound::Text(trimmed.to_string()))
+                                }
+                                _ => None,
+                            };
+                        }
+                        None
+                    }
+                    _ => None,
+                }
+            }
+            fn decode_bound(raw: &str) -> Option<DecodedBound> {
+                use squawk_syntax::ast::AstNode;
                 let parsed = squawk_syntax::SourceFile::parse(&format!("SELECT {raw}"));
-                let inner_expr = parsed
+                let top_expr = parsed
                     .errors()
                     .is_empty()
                     .then(|| {
@@ -682,57 +736,79 @@ fn compare_bound_datum_typed(
                             return None;
                         }
                         let mut targets = sel.select_clause()?.target_list()?.targets();
-                        let mut expr = targets.next()?.expr()?;
+                        let expr = targets.next()?.expr()?.unparen();
                         if targets.next().is_some() {
                             return None;
                         }
-                        loop {
-                            expr = expr.unparen();
-                            match expr {
-                                squawk_syntax::ast::Expr::CastExpr(cast) => {
-                                    expr = cast.expr()?;
-                                }
-                                other => break Some(other),
-                            }
-                        }
+                        Some(expr)
                     })
-                    .flatten();
-                if let Some(expr) = inner_expr {
-                    match expr {
-                        squawk_syntax::ast::Expr::Literal(lit) => {
-                            if let Some(v) = lit.integer_value_u64() {
-                                return DecodedBound::Int(i128::from(v));
-                            }
-                            if lit.is_string()
-                                && let Some(text) = lit.string_value()
-                            {
-                                return DecodedBound::Text(text);
-                            }
-                        }
-                        squawk_syntax::ast::Expr::PrefixExpr(pe) => {
-                            if let Some(lit) = pe.expr().and_then(|e| e.unparen().as_literal())
-                                && let Some(v) = lit.integer_value_u64()
-                            {
-                                match pe.op() {
-                                    Some(squawk_syntax::ast::PrefixOp::Minus(_)) => {
-                                        return DecodedBound::Int(-i128::from(v));
+                    .flatten()?;
+                match top_expr {
+                    squawk_syntax::ast::Expr::CastExpr(cast) => {
+                        let inner = cast.expr()?.unparen();
+                        let target_raw = cast.ty()?.syntax().text().to_string();
+                        let target = target_raw
+                            .trim()
+                            .to_ascii_lowercase()
+                            .split_whitespace()
+                            .collect::<Vec<_>>()
+                            .join(" ");
+                        let target = target.strip_prefix("pg_catalog.").unwrap_or(&target);
+                        let base = decode_literal(&inner)?;
+                        match target {
+                            "int" | "int2" | "int4" | "int8" | "integer" | "smallint"
+                            | "bigint" => match base {
+                                DecodedBound::Int(v) => Some(DecodedBound::Int(v)),
+                                DecodedBound::Text(s) => {
+                                    let t = s.trim();
+                                    if let Ok(v) = t.parse::<i128>() {
+                                        Some(DecodedBound::Int(v))
+                                    } else if let Ok(f) = t.parse::<f64>()
+                                        && f.is_finite()
+                                    {
+                                        Some(DecodedBound::Int(f.round() as i128))
+                                    } else {
+                                        None
                                     }
-                                    Some(squawk_syntax::ast::PrefixOp::Plus(_)) => {
-                                        return DecodedBound::Int(i128::from(v));
-                                    }
-                                    _ => {}
                                 }
-                            }
+                            },
+                            "numeric" | "decimal" => match base {
+                                DecodedBound::Int(v) => Some(DecodedBound::Int(v)),
+                                DecodedBound::Text(s) => {
+                                    let t = s.trim();
+                                    if t.parse::<f64>().is_ok() {
+                                        Some(DecodedBound::Text(t.to_string()))
+                                    } else {
+                                        None
+                                    }
+                                }
+                            },
+                            "text"
+                            | "varchar"
+                            | "character varying"
+                            | "date"
+                            | "timestamp"
+                            | "timestamp without time zone"
+                            | "timestamptz"
+                            | "timestamp with time zone"
+                            | "time"
+                            | "time without time zone"
+                            | "timetz"
+                            | "time with time zone"
+                            | "uuid"
+                            | "inet"
+                            | "cidr" => match base {
+                                DecodedBound::Text(s) => Some(DecodedBound::Text(s)),
+                                DecodedBound::Int(_) => None,
+                            },
+                            _ => None,
                         }
-                        _ => {}
                     }
+                    other => decode_literal(&other),
                 }
-                let s = raw.trim();
-                let s = s.split("::").next().unwrap_or(s).trim();
-                DecodedBound::Text(s.trim_matches('\'').to_string())
             }
             let numeric_key = key_type.and_then(classify_partition_key_numeric);
-            match (decode_bound(&a.text), decode_bound(&b.text)) {
+            match (decode_bound(&a.text)?, decode_bound(&b.text)?) {
                 (DecodedBound::Int(na), DecodedBound::Int(nb)) => Some(na.cmp(&nb)),
                 (DecodedBound::Text(sa), DecodedBound::Text(sb)) => match numeric_key {
                     Some(true) => {
