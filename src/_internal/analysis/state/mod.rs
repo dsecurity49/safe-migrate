@@ -39,6 +39,7 @@ use std::hash::Hash;
 mod apply_cast;
 mod apply_dml;
 mod apply_extension;
+mod apply_fdw;
 mod apply_index;
 mod apply_policy_trigger;
 mod apply_relation;
@@ -245,6 +246,13 @@ pub(crate) struct LocalState {
     pub tablespaces_authoritative: bool,
     pub event_triggers: HashMap<String, crate::_internal::db::cache::EventTriggerCache>,
     pub event_triggers_authoritative: bool,
+    pub foreign_data_wrappers:
+        HashMap<String, crate::_internal::db::cache::ForeignDataWrapperCache>,
+    pub foreign_data_wrappers_authoritative: bool,
+    pub foreign_servers: HashMap<String, crate::_internal::db::cache::ForeignServerCache>,
+    pub foreign_servers_authoritative: bool,
+    pub user_mappings: std::collections::BTreeSet<(String, String)>,
+    pub user_mappings_authoritative: bool,
     pub default_acls: Vec<crate::_internal::db::cache::DefaultAclCache>,
     pub schema_privileges: HashMap<String, crate::_internal::model::relation::PrivilegeMatrix>,
     pub function_privileges: HashMap<ObjectId, crate::_internal::model::relation::PrivilegeMatrix>,

@@ -212,6 +212,93 @@ impl DbCache {
         {
             return Err("non-table privileges contain an empty object key".to_string());
         }
+        if (self.foreign_data_wrappers.is_some()
+            || self.foreign_servers.is_some()
+            || self.user_mappings.is_some())
+            && (self.capability_bits & CAPABILITY_FDW) == 0
+        {
+            return Err("FDW catalog fields populated without CAPABILITY_FDW bit".to_string());
+        }
+        if let Some(fdws) = &self.foreign_data_wrappers {
+            for (key, entry) in fdws {
+                if key.is_empty() || entry.name != *key {
+                    return Err(format!(
+                        "foreign_data_wrappers entry '{}' has empty or mismatched name '{}'",
+                        key, entry.name
+                    ));
+                }
+                if entry.handler.as_ref().is_some_and(|id| id.name.is_empty())
+                    || entry
+                        .validator
+                        .as_ref()
+                        .is_some_and(|id| id.name.is_empty())
+                {
+                    return Err(format!(
+                        "foreign_data_wrappers entry '{}' has empty handler or validator identity",
+                        key
+                    ));
+                }
+            }
+        }
+        if let Some(servers) = &self.foreign_servers {
+            for (key, entry) in servers {
+                if key.is_empty() || entry.name != *key || entry.fdw_name.is_empty() {
+                    return Err(format!(
+                        "foreign_servers entry '{}' has empty or mismatched name/fdw",
+                        key
+                    ));
+                }
+                if let Some(fdws) = &self.foreign_data_wrappers
+                    && !fdws.contains_key(&entry.fdw_name)
+                {
+                    return Err(format!(
+                        "foreign server '{}' references missing foreign-data wrapper '{}'",
+                        key, entry.fdw_name
+                    ));
+                }
+            }
+        }
+        if let Some(mappings) = &self.user_mappings {
+            for (role, server_name) in mappings {
+                if role.is_empty() || server_name.is_empty() {
+                    return Err(
+                        "user_mappings contains an empty role or server identity".to_string()
+                    );
+                }
+                if let Some(servers) = &self.foreign_servers
+                    && !servers.contains_key(server_name)
+                {
+                    return Err(format!(
+                        "user mapping for '{}' references missing foreign server '{}'",
+                        role, server_name
+                    ));
+                }
+            }
+        }
+        for (rel_id, rel) in &self.relations {
+            if let Some(srv) = &rel.foreign_server {
+                if srv.is_empty() {
+                    return Err(format!(
+                        "relation '{}' has an empty foreign_server identity",
+                        rel_id
+                    ));
+                }
+                if rel.kind != RelationKind::ForeignTable {
+                    return Err(format!(
+                        "non-foreign relation '{}' cannot carry foreign_server '{}'",
+                        rel_id, srv
+                    ));
+                }
+                if let Some(servers) = &self.foreign_servers
+                    && !servers.contains_key(srv)
+                {
+                    return Err(format!(
+                        "foreign table '{}' references missing foreign server '{}'",
+                        rel_id, srv
+                    ));
+                }
+            }
+        }
         Ok(())
     }
 

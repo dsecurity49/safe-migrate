@@ -725,6 +725,35 @@ pub(crate) fn for_mutation(
                 }
             }
         }
+        Mutation::CreateForeignTable { table, .. } => {
+            if let Mutation::CreateTable(spec) = table.as_ref() {
+                reads.relations.insert(spec.id.clone());
+                if let Some(parent) = &spec.partition_of {
+                    reads.relations.insert(parent.clone());
+                }
+                for parent in &spec.inherits {
+                    reads.relations.insert(parent.clone());
+                }
+            }
+        }
+        Mutation::AlterForeignTable { target, .. } => {
+            reads.relations.insert(target.clone());
+        }
+        Mutation::DropForeignTable { targets, .. } => {
+            for id in targets {
+                reads.relations.insert(id.clone());
+            }
+        }
+        Mutation::CreateForeignDataWrapper(_)
+        | Mutation::AlterForeignDataWrapper(_)
+        | Mutation::DropForeignDataWrapper(_)
+        | Mutation::CreateServer(_)
+        | Mutation::AlterServer(_)
+        | Mutation::DropServer(_)
+        | Mutation::CreateUserMapping(_)
+        | Mutation::AlterUserMapping(_)
+        | Mutation::DropUserMapping(_)
+        | Mutation::ImportForeignSchema(_) => {}
     }
 
     reads

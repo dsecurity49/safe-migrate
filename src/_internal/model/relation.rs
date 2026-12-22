@@ -715,6 +715,9 @@ pub(crate) struct RelationState {
     /// supplied clause's dependencies.
     #[serde(skip)]
     pub policy_clause_columns: HashMap<String, (HashSet<String>, HashSet<String>)>,
+    /// Foreign server name from `pg_foreign_table` when `kind == RelationKind::ForeignTable`.
+    #[serde(default)]
+    pub foreign_server: Option<String>,
 }
 
 fn columns_are_complete() -> bool {
@@ -754,6 +757,7 @@ impl Default for RelationState {
             view_updatability: ViewUpdatability::Unknown,
             tablespace: None,
             access_method: None,
+            foreign_server: None,
             cluster_index: None,
             row_security: None,
             force_row_security: None,
@@ -827,6 +831,7 @@ impl RelationState {
             view_updatability: ViewUpdatability::Unknown,
             tablespace: None,
             access_method: None,
+            foreign_server: None,
             cluster_index: None,
             row_security: None,
             force_row_security: None,

@@ -428,6 +428,29 @@ impl AnalysisState {
             Mutation::Explain(explain) => self.apply_explain(explain),
             Mutation::Prepare(prepare) => self.apply_prepare(prepare),
             Mutation::Deallocate(deallocate) => self.apply_deallocate(deallocate),
+            Mutation::CreateForeignDataWrapper(f) => self.apply_create_foreign_data_wrapper(f),
+            Mutation::AlterForeignDataWrapper(f) => self.apply_alter_foreign_data_wrapper(f),
+            Mutation::DropForeignDataWrapper(f) => self.apply_drop_foreign_data_wrapper(f),
+            Mutation::CreateServer(f) => self.apply_create_server(f),
+            Mutation::AlterServer(f) => self.apply_alter_server(f),
+            Mutation::DropServer(f) => self.apply_drop_server(f),
+            Mutation::CreateUserMapping(f) => self.apply_create_user_mapping(f),
+            Mutation::AlterUserMapping(f) => self.apply_alter_user_mapping(f),
+            Mutation::DropUserMapping(f) => self.apply_drop_user_mapping(f),
+            Mutation::CreateForeignTable { table, server_name } => {
+                self.apply_create_foreign_table(table, server_name)
+            }
+            Mutation::AlterForeignTable {
+                target,
+                if_exists,
+                has_unsupported_action,
+            } => self.apply_alter_foreign_table(target, *if_exists, *has_unsupported_action),
+            Mutation::DropForeignTable {
+                targets,
+                if_exists,
+                cascade,
+            } => self.apply_drop_foreign_table(targets, *if_exists, *cascade),
+            Mutation::ImportForeignSchema(f) => self.apply_import_foreign_schema(f),
             Mutation::CreateDatabase(create_database) => {
                 self.apply_create_database(create_database)
             }

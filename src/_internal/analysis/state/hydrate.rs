@@ -798,6 +798,25 @@ impl AnalysisState {
             .clone()
             .map(|m| m.into_iter().collect())
             .unwrap_or_default();
+        let foreign_data_wrappers_authoritative =
+            baseline_available && cache.foreign_data_wrappers.is_some();
+        let foreign_data_wrappers: HashMap<
+            String,
+            crate::_internal::db::cache::ForeignDataWrapperCache,
+        > = cache
+            .foreign_data_wrappers
+            .clone()
+            .map(|m| m.into_iter().collect())
+            .unwrap_or_default();
+        let foreign_servers_authoritative = baseline_available && cache.foreign_servers.is_some();
+        let foreign_servers: HashMap<String, crate::_internal::db::cache::ForeignServerCache> =
+            cache
+                .foreign_servers
+                .clone()
+                .map(|m| m.into_iter().collect())
+                .unwrap_or_default();
+        let user_mappings_authoritative = baseline_available && cache.user_mappings.is_some();
+        let user_mappings = cache.user_mappings.clone().unwrap_or_default();
 
         let default_acls = cache.default_acls.clone().unwrap_or_default();
         let schema_privileges: HashMap<String, crate::_internal::model::relation::PrivilegeMatrix> =
@@ -923,6 +942,12 @@ impl AnalysisState {
                 tablespaces_authoritative,
                 event_triggers,
                 event_triggers_authoritative,
+                foreign_data_wrappers,
+                foreign_data_wrappers_authoritative,
+                foreign_servers,
+                foreign_servers_authoritative,
+                user_mappings,
+                user_mappings_authoritative,
                 default_acls,
                 schema_privileges,
                 function_privileges,

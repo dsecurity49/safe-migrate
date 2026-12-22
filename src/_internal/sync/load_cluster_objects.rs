@@ -7,7 +7,7 @@ use crate::_internal::db::cache::{
     AccessMethodCache, AccessMethodKind, DefaultAclCache, EventTriggerCache, TablespaceCache,
 };
 use crate::_internal::model::relation::{Privilege, PrivilegeMatrix};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 fn parse_privilege_name(name: &str) -> Option<Privilege> {
     match name {
@@ -433,4 +433,157 @@ pub(super) fn load_non_table_privileges(
         types,
         sequences,
     })
+}
+
+pub(super) fn load_foreign_data_wrappers(
+    client: &mut impl GenericClient,
+) -> Result<BTreeMap<String, crate::_internal::db::cache::ForeignDataWrapperCache>> {
+    let rows = client
+        .query(
+            r#"
+            SELECT
+                fdw.fdwname,
+                r.rolname AS owner_name,
+                hn.nspname AS handler_schema,
+                hp.proname AS handler_name,
+                vn.nspname AS validator_schema,
+                vp.proname AS validator_name
+            FROM pg_catalog.pg_foreign_data_wrapper fdw
+            LEFT JOIN pg_catalog.pg_roles r ON r.oid = fdw.fdwowner
+            LEFT JOIN pg_catalog.pg_proc hp ON hp.oid = fdw.fdwhandler
+            LEFT JOIN pg_catalog.pg_namespace hn ON hn.oid = hp.pronamespace
+            LEFT JOIN pg_catalog.pg_proc vp ON vp.oid = fdw.fdwvalidator
+            LEFT JOIN pg_catalog.pg_namespace vn ON vn.oid = vp.pronamespace
+            ORDER BY fdw.fdwname
+            "#,
+            &[],
+        )
+        .context("Failed to query pg_foreign_data_wrapper")?;
+    let mut out = BTreeMap::new();
+    for row in rows {
+        let name: String = row.try_get("fdwname")?;
+        let owner: Option<String> = row.try_get("owner_name")?;
+        let handler_schema: Option<String> = row.try_get("handler_schema")?;
+        let handler_name: Option<String> = row.try_get("handler_name")?;
+        let validator_schema: Option<String> = row.try_get("validator_schema")?;
+        let validator_name: Option<String> = row.try_get("validator_name")?;
+        let handler = match (handler_schema, handler_name) {
+            (Some(s), Some(n)) => Some(ObjectId::new(s, format!("{n}()"))),
+            _ => None,
+        };
+        let validator = match (validator_schema, validator_name) {
+            (Some(s), Some(n)) => Some(ObjectId::new(s, format!("{n}(text[],oid)"))),
+            _ => None,
+        };
+        out.insert(
+            name.clone(),
+            crate::_internal::db::cache::ForeignDataWrapperCache {
+                name,
+                owner,
+                handler,
+                validator,
+            },
+        );
+    }
+    Ok(out)
+}
+
+pub(super) fn load_foreign_servers(
+    client: &mut impl GenericClient,
+) -> Result<BTreeMap<String, crate::_internal::db::cache::ForeignServerCache>> {
+    let rows = client
+        .query(
+            r#"
+            SELECT
+                s.srvname,
+                fdw.fdwname,
+                s.srvtype,
+                s.srvversion,
+                r.rolname AS owner_name
+            FROM pg_catalog.pg_foreign_server s
+            JOIN pg_catalog.pg_foreign_data_wrapper fdw ON fdw.oid = s.srvfdw
+            LEFT JOIN pg_catalog.pg_roles r ON r.oid = s.srvowner
+            ORDER BY s.srvname
+            "#,
+            &[],
+        )
+        .context("Failed to query pg_foreign_server")?;
+    let mut out = BTreeMap::new();
+    for row in rows {
+        let name: String = row.try_get("srvname")?;
+        let fdw_name: String = row.try_get("fdwname")?;
+        let server_type: Option<String> = row.try_get("srvtype")?;
+        let server_version: Option<String> = row.try_get("srvversion")?;
+        let owner: Option<String> = row.try_get("owner_name")?;
+        out.insert(
+            name.clone(),
+            crate::_internal::db::cache::ForeignServerCache {
+                name,
+                fdw_name,
+                server_type,
+                server_version,
+                owner,
+            },
+        );
+    }
+    Ok(out)
+}
+
+/// Loads `(role_or_PUBLIC, server_name)` pairs from `pg_user_mapping` without reading `umoptions`
+/// so credentials/passwords are never queried or persisted into the cache.
+pub(super) fn load_user_mappings(
+    client: &mut impl GenericClient,
+) -> Result<std::collections::BTreeSet<(String, String)>> {
+    let rows = client
+        .query(
+            r#"
+            SELECT
+                COALESCE(r.rolname, 'PUBLIC') AS role_name,
+                s.srvname AS server_name
+            FROM pg_catalog.pg_user_mapping um
+            JOIN pg_catalog.pg_foreign_server s ON s.oid = um.umserver
+            LEFT JOIN pg_catalog.pg_roles r ON r.oid = um.umuser
+            ORDER BY 1, 2
+            "#,
+            &[],
+        )
+        .context("Failed to query pg_user_mapping")?;
+    let mut out = std::collections::BTreeSet::new();
+    for row in rows {
+        let role: String = row.try_get("role_name")?;
+        let server_name: String = row.try_get("server_name")?;
+        out.insert((role, server_name));
+    }
+    Ok(out)
+}
+
+pub(super) fn load_foreign_table_servers(
+    client: &mut impl GenericClient,
+    schemas: &Option<Vec<String>>,
+) -> Result<HashMap<ObjectId, String>> {
+    let rows = client
+        .query(
+            r#"
+            SELECT
+                n.nspname AS schema_name,
+                c.relname AS table_name,
+                s.srvname AS server_name
+            FROM pg_catalog.pg_foreign_table ft
+            JOIN pg_catalog.pg_class c ON c.oid = ft.ftrelid
+            JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+            JOIN pg_catalog.pg_foreign_server s ON s.oid = ft.ftserver
+            WHERE ($1::text[] IS NULL OR n.nspname = ANY($1))
+            ORDER BY n.nspname, c.relname
+            "#,
+            &[schemas],
+        )
+        .context("Failed to query pg_foreign_table")?;
+    let mut out = HashMap::new();
+    for row in rows {
+        let schema_name: String = row.try_get("schema_name")?;
+        let table_name: String = row.try_get("table_name")?;
+        let server_name: String = row.try_get("server_name")?;
+        out.insert(ObjectId::new(schema_name, table_name), server_name);
+    }
+    Ok(out)
 }

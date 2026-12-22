@@ -366,6 +366,19 @@ fn lock_prediction_expected(mutation: &Mutation) -> bool {
         | Mutation::AlterDatabase(_)
         | Mutation::DropDatabase(_)
         | Mutation::SwitchRole { .. }
+        | Mutation::CreateForeignDataWrapper(_)
+        | Mutation::AlterForeignDataWrapper(_)
+        | Mutation::DropForeignDataWrapper(_)
+        | Mutation::CreateServer(_)
+        | Mutation::AlterServer(_)
+        | Mutation::DropServer(_)
+        | Mutation::CreateUserMapping(_)
+        | Mutation::AlterUserMapping(_)
+        | Mutation::DropUserMapping(_)
+        | Mutation::CreateForeignTable { .. }
+        | Mutation::AlterForeignTable { .. }
+        | Mutation::DropForeignTable { .. }
+        | Mutation::ImportForeignSchema(_)
         | Mutation::Opaque(_) => false,
     }
 }

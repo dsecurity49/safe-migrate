@@ -123,6 +123,15 @@ pub(crate) enum StateChange {
     EventTriggersSnapshot {
         previous: HashMap<String, crate::_internal::db::cache::EventTriggerCache>,
     },
+    ForeignDataWrappersSnapshot {
+        previous: HashMap<String, crate::_internal::db::cache::ForeignDataWrapperCache>,
+    },
+    ForeignServersSnapshot {
+        previous: HashMap<String, crate::_internal::db::cache::ForeignServerCache>,
+    },
+    UserMappingsSnapshot {
+        previous: std::collections::BTreeSet<(String, String)>,
+    },
     DefaultAclsSnapshot {
         previous: Vec<crate::_internal::db::cache::DefaultAclCache>,
     },

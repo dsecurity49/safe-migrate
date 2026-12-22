@@ -1673,6 +1673,21 @@ impl AnalysisState {
                             id, dependent_access_methods[0]
                         ));
                     }
+                    let dependent_fdws: Vec<String> = self
+                        .local
+                        .foreign_data_wrappers
+                        .values()
+                        .filter(|fdw| {
+                            fdw.handler.as_ref() == Some(&id) || fdw.validator.as_ref() == Some(&id)
+                        })
+                        .map(|fdw| fdw.name.clone())
+                        .collect();
+                    if !dependent_fdws.is_empty() && !function.cascade {
+                        return MutationResult::conflict(format!(
+                            "cannot drop function {} because foreign-data wrapper {} depends on it; use CASCADE",
+                            id, dependent_fdws[0]
+                        ));
+                    }
                     if !targets.iter().any(|(existing, _, _)| existing == &id) {
                         targets.push((id, dependent_triggers, dependent_views));
                     }
@@ -1734,6 +1749,18 @@ impl AnalysisState {
                     for name in am_names {
                         self.local.access_methods.remove(&name);
                     }
+                }
+                let fdw_names: Vec<String> = self
+                    .local
+                    .foreign_data_wrappers
+                    .iter()
+                    .filter(|(_, fdw)| {
+                        fdw.handler.as_ref() == Some(id) || fdw.validator.as_ref() == Some(id)
+                    })
+                    .map(|(k, _)| k.clone())
+                    .collect();
+                for name in fdw_names {
+                    self.cascade_drop_foreign_data_wrapper(&name);
                 }
                 if self.apply_routine_cascade_drop(
                     id,

@@ -1429,6 +1429,97 @@ impl Resolver {
                     ));
                 }
             }
+            StatementFact::CreateForeignDataWrapper(f) => {
+                mutations.push(Mutation::CreateForeignDataWrapper(f.clone()));
+            }
+            StatementFact::AlterForeignDataWrapper(f) => {
+                mutations.push(Mutation::AlterForeignDataWrapper(f.clone()));
+            }
+            StatementFact::DropForeignDataWrapper(f) => {
+                mutations.push(Mutation::DropForeignDataWrapper(f.clone()));
+            }
+            StatementFact::CreateServer(f) => {
+                mutations.push(Mutation::CreateServer(f.clone()));
+            }
+            StatementFact::AlterServer(f) => {
+                mutations.push(Mutation::AlterServer(f.clone()));
+            }
+            StatementFact::DropServer(f) => {
+                mutations.push(Mutation::DropServer(f.clone()));
+            }
+            StatementFact::CreateUserMapping(f) => {
+                mutations.push(Mutation::CreateUserMapping(f.clone()));
+            }
+            StatementFact::AlterUserMapping(f) => {
+                mutations.push(Mutation::AlterUserMapping(f.clone()));
+            }
+            StatementFact::DropUserMapping(f) => {
+                mutations.push(Mutation::DropUserMapping(f.clone()));
+            }
+            StatementFact::CreateForeignTable(f) => {
+                let table_mut = Self::resolve_create_table(
+                    &f.name,
+                    f.if_not_exists,
+                    false,
+                    false,
+                    &crate::_internal::analysis::facts::PersistenceFact::Permanent,
+                    None,
+                    &f.columns,
+                    &f.foreign_keys,
+                    &f.table_constraints,
+                    &None,
+                    &[],
+                    &None,
+                    &f.partition_of,
+                    &f.partition_bound,
+                    &f.inherits,
+                    &[],
+                    &None,
+                    &None,
+                    &[],
+                    false,
+                    &None,
+                    &None,
+                    &[],
+                    state,
+                );
+                mutations.push(Mutation::CreateForeignTable {
+                    table: Box::new(table_mut),
+                    server_name: f.server_name.clone(),
+                });
+            }
+            StatementFact::AlterForeignTable(f) => {
+                let target = Self::resolve_relation_lookup_name(&f.name, state);
+                mutations.push(Mutation::AlterForeignTable {
+                    target,
+                    if_exists: f.if_exists,
+                    has_unsupported_action: f.has_unsupported_action,
+                });
+                if !f.actions.is_empty() {
+                    mutations.extend(Self::resolve_alter_table(
+                        &f.name,
+                        f.only,
+                        f.if_exists,
+                        &f.actions,
+                        state,
+                    ));
+                }
+            }
+            StatementFact::DropForeignTable(f) => {
+                let targets = f
+                    .names
+                    .iter()
+                    .map(|n| Self::resolve_relation_lookup_name(n, state))
+                    .collect();
+                mutations.push(Mutation::DropForeignTable {
+                    targets,
+                    if_exists: f.if_exists,
+                    cascade: f.cascade,
+                });
+            }
+            StatementFact::ImportForeignSchema(f) => {
+                mutations.push(Mutation::ImportForeignSchema(f.clone()));
+            }
         }
         debug_assert!(
             !mutations.is_empty(),

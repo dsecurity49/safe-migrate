@@ -320,3 +320,20 @@ pub(crate) struct DefaultAclCache {
     pub privilege: String,
     pub is_grantable: bool,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct ForeignDataWrapperCache {
+    pub name: String,
+    pub owner: Option<String>,
+    pub handler: Option<ObjectId>,
+    pub validator: Option<ObjectId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct ForeignServerCache {
+    pub name: String,
+    pub fdw_name: String,
+    pub server_type: Option<String>,
+    pub server_version: Option<String>,
+    pub owner: Option<String>,
+}

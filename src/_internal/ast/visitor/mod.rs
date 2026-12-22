@@ -33,6 +33,7 @@ mod alter_table;
 mod databases;
 mod dml;
 mod extensions;
+mod fdw;
 mod grants;
 mod indexes;
 mod names;
@@ -756,6 +757,45 @@ impl AstVisitor {
         }
         if let Some(node) = ast::AlterSystem::cast(syntax.clone()) {
             return Self::extract_alter_system(&node);
+        }
+        if let Some(node) = ast::CreateForeignDataWrapper::cast(syntax.clone()) {
+            return Self::extract_create_foreign_data_wrapper(&node);
+        }
+        if let Some(node) = ast::AlterForeignDataWrapper::cast(syntax.clone()) {
+            return Self::extract_alter_foreign_data_wrapper(&node);
+        }
+        if let Some(node) = ast::DropForeignDataWrapper::cast(syntax.clone()) {
+            return Self::extract_drop_foreign_data_wrapper(&node);
+        }
+        if let Some(node) = ast::CreateServer::cast(syntax.clone()) {
+            return Self::extract_create_server(&node);
+        }
+        if let Some(node) = ast::AlterServer::cast(syntax.clone()) {
+            return Self::extract_alter_server(&node);
+        }
+        if let Some(node) = ast::DropServer::cast(syntax.clone()) {
+            return Self::extract_drop_server(&node);
+        }
+        if let Some(node) = ast::CreateUserMapping::cast(syntax.clone()) {
+            return Self::extract_create_user_mapping(&node);
+        }
+        if let Some(node) = ast::AlterUserMapping::cast(syntax.clone()) {
+            return Self::extract_alter_user_mapping(&node);
+        }
+        if let Some(node) = ast::DropUserMapping::cast(syntax.clone()) {
+            return Self::extract_drop_user_mapping(&node);
+        }
+        if let Some(node) = ast::CreateForeignTable::cast(syntax.clone()) {
+            return Self::extract_create_foreign_table(&node);
+        }
+        if let Some(node) = ast::AlterForeignTable::cast(syntax.clone()) {
+            return Self::extract_alter_foreign_table(&node);
+        }
+        if let Some(node) = ast::DropForeignTable::cast(syntax.clone()) {
+            return Self::extract_drop_foreign_table(&node);
+        }
+        if let Some(node) = ast::ImportForeignSchema::cast(syntax.clone()) {
+            return Self::extract_import_foreign_schema(&node);
         }
 
         None

@@ -2779,3 +2779,129 @@ fn v14_validate_semantics_rejects_missing_capability_bits_and_malformed_entries(
     bad_priv.schema_privileges.insert("public".to_string(), m);
     assert!(bad_priv.validate_semantics().is_err());
 }
+
+#[test]
+fn v14_fdw_catalog_round_trip_and_validation() {
+    let mut cache = DbCache::new();
+    cache.coverage = fully_covering(None);
+    cache.schemas.insert(
+        "public".to_string(),
+        crate::_internal::model::schema::SchemaState {
+            name: "public".to_string(),
+            owner: ObjectId::new("", "postgres"),
+            generation: 0,
+        },
+    );
+    cache.capability_bits |= CAPABILITY_FDW;
+    cache.foreign_data_wrappers = Some(std::collections::BTreeMap::from([(
+        "postgres_fdw".to_string(),
+        ForeignDataWrapperCache {
+            name: "postgres_fdw".to_string(),
+            owner: Some("postgres".to_string()),
+            handler: Some(ObjectId::new("public", "postgres_fdw_handler")),
+            validator: Some(ObjectId::new("public", "postgres_fdw_validator")),
+        },
+    )]));
+    cache.foreign_servers = Some(std::collections::BTreeMap::from([(
+        "warehouse".to_string(),
+        ForeignServerCache {
+            name: "warehouse".to_string(),
+            fdw_name: "postgres_fdw".to_string(),
+            server_type: Some("postgres".to_string()),
+            server_version: Some("16".to_string()),
+            owner: Some("postgres".to_string()),
+        },
+    )]));
+    cache.user_mappings = Some(std::collections::BTreeSet::from([(
+        "PUBLIC".to_string(),
+        "warehouse".to_string(),
+    )]));
+
+    let ft_id = ObjectId::new("public", "remote_orders");
+    let mut ft = RelationState::new(
+        ft_id.clone(),
+        ObjectId::new("", "postgres"),
+        0,
+        None,
+        RelationKind::ForeignTable,
+        crate::_internal::model::relation::Persistence::Permanent,
+        0,
+    );
+    ft.kind = RelationKind::ForeignTable;
+    ft.foreign_server = Some("warehouse".to_string());
+    cache.relations.insert(ft_id.clone(), ft);
+
+    cache.validate_semantics().expect("valid FDW cache");
+    let cfg = bincode::config::standard().with_variable_int_encoding();
+    let encoded = bincode::serde::encode_to_vec(DbCacheVersioned::current(cache.clone()), cfg)
+        .expect("encode V14 FDW cache");
+    let decoded: DbCacheVersioned = bincode::serde::decode_from_slice(&encoded, cfg)
+        .expect("decode V14 FDW cache")
+        .0;
+    let round_tripped = decoded
+        .into_cache()
+        .expect("validate round-tripped V14 FDW cache");
+    assert_eq!(
+        round_tripped.foreign_data_wrappers,
+        cache.foreign_data_wrappers
+    );
+    assert_eq!(round_tripped.foreign_servers, cache.foreign_servers);
+    assert_eq!(round_tripped.user_mappings, cache.user_mappings);
+    assert_eq!(
+        round_tripped
+            .relations
+            .get(&ft_id)
+            .and_then(|r| r.foreign_server.as_deref()),
+        Some("warehouse")
+    );
+
+    // 1. Missing CAPABILITY_FDW bit with populated FDW fields fails validation.
+    let mut missing_cap = cache.clone();
+    missing_cap.capability_bits &= !CAPABILITY_FDW;
+    assert!(missing_cap.validate_semantics().is_err());
+
+    // 2. Server referencing nonexistent FDW fails validation.
+    let mut bad_srv = cache.clone();
+    bad_srv.foreign_servers.as_mut().unwrap().insert(
+        "orphan_srv".to_string(),
+        ForeignServerCache {
+            name: "orphan_srv".to_string(),
+            fdw_name: "missing_fdw".to_string(),
+            server_type: None,
+            server_version: None,
+            owner: None,
+        },
+    );
+    assert!(bad_srv.validate_semantics().is_err());
+
+    // 3. User mapping referencing nonexistent server fails validation.
+    let mut bad_um = cache.clone();
+    bad_um
+        .user_mappings
+        .as_mut()
+        .unwrap()
+        .insert(("PUBLIC".to_string(), "missing_srv".to_string()));
+    assert!(bad_um.validate_semantics().is_err());
+
+    // 4. Foreign table referencing nonexistent server fails validation.
+    let mut bad_ft = cache.clone();
+    bad_ft.relations.get_mut(&ft_id).unwrap().foreign_server = Some("missing_srv".to_string());
+    assert!(bad_ft.validate_semantics().is_err());
+
+    // 5. Regular table carrying foreign_server fails validation.
+    let mut bad_rel = cache;
+    let tbl_id = ObjectId::new("public", "regular_tbl");
+    let mut tbl = RelationState::new(
+        tbl_id.clone(),
+        ObjectId::new("", "postgres"),
+        0,
+        None,
+        RelationKind::Table,
+        crate::_internal::model::relation::Persistence::Permanent,
+        0,
+    );
+    tbl.kind = RelationKind::Table;
+    tbl.foreign_server = Some("warehouse".to_string());
+    bad_rel.relations.insert(tbl_id, tbl);
+    assert!(bad_rel.validate_semantics().is_err());
+}

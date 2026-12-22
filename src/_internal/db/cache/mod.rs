@@ -255,6 +255,12 @@ pub(crate) struct DbCache {
         std::collections::BTreeMap<ObjectId, crate::_internal::model::relation::PrivilegeMatrix>,
     pub sequence_privileges:
         std::collections::BTreeMap<ObjectId, crate::_internal::model::relation::PrivilegeMatrix>,
+    /// Foreign-data wrappers from `pg_foreign_data_wrapper`. `None` when unsynchronized.
+    pub foreign_data_wrappers: Option<std::collections::BTreeMap<String, ForeignDataWrapperCache>>,
+    /// Foreign servers from `pg_foreign_server`. `None` when unsynchronized.
+    pub foreign_servers: Option<std::collections::BTreeMap<String, ForeignServerCache>>,
+    /// User mappings `(role_or_PUBLIC, server_name)` from `pg_user_mapping` (never stores `umoptions` secrets).
+    pub user_mappings: Option<std::collections::BTreeSet<(String, String)>>,
 }
 
 // Durable cache layout version.
@@ -287,6 +293,7 @@ pub(crate) const CAPABILITY_TABLESPACES: u64 = 1 << 6;
 pub(crate) const CAPABILITY_EVENT_TRIGGERS: u64 = 1 << 7;
 pub(crate) const CAPABILITY_DEFAULT_ACLS: u64 = 1 << 8;
 pub(crate) const CAPABILITY_NON_TABLE_PRIVILEGES: u64 = 1 << 9;
+pub(crate) const CAPABILITY_FDW: u64 = 1 << 10;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) enum DbCacheVersioned {
@@ -451,6 +458,9 @@ impl DbCache {
             function_privileges: std::collections::BTreeMap::new(),
             type_privileges: std::collections::BTreeMap::new(),
             sequence_privileges: std::collections::BTreeMap::new(),
+            foreign_data_wrappers: None,
+            foreign_servers: None,
+            user_mappings: None,
         }
     }
 

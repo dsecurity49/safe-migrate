@@ -11,10 +11,47 @@ impl AstVisitor {
     pub(super) fn extract_alter_table(node: &AlterTable) -> Option<StatementFact> {
         let path = node.table_relation_name()?.table_name_ref()?.path_ref()?;
         let table_name = Self::path_ref_to_qualified_name(&path)?;
+        let (mut actions, unsupported_action) =
+            Self::extract_alter_table_actions(node.actions(), false)?;
+        // The parser does not always put SET SCHEMA in the action list, so
+        // fall back to the direct child when the loop did not supply one.
+        for child in node.syntax().children() {
+            if let Some(ss) = SetSchema::cast(child)
+                && !actions
+                    .iter()
+                    .any(|a| matches!(a, AlterTableActionFact::SetSchema { .. }))
+                && let Some(schema_ref) = ss.schema_ref()
+            {
+                actions.push(AlterTableActionFact::SetSchema {
+                    new_schema: Self::resolve_schema_ref(&schema_ref),
+                });
+            }
+        }
+        if unsupported_action {
+            return None;
+        }
+
+        Some(StatementFact::AlterTable {
+            name: table_name,
+            only: node.table_relation_name()?.only_token().is_some(),
+            if_exists: node.if_exists().is_some(),
+            actions,
+        })
+    }
+
+    pub(super) fn extract_alter_table_actions(
+        actions_iter: impl Iterator<Item = AlterTableAction>,
+        allow_foreign_options: bool,
+    ) -> Option<(Vec<AlterTableActionFact>, bool)> {
         let mut actions = Vec::new();
         let mut unsupported_action = false;
 
-        for action in node.actions() {
+        for action in actions_iter {
+            if allow_foreign_options
+                && ast::AlterOptionList::cast(action.syntax().clone()).is_some()
+            {
+                continue;
+            }
             if let Some(ap) = AttachPartition::cast(action.syntax().clone()) {
                 if let Some(child) = ap
                     .table_name_ref()
@@ -803,30 +840,7 @@ impl AstVisitor {
             }
         }
 
-        // The parser does not always put SET SCHEMA in the action list, so
-        // fall back to the direct child when the loop did not supply one.
-        for child in node.syntax().children() {
-            if let Some(ss) = SetSchema::cast(child)
-                && !actions
-                    .iter()
-                    .any(|a| matches!(a, AlterTableActionFact::SetSchema { .. }))
-                && let Some(schema_ref) = ss.schema_ref()
-            {
-                actions.push(AlterTableActionFact::SetSchema {
-                    new_schema: Self::resolve_schema_ref(&schema_ref),
-                });
-            }
-        }
-        if unsupported_action {
-            return None;
-        }
-
-        Some(StatementFact::AlterTable {
-            name: table_name,
-            only: node.table_relation_name()?.only_token().is_some(),
-            if_exists: node.if_exists().is_some(),
-            actions,
-        })
+        Some((actions, unsupported_action))
     }
 
     /// Extracts a single `ALTER COLUMN` subcommand (`SET DATA TYPE`, `SET/DROP DEFAULT`,

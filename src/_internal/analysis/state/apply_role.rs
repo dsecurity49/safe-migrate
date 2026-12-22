@@ -1799,10 +1799,30 @@ impl AnalysisState {
                     }
                 }
             }
+            ResolvedGrantTarget::ForeignDataWrappers(names) => {
+                for name in names {
+                    if !self.local.foreign_data_wrappers.contains_key(name)
+                        && self.local.foreign_data_wrappers_authoritative
+                    {
+                        return Err(MutationResult::conflict(format!(
+                            "foreign-data wrapper \"{name}\" does not exist"
+                        )));
+                    }
+                }
+            }
+            ResolvedGrantTarget::ForeignServers(names) => {
+                for name in names {
+                    if !self.local.foreign_servers.contains_key(name)
+                        && self.local.foreign_servers_authoritative
+                    {
+                        return Err(MutationResult::conflict(format!(
+                            "server \"{name}\" does not exist"
+                        )));
+                    }
+                }
+            }
             ResolvedGrantTarget::Databases(_)
             | ResolvedGrantTarget::Tablespaces(_)
-            | ResolvedGrantTarget::ForeignDataWrappers(_)
-            | ResolvedGrantTarget::ForeignServers(_)
             | ResolvedGrantTarget::Languages(_)
             | ResolvedGrantTarget::LargeObjects(_)
             | ResolvedGrantTarget::Parameters(_)

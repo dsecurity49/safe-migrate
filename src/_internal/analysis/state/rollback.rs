@@ -314,6 +314,15 @@ impl AnalysisState {
                 StateChange::EventTriggersSnapshot { previous } => {
                     self.local.event_triggers = previous;
                 }
+                StateChange::ForeignDataWrappersSnapshot { previous } => {
+                    self.local.foreign_data_wrappers = previous;
+                }
+                StateChange::ForeignServersSnapshot { previous } => {
+                    self.local.foreign_servers = previous;
+                }
+                StateChange::UserMappingsSnapshot { previous } => {
+                    self.local.user_mappings = previous;
+                }
                 StateChange::DefaultAclsSnapshot { previous } => {
                     self.local.default_acls = previous;
                 }

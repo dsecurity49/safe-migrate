@@ -143,6 +143,33 @@ impl AnalysisState {
             .push_undo(StateChange::EventTriggersSnapshot { previous });
     }
 
+    pub(super) fn snapshot_foreign_data_wrappers(&mut self) {
+        if !self.local.records_undo() {
+            return;
+        }
+        let previous = self.local.foreign_data_wrappers.clone();
+        self.local
+            .push_undo(StateChange::ForeignDataWrappersSnapshot { previous });
+    }
+
+    pub(super) fn snapshot_foreign_servers(&mut self) {
+        if !self.local.records_undo() {
+            return;
+        }
+        let previous = self.local.foreign_servers.clone();
+        self.local
+            .push_undo(StateChange::ForeignServersSnapshot { previous });
+    }
+
+    pub(super) fn snapshot_user_mappings(&mut self) {
+        if !self.local.records_undo() {
+            return;
+        }
+        let previous = self.local.user_mappings.clone();
+        self.local
+            .push_undo(StateChange::UserMappingsSnapshot { previous });
+    }
+
     pub(super) fn snapshot_default_acls(&mut self) {
         if !self.local.records_undo() {
             return;

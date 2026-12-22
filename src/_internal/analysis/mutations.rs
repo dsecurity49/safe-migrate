@@ -253,6 +253,30 @@ pub(crate) enum Mutation {
         is_full: bool,
     },
     Dml(DmlMutation),
+    CreateForeignDataWrapper(crate::_internal::analysis::facts::CreateForeignDataWrapperFact),
+    AlterForeignDataWrapper(crate::_internal::analysis::facts::AlterForeignDataWrapperFact),
+    DropForeignDataWrapper(crate::_internal::analysis::facts::DropForeignDataWrapperFact),
+    CreateServer(crate::_internal::analysis::facts::CreateServerFact),
+    AlterServer(crate::_internal::analysis::facts::AlterServerFact),
+    DropServer(crate::_internal::analysis::facts::DropServerFact),
+    CreateUserMapping(crate::_internal::analysis::facts::CreateUserMappingFact),
+    AlterUserMapping(crate::_internal::analysis::facts::AlterUserMappingFact),
+    DropUserMapping(crate::_internal::analysis::facts::DropUserMappingFact),
+    CreateForeignTable {
+        table: Box<Mutation>,
+        server_name: String,
+    },
+    AlterForeignTable {
+        target: ObjectId,
+        if_exists: bool,
+        has_unsupported_action: bool,
+    },
+    DropForeignTable {
+        targets: Vec<ObjectId>,
+        if_exists: bool,
+        cascade: bool,
+    },
+    ImportForeignSchema(crate::_internal::analysis::facts::ImportForeignSchemaFact),
 }
 
 #[derive(Clone, Debug, PartialEq)]

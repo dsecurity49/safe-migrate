@@ -591,6 +591,19 @@ pub(crate) enum StatementFact {
     Prepare(PrepareFact),
     Deallocate(DeallocateFact),
     Dml(DmlFact),
+    CreateForeignDataWrapper(CreateForeignDataWrapperFact),
+    AlterForeignDataWrapper(AlterForeignDataWrapperFact),
+    DropForeignDataWrapper(DropForeignDataWrapperFact),
+    CreateServer(CreateServerFact),
+    AlterServer(AlterServerFact),
+    DropServer(DropServerFact),
+    CreateUserMapping(CreateUserMappingFact),
+    AlterUserMapping(AlterUserMappingFact),
+    DropUserMapping(DropUserMappingFact),
+    CreateForeignTable(CreateForeignTableFact),
+    AlterForeignTable(AlterForeignTableFact),
+    DropForeignTable(DropForeignTableFact),
+    ImportForeignSchema(ImportForeignSchemaFact),
 }
 
 /// A relation target whose `ONLY` modifier materially changes inheritance and
@@ -867,6 +880,8 @@ pub(crate) enum ExtensionMemberFact {
 
 #[path = "facts/dml.rs"]
 mod dml;
+#[path = "facts/fdw.rs"]
+mod fdw;
 #[path = "facts/replication.rs"]
 mod replication;
 #[path = "facts/routines.rs"]
@@ -879,6 +894,7 @@ pub(crate) use dml::{
     DmlOnConflictFact, DmlOverridingKind, DmlTargetColumnFact, DmlValueExprFact, ExplainFact,
     PrepareFact,
 };
+pub(crate) use fdw::*;
 pub(crate) use replication::*;
 pub(crate) use routines::*;
 pub(crate) use security::*;
