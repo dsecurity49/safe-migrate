@@ -1857,6 +1857,15 @@ impl AnalysisState {
                         name, alter.id
                     )));
                 };
+                if !matches!(
+                    constraint.kind,
+                    ConstraintKind::Check | ConstraintKind::ForeignKey | ConstraintKind::NotNull
+                ) {
+                    return Some(MutationResult::conflict(format!(
+                        "constraint \"{name}\" of relation \"{}\" is not a foreign key, check, or not-null constraint",
+                        alter.id
+                    )));
+                }
                 if !constraint.enforced {
                     return Some(MutationResult::conflict(format!(
                         "cannot validate constraint \"{name}\" on relation \"{}\" because it is NOT ENFORCED",

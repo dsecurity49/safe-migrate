@@ -416,10 +416,13 @@ pub(crate) struct CreateTriggerMutation {
     pub table: ObjectId,
     pub function_id: ObjectId,
     pub row_level: bool,
+    pub is_constraint: bool,
     pub timing_event_mask: u8,
     pub or_replace: bool,
     pub update_of_columns: Vec<String>,
     pub when_columns: Vec<String>,
+    pub when_uses_old: bool,
+    pub when_uses_new: bool,
     pub has_old_table: bool,
     pub has_new_table: bool,
 }
@@ -556,6 +559,7 @@ pub(crate) struct RefreshMaterializedViewMutation {
 pub(crate) struct ViewRoutine {
     pub name: ObjectId,
     pub signature: Option<ObjectId>,
+    pub aggregate_only_clause: Option<crate::_internal::analysis::facts::AggregateOnlyClauseFact>,
 }
 
 /// A view or materialized view `ALTER`, with every action of the statement.
@@ -827,6 +831,8 @@ pub(crate) struct IdentitySequenceOptionsMutation {
     pub cycle: Option<bool>,
     pub persistence: Option<bool>,
     pub sequence_name: Option<ObjectId>,
+    #[serde(default)]
+    pub duplicate_option: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]

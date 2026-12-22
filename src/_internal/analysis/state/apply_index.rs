@@ -179,24 +179,25 @@ impl AnalysisState {
                     "access method \"{method_raw}\" does not support unique indexes"
                 ));
             }
-            if method == "hash" {
-                if create.key_columns.len()
+            if !create.included_columns.is_empty()
+                && matches!(method.as_str(), "hash" | "brin" | "gin" | "spgist")
+            {
+                return MutationResult::conflict(format!(
+                    "access method \"{method_raw}\" does not support included columns"
+                ));
+            }
+            if method == "hash"
+                && create.key_columns.len()
                     + create
                         .key_expressions
                         .iter()
                         .filter(|e| e.is_some())
                         .count()
                     > 1
-                {
-                    return MutationResult::conflict(
-                        "access method \"hash\" does not support multicolumn indexes".to_string(),
-                    );
-                }
-                if !create.included_columns.is_empty() {
-                    return MutationResult::conflict(
-                        "access method \"hash\" does not support included columns".to_string(),
-                    );
-                }
+            {
+                return MutationResult::conflict(
+                    "access method \"hash\" does not support multicolumn indexes".to_string(),
+                );
             }
             if method == "gin"
                 && create.key_opclasses.iter().all(Option::is_none)
@@ -924,6 +925,11 @@ impl AnalysisState {
         column: &IndexStatisticsColumn,
         target: &StatisticsTarget,
     ) -> MutationResult {
+        if let IndexStatisticsColumn::Number(col_num) = column
+            && *col_num < 1
+        {
+            return MutationResult::conflict(format!("column number {col_num} must be positive"));
+        }
         let StatisticsTarget::Value(value) = target else {
             return MutationResult::Applied;
         };

@@ -144,6 +144,7 @@ pub(crate) struct CompositeFieldFact {
 pub(crate) struct RoutineReferenceFact {
     pub name: QualifiedName,
     pub argument_types: Option<Vec<String>>,
+    pub aggregate_only_clause: Option<AggregateOnlyClauseFact>,
 }
 
 /// The types a view body casts to.
@@ -367,10 +368,13 @@ pub(crate) enum StatementFact {
         table: QualifiedName,
         function: Option<QualifiedName>,
         row_level: bool,
+        is_constraint: bool,
         timing_event_mask: u8,
         or_replace: bool,
         update_of_columns: Vec<String>,
         when_columns: Vec<String>,
+        when_uses_old: bool,
+        when_uses_new: bool,
         has_old_table: bool,
         has_new_table: bool,
     },
@@ -979,6 +983,8 @@ pub(crate) struct IdentitySequenceOptionsFact {
     pub cycle: Option<bool>,
     pub persistence: Option<bool>,
     pub sequence_name: Option<QualifiedName>,
+    #[serde(default)]
+    pub duplicate_option: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]

@@ -235,7 +235,10 @@ impl AnalysisState {
         None
     }
 
-    fn routine_catalog_authoritative_for_schema(&self, schema: &str) -> bool {
+    pub(in crate::_internal::analysis::state) fn routine_catalog_authoritative_for_schema(
+        &self,
+        schema: &str,
+    ) -> bool {
         if schema == "pg_catalog" {
             return false;
         }
@@ -408,6 +411,26 @@ impl AnalysisState {
                 self.pg_version().num(),
             );
         if could_be_builtin {
+            if let Some(allowed_sigs) = Self::known_builtin_aggregate_support_signatures(&bare_name)
+            {
+                let actual: Vec<String> = expected_args
+                    .iter()
+                    .map(|arg| self.canonical_cast_type(arg))
+                    .collect();
+                let matches_any = allowed_sigs.iter().any(|sig| {
+                    sig.len() == actual.len()
+                        && sig.iter().zip(&actual).all(|(exp, got)| {
+                            exp == got || self.aggregate_type_matches_param(got, exp)
+                        })
+                });
+                if !matches_any {
+                    return Err(MutationResult::conflict(format!(
+                        "function {}({}) does not exist",
+                        raw_name,
+                        expected_args.join(", ")
+                    )));
+                }
+            }
             return Ok(None);
         }
 
@@ -432,6 +455,32 @@ impl AnalysisState {
         }
         self.taint(EvidenceCode::UnknownObjectState, EvidenceScope::Chain);
         Ok(None)
+    }
+
+    fn known_builtin_aggregate_support_signatures(
+        name: &str,
+    ) -> Option<&'static [&'static [&'static str]]> {
+        match name {
+            "int2pl" | "int2mi" | "int2mul" | "int2div" | "int2smaller" | "int2larger" => {
+                Some(&[&["smallint", "smallint"]])
+            }
+            "int4pl" | "int4mi" | "int4mul" | "int4div" | "int4smaller" | "int4larger"
+            | "int4and" | "int4or" | "int4xor" => Some(&[&["integer", "integer"]]),
+            "int8pl" | "int8mi" | "int8mul" | "int8div" | "int8smaller" | "int8larger"
+            | "int8and" | "int8or" | "int8xor" => Some(&[&["bigint", "bigint"]]),
+            "int4_sum" => Some(&[&["bigint", "integer"]]),
+            "int2_sum" => Some(&[&["bigint", "smallint"]]),
+            "int8_sum" => Some(&[&["numeric", "bigint"]]),
+            "float4pl" | "float4mi" | "float4mul" | "float4div" | "float4smaller"
+            | "float4larger" => Some(&[&["real", "real"]]),
+            "float8pl" | "float8mi" | "float8mul" | "float8div" | "float8smaller"
+            | "float8larger" => Some(&[&["double precision", "double precision"]]),
+            "numeric_add" | "numeric_sub" | "numeric_mul" | "numeric_div" | "numeric_smaller"
+            | "numeric_larger" => Some(&[&["numeric", "numeric"]]),
+            "textcat" | "text_smaller" | "text_larger" => Some(&[&["text", "text"]]),
+            "booland_statefunc" | "boolor_statefunc" => Some(&[&["boolean", "boolean"]]),
+            _ => None,
+        }
     }
 
     /// Validates and applies `CREATE [OR REPLACE] AGGREGATE`, checking `SFUNC`, `STYPE`, `FINALFUNC`,

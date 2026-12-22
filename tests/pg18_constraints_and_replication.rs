@@ -1039,3 +1039,271 @@ fn on_conflict_do_update_rejects_without_overlaps_temporal_pk() {
         "ON CONFLICT (cols) DO UPDATE against WITHOUT OVERLAPS temporal PK must emit chain-conflict: {violations:?}"
     );
 }
+
+#[test]
+fn validate_constraint_rejects_primary_key_and_unique_constraints() {
+    let engine = setup_engine();
+    let mut state = AnalysisState::new(synced_pg_cache(180_000));
+    let setup = engine
+        .analyze(
+            "CREATE TABLE public.orders (id bigint PRIMARY KEY, email text UNIQUE, amount numeric CHECK (amount > 0) NOT VALID);",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        !setup.iter().any(|v| v.rule_id == "chain-conflict"),
+        "{setup:?}"
+    );
+
+    for sql in [
+        "ALTER TABLE public.orders VALIDATE CONSTRAINT orders_pkey;",
+        "ALTER TABLE public.orders VALIDATE CONSTRAINT orders_email_key;",
+    ] {
+        let mut s = state.clone();
+        let v = engine.analyze(sql, &mut s).unwrap();
+        assert!(
+            v.iter().any(|x| x.rule_id == "chain-conflict"),
+            "expected chain-conflict for `{sql}`, got: {v:?}"
+        );
+    }
+
+    // Valid CHECK constraint validation still succeeds.
+    let mut s_ok = state.clone();
+    let v_ok = engine
+        .analyze(
+            "ALTER TABLE public.orders VALIDATE CONSTRAINT orders_amount_check;",
+            &mut s_ok,
+        )
+        .unwrap();
+    assert!(
+        !v_ok.iter().any(|x| x.rule_id == "chain-conflict"),
+        "expected CHECK validation to succeed, got: {v_ok:?}"
+    );
+}
+
+#[test]
+fn index_include_rejects_gin_brin_hash_spgist_and_alter_index_rejects_zero_column() {
+    let engine = setup_engine();
+    let mut state = AnalysisState::new(synced_pg_cache(180_000));
+    engine
+        .analyze(
+            "CREATE TABLE public.docs (id bigint, metadata jsonb, body text);
+             CREATE INDEX idx_docs_expr ON public.docs ((lower(body)));",
+            &mut state,
+        )
+        .unwrap();
+
+    for sql in [
+        "CREATE INDEX idx_gin_inc ON public.docs USING gin (metadata) INCLUDE (id);",
+        "CREATE INDEX idx_brin_inc ON public.docs USING brin (id) INCLUDE (body);",
+        "CREATE INDEX idx_hash_inc ON public.docs USING hash (id) INCLUDE (body);",
+        "CREATE INDEX idx_spgist_inc ON public.docs USING spgist (body) INCLUDE (id);",
+        "ALTER INDEX public.idx_docs_expr ALTER COLUMN 0 SET STATISTICS 100;",
+    ] {
+        let mut s = state.clone();
+        let v = engine.analyze(sql, &mut s).unwrap();
+        assert!(
+            v.iter().any(|x| x.rule_id == "chain-conflict"),
+            "expected chain-conflict for `{sql}`, got: {v:?}"
+        );
+    }
+
+    // B-tree INCLUDE and positive column number still succeed.
+    for sql in [
+        "CREATE INDEX idx_btree_inc ON public.docs USING btree (id) INCLUDE (body);",
+        "ALTER INDEX public.idx_docs_expr ALTER COLUMN 1 SET STATISTICS 100;",
+    ] {
+        let mut s = state.clone();
+        let v = engine.analyze(sql, &mut s).unwrap();
+        assert!(
+            !v.iter().any(|x| x.rule_id == "chain-conflict"),
+            "expected success for `{sql}`, got: {v:?}"
+        );
+    }
+}
+
+#[test]
+fn aggregate_builtin_sfunc_operator_deps_and_variadic_array_validation() {
+    let engine = setup_engine();
+    let mut state = AnalysisState::new(synced_pg_cache(180_000));
+
+    // EX023: builtin SFUNC int4pl(integer, integer) does not match (integer, text)
+    let mut s_agg = state.clone();
+    let v_agg = engine
+        .analyze(
+            "CREATE AGGREGATE public.bad_agg2(text) (SFUNC = int4pl, STYPE = int);",
+            &mut s_agg,
+        )
+        .unwrap();
+    assert!(
+        v_agg.iter().any(|x| x.rule_id == "chain-conflict"),
+        "expected EX023 conflict, got: {v_agg:?}"
+    );
+
+    // Valid builtin SFUNC matches (integer, integer)
+    let mut s_agg_ok = state.clone();
+    let v_agg_ok = engine
+        .analyze(
+            "CREATE AGGREGATE public.good_agg(int) (SFUNC = int4pl, STYPE = int);",
+            &mut s_agg_ok,
+        )
+        .unwrap();
+    assert!(
+        !v_agg_ok.iter().any(|x| x.rule_id == "chain-conflict"),
+        "expected valid aggregate to succeed, got: {v_agg_ok:?}"
+    );
+
+    // EX033: CREATE OPERATOR with missing FUNCTION
+    let mut s_op = state.clone();
+    let v_op = engine
+        .analyze(
+            "CREATE OPERATOR public.@@@ (LEFTARG = int, RIGHTARG = int, FUNCTION = public.no_such_fn);",
+            &mut s_op,
+        )
+        .unwrap();
+    assert!(
+        v_op.iter().any(|x| x.rule_id == "chain-conflict"),
+        "expected EX033 conflict, got: {v_op:?}"
+    );
+
+    // EX035: DROP FUNCTION backing an operator without CASCADE
+    let mut s_op_drop = state.clone();
+    let v_op_drop = engine
+        .analyze(
+            "CREATE FUNCTION public.op_add(int, int) RETURNS int LANGUAGE sql AS $$ SELECT $1 + $2 $$;
+             CREATE OPERATOR public.@@@ (LEFTARG = int, RIGHTARG = int, FUNCTION = public.op_add);
+             DROP FUNCTION public.op_add(int, int);",
+            &mut s_op_drop,
+        )
+        .unwrap();
+    assert!(
+        v_op_drop.iter().any(|x| x.rule_id == "chain-conflict"),
+        "expected EX035 conflict without CASCADE, got: {v_op_drop:?}"
+    );
+
+    // DROP FUNCTION ... CASCADE succeeds and removes the dependent operator.
+    let mut s_op_cascade = state.clone();
+    let v_op_cascade = engine
+        .analyze(
+            "CREATE FUNCTION public.op_add(int, int) RETURNS int LANGUAGE sql AS $$ SELECT $1 + $2 $$;
+             CREATE OPERATOR public.@@@ (LEFTARG = int, RIGHTARG = int, FUNCTION = public.op_add);
+             DROP FUNCTION public.op_add(int, int) CASCADE;",
+            &mut s_op_cascade,
+        )
+        .unwrap();
+    assert!(
+        !v_op_cascade.iter().any(|x| x.rule_id == "chain-conflict"),
+        "expected DROP FUNCTION CASCADE to succeed, got: {v_op_cascade:?}"
+    );
+
+    // EX058: VARIADIC parameter must be an array
+    let mut s_var = state.clone();
+    let v_var = engine
+        .analyze(
+            "CREATE FUNCTION public.bad_var(VARIADIC x int) RETURNS int LANGUAGE sql AS $$ SELECT 1 $$;",
+            &mut s_var,
+        )
+        .unwrap();
+    assert!(
+        v_var.iter().any(|x| x.rule_id == "chain-conflict"),
+        "expected EX058 conflict, got: {v_var:?}"
+    );
+
+    let v_var_ok = engine
+        .analyze(
+            "CREATE FUNCTION public.good_var(VARIADIC x int[]) RETURNS int LANGUAGE sql AS $$ SELECT 1 $$;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        !v_var_ok.iter().any(|x| x.rule_id == "chain-conflict"),
+        "expected VARIADIC int[] to succeed, got: {v_var_ok:?}"
+    );
+}
+
+#[test]
+fn view_filter_on_scalar_function_and_trigger_constraint_when_validation() {
+    let engine = setup_engine();
+    let mut state = AnalysisState::new(synced_pg_cache(180_000));
+    let setup = engine
+        .analyze(
+            "CREATE TABLE public.orders (id bigint, amount numeric);
+             CREATE FUNCTION public.compute_tax(numeric) RETURNS numeric LANGUAGE sql AS $$ SELECT $1 * 0.1 $$;
+             CREATE FUNCTION public.trg_fn() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END; $$;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        !setup.iter().any(|v| v.rule_id == "chain-conflict"),
+        "{setup:?}"
+    );
+
+    for sql in [
+        // VW017
+        "CREATE VIEW public.v_bad_filter AS SELECT public.compute_tax(amount) FILTER (WHERE amount > 0) FROM public.orders;",
+        // VW033
+        "CREATE CONSTRAINT TRIGGER t_before BEFORE INSERT ON public.orders FOR EACH ROW EXECUTE FUNCTION public.trg_fn();",
+        // VW034
+        "CREATE CONSTRAINT TRIGGER t_stmt AFTER INSERT ON public.orders FOR EACH STATEMENT EXECUTE FUNCTION public.trg_fn();",
+        // VW037
+        "CREATE TRIGGER t_del_new AFTER DELETE ON public.orders FOR EACH ROW WHEN (NEW.amount > 0) EXECUTE FUNCTION public.trg_fn();",
+        // VW038
+        "CREATE TRIGGER t_ins_old AFTER INSERT ON public.orders FOR EACH ROW WHEN (OLD.amount > 0) EXECUTE FUNCTION public.trg_fn();",
+    ] {
+        let mut s = state.clone();
+        let v = engine.analyze(sql, &mut s).unwrap();
+        assert!(
+            v.iter().any(|x| x.rule_id == "chain-conflict"),
+            "expected chain-conflict for `{sql}`, got: {v:?}"
+        );
+    }
+
+    // Valid CONSTRAINT trigger and valid WHEN clauses succeed.
+    for sql in [
+        "CREATE CONSTRAINT TRIGGER t_ok AFTER INSERT ON public.orders FOR EACH ROW EXECUTE FUNCTION public.trg_fn();",
+        "CREATE TRIGGER t_upd_ok AFTER UPDATE ON public.orders FOR EACH ROW WHEN (OLD.amount IS DISTINCT FROM NEW.amount) EXECUTE FUNCTION public.trg_fn();",
+    ] {
+        let mut s = state.clone();
+        let v = engine.analyze(sql, &mut s).unwrap();
+        assert!(
+            !v.iter().any(|x| x.rule_id == "chain-conflict"),
+            "expected success for `{sql}`, got: {v:?}"
+        );
+    }
+}
+
+#[test]
+fn sequence_duplicate_option_enum_label_length_and_role_connection_limit() {
+    let engine = setup_engine();
+    let long_label = "a".repeat(64);
+    let ok_label = "a".repeat(63);
+
+    for sql in [
+        // IX030
+        "CREATE SEQUENCE public.dup_seq INCREMENT 1 INCREMENT 2;".to_string(),
+        // IX039
+        format!("CREATE TYPE public.too_long_enum AS ENUM ('{long_label}');"),
+        // RL003
+        "CREATE ROLE bad_conn_role CONNECTION LIMIT -2;".to_string(),
+    ] {
+        let mut s = AnalysisState::new(synced_pg_cache(180_000));
+        let v = engine.analyze(&sql, &mut s).unwrap();
+        assert!(
+            v.iter().any(|x| x.rule_id == "chain-conflict"),
+            "expected chain-conflict for `{sql}`, got: {v:?}"
+        );
+    }
+
+    // Valid 63-byte enum label and CONNECTION LIMIT -1 succeed.
+    for sql in [
+        format!("CREATE TYPE public.ok_enum AS ENUM ('{ok_label}');"),
+        "CREATE ROLE ok_conn_role CONNECTION LIMIT -1;".to_string(),
+    ] {
+        let mut s = AnalysisState::new(synced_pg_cache(180_000));
+        let v = engine.analyze(&sql, &mut s).unwrap();
+        assert!(
+            !v.iter().any(|x| x.rule_id == "chain-conflict"),
+            "expected success for `{sql}`, got: {v:?}"
+        );
+    }
+}

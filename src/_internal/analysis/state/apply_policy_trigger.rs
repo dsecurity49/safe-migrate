@@ -509,6 +509,9 @@ impl AnalysisState {
                 (create_trigger.timing_event_mask & TriggerState::MASK_INSTEAD_OF) != 0;
             let is_before = (create_trigger.timing_event_mask & TriggerState::MASK_BEFORE) != 0;
             let is_after = !is_instead_of && !is_before;
+            let has_insert = (create_trigger.timing_event_mask & TriggerState::MASK_INSERT) != 0;
+            let has_update = (create_trigger.timing_event_mask & TriggerState::MASK_UPDATE) != 0;
+            let has_delete = (create_trigger.timing_event_mask & TriggerState::MASK_DELETE) != 0;
             let has_truncate =
                 (create_trigger.timing_event_mask & TriggerState::MASK_TRUNCATE) != 0;
             let has_transition_tables =
@@ -520,12 +523,6 @@ impl AnalysisState {
                             .to_string(),
                     );
                 }
-                let has_insert =
-                    (create_trigger.timing_event_mask & TriggerState::MASK_INSERT) != 0;
-                let has_update =
-                    (create_trigger.timing_event_mask & TriggerState::MASK_UPDATE) != 0;
-                let has_delete =
-                    (create_trigger.timing_event_mask & TriggerState::MASK_DELETE) != 0;
                 let event_count = (has_insert as u8)
                     + (has_update as u8)
                     + (has_delete as u8)
@@ -587,6 +584,41 @@ impl AnalysisState {
                 if !create_trigger.when_columns.is_empty() {
                     return MutationResult::conflict(
                         "INSTEAD OF triggers cannot have WHEN conditions".to_string(),
+                    );
+                }
+            }
+            if create_trigger.is_constraint {
+                if !is_after {
+                    return MutationResult::conflict(
+                        "CONSTRAINT triggers must be AFTER".to_string(),
+                    );
+                }
+                if !create_trigger.row_level {
+                    return MutationResult::conflict(
+                        "CONSTRAINT triggers must be FOR EACH ROW".to_string(),
+                    );
+                }
+                if has_truncate {
+                    return MutationResult::conflict(
+                        "CONSTRAINT triggers cannot be TRUNCATE".to_string(),
+                    );
+                }
+            }
+            if create_trigger.when_uses_new || create_trigger.when_uses_old {
+                if !create_trigger.row_level {
+                    return MutationResult::conflict(
+                        "statement trigger's WHEN condition cannot reference column values"
+                            .to_string(),
+                    );
+                }
+                if create_trigger.when_uses_new && !(has_insert || has_update) {
+                    return MutationResult::conflict(
+                        "DELETE trigger's WHEN condition cannot reference NEW values".to_string(),
+                    );
+                }
+                if create_trigger.when_uses_old && !(has_delete || has_update) {
+                    return MutationResult::conflict(
+                        "INSERT trigger's WHEN condition cannot reference OLD values".to_string(),
                     );
                 }
             }

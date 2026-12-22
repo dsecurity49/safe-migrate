@@ -357,7 +357,23 @@ impl AstVisitor {
             }
         }
         let mut when_columns = Vec::new();
+        let mut when_uses_old = false;
+        let mut when_uses_new = false;
         if let Some(when_expr) = node.when_condition().and_then(|w| w.expr()) {
+            for field in when_expr
+                .syntax()
+                .descendants()
+                .filter_map(ast::FieldExpr::cast)
+            {
+                if let Some(ast::Expr::NameRef(base)) = field.base() {
+                    let qual = Self::resolve_identifier_token(base.syntax().text().to_string());
+                    if qual == "old" {
+                        when_uses_old = true;
+                    } else if qual == "new" {
+                        when_uses_new = true;
+                    }
+                }
+            }
             let scope = AggregateScopeFact {
                 bindings: vec![
                     AggregateBindingFact {
@@ -407,10 +423,13 @@ impl AstVisitor {
             table,
             function,
             row_level: matches!(node.trigger_level(), Some(ast::TriggerLevel::ForEachRow(_))),
+            is_constraint: node.constraint_token().is_some(),
             timing_event_mask,
             or_replace: node.or_replace().is_some(),
             update_of_columns,
             when_columns,
+            when_uses_old,
+            when_uses_new,
             has_old_table,
             has_new_table,
         })

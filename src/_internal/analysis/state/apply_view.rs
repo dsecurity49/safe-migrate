@@ -726,6 +726,9 @@ impl AnalysisState {
         if let Some(message) = &create.invalid_aggregate {
             return MutationResult::conflict(message.clone());
         }
+        if let Some(conflict) = self.validate_view_routine_aggregate_clauses(&create.routines) {
+            return conflict;
+        }
         if let Err(result) = self.ensure_creation_target(&create.id) {
             return result;
         }
@@ -888,10 +891,56 @@ impl AnalysisState {
     }
 
     /// Create a materialized view and record whether it has data.
+    fn validate_view_routine_aggregate_clauses(
+        &self,
+        routines: &[crate::_internal::analysis::mutations::ViewRoutine],
+    ) -> Option<MutationResult> {
+        use crate::_internal::model::function::{FunctionOverlay, RoutineKind};
+        for routine in routines {
+            let Some(clause) = routine.aggregate_only_clause else {
+                continue;
+            };
+            if let Some(sig) = &routine.signature {
+                if let Some(FunctionOverlay::Present(func)) = self.local.functions.get(sig)
+                    && func.routine_kind != RoutineKind::Aggregate
+                {
+                    return Some(MutationResult::conflict(format!(
+                        "{} specified, but {} is not an aggregate function",
+                        clause.label(),
+                        routine.name
+                    )));
+                }
+            } else {
+                let overloads: Vec<_> = self
+                    .routine_overloads_under(&routine.name)
+                    .filter_map(|id| match self.local.functions.get(id) {
+                        Some(FunctionOverlay::Present(func)) => Some(func),
+                        _ => None,
+                    })
+                    .collect();
+                if !overloads.is_empty()
+                    && overloads
+                        .iter()
+                        .all(|func| func.routine_kind != RoutineKind::Aggregate)
+                {
+                    return Some(MutationResult::conflict(format!(
+                        "{} specified, but {} is not an aggregate function",
+                        clause.label(),
+                        routine.name
+                    )));
+                }
+            }
+        }
+        None
+    }
+
     pub(super) fn apply_create_materialized_view(
         &mut self,
         create: &CreateMaterializedView,
     ) -> MutationResult {
+        if let Some(conflict) = self.validate_view_routine_aggregate_clauses(&create.routines) {
+            return conflict;
+        }
         if let Err(result) = self.ensure_creation_target(&create.id) {
             return result;
         }

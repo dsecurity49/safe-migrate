@@ -104,6 +104,7 @@ impl Resolver {
                                 Self::resolve_creation_name(seq_name, state)
                             }
                         }),
+                        duplicate_option: options.duplicate_option.clone(),
                     }
                 }),
                 generated_expr: column.generated_expr.clone(),
@@ -911,6 +912,7 @@ impl Resolver {
                     Self::resolve_creation_name(name, state)
                 }
             }),
+            duplicate_option: options.duplicate_option.clone(),
         }
     }
 

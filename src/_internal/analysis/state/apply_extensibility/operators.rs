@@ -34,17 +34,86 @@ impl AnalysisState {
                 id.schema, id.name
             ));
         }
-        let procedure = fact.procedure.as_ref().map(|qn| {
+        let procedure = if let Some(qn) = fact.procedure.as_ref() {
             let pid = self.resolve_extensibility_object_id(qn);
-            let mut args = Vec::new();
+            let mut norm_args = Vec::new();
             if let Some(ref l) = left {
-                args.push(l.as_str());
+                norm_args.push(
+                    crate::_internal::analysis::resolver::Resolver::normalize_function_arg_type(
+                        l,
+                        self.builtin_types(),
+                    )
+                    .render(),
+                );
             }
             if let Some(ref r) = right {
-                args.push(r.as_str());
+                norm_args.push(
+                    crate::_internal::analysis::resolver::Resolver::normalize_function_arg_type(
+                        r,
+                        self.builtin_types(),
+                    )
+                    .render(),
+                );
             }
-            ObjectId::new(pid.schema, format!("{}({})", pid.name, args.join(", ")))
-        });
+            let proc_id = ObjectId::new(
+                pid.schema.clone(),
+                format!("{}({})", pid.name, norm_args.join(",")),
+            );
+            let is_builtin = qn
+                .schema
+                .as_ref()
+                .map(|s| s.resolve())
+                .as_deref()
+                .is_none_or(|s| s == "pg_catalog")
+                && crate::_internal::model::builtin_routine::is_builtin_pg_catalog_routine_for_version(
+                    &pid.name,
+                    self.pg_version().num(),
+                );
+            let found_local = matches!(
+                self.local.functions.get(&proc_id),
+                Some(crate::_internal::model::function::FunctionOverlay::Present(
+                    _
+                ))
+            ) || (qn.schema.is_none()
+                && self.routine_search_path().into_iter().any(|entry| {
+                    entry.searched_schema().is_some_and(|sch| {
+                        matches!(
+                            self.local
+                                .functions
+                                .get(&ObjectId::new(sch, proc_id.name.clone())),
+                            Some(crate::_internal::model::function::FunctionOverlay::Present(
+                                _
+                            ))
+                        )
+                    })
+                }));
+            if !found_local && !is_builtin {
+                let provable = match qn.schema.as_ref().map(|s| s.resolve()) {
+                    Some(ref schema) => self.routine_catalog_authoritative_for_schema(schema),
+                    None => {
+                        let path = self.routine_search_path();
+                        !path.is_empty()
+                            && path.iter().all(|entry| match entry.searched_schema() {
+                                Some("pg_catalog") => true,
+                                Some(schema) => {
+                                    self.routine_catalog_authoritative_for_schema(schema)
+                                }
+                                None => false,
+                            })
+                    }
+                };
+                if provable {
+                    return MutationResult::conflict(format!(
+                        "function {}({}) does not exist",
+                        pid.name,
+                        norm_args.join(", ")
+                    ));
+                }
+            }
+            Some(proc_id)
+        } else {
+            None
+        };
         self.snapshot_operators();
         self.local.operators.insert(
             key,

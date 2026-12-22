@@ -1264,9 +1264,30 @@ impl AstVisitor {
                     })
                     .collect::<Option<Vec<String>>>()
             });
+            let args_ref = call.arg_list();
+            let aggregate_only_clause = if args_ref.as_ref().is_some_and(|args| {
+                matches!(
+                    args.all_or_distinct(),
+                    Some(ast::AllOrDistinct::Distinct(_))
+                )
+            }) {
+                Some(AggregateOnlyClauseFact::Distinct)
+            } else if call.filter_clause().is_some() {
+                Some(AggregateOnlyClauseFact::Filter)
+            } else if args_ref
+                .as_ref()
+                .is_some_and(|args| args.args().any(|arg| arg.order_by_clause().is_some()))
+            {
+                Some(AggregateOnlyClauseFact::OrderBy)
+            } else if call.within_clause().is_some() {
+                Some(AggregateOnlyClauseFact::WithinGroup)
+            } else {
+                None
+            };
             let reference = crate::_internal::analysis::facts::RoutineReferenceFact {
                 name: qualified,
                 argument_types,
+                aggregate_only_clause,
             };
             if !references.contains(&reference) {
                 references.push(reference);

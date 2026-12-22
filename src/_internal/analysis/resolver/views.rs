@@ -425,6 +425,7 @@ impl Resolver {
                 });
                 ViewRoutine {
                     name: name.clone(),
+                    aggregate_only_clause: reference.aggregate_only_clause,
                     signature: signature
                         .map(|arguments| {
                             ObjectId::new(

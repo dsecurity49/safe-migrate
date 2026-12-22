@@ -481,33 +481,63 @@ impl AstVisitor {
     ) -> Option<crate::_internal::analysis::facts::IdentitySequenceOptionsFact> {
         let mut result = crate::_internal::analysis::facts::IdentitySequenceOptionsFact::default();
         let integer = |expr: ast::Expr| Self::resolve_i64_expr(&expr);
+        let mut note_dup = |already_set: bool, label: &str| {
+            if already_set && result.duplicate_option.is_none() {
+                result.duplicate_option = Some(label.to_string());
+            }
+        };
         for option in options {
             match option {
                 ast::SequenceOption::OptionAsType(option) => {
+                    note_dup(result.data_type.is_some(), "as");
                     result.data_type = Some(option.ty()?.syntax().text().to_string());
                 }
                 ast::SequenceOption::OptionCache(option) => {
+                    note_dup(result.cache_size.is_some(), "cache");
                     result.cache_size = Some(integer(option.expr()?)?);
                 }
-                ast::SequenceOption::OptionCycle(_) => result.cycle = Some(true),
-                ast::SequenceOption::OptionNoCycle(_) => result.cycle = Some(false),
+                ast::SequenceOption::OptionCycle(_) => {
+                    note_dup(result.cycle.is_some(), "cycle");
+                    result.cycle = Some(true);
+                }
+                ast::SequenceOption::OptionNoCycle(_) => {
+                    note_dup(result.cycle.is_some(), "cycle");
+                    result.cycle = Some(false);
+                }
                 ast::SequenceOption::OptionIncrement(option) => {
+                    note_dup(result.increment.is_some(), "increment");
                     result.increment = Some(integer(option.expr()?)?);
                 }
                 ast::SequenceOption::OptionMaxValue(option) => {
+                    note_dup(result.max_value.is_some(), "maxvalue");
                     result.max_value = Some(Some(integer(option.expr()?)?));
                 }
-                ast::SequenceOption::OptionNoMaxValue(_) => result.max_value = Some(None),
+                ast::SequenceOption::OptionNoMaxValue(_) => {
+                    note_dup(result.max_value.is_some(), "maxvalue");
+                    result.max_value = Some(None);
+                }
                 ast::SequenceOption::OptionMinValue(option) => {
+                    note_dup(result.min_value.is_some(), "minvalue");
                     result.min_value = Some(Some(integer(option.expr()?)?));
                 }
-                ast::SequenceOption::OptionNoMinValue(_) => result.min_value = Some(None),
+                ast::SequenceOption::OptionNoMinValue(_) => {
+                    note_dup(result.min_value.is_some(), "minvalue");
+                    result.min_value = Some(None);
+                }
                 ast::SequenceOption::OptionStart(option) => {
+                    note_dup(result.start_value.is_some(), "start");
                     result.start_value = Some(integer(option.expr()?)?);
                 }
-                ast::SequenceOption::OptionLogged(_) => result.persistence = Some(true),
-                ast::SequenceOption::OptionUnlogged(_) => result.persistence = Some(false),
+                ast::SequenceOption::OptionLogged(_) => {
+                    note_dup(result.persistence.is_some(), "logged");
+                    result.persistence = Some(true);
+                }
+                ast::SequenceOption::OptionUnlogged(_) => {
+                    note_dup(result.persistence.is_some(), "unlogged");
+                    result.persistence = Some(false);
+                }
                 ast::SequenceOption::OptionSequenceName(option) => {
+                    note_dup(result.sequence_name.is_some(), "sequence name");
                     result.sequence_name = option
                         .sequence()
                         .and_then(|sequence| sequence.path())

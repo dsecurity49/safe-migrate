@@ -69,6 +69,7 @@ impl ExprIr {
                         out.push(crate::_internal::analysis::facts::RoutineReferenceFact {
                             name: qname,
                             argument_types: args.is_empty().then(Vec::new),
+                            aggregate_only_clause: None,
                         });
                     }
                     for arg in args {

@@ -815,6 +815,9 @@ impl AnalysisState {
         if let Some(conflict) = Self::validate_input_parameter_default_order(&function.params) {
             return conflict;
         }
+        if let Some(conflict) = self.validate_variadic_parameters(&function.params) {
+            return conflict;
+        }
         if self.database_default_tablespace.is_some() {
             for param in &function.params {
                 let raw = param.ty.trim();
@@ -1721,6 +1724,23 @@ impl AnalysisState {
                             id, dependent_fdws[0]
                         ));
                     }
+                    let dependent_operators: Vec<(String, String)> = self
+                        .local
+                        .operators
+                        .values()
+                        .filter(|op| {
+                            op.procedure.as_ref().is_some_and(|proc_id| {
+                                Self::operator_procedure_matches(proc_id, &id)
+                            })
+                        })
+                        .map(|op| (op.schema.clone(), op.name.clone()))
+                        .collect();
+                    if !dependent_operators.is_empty() && !function.cascade {
+                        return MutationResult::conflict(format!(
+                            "cannot drop function {} because operator {}.{} depends on it; use CASCADE",
+                            id, dependent_operators[0].0, dependent_operators[0].1
+                        ));
+                    }
                     if !targets.iter().any(|(existing, _, _)| existing == &id) {
                         targets.push((id, dependent_triggers, dependent_views));
                     }
@@ -1792,6 +1812,40 @@ impl AnalysisState {
                 for name in fdw_names {
                     self.cascade_drop_foreign_data_wrapper(&name);
                 }
+                let op_keys: Vec<(String, String, Option<String>, Option<String>)> = self
+                    .local
+                    .operators
+                    .iter()
+                    .filter(|(_, op)| {
+                        op.procedure
+                            .as_ref()
+                            .is_some_and(|proc_id| Self::operator_procedure_matches(proc_id, id))
+                    })
+                    .map(|(k, _)| k.clone())
+                    .collect();
+                if !op_keys.is_empty() {
+                    for key in op_keys {
+                        let dep_views: Vec<ObjectId> = self
+                            .local
+                            .view_operator_deps
+                            .iter()
+                            .filter(|(_, ops)| ops.contains(&key))
+                            .map(|(view_id, _)| view_id.clone())
+                            .collect();
+                        for view_id in dep_views {
+                            self.cascade_drop_relation_and_dependents(&view_id);
+                        }
+                        self.snapshot_view_operator_deps();
+                        for ops in self.local.view_operator_deps.values_mut() {
+                            ops.retain(|op| op != &key);
+                        }
+                        self.local
+                            .view_operator_deps
+                            .retain(|_, ops| !ops.is_empty());
+                        self.snapshot_operators();
+                        self.local.operators.remove(&key);
+                    }
+                }
                 if self.apply_routine_cascade_drop(
                     id,
                     dependent_triggers,
@@ -1824,12 +1878,71 @@ impl AnalysisState {
         }
     }
 
+    fn operator_procedure_matches(proc_id: &ObjectId, fn_id: &ObjectId) -> bool {
+        if proc_id == fn_id {
+            return true;
+        }
+        proc_id.schema == fn_id.schema
+            && proc_id.name.replace(", ", ",") == fn_id.name.replace(", ", ",")
+    }
+
+    fn validate_variadic_parameters(
+        &self,
+        params: &[crate::_internal::analysis::facts::ParamFact],
+    ) -> Option<MutationResult> {
+        for param in params {
+            if param.mode != crate::_internal::analysis::facts::ParamModeFact::Variadic {
+                continue;
+            }
+            let normalized =
+                crate::_internal::analysis::resolver::Resolver::normalize_function_arg_type(
+                    &param.ty,
+                    self.builtin_types(),
+                )
+                .render();
+            let low = normalized.trim().to_ascii_lowercase();
+            let is_array = low.ends_with("[]")
+                || matches!(low.as_str(), "any" | "anyarray" | "anycompatiblearray")
+                || self.type_resolves_to_array_domain(&param.ty);
+            if !is_array {
+                return Some(MutationResult::conflict(
+                    "VARIADIC parameter must be an array".to_string(),
+                ));
+            }
+        }
+        None
+    }
+
+    fn type_resolves_to_array_domain(&self, raw_type: &str) -> bool {
+        let trimmed = raw_type.trim();
+        let (schema_opt, name) = match trimmed.rsplit_once('.') {
+            Some((s, n)) => (Some(s.trim().trim_matches('"')), n.trim().trim_matches('"')),
+            None => (None, trimmed.trim_matches('"')),
+        };
+        self.local.types.iter().any(|(id, overlay)| {
+            let crate::_internal::model::types::TypeOverlay::Present(ty) = overlay else {
+                return false;
+            };
+            if id.name != name || schema_opt.is_some_and(|s| id.schema != s) {
+                return false;
+            }
+            matches!(
+                &ty.kind,
+                crate::_internal::model::types::TypeKind::Domain { base_type, .. }
+                    if base_type.trim().ends_with("[]")
+            )
+        })
+    }
+
     /// Create or replace a procedure, recording its parameter identity and attributes.
     pub(super) fn apply_create_procedure(
         &mut self,
         procedure: &CreateProcedureMutation,
     ) -> MutationResult {
         if let Some(conflict) = Self::validate_input_parameter_default_order(&procedure.params) {
+            return conflict;
+        }
+        if let Some(conflict) = self.validate_variadic_parameters(&procedure.params) {
             return conflict;
         }
         if let Err(result) = self.ensure_creation_target(&procedure.id) {

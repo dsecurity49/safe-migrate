@@ -30,6 +30,11 @@ impl AnalysisState {
 
     /// Validates and applies `CREATE ROLE`/`USER`/`GROUP`, checking initial membership clauses (`IN ROLE`, `ROLE`, `ADMIN`).
     pub(super) fn apply_create_role(&mut self, role: &CreateRoleMutation) -> MutationResult {
+        if role.connection_limit.is_some_and(|limit| limit < -1) {
+            return MutationResult::conflict(
+                "invalid connection limit: must be -1 or greater".to_string(),
+            );
+        }
         let role_id = ObjectId::new("", &role.name);
         match self.role_lookup(&role_id) {
             RoleLookup::Present => {
@@ -129,6 +134,11 @@ impl AnalysisState {
 
     /// Validates and applies `ALTER ROLE`/`USER`/`GROUP` (attributes, rename, `SET/RESET` GUC config, or group membership).
     pub(super) fn apply_alter_role(&mut self, role: &AlterRoleMutation) -> MutationResult {
+        if role.connection_limit.is_some_and(|limit| limit < -1) {
+            return MutationResult::conflict(
+                "invalid connection limit: must be -1 or greater".to_string(),
+            );
+        }
         if role.is_all_roles {
             return MutationResult::Applied;
         }
