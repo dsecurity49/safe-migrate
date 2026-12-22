@@ -117,12 +117,11 @@ impl AstVisitor {
             )
         };
 
-        let using_method = node.using_method().map(|um| {
-            um.access_method_ref()
-                .and_then(|nr| nr.ident_token())
-                .map(|nr| nr.text().to_string().to_uppercase())
-                .unwrap_or_default()
-        });
+        let using_method = node
+            .using_method()
+            .and_then(|um| um.access_method_ref())
+            .and_then(|nr| nr.ident_token())
+            .map(|nr| Self::resolve_identifier_token(nr.text()));
 
         let predicate = match node.where_clause() {
             None => IndexPredicate::None,

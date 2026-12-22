@@ -660,6 +660,7 @@ fn v14_access_method_tablespace_and_event_trigger_lifecycles_and_rollback() {
         ("heap", AccessMethodKind::Table),
         ("btree", AccessMethodKind::Index),
         ("hash", AccessMethodKind::Index),
+        ("gin", AccessMethodKind::Index),
         ("orioledb", AccessMethodKind::Table),
     ] {
         ams.insert(
@@ -700,7 +701,7 @@ fn v14_access_method_tablespace_and_event_trigger_lifecycles_and_rollback() {
     // Valid custom synced TABLE AM and custom synced TABLESPACE
     let ok = engine
         .analyze(
-            "CREATE TABLE items (id int) USING orioledb TABLESPACE fast_ssd;
+            "CREATE TABLE items (id int, tags jsonb) USING orioledb TABLESPACE fast_ssd;
              ALTER TABLE items SET ACCESS METHOD heap;
              ALTER TABLE items SET TABLESPACE pg_default;",
             &mut state,
@@ -711,12 +712,40 @@ fn v14_access_method_tablespace_and_event_trigger_lifecycles_and_rollback() {
         "synced custom AM and tablespace must succeed: {ok:?}"
     );
 
+    // Unquoted uppercase index AM folds to lowercase and succeeds against authoritative pg_am
+    let upper_idx_am = engine
+        .analyze(
+            "CREATE INDEX idx_gin_upper ON items USING GIN (tags);",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        !upper_idx_am.iter().any(|v| v.rule_id == "chain-conflict"),
+        "unquoted USING GIN must fold to lowercase 'gin': {upper_idx_am:?}"
+    );
+
+    // Quoted uppercase index AM preserves case and is rejected when only lowercase 'gin' exists
+    let quoted_idx_am = engine
+        .analyze(
+            "CREATE INDEX idx_gin_quoted ON items USING \"GIN\" (tags);",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        quoted_idx_am
+            .iter()
+            .any(|v| v.rule_id == "chain-conflict" && v.reason.contains("does not exist")),
+        "quoted USING \"GIN\" must be rejected as nonexistent: {quoted_idx_am:?}"
+    );
+
     // Wrong AM kind: CREATE INDEX ... USING heap must conflict
     let wrong_idx_am = engine
         .analyze("CREATE INDEX idx_bad ON items USING heap (id);", &mut state)
         .unwrap();
     assert!(
-        wrong_idx_am.iter().any(|v| v.rule_id == "chain-conflict"),
+        wrong_idx_am
+            .iter()
+            .any(|v| v.rule_id == "chain-conflict" && v.reason.contains("not of type INDEX")),
         "table access method 'heap' must be rejected for CREATE INDEX: {wrong_idx_am:?}"
     );
 

@@ -591,15 +591,24 @@ fn create_index_records_only_recursion() {
 
 #[test]
 fn test_create_index_using_method() {
-    let sql = "CREATE INDEX idx_users_gin ON users USING GIN(data);";
-    let facts = parse_and_extract_statement(sql);
-    assert!(facts.is_some());
-    match facts.unwrap() {
-        StatementFact::CreateIndex { using_method, .. } => {
-            assert!(using_method.is_some());
-            assert_eq!(using_method.unwrap(), "GIN");
+    for (sql, expected) in [
+        (
+            "CREATE INDEX idx_users_gin ON users USING GIN(data);",
+            "gin",
+        ),
+        (
+            "CREATE INDEX idx_users_gin_quoted ON users USING \"GIN\"(data);",
+            "GIN",
+        ),
+    ] {
+        let facts = parse_and_extract_statement(sql);
+        assert!(facts.is_some());
+        match facts.unwrap() {
+            StatementFact::CreateIndex { using_method, .. } => {
+                assert_eq!(using_method.as_deref(), Some(expected), "for: {sql}");
+            }
+            _ => panic!("Expected CreateIndex fact for: {sql}"),
         }
-        _ => panic!("Expected CreateIndex fact"),
     }
 }
 

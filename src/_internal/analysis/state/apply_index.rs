@@ -164,7 +164,10 @@ impl AnalysisState {
                     | "rum"
                     | "bloom"
             );
-            if !builtin_am && self.baseline_is_available() {
+            if !builtin_am
+                && !self.local.access_methods.contains_key(method_raw)
+                && self.baseline_is_available()
+            {
                 return MutationResult::conflict(format!(
                     "access method \"{method_raw}\" does not exist"
                 ));
