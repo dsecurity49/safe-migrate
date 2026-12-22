@@ -337,3 +337,82 @@ pub(crate) struct ForeignServerCache {
     pub server_version: Option<String>,
     pub owner: Option<String>,
 }
+
+/// Canonical operator identity `(schema, operator_name, left_type, right_type)`.
+pub(crate) type OperatorKey = (String, String, Option<String>, Option<String>);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct LanguageCache {
+    pub name: String,
+    pub owner: Option<String>,
+    pub trusted: bool,
+    pub handler: Option<ObjectId>,
+    pub inline_handler: Option<ObjectId>,
+    pub validator: Option<ObjectId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct TransformCache {
+    pub type_id: ObjectId,
+    pub language: String,
+    pub from_sql: Option<ObjectId>,
+    pub to_sql: Option<ObjectId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct OperatorCache {
+    pub schema: String,
+    pub name: String,
+    pub left_type: Option<String>,
+    pub right_type: Option<String>,
+    pub owner: Option<String>,
+    pub procedure: Option<ObjectId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct OpfamilyCache {
+    pub schema: String,
+    pub name: String,
+    pub method: String,
+    pub owner: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct ConversionCache {
+    pub schema: String,
+    pub name: String,
+    pub source_encoding: String,
+    pub dest_encoding: String,
+    pub function: Option<ObjectId>,
+    pub is_default: bool,
+    pub owner: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct TsParserCache {
+    pub schema: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct TsTemplateCache {
+    pub schema: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct TsDictCache {
+    pub schema: String,
+    pub name: String,
+    pub template: ObjectId,
+    pub owner: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct TsConfigCache {
+    pub schema: String,
+    pub name: String,
+    pub parser: ObjectId,
+    pub owner: Option<String>,
+    pub dictionaries: Vec<ObjectId>,
+}

@@ -2905,3 +2905,271 @@ fn v14_fdw_catalog_round_trip_and_validation() {
     bad_rel.relations.insert(tbl_id, tbl);
     assert!(bad_rel.validate_semantics().is_err());
 }
+
+#[test]
+fn v14_extensibility_catalog_round_trip_and_validation() {
+    use std::collections::BTreeMap;
+
+    let mut cache = DbCache::new();
+    cache.coverage = fully_covering(None);
+    cache.schemas.insert(
+        "public".to_string(),
+        crate::_internal::model::schema::SchemaState {
+            name: "public".to_string(),
+            owner: ObjectId::new("", "postgres"),
+            generation: 0,
+        },
+    );
+    cache.capability_bits |= CAPABILITY_EXTENSIBILITY;
+
+    let mut languages = BTreeMap::new();
+    languages.insert(
+        "plpgsql".to_string(),
+        LanguageCache {
+            name: "plpgsql".to_string(),
+            owner: Some("postgres".to_string()),
+            trusted: true,
+            handler: Some(ObjectId::new("pg_catalog", "plpgsql_call_handler()")),
+            inline_handler: Some(ObjectId::new(
+                "pg_catalog",
+                "plpgsql_inline_handler(internal)",
+            )),
+            validator: Some(ObjectId::new("pg_catalog", "plpgsql_validator(oid)")),
+        },
+    );
+    cache.languages = Some(languages);
+
+    let mut transforms = BTreeMap::new();
+    let ty_id = ObjectId::new("public", "hstore");
+    transforms.insert(
+        (ty_id.clone(), "plpgsql".to_string()),
+        TransformCache {
+            type_id: ty_id,
+            language: "plpgsql".to_string(),
+            from_sql: Some(ObjectId::new("public", "hstore_to_plpgsql(internal)")),
+            to_sql: Some(ObjectId::new("public", "plpgsql_to_hstore(internal)")),
+        },
+    );
+    cache.transforms = Some(transforms);
+
+    let mut operators = BTreeMap::new();
+    let op_key: OperatorKey = (
+        "public".to_string(),
+        "===".to_string(),
+        Some("text".to_string()),
+        Some("text".to_string()),
+    );
+    operators.insert(
+        op_key.clone(),
+        OperatorCache {
+            schema: "public".to_string(),
+            name: "===".to_string(),
+            left_type: Some("text".to_string()),
+            right_type: Some("text".to_string()),
+            owner: Some("postgres".to_string()),
+            procedure: Some(ObjectId::new("public", "eq_text(text, text)")),
+        },
+    );
+    cache.operators = Some(operators);
+
+    let mut opfamilies = BTreeMap::new();
+    opfamilies.insert(
+        (
+            "public".to_string(),
+            "my_ops".to_string(),
+            "btree".to_string(),
+        ),
+        OpfamilyCache {
+            schema: "public".to_string(),
+            name: "my_ops".to_string(),
+            method: "btree".to_string(),
+            owner: Some("postgres".to_string()),
+        },
+    );
+    cache.opfamilies = Some(opfamilies);
+
+    let mut conversions = BTreeMap::new();
+    let conv_id = ObjectId::new("public", "my_conv");
+    conversions.insert(
+        conv_id,
+        ConversionCache {
+            schema: "public".to_string(),
+            name: "my_conv".to_string(),
+            owner: Some("postgres".to_string()),
+            source_encoding: "UTF8".to_string(),
+            dest_encoding: "LATIN1".to_string(),
+            function: Some(ObjectId::new("pg_catalog", "utf8_to_iso8859_1")),
+            is_default: false,
+        },
+    );
+    cache.conversions = Some(conversions);
+
+    let mut ts_parsers = BTreeMap::new();
+    let parser_id = ObjectId::new("pg_catalog", "default");
+    ts_parsers.insert(
+        parser_id.clone(),
+        TsParserCache {
+            schema: "pg_catalog".to_string(),
+            name: "default".to_string(),
+        },
+    );
+    cache.ts_parsers = Some(ts_parsers);
+
+    let mut ts_templates = BTreeMap::new();
+    let tmpl_id = ObjectId::new("pg_catalog", "simple");
+    ts_templates.insert(
+        tmpl_id.clone(),
+        TsTemplateCache {
+            schema: "pg_catalog".to_string(),
+            name: "simple".to_string(),
+        },
+    );
+    cache.ts_templates = Some(ts_templates);
+
+    let mut ts_dicts = BTreeMap::new();
+    let dict_id = ObjectId::new("public", "my_dict");
+    ts_dicts.insert(
+        dict_id.clone(),
+        TsDictCache {
+            schema: "public".to_string(),
+            name: "my_dict".to_string(),
+            owner: Some("postgres".to_string()),
+            template: tmpl_id,
+        },
+    );
+    cache.ts_dicts = Some(ts_dicts);
+
+    let mut ts_configs = BTreeMap::new();
+    let cfg_id = ObjectId::new("public", "my_cfg");
+    ts_configs.insert(
+        cfg_id,
+        TsConfigCache {
+            schema: "public".to_string(),
+            name: "my_cfg".to_string(),
+            owner: Some("postgres".to_string()),
+            parser: parser_id,
+            dictionaries: vec![dict_id],
+        },
+    );
+    cache.ts_configs = Some(ts_configs);
+
+    let mut view_op_deps = BTreeMap::new();
+    view_op_deps.insert(ObjectId::new("public", "v_eq"), vec![op_key]);
+    cache.view_operator_deps = Some(view_op_deps);
+
+    cache
+        .validate_semantics()
+        .expect("valid extensibility cache");
+    let cfg = bincode::config::standard().with_variable_int_encoding();
+    let encoded = bincode::serde::encode_to_vec(DbCacheVersioned::current(cache.clone()), cfg)
+        .expect("encode V14 extensibility cache");
+    let decoded: DbCacheVersioned = bincode::serde::decode_from_slice(&encoded, cfg)
+        .expect("decode V14 extensibility cache")
+        .0;
+    let loaded = decoded
+        .into_cache()
+        .expect("validate round-tripped V14 extensibility cache");
+    assert_eq!(loaded.languages, cache.languages);
+    assert_eq!(loaded.transforms, cache.transforms);
+    assert_eq!(loaded.operators, cache.operators);
+    assert_eq!(loaded.opfamilies, cache.opfamilies);
+    assert_eq!(loaded.conversions, cache.conversions);
+    assert_eq!(loaded.ts_parsers, cache.ts_parsers);
+    assert_eq!(loaded.ts_templates, cache.ts_templates);
+    assert_eq!(loaded.ts_dicts, cache.ts_dicts);
+    assert_eq!(loaded.ts_configs, cache.ts_configs);
+    assert_eq!(loaded.view_operator_deps, cache.view_operator_deps);
+
+    // 1. Missing CAPABILITY_EXTENSIBILITY bit with populated extensibility fields fails validation.
+    let mut missing_cap = cache.clone();
+    missing_cap.capability_bits &= !CAPABILITY_EXTENSIBILITY;
+    assert!(missing_cap.validate_semantics().is_err());
+
+    // 2. Transform referencing nonexistent language fails validation.
+    let mut bad_tr = cache.clone();
+    bad_tr.transforms.as_mut().unwrap().insert(
+        (ObjectId::new("public", "t"), "missing_lang".to_string()),
+        TransformCache {
+            type_id: ObjectId::new("public", "t"),
+            language: "missing_lang".to_string(),
+            from_sql: None,
+            to_sql: None,
+        },
+    );
+    assert!(bad_tr.validate_semantics().is_err());
+
+    // 3. Dictionary referencing nonexistent template fails validation.
+    let mut bad_dict = cache.clone();
+    bad_dict.ts_dicts.as_mut().unwrap().insert(
+        ObjectId::new("public", "orphan_dict"),
+        TsDictCache {
+            schema: "public".to_string(),
+            name: "orphan_dict".to_string(),
+            owner: None,
+            template: ObjectId::new("public", "missing_tmpl"),
+        },
+    );
+    assert!(bad_dict.validate_semantics().is_err());
+
+    // 4. Configuration referencing nonexistent parser fails validation.
+    let mut bad_cfg = cache.clone();
+    bad_cfg.ts_configs.as_mut().unwrap().insert(
+        ObjectId::new("public", "orphan_cfg"),
+        TsConfigCache {
+            schema: "public".to_string(),
+            name: "orphan_cfg".to_string(),
+            owner: None,
+            parser: ObjectId::new("public", "missing_parser"),
+            dictionaries: Vec::new(),
+        },
+    );
+    assert!(bad_cfg.validate_semantics().is_err());
+
+    // 5. Configuration referencing nonexistent dictionary fails validation.
+    let mut bad_cfg_dict = cache.clone();
+    bad_cfg_dict.ts_configs.as_mut().unwrap().insert(
+        ObjectId::new("public", "bad_dict_cfg"),
+        TsConfigCache {
+            schema: "public".to_string(),
+            name: "bad_dict_cfg".to_string(),
+            owner: None,
+            parser: ObjectId::new("pg_catalog", "default"),
+            dictionaries: vec![ObjectId::new("public", "missing_dict")],
+        },
+    );
+    assert!(bad_cfg_dict.validate_semantics().is_err());
+
+    // 6. View operator dependency referencing nonexistent operator fails validation.
+    let mut bad_vdep = cache.clone();
+    bad_vdep.view_operator_deps.as_mut().unwrap().insert(
+        ObjectId::new("public", "v_orphan"),
+        vec![(
+            "public".to_string(),
+            "~~~".to_string(),
+            Some("text".to_string()),
+            Some("text".to_string()),
+        )],
+    );
+    assert!(bad_vdep.validate_semantics().is_err());
+
+    // 7. Mismatched ts_parsers / ts_templates key vs value fails validation.
+    let mut bad_parser = cache.clone();
+    bad_parser.ts_parsers.as_mut().unwrap().insert(
+        ObjectId::new("public", "p1"),
+        TsParserCache {
+            schema: "public".to_string(),
+            name: "p2".to_string(),
+        },
+    );
+    assert!(bad_parser.validate_semantics().is_err());
+
+    let mut bad_tmpl = cache;
+    bad_tmpl.ts_templates.as_mut().unwrap().insert(
+        ObjectId::new("public", "t1"),
+        TsTemplateCache {
+            schema: "public".to_string(),
+            name: "t2".to_string(),
+        },
+    );
+    assert!(bad_tmpl.validate_semantics().is_err());
+}

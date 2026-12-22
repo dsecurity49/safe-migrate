@@ -674,6 +674,7 @@ mod atomic_write_tests {
 mod load_cluster_objects;
 mod load_constraints;
 mod load_dependencies;
+mod load_extensibility;
 mod load_extensions;
 mod load_indexes;
 mod load_namespaces;

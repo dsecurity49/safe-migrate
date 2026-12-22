@@ -286,7 +286,7 @@ pub(super) fn populate_cache_from_client(
     cache.role_membership_grantors_complete = true;
     coverage.record(CatalogFamily::Roles);
 
-    // Cache V14 cluster & non-table Batch 6/7 catalogs.
+    // Cache V14 cluster and non-table privilege catalogs.
     cache.access_methods = Some(load_cluster_objects::load_access_methods(client)?);
     cache.capability_bits |= crate::_internal::db::cache::CAPABILITY_ACCESS_METHODS;
     cache.tablespaces = Some(load_cluster_objects::load_tablespaces(client)?);
@@ -316,6 +316,26 @@ pub(super) fn populate_cache_from_client(
         }
     }
     cache.capability_bits |= crate::_internal::db::cache::CAPABILITY_FDW;
+    cache.languages = Some(load_extensibility::load_languages(client)?);
+    cache.transforms = Some(load_extensibility::load_transforms(client)?);
+    cache.operators = Some(load_extensibility::load_operators(client, &schema_values)?);
+    cache.opfamilies = Some(load_extensibility::load_opfamilies(client, &schema_values)?);
+    cache.conversions = Some(load_extensibility::load_conversions(
+        client,
+        &schema_values,
+    )?);
+    cache.ts_parsers = Some(load_extensibility::load_ts_parsers(client, &schema_values)?);
+    cache.ts_templates = Some(load_extensibility::load_ts_templates(
+        client,
+        &schema_values,
+    )?);
+    cache.ts_dicts = Some(load_extensibility::load_ts_dicts(client, &schema_values)?);
+    cache.ts_configs = Some(load_extensibility::load_ts_configs(client, &schema_values)?);
+    cache.view_operator_deps = Some(load_extensibility::load_view_operator_deps(
+        client,
+        &schema_values,
+    )?);
+    cache.capability_bits |= crate::_internal::db::cache::CAPABILITY_EXTENSIBILITY;
 
     // Every loader above is fallible, so reaching this point means each one
     // completed and recorded its own family.

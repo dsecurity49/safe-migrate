@@ -1,4 +1,4 @@
-//! Loads cluster-wide and non-table Batch 6/7 catalogs for Cache V14 (`SMCACHE14`):
+//! Loads cluster-wide and non-table privilege catalogs for Cache V14 (`SMCACHE14`):
 //! `pg_am`, `pg_tablespace`, `pg_event_trigger`, `pg_default_acl`, and non-table
 //! privilege matrices (`pg_namespace`, `pg_proc`, `pg_type`, and sequences).
 

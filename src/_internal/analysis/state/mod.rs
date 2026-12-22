@@ -38,6 +38,7 @@ use std::hash::Hash;
 
 mod apply_cast;
 mod apply_dml;
+mod apply_extensibility;
 mod apply_extension;
 mod apply_fdw;
 mod apply_index;
@@ -253,6 +254,31 @@ pub(crate) struct LocalState {
     pub foreign_servers_authoritative: bool,
     pub user_mappings: std::collections::BTreeSet<(String, String)>,
     pub user_mappings_authoritative: bool,
+    pub opclasses_authoritative: bool,
+    pub collations_authoritative: bool,
+    pub languages: HashMap<String, crate::_internal::db::cache::LanguageCache>,
+    pub languages_authoritative: bool,
+    pub transforms: HashMap<(ObjectId, String), crate::_internal::db::cache::TransformCache>,
+    pub transforms_authoritative: bool,
+    pub operators: HashMap<
+        crate::_internal::db::cache::OperatorKey,
+        crate::_internal::db::cache::OperatorCache,
+    >,
+    pub operators_authoritative: bool,
+    pub opfamilies: HashMap<(String, String, String), crate::_internal::db::cache::OpfamilyCache>,
+    pub opfamilies_authoritative: bool,
+    pub conversions: HashMap<ObjectId, crate::_internal::db::cache::ConversionCache>,
+    pub conversions_authoritative: bool,
+    pub ts_parsers: HashMap<ObjectId, crate::_internal::db::cache::TsParserCache>,
+    pub ts_parsers_authoritative: bool,
+    pub ts_templates: HashMap<ObjectId, crate::_internal::db::cache::TsTemplateCache>,
+    pub ts_templates_authoritative: bool,
+    pub ts_dicts: HashMap<ObjectId, crate::_internal::db::cache::TsDictCache>,
+    pub ts_dicts_authoritative: bool,
+    pub ts_configs: HashMap<ObjectId, crate::_internal::db::cache::TsConfigCache>,
+    pub ts_configs_authoritative: bool,
+    pub view_operator_deps:
+        std::collections::BTreeMap<ObjectId, Vec<crate::_internal::db::cache::OperatorKey>>,
     pub default_acls: Vec<crate::_internal::db::cache::DefaultAclCache>,
     pub schema_privileges: HashMap<String, crate::_internal::model::relation::PrivilegeMatrix>,
     pub function_privileges: HashMap<ObjectId, crate::_internal::model::relation::PrivilegeMatrix>,

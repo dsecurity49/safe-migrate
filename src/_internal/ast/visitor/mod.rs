@@ -32,6 +32,7 @@ use squawk_syntax::{SyntaxKind, ast};
 mod alter_table;
 mod databases;
 mod dml;
+mod extensibility;
 mod extensions;
 mod fdw;
 mod grants;
@@ -796,6 +797,102 @@ impl AstVisitor {
         }
         if let Some(node) = ast::ImportForeignSchema::cast(syntax.clone()) {
             return Self::extract_import_foreign_schema(&node);
+        }
+        if let Some(node) = ast::CreateLanguage::cast(syntax.clone()) {
+            return Self::extract_create_language(&node);
+        }
+        if let Some(node) = ast::AlterLanguage::cast(syntax.clone()) {
+            return Self::extract_alter_language(&node);
+        }
+        if let Some(node) = ast::DropLanguage::cast(syntax.clone()) {
+            return Self::extract_drop_language(&node);
+        }
+        if let Some(node) = ast::CreateTransform::cast(syntax.clone()) {
+            return Self::extract_create_transform(&node);
+        }
+        if let Some(node) = ast::DropTransform::cast(syntax.clone()) {
+            return Self::extract_drop_transform(&node);
+        }
+        if let Some(node) = ast::CreateOperator::cast(syntax.clone()) {
+            return Self::extract_create_operator(&node);
+        }
+        if let Some(node) = ast::AlterOperator::cast(syntax.clone()) {
+            return Self::extract_alter_operator(&node);
+        }
+        if let Some(node) = ast::DropOperator::cast(syntax.clone()) {
+            return Self::extract_drop_operator(&node);
+        }
+        if let Some(node) = ast::CreateOperatorClass::cast(syntax.clone()) {
+            return Self::extract_create_operator_class(&node);
+        }
+        if let Some(node) = ast::AlterOperatorClass::cast(syntax.clone()) {
+            return Self::extract_alter_operator_class(&node);
+        }
+        if let Some(node) = ast::DropOperatorClass::cast(syntax.clone()) {
+            return Self::extract_drop_operator_class(&node);
+        }
+        if let Some(node) = ast::CreateOperatorFamily::cast(syntax.clone()) {
+            return Self::extract_create_operator_family(&node);
+        }
+        if let Some(node) = ast::AlterOperatorFamily::cast(syntax.clone()) {
+            return Self::extract_alter_operator_family(&node);
+        }
+        if let Some(node) = ast::DropOperatorFamily::cast(syntax.clone()) {
+            return Self::extract_drop_operator_family(&node);
+        }
+        if let Some(node) = ast::CreateCollation::cast(syntax.clone()) {
+            return Self::extract_create_collation(&node);
+        }
+        if let Some(node) = ast::AlterCollation::cast(syntax.clone()) {
+            return Self::extract_alter_collation(&node);
+        }
+        if let Some(node) = ast::DropCollation::cast(syntax.clone()) {
+            return Self::extract_drop_collation(&node);
+        }
+        if let Some(node) = ast::CreateConversion::cast(syntax.clone()) {
+            return Self::extract_create_conversion(&node);
+        }
+        if let Some(node) = ast::AlterConversion::cast(syntax.clone()) {
+            return Self::extract_alter_conversion(&node);
+        }
+        if let Some(node) = ast::DropConversion::cast(syntax.clone()) {
+            return Self::extract_drop_conversion(&node);
+        }
+        if let Some(node) = ast::CreateTextSearchParser::cast(syntax.clone()) {
+            return Self::extract_create_ts_parser(&node);
+        }
+        if let Some(node) = ast::AlterTextSearchParser::cast(syntax.clone()) {
+            return Self::extract_alter_ts_parser(&node);
+        }
+        if let Some(node) = ast::DropTextSearchParser::cast(syntax.clone()) {
+            return Self::extract_drop_ts_parser(&node);
+        }
+        if let Some(node) = ast::CreateTextSearchTemplate::cast(syntax.clone()) {
+            return Self::extract_create_ts_template(&node);
+        }
+        if let Some(node) = ast::AlterTextSearchTemplate::cast(syntax.clone()) {
+            return Self::extract_alter_ts_template(&node);
+        }
+        if let Some(node) = ast::DropTextSearchTemplate::cast(syntax.clone()) {
+            return Self::extract_drop_ts_template(&node);
+        }
+        if let Some(node) = ast::CreateTextSearchDictionary::cast(syntax.clone()) {
+            return Self::extract_create_ts_dictionary(&node);
+        }
+        if let Some(node) = ast::AlterTextSearchDictionary::cast(syntax.clone()) {
+            return Self::extract_alter_ts_dictionary(&node);
+        }
+        if let Some(node) = ast::DropTextSearchDict::cast(syntax.clone()) {
+            return Self::extract_drop_ts_dictionary(&node);
+        }
+        if let Some(node) = ast::CreateTextSearchConfiguration::cast(syntax.clone()) {
+            return Self::extract_create_ts_configuration(&node);
+        }
+        if let Some(node) = ast::AlterTextSearchConfiguration::cast(syntax.clone()) {
+            return Self::extract_alter_ts_configuration(&node);
+        }
+        if let Some(node) = ast::DropTextSearchConfig::cast(syntax.clone()) {
+            return Self::extract_drop_ts_configuration(&node);
         }
 
         None

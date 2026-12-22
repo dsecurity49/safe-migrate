@@ -83,6 +83,16 @@ impl AnalysisState {
             functions: self.local.functions.clone(),
             sequences: self.local.sequences.clone(),
             collations: self.local.collations.clone(),
+            opclasses: self.local.opclasses.clone(),
+            transforms: self.local.transforms.clone(),
+            operators: self.local.operators.clone(),
+            opfamilies: self.local.opfamilies.clone(),
+            conversions: self.local.conversions.clone(),
+            ts_parsers: self.local.ts_parsers.clone(),
+            ts_templates: self.local.ts_templates.clone(),
+            ts_dicts: self.local.ts_dicts.clone(),
+            ts_configs: self.local.ts_configs.clone(),
+            view_operator_deps: self.local.view_operator_deps.clone(),
             casts: self.local.casts.clone(),
             extensions: self.local.extensions.clone(),
             publications: self.local.publications.clone(),
@@ -168,6 +178,114 @@ impl AnalysisState {
         let previous = self.local.user_mappings.clone();
         self.local
             .push_undo(StateChange::UserMappingsSnapshot { previous });
+    }
+
+    pub(super) fn snapshot_languages(&mut self) {
+        if !self.local.records_undo() {
+            return;
+        }
+        let previous = self.local.languages.clone();
+        self.local
+            .push_undo(StateChange::LanguagesSnapshot { previous });
+    }
+
+    pub(super) fn snapshot_transforms(&mut self) {
+        if !self.local.records_undo() {
+            return;
+        }
+        let previous = self.local.transforms.clone();
+        self.local
+            .push_undo(StateChange::TransformsSnapshot { previous });
+    }
+
+    pub(super) fn snapshot_operators(&mut self) {
+        if !self.local.records_undo() {
+            return;
+        }
+        let previous = self.local.operators.clone();
+        self.local
+            .push_undo(StateChange::OperatorsSnapshot { previous });
+    }
+
+    pub(super) fn snapshot_opfamilies(&mut self) {
+        if !self.local.records_undo() {
+            return;
+        }
+        let previous = self.local.opfamilies.clone();
+        self.local
+            .push_undo(StateChange::OpfamiliesSnapshot { previous });
+    }
+
+    pub(super) fn snapshot_opclasses(&mut self) {
+        if !self.local.records_undo() {
+            return;
+        }
+        let previous = self.local.opclasses.clone();
+        self.local
+            .push_undo(StateChange::OpclassesSnapshot { previous });
+    }
+
+    pub(super) fn snapshot_collations(&mut self) {
+        if !self.local.records_undo() {
+            return;
+        }
+        let previous = self.local.collations.clone();
+        self.local
+            .push_undo(StateChange::CollationsSnapshot { previous });
+    }
+
+    pub(super) fn snapshot_conversions(&mut self) {
+        if !self.local.records_undo() {
+            return;
+        }
+        let previous = self.local.conversions.clone();
+        self.local
+            .push_undo(StateChange::ConversionsSnapshot { previous });
+    }
+
+    pub(super) fn snapshot_ts_parsers(&mut self) {
+        if !self.local.records_undo() {
+            return;
+        }
+        let previous = self.local.ts_parsers.clone();
+        self.local
+            .push_undo(StateChange::TsParsersSnapshot { previous });
+    }
+
+    pub(super) fn snapshot_ts_templates(&mut self) {
+        if !self.local.records_undo() {
+            return;
+        }
+        let previous = self.local.ts_templates.clone();
+        self.local
+            .push_undo(StateChange::TsTemplatesSnapshot { previous });
+    }
+
+    pub(super) fn snapshot_ts_dicts(&mut self) {
+        if !self.local.records_undo() {
+            return;
+        }
+        let previous = self.local.ts_dicts.clone();
+        self.local
+            .push_undo(StateChange::TsDictsSnapshot { previous });
+    }
+
+    pub(super) fn snapshot_ts_configs(&mut self) {
+        if !self.local.records_undo() {
+            return;
+        }
+        let previous = self.local.ts_configs.clone();
+        self.local
+            .push_undo(StateChange::TsConfigsSnapshot { previous });
+    }
+
+    pub(super) fn snapshot_view_operator_deps(&mut self) {
+        if !self.local.records_undo() {
+            return;
+        }
+        let previous = self.local.view_operator_deps.clone();
+        self.local
+            .push_undo(StateChange::ViewOperatorDepsSnapshot { previous });
     }
 
     pub(super) fn snapshot_default_acls(&mut self) {

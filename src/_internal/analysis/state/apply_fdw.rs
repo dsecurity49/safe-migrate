@@ -1,4 +1,4 @@
-//! State transitions for Batch 9 foreign-data wrapper DDL:
+//! State transitions for foreign-data wrapper DDL:
 //! `FOREIGN DATA WRAPPER`, `SERVER`, `USER MAPPING`, `FOREIGN TABLE`, and `IMPORT FOREIGN SCHEMA`.
 
 use super::*;
@@ -102,7 +102,7 @@ impl AnalysisState {
     }
 
     /// Transitively drops `table_id` and every dependent relation/index in its cascade closure.
-    fn cascade_drop_foreign_table_and_dependents(&mut self, table_id: &ObjectId) {
+    pub(super) fn cascade_drop_relation_and_dependents(&mut self, table_id: &ObjectId) {
         let closure = self.get_cascade_closure(table_id);
         for rel_id in closure.dropped_relations {
             self.snapshot_relation(&rel_id);
@@ -143,7 +143,7 @@ impl AnalysisState {
             })
             .collect();
         for table_id in dependent_tables {
-            self.cascade_drop_foreign_table_and_dependents(&table_id);
+            self.cascade_drop_relation_and_dependents(&table_id);
         }
         let dependent_mappings: Vec<(String, String)> = self
             .local
@@ -714,7 +714,7 @@ impl AnalysisState {
         }
         for id in present {
             if cascade {
-                self.cascade_drop_foreign_table_and_dependents(&id);
+                self.cascade_drop_relation_and_dependents(&id);
             } else {
                 self.snapshot_relation(&id);
                 self.local

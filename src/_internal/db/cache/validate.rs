@@ -219,6 +219,188 @@ impl DbCache {
         {
             return Err("FDW catalog fields populated without CAPABILITY_FDW bit".to_string());
         }
+        if (self.languages.is_some()
+            || self.transforms.is_some()
+            || self.operators.is_some()
+            || self.opfamilies.is_some()
+            || self.conversions.is_some()
+            || self.ts_parsers.is_some()
+            || self.ts_templates.is_some()
+            || self.ts_dicts.is_some()
+            || self.ts_configs.is_some()
+            || self.view_operator_deps.is_some())
+            && (self.capability_bits & CAPABILITY_EXTENSIBILITY) == 0
+        {
+            return Err(
+                "extensibility catalog fields populated without CAPABILITY_EXTENSIBILITY bit"
+                    .to_string(),
+            );
+        }
+        if let Some(langs) = &self.languages {
+            for (key, entry) in langs {
+                if key.is_empty() || entry.name != *key {
+                    return Err(format!(
+                        "languages entry '{}' has empty or mismatched name",
+                        key
+                    ));
+                }
+            }
+        }
+        if let Some(transforms) = &self.transforms {
+            for ((type_id, lang), entry) in transforms {
+                if type_id.name.is_empty()
+                    || lang.is_empty()
+                    || entry.type_id != *type_id
+                    || entry.language != *lang
+                {
+                    return Err(format!(
+                        "transforms entry ({}, {}) is malformed",
+                        type_id, lang
+                    ));
+                }
+                if let Some(langs) = &self.languages
+                    && !langs.contains_key(lang)
+                {
+                    return Err(format!(
+                        "transform for {} references missing language '{}'",
+                        type_id, lang
+                    ));
+                }
+            }
+        }
+        if let Some(ops) = &self.operators {
+            for ((schema, name, left, right), entry) in ops {
+                if schema.is_empty()
+                    || name.is_empty()
+                    || entry.schema != *schema
+                    || entry.name != *name
+                    || entry.left_type != *left
+                    || entry.right_type != *right
+                {
+                    return Err(format!(
+                        "operators entry '{}.{}' is malformed",
+                        schema, name
+                    ));
+                }
+            }
+        }
+        if let Some(opfs) = &self.opfamilies {
+            for ((schema, name, method), entry) in opfs {
+                if schema.is_empty()
+                    || name.is_empty()
+                    || method.is_empty()
+                    || entry.schema != *schema
+                    || entry.name != *name
+                    || entry.method != *method
+                {
+                    return Err(format!(
+                        "opfamilies entry '{}.{}' ({}) is malformed",
+                        schema, name, method
+                    ));
+                }
+            }
+        }
+        if let Some(convs) = &self.conversions {
+            for (id, entry) in convs {
+                if id.schema.is_empty()
+                    || id.name.is_empty()
+                    || entry.schema != id.schema
+                    || entry.name != id.name
+                {
+                    return Err(format!("conversions entry '{}' is malformed", id));
+                }
+            }
+        }
+        if let Some(parsers) = &self.ts_parsers {
+            for (id, entry) in parsers {
+                if id.schema.is_empty()
+                    || id.name.is_empty()
+                    || entry.schema != id.schema
+                    || entry.name != id.name
+                {
+                    return Err(format!("ts_parsers entry '{}' is malformed", id));
+                }
+            }
+        }
+        if let Some(tmpls) = &self.ts_templates {
+            for (id, entry) in tmpls {
+                if id.schema.is_empty()
+                    || id.name.is_empty()
+                    || entry.schema != id.schema
+                    || entry.name != id.name
+                {
+                    return Err(format!("ts_templates entry '{}' is malformed", id));
+                }
+            }
+        }
+        if let Some(dicts) = &self.ts_dicts {
+            for (id, entry) in dicts {
+                if id.schema.is_empty()
+                    || id.name.is_empty()
+                    || entry.name != id.name
+                    || entry.schema != id.schema
+                {
+                    return Err(format!("ts_dicts entry '{}' is malformed", id));
+                }
+                if let Some(tmpls) = &self.ts_templates
+                    && !tmpls.contains_key(&entry.template)
+                {
+                    return Err(format!(
+                        "text search dictionary '{}' references missing template '{}'",
+                        id, entry.template
+                    ));
+                }
+            }
+        }
+        if let Some(cfgs) = &self.ts_configs {
+            for (id, entry) in cfgs {
+                if id.schema.is_empty()
+                    || id.name.is_empty()
+                    || entry.name != id.name
+                    || entry.schema != id.schema
+                {
+                    return Err(format!("ts_configs entry '{}' is malformed", id));
+                }
+                if let Some(parsers) = &self.ts_parsers
+                    && !parsers.contains_key(&entry.parser)
+                {
+                    return Err(format!(
+                        "text search configuration '{}' references missing parser '{}'",
+                        id, entry.parser
+                    ));
+                }
+                if let Some(dicts) = &self.ts_dicts {
+                    for dict_id in &entry.dictionaries {
+                        if !dicts.contains_key(dict_id) {
+                            return Err(format!(
+                                "text search configuration '{}' references missing dictionary '{}'",
+                                id, dict_id
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(view_ops) = &self.view_operator_deps {
+            for (view_id, ops) in view_ops {
+                if view_id.schema.is_empty() || view_id.name.is_empty() {
+                    return Err(format!(
+                        "view_operator_deps entry '{}' is malformed",
+                        view_id
+                    ));
+                }
+                if let Some(operators) = &self.operators {
+                    for op_key in ops {
+                        if !operators.contains_key(op_key) {
+                            return Err(format!(
+                                "view '{}' references missing operator '{}.{}'",
+                                view_id, op_key.0, op_key.1
+                            ));
+                        }
+                    }
+                }
+            }
+        }
         if let Some(fdws) = &self.foreign_data_wrappers {
             for (key, entry) in fdws {
                 if key.is_empty() || entry.name != *key {

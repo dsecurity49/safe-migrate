@@ -1662,6 +1662,7 @@ impl SafeMigrateEngine {
         let mut at_statement_start = true;
         let mut rewrite_offsets = Vec::new();
         let mut alter_stats_if_exists_spans = Vec::new();
+        let mut create_lang_modifier_spans = Vec::new();
         let mut spoofed_marker_offsets = Vec::new();
 
         while index < bytes.len() {
@@ -1678,7 +1679,9 @@ impl SafeMigrateEngine {
                     index = skip_line_comment(bytes, index);
                 }
                 b'/' if bytes.get(index + 1) == Some(&b'*') => {
-                    if bytes.get(index..index + 6) == Some(b"/*\x1fE*/") {
+                    if bytes.get(index..index + 6) == Some(b"/*\x1fE*/")
+                        || bytes.get(index..index + 6) == Some(b"/*\x1fT*/")
+                    {
                         spoofed_marker_offsets.push(index);
                     }
                     index = skip_block_comment(bytes, index);
@@ -1705,6 +1708,8 @@ impl SafeMigrateEngine {
                             rewrite_offsets.push(index);
                         } else if let Some(span) = alter_statistics_if_exists_span(bytes, index) {
                             alter_stats_if_exists_spans.push(span);
+                        } else if let Some(span) = create_language_modifier_span(bytes, index) {
+                            create_lang_modifier_spans.push(span);
                         }
                     }
                     index += 1;
@@ -1715,6 +1720,7 @@ impl SafeMigrateEngine {
 
         if rewrite_offsets.is_empty()
             && alter_stats_if_exists_spans.is_empty()
+            && create_lang_modifier_spans.is_empty()
             && spoofed_marker_offsets.is_empty()
         {
             return std::borrow::Cow::Borrowed(sql);
@@ -1730,6 +1736,14 @@ impl SafeMigrateEngine {
         for (if_pos, exists_pos) in alter_stats_if_exists_spans {
             mutated[if_pos..if_pos + 2].copy_from_slice(b"  ");
             mutated[exists_pos..exists_pos + 6].copy_from_slice(b"/*\x1fE*/");
+        }
+        for (trusted_pos, procedural_pos) in create_lang_modifier_spans {
+            if let Some(pos) = trusted_pos {
+                mutated[pos..pos + 7].copy_from_slice(b"/*\x1fT*/ ");
+            }
+            if let Some(pos) = procedural_pos {
+                mutated[pos..pos + 10].copy_from_slice(b"          ");
+            }
         }
         std::borrow::Cow::Owned(
             String::from_utf8(mutated)
@@ -1860,6 +1874,36 @@ fn skip_ws_and_comments(bytes: &[u8], mut index: usize) -> usize {
         break;
     }
     index
+}
+
+/// Detects `CREATE [TRUSTED] [PROCEDURAL] LANGUAGE` (without `OR REPLACE`) where
+/// squawk-parser 2.72's top-level dispatch misses `(CREATE_KW, TRUSTED_KW | PROCEDURAL_KW)`.
+/// Returns `(trusted_offset, procedural_offset)` for same-byte-length masking.
+fn create_language_modifier_span(
+    bytes: &[u8],
+    start: usize,
+) -> Option<(Option<usize>, Option<usize>)> {
+    if !starts_with_keyword(bytes, start, b"CREATE") {
+        return None;
+    }
+    let mut pos = skip_ws_and_comments(bytes, start + b"CREATE".len());
+    let mut trusted_pos = None;
+    let mut procedural_pos = None;
+    if starts_with_keyword(bytes, pos, b"TRUSTED") {
+        trusted_pos = Some(pos);
+        pos = skip_ws_and_comments(bytes, pos + b"TRUSTED".len());
+    }
+    if starts_with_keyword(bytes, pos, b"PROCEDURAL") {
+        procedural_pos = Some(pos);
+        pos = skip_ws_and_comments(bytes, pos + b"PROCEDURAL".len());
+    }
+    if (trusted_pos.is_some() || procedural_pos.is_some())
+        && starts_with_keyword(bytes, pos, b"LANGUAGE")
+    {
+        Some((trusted_pos, procedural_pos))
+    } else {
+        None
+    }
 }
 
 fn alter_statistics_if_exists_span(bytes: &[u8], start: usize) -> Option<(usize, usize)> {

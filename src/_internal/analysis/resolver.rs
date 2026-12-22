@@ -1429,6 +1429,75 @@ impl Resolver {
                     ));
                 }
             }
+            StatementFact::CreateLanguage(f) => {
+                mutations.push(Mutation::CreateLanguage(f.clone()));
+            }
+            StatementFact::AlterLanguage(f) => {
+                mutations.push(Mutation::AlterLanguage(f.clone()));
+            }
+            StatementFact::DropLanguage(f) => {
+                mutations.push(Mutation::DropLanguage(f.clone()));
+            }
+            StatementFact::CreateTransform(f) => {
+                mutations.push(Mutation::CreateTransform(f.clone()));
+            }
+            StatementFact::DropTransform(f) => {
+                mutations.push(Mutation::DropTransform(f.clone()));
+            }
+            StatementFact::CreateOperator(f) => {
+                mutations.push(Mutation::CreateOperator(f.clone()));
+            }
+            StatementFact::AlterOperator(f) => {
+                mutations.push(Mutation::AlterOperator(f.clone()));
+            }
+            StatementFact::DropOperator(f) => {
+                mutations.push(Mutation::DropOperator(f.clone()));
+            }
+            StatementFact::CreateOperatorFamily(f) => {
+                mutations.push(Mutation::CreateOperatorFamily(f.clone()));
+            }
+            StatementFact::AlterOperatorFamily(f) => {
+                mutations.push(Mutation::AlterOperatorFamily(f.clone()));
+            }
+            StatementFact::DropOperatorFamily(f) => {
+                mutations.push(Mutation::DropOperatorFamily(f.clone()));
+            }
+            StatementFact::CreateOperatorClass(f) => {
+                mutations.push(Mutation::CreateOperatorClass(f.clone()));
+            }
+            StatementFact::AlterOperatorClass(f) => {
+                mutations.push(Mutation::AlterOperatorClass(f.clone()));
+            }
+            StatementFact::DropOperatorClass(f) => {
+                mutations.push(Mutation::DropOperatorClass(f.clone()));
+            }
+            StatementFact::CreateCollation(f) => {
+                mutations.push(Mutation::CreateCollation(f.clone()));
+            }
+            StatementFact::AlterCollation(f) => {
+                mutations.push(Mutation::AlterCollation(f.clone()));
+            }
+            StatementFact::DropCollation(f) => {
+                mutations.push(Mutation::DropCollation(f.clone()));
+            }
+            StatementFact::CreateConversion(f) => {
+                mutations.push(Mutation::CreateConversion(f.clone()));
+            }
+            StatementFact::AlterConversion(f) => {
+                mutations.push(Mutation::AlterConversion(f.clone()));
+            }
+            StatementFact::DropConversion(f) => {
+                mutations.push(Mutation::DropConversion(f.clone()));
+            }
+            StatementFact::CreateTextSearch(f) => {
+                mutations.push(Mutation::CreateTextSearch(f.clone()));
+            }
+            StatementFact::AlterTextSearch(f) => {
+                mutations.push(Mutation::AlterTextSearch(f.clone()));
+            }
+            StatementFact::DropTextSearch(f) => {
+                mutations.push(Mutation::DropTextSearch(f.clone()));
+            }
             StatementFact::CreateForeignDataWrapper(f) => {
                 mutations.push(Mutation::CreateForeignDataWrapper(f.clone()));
             }

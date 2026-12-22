@@ -1,4 +1,4 @@
-//! Typed AST statement facts for Batch 9 foreign-data wrapper DDL:
+//! Typed AST statement facts for foreign-data wrapper DDL:
 //! `FOREIGN DATA WRAPPER`, `SERVER`, `USER MAPPING`, `FOREIGN TABLE`, and `IMPORT FOREIGN SCHEMA`.
 
 use super::{

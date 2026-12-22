@@ -282,6 +282,12 @@ mod test_isolation_tests {
                     || stem.contains("coderabbit")
                     || stem.starts_with("wave")
                     || stem.contains("_wave")
+                    || stem.starts_with("batch")
+                    || stem.contains("_batch")
+                    || stem.starts_with("phase")
+                    || stem.contains("_phase")
+                    || stem.starts_with("step")
+                    || stem.contains("_step")
                     || stem.strip_prefix("pr").is_some_and(|rest| {
                         rest.chars().next().is_some_and(|c| c.is_ascii_digit())
                     });

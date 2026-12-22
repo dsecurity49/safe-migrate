@@ -1,4 +1,4 @@
-//! Logical replication and CDC safety rules (Batch 8):
+//! Logical replication and CDC safety rules:
 //! - `publication-missing-replica-identity`
 //! - `ban-replica-identity-downgrade`
 //! - `replicated-table-breaking-ddl`

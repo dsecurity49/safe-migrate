@@ -604,6 +604,29 @@ pub(crate) enum StatementFact {
     AlterForeignTable(AlterForeignTableFact),
     DropForeignTable(DropForeignTableFact),
     ImportForeignSchema(ImportForeignSchemaFact),
+    CreateLanguage(CreateLanguageFact),
+    AlterLanguage(AlterLanguageFact),
+    DropLanguage(DropLanguageFact),
+    CreateTransform(CreateTransformFact),
+    DropTransform(DropTransformFact),
+    CreateOperator(CreateOperatorFact),
+    AlterOperator(AlterOperatorFact),
+    DropOperator(DropOperatorFact),
+    CreateOperatorClass(CreateOperatorClassFact),
+    AlterOperatorClass(AlterOperatorClassFact),
+    DropOperatorClass(DropOperatorClassFact),
+    CreateOperatorFamily(CreateOperatorFamilyFact),
+    AlterOperatorFamily(AlterOperatorFamilyFact),
+    DropOperatorFamily(DropOperatorFamilyFact),
+    CreateCollation(CreateCollationFact),
+    AlterCollation(AlterCollationFact),
+    DropCollation(DropCollationFact),
+    CreateConversion(CreateConversionFact),
+    AlterConversion(AlterConversionFact),
+    DropConversion(DropConversionFact),
+    CreateTextSearch(CreateTextSearchFact),
+    AlterTextSearch(AlterTextSearchFact),
+    DropTextSearch(DropTextSearchFact),
 }
 
 /// A relation target whose `ONLY` modifier materially changes inheritance and
@@ -880,8 +903,11 @@ pub(crate) enum ExtensionMemberFact {
 
 #[path = "facts/dml.rs"]
 mod dml;
+#[path = "facts/extensibility.rs"]
+mod extensibility;
 #[path = "facts/fdw.rs"]
 mod fdw;
+pub(crate) use extensibility::*;
 #[path = "facts/replication.rs"]
 mod replication;
 #[path = "facts/routines.rs"]

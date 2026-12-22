@@ -817,6 +817,70 @@ impl AnalysisState {
                 .unwrap_or_default();
         let user_mappings_authoritative = baseline_available && cache.user_mappings.is_some();
         let user_mappings = cache.user_mappings.clone().unwrap_or_default();
+        let opclasses_authoritative = baseline_available && cache.opclasses.is_some();
+        let collations_authoritative = baseline_available && cache.collations.is_some();
+        let languages_authoritative = baseline_available && cache.languages.is_some();
+        let languages: HashMap<String, crate::_internal::db::cache::LanguageCache> = cache
+            .languages
+            .clone()
+            .map(|m| m.into_iter().collect())
+            .unwrap_or_default();
+        let transforms_authoritative = baseline_available && cache.transforms.is_some();
+        let transforms: HashMap<(ObjectId, String), crate::_internal::db::cache::TransformCache> =
+            cache
+                .transforms
+                .clone()
+                .map(|m| m.into_iter().collect())
+                .unwrap_or_default();
+        let operators_authoritative = baseline_available && cache.operators.is_some();
+        let operators: HashMap<
+            crate::_internal::db::cache::OperatorKey,
+            crate::_internal::db::cache::OperatorCache,
+        > = cache
+            .operators
+            .clone()
+            .map(|m| m.into_iter().collect())
+            .unwrap_or_default();
+        let opfamilies_authoritative = baseline_available && cache.opfamilies.is_some();
+        let opfamilies: HashMap<
+            (String, String, String),
+            crate::_internal::db::cache::OpfamilyCache,
+        > = cache
+            .opfamilies
+            .clone()
+            .map(|m| m.into_iter().collect())
+            .unwrap_or_default();
+        let conversions_authoritative = baseline_available && cache.conversions.is_some();
+        let conversions: HashMap<ObjectId, crate::_internal::db::cache::ConversionCache> = cache
+            .conversions
+            .clone()
+            .map(|m| m.into_iter().collect())
+            .unwrap_or_default();
+        let ts_parsers_authoritative = baseline_available && cache.ts_parsers.is_some();
+        let ts_parsers: HashMap<ObjectId, crate::_internal::db::cache::TsParserCache> = cache
+            .ts_parsers
+            .clone()
+            .map(|m| m.into_iter().collect())
+            .unwrap_or_default();
+        let ts_templates_authoritative = baseline_available && cache.ts_templates.is_some();
+        let ts_templates: HashMap<ObjectId, crate::_internal::db::cache::TsTemplateCache> = cache
+            .ts_templates
+            .clone()
+            .map(|m| m.into_iter().collect())
+            .unwrap_or_default();
+        let ts_dicts_authoritative = baseline_available && cache.ts_dicts.is_some();
+        let ts_dicts: HashMap<ObjectId, crate::_internal::db::cache::TsDictCache> = cache
+            .ts_dicts
+            .clone()
+            .map(|m| m.into_iter().collect())
+            .unwrap_or_default();
+        let ts_configs_authoritative = baseline_available && cache.ts_configs.is_some();
+        let ts_configs: HashMap<ObjectId, crate::_internal::db::cache::TsConfigCache> = cache
+            .ts_configs
+            .clone()
+            .map(|m| m.into_iter().collect())
+            .unwrap_or_default();
+        let view_operator_deps = cache.view_operator_deps.clone().unwrap_or_default();
 
         let default_acls = cache.default_acls.clone().unwrap_or_default();
         let schema_privileges: HashMap<String, crate::_internal::model::relation::PrivilegeMatrix> =
@@ -948,6 +1012,27 @@ impl AnalysisState {
                 foreign_servers_authoritative,
                 user_mappings,
                 user_mappings_authoritative,
+                opclasses_authoritative,
+                collations_authoritative,
+                languages,
+                languages_authoritative,
+                transforms,
+                transforms_authoritative,
+                operators,
+                operators_authoritative,
+                opfamilies,
+                opfamilies_authoritative,
+                conversions,
+                conversions_authoritative,
+                ts_parsers,
+                ts_parsers_authoritative,
+                ts_templates,
+                ts_templates_authoritative,
+                ts_dicts,
+                ts_dicts_authoritative,
+                ts_configs,
+                ts_configs_authoritative,
+                view_operator_deps,
                 default_acls,
                 schema_privileges,
                 function_privileges,

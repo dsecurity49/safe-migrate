@@ -45,12 +45,40 @@ impl CollationCatalogue {
         Self { entries }
     }
 
+    pub(crate) fn insert_one(&self, schema: &str, name: &str) -> Self {
+        let mut entries = self.entries.clone();
+        entries.insert(ResolvedName {
+            schema: schema.to_string(),
+            name: name.to_string(),
+        });
+        Self { entries }
+    }
+
+    pub(crate) fn rename_one(&self, schema: &str, old_name: &str, new_name: &str) -> Self {
+        let mut entries = self.entries.clone();
+        entries.remove(&ResolvedName {
+            schema: schema.to_string(),
+            name: old_name.to_string(),
+        });
+        entries.insert(ResolvedName {
+            schema: schema.to_string(),
+            name: new_name.to_string(),
+        });
+        Self { entries }
+    }
+
     pub(crate) fn drop_one(&self, schema: &str, name: &str) -> Self {
         let mut entries = self.entries.clone();
         entries.remove(&ResolvedName {
             schema: schema.to_string(),
             name: name.to_string(),
         });
+        Self { entries }
+    }
+
+    pub(crate) fn drop_in_schema(&self, schema: &str) -> Self {
+        let mut entries = self.entries.clone();
+        entries.retain(|entry| entry.schema != schema);
         Self { entries }
     }
 

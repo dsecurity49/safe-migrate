@@ -83,6 +83,7 @@ fn attach_fixture(sql: &str) -> (AnalysisState, Vec<Violation>) {
 }
 
 mod composites_and_ranges;
+mod extensibility;
 mod extension;
 mod fdw;
 mod identity;

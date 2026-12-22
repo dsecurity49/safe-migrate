@@ -261,6 +261,26 @@ pub(crate) struct DbCache {
     pub foreign_servers: Option<std::collections::BTreeMap<String, ForeignServerCache>>,
     /// User mappings `(role_or_PUBLIC, server_name)` from `pg_user_mapping` (never stores `umoptions` secrets).
     pub user_mappings: Option<std::collections::BTreeSet<(String, String)>>,
+    /// Procedural languages from `pg_language`. `None` when unsynchronized.
+    pub languages: Option<std::collections::BTreeMap<String, LanguageCache>>,
+    /// Language transforms from `pg_transform`. `None` when unsynchronized.
+    pub transforms: Option<std::collections::BTreeMap<(ObjectId, String), TransformCache>>,
+    /// User-defined operators from `pg_operator`. `None` when unsynchronized.
+    pub operators: Option<std::collections::BTreeMap<OperatorKey, OperatorCache>>,
+    /// Operator families from `pg_opfamily`. `None` when unsynchronized.
+    pub opfamilies: Option<std::collections::BTreeMap<(String, String, String), OpfamilyCache>>,
+    /// Encoding conversions from `pg_conversion`. `None` when unsynchronized.
+    pub conversions: Option<std::collections::BTreeMap<ObjectId, ConversionCache>>,
+    /// Text search parsers from `pg_ts_parser`. `None` when unsynchronized.
+    pub ts_parsers: Option<std::collections::BTreeMap<ObjectId, TsParserCache>>,
+    /// Text search templates from `pg_ts_template`. `None` when unsynchronized.
+    pub ts_templates: Option<std::collections::BTreeMap<ObjectId, TsTemplateCache>>,
+    /// Text search dictionaries from `pg_ts_dict`. `None` when unsynchronized.
+    pub ts_dicts: Option<std::collections::BTreeMap<ObjectId, TsDictCache>>,
+    /// Text search configurations from `pg_ts_config`. `None` when unsynchronized.
+    pub ts_configs: Option<std::collections::BTreeMap<ObjectId, TsConfigCache>>,
+    /// View-to-operator dependencies from `pg_depend`. `None` when unsynchronized.
+    pub view_operator_deps: Option<std::collections::BTreeMap<ObjectId, Vec<OperatorKey>>>,
 }
 
 // Durable cache layout version.
@@ -294,6 +314,7 @@ pub(crate) const CAPABILITY_EVENT_TRIGGERS: u64 = 1 << 7;
 pub(crate) const CAPABILITY_DEFAULT_ACLS: u64 = 1 << 8;
 pub(crate) const CAPABILITY_NON_TABLE_PRIVILEGES: u64 = 1 << 9;
 pub(crate) const CAPABILITY_FDW: u64 = 1 << 10;
+pub(crate) const CAPABILITY_EXTENSIBILITY: u64 = 1 << 11;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) enum DbCacheVersioned {
@@ -461,6 +482,16 @@ impl DbCache {
             foreign_data_wrappers: None,
             foreign_servers: None,
             user_mappings: None,
+            languages: None,
+            transforms: None,
+            operators: None,
+            opfamilies: None,
+            conversions: None,
+            ts_parsers: None,
+            ts_templates: None,
+            ts_dicts: None,
+            ts_configs: None,
+            view_operator_deps: None,
         }
     }
 

@@ -1821,9 +1821,19 @@ impl AnalysisState {
                     }
                 }
             }
+            ResolvedGrantTarget::Languages(names) => {
+                for name in names {
+                    if !self.local.languages.contains_key(name)
+                        && self.local.languages_authoritative
+                    {
+                        return Err(MutationResult::conflict(format!(
+                            "language \"{name}\" does not exist"
+                        )));
+                    }
+                }
+            }
             ResolvedGrantTarget::Databases(_)
             | ResolvedGrantTarget::Tablespaces(_)
-            | ResolvedGrantTarget::Languages(_)
             | ResolvedGrantTarget::LargeObjects(_)
             | ResolvedGrantTarget::Parameters(_)
             | ResolvedGrantTarget::PropertyGraphs(_) => {}
