@@ -1393,6 +1393,8 @@ impl AnalysisState {
                 constraint_name,
                 columns,
                 using_index,
+                without_overlaps,
+                is_deferrable,
                 ..
             } => {
                 let constraint_name = constraint_name
@@ -1416,7 +1418,12 @@ impl AnalysisState {
                     self.local.graph.add_edge(DependencyEdge::new(
                         ObjectId::new(&alter.id.schema, &constraint_name),
                         alter.id.clone(),
-                        Self::constraint_index_dependency(columns.clone(), true),
+                        Self::constraint_index_dependency(
+                            columns.clone(),
+                            true,
+                            *without_overlaps,
+                            *is_deferrable,
+                        ),
                     ));
                 }
                 self.snapshot_constraint(&alter.id, &constraint_name);
@@ -1454,7 +1461,8 @@ impl AnalysisState {
                 constraint_name,
                 columns,
                 using_index,
-                ..
+                without_overlaps,
+                is_deferrable,
             } => {
                 let constraint_name = constraint_name
                     .clone()
@@ -1477,7 +1485,12 @@ impl AnalysisState {
                     self.local.graph.add_edge(DependencyEdge::new(
                         ObjectId::new(&alter.id.schema, &constraint_name),
                         alter.id.clone(),
-                        Self::constraint_index_dependency(columns.clone(), true),
+                        Self::constraint_index_dependency(
+                            columns.clone(),
+                            true,
+                            *without_overlaps,
+                            *is_deferrable,
+                        ),
                     ));
                 }
                 self.snapshot_constraint(&alter.id, &constraint_name);

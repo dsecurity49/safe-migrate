@@ -1341,12 +1341,14 @@ pub(crate) enum AlterTableActionMutation {
         using_index: Option<ObjectId>,
         nulls_not_distinct: bool,
         without_overlaps: bool,
+        is_deferrable: bool,
     },
     AddPrimaryKeyConstraint {
         constraint_name: Option<String>,
         columns: Vec<String>,
         using_index: Option<ObjectId>,
         without_overlaps: bool,
+        is_deferrable: bool,
     },
     AddExcludeConstraint {
         constraint_name: Option<String>,
@@ -1644,6 +1646,7 @@ pub(crate) struct CopyMutation {
     pub is_from: bool,
     pub has_where: bool,
     pub is_query: bool,
+    pub freeze: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

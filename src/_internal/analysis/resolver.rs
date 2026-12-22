@@ -1155,6 +1155,7 @@ impl Resolver {
                         is_from: copy.is_from,
                         has_where: copy.has_where,
                         is_query: copy.is_query,
+                        freeze: copy.freeze,
                     },
                 ));
             }

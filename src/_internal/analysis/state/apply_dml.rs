@@ -714,6 +714,10 @@ impl AnalysisState {
                             if !definition.is_usable()
                                 || !definition.unique
                                 || definition.has_expression_keys()
+                                || definition
+                                    .method
+                                    .as_deref()
+                                    .is_some_and(|m| !m.eq_ignore_ascii_case("btree"))
                             {
                                 continue;
                             }

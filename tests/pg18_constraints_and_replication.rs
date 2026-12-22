@@ -586,3 +586,336 @@ fn not_enforced_fk_skipped_by_cascade_and_unindexed_fk_dml_rules() {
         "NOT ENFORCED FK must not trigger cascade-delete or unindexed-fk-scan: {v:?}"
     );
 }
+
+#[test]
+fn temporal_period_foreign_key_matches_without_overlaps_primary_key() {
+    let engine = setup_engine();
+    let mut state = AnalysisState::new(synced_pg_cache(180_000));
+
+    let violations = engine
+        .analyze(
+            "CREATE TABLE public.room_bookings (
+                 room_id int NOT NULL,
+                 during daterange NOT NULL,
+                 guest_name text,
+                 PRIMARY KEY (room_id, during WITHOUT OVERLAPS)
+             );
+             CREATE TABLE IF NOT EXISTS public.booking_notes (
+                 room_id int,
+                 during daterange,
+                 note text,
+                 FOREIGN KEY (room_id, PERIOD during) REFERENCES public.room_bookings (room_id, PERIOD during)
+             );",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        !violations.iter().any(|v| v.rule_id == "chain-conflict"),
+        "valid PG 18 temporal PERIOD foreign key must not emit chain-conflict: {violations:?}"
+    );
+
+    let alter_violations = engine
+        .analyze(
+            "CREATE TABLE public.booking_tags (room_id int, during daterange, tag text);
+             ALTER TABLE public.booking_tags
+                 ADD CONSTRAINT booking_tags_fk
+                 FOREIGN KEY (room_id, PERIOD during)
+                 REFERENCES public.room_bookings (room_id, PERIOD during);",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        !alter_violations
+            .iter()
+            .any(|v| v.rule_id == "chain-conflict"),
+        "ALTER TABLE ADD FOREIGN KEY with PERIOD must not emit chain-conflict: {alter_violations:?}"
+    );
+}
+
+#[test]
+fn alter_typed_table_rejects_column_structure_changes() {
+    let engine = setup_engine();
+
+    // Synced baseline typed table (reloftype populated in RelationState.of_type).
+    let mut cache = synced_pg_cache(180_000);
+    let mut ledger = make_table(
+        "money_ledger",
+        &[("amount", "numeric", true), ("currency", "text", true)],
+        10,
+    );
+    ledger.of_type = Some(ObjectId::new("public", "money_amount"));
+    cache
+        .relations
+        .insert(ObjectId::new("public", "money_ledger"), ledger);
+
+    for sql in [
+        "ALTER TABLE public.money_ledger ADD COLUMN extra text;",
+        "ALTER TABLE public.money_ledger DROP COLUMN currency;",
+        "ALTER TABLE public.money_ledger ALTER COLUMN amount TYPE bigint;",
+        "ALTER TABLE public.money_ledger RENAME COLUMN currency TO ccy;",
+    ] {
+        let mut state = AnalysisState::new(cache.clone());
+        let violations = engine.analyze(sql, &mut state).unwrap();
+        assert!(
+            violations.iter().any(|v| v.rule_id == "chain-conflict"),
+            "typed table DDL should emit chain-conflict for `{sql}`: {violations:?}"
+        );
+    }
+
+    // Setting NOT NULL on a typed table column is allowed by PostgreSQL.
+    let mut ok_state = AnalysisState::new(cache);
+    let ok_violations = engine
+        .analyze(
+            "ALTER TABLE public.money_ledger ALTER COLUMN currency SET NOT NULL;",
+            &mut ok_state,
+        )
+        .unwrap();
+    assert!(
+        !ok_violations.iter().any(|v| v.rule_id == "chain-conflict"),
+        "SET NOT NULL on typed table must not emit chain-conflict: {ok_violations:?}"
+    );
+}
+
+#[test]
+fn replica_identity_using_index_rejects_deferrable_unique_constraint() {
+    let engine = setup_engine();
+
+    let mut def_state = AnalysisState::new(synced_pg_cache(180_000));
+    let def_violations = engine
+        .analyze(
+            "CREATE TABLE public.def_t (id int NOT NULL, CONSTRAINT def_uq UNIQUE (id) DEFERRABLE);
+             ALTER TABLE public.def_t REPLICA IDENTITY USING INDEX def_uq;",
+            &mut def_state,
+        )
+        .unwrap();
+    assert!(
+        def_violations.iter().any(|v| v.rule_id == "chain-conflict"),
+        "REPLICA IDENTITY USING INDEX on DEFERRABLE unique constraint must emit chain-conflict: {def_violations:?}"
+    );
+
+    let mut imm_state = AnalysisState::new(synced_pg_cache(180_000));
+    let imm_violations = engine
+        .analyze(
+            "CREATE TABLE public.imm_t (id int NOT NULL, CONSTRAINT imm_uq UNIQUE (id) NOT DEFERRABLE);
+             ALTER TABLE public.imm_t REPLICA IDENTITY USING INDEX imm_uq;",
+            &mut imm_state,
+        )
+        .unwrap();
+    assert!(
+        !imm_violations.iter().any(|v| v.rule_id == "chain-conflict"),
+        "REPLICA IDENTITY USING INDEX on NOT DEFERRABLE unique constraint must succeed: {imm_violations:?}"
+    );
+}
+
+#[test]
+fn publication_row_filter_rejects_user_defined_and_non_immutable_functions() {
+    let engine = setup_engine();
+    let mut cache = synced_pg_cache(180_000);
+    cache.relations.insert(
+        ObjectId::new("public", "orders"),
+        make_table(
+            "orders",
+            &[("id", "int", false), ("status", "text", true)],
+            10,
+        ),
+    );
+
+    // Schema-qualified user-defined function in publication WHERE filter.
+    let mut s_udf = AnalysisState::new(cache.clone());
+    let v_udf = engine
+        .analyze(
+            "CREATE PUBLICATION pub_udf_rf FOR TABLE public.orders WHERE (public.compute_tax(id) > 0);",
+            &mut s_udf,
+        )
+        .unwrap();
+    assert!(
+        v_udf.iter().any(|v| v.rule_id == "chain-conflict"),
+        "schema-qualified UDF in publication WHERE must emit chain-conflict: {v_udf:?}"
+    );
+
+    // Non-immutable built-in function in publication WHERE filter.
+    let mut s_vol = AnalysisState::new(cache.clone());
+    let v_vol = engine
+        .analyze(
+            "CREATE PUBLICATION pub_vol_rf FOR TABLE public.orders WHERE (random() > 0.5);",
+            &mut s_vol,
+        )
+        .unwrap();
+    assert!(
+        v_vol.iter().any(|v| v.rule_id == "chain-conflict"),
+        "non-immutable built-in in publication WHERE must emit chain-conflict: {v_vol:?}"
+    );
+
+    // Built-in immutable function in publication WHERE filter is allowed.
+    let mut s_ok = AnalysisState::new(cache);
+    let v_ok = engine
+        .analyze(
+            "CREATE PUBLICATION pub_ok_rf FOR TABLE public.orders WHERE (lower(status) = 'paid');",
+            &mut s_ok,
+        )
+        .unwrap();
+    assert!(
+        !v_ok.iter().any(|v| v.rule_id == "chain-conflict"),
+        "immutable built-in in publication WHERE must succeed: {v_ok:?}"
+    );
+}
+
+#[test]
+fn alter_column_type_rejects_column_in_publication_column_list() {
+    let engine = setup_engine();
+
+    // Locally created publication with column list.
+    let mut local_state = AnalysisState::new(synced_pg_cache(180_000));
+    let v_local = engine
+        .analyze(
+            "CREATE TABLE public.plans (id int PRIMARY KEY, name text, price_cents int, notes text);
+             CREATE PUBLICATION pub_col_list FOR TABLE public.plans (name, price_cents);
+             ALTER TABLE public.plans ALTER COLUMN price_cents TYPE bigint;",
+            &mut local_state,
+        )
+        .unwrap();
+    assert!(
+        v_local.iter().any(|v| v.rule_id == "chain-conflict"),
+        "ALTER COLUMN TYPE on column in publication column list must emit chain-conflict: {v_local:?}"
+    );
+
+    // Cached publication with column list populated in publication_rel_columns.
+    let mut cache = synced_pg_cache(180_000);
+    cache.relations.insert(
+        ObjectId::new("public", "plans"),
+        make_table(
+            "plans",
+            &[
+                ("id", "int", false),
+                ("name", "text", true),
+                ("price_cents", "int", false),
+                ("notes", "text", true),
+            ],
+            10,
+        ),
+    );
+    cache.publications.insert(
+        "pub_col_list".into(),
+        PublicationState {
+            name: "pub_col_list".into(),
+            owner: Some("postgres".into()),
+            scope: PublicationScope::Explicit(vec![PublicationObjectFact::Table {
+                name: QualifiedName::new(
+                    Some(Ident::new("public", false)),
+                    Ident::new("plans", false),
+                ),
+                only: false,
+                include_partitions: true,
+                columns: Some(vec!["name".into(), "price_cents".into()]),
+                row_filter: None,
+            }]),
+            params: Default::default(),
+            generation: 0,
+        },
+    );
+    cache.publication_rel_columns.insert(
+        ("pub_col_list".into(), ObjectId::new("public", "plans")),
+        ["name".to_string(), "price_cents".to_string()]
+            .into_iter()
+            .collect(),
+    );
+
+    let mut cached_state = AnalysisState::new(cache.clone());
+    let v_cached = engine
+        .analyze(
+            "ALTER TABLE public.plans ALTER COLUMN price_cents TYPE bigint;",
+            &mut cached_state,
+        )
+        .unwrap();
+    assert!(
+        v_cached.iter().any(|v| v.rule_id == "chain-conflict"),
+        "cached publication column list must block ALTER COLUMN TYPE: {v_cached:?}"
+    );
+
+    // Altering an unpublished column on the same table is allowed.
+    let mut ok_state = AnalysisState::new(cache);
+    let v_ok = engine
+        .analyze(
+            "ALTER TABLE public.plans ALTER COLUMN notes TYPE varchar(200);",
+            &mut ok_state,
+        )
+        .unwrap();
+    assert!(
+        !v_ok.iter().any(|v| v.rule_id == "chain-conflict"),
+        "altering column outside publication column list must not emit chain-conflict: {v_ok:?}"
+    );
+}
+
+#[test]
+fn copy_freeze_on_foreign_table_emits_chain_conflict() {
+    let engine = setup_engine();
+    let mut cache = synced_pg_cache(180_000);
+    let mut ft = RelationState::new(
+        ObjectId::new("public", "ext_csv_feed"),
+        ObjectId::new("", "postgres"),
+        0,
+        None,
+        RelationKind::ForeignTable,
+        Persistence::Permanent,
+        0,
+    );
+    ft.columns = vec![Column::migration_created(
+        "line".into(),
+        Some("text".into()),
+        true,
+        None,
+    )];
+    ft.columns_complete = true;
+    cache
+        .relations
+        .insert(ObjectId::new("public", "ext_csv_feed"), ft);
+
+    for sql in [
+        "COPY public.ext_csv_feed FROM '/dev/null' WITH (FREEZE);",
+        "COPY public.ext_csv_feed FROM '/dev/null' FREEZE;",
+    ] {
+        let mut state = AnalysisState::new(cache.clone());
+        let violations = engine.analyze(sql, &mut state).unwrap();
+        assert!(
+            violations.iter().any(|v| v.rule_id == "chain-conflict"),
+            "COPY FREEZE on foreign table must emit chain-conflict for `{sql}`: {violations:?}"
+        );
+    }
+
+    // COPY without FREEZE (or FREEZE false) on a foreign table does not conflict.
+    for sql in [
+        "COPY public.ext_csv_feed FROM '/dev/null';",
+        "COPY public.ext_csv_feed FROM '/dev/null' WITH (FREEZE false);",
+    ] {
+        let mut state = AnalysisState::new(cache.clone());
+        let violations = engine.analyze(sql, &mut state).unwrap();
+        assert!(
+            !violations.iter().any(|v| v.rule_id == "chain-conflict"),
+            "non-FREEZE COPY on foreign table must not emit chain-conflict for `{sql}`: {violations:?}"
+        );
+    }
+}
+
+#[test]
+fn on_conflict_do_update_rejects_without_overlaps_temporal_pk() {
+    let engine = setup_engine();
+    let mut state = AnalysisState::new(synced_pg_cache(180_000));
+
+    let violations = engine
+        .analyze(
+            "CREATE TABLE public.room_bookings (
+                 room_id int NOT NULL,
+                 during daterange NOT NULL,
+                 guest_name text,
+                 PRIMARY KEY (room_id, during WITHOUT OVERLAPS)
+             );
+             INSERT INTO public.room_bookings VALUES (101, '[2026-01-01,2026-01-05)', 'Dup')
+                 ON CONFLICT (room_id, during) DO UPDATE SET guest_name = EXCLUDED.guest_name;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        violations.iter().any(|v| v.rule_id == "chain-conflict"),
+        "ON CONFLICT (cols) DO UPDATE against WITHOUT OVERLAPS temporal PK must emit chain-conflict: {violations:?}"
+    );
+}

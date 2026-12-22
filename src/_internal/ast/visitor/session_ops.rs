@@ -65,6 +65,29 @@ impl AstVisitor {
             })
             .unwrap_or_default();
         let has_where = copy.where_clause().is_some();
+        let mut freeze = copy.copy_legacy_options().any(|opt| {
+            Self::first_non_trivia_ident(opt.syntax())
+                .is_some_and(|ident| ident.eq_ignore_ascii_case("freeze"))
+        });
+        if let Some(opts) = copy.copy_option_list() {
+            for opt in opts.copy_options() {
+                let Some(key) = opt
+                    .copy_option_key()
+                    .and_then(|k| Self::first_non_trivia_ident(k.syntax()))
+                else {
+                    continue;
+                };
+                if !key.eq_ignore_ascii_case("freeze") {
+                    continue;
+                }
+                let is_false = opt.copy_option_value().is_some_and(|val| {
+                    let raw = val.syntax().text().to_string();
+                    let trimmed = raw.trim().trim_matches('\'').to_ascii_lowercase();
+                    matches!(trimmed.as_str(), "false" | "off" | "0" | "no")
+                });
+                freeze = !is_false;
+            }
+        }
         let query_stmt = copy
             .copy_query()
             .and_then(|q| q.preparable_stmt())
@@ -77,6 +100,7 @@ impl AstVisitor {
             is_from,
             has_where,
             is_query,
+            freeze,
             query_stmt,
         }))
     }

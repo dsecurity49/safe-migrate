@@ -1181,12 +1181,14 @@ pub(crate) enum TableConstraintFact {
         constraint_name: Option<String>,
         columns: Vec<String>,
         without_overlaps: bool,
+        is_deferrable: bool,
     },
     Unique {
         constraint_name: Option<String>,
         columns: Vec<String>,
         without_overlaps: bool,
         nulls_not_distinct: bool,
+        is_deferrable: bool,
     },
     Check {
         constraint_name: Option<String>,
@@ -1348,12 +1350,14 @@ pub(crate) enum AlterTableActionFact {
         using_index: Option<QualifiedName>,
         nulls_not_distinct: bool,
         without_overlaps: bool,
+        is_deferrable: bool,
     },
     AddPrimaryKeyConstraint {
         constraint_name: Option<String>,
         columns: Vec<String>,
         using_index: Option<QualifiedName>,
         without_overlaps: bool,
+        is_deferrable: bool,
     },
     AddExcludeConstraint {
         constraint_name: Option<String>,

@@ -1295,7 +1295,12 @@ impl AnalysisState {
                 return Err("publication contains the same object more than once".to_string());
             }
             match object {
-                crate::_internal::analysis::facts::PublicationObjectFact::Table { name, columns, .. } => {
+                crate::_internal::analysis::facts::PublicationObjectFact::Table {
+                    name,
+                    columns,
+                    row_filter,
+                    ..
+                } => {
                     let id = self.resolve_relation_id(name);
                     match self.local.relations.get(&id) {
                         Some(RelationOverlay::Present(relation))
@@ -1350,6 +1355,41 @@ impl AnalysisState {
                                 EvidenceCode::CatalogCoverageIncomplete,
                                 EvidenceScope::Chain,
                             );
+                        }
+                    }
+                    if let Some(crate::_internal::analysis::facts::PublicationRowFilter::Parsed(
+                        expr,
+                    )) = row_filter
+                    {
+                        if expr.calls_non_immutable_builtin() {
+                            return Err(
+                                "invalid publication WHERE expression: functions in publication WHERE expressions must be built-in immutable functions"
+                                    .to_string(),
+                            );
+                        }
+                        for routine_ref in expr.extract_routine_refs() {
+                            let is_non_catalog_qualified = routine_ref
+                                .name
+                                .schema
+                                .as_ref()
+                                .is_some_and(|s| !s.resolve().eq_ignore_ascii_case("pg_catalog"));
+                            let routine_name = routine_ref.name.name.resolve();
+                            let matches_user_function = routine_ref.name.schema.is_none()
+                                && self.local.functions.values().any(|ov| {
+                                    matches!(
+                                        ov,
+                                        crate::_internal::model::function::FunctionOverlay::Present(
+                                            f
+                                        ) if f.id.name == routine_name
+                                            && !f.id.schema.eq_ignore_ascii_case("pg_catalog")
+                                    )
+                                });
+                            if is_non_catalog_qualified || matches_user_function {
+                                return Err(format!(
+                                    "invalid publication WHERE expression: user-defined function '{}' is not allowed",
+                                    routine_name
+                                ));
+                            }
                         }
                     }
                 }

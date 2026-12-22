@@ -42,6 +42,15 @@ impl AnalysisState {
         &mut self,
         alter: &AlterTable,
     ) -> MutationResult {
+        self.apply_alter_table_internal(alter, false)
+    }
+
+    /// Internal `ALTER TABLE` entry point allowing `ALTER TYPE ... ATTRIBUTE` propagation onto typed tables.
+    pub(in crate::_internal::analysis::state) fn apply_alter_table_internal(
+        &mut self,
+        alter: &AlterTable,
+        allow_typed_table_structural_ddl: bool,
+    ) -> MutationResult {
         // A column rename recurses into inheritance children, so collect the
         // closure once and use the same set for validation and application.
         let recursive_rename_descendants = if !alter.only
@@ -79,27 +88,52 @@ impl AnalysisState {
                         for obj in objects {
                             if let crate::_internal::analysis::facts::PublicationObjectFact::Table {
                                 name: tbl_name,
-                                row_filter: Some(rf),
+                                columns: pub_cols,
+                                row_filter,
                                 ..
                             } = obj
                             {
                                 let pub_tid = self.resolve_relation_id(tbl_name);
                                 let resolved_pub_tid = self.local.graph.resolve_rename(&pub_tid);
-                                if targets.contains(resolved_pub_tid)
-                                    && crate::_internal::rules::replication::row_filter_columns(
-                                        rf,
-                                        &resolved_pub_tid.name,
-                                    )
-                                    .contains(column)
-                                {
-                                    return MutationResult::conflict(format!(
-                                        "cannot alter type of column \"{}\" used by publication \"{}\" WHERE clause",
-                                        column, pub_state.name
-                                    ));
+                                if targets.contains(resolved_pub_tid) {
+                                    if let Some(rf) = row_filter
+                                        && crate::_internal::rules::replication::row_filter_columns(
+                                            rf,
+                                            &resolved_pub_tid.name,
+                                        )
+                                        .contains(column)
+                                    {
+                                        return MutationResult::conflict(format!(
+                                            "cannot alter type of column \"{}\" used by publication \"{}\" WHERE clause",
+                                            column, pub_state.name
+                                        ));
+                                    }
+                                    if let Some(cols) = pub_cols
+                                        && cols.iter().any(|c| c == column)
+                                    {
+                                        return MutationResult::conflict(format!(
+                                            "cannot alter type of column \"{}\" used by publication \"{}\" column list",
+                                            column, pub_state.name
+                                        ));
+                                    }
                                 }
                             }
                         }
                     }
+                }
+                if let Some(((pub_name, _), _)) =
+                    self.local
+                        .publication_rel_columns
+                        .iter()
+                        .find(|((_, tid), cols)| {
+                            targets.contains(self.local.graph.resolve_rename(tid))
+                                && cols.contains(column)
+                        })
+                {
+                    return MutationResult::conflict(format!(
+                        "cannot alter type of column \"{}\" used by publication \"{}\" WHERE clause or column list",
+                        column, pub_name
+                    ));
                 }
             }
             let mut targets = vec![alter.id.clone()];
@@ -261,12 +295,14 @@ impl AnalysisState {
             .relations
             .get(&alter.id)
             .and_then(|overlay| match overlay {
-                RelationOverlay::Present(relation) => {
-                    Some((relation.kind.clone(), relation.partition_type.is_some()))
-                }
+                RelationOverlay::Present(relation) => Some((
+                    relation.kind.clone(),
+                    relation.partition_type.is_some(),
+                    relation.of_type.is_some(),
+                )),
                 RelationOverlay::Dropped => None,
             });
-        let Some((kind, partitioned)) = target else {
+        let Some((kind, partitioned, is_typed_table)) = target else {
             return self.unresolved(EvidenceCode::UnknownObjectState);
         };
         let partitioned_persistence = partitioned
@@ -284,6 +320,26 @@ impl AnalysisState {
                 "ALTER action cannot be performed on relation '{}'",
                 alter.id
             ));
+        }
+        if is_typed_table && !allow_typed_table_structural_ddl {
+            let typed_err = match &alter.action {
+                AlterTableActionMutation::AddColumn { .. } => {
+                    Some("cannot add column to typed table")
+                }
+                AlterTableActionMutation::DropColumn { .. } => {
+                    Some("cannot drop column from typed table")
+                }
+                AlterTableActionMutation::SetType { .. } => {
+                    Some("cannot alter column type of typed table")
+                }
+                AlterTableActionMutation::RenameColumn { .. } => {
+                    Some("cannot rename column of typed table")
+                }
+                _ => None,
+            };
+            if let Some(msg) = typed_err {
+                return MutationResult::conflict(format!("{msg} '{}'", alter.id));
+            }
         }
         // Cluster 1: PostgreSQL rejects ADD COLUMN directly on a partition.
         if matches!(alter.action, AlterTableActionMutation::AddColumn { .. }) {

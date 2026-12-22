@@ -88,6 +88,11 @@ impl AnalysisState {
                         "cannot copy to materialized view \"{target_id}\""
                     ));
                 }
+                RelationKind::ForeignTable if copy.freeze => {
+                    return MutationResult::conflict(format!(
+                        "cannot perform COPY FREEZE on foreign table \"{target_id}\""
+                    ));
+                }
                 _ => {}
             }
         } else {

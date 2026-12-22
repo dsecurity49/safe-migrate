@@ -704,6 +704,13 @@ impl AstVisitor {
                     .syntax()
                     .descendants()
                     .any(|n| n.kind() == squawk_syntax::SyntaxKind::WITHOUT_OVERLAPS),
+                is_deferrable: pkc.constraint_options().any(|option| {
+                    matches!(
+                        option,
+                        ast::ConstraintOption::DeferrableConstraintOption(_)
+                            | ast::ConstraintOption::InitiallyDeferredConstraintOption(_)
+                    )
+                }),
             }),
             TableConstraint::UniqueConstraint(uc) => Some(TableConstraintFact::Unique {
                 constraint_name: uc
@@ -724,6 +731,13 @@ impl AstVisitor {
                     .syntax()
                     .descendants()
                     .any(|n| n.kind() == squawk_syntax::SyntaxKind::NULLS_NOT_DISTINCT),
+                is_deferrable: uc.constraint_options().any(|option| {
+                    matches!(
+                        option,
+                        ast::ConstraintOption::DeferrableConstraintOption(_)
+                            | ast::ConstraintOption::InitiallyDeferredConstraintOption(_)
+                    )
+                }),
             }),
             TableConstraint::CheckConstraint(check) => {
                 let (columns, columns_complete) = check
@@ -953,11 +967,21 @@ impl AstVisitor {
             .children()
             .filter_map(ast::ForeignKeyColumnList::cast)
             .map(|list| {
-                list.column_name_refs()
+                let mut cols: Vec<String> = list
+                    .column_name_refs()
                     // Squawk's pg_name keeps legal keyword names as keyword tokens.
                     .filter_map(|column| column.syntax().first_token())
                     .map(|token| Self::resolve_identifier_token(token.text()))
-                    .collect()
+                    .collect();
+                if let Some(period_col) = list
+                    .period_column()
+                    .and_then(|pc| pc.name())
+                    .and_then(|column| column.syntax().first_token())
+                    .map(|token| Self::resolve_identifier_token(token.text()))
+                {
+                    cols.push(period_col);
+                }
+                cols
             })
             .collect()
     }

@@ -460,6 +460,7 @@ impl Resolver {
                     using_index,
                     nulls_not_distinct,
                     without_overlaps,
+                    is_deferrable,
                 } => AlterTableActionMutation::AddUniqueConstraint {
                     constraint_name: constraint_name.clone(),
                     columns: columns.clone(),
@@ -468,12 +469,14 @@ impl Resolver {
                         .map(|name| Self::resolve_constraint_index_name(name, &id)),
                     nulls_not_distinct: *nulls_not_distinct,
                     without_overlaps: *without_overlaps,
+                    is_deferrable: *is_deferrable,
                 },
                 AlterTableActionFact::AddPrimaryKeyConstraint {
                     constraint_name,
                     columns,
                     using_index,
                     without_overlaps,
+                    is_deferrable,
                 } => AlterTableActionMutation::AddPrimaryKeyConstraint {
                     constraint_name: constraint_name.clone(),
                     columns: columns.clone(),
@@ -481,6 +484,7 @@ impl Resolver {
                         .as_ref()
                         .map(|name| Self::resolve_constraint_index_name(name, &id)),
                     without_overlaps: *without_overlaps,
+                    is_deferrable: *is_deferrable,
                 },
                 AlterTableActionFact::AddExcludeConstraint {
                     constraint_name,

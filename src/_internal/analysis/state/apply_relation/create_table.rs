@@ -53,7 +53,7 @@ struct CreateTableReservations {
         crate::_internal::model::sequence::SequenceParameters,
     )>,
     primary_key_constraint_name: Option<String>,
-    unique_constraint_names: Vec<(String, Vec<String>)>,
+    unique_constraint_names: Vec<(String, Vec<String>, bool, bool)>,
     foreign_key_constraint_names: Vec<String>,
     inline_constraint_names: Vec<InlineConstraintReservation>,
     like_index_plans: Vec<LikeIndexPlan>,
@@ -1752,23 +1752,32 @@ impl AnalysisState {
                 (
                     column.unique_constraint_name.clone(),
                     vec![column.name.clone()],
+                    false,
+                    false,
                 )
             })
             .chain(create.table_constraints.iter().filter_map(|constraint| {
                 if let TableConstraintFact::Unique {
                     constraint_name,
                     columns,
+                    without_overlaps,
+                    is_deferrable,
                     ..
                 } = constraint
                 {
-                    Some((constraint_name.clone(), columns.clone()))
+                    Some((
+                        constraint_name.clone(),
+                        columns.clone(),
+                        *without_overlaps,
+                        *is_deferrable,
+                    ))
                 } else {
                     None
                 }
             }))
             .collect::<Vec<_>>();
         let mut unique_constraint_names = Vec::with_capacity(unique_constraints.len());
-        for (explicit_name, columns) in &unique_constraints {
+        for (explicit_name, columns, without_overlaps, is_deferrable) in &unique_constraints {
             let name = explicit_name.clone().unwrap_or_else(|| {
                 self.next_generated_relation_name_avoiding(
                     &create.id.schema,
@@ -1793,7 +1802,12 @@ impl AnalysisState {
                 )));
             }
             reserved_index_ids.insert(index_id);
-            unique_constraint_names.push((name, columns.clone()));
+            unique_constraint_names.push((
+                name,
+                columns.clone(),
+                *without_overlaps,
+                *is_deferrable,
+            ));
         }
 
         let mut foreign_key_constraint_names = Vec::with_capacity(create.foreign_keys.len());
@@ -2444,30 +2458,44 @@ impl AnalysisState {
                     backing_index: Some(index_id.clone()),
                 },
             );
-            let columns = create
+            let (columns, pk_without_overlaps, pk_is_deferrable) = create
                 .table_constraints
                 .iter()
                 .find_map(|constraint| match constraint {
-                    TableConstraintFact::PrimaryKey { columns, .. } => Some(columns.clone()),
+                    TableConstraintFact::PrimaryKey {
+                        columns,
+                        without_overlaps,
+                        is_deferrable,
+                        ..
+                    } => Some((columns.clone(), *without_overlaps, *is_deferrable)),
                     _ => None,
                 })
                 .unwrap_or_else(|| {
-                    create
-                        .columns
-                        .iter()
-                        .filter(|column| column.is_primary_key)
-                        .map(|column| column.name.clone())
-                        .collect()
+                    (
+                        create
+                            .columns
+                            .iter()
+                            .filter(|column| column.is_primary_key)
+                            .map(|column| column.name.clone())
+                            .collect(),
+                        false,
+                        false,
+                    )
                 });
             self.snapshot_graph();
             self.local.graph.add_edge(DependencyEdge::new(
                 index_id,
                 create.id.clone(),
-                Self::constraint_index_dependency(columns, true),
+                Self::constraint_index_dependency(
+                    columns,
+                    true,
+                    pk_without_overlaps,
+                    pk_is_deferrable,
+                ),
             ));
         }
 
-        for (name, columns) in unique_constraint_names {
+        for (name, columns, without_overlaps, is_deferrable) in unique_constraint_names {
             let index_id = ObjectId::new(&create.id.schema, &name);
             self.snapshot_constraint(&create.id, &name);
             self.local.constraints.insert(
@@ -2486,7 +2514,12 @@ impl AnalysisState {
             self.local.graph.add_edge(DependencyEdge::new(
                 index_id,
                 create.id.clone(),
-                Self::constraint_index_dependency(columns.clone(), true),
+                Self::constraint_index_dependency(
+                    columns.clone(),
+                    true,
+                    without_overlaps,
+                    is_deferrable,
+                ),
             ));
             self.local.graph.add_edge(DependencyEdge::new(
                 create.id.clone(),

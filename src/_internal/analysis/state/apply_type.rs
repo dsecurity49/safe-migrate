@@ -1521,7 +1521,7 @@ impl AnalysisState {
                                     cascade: *cascade,
                                 },
                         };
-                        match self.apply_alter_table(&alter_tbl) {
+                        match self.apply_alter_table_internal(&alter_tbl, true) {
                             MutationResult::Applied | MutationResult::NoOp => {}
                             result => return result,
                         }

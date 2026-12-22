@@ -170,12 +170,20 @@ impl AstVisitor {
                                         .and_then(|using_index| using_index.index_ref())
                                         .and_then(|index_ref| index_ref.path_ref())
                                         .and_then(|path| Self::path_ref_to_qualified_name(&path));
+                                    let is_deferrable = primary_key.constraint_options().any(|option| {
+                                        matches!(
+                                            option,
+                                            ast::ConstraintOption::DeferrableConstraintOption(_)
+                                                | ast::ConstraintOption::InitiallyDeferredConstraintOption(_)
+                                        )
+                                    });
                                     inline_constraints.push(
                                         AlterTableActionFact::AddPrimaryKeyConstraint {
                                             constraint_name,
                                             columns: vec![name.clone()],
                                             using_index,
                                             without_overlaps: false,
+                                            is_deferrable,
                                         },
                                     );
                                 }
@@ -194,6 +202,13 @@ impl AstVisitor {
                                         .syntax()
                                         .descendants()
                                         .any(|n| ast::NullsNotDistinct::cast(n).is_some());
+                                    let is_deferrable = unique.constraint_options().any(|option| {
+                                        matches!(
+                                            option,
+                                            ast::ConstraintOption::DeferrableConstraintOption(_)
+                                                | ast::ConstraintOption::InitiallyDeferredConstraintOption(_)
+                                        )
+                                    });
                                     inline_constraints.push(
                                         AlterTableActionFact::AddUniqueConstraint {
                                             constraint_name,
@@ -201,6 +216,7 @@ impl AstVisitor {
                                             using_index,
                                             nulls_not_distinct,
                                             without_overlaps: false,
+                                            is_deferrable,
                                         },
                                     );
                                 }
@@ -1296,12 +1312,20 @@ impl AstVisitor {
                     .syntax()
                     .descendants()
                     .any(|n| n.kind() == SyntaxKind::WITHOUT_OVERLAPS);
+                let is_deferrable = unique.constraint_options().any(|option| {
+                    matches!(
+                        option,
+                        ast::ConstraintOption::DeferrableConstraintOption(_)
+                            | ast::ConstraintOption::InitiallyDeferredConstraintOption(_)
+                    )
+                });
                 Some(AlterTableActionFact::AddUniqueConstraint {
                     constraint_name,
                     columns,
                     using_index,
                     nulls_not_distinct,
                     without_overlaps,
+                    is_deferrable,
                 })
             }
             ast::Constraint::PrimaryKeyConstraint(primary_key) => {
@@ -1324,11 +1348,19 @@ impl AstVisitor {
                     .syntax()
                     .descendants()
                     .any(|n| n.kind() == SyntaxKind::WITHOUT_OVERLAPS);
+                let is_deferrable = primary_key.constraint_options().any(|option| {
+                    matches!(
+                        option,
+                        ast::ConstraintOption::DeferrableConstraintOption(_)
+                            | ast::ConstraintOption::InitiallyDeferredConstraintOption(_)
+                    )
+                });
                 Some(AlterTableActionFact::AddPrimaryKeyConstraint {
                     constraint_name,
                     columns,
                     using_index,
                     without_overlaps,
+                    is_deferrable,
                 })
             }
             ast::Constraint::NotNullConstraint(nn) => {
