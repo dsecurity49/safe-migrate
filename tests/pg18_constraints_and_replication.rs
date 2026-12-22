@@ -1442,3 +1442,116 @@ fn comment_on_missing_constraint_function_matview_ext_drop_plpgsql_and_transform
         );
     }
 }
+
+#[test]
+fn search_path_operator_dep_comment_on_function_and_dropped_plpgsql_extension() {
+    let engine = setup_engine();
+    let mut state = AnalysisState::new(synced_pg_cache(180_000));
+    engine
+        .analyze(
+            "CREATE SCHEMA app;
+             CREATE FUNCTION app.op_add(int, int) RETURNS int LANGUAGE sql IMMUTABLE AS $$ SELECT $1 + $2 $$;
+             SET search_path = public, app;
+             CREATE OPERATOR public.+@ (LEFTARG = int, RIGHTARG = int, FUNCTION = op_add);",
+            &mut state,
+        )
+        .unwrap();
+
+    // Unqualified COMMENT ON FUNCTION must resolve through search_path (app) without conflict.
+    let mut s_comment = state.clone();
+    let v_comment = engine
+        .analyze(
+            "COMMENT ON FUNCTION op_add(int, int) IS 'ok';",
+            &mut s_comment,
+        )
+        .unwrap();
+    assert!(
+        !v_comment.iter().any(|x| x.rule_id == "chain-conflict"),
+        "expected unqualified COMMENT ON FUNCTION to resolve via search_path, got: {v_comment:?}"
+    );
+
+    // Dropping the backing function in `app` without CASCADE must conflict.
+    let mut s_drop = state.clone();
+    let v_drop = engine
+        .analyze("DROP FUNCTION app.op_add(int, int);", &mut s_drop)
+        .unwrap();
+    assert!(
+        v_drop.iter().any(|x| x.rule_id == "chain-conflict"),
+        "expected DROP FUNCTION backing operator in secondary search_path schema to conflict, got: {v_drop:?}"
+    );
+
+    // After DROP EXTENSION plpgsql, DROP LANGUAGE IF EXISTS plpgsql must not falsely report extension requirement.
+    let mut s_lang = AnalysisState::new(synced_pg_cache(180_000));
+    let v_lang = engine
+        .analyze(
+            "CREATE EXTENSION IF NOT EXISTS plpgsql;
+             DROP EXTENSION plpgsql CASCADE;
+             DROP LANGUAGE IF EXISTS plpgsql;",
+            &mut s_lang,
+        )
+        .unwrap();
+    assert!(
+        !v_lang.iter().any(|x| x.rule_id == "chain-conflict"),
+        "expected DROP LANGUAGE IF EXISTS plpgsql after DROP EXTENSION plpgsql to succeed, got: {v_lang:?}"
+    );
+}
+
+#[test]
+fn same_file_create_collation_is_visible_to_create_table_and_1600_column_limit_conflicts() {
+    let engine = setup_engine();
+
+    // Case 71: schema-qualified collation created earlier in the same migration must resolve in CREATE TABLE ... COLLATE.
+    let mut state = AnalysisState::new(synced_pg_cache(180_000));
+    let v_coll = engine
+        .analyze(
+            "CREATE COLLATION public.nd_ci (provider = icu, locale = 'und-u-ks-level1', deterministic = false);
+             CREATE TABLE public.nd_parent (k text COLLATE public.nd_ci PRIMARY KEY);
+             CREATE TABLE public.nd_child (k text COLLATE public.nd_ci REFERENCES public.nd_parent(k));",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        !v_coll.iter().any(|x| x.rule_id == "chain-conflict"),
+        "same-migration CREATE COLLATION must be visible to CREATE TABLE COLLATE: {v_coll:?}"
+    );
+
+    // Case 62: CREATE TABLE with >1600 columns must emit chain-conflict (54011); 1600 columns succeeds.
+    let cols_1600: String = (1..=1600)
+        .map(|i| format!("c{i} int"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut s_ok = AnalysisState::new(synced_pg_cache(180_000));
+    let v_1600 = engine
+        .analyze(
+            &format!("CREATE TABLE public.max_cols ({cols_1600});"),
+            &mut s_ok,
+        )
+        .unwrap();
+    assert!(
+        !v_1600.iter().any(|x| x.rule_id == "chain-conflict"),
+        "1600-column table must be accepted: {v_1600:?}"
+    );
+    let v_add_1601 = engine
+        .analyze(
+            "ALTER TABLE public.max_cols ADD COLUMN c1601 int;",
+            &mut s_ok,
+        )
+        .unwrap();
+    assert!(
+        v_add_1601.iter().any(|x| x.rule_id == "chain-conflict"),
+        "adding a 1601st column must emit chain-conflict: {v_add_1601:?}"
+    );
+
+    let cols_1601 = format!("{cols_1600}, c1601 int");
+    let mut s_too_many = AnalysisState::new(synced_pg_cache(180_000));
+    let v_1601 = engine
+        .analyze(
+            &format!("CREATE TABLE public.too_many_cols ({cols_1601});"),
+            &mut s_too_many,
+        )
+        .unwrap();
+    assert!(
+        v_1601.iter().any(|x| x.rule_id == "chain-conflict"),
+        "1601-column CREATE TABLE must emit chain-conflict: {v_1601:?}"
+    );
+}

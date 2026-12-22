@@ -38,6 +38,8 @@ impl AnalysisState {
         &mut self,
         change: &TimeoutSettingChange,
     ) -> MutationResult {
+        // Allow `SET LOCAL check_function_bodies` even without an explicit `BEGIN`
+        // so migration files wrapped by external runners do not trigger false body conflicts.
         if change.local
             && self.local.transactions.is_empty()
             && !matches!(change.setting, TimeoutSetting::CheckFunctionBodies)

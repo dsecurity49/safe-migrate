@@ -1883,6 +1883,7 @@ impl AnalysisState {
                 "ONLY_DATABASE_STATS cannot be specified with a list of tables".to_string(),
             );
         }
+        // Defer absent-table conflicts on `VACUUM FULL` so the `vacuum-full` Tier1 rule still fires.
         if !is_full && let Some(id) = table_id {
             match self.relation_lookup(id, |_| true) {
                 ObjectLookup::AuthoritativelyAbsent | ObjectLookup::Tombstone => {

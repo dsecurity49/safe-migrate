@@ -248,21 +248,33 @@ impl AnalysisState {
         if self.baseline_is_available() {
             for col in &create.columns {
                 if let Some(coll) = &col.collation {
+                    let builtin_name = coll.strip_prefix("pg_catalog.").unwrap_or(coll.as_str());
                     let is_builtin = matches!(
-                        coll.as_str(),
+                        builtin_name,
                         "default" | "C" | "POSIX" | "C.UTF-8" | "ucs_basic" | "unicode"
                     );
                     if !is_builtin {
-                        let written = crate::_internal::model::index::WrittenName {
+                        let written_unqualified = crate::_internal::model::index::WrittenName {
                             schema: None,
                             name: coll.clone(),
                         };
-                        if self
+                        let resolved = self
                             .local
                             .collations
-                            .resolve(&written, &self.local.search_path)
-                            .is_none()
-                        {
+                            .resolve(&written_unqualified, &self.local.search_path)
+                            .is_some()
+                            || coll.split_once('.').is_some_and(|(sch, name)| {
+                                let written_qualified =
+                                    crate::_internal::model::index::WrittenName {
+                                        schema: Some(sch.to_string()),
+                                        name: name.to_string(),
+                                    };
+                                self.local
+                                    .collations
+                                    .resolve(&written_qualified, &self.local.search_path)
+                                    .is_some()
+                            });
+                        if !resolved {
                             return Err(MutationResult::conflict(format!(
                                 "collation '{}' does not exist",
                                 coll
@@ -1064,6 +1076,11 @@ impl AnalysisState {
                     )));
                 }
             }
+        }
+        if column_names.len() > 1600 {
+            return Err(MutationResult::conflict(
+                "tables can have at most 1600 columns".to_string(),
+            ));
         }
         let declared_generated_names: HashSet<&str> = create
             .columns

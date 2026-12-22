@@ -397,7 +397,7 @@ impl AnalysisState {
                         ObjectLookup::WrongKind | ObjectLookup::Unknown => MutationResult::Applied,
                     }
                 } else if let Some(domain_ty) = domain {
-                    if self.database_default_tablespace.is_some()
+                    if self.baseline_has_coverage(crate::_internal::db::cache::CatalogFamily::Types)
                         && !self.declared_type_resolves(domain_ty)
                     {
                         return MutationResult::conflict(format!(
@@ -422,6 +422,23 @@ impl AnalysisState {
                 if is_builtin {
                     return MutationResult::Applied;
                 }
+                let candidate_schemas: Vec<String> = if *explicit_schema {
+                    vec![name.schema.clone()]
+                } else {
+                    let mut schemas = Vec::new();
+                    for entry in self.routine_search_path() {
+                        if let Some(sch) = entry.searched_schema()
+                            && sch != "pg_catalog"
+                            && !schemas.iter().any(|s| s == sch)
+                        {
+                            schemas.push(sch.to_string());
+                        }
+                    }
+                    if schemas.is_empty() {
+                        schemas.push(name.schema.clone());
+                    }
+                    schemas
+                };
                 let found = if let Some(args) = arg_types {
                     let norm: Vec<String> = args
                         .iter()
@@ -433,20 +450,34 @@ impl AnalysisState {
                             .render()
                         })
                         .collect();
-                    let sig = ObjectId::new(
-                        name.schema.clone(),
-                        format!("{}({})", name.name, norm.join(",")),
-                    );
-                    matches!(
-                        self.local.functions.get(&sig),
-                        Some(crate::_internal::model::function::FunctionOverlay::Present(
-                            _
-                        ))
-                    )
+                    let sig_name = format!("{}({})", name.name, norm.join(","));
+                    candidate_schemas.iter().any(|sch| {
+                        let sig = ObjectId::new(sch.clone(), sig_name.clone());
+                        matches!(
+                            self.local.functions.get(&sig),
+                            Some(crate::_internal::model::function::FunctionOverlay::Present(
+                                _
+                            ))
+                        )
+                    })
                 } else {
-                    self.routine_overloads_under(name).next().is_some()
+                    candidate_schemas.iter().any(|sch| {
+                        let target = ObjectId::new(sch.clone(), name.name.clone());
+                        self.routine_overloads_under(&target).next().is_some()
+                    })
                 };
-                if !found && self.routine_catalog_authoritative_for_schema(&name.schema) {
+                let provable = if *explicit_schema {
+                    self.routine_catalog_authoritative_for_schema(&name.schema)
+                } else {
+                    let path = self.routine_search_path();
+                    !path.is_empty()
+                        && path.iter().all(|entry| match entry.searched_schema() {
+                            Some("pg_catalog") => true,
+                            Some(sch) => self.routine_catalog_authoritative_for_schema(sch),
+                            None => false,
+                        })
+                };
+                if !found && provable {
                     return MutationResult::conflict(format!("function {name} does not exist"));
                 }
                 MutationResult::Applied

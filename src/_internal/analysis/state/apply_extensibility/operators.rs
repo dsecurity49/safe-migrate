@@ -55,7 +55,7 @@ impl AnalysisState {
                     .render(),
                 );
             }
-            let proc_id = ObjectId::new(
+            let mut proc_id = ObjectId::new(
                 pid.schema.clone(),
                 format!("{}({})", pid.name, norm_args.join(",")),
             );
@@ -69,24 +69,29 @@ impl AnalysisState {
                     &pid.name,
                     self.pg_version().num(),
                 );
-            let found_local = matches!(
+            let mut found_local = matches!(
                 self.local.functions.get(&proc_id),
                 Some(crate::_internal::model::function::FunctionOverlay::Present(
                     _
                 ))
-            ) || (qn.schema.is_none()
-                && self.routine_search_path().into_iter().any(|entry| {
-                    entry.searched_schema().is_some_and(|sch| {
-                        matches!(
-                            self.local
-                                .functions
-                                .get(&ObjectId::new(sch, proc_id.name.clone())),
+            );
+            if !found_local && qn.schema.is_none() {
+                for entry in self.routine_search_path() {
+                    if let Some(sch) = entry.searched_schema() {
+                        let candidate = ObjectId::new(sch, proc_id.name.clone());
+                        if matches!(
+                            self.local.functions.get(&candidate),
                             Some(crate::_internal::model::function::FunctionOverlay::Present(
                                 _
                             ))
-                        )
-                    })
-                }));
+                        ) {
+                            proc_id = candidate;
+                            found_local = true;
+                            break;
+                        }
+                    }
+                }
+            }
             if !found_local && !is_builtin {
                 let provable = match qn.schema.as_ref().map(|s| s.resolve()) {
                     Some(ref schema) => self.routine_catalog_authoritative_for_schema(schema),

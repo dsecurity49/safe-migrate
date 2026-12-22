@@ -191,6 +191,11 @@ impl AnalysisState {
                         ty.as_deref().unwrap_or("unknown")
                     )));
                 }
+                if rel.columns.len() >= 1600 {
+                    return Some(MutationResult::conflict(
+                        "tables can have at most 1600 columns".to_string(),
+                    ));
+                }
                 rel.apply_column_action(&ColumnAction::Add {
                     name: name.clone(),
                     data_type: ty.clone(),

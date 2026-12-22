@@ -108,12 +108,12 @@ impl AnalysisState {
         &mut self,
         fact: &DropLanguageFact,
     ) -> MutationResult {
-        if fact.name.eq_ignore_ascii_case("plpgsql")
-            && (matches!(
-                self.local.extensions.get("plpgsql"),
-                Some(crate::_internal::model::extension::ExtensionOverlay::Present(_))
-            ) || self.baseline_is_available())
-        {
+        let plpgsql_ext_present = match self.local.extensions.get("plpgsql") {
+            Some(crate::_internal::model::extension::ExtensionOverlay::Present(_)) => true,
+            Some(crate::_internal::model::extension::ExtensionOverlay::Dropped) => false,
+            None => self.baseline_is_available(),
+        };
+        if fact.name.eq_ignore_ascii_case("plpgsql") && plpgsql_ext_present {
             return MutationResult::conflict(
                 "cannot drop language plpgsql because extension plpgsql requires it".to_string(),
             );
