@@ -34,6 +34,60 @@ pub(crate) enum ExprIr {
 }
 
 impl ExprIr {
+    /// Extracts routine references from all `FunctionCall` nodes in this expression.
+    pub(crate) fn extract_routine_refs(
+        &self,
+    ) -> Vec<crate::_internal::analysis::facts::RoutineReferenceFact> {
+        fn walk(
+            expr: &ExprIr,
+            out: &mut Vec<crate::_internal::analysis::facts::RoutineReferenceFact>,
+        ) {
+            match expr {
+                ExprIr::FunctionCall { name, args } => {
+                    let trimmed = name.trim();
+                    if !trimmed.is_empty() {
+                        let qname = if let Some((schema, bare)) = trimmed.split_once('.') {
+                            crate::_internal::ast::identifiers::QualifiedName {
+                                schema: Some(crate::_internal::ast::identifiers::Ident::new(
+                                    schema.trim_matches('"'),
+                                    schema.starts_with('"'),
+                                )),
+                                name: crate::_internal::ast::identifiers::Ident::new(
+                                    bare.trim_matches('"'),
+                                    bare.starts_with('"'),
+                                ),
+                            }
+                        } else {
+                            crate::_internal::ast::identifiers::QualifiedName {
+                                schema: None,
+                                name: crate::_internal::ast::identifiers::Ident::new(
+                                    trimmed.trim_matches('"'),
+                                    trimmed.starts_with('"'),
+                                ),
+                            }
+                        };
+                        out.push(crate::_internal::analysis::facts::RoutineReferenceFact {
+                            name: qname,
+                            argument_types: args.is_empty().then(Vec::new),
+                        });
+                    }
+                    for arg in args {
+                        walk(arg, out);
+                    }
+                }
+                ExprIr::BinaryOp { left, right, .. } => {
+                    walk(left, out);
+                    walk(right, out);
+                }
+                ExprIr::UnaryOp { expr, .. } | ExprIr::Cast { expr, .. } => walk(expr, out),
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        walk(self, &mut out);
+        out
+    }
+
     /// Returns `true` if this expression tree invokes `bare_name` (unqualified or qualified with `schema`).
     pub(crate) fn calls_function(&self, schema: &str, bare_name: &str) -> bool {
         self.calls_function_with_arity(schema, bare_name, None)

@@ -387,6 +387,7 @@ pub(crate) fn assert_state_invariants(state: &AnalysisState) {
             | DependencyKind::PartitionDetachPending
             | DependencyKind::ColumnGeneratedFrom { .. }
             | DependencyKind::ColumnDefaultOnSequence { .. }
+            | DependencyKind::ColumnDefaultOnRoutine { .. }
             | DependencyKind::ForeignKey {
                 constraint_name: None,
                 ..

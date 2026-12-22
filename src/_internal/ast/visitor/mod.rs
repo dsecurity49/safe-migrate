@@ -335,6 +335,58 @@ impl AstVisitor {
         None
     }
 
+    /// Extracts `READ ONLY` (`Some(true)`) or `READ WRITE` (`Some(false)`) from a
+    /// `BEGIN` / `START TRANSACTION` / `SET TRANSACTION` syntax tree.
+    fn extract_tx_read_only(syntax: &squawk_syntax::SyntaxNode) -> Option<bool> {
+        let mut saw_read = false;
+        let mut result = None;
+        for tok in syntax
+            .descendants_with_tokens()
+            .filter_map(|e| e.into_token())
+        {
+            if tok.kind().is_trivia() {
+                continue;
+            }
+            if saw_read {
+                saw_read = false;
+                if tok.kind() == SyntaxKind::ONLY_KW {
+                    result = Some(true);
+                } else if tok.kind() == SyntaxKind::WRITE_KW {
+                    result = Some(false);
+                }
+            } else if tok.kind() == SyntaxKind::READ_KW {
+                saw_read = true;
+            }
+        }
+        result
+    }
+
+    /// Extracts `(unquoted_literal, target_type)` pairs from explicit cast expressions
+    /// (`'lit'::type` or `CAST('lit' AS type)`) in a statement syntax tree.
+    pub(crate) fn extract_literal_type_casts(
+        syntax: &squawk_syntax::SyntaxNode,
+    ) -> Vec<(String, String)> {
+        let mut casts = Vec::new();
+        for cast in syntax.descendants().filter_map(ast::CastExpr::cast) {
+            let Some(expr) = cast.expr() else {
+                continue;
+            };
+            let Some(ty) = cast.ty() else {
+                continue;
+            };
+            let ast::Expr::Literal(lit) = expr else {
+                continue;
+            };
+            if let Some(unquoted) = Self::resolve_string_literal(&lit) {
+                let target_type = ty.syntax().text().to_string().trim().to_string();
+                if !target_type.is_empty() {
+                    casts.push((unquoted, target_type));
+                }
+            }
+        }
+        casts
+    }
+
     pub(crate) fn extract(stmt: &Stmt) -> Option<StatementFact> {
         let syntax = stmt.syntax();
         match stmt {
@@ -367,7 +419,10 @@ impl AstVisitor {
             Stmt::Grant(node) => return Self::extract_grant(node),
             Stmt::Revoke(node) => return Self::extract_revoke(node),
             Stmt::CreateUser(node) => return Self::extract_create_user(node),
-            Stmt::Begin(_) => return Some(StatementFact::BeginTransaction),
+            Stmt::Begin(node) => {
+                let read_only = Self::extract_tx_read_only(node.syntax()).unwrap_or(false);
+                return Some(StatementFact::BeginTransaction { read_only });
+            }
             Stmt::Commit(node) => {
                 return Some(match node {
                     ast::Commit::CommitPrepared(_) => StatementFact::OpaqueBlock,
@@ -611,8 +666,22 @@ impl AstVisitor {
                 .unwrap_or_default();
             return Some(StatementFact::PrepareTransaction { name });
         }
-        if ast::SetTransaction::cast(syntax.clone()).is_some() {
-            return Some(StatementFact::SetTransaction);
+        if let Some(node) = ast::SetTransaction::cast(syntax.clone()) {
+            let read_only = if node.session_characteristics().is_some() {
+                None
+            } else {
+                Self::extract_tx_read_only(node.syntax())
+            };
+            return Some(StatementFact::SetTransaction { read_only });
+        }
+        if let Some(node) = ast::Discard::cast(syntax.clone()) {
+            let all = node.discard_target().is_some_and(|t| {
+                t.syntax()
+                    .descendants_with_tokens()
+                    .filter_map(|e| e.into_token())
+                    .any(|tok| tok.kind() == SyntaxKind::ALL_KW)
+            });
+            return Some(StatementFact::Discard { all });
         }
         if ast::SetConstraints::cast(syntax.clone()).is_some() {
             return Some(StatementFact::SetConstraints);

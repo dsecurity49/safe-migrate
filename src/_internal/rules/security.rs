@@ -623,17 +623,36 @@ impl Rule for OverbroadGrantRule {
             }
 
             if grant.with_grant_option {
-                violations.push(Violation { source_range: None,
+                violations.push(Violation {
+                    source_range: None,
                     rule_id: self.id(),
-
-                    object_kind: obj_kind,
-                    object_name: obj_name,
+                    object_kind: obj_kind.clone(),
+                    object_name: obj_name.clone(),
                     tier: ViolationTier::Tier2,
                     reason: "Overbroad Grant: WITH GRANT OPTION".to_string(),
                     recipe: "WITH GRANT OPTION allows the grantee to re-grant privileges, widening the blast radius.",
                     dedup_key: None,
-                            sql: None,
+                    sql: None,
+                });
+            }
 
+            let with_admin_option = grant.role_options.iter().any(|opt| {
+                matches!(
+                    opt,
+                    crate::_internal::analysis::facts::RoleMembershipOptionFact::Admin(true)
+                )
+            });
+            if with_admin_option {
+                violations.push(Violation {
+                    source_range: None,
+                    rule_id: self.id(),
+                    object_kind: obj_kind,
+                    object_name: obj_name,
+                    tier: ViolationTier::Tier2,
+                    reason: "Overbroad Grant: WITH ADMIN OPTION".to_string(),
+                    recipe: "WITH ADMIN OPTION allows the grantee to grant or revoke membership in this role, widening the privilege blast radius.",
+                    dedup_key: None,
+                    sql: None,
                 });
             }
         }

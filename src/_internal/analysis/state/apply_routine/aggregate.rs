@@ -1976,6 +1976,39 @@ impl AnalysisState {
                             id, dependent_stats[0]
                         ));
                     }
+                    let dependent_col_defaults: Vec<(ObjectId, String)> = self
+                        .local
+                        .graph
+                        .column_defaults_for_function(&id)
+                        .into_iter()
+                        .filter_map(|edge| {
+                            let DependencyKind::ColumnDefaultOnRoutine { column, .. } = &edge.kind
+                            else {
+                                return None;
+                            };
+                            let table_id = self.local.graph.resolve_rename(&edge.dependent).clone();
+                            if self.co_dropped_objects.contains(&table_id) {
+                                return None;
+                            }
+                            let has_default = match self.local.relations.get(&table_id) {
+                                Some(RelationOverlay::Present(rel)) => {
+                                    rel.columns.iter().any(|c| {
+                                        c.name == *column
+                                            && (c.default.is_some()
+                                                || c.default_expr_text.is_some())
+                                    })
+                                }
+                                _ => false,
+                            };
+                            has_default.then_some((table_id, column.clone()))
+                        })
+                        .collect();
+                    if !dependent_col_defaults.is_empty() && !routine.cascade {
+                        return MutationResult::conflict(format!(
+                            "cannot drop routine {} because default value for column {} of table {} depends on it; use CASCADE",
+                            id, dependent_col_defaults[0].1, dependent_col_defaults[0].0
+                        ));
+                    }
                     if !targets.iter().any(|(existing, _, _)| existing == &id) {
                         targets.push((id, dependent_triggers, dependent_views));
                     }

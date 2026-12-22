@@ -482,7 +482,9 @@ pub(crate) enum StatementFact {
     ResetSettings {
         target: ResetSettingTarget,
     },
-    BeginTransaction,
+    BeginTransaction {
+        read_only: bool,
+    },
     CommitTransaction,
     CommitAndChain,
     RollbackTransaction,
@@ -499,7 +501,12 @@ pub(crate) enum StatementFact {
     PrepareTransaction {
         name: String,
     },
-    SetTransaction,
+    SetTransaction {
+        read_only: Option<bool>,
+    },
+    Discard {
+        all: bool,
+    },
     SetConstraints,
     OpaqueBlock,
     Sleep {

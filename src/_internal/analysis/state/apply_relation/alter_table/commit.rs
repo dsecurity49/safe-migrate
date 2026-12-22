@@ -1845,16 +1845,36 @@ impl AnalysisState {
             }
             _ => {}
         }
-        // Phase 3: Refresh `ColumnDefaultOnSequence` edges when a column's `DEFAULT` expression changes.
+        // Phase 3: Refresh `ColumnDefaultOnSequence` and `ColumnDefaultOnRoutine` edges on `DEFAULT` changes.
+        if let AlterTableActionMutation::AddColumn {
+            name,
+            default: Some(default_expr),
+            ..
+        } = &alter.action
+        {
+            let raw_routines = default_expr.extract_routine_refs();
+            if !raw_routines.is_empty() {
+                self.snapshot_graph_full();
+                self.record_column_default_routine_deps(&alter.id, name, &raw_routines);
+            }
+        }
         if let AlterTableActionMutation::SetDefault { column, default } = &alter.action {
             self.snapshot_graph_full();
             self.local.graph.retain_edges(|edge| {
                 !matches!(
                     &edge.kind,
                     DependencyKind::ColumnDefaultOnSequence { column: edge_column }
+                        | DependencyKind::ColumnDefaultOnRoutine {
+                            column: edge_column,
+                            ..
+                        }
                         if edge.dependent == alter.id && edge_column == column
                 )
             });
+            if let Some(default_expr) = default {
+                let raw_routines = default_expr.extract_routine_refs();
+                self.record_column_default_routine_deps(&alter.id, column, &raw_routines);
+            }
             if let Some(default) = default {
                 let matching_sequences = self
                     .local
@@ -2190,6 +2210,7 @@ impl AnalysisState {
                         &edge.kind,
                         DependencyKind::ColumnGeneratedFrom { column, .. }
                             | DependencyKind::ColumnDefaultOnSequence { column }
+                            | DependencyKind::ColumnDefaultOnRoutine { column, .. }
                             if column == name || cascade_generated_columns.contains(column)
                     )
             }) {
@@ -2200,6 +2221,7 @@ impl AnalysisState {
                             &edge.kind,
                             DependencyKind::ColumnGeneratedFrom { column, .. }
                                 | DependencyKind::ColumnDefaultOnSequence { column }
+                                | DependencyKind::ColumnDefaultOnRoutine { column, .. }
                                 if column == name || cascade_generated_columns.contains(column)
                         ))
                 });

@@ -120,6 +120,11 @@ pub(crate) enum DependencyKind {
     ColumnDefaultOnSequence {
         column: String,
     },
+    /// A table column whose `DEFAULT` expression invokes a routine.
+    ColumnDefaultOnRoutine {
+        column: String,
+        unresolved_name: Option<ObjectId>,
+    },
     TriggerOnTable {
         trigger_id: ObjectId,
         function_id: ObjectId,
@@ -1226,6 +1231,14 @@ impl DependencyGraph {
             DependencyKind::ColumnDefaultOnSequence { .. } => {
                 changed |= remap_endpoint(&mut edge.dependent, &plan.relations);
                 changed |= remap_endpoint(&mut edge.referenced, &plan.sequences);
+            }
+            DependencyKind::ColumnDefaultOnRoutine {
+                unresolved_name, ..
+            } => {
+                changed |= remap_endpoint(&mut edge.dependent, &plan.relations);
+                if unresolved_name.is_none() {
+                    changed |= remap_endpoint(&mut edge.referenced, &plan.routines);
+                }
             }
             DependencyKind::IndexOnRelation { .. } => {
                 changed |= remap_endpoint(&mut edge.referenced, &plan.relations);

@@ -121,6 +121,9 @@ impl Rule for LockRiskRule {
                 | Mutation::SearchPath(_)
                 | Mutation::ResetSettings { .. }
                 | Mutation::Sleep { .. }
+                | Mutation::SetTransactionMode { .. }
+                | Mutation::Discard { .. }
+                | Mutation::CheckTxEnumCasts(_)
                 | Mutation::BeginTransaction
                 | Mutation::CommitTransaction
                 | Mutation::CommitAndChain
@@ -308,6 +311,9 @@ fn lock_prediction_expected(mutation: &Mutation) -> bool {
         | Mutation::ResetSettings(_)
         | Mutation::CheckTimeouts { .. }
         | Mutation::Sleep { .. }
+        | Mutation::SetTransactionMode { .. }
+        | Mutation::Discard { .. }
+        | Mutation::CheckTxEnumCasts(_)
         | Mutation::BeginTransaction
         | Mutation::CommitTransaction
         | Mutation::CommitAndChain
@@ -520,6 +526,10 @@ pub(crate) fn acquires_access_exclusive(
     state: &AnalysisState,
 ) -> bool {
     let direct = match mutation {
+        Mutation::CreateTable(ct) => ct
+            .partition_of
+            .as_ref()
+            .is_some_and(|parent| !target_is_session_private(pre_state, state, parent)),
         Mutation::AlterTable(alter) => {
             !target_is_session_private(pre_state, state, &alter.id)
                 && AnalysisState::alter_table_strong_lock_mode(&alter.action)

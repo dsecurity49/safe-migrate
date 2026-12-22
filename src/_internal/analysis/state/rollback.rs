@@ -394,6 +394,9 @@ impl AnalysisState {
                 StateChange::TxAddedEnumValuesSnapshot { previous } => {
                     self.local.tx_added_enum_values = previous;
                 }
+                StateChange::TxReadOnlySnapshot { previous } => {
+                    self.local.tx_read_only = previous;
+                }
                 StateChange::ConfidenceSnapshot { previous } => {
                     self.local.confidence = previous;
                 }

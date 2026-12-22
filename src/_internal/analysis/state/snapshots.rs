@@ -595,6 +595,57 @@ impl AnalysisState {
                     ))
             });
         }
+        let col_default_edges: Vec<(ObjectId, String, Option<ObjectId>)> = self
+            .local
+            .graph
+            .column_defaults_for_function(id)
+            .into_iter()
+            .filter_map(|e| match &e.kind {
+                DependencyKind::ColumnDefaultOnRoutine {
+                    column,
+                    unresolved_name,
+                } => Some((e.dependent.clone(), column.clone(), unresolved_name.clone())),
+                _ => None,
+            })
+            .collect();
+        let mut defaults_to_clear: Vec<(ObjectId, String)> = Vec::new();
+        let mut taint_default_overload = false;
+        for (table_id, col_name, unresolved_name) in col_default_edges {
+            if let Some(ref name_id) = unresolved_name
+                && self.routine_overloads_under(name_id).any(|ov| ov != id)
+            {
+                taint_default_overload = true;
+                continue;
+            }
+            defaults_to_clear.push((table_id, col_name));
+        }
+        if taint_default_overload {
+            self.taint(EvidenceCode::UnresolvedReference, EvidenceScope::Chain);
+        }
+        if !defaults_to_clear.is_empty() {
+            for (table_id, col_name) in &defaults_to_clear {
+                let resolved_table = self.local.graph.resolve_rename(table_id).clone();
+                if self.local.relations.contains_key(&resolved_table) {
+                    self.snapshot_relation(&resolved_table);
+                    if let Some(RelationOverlay::Present(rel)) =
+                        self.local.relations.get_mut(&resolved_table)
+                        && let Some(col) = rel.columns.iter_mut().find(|c| c.name == *col_name)
+                    {
+                        col.default = None;
+                        col.default_expr_text = None;
+                    }
+                }
+            }
+            let clear_set: HashSet<(ObjectId, String)> = defaults_to_clear.into_iter().collect();
+            self.snapshot_graph_full();
+            self.local.graph.retain_edges(|edge| {
+                !matches!(
+                    &edge.kind,
+                    DependencyKind::ColumnDefaultOnRoutine { column, .. }
+                        if clear_set.contains(&(edge.dependent.clone(), column.clone()))
+                )
+            });
+        }
         self.snapshot_function(id);
         self.local.functions.insert(
             id.clone(),

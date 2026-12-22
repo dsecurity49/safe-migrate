@@ -63,6 +63,16 @@ enum StatementCheckpoint {
     },
 }
 
+/// Returns `true` when a statement acquires table locks or performs work that
+/// warrants `lock_timeout` and `statement_timeout` checks.
+fn needs_timeout_check(stmt: &squawk_syntax::ast::Stmt, mutations: &[Mutation]) -> bool {
+    squawk_linter::analyze::possibly_slow_stmt(stmt)
+        || (matches!(stmt, squawk_syntax::ast::Stmt::CreateTable(_))
+            && mutations
+                .iter()
+                .any(|m| matches!(m, Mutation::CreateTable(ct) if ct.partition_of.is_some())))
+}
+
 fn is_transaction_control(mutation: &Mutation) -> bool {
     matches!(
         mutation,
@@ -1046,7 +1056,7 @@ impl SafeMigrateEngine {
                                             }
                                             stmt_muts.push(m);
                                         }
-                                        if squawk_linter::analyze::possibly_slow_stmt(&inner_stmt) {
+                                        if needs_timeout_check(&inner_stmt, &stmt_muts) {
                                             stmt_muts.push(Mutation::CheckTimeouts {
                                                 subject,
                                                 acquires_access_exclusive: false,
@@ -1126,9 +1136,17 @@ impl SafeMigrateEngine {
             } else {
                 let mut ms = match AstVisitor::extract(&stmt) {
                     Some(fact) => Resolver::resolve(&fact, state),
-                    None => vec![Mutation::Opaque(
-                        crate::_internal::analysis::mutations::OpaqueMutation::UnsupportedStatement,
-                    )],
+                    None => {
+                        let mut fallback = Vec::new();
+                        let casts = AstVisitor::extract_literal_type_casts(stmt.syntax());
+                        if !casts.is_empty() {
+                            fallback.push(Mutation::CheckTxEnumCasts(casts));
+                        }
+                        fallback.push(Mutation::Opaque(
+                            crate::_internal::analysis::mutations::OpaqueMutation::UnsupportedStatement,
+                        ));
+                        fallback
+                    }
                 };
                 if AstVisitor::stmt_executes_embedded_sleep(&stmt)
                     && let Some(sleep_fact) = AstVisitor::extract_sleep_in_syntax(stmt.syntax())
@@ -1137,7 +1155,7 @@ impl SafeMigrateEngine {
                 }
                 ms
             };
-            if squawk_linter::analyze::possibly_slow_stmt(&stmt) {
+            if needs_timeout_check(&stmt, &mutations) {
                 // Name the object the statement acts on. Diagnostic mutations
                 // have no subject, so they are never mistaken for one.
                 let subject = mutations.iter().find_map(|m| m.primary_object());
@@ -1630,6 +1648,7 @@ impl SafeMigrateEngine {
         if opened_implicit_tx && state.in_transaction() {
             let _ = state.apply(&Mutation::CommitTransaction, None);
         }
+        state.reset_implicit_tx_read_only();
 
         state.set_evidence_location(None);
         Ok(all_violations)

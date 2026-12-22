@@ -200,6 +200,9 @@ pub(crate) enum StateChange {
     TxAddedEnumValuesSnapshot {
         previous: HashMap<ObjectId, HashSet<String>>,
     },
+    TxReadOnlySnapshot {
+        previous: bool,
+    },
     GraphLengthMarker {
         len: usize,
     },

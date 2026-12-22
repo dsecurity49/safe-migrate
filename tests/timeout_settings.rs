@@ -573,11 +573,13 @@ CREATE INDEX idx_users_email ON users (email);
     );
     assert_eq!(reverse_lock[0].tier, ViolationTier::Tier1);
 
-    // 4. DO block inner statement isolation: an inner ACCESS EXCLUSIVE statement without
-    //    CheckTimeouts must not leak into a subsequent SHARE-lock CREATE INDEX.
+    // 4. DO block inner statement isolation: an inner ACCESS EXCLUSIVE statement (protected
+    //    by a timeout) must not leak its ACCESS EXCLUSIVE flag into a subsequent SHARE-lock CREATE INDEX.
     let do_sql = "DO $$
 BEGIN
-    CREATE TABLE events_2026 PARTITION OF events FOR VALUES IN (2026);
+    SET LOCAL lock_timeout = '2s';
+    ALTER TABLE events ADD COLUMN c int;
+    RESET lock_timeout;
     CREATE INDEX idx_other_a ON other (a);
 END
 $$;
@@ -598,7 +600,7 @@ $$;
     assert_eq!(
         do_lock[0].tier,
         ViolationTier::Tier2,
-        "inner CREATE TABLE PARTITION OF must not leak ACCESS EXCLUSIVE to CREATE INDEX"
+        "inner ALTER TABLE must not leak ACCESS EXCLUSIVE to CREATE INDEX"
     );
 }
 
@@ -894,5 +896,85 @@ fn strict_lock_timeout_skips_absent_alter_table_if_exists_and_temp_view_alter() 
             .iter()
             .any(|v| v.rule_id == "require-lock-timeout" && v.tier == ViolationTier::Tier1),
         "ALTER VIEW on same-tx view must not escalate require-lock-timeout to Tier1: {v_same_tx:#?}"
+    );
+}
+
+#[test]
+fn create_table_partition_of_emits_timeout_advisories_and_strict_escalation() {
+    use crate::common::object_id;
+    use safe_migrate::_internal::model::relation::{Persistence, RelationKind, RelationState};
+    use safe_migrate::_internal::report::violations::ViolationTier;
+
+    let mut cache = cache_with_timeouts(0, 0);
+    let mut parent = RelationState::new(
+        object_id("public", "audit_logs"),
+        object_id("", "postgres"),
+        0,
+        Some(250_000),
+        RelationKind::Table,
+        Persistence::Permanent,
+        0,
+    );
+    parent.partition_type = Some("RANGE".to_string());
+    cache
+        .relations
+        .insert(object_id("public", "audit_logs"), parent);
+
+    let sql = "CREATE TABLE public.audit_logs_2026_q2 PARTITION OF public.audit_logs FOR VALUES FROM ('2026-04-01') TO ('2026-07-01');";
+
+    let default_cfg = Config {
+        strict_lock_timeout: false,
+        ..Config::default()
+    };
+    let outcome = SafeMigrateEngine::new(default_cfg)
+        .analyze(sql, &mut AnalysisState::new(cache.clone()))
+        .expect("default analysis should succeed");
+    assert!(
+        outcome
+            .iter()
+            .any(|v| v.rule_id == "require-lock-timeout" && v.tier == ViolationTier::Tier2),
+        "CREATE TABLE ... PARTITION OF must emit require-lock-timeout: {outcome:#?}"
+    );
+    assert!(
+        outcome
+            .iter()
+            .any(|v| v.rule_id == "require-statement-timeout" && v.tier == ViolationTier::Tier2),
+        "CREATE TABLE ... PARTITION OF must emit require-statement-timeout: {outcome:#?}"
+    );
+
+    let strict_cfg = Config {
+        strict_lock_timeout: true,
+        ..Config::default()
+    };
+    let strict_outcome = SafeMigrateEngine::new(strict_cfg)
+        .analyze(sql, &mut AnalysisState::new(cache.clone()))
+        .expect("strict analysis should succeed");
+    assert!(
+        strict_outcome
+            .iter()
+            .any(|v| v.rule_id == "require-lock-timeout" && v.tier == ViolationTier::Tier1),
+        "CREATE TABLE ... PARTITION OF must escalate require-lock-timeout to Tier1 under strict_lock_timeout: {strict_outcome:#?}"
+    );
+
+    // DO block with SET LOCAL timeouts protecting inner CREATE TABLE ... PARTITION OF
+    // must not emit a duplicate outer timeout violation after the implicit COMMIT.
+    let do_sql = "DO $$
+BEGIN
+    SET LOCAL lock_timeout = '2s';
+    SET LOCAL statement_timeout = '5s';
+    CREATE TABLE public.audit_logs_2026_q2 PARTITION OF public.audit_logs FOR VALUES FROM ('2026-04-01') TO ('2026-07-01');
+END
+$$;";
+    let do_outcome = SafeMigrateEngine::new(Config {
+        strict_lock_timeout: true,
+        ..Config::default()
+    })
+    .analyze(do_sql, &mut AnalysisState::new(cache))
+    .expect("DO block partition analysis should succeed");
+    assert!(
+        !do_outcome.iter().any(
+            |v| v.rule_id == "require-lock-timeout" || v.rule_id == "require-statement-timeout"
+        ),
+        "SET LOCAL timeouts inside DO block must satisfy inner CREATE TABLE ... PARTITION OF without outer duplicate check: {do_outcome:#?}"
     );
 }

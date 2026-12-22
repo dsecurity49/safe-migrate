@@ -68,6 +68,15 @@ impl AnalysisState {
             return MutationResult::NotExecuted;
         }
 
+        if self.local.tx_read_only && Self::is_read_only_forbidden_mutation(mutation) {
+            if self.in_transaction() {
+                self.local.transaction_aborted = true;
+            }
+            return MutationResult::conflict(
+                "cannot execute write statement in a read-only transaction".to_string(),
+            );
+        }
+
         let drop_index_tables: Vec<ObjectId> = match mutation {
             Mutation::DropIndex(di) if !di.concurrently => di
                 .ids
@@ -367,6 +376,46 @@ impl AnalysisState {
             Mutation::ResetSettings(target) => self.apply_reset_settings(target),
             Mutation::CheckTimeouts { .. } => self.apply_check_timeouts(),
             Mutation::Sleep { .. } => MutationResult::Applied,
+            Mutation::SetTransactionMode { read_only } => {
+                if let Some(ro) = read_only {
+                    let previous = self.local.tx_read_only;
+                    self.local.push_undo(
+                        crate::_internal::analysis::transaction::StateChange::TxReadOnlySnapshot {
+                            previous,
+                        },
+                    );
+                    self.local.tx_read_only = *ro;
+                }
+                MutationResult::Applied
+            }
+            Mutation::Discard { all } => {
+                if *all && self.in_transaction() {
+                    self.local.transaction_aborted = true;
+                    return MutationResult::conflict(
+                        "DISCARD ALL cannot run inside a transaction block".to_string(),
+                    );
+                }
+                self.taint(
+                    crate::_internal::analysis::evidence::EvidenceCode::UnmodeledState,
+                    crate::_internal::analysis::evidence::EvidenceScope::Chain,
+                );
+                MutationResult::Applied
+            }
+            Mutation::CheckTxEnumCasts(casts) => {
+                if !self.local.tx_added_enum_values.is_empty() {
+                    for (literal, target_type) in casts {
+                        if let Some(conflict) =
+                            self.check_tx_added_enum_literal(None, Some(target_type), literal)
+                        {
+                            if self.in_transaction() {
+                                self.local.transaction_aborted = true;
+                            }
+                            return conflict;
+                        }
+                    }
+                }
+                MutationResult::Applied
+            }
             Mutation::SwitchRole {
                 role,
                 local,
@@ -491,6 +540,44 @@ impl AnalysisState {
                 concurrently,
             } => self.apply_reindex(target, *concurrently),
             Mutation::Dml(dml) => self.apply_dml(dml),
+        }
+    }
+
+    /// Returns `true` when `mutation` modifies persistent database state and is
+    /// rejected by PostgreSQL (`25006 read_only_sql_transaction`) in a `READ ONLY`
+    /// transaction.
+    fn is_read_only_forbidden_mutation(mutation: &Mutation) -> bool {
+        match mutation {
+            Mutation::BeginTransaction
+            | Mutation::CommitTransaction
+            | Mutation::CommitAndChain
+            | Mutation::RollbackTransaction
+            | Mutation::RollbackAndChain
+            | Mutation::RollbackToSavepoint(_)
+            | Mutation::Savepoint(_)
+            | Mutation::ReleaseSavepoint(_)
+            | Mutation::SetTransactionMode { .. }
+            | Mutation::SearchPath(_)
+            | Mutation::TimeoutSetting(_)
+            | Mutation::ResetSettings(_)
+            | Mutation::CheckTimeouts { .. }
+            | Mutation::Sleep { .. }
+            | Mutation::SwitchRole { .. }
+            | Mutation::Discard { .. }
+            | Mutation::CheckTxEnumCasts(_)
+            | Mutation::NoStateChange { .. }
+            | Mutation::Opaque(_)
+            | Mutation::Analyze(_)
+            | Mutation::Vacuum { .. }
+            | Mutation::Explain(_)
+            | Mutation::Prepare(_)
+            | Mutation::Deallocate(_) => false,
+            Mutation::CreateTable(ct) => {
+                ct.persistence
+                    != crate::_internal::analysis::mutations::PersistenceMutation::Temporary
+            }
+            Mutation::Dml(dml) => dml.target_id.schema != "pg_temp",
+            _ => true,
         }
     }
 }

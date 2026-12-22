@@ -1059,6 +1059,7 @@ impl AnalysisState {
                 statement_undo_log: None,
                 statement_snapshot_ids: HashSet::new(),
                 transaction_aborted: false,
+                tx_read_only: false,
                 subscription_baseline_names,
                 statement_dml_targets: Vec::new(),
                 script_locked_tables: Vec::new(),
@@ -1076,6 +1077,7 @@ impl AnalysisState {
         }
         state.hydrate_range_type_references(&catalog_search_path);
         state.hydrate_statistics_expression_dependencies(&baseline_statistics_routines);
+        state.hydrate_column_default_routine_dependencies();
         state.hydrate_cast_dependencies();
         state
     }
@@ -1145,6 +1147,67 @@ impl AnalysisState {
                     required_casts,
                 );
             }
+        }
+    }
+
+    /// Records `ColumnDefaultOnRoutine` edges for routine calls inside a column's `DEFAULT` expression.
+    pub(super) fn record_column_default_routine_deps(
+        &mut self,
+        table_id: &ObjectId,
+        column: &str,
+        raw_routines: &[crate::_internal::analysis::facts::RoutineReferenceFact],
+    ) {
+        if raw_routines.is_empty() {
+            return;
+        }
+        for routine in crate::_internal::analysis::resolver::Resolver::resolve_view_routines(
+            raw_routines,
+            Some(table_id),
+            self,
+        ) {
+            let (referenced, unresolved_name) = match routine.signature {
+                Some(sig) => (sig, None),
+                None => (routine.name.clone(), Some(routine.name.clone())),
+            };
+            if routine.name.schema == "pg_catalog"
+                && !self.local.functions.contains_key(&referenced)
+            {
+                continue;
+            }
+            self.local.graph.add_edge(DependencyEdge::new(
+                table_id.clone(),
+                referenced,
+                DependencyKind::ColumnDefaultOnRoutine {
+                    column: column.to_string(),
+                    unresolved_name,
+                },
+            ));
+        }
+    }
+
+    /// Populates `ColumnDefaultOnRoutine` edges from hydrated column `DEFAULT` expressions.
+    fn hydrate_column_default_routine_dependencies(&mut self) {
+        let mut default_exprs = Vec::new();
+        for (table_id, overlay) in &self.local.relations {
+            let RelationOverlay::Present(rel) = overlay else {
+                continue;
+            };
+            for col in &rel.columns {
+                if let Some(ref expr_sql) = col.default_expr_text
+                    && !expr_sql.trim().is_empty()
+                {
+                    default_exprs.push((table_id.clone(), col.name.clone(), expr_sql.clone()));
+                }
+            }
+        }
+        for (table_id, col_name, expr_sql) in default_exprs {
+            let synthetic = format!("SELECT {expr_sql};");
+            let parsed = squawk_syntax::SourceFile::parse(&synthetic);
+            use squawk_syntax::ast::AstNode;
+            let raw_routines = crate::_internal::ast::visitor::AstVisitor::extract_view_routines(
+                parsed.tree().syntax(),
+            );
+            self.record_column_default_routine_deps(&table_id, &col_name, &raw_routines);
         }
     }
 

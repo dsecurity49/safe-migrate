@@ -178,6 +178,13 @@ pub(crate) enum Mutation {
         function: String,
     },
     BeginTransaction,
+    SetTransactionMode {
+        read_only: Option<bool>,
+    },
+    Discard {
+        all: bool,
+    },
+    CheckTxEnumCasts(Vec<(String, String)>),
     CommitTransaction,
     CommitAndChain,
     RollbackTransaction,

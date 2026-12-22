@@ -950,7 +950,14 @@ impl Resolver {
             StatementFact::ResetSettings { target } => {
                 mutations.push(Mutation::ResetSettings(*target))
             }
-            StatementFact::BeginTransaction => mutations.push(Mutation::BeginTransaction),
+            StatementFact::BeginTransaction { read_only } => {
+                mutations.push(Mutation::BeginTransaction);
+                if *read_only {
+                    mutations.push(Mutation::SetTransactionMode {
+                        read_only: Some(true),
+                    });
+                }
+            }
             StatementFact::CommitTransaction => mutations.push(Mutation::CommitTransaction),
             StatementFact::CommitAndChain => mutations.push(Mutation::CommitAndChain),
             StatementFact::RollbackTransaction => mutations.push(Mutation::RollbackTransaction),
@@ -965,8 +972,17 @@ impl Resolver {
             StatementFact::PrepareTransaction { .. } => {
                 mutations.push(Mutation::Opaque(OpaqueMutation::PrepareTransaction))
             }
-            StatementFact::SetTransaction => {
-                mutations.push(Mutation::Opaque(OpaqueMutation::SetTransaction))
+            StatementFact::SetTransaction { read_only } => {
+                if read_only.is_some() {
+                    mutations.push(Mutation::SetTransactionMode {
+                        read_only: *read_only,
+                    });
+                } else {
+                    mutations.push(Mutation::Opaque(OpaqueMutation::SetTransaction));
+                }
+            }
+            StatementFact::Discard { all } => {
+                mutations.push(Mutation::Discard { all: *all });
             }
             StatementFact::SetConstraints => {
                 mutations.push(Mutation::Opaque(OpaqueMutation::SetConstraints))

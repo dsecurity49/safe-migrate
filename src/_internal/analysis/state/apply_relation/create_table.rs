@@ -632,6 +632,7 @@ impl AnalysisState {
                             ))
                         }
                         DependencyKind::ColumnDefaultOnSequence { .. }
+                        | DependencyKind::ColumnDefaultOnRoutine { .. }
                             if like_source.properties.defaults =>
                         {
                             Some(DependencyEdge::new(
@@ -2772,6 +2773,19 @@ impl AnalysisState {
             // PostgreSQL creates and attaches the partition's indexes as part
             // of creating the partition, not as a separate step.
             self.ensure_partition_indexes_and_constraints(parent, &create.id);
+        }
+        for column in &create.columns {
+            if let Some(ref default_expr) = column.default {
+                let raw_routines = default_expr.extract_routine_refs();
+                if !raw_routines.is_empty() {
+                    self.snapshot_graph_full();
+                    self.record_column_default_routine_deps(
+                        &create.id,
+                        &column.name,
+                        &raw_routines,
+                    );
+                }
+            }
         }
         MutationResult::Applied
     }

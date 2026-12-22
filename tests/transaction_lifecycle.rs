@@ -1133,4 +1133,254 @@ SELECT FROM;",
             "LANGUAGE sql procedure referencing missing table should fire chain-conflict: {proc_violations:#?}"
         );
     }
+
+    #[test]
+    fn drop_function_referenced_by_column_default_conflicts_and_cascades() {
+        use safe_migrate::_internal::model::function::{FunctionState, RoutineKind};
+        use safe_migrate::_internal::model::schema::SchemaState;
+
+        // 1. Cached column default_expr_text referencing a cached function (V13 repro).
+        let mut cache = synced_cache();
+        cache.schemas.insert(
+            "billing".to_string(),
+            SchemaState {
+                name: "billing".to_string(),
+                owner: object_id("", "postgres"),
+                generation: 0,
+            },
+        );
+        let mut fn_state = FunctionState::with_inputs(
+            object_id("public", "default_fee_cents()"),
+            RoutineKind::Function,
+            vec![],
+        );
+        fn_state.return_type = "integer".to_string();
+        cache
+            .functions
+            .insert(object_id("public", "default_fee_cents()"), fn_state);
+        let mut fee_col = Column::migration_created(
+            "fee_cents".to_string(),
+            Some("integer".to_string()),
+            false,
+            None,
+        );
+        fee_col.default_expr_text = Some("public.default_fee_cents()".to_string());
+        let mut invoices = RelationState::new(
+            object_id("billing", "invoices"),
+            object_id("", "postgres"),
+            0,
+            Some(0),
+            RelationKind::Table,
+            Persistence::Permanent,
+            0,
+        );
+        invoices.columns.push(fee_col);
+        cache
+            .relations
+            .insert(object_id("billing", "invoices"), invoices);
+
+        let engine = setup_engine();
+        let mut state = AnalysisState::new(cache.clone());
+        let violations = engine
+            .analyze("DROP FUNCTION public.default_fee_cents();", &mut state)
+            .unwrap();
+        assert!(
+            violations.iter().any(|v| {
+                v.rule_id == "chain-conflict"
+                    && v.tier == ViolationTier::Tier1
+                    && v.reason.contains("default value for column fee_cents")
+            }),
+            "DROP FUNCTION referenced by cached column DEFAULT must fire Tier1 chain-conflict: {violations:#?}"
+        );
+
+        let mut cascade_state = AnalysisState::new(cache);
+        let cascade_violations = engine
+            .analyze(
+                "DROP FUNCTION public.default_fee_cents() CASCADE;",
+                &mut cascade_state,
+            )
+            .unwrap();
+        assert!(
+            !cascade_violations
+                .iter()
+                .any(|v| v.rule_id == "chain-conflict"),
+            "DROP FUNCTION ... CASCADE should succeed: {cascade_violations:#?}"
+        );
+
+        // 2. Locally created function + table default in the same chain.
+        let mut local_state = AnalysisState::new(synced_cache());
+        let local_violations = engine
+            .analyze(
+                "CREATE FUNCTION public.next_fee() RETURNS int LANGUAGE sql AS $$ SELECT 100 $$;
+                 CREATE TABLE public.orders (id int, fee int DEFAULT public.next_fee());
+                 DROP FUNCTION public.next_fee();",
+                &mut local_state,
+            )
+            .unwrap();
+        assert!(
+            local_violations.iter().any(|v| {
+                v.rule_id == "chain-conflict"
+                    && v.tier == ViolationTier::Tier1
+                    && v.reason.contains("default value for column fee")
+            }),
+            "DROP FUNCTION referenced by locally created column DEFAULT must fire Tier1 chain-conflict: {local_violations:#?}"
+        );
+    }
+
+    #[test]
+    fn same_tx_select_cast_to_new_enum_value_conflicts() {
+        let engine = setup_engine();
+        let mut state = AnalysisState::new(synced_cache());
+        let violations = engine
+            .analyze(
+                "CREATE TYPE public.order_status AS ENUM ('open', 'closed');
+                 BEGIN;
+                 ALTER TYPE public.order_status ADD VALUE 'archived';
+                 SELECT 'archived'::public.order_status;
+                 COMMIT;",
+                &mut state,
+            )
+            .unwrap();
+        assert!(
+            violations.iter().any(|v| {
+                v.rule_id == "chain-conflict"
+                    && v.tier == ViolationTier::Tier1
+                    && v.reason.contains("archived")
+            }),
+            "SELECT 'archived'::public.order_status in same tx after ADD VALUE must fire Tier1 chain-conflict: {violations:#?}"
+        );
+    }
+
+    #[test]
+    fn set_transaction_read_only_and_begin_read_only_block_writes() {
+        let engine = setup_engine();
+        let mut state = AnalysisState::new(synced_cache());
+        let violations = engine
+            .analyze(
+                "CREATE TABLE public.tiny_lookup (code text, label text);
+                 SET TRANSACTION READ ONLY;
+                 INSERT INTO public.tiny_lookup VALUES ('Z9', 'fail');",
+                &mut state,
+            )
+            .unwrap();
+        assert!(
+            violations.iter().any(|v| {
+                v.rule_id == "chain-conflict"
+                    && v.tier == ViolationTier::Tier1
+                    && v.reason.contains("read-only transaction")
+            }),
+            "INSERT after SET TRANSACTION READ ONLY must fire Tier1 chain-conflict: {violations:#?}"
+        );
+
+        let mut begin_state = AnalysisState::new(synced_cache());
+        let begin_violations = engine
+            .analyze(
+                "CREATE TABLE public.tiny_lookup (code text, label text);
+                 BEGIN READ ONLY;
+                 INSERT INTO public.tiny_lookup VALUES ('Z9', 'fail');
+                 COMMIT;",
+                &mut begin_state,
+            )
+            .unwrap();
+        assert!(
+            begin_violations.iter().any(|v| {
+                v.rule_id == "chain-conflict"
+                    && v.tier == ViolationTier::Tier1
+                    && v.reason.contains("read-only transaction")
+            }),
+            "INSERT inside BEGIN READ ONLY must fire Tier1 chain-conflict: {begin_violations:#?}"
+        );
+
+        // File-scoped SET TRANSACTION READ ONLY without BEGIN must not leak into the next file.
+        let mut chain_state = AnalysisState::new(synced_cache());
+        let chain_violations = engine
+            .analyze_chain(
+                &[
+                    (
+                        "001.sql".to_string(),
+                        "CREATE TABLE public.tiny_lookup (code text, label text); SET TRANSACTION READ ONLY;"
+                            .to_string(),
+                    ),
+                    (
+                        "002.sql".to_string(),
+                        "INSERT INTO public.tiny_lookup VALUES ('A1', 'ok');".to_string(),
+                    ),
+                ],
+                &mut chain_state,
+            )
+            .unwrap();
+        assert!(
+            !chain_violations
+                .iter()
+                .any(|v| v.rule_id == "chain-conflict"),
+            "implicit SET TRANSACTION READ ONLY must not leak to subsequent files: {chain_violations:#?}"
+        );
+
+        // ROLLBACK TO SAVEPOINT must revert SET TRANSACTION READ ONLY.
+        let mut sp_state = AnalysisState::new(synced_cache());
+        let sp_violations = engine
+            .analyze(
+                "CREATE TABLE public.tiny_lookup (code text, label text);
+                 BEGIN;
+                 SAVEPOINT sp;
+                 SET TRANSACTION READ ONLY;
+                 ROLLBACK TO SAVEPOINT sp;
+                 INSERT INTO public.tiny_lookup VALUES ('A1', 'ok');
+                 COMMIT;",
+                &mut sp_state,
+            )
+            .unwrap();
+        assert!(
+            !sp_violations.iter().any(|v| v.rule_id == "chain-conflict"),
+            "ROLLBACK TO SAVEPOINT must revert SET TRANSACTION READ ONLY: {sp_violations:#?}"
+        );
+    }
+
+    #[test]
+    fn discard_all_inside_transaction_conflicts() {
+        let engine = setup_engine();
+        let mut state = AnalysisState::new(synced_cache());
+        let violations = engine
+            .analyze("BEGIN; DISCARD ALL; COMMIT;", &mut state)
+            .unwrap();
+        assert!(
+            violations.iter().any(|v| {
+                v.rule_id == "chain-conflict"
+                    && v.tier == ViolationTier::Tier1
+                    && v.reason.contains("DISCARD ALL")
+            }),
+            "DISCARD ALL inside BEGIN..COMMIT must fire Tier1 chain-conflict: {violations:#?}"
+        );
+
+        let mut outside_state = AnalysisState::new(synced_cache());
+        let outside_violations = engine.analyze("DISCARD ALL;", &mut outside_state).unwrap();
+        assert!(
+            !outside_violations
+                .iter()
+                .any(|v| v.rule_id == "chain-conflict"),
+            "DISCARD ALL outside a transaction must not fire chain-conflict: {outside_violations:#?}"
+        );
+    }
+
+    #[test]
+    fn grant_role_with_admin_option_flags_overbroad_grant() {
+        let engine = setup_engine();
+        let mut state = AnalysisState::new(synced_cache());
+        let violations = engine
+            .analyze(
+                "CREATE ROLE billing_admin;
+                 CREATE ROLE app_user;
+                 GRANT billing_admin TO app_user WITH ADMIN OPTION;",
+                &mut state,
+            )
+            .unwrap();
+        assert!(
+            violations.iter().any(|v| {
+                v.rule_id == "overbroad-grant"
+                    && v.tier == ViolationTier::Tier2
+                    && v.reason.contains("WITH ADMIN OPTION")
+            }),
+            "GRANT role WITH ADMIN OPTION must fire Tier2 overbroad-grant: {violations:#?}"
+        );
+    }
 }
