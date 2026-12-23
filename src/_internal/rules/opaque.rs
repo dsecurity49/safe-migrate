@@ -23,6 +23,10 @@ impl Rule for OpaqueDynamicSqlRule {
         true
     }
 
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        matches!(mutation, Mutation::Opaque(_))
+    }
+
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
         // A missing baseline object is `schema-drift`'s concern, not opaque SQL.
         if matches!(

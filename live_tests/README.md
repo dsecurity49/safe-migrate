@@ -3,14 +3,14 @@
 These SQL fixtures feed three test suites:
 
 1. **`./run.sh`**: lints every fixture directory offline against the frozen
-   `live_tests/.safe-migrate.cache` (`Cache V13`).
+   `live_tests/.safe-migrate.cache` (`Cache V14`).
 2. **`scripts/live-differential`**: executes enabled fixtures from
    `differential_manifest.json` against a disposable local PostgreSQL database
    (`safe_migrate`) and verifies that safe-migrate's simulated schema state,
    catalog dependencies, and expected PostgreSQL error SQLSTATEs match live
    PostgreSQL 14–18.
 3. **`scripts/live-catalog-sync`**: seeds routines, types, publications, and a
-   disconnected subscription, then verifies their Cache V13 round-trip and
+   disconnected subscription, then verifies their Cache V14 round-trip and
    secret redaction.
 
 ## Fixture conventions

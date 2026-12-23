@@ -1,6 +1,6 @@
 # Contributing to safe-migrate
 
-Before opening an issue or PR, check [existing issues](https://github.com/dsecurity49/safe-migrate/issues). For bug reports, include minimal SQL, expected vs. actual output, safe-migrate version, PostgreSQL version (14–18), and whether a baseline cache was used.
+Before opening an issue or PR, check [existing issues](https://github.com/dsecurity49/safe-migrate/issues). For bug reports, include minimal SQL, expected vs. actual output, safe-migrate version, PostgreSQL version (14–18), and whether a schema cache was used.
 
 ## Architecture
 
@@ -24,13 +24,13 @@ SQL -> Squawk 2.72.0 AST (src/_internal/ast/visitor/)
 | `src/_internal/analysis/state/` | Applies mutations to `AnalysisState` with statement/savepoint/transaction undo (`apply.rs`, `pre_state.rs`, `snapshots.rs`, `rollback.rs`, and domain `apply_*` modules). |
 | `src/_internal/analysis/graph.rs` | Dependency graph (`ForeignKey`, `ViewDependency`, `IndexOnRelation`, `PartitionOf`, etc.) with delta rollback. |
 | `src/_internal/model/` | In-memory catalog models for relations, constraints, indexes, types, routines, roles, extensions, and replication. |
-| `src/_internal/db/cache/` | Versioned `DbCacheVersioned` baseline cache, encryption envelope, and validator (`validate.rs`). |
+| `src/_internal/db/cache/` | Versioned `DbCacheVersioned` schema cache, encryption envelope, and validator (`validate.rs`). |
 | `src/_internal/sync/` | Read-only PostgreSQL 14–18 catalog loaders and atomic cache writer. |
 | `src/_internal/rules/` | Pure safety rules, lock predictor (`locks.rs`), and registry (`registry.rs`). |
 | `src/_internal/engine/` | Statement orchestration, reversibility pairing, and pre-state footprint checks. |
-| `src/api.rs`, `src/api/` | Public Rust library API (`Config`, `Baseline`, `Outcome`). |
+| `src/api.rs`, `src/api/` | Public Rust library API (`Config`, `Baseline`, `AnalysisOutcome`). |
 
-Every source and test file starts with a `//!` doc comment describing the domain behavior it owns.
+New source and test files should start with a `//!` doc comment describing the domain behavior they own.
 
 ## Common change checklists
 
@@ -49,7 +49,7 @@ Every source and test file starts with a `//!` doc comment describing the domain
 
 ## Running tests
 
-Always pass `--locked`:
+Requires **Rust 1.99+** (edition `2024`). Always pass `--locked`:
 
 ```bash
 cargo fmt -- --check
@@ -58,9 +58,9 @@ cargo test --locked
 ```
 
 ### Offline suites (no database needed)
-- `cargo test --locked` — runs all 1,800+ unit, state, rule, CLI, API, grammar, and property tests (`#[ignore]` live tests are skipped automatically). Filter internal suites with `cargo test --locked --lib <filter>`, or run `--test api_facade` / `--test grammar_action_lists`.
-- `(cd live_tests && ./run.sh)` — runs end-to-end SQL fixtures against the frozen cache (`live_tests/.safe-migrate.cache`).
-- `sh scripts/test-action-contract`, `sh scripts/test-install-dry-run`, `scripts/fuzz` — Action contract, installer dry-run, and generated migration fuzz corpus.
+- `cargo test --locked`: runs all 1,800+ unit, state, rule, CLI, API, grammar, and property tests (`#[ignore]` live tests are skipped automatically). Filter internal suites with `cargo test --locked --lib <filter>`, or run `--test api_facade` / `--test grammar_action_lists`.
+- `(cd live_tests && ./run.sh)`: runs end-to-end SQL fixtures against the frozen schema cache (`live_tests/.safe-migrate.cache`).
+- `sh scripts/test-action-contract`, `sh scripts/test-install-dry-run`, `scripts/fuzz`: Action contract, installer dry-run, and generated migration fuzz corpus.
 
 ### Live PostgreSQL 14–18 suites (`#[ignore]`)
 Point `DATABASE_URL` at a disposable local `safe_migrate` database (never a shared or production DB):
@@ -72,6 +72,7 @@ scripts/live-catalog-sync
 scripts/live-catalog-differential
 scripts/live-auto-sync
 scripts/live-cache-encryption
+scripts/live-connected-subscription
 ```
 
 Run individual live physical oracles (lock modes, CDC SQLSTATEs, EXPLAIN DML) with `cargo test --locked --lib internal_tests::live_lock_modes -- --ignored` (or `live_cdc_oracle` / `live_dml_oracle`).
@@ -89,7 +90,7 @@ cargo run --locked -- sync --out live_tests/.safe-migrate.cache
 
 - **Verify against PostgreSQL & Squawk**: check real PostgreSQL 14–18 behavior and the pinned Squawk `2.72.0` grammar before coding.
 - **Complete undo**: every mutable field on `AnalysisState` must restore cleanly on statement undo, savepoint rollback, and transaction rollback.
-- **Domain naming**: name modules and tests for the behavior they own—never continuation suffixes (`finish.rs`, `*_more.rs`), grab-bags (`misc`, `aux`, `bug_fixes.rs`), or PR/QA/release names (`qa_*`, `pr38_*`, `*_regressions`). Enforced by `tests/test_isolation.rs`.
+- **Domain naming**: name modules and tests for the behavior they own, never continuation suffixes (`finish.rs`, `*_more.rs`), grab-bags (`misc`, `aux`, `bug_fixes.rs`), or PR/QA/release names (`qa_*`, `pr38_*`, `*_regressions`). Enforced by `tests/test_isolation.rs`.
 - **Size triggers**: review files ≥1,000 lines (tests ≥1,200) and functions ≥500 lines; split only along real domain boundaries.
 - **Comments**: 1–3 lines only for non-obvious reasoning; no banners or restating code.
 - **Commits**: one atomic commit per fix/feature with a single-line imperative subject (`feat: ...`, `fix: ...`, `docs: ...`) and no commit body. Update `CHANGELOG.md` and `docs/CONTRACT.md` for user-visible changes.

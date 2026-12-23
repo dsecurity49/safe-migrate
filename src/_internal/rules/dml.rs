@@ -222,21 +222,64 @@ fn where_is_provably_nonselective_on_target(
     }
 }
 
+fn parse_single_select_expr(raw: &str) -> Option<squawk_syntax::ast::Expr> {
+    let parsed = squawk_syntax::SourceFile::parse(&format!("SELECT {raw}"));
+    if !parsed.errors().is_empty() {
+        return None;
+    }
+    let mut stmts = parsed.tree().stmts();
+    let squawk_syntax::ast::Stmt::Select(sel) = stmts.next()? else {
+        return None;
+    };
+    if stmts.next().is_some() {
+        return None;
+    }
+    let mut targets = sel.select_clause()?.target_list()?.targets();
+    let target = targets.next()?;
+    if targets.next().is_some() {
+        return None;
+    }
+    target.expr()
+}
+
+fn decode_sql_string_literal(lit: &str) -> Option<String> {
+    let lit_node = parse_single_select_expr(lit)?.unparen().as_literal()?;
+    if !lit_node.is_string() {
+        return None;
+    }
+    lit_node.string_value()
+}
+
 fn unquote_sql_literal(lit: &str) -> String {
     let trimmed = lit.trim();
-    if let Some(inner) = trimmed
-        .strip_prefix('\'')
-        .and_then(|s| s.strip_suffix('\''))
-    {
-        inner.replace("''", "'")
-    } else {
-        trimmed.to_string()
+    if let Some(decoded) = decode_sql_string_literal(trimmed) {
+        return decoded;
     }
+    trimmed.to_string()
 }
 
 fn parse_numeric_value(raw: &str) -> Option<f64> {
     let s = unquote_sql_literal(raw);
-    s.trim().parse::<f64>().ok().filter(|v| v.is_finite())
+    let trimmed = s.trim();
+    if let Ok(v) = trimmed.parse::<f64>()
+        && v.is_finite()
+    {
+        return Some(v);
+    }
+    // Handle PG 16+ underscore/radix integer literals (`1_000`, `0x10`, `0o20`, `0b10`).
+    let expr = parse_single_select_expr(trimmed)?.unparen();
+    match expr {
+        squawk_syntax::ast::Expr::Literal(lit) => lit.integer_value_u64().map(|v| v as f64),
+        squawk_syntax::ast::Expr::PrefixExpr(pe) => {
+            let mag = pe.expr()?.unparen().as_literal()?.integer_value_u64()? as f64;
+            match pe.op()? {
+                squawk_syntax::ast::PrefixOp::Minus(_) => Some(-mag),
+                squawk_syntax::ast::PrefixOp::Plus(_) => Some(mag),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
 }
 
 fn extract_literal_text(expr: &ExprIr) -> Option<String> {
@@ -1164,6 +1207,10 @@ impl Rule for UnboundedDmlRule {
         true
     }
 
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        matches!(mutation, Mutation::Dml(_))
+    }
+
     /// Flags `UPDATE` and `DELETE` statements without a `WHERE` clause (or `FROM`/`USING` join) on non-empty tables.
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
         if context.result().is_conflict() {
@@ -1590,6 +1637,15 @@ impl Rule for UnindexedDmlScanRule {
         BASELINE_STATS_CAPABILITIES
     }
 
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        matches!(
+            mutation,
+            Mutation::Dml(dml)
+                if matches!(dml.kind, DmlKind::Update | DmlKind::Delete | DmlKind::Merge)
+                    && !dml.predicate_target_columns.is_empty()
+        )
+    }
+
     /// Flags `UPDATE`, `DELETE`, and `MERGE` statements whose `WHERE` filter columns are not covered
     /// by any usable index on a large or pre-existing table.
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
@@ -1786,12 +1842,8 @@ impl Rule for UnindexedDmlScanRule {
                     } else if op_up == "LIKE" {
                         if let (ExprIr::ColumnRef(c), ExprIr::Literal(lit)) =
                             (left.as_ref(), right.as_ref())
-                            && let Some(inner) = lit
-                                .trim()
-                                .strip_prefix('\'')
-                                .and_then(|s| s.strip_suffix('\''))
+                            && let Some(unquoted) = decode_sql_string_literal(lit.trim())
                         {
-                            let unquoted = inner.replace("''", "'");
                             if !unquoted.contains('%')
                                 && !unquoted.contains('_')
                                 && !unquoted.contains('\\')
@@ -2167,6 +2219,21 @@ impl Rule for UnindexedFkCascadeScanRule {
         DML_TOPOLOGY_CAPABILITIES
     }
 
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        matches!(
+            mutation,
+            Mutation::Dml(dml)
+                if matches!(dml.kind, DmlKind::Update | DmlKind::Delete | DmlKind::Merge)
+                    || dml.on_conflict.as_ref().is_some_and(|oc| matches!(
+                        oc.action,
+                        DmlConflictActionFact::DoUpdate {
+                            where_is_const_false: false,
+                            ..
+                        }
+                    ))
+        )
+    }
+
     /// Flags `DELETE` (and primary/unique key `UPDATE`) statements on a parent table when a referencing
     /// child table's foreign key columns lack a supporting index, forcing a sequential scan per deleted row.
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
@@ -2386,6 +2453,18 @@ impl Rule for CascadingDeleteBlastRadiusRule {
         DML_TOPOLOGY_CAPABILITIES
     }
 
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        matches!(
+            mutation,
+            Mutation::Dml(dml)
+                if dml.kind == DmlKind::Delete
+                    || dml
+                        .merge_actions
+                        .iter()
+                        .any(|a| matches!(a, DmlMergeActionFact::Delete))
+        )
+    }
+
     /// Flags `DELETE` statements on a parent table that trigger `ON DELETE CASCADE` deletions across referencing child tables.
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
         if context.result().is_conflict() {
@@ -2531,90 +2610,7 @@ impl Rule for CascadingDeleteBlastRadiusRule {
 pub(crate) struct DmlAfterAccessExclusiveLockRule;
 
 impl DmlAfterAccessExclusiveLockRule {
-    pub(crate) fn transaction_has_prior_activity_on(
-        state: &crate::_internal::analysis::state::AnalysisState,
-        table_id: &ObjectId,
-        expected_is_dml: bool,
-    ) -> bool {
-        let mut matching_ids = HashSet::from([table_id.clone()]);
-        for frame in state.local.transactions.iter().rev() {
-            for change in frame.undo_log.iter().rev() {
-                match change {
-                    StateChange::RelationRename { old_id, new_id, .. } => {
-                        if matching_ids.remove(new_id) {
-                            matching_ids.insert(old_id.clone());
-                        }
-                    }
-                    StateChange::TransactionTableActivity { id, is_dml, .. }
-                        if *is_dml == expected_is_dml && matching_ids.contains(id) =>
-                    {
-                        return true;
-                    }
-                    _ => {}
-                }
-            }
-        }
-        false
-    }
-
-    /// Returns the strongest table lock mode already acquired on `table_id`
-    /// earlier in the current transaction (following any renames).
-    pub(crate) fn strongest_prior_lock_on(
-        state: &crate::_internal::analysis::state::AnalysisState,
-        table_id: &ObjectId,
-    ) -> Option<crate::_internal::analysis::facts::LockModeFact> {
-        let mut matching_ids = HashSet::from([table_id.clone()]);
-        let mut strongest: Option<crate::_internal::analysis::facts::LockModeFact> = None;
-        for frame in state.local.transactions.iter().rev() {
-            for change in frame.undo_log.iter().rev() {
-                match change {
-                    StateChange::RelationRename { old_id, new_id, .. } => {
-                        if matching_ids.remove(new_id) {
-                            matching_ids.insert(old_id.clone());
-                        }
-                    }
-                    StateChange::TransactionTableActivity {
-                        id,
-                        is_dml: false,
-                        lock_mode: Some(mode),
-                        ..
-                    } if matching_ids.contains(id)
-                        && strongest
-                            .is_none_or(|cur| mode.severity_rank() > cur.severity_rank()) =>
-                    {
-                        strongest = Some(*mode);
-                    }
-                    _ => {}
-                }
-            }
-        }
-        strongest
-    }
-}
-
-impl Rule for DmlAfterAccessExclusiveLockRule {
-    fn id(&self) -> &'static str {
-        "dml-after-access-exclusive-lock"
-    }
-
-    fn default_tier(&self) -> ViolationTier {
-        ViolationTier::Tier1
-    }
-
-    fn recipe(&self) -> &'static str {
-        "Split schema DDL and bulk data backfills into separate transactions so AccessExclusiveLock is not held across data modifications."
-    }
-
-    fn required_capabilities(&self) -> &'static [RuleCapability] {
-        DML_TRANSACTION_CAPABILITIES
-    }
-
-    /// Flags DML statements executed inside a transaction block after an earlier statement in the same
-    /// transaction acquired an `ACCESS EXCLUSIVE` lock on a pre-existing table, prolonging the lock window.
-    fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
-        if context.result().is_conflict() {
-            return Vec::new();
-        }
+    fn extract_targets(context: &RuleContext<'_>) -> Option<(Vec<ObjectId>, bool, bool)> {
         let is_compound_validate = matches!(
             context.mutation(),
             Mutation::AlterTable(alter)
@@ -2628,7 +2624,7 @@ impl Rule for DmlAfterAccessExclusiveLockRule {
                     .contains(&alter.id)
         );
         if !context.state().in_transaction() && !is_compound_validate {
-            return Vec::new();
+            return None;
         }
 
         let mut is_validate_after_strong_lock = false;
@@ -2720,8 +2716,158 @@ impl Rule for DmlAfterAccessExclusiveLockRule {
             _ => (Vec::new(), false),
         };
         if targets.is_empty() {
+            return None;
+        }
+        Some((targets, current_is_dml, is_validate_after_strong_lock))
+    }
+    pub(crate) fn transaction_has_prior_activity_on(
+        state: &crate::_internal::analysis::state::AnalysisState,
+        table_id: &ObjectId,
+        expected_is_dml: bool,
+    ) -> bool {
+        let mut matching_ids = HashSet::from([table_id.clone()]);
+        for frame in state.local.transactions.iter().rev() {
+            for change in frame.undo_log.iter().rev() {
+                match change {
+                    StateChange::RelationRename { old_id, new_id, .. } => {
+                        if matching_ids.remove(new_id) {
+                            matching_ids.insert(old_id.clone());
+                        }
+                    }
+                    StateChange::TransactionTableActivity { id, is_dml, .. }
+                        if *is_dml == expected_is_dml && matching_ids.contains(id) =>
+                    {
+                        return true;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        false
+    }
+
+    /// Returns the strongest table lock mode already acquired on `table_id`
+    /// earlier in the current transaction (following any renames).
+    pub(crate) fn strongest_prior_lock_on(
+        state: &crate::_internal::analysis::state::AnalysisState,
+        table_id: &ObjectId,
+    ) -> Option<crate::_internal::analysis::facts::LockModeFact> {
+        let mut matching_ids = HashSet::from([table_id.clone()]);
+        let mut strongest: Option<crate::_internal::analysis::facts::LockModeFact> = None;
+        for frame in state.local.transactions.iter().rev() {
+            for change in frame.undo_log.iter().rev() {
+                match change {
+                    StateChange::RelationRename { old_id, new_id, .. } => {
+                        if matching_ids.remove(new_id) {
+                            matching_ids.insert(old_id.clone());
+                        }
+                    }
+                    StateChange::TransactionTableActivity {
+                        id,
+                        is_dml: false,
+                        lock_mode: Some(mode),
+                        ..
+                    } if matching_ids.contains(id)
+                        && strongest
+                            .is_none_or(|cur| mode.severity_rank() > cur.severity_rank()) =>
+                    {
+                        strongest = Some(*mode);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        strongest
+    }
+}
+
+impl Rule for DmlAfterAccessExclusiveLockRule {
+    fn id(&self) -> &'static str {
+        "dml-after-access-exclusive-lock"
+    }
+
+    fn default_tier(&self) -> ViolationTier {
+        ViolationTier::Tier1
+    }
+
+    fn recipe(&self) -> &'static str {
+        "Split schema DDL and bulk data backfills into separate transactions so AccessExclusiveLock is not held across data modifications."
+    }
+
+    fn required_capabilities(&self) -> &'static [RuleCapability] {
+        DML_TRANSACTION_CAPABILITIES
+    }
+
+    fn evaluates_when_unresolved(
+        &self,
+        transition: &crate::_internal::rules::TransitionRecord<'_>,
+    ) -> bool {
+        self.is_relevant_to(transition.mutation())
+    }
+
+    fn not_evaluated_cause(
+        &self,
+        context: &RuleContext<'_>,
+    ) -> Option<crate::_internal::analysis::evidence::EvidenceCode> {
+        let cause = context.result().unresolved_cause()?;
+        if !context.state().baseline_is_available() {
+            return None;
+        }
+        let (targets, current_is_dml, is_validate_after_strong_lock) =
+            Self::extract_targets(context)?;
+        let missing_scoped_target = targets.iter().any(|table_id| {
+            table_id.schema != "pg_temp"
+                && !context.pre_state().relations.contains_key(table_id)
+                && (is_validate_after_strong_lock
+                    || Self::transaction_has_prior_activity_on(
+                        context.state(),
+                        table_id,
+                        !current_is_dml,
+                    ))
+        });
+        missing_scoped_target.then_some(cause)
+    }
+
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        match mutation {
+            Mutation::Dml(_)
+            | Mutation::AlterTable(_)
+            | Mutation::DropTable(_)
+            | Mutation::Truncate(_)
+            | Mutation::Rename(_)
+            | Mutation::CreateTrigger(_)
+            | Mutation::DropTrigger(_)
+            | Mutation::RenameTrigger(_)
+            | Mutation::CreatePolicy(_)
+            | Mutation::AlterPolicy(_)
+            | Mutation::DropPolicy(_)
+            | Mutation::CreateRule(_)
+            | Mutation::AlterRule(_)
+            | Mutation::DropRule(_) => true,
+            Mutation::LockTable(l) => l.mode.blocks_writes(),
+            Mutation::Cluster(c) => c.table.is_some(),
+            Mutation::CreateIndex(c) => !c.concurrently,
+            Mutation::DropIndex(d) => !d.concurrently,
+            Mutation::Reindex {
+                concurrently: false,
+                ..
+            } => true,
+            Mutation::RefreshMaterializedView(r) => !r.concurrently,
+            _ => false,
+        }
+    }
+
+    /// Flags DML statements executed inside a transaction block after an earlier statement in the same
+    /// transaction acquired an `ACCESS EXCLUSIVE` lock on a pre-existing table, prolonging the lock window.
+    fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
+        if context.result().is_conflict() {
             return Vec::new();
         }
+        let Some((targets, current_is_dml, is_validate_after_strong_lock)) =
+            Self::extract_targets(context)
+        else {
+            return Vec::new();
+        };
 
         let tier1 = context.config().rule_tier1_threshold(self.id());
         let tier2 = context.config().rule_tier2_threshold(self.id());
@@ -2732,14 +2878,22 @@ impl Rule for DmlAfterAccessExclusiveLockRule {
             if !seen_tables.insert(table_id.clone()) {
                 continue;
             }
-            let Some(rel) = context.pre_state().relations.get(table_id) else {
-                continue;
-            };
-            if rel.generation > 0 || rel.persistence == Persistence::Temporary {
-                continue;
-            }
-            let Some(rows) = context.state().effective_estimated_rows(table_id, rel) else {
-                continue;
+            let (rows, baseline_missing) = match context.pre_state().relations.get(table_id) {
+                Some(rel) => {
+                    if rel.generation > 0 || rel.persistence == Persistence::Temporary {
+                        continue;
+                    }
+                    let Some(r) = context.state().effective_estimated_rows(table_id, rel) else {
+                        continue;
+                    };
+                    (r, false)
+                }
+                None => {
+                    if context.state().baseline_is_available() || table_id.schema == "pg_temp" {
+                        continue;
+                    }
+                    (context.config().default_rows, true)
+                }
             };
             if rows < tier2 {
                 continue;
@@ -2758,15 +2912,23 @@ impl Rule for DmlAfterAccessExclusiveLockRule {
             } else {
                 ViolationTier::Tier2
             };
+            let reason = if baseline_missing {
+                format!(
+                    "Combining strong-lock DDL and DML on table \"{table_id}\" in the same transaction holds table locks across the entire data modification{}",
+                    crate::_internal::rules::UNKNOWN_ROW_COUNT_SUFFIX
+                )
+            } else {
+                format!(
+                    "Combining strong-lock DDL and DML on table \"{table_id}\" (~{rows} rows) in the same transaction holds table locks across the entire data modification"
+                )
+            };
             violations.push(Violation {
                 source_range: None,
                 rule_id: self.id(),
                 object_kind: ObjectKind::Table,
                 object_name: table_id.to_string(),
                 tier,
-                reason: format!(
-                    "Combining strong-lock DDL and DML on table \"{table_id}\" (~{rows} rows) in the same transaction holds table locks across the entire data modification"
-                ),
+                reason,
                 recipe: self.recipe(),
                 dedup_key: None,
                 sql: None,
@@ -2794,6 +2956,17 @@ impl Rule for SleepWhileHoldingLockRule {
 
     fn required_capabilities(&self) -> &'static [RuleCapability] {
         &[RuleCapability::TransactionState]
+    }
+
+    fn evaluates_when_unresolved(
+        &self,
+        transition: &crate::_internal::rules::TransitionRecord<'_>,
+    ) -> bool {
+        self.is_relevant_to(transition.mutation())
+    }
+
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        matches!(mutation, Mutation::Sleep { .. })
     }
 
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
@@ -2944,5 +3117,39 @@ impl Rule for SleepWhileHoldingLockRule {
             }];
         }
         Vec::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decodes_extended_sql_string_literals_and_rejects_multi_target_input() {
+        assert_eq!(decode_sql_string_literal("'hello'"), Some("hello".into()));
+        assert_eq!(
+            decode_sql_string_literal("E'line1\\nline2'"),
+            Some("line1\nline2".into())
+        );
+        assert_eq!(
+            decode_sql_string_literal("$$foo'bar$$"),
+            Some("foo'bar".into())
+        );
+        assert_eq!(
+            decode_sql_string_literal("U&'d\\0061t\\+000061'"),
+            Some("data".into())
+        );
+        assert_eq!(decode_sql_string_literal("'a', 'b'"), None);
+        assert_eq!(decode_sql_string_literal("42"), None);
+    }
+
+    #[test]
+    fn parses_pg16_underscore_and_radix_numeric_literals() {
+        assert_eq!(parse_numeric_value("1_000"), Some(1000.0));
+        assert_eq!(parse_numeric_value("0x10"), Some(16.0));
+        assert_eq!(parse_numeric_value("0o20"), Some(16.0));
+        assert_eq!(parse_numeric_value("0b1010"), Some(10.0));
+        assert_eq!(parse_numeric_value("-0x10"), Some(-16.0));
+        assert_eq!(parse_numeric_value("1, 2"), None);
     }
 }

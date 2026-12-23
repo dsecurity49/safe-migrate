@@ -63,12 +63,33 @@ impl AstVisitor {
                                 .collect()
                         }),
                         row_filter: object.where_condition_clause().and_then(|where_clause| {
-                            where_clause
-                                .expr()
-                                .map(crate::_internal::analysis::expr_visitor::ExprVisitor::convert)
-                                .map(
-                                    crate::_internal::analysis::facts::PublicationRowFilter::Parsed,
+                            let has_subquery = where_clause.syntax().descendants().any(|n| {
+                                matches!(
+                                    n.kind(),
+                                    SyntaxKind::SELECT
+                                        | SyntaxKind::PAREN_SELECT
+                                        | SyntaxKind::COMPOUND_SELECT
+                                        | SyntaxKind::SELECT_INTO
+                                        | SyntaxKind::VALUES
+                                        | SyntaxKind::TABLE
                                 )
+                            });
+                            if has_subquery {
+                                Some(
+                                    crate::_internal::analysis::facts::PublicationRowFilter::Parsed(
+                                        crate::_internal::analysis::expr_ir::ExprIr::Sentinel(
+                                            "<subquery>".to_string(),
+                                        ),
+                                    ),
+                                )
+                            } else {
+                                where_clause
+                                    .expr()
+                                    .map(crate::_internal::analysis::expr_visitor::ExprVisitor::convert)
+                                    .map(
+                                        crate::_internal::analysis::facts::PublicationRowFilter::Parsed,
+                                    )
+                            }
                         }),
                     },
                 )
@@ -78,12 +99,33 @@ impl AstVisitor {
                     crate::_internal::analysis::facts::PublicationObjectFact::SchemaTables {
                         schema: Self::resolve_ast_identifier(&schema_ref),
                         row_filter: object.where_condition_clause().and_then(|where_clause| {
-                            where_clause
-                                .expr()
-                                .map(crate::_internal::analysis::expr_visitor::ExprVisitor::convert)
-                                .map(
-                                    crate::_internal::analysis::facts::PublicationRowFilter::Parsed,
+                            let has_subquery = where_clause.syntax().descendants().any(|n| {
+                                matches!(
+                                    n.kind(),
+                                    SyntaxKind::SELECT
+                                        | SyntaxKind::PAREN_SELECT
+                                        | SyntaxKind::COMPOUND_SELECT
+                                        | SyntaxKind::SELECT_INTO
+                                        | SyntaxKind::VALUES
+                                        | SyntaxKind::TABLE
                                 )
+                            });
+                            if has_subquery {
+                                Some(
+                                    crate::_internal::analysis::facts::PublicationRowFilter::Parsed(
+                                        crate::_internal::analysis::expr_ir::ExprIr::Sentinel(
+                                            "<subquery>".to_string(),
+                                        ),
+                                    ),
+                                )
+                            } else {
+                                where_clause
+                                    .expr()
+                                    .map(crate::_internal::analysis::expr_visitor::ExprVisitor::convert)
+                                    .map(
+                                        crate::_internal::analysis::facts::PublicationRowFilter::Parsed,
+                                    )
+                            }
                         }),
                     }
                 })

@@ -326,7 +326,7 @@ impl AnalysisState {
                 .trim_matches('"')
                 .to_string()
         };
-        let quote = |identifier: &str| format!("\"{}\"", identifier.replace('"', "\"\""));
+        let quote = squawk_syntax::quote::quote_ident_always;
         [
             format!("{}.{}", sequence.schema, sequence.name),
             format!("{}.{}", quote(&sequence.schema), quote(&sequence.name)),
@@ -521,6 +521,11 @@ impl AnalysisState {
         &mut self,
         create: &CreateSequenceMutation,
     ) -> MutationResult {
+        if let Some(dup) = &create.options.duplicate_option {
+            return MutationResult::conflict(format!(
+                "conflicting or redundant sequence option \"{dup}\""
+            ));
+        }
         if let Err(result) = self.ensure_creation_target(&create.id) {
             return result;
         }

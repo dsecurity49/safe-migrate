@@ -38,6 +38,7 @@ pub(crate) struct OpclassCatalogue {
 }
 
 impl OpclassCatalogue {
+    #[cfg(any(feature = "sync", test))]
     pub(crate) fn from_entries(entries: Vec<OpclassEntry>) -> Self {
         let mut catalogue = Self::default();
         for entry in entries {
@@ -47,6 +48,118 @@ impl OpclassCatalogue {
             );
         }
         catalogue
+    }
+
+    pub(crate) fn has(&self, namespace: &str, name: &str, method: &str) -> bool {
+        self.entries
+            .contains_key(&Self::key(namespace, name, method))
+    }
+
+    pub(crate) fn insert_one(&self, entry: OpclassEntry) -> Self {
+        let mut entries = self.entries.clone();
+        entries.insert(
+            Self::key(&entry.namespace, &entry.name, &entry.method),
+            entry,
+        );
+        Self { entries }
+    }
+
+    pub(crate) fn drop_one(&self, namespace: &str, name: &str, method: &str) -> Self {
+        let mut entries = self.entries.clone();
+        entries.remove(&Self::key(namespace, name, method));
+        Self { entries }
+    }
+
+    pub(crate) fn rename_one(
+        &self,
+        namespace: &str,
+        old_name: &str,
+        new_name: &str,
+        method: &str,
+    ) -> Self {
+        let mut entries = self.entries.clone();
+        if let Some(mut entry) = entries.remove(&Self::key(namespace, old_name, method)) {
+            entry.name = new_name.to_string();
+            entries.insert(Self::key(namespace, new_name, method), entry);
+        }
+        Self { entries }
+    }
+
+    pub(crate) fn move_one(
+        &self,
+        old_namespace: &str,
+        name: &str,
+        new_namespace: &str,
+        method: &str,
+    ) -> Self {
+        let mut entries = self.entries.clone();
+        if let Some(mut entry) = entries.remove(&Self::key(old_namespace, name, method)) {
+            entry.namespace = new_namespace.to_string();
+            entries.insert(Self::key(new_namespace, name, method), entry);
+        }
+        Self { entries }
+    }
+
+    pub(crate) fn has_in_family(&self, schema: &str, family_name: &str, method: &str) -> bool {
+        self.entries.values().any(|e| {
+            e.method == method && e.family.schema == schema && e.family.name == family_name
+        })
+    }
+
+    pub(crate) fn drop_by_family(&self, schema: &str, family_name: &str, method: &str) -> Self {
+        let mut entries = self.entries.clone();
+        entries.retain(|_, e| {
+            !(e.method == method && e.family.schema == schema && e.family.name == family_name)
+        });
+        Self { entries }
+    }
+
+    pub(crate) fn remap_family(
+        &self,
+        old_schema: &str,
+        old_name: &str,
+        new_schema: &str,
+        new_name: &str,
+        method: &str,
+    ) -> Self {
+        let mut entries = self.entries.clone();
+        for entry in entries.values_mut() {
+            if entry.method == method
+                && entry.family.schema == old_schema
+                && entry.family.name == old_name
+            {
+                entry.family.schema = new_schema.to_string();
+                entry.family.name = new_name.to_string();
+            }
+        }
+        Self { entries }
+    }
+
+    pub(crate) fn has_in_schema(&self, schema: &str) -> bool {
+        self.entries.values().any(|entry| entry.namespace == schema)
+    }
+
+    pub(crate) fn drop_in_schema(&self, schema: &str) -> Self {
+        let mut entries = self.entries.clone();
+        entries.retain(|_, entry| entry.namespace != schema);
+        Self { entries }
+    }
+
+    pub(crate) fn remap_schema(&self, old_schema: &str, new_schema: &str) -> Self {
+        let mut out = BTreeMap::new();
+        for mut entry in self.entries.values().cloned() {
+            if entry.namespace == old_schema {
+                entry.namespace = new_schema.to_string();
+            }
+            if entry.family.schema == old_schema {
+                entry.family.schema = new_schema.to_string();
+            }
+            out.insert(
+                Self::key(&entry.namespace, &entry.name, &entry.method),
+                entry,
+            );
+        }
+        Self { entries: out }
     }
 
     fn key(namespace: &str, name: &str, method: &str) -> String {

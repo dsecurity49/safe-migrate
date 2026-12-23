@@ -181,7 +181,7 @@ mod reversibility_tests {
 
         assert_eq!(
             irreversible_tiers(&v),
-            vec![ViolationTier::Tier1, ViolationTier::Tier1],
+            vec![ViolationTier::Tier1],
             "savepoint rollback must not turn a pre-existing column into a transaction-created one: {v:?}"
         );
     }
@@ -202,7 +202,7 @@ mod reversibility_tests {
 
         assert_eq!(
             irreversible_tiers(&v),
-            vec![ViolationTier::Tier3, ViolationTier::Tier3],
+            vec![ViolationTier::Tier3],
             "savepoint rollback restores the transaction-created provenance: {v:?}"
         );
     }
@@ -296,18 +296,27 @@ mod reversibility_tests {
         let engine = setup_engine();
         let mut state = baseline_with_columns(10, &[("customer_id", "int")]);
 
-        let v = engine
+        let in_tx = engine
             .analyze(
-                "BEGIN; ALTER TABLE t RENAME TO t2; CREATE TABLE t (id int); \
-                 ALTER TABLE t DROP COLUMN id; COMMIT;",
+                "BEGIN; ALTER TABLE t RENAME TO t2; CREATE TABLE t (id int, extra int); \
+                 ALTER TABLE t DROP COLUMN extra; COMMIT;",
                 &mut state,
             )
             .unwrap();
 
+        assert!(
+            irreversible_tiers(&in_tx).is_empty(),
+            "dropping a column on a relation created in the same uncommitted transaction destroys no pre-existing data: {in_tx:?}"
+        );
+
+        let post_commit = engine
+            .analyze("BEGIN; ALTER TABLE t DROP COLUMN id; COMMIT;", &mut state)
+            .unwrap();
+
         assert_eq!(
-            irreversible_tiers(&v),
+            irreversible_tiers(&post_commit),
             vec![ViolationTier::Tier3],
-            "a table reusing the old name must not inherit the renamed table's provenance: {v:?}"
+            "after commit, a table reusing the old name must not inherit the renamed table's Tier1 provenance: {post_commit:?}"
         );
     }
 
@@ -327,7 +336,7 @@ mod reversibility_tests {
 
         assert_eq!(
             irreversible_tiers(&v),
-            vec![ViolationTier::Tier3, ViolationTier::Tier3],
+            vec![ViolationTier::Tier3],
             "rolling back a table rename must preserve the added column's provenance: {v:?}"
         );
     }

@@ -425,6 +425,7 @@ impl Resolver {
                 });
                 ViewRoutine {
                     name: name.clone(),
+                    aggregate_only_clause: reference.aggregate_only_clause,
                     signature: signature
                         .map(|arguments| {
                             ObjectId::new(
@@ -908,10 +909,22 @@ impl Resolver {
             | AlterMaterializedViewActionFact::ClusterOn { .. }
             | AlterMaterializedViewActionFact::SetWithoutCluster
             | AlterMaterializedViewActionFact::SetStorage { .. }
-            | AlterMaterializedViewActionFact::SetCompression { .. }
-            | AlterMaterializedViewActionFact::DependsOnExtension { .. }
-            | AlterMaterializedViewActionFact::NoDependsOnExtension { .. } => {
+            | AlterMaterializedViewActionFact::SetCompression { .. } => {
                 Mutation::Opaque(OpaqueMutation::UnsupportedStatement)
+            }
+            AlterMaterializedViewActionFact::DependsOnExtension { extension_name } => {
+                Mutation::AlterMaterializedViewExtensionDependency {
+                    id: Self::resolve_relation_lookup_name(name, state),
+                    extension: extension_name.resolve(),
+                    is_no: false,
+                }
+            }
+            AlterMaterializedViewActionFact::NoDependsOnExtension { extension_name } => {
+                Mutation::AlterMaterializedViewExtensionDependency {
+                    id: Self::resolve_relation_lookup_name(name, state),
+                    extension: extension_name.resolve(),
+                    is_no: true,
+                }
             }
             AlterMaterializedViewActionFact::SetOptions { options } => Mutation::SetReloptions {
                 id: Self::resolve_relation_lookup_name(name, state),

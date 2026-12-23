@@ -496,8 +496,8 @@ fn an_aggregate_support_function_is_not_declared_missing_from_the_catalog() {
 
 #[test]
 fn a_transition_function_the_chain_dropped_is_not_a_name_in_use() {
-    // A tombstone is not a routine the aggregate can name, so the reference
-    // stays unverifiable instead of counting as resolved.
+    // A tombstone is not a routine the aggregate can name; with an authoritative
+    // routine baseline, CREATE AGGREGATE refuses the missing support function.
     let engine = setup_engine();
     let mut state = setup_state();
     engine
@@ -513,14 +513,240 @@ fn a_transition_function_the_chain_dropped_is_not_a_name_in_use() {
             &mut state,
         )
         .expect("the transition function should be dropped");
-    engine
-        .analyze(
+    assert!(
+        conflict_reason(
+            &engine,
+            &mut state,
             "CREATE AGGREGATE public.total(integer)
                      (sfunc = gone_transition, stype = integer);",
+        )
+        .contains("does not exist"),
+        "dropped transition function must be refused on authoritative routine catalog"
+    );
+}
+
+#[test]
+fn create_aggregate_validates_support_function_signatures_coercions_and_return_types() {
+    let engine = setup_engine();
+    let mut state = setup_state();
+    engine
+        .analyze(
+            "CREATE FUNCTION public.sfunc_bad_ret(integer, integer) RETURNS text
+                 LANGUAGE sql AS $$ SELECT ($1 + $2)::text $$;
+             CREATE FUNCTION public.sfunc_good(integer, integer) RETURNS integer
+                 LANGUAGE sql AS $$ SELECT $1 + $2 $$;
+             CREATE FUNCTION public.sfunc_bigint(bigint, bigint) RETURNS bigint
+                 LANGUAGE sql AS $$ SELECT $1 + $2 $$;
+             CREATE PROCEDURE public.sfunc_proc(integer, integer)
+                 LANGUAGE sql AS $$ SELECT 1 $$;
+             CREATE FUNCTION public.combine_bad(integer, integer) RETURNS text
+                 LANGUAGE sql AS $$ SELECT 'x' $$;
+             CREATE FUNCTION public.serial_bad(internal) RETURNS text
+                 LANGUAGE sql AS $$ SELECT 'x' $$;
+             CREATE FUNCTION public.msfunc_good(bigint, integer) RETURNS bigint
+                 LANGUAGE sql AS $$ SELECT $1 + $2 $$;
+             CREATE FUNCTION public.minvfunc_good(bigint, integer) RETURNS bigint
+                 LANGUAGE sql AS $$ SELECT $1 - $2 $$;
+             CREATE FUNCTION public.mfinal_bad(bigint) RETURNS text
+                 LANGUAGE sql AS $$ SELECT $1::text $$;",
             &mut state,
         )
-        .expect("the aggregate should analyze");
-    assert_eq!(state.local.confidence, Confidence::Tainted);
+        .unwrap();
+
+    // Wrong SFUNC return type -> conflict
+    assert!(
+        conflict_reason(
+            &engine,
+            &mut state,
+            "CREATE AGGREGATE public.agg_bad_ret(integer) (sfunc = sfunc_bad_ret, stype = integer);",
+        )
+        .contains("return type of sfunc"),
+        "SFUNC returning text for STYPE integer must conflict"
+    );
+
+    // Wrong SFUNC signature -> conflict
+    assert!(
+        conflict_reason(
+            &engine,
+            &mut state,
+            "CREATE AGGREGATE public.agg_bad_sig(text) (sfunc = sfunc_good, stype = integer);",
+        )
+        .contains("does not exist"),
+        "SFUNC with mismatched parameter types must conflict"
+    );
+
+    // Procedure used as SFUNC -> conflict
+    assert!(
+        conflict_reason(
+            &engine,
+            &mut state,
+            "CREATE AGGREGATE public.agg_proc(integer) (sfunc = sfunc_proc, stype = integer);",
+        )
+        .contains("is a procedure"),
+        "procedure passed as SFUNC must conflict"
+    );
+
+    // Non-binary-coercible implicit cast (integer -> bigint) in SFUNC -> rejected (PG requires IsBinaryCoercible)
+    assert!(
+        conflict_reason(
+            &engine,
+            &mut state,
+            "CREATE AGGREGATE public.agg_non_binary_coerced(integer) (sfunc = sfunc_bigint, stype = bigint);",
+        )
+        .contains("does not exist"),
+        "SFUNC requiring non-binary-coercible runtime cast (integer -> bigint) must conflict"
+    );
+
+    // Binary-coercible cast (varchar -> text) and schema-qualified SFUNC -> accepted without taint
+    engine
+        .analyze(
+            "CREATE FUNCTION public.sfunc_text(text, text) RETURNS text
+                 LANGUAGE sql AS $$ SELECT $1 || $2 $$;
+             CREATE FUNCTION public.sfunc_var(integer, VARIADIC integer[]) RETURNS integer
+                 LANGUAGE sql AS $$ SELECT $1 $$;
+             CREATE DOMAIN public.my_score AS integer;",
+            &mut state,
+        )
+        .unwrap();
+    assert_eq!(
+        conflict_reason(
+            &engine,
+            &mut state,
+            "CREATE AGGREGATE public.agg_coerced(varchar) (sfunc = public.sfunc_text, stype = text);",
+        ),
+        "",
+        "SFUNC accepting text via binary-coercible varchar -> text with qualified name must succeed"
+    );
+    assert!(
+        !state.evidence().iter().any(|record| record.code
+            == safe_migrate::_internal::analysis::evidence::EvidenceCode::UnknownObjectState),
+        "qualified support function on authoritative catalog must not taint UnknownObjectState"
+    );
+
+    // PostgreSQL lookup_agg_function does not expand VARIADIC parameters:
+    // sfunc_var(integer, VARIADIC integer[]) rejects (integer, integer) but accepts (integer[]).
+    assert!(
+        conflict_reason(
+            &engine,
+            &mut state,
+            "CREATE AGGREGATE public.agg_var(integer, integer) (sfunc = sfunc_var, stype = integer);",
+        )
+        .contains("does not exist"),
+        "VARIADIC support function must not expand across separate scalar aggregate inputs"
+    );
+    assert_eq!(
+        conflict_reason(
+            &engine,
+            &mut state,
+            "CREATE AGGREGATE public.agg_var_arr(integer[]) (sfunc = sfunc_var, stype = integer);",
+        ),
+        "",
+        "VARIADIC support function must match an aggregate taking the array parameter directly"
+    );
+
+    // Ordered-set aggregate with moving-aggregate MSTYPE -> conflict
+    assert!(
+        conflict_reason(
+            &engine,
+            &mut state,
+            "CREATE AGGREGATE public.agg_os_moving(integer ORDER BY integer) (
+                 sfunc = sfunc_good,
+                 stype = integer,
+                 mstype = bigint,
+                 msfunc = msfunc_good,
+                 minvfunc = minvfunc_good
+             );",
+        )
+        .contains("moving-aggregate mode is not supported for ordered-set aggregates"),
+        "ordered-set aggregate with MSTYPE must conflict"
+    );
+
+    // Parameter type RoutineUsesType dependency: dropping domain used only as input param must conflict
+    assert_eq!(
+        conflict_reason(
+            &engine,
+            &mut state,
+            "CREATE AGGREGATE public.agg_domain_param(public.my_score) (sfunc = sfunc_good, stype = integer);",
+        ),
+        "",
+        "aggregate taking domain over integer with integer SFUNC must succeed"
+    );
+    assert!(
+        !conflict_reason(&engine, &mut state, "DROP DOMAIN public.my_score;").is_empty(),
+        "dropping a type used as an aggregate input parameter without CASCADE must conflict"
+    );
+
+    // COMBINEFUNC wrong return type -> conflict
+    assert!(
+        conflict_reason(
+            &engine,
+            &mut state,
+            "CREATE AGGREGATE public.agg_bad_combine(integer)
+                 (sfunc = sfunc_good, stype = integer, combinefunc = combine_bad);",
+        )
+        .contains("return type of combinefunc"),
+        "COMBINEFUNC returning text for STYPE integer must conflict"
+    );
+
+    // SERIALFUNC with non-internal STYPE -> conflict
+    assert!(
+        conflict_reason(
+            &engine,
+            &mut state,
+            "CREATE AGGREGATE public.agg_bad_serial_stype(integer)
+                 (sfunc = sfunc_good, stype = integer, serialfunc = serial_bad);",
+        )
+        .contains("transition data type is internal"),
+        "SERIALFUNC with non-internal STYPE must conflict"
+    );
+
+    // SERIALFUNC with wrong return type (even when STYPE = internal) -> conflict
+    engine
+        .analyze(
+            "CREATE FUNCTION public.sfunc_internal(internal, integer) RETURNS internal
+                 LANGUAGE sql AS $$ SELECT $1 $$;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        conflict_reason(
+            &engine,
+            &mut state,
+            "CREATE AGGREGATE public.agg_bad_serial_ret(integer)
+                 (sfunc = sfunc_internal, stype = internal, serialfunc = serial_bad);",
+        )
+        .contains("return type of serialfunc"),
+        "SERIALFUNC not returning bytea must conflict"
+    );
+
+    // Moving-aggregate return type mismatch -> conflict
+    assert!(
+        conflict_reason(
+            &engine,
+            &mut state,
+            "CREATE AGGREGATE public.agg_bad_mfinal(integer) (
+                 sfunc = sfunc_good,
+                 stype = integer,
+                 msfunc = msfunc_good,
+                 minvfunc = minvfunc_good,
+                 mstype = bigint,
+                 mfinalfunc = mfinal_bad
+             );",
+        )
+        .contains("moving-aggregate return type"),
+        "MFINALFUNC returning text when regular aggregate returns integer must conflict"
+    );
+
+    // Exact dependency tracking: DROP FUNCTION sfunc_text without CASCADE is blocked by agg_coerced
+    assert!(
+        !conflict_reason(
+            &engine,
+            &mut state,
+            "DROP FUNCTION public.sfunc_text(text, text);",
+        )
+        .is_empty(),
+        "dropping a support function used by an aggregate without CASCADE must conflict"
+    );
 }
 
 #[test]
@@ -933,9 +1159,9 @@ fn create_aggregate_records_ordered_set_metadata() {
     engine
         .analyze(
             "CREATE AGGREGATE public.pctl(double precision ORDER BY double precision) (
-                    SFUNC = int8pl,
+                    SFUNC = float8pl,
                     STYPE = double precision,
-                    FINALFUNC = int8pl
+                    FINALFUNC = float8pl
                 );",
             &mut state,
         )
@@ -2267,5 +2493,79 @@ fn hydrated_sql_routine_dependencies_and_v12_0_cast_coverage_taint() {
     assert!(
         pg17_aios.iter().any(|v| v.rule_id == "chain-conflict"),
         "ANALYZE pg_catalog.pg_aios must conflict on PG 17: {pg17_aios:?}"
+    );
+}
+
+#[test]
+fn aggregate_support_function_ignores_defaults_and_resolves_polymorphic_finalfunc() {
+    let engine = setup_engine();
+    let mut state = setup_state();
+    engine
+        .analyze(
+            "CREATE FUNCTION public.sf_with_default(integer, integer, integer DEFAULT 0) RETURNS integer
+                 LANGUAGE sql AS $$ SELECT $1 + $2 + $3 $$;
+             CREATE FUNCTION public.sf_int(integer, integer) RETURNS integer
+                 LANGUAGE sql AS $$ SELECT $1 + $2 $$;
+             CREATE FUNCTION public.msf_int(integer, integer) RETURNS integer
+                 LANGUAGE sql AS $$ SELECT $1 + $2 $$;
+             CREATE FUNCTION public.minvf_int(integer, integer) RETURNS integer
+                 LANGUAGE sql AS $$ SELECT $1 - $2 $$;
+             CREATE FUNCTION public.msf_big(bigint, integer) RETURNS bigint
+                 LANGUAGE sql AS $$ SELECT $1 + $2 $$;
+             CREATE FUNCTION public.minvf_big(bigint, integer) RETURNS bigint
+                 LANGUAGE sql AS $$ SELECT $1 - $2 $$;
+             CREATE FUNCTION public.poly_fin(anyelement) RETURNS anyelement
+                 LANGUAGE sql AS $$ SELECT $1 $$;",
+            &mut state,
+        )
+        .unwrap();
+
+    // Default arguments are not expanded for aggregate support functions
+    assert!(
+        conflict_reason(
+            &engine,
+            &mut state,
+            "CREATE AGGREGATE public.agg_default_sf(integer) (sfunc = sf_with_default, stype = integer);",
+        )
+        .contains("does not exist"),
+        "SFUNC with extra DEFAULT parameter must not match aggregate signature"
+    );
+
+    // Polymorphic FINALFUNC + MFINALFUNC with matching STYPE/MSTYPE -> succeeds
+    assert_eq!(
+        conflict_reason(
+            &engine,
+            &mut state,
+            "CREATE AGGREGATE public.agg_poly_ok(integer) (
+                 sfunc = sf_int,
+                 stype = integer,
+                 finalfunc = poly_fin,
+                 msfunc = msf_int,
+                 minvfunc = minvf_int,
+                 mstype = integer,
+                 mfinalfunc = poly_fin
+             );",
+        ),
+        "",
+        "polymorphic FINALFUNC/MFINALFUNC with matching STYPE/MSTYPE must succeed"
+    );
+
+    // Polymorphic MFINALFUNC with mismatched MSTYPE (bigint vs integer) -> conflicts
+    assert!(
+        conflict_reason(
+            &engine,
+            &mut state,
+            "CREATE AGGREGATE public.agg_poly_bad_mfinal(integer) (
+                 sfunc = sf_int,
+                 stype = integer,
+                 finalfunc = poly_fin,
+                 msfunc = msf_big,
+                 minvfunc = minvf_big,
+                 mstype = bigint,
+                 mfinalfunc = poly_fin
+             );",
+        )
+        .contains("moving-aggregate return type"),
+        "polymorphic MFINALFUNC returning bigint when FINALFUNC returns integer must conflict"
     );
 }

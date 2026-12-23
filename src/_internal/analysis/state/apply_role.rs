@@ -30,6 +30,11 @@ impl AnalysisState {
 
     /// Validates and applies `CREATE ROLE`/`USER`/`GROUP`, checking initial membership clauses (`IN ROLE`, `ROLE`, `ADMIN`).
     pub(super) fn apply_create_role(&mut self, role: &CreateRoleMutation) -> MutationResult {
+        if role.connection_limit.is_some_and(|limit| limit < -1) {
+            return MutationResult::conflict(
+                "invalid connection limit: must be -1 or greater".to_string(),
+            );
+        }
         let role_id = ObjectId::new("", &role.name);
         match self.role_lookup(&role_id) {
             RoleLookup::Present => {
@@ -129,6 +134,11 @@ impl AnalysisState {
 
     /// Validates and applies `ALTER ROLE`/`USER`/`GROUP` (attributes, rename, `SET/RESET` GUC config, or group membership).
     pub(super) fn apply_alter_role(&mut self, role: &AlterRoleMutation) -> MutationResult {
+        if role.connection_limit.is_some_and(|limit| limit < -1) {
+            return MutationResult::conflict(
+                "invalid connection limit: must be -1 or greater".to_string(),
+            );
+        }
         if role.is_all_roles {
             return MutationResult::Applied;
         }
@@ -973,6 +983,104 @@ impl AnalysisState {
                     }
                 }
             }
+            ResolvedGrantTarget::Schemas(schemas) => {
+                let grantor = self.grantor_identity(grant.granted_by.as_ref());
+                if let Err(result) =
+                    self.validate_object_grantor(grant.granted_by.is_some(), grantor.as_ref())
+                {
+                    return result;
+                }
+                let privs = Self::non_table_privileges_for_target(&grant.privileges, &grant.target);
+                self.snapshot_non_table_privileges();
+                for schema in schemas {
+                    let matrix = self
+                        .local
+                        .schema_privileges
+                        .entry(schema.clone())
+                        .or_default();
+                    for grantee in &grantees {
+                        matrix.grant_from(
+                            grantee.clone(),
+                            privs.clone(),
+                            grantor.clone(),
+                            grant.with_grant_option,
+                        );
+                    }
+                }
+            }
+            ResolvedGrantTarget::Sequences(ids) => {
+                let grantor = self.grantor_identity(grant.granted_by.as_ref());
+                if let Err(result) =
+                    self.validate_object_grantor(grant.granted_by.is_some(), grantor.as_ref())
+                {
+                    return result;
+                }
+                let privs = Self::non_table_privileges_for_target(&grant.privileges, &grant.target);
+                self.snapshot_non_table_privileges();
+                for id in ids {
+                    let matrix = self
+                        .local
+                        .sequence_privileges
+                        .entry(id.clone())
+                        .or_default();
+                    for grantee in &grantees {
+                        matrix.grant_from(
+                            grantee.clone(),
+                            privs.clone(),
+                            grantor.clone(),
+                            grant.with_grant_option,
+                        );
+                    }
+                }
+            }
+            ResolvedGrantTarget::Functions(ids)
+            | ResolvedGrantTarget::Procedures(ids)
+            | ResolvedGrantTarget::Routines(ids) => {
+                let grantor = self.grantor_identity(grant.granted_by.as_ref());
+                if let Err(result) =
+                    self.validate_object_grantor(grant.granted_by.is_some(), grantor.as_ref())
+                {
+                    return result;
+                }
+                let privs = Self::non_table_privileges_for_target(&grant.privileges, &grant.target);
+                self.snapshot_non_table_privileges();
+                for id in ids {
+                    let matrix = self
+                        .local
+                        .function_privileges
+                        .entry(id.clone())
+                        .or_default();
+                    for grantee in &grantees {
+                        matrix.grant_from(
+                            grantee.clone(),
+                            privs.clone(),
+                            grantor.clone(),
+                            grant.with_grant_option,
+                        );
+                    }
+                }
+            }
+            ResolvedGrantTarget::Types(ids) | ResolvedGrantTarget::Domains(ids) => {
+                let grantor = self.grantor_identity(grant.granted_by.as_ref());
+                if let Err(result) =
+                    self.validate_object_grantor(grant.granted_by.is_some(), grantor.as_ref())
+                {
+                    return result;
+                }
+                let privs = Self::non_table_privileges_for_target(&grant.privileges, &grant.target);
+                self.snapshot_non_table_privileges();
+                for id in ids {
+                    let matrix = self.local.type_privileges.entry(id.clone()).or_default();
+                    for grantee in &grantees {
+                        matrix.grant_from(
+                            grantee.clone(),
+                            privs.clone(),
+                            grantor.clone(),
+                            grant.with_grant_option,
+                        );
+                    }
+                }
+            }
             _ => {
                 self.taint(
                     EvidenceCode::CatalogCoverageIncomplete,
@@ -981,6 +1089,49 @@ impl AnalysisState {
             }
         }
         MutationResult::Applied
+    }
+
+    fn non_table_privileges_for_target(
+        spec: &crate::_internal::analysis::facts::PrivilegeSpec,
+        target: &ResolvedGrantTarget,
+    ) -> HashSet<Privilege> {
+        use crate::_internal::analysis::facts::{PrivilegeFact, PrivilegeSpec};
+        match spec {
+            PrivilegeSpec::All => match target {
+                ResolvedGrantTarget::Schemas(_) => {
+                    [Privilege::Usage, Privilege::Create].into_iter().collect()
+                }
+                ResolvedGrantTarget::Sequences(_) => {
+                    [Privilege::Usage, Privilege::Select, Privilege::Update]
+                        .into_iter()
+                        .collect()
+                }
+                ResolvedGrantTarget::Functions(_)
+                | ResolvedGrantTarget::Procedures(_)
+                | ResolvedGrantTarget::Routines(_) => [Privilege::Execute].into_iter().collect(),
+                ResolvedGrantTarget::Types(_) | ResolvedGrantTarget::Domains(_) => {
+                    [Privilege::Usage].into_iter().collect()
+                }
+                _ => HashSet::new(),
+            },
+            PrivilegeSpec::List(list) => list
+                .iter()
+                .filter_map(|p| match p {
+                    PrivilegeFact::Select => Some(Privilege::Select),
+                    PrivilegeFact::Insert => Some(Privilege::Insert),
+                    PrivilegeFact::Update => Some(Privilege::Update),
+                    PrivilegeFact::Delete => Some(Privilege::Delete),
+                    PrivilegeFact::Truncate => Some(Privilege::Truncate),
+                    PrivilegeFact::References => Some(Privilege::References),
+                    PrivilegeFact::Trigger => Some(Privilege::Trigger),
+                    PrivilegeFact::Maintain => Some(Privilege::Maintain),
+                    PrivilegeFact::Usage => Some(Privilege::Usage),
+                    PrivilegeFact::Create => Some(Privilege::Create),
+                    PrivilegeFact::Execute => Some(Privilege::Execute),
+                    _ => None,
+                })
+                .collect(),
+        }
     }
 
     /// Record a REVOKE on the modeled objects, with the same taint-on-unknown
@@ -1438,6 +1589,116 @@ impl AnalysisState {
                     }
                 }
             }
+            ResolvedGrantTarget::Schemas(schemas) => {
+                let grantor = self.grantor_identity(revoke.granted_by.as_ref());
+                if let Err(result) =
+                    self.validate_object_grantor(revoke.granted_by.is_some(), grantor.as_ref())
+                {
+                    return result;
+                }
+                let privs =
+                    Self::non_table_privileges_for_target(&revoke.privileges, &revoke.target);
+                self.snapshot_non_table_privileges();
+                for schema in schemas {
+                    if let Some(matrix) = self.local.schema_privileges.get_mut(schema) {
+                        for revokee in &revokees {
+                            if revoke.grant_option_only {
+                                matrix.revoke_grant_option_from(revokee, &privs, grantor.as_ref());
+                            } else {
+                                matrix.revoke_from_cascade(
+                                    revokee,
+                                    &privs,
+                                    grantor.as_ref(),
+                                    revoke.cascade,
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+            ResolvedGrantTarget::Sequences(ids) => {
+                let grantor = self.grantor_identity(revoke.granted_by.as_ref());
+                if let Err(result) =
+                    self.validate_object_grantor(revoke.granted_by.is_some(), grantor.as_ref())
+                {
+                    return result;
+                }
+                let privs =
+                    Self::non_table_privileges_for_target(&revoke.privileges, &revoke.target);
+                self.snapshot_non_table_privileges();
+                for id in ids {
+                    if let Some(matrix) = self.local.sequence_privileges.get_mut(id) {
+                        for revokee in &revokees {
+                            if revoke.grant_option_only {
+                                matrix.revoke_grant_option_from(revokee, &privs, grantor.as_ref());
+                            } else {
+                                matrix.revoke_from_cascade(
+                                    revokee,
+                                    &privs,
+                                    grantor.as_ref(),
+                                    revoke.cascade,
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+            ResolvedGrantTarget::Functions(ids)
+            | ResolvedGrantTarget::Procedures(ids)
+            | ResolvedGrantTarget::Routines(ids) => {
+                let grantor = self.grantor_identity(revoke.granted_by.as_ref());
+                if let Err(result) =
+                    self.validate_object_grantor(revoke.granted_by.is_some(), grantor.as_ref())
+                {
+                    return result;
+                }
+                let privs =
+                    Self::non_table_privileges_for_target(&revoke.privileges, &revoke.target);
+                self.snapshot_non_table_privileges();
+                for id in ids {
+                    if let Some(matrix) = self.local.function_privileges.get_mut(id) {
+                        for revokee in &revokees {
+                            if revoke.grant_option_only {
+                                matrix.revoke_grant_option_from(revokee, &privs, grantor.as_ref());
+                            } else {
+                                matrix.revoke_from_cascade(
+                                    revokee,
+                                    &privs,
+                                    grantor.as_ref(),
+                                    revoke.cascade,
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+            ResolvedGrantTarget::Types(ids) | ResolvedGrantTarget::Domains(ids) => {
+                let grantor = self.grantor_identity(revoke.granted_by.as_ref());
+                if let Err(result) =
+                    self.validate_object_grantor(revoke.granted_by.is_some(), grantor.as_ref())
+                {
+                    return result;
+                }
+                let privs =
+                    Self::non_table_privileges_for_target(&revoke.privileges, &revoke.target);
+                self.snapshot_non_table_privileges();
+                for id in ids {
+                    if let Some(matrix) = self.local.type_privileges.get_mut(id) {
+                        for revokee in &revokees {
+                            if revoke.grant_option_only {
+                                matrix.revoke_grant_option_from(revokee, &privs, grantor.as_ref());
+                            } else {
+                                matrix.revoke_from_cascade(
+                                    revokee,
+                                    &privs,
+                                    grantor.as_ref(),
+                                    revoke.cascade,
+                                );
+                            }
+                        }
+                    }
+                }
+            }
             _ => {
                 self.taint(
                     EvidenceCode::CatalogCoverageIncomplete,
@@ -1608,11 +1869,41 @@ impl AnalysisState {
                     }
                 }
             }
+            ResolvedGrantTarget::ForeignDataWrappers(names) => {
+                for name in names {
+                    if !self.local.foreign_data_wrappers.contains_key(name)
+                        && self.local.foreign_data_wrappers_authoritative
+                    {
+                        return Err(MutationResult::conflict(format!(
+                            "foreign-data wrapper \"{name}\" does not exist"
+                        )));
+                    }
+                }
+            }
+            ResolvedGrantTarget::ForeignServers(names) => {
+                for name in names {
+                    if !self.local.foreign_servers.contains_key(name)
+                        && self.local.foreign_servers_authoritative
+                    {
+                        return Err(MutationResult::conflict(format!(
+                            "server \"{name}\" does not exist"
+                        )));
+                    }
+                }
+            }
+            ResolvedGrantTarget::Languages(names) => {
+                for name in names {
+                    if !self.local.languages.contains_key(name)
+                        && self.local.languages_authoritative
+                    {
+                        return Err(MutationResult::conflict(format!(
+                            "language \"{name}\" does not exist"
+                        )));
+                    }
+                }
+            }
             ResolvedGrantTarget::Databases(_)
             | ResolvedGrantTarget::Tablespaces(_)
-            | ResolvedGrantTarget::ForeignDataWrappers(_)
-            | ResolvedGrantTarget::ForeignServers(_)
-            | ResolvedGrantTarget::Languages(_)
             | ResolvedGrantTarget::LargeObjects(_)
             | ResolvedGrantTarget::Parameters(_)
             | ResolvedGrantTarget::PropertyGraphs(_) => {}

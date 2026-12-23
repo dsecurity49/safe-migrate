@@ -53,7 +53,7 @@ struct CreateTableReservations {
         crate::_internal::model::sequence::SequenceParameters,
     )>,
     primary_key_constraint_name: Option<String>,
-    unique_constraint_names: Vec<(String, Vec<String>)>,
+    unique_constraint_names: Vec<(String, Vec<String>, bool, bool)>,
     foreign_key_constraint_names: Vec<String>,
     inline_constraint_names: Vec<InlineConstraintReservation>,
     like_index_plans: Vec<LikeIndexPlan>,
@@ -248,21 +248,33 @@ impl AnalysisState {
         if self.baseline_is_available() {
             for col in &create.columns {
                 if let Some(coll) = &col.collation {
+                    let builtin_name = coll.strip_prefix("pg_catalog.").unwrap_or(coll.as_str());
                     let is_builtin = matches!(
-                        coll.as_str(),
+                        builtin_name,
                         "default" | "C" | "POSIX" | "C.UTF-8" | "ucs_basic" | "unicode"
                     );
                     if !is_builtin {
-                        let written = crate::_internal::model::index::WrittenName {
+                        let written_unqualified = crate::_internal::model::index::WrittenName {
                             schema: None,
                             name: coll.clone(),
                         };
-                        if self
+                        let resolved = self
                             .local
                             .collations
-                            .resolve(&written, &self.local.search_path)
-                            .is_none()
-                        {
+                            .resolve(&written_unqualified, &self.local.search_path)
+                            .is_some()
+                            || coll.split_once('.').is_some_and(|(sch, name)| {
+                                let written_qualified =
+                                    crate::_internal::model::index::WrittenName {
+                                        schema: Some(sch.to_string()),
+                                        name: name.to_string(),
+                                    };
+                                self.local
+                                    .collations
+                                    .resolve(&written_qualified, &self.local.search_path)
+                                    .is_some()
+                            });
+                        if !resolved {
                             return Err(MutationResult::conflict(format!(
                                 "collation '{}' does not exist",
                                 coll
@@ -285,17 +297,8 @@ impl AnalysisState {
             )?;
         }
         // ERR-13: Unknown tablespace
-        if let Some(ts) = &create.tablespace
-            && self.baseline_is_available()
-            && !ts.eq_ignore_ascii_case("pg_default")
-            && !ts.eq_ignore_ascii_case("pg_global")
-            && self.database_default_tablespace.as_deref() != Some(ts.as_str())
-            && !self.local.created_tablespaces.contains(ts)
-        {
-            return Err(MutationResult::conflict(format!(
-                "tablespace '{}' does not exist",
-                ts
-            )));
+        if let Some(ts) = &create.tablespace {
+            self.validate_tablespace(ts, false)?;
         }
         // ERR-16: Using newly added enum value in same transaction via DEFAULT
         if !self.local.tx_added_enum_values.is_empty() {
@@ -317,6 +320,9 @@ impl AnalysisState {
                 "relation '{}' already exists",
                 create.id
             )));
+        }
+        if let Some(am) = &create.access_method {
+            self.validate_access_method(am, crate::_internal::db::cache::AccessMethodKind::Table)?;
         }
         if let Some(type_id) = &create.of_type {
             match self.local.types.get(type_id) {
@@ -638,6 +644,7 @@ impl AnalysisState {
                             ))
                         }
                         DependencyKind::ColumnDefaultOnSequence { .. }
+                        | DependencyKind::ColumnDefaultOnRoutine { .. }
                             if like_source.properties.defaults =>
                         {
                             Some(DependencyEdge::new(
@@ -1070,6 +1077,11 @@ impl AnalysisState {
                 }
             }
         }
+        if column_names.len() > 1600 {
+            return Err(MutationResult::conflict(
+                "tables can have at most 1600 columns".to_string(),
+            ));
+        }
         let declared_generated_names: HashSet<&str> = create
             .columns
             .iter()
@@ -1354,6 +1366,11 @@ impl AnalysisState {
             // retaining the relation identity.  Do not turn that absence into
             // a false column conflict; key/index eligibility is checked
             // separately and remains conservative.
+            if let Some(action) = &fk.unsupported_period_action {
+                return Err(MutationResult::conflict(format!(
+                    "unsupported {action} action for foreign key constraint using PERIOD"
+                )));
+            }
             let target_columns_known =
                 !self.baseline_relation_is_known(&fk.to_table) || !target_columns.is_empty();
             if target_columns_known
@@ -1757,23 +1774,32 @@ impl AnalysisState {
                 (
                     column.unique_constraint_name.clone(),
                     vec![column.name.clone()],
+                    false,
+                    column.unique_is_deferrable,
                 )
             })
             .chain(create.table_constraints.iter().filter_map(|constraint| {
                 if let TableConstraintFact::Unique {
                     constraint_name,
                     columns,
+                    without_overlaps,
+                    is_deferrable,
                     ..
                 } = constraint
                 {
-                    Some((constraint_name.clone(), columns.clone()))
+                    Some((
+                        constraint_name.clone(),
+                        columns.clone(),
+                        *without_overlaps,
+                        *is_deferrable,
+                    ))
                 } else {
                     None
                 }
             }))
             .collect::<Vec<_>>();
         let mut unique_constraint_names = Vec::with_capacity(unique_constraints.len());
-        for (explicit_name, columns) in &unique_constraints {
+        for (explicit_name, columns, without_overlaps, is_deferrable) in &unique_constraints {
             let name = explicit_name.clone().unwrap_or_else(|| {
                 self.next_generated_relation_name_avoiding(
                     &create.id.schema,
@@ -1798,7 +1824,12 @@ impl AnalysisState {
                 )));
             }
             reserved_index_ids.insert(index_id);
-            unique_constraint_names.push((name, columns.clone()));
+            unique_constraint_names.push((
+                name,
+                columns.clone(),
+                *without_overlaps,
+                *is_deferrable,
+            ));
         }
 
         let mut foreign_key_constraint_names = Vec::with_capacity(create.foreign_keys.len());
@@ -2015,14 +2046,34 @@ impl AnalysisState {
         {
             self.validate_partition_bound_for_parent(parent_id, &create.id, bound_str)?;
         }
+        // Without authoritative absence, CREATE TABLE IF NOT EXISTS may be a no-op on a
+        // populated pre-existing table, so do not assume 0 rows or current-tx creation.
+        let locally_dropped = matches!(
+            self.local.relations.get(&create.id),
+            Some(RelationOverlay::Dropped)
+        );
+        let may_already_exist = create.if_not_exists
+            && !matches!(create.persistence, PersistenceMutation::Temporary)
+            && !locally_dropped
+            && !self.relation_absence_is_authoritative(&create.id);
+        let initial_estimated_rows = if create.as_select || may_already_exist {
+            None
+        } else {
+            Some(0)
+        };
+        let created_tx_depth = if may_already_exist {
+            0
+        } else {
+            self.local.transactions.len()
+        };
         let mut rel_state = RelationState::new(
             create.id.clone(),
             ObjectId::new("", &self.local.current_role),
             generation,
-            if create.as_select { None } else { Some(0) },
+            initial_estimated_rows,
             RelationKind::Table,
             resolved_persistence,
-            self.local.transactions.len(),
+            created_tx_depth,
         );
         if matches!(create.persistence, PersistenceMutation::Temporary) {
             self.note_temp_object_created();
@@ -2039,6 +2090,8 @@ impl AnalysisState {
             }
         });
         rel_state.of_type = create.of_type.clone();
+        rel_state.access_method = create.access_method.clone();
+        rel_state.tablespace = create.tablespace.clone();
         rel_state.columns = inherited_columns;
         rel_state.columns_complete =
             sources_complete && (!create.as_select || create.as_select_columns_known);
@@ -2427,30 +2480,48 @@ impl AnalysisState {
                     backing_index: Some(index_id.clone()),
                 },
             );
-            let columns = create
+            let (columns, pk_without_overlaps, pk_is_deferrable) = create
                 .table_constraints
                 .iter()
                 .find_map(|constraint| match constraint {
-                    TableConstraintFact::PrimaryKey { columns, .. } => Some(columns.clone()),
+                    TableConstraintFact::PrimaryKey {
+                        columns,
+                        without_overlaps,
+                        is_deferrable,
+                        ..
+                    } => Some((columns.clone(), *without_overlaps, *is_deferrable)),
                     _ => None,
                 })
                 .unwrap_or_else(|| {
-                    create
+                    let is_deferrable = create
                         .columns
                         .iter()
-                        .filter(|column| column.is_primary_key)
-                        .map(|column| column.name.clone())
-                        .collect()
+                        .any(|column| column.is_primary_key && column.primary_key_is_deferrable);
+                    (
+                        create
+                            .columns
+                            .iter()
+                            .filter(|column| column.is_primary_key)
+                            .map(|column| column.name.clone())
+                            .collect(),
+                        false,
+                        is_deferrable,
+                    )
                 });
             self.snapshot_graph();
             self.local.graph.add_edge(DependencyEdge::new(
                 index_id,
                 create.id.clone(),
-                Self::constraint_index_dependency(columns, true),
+                Self::constraint_index_dependency(
+                    columns,
+                    true,
+                    pk_without_overlaps,
+                    pk_is_deferrable,
+                ),
             ));
         }
 
-        for (name, columns) in unique_constraint_names {
+        for (name, columns, without_overlaps, is_deferrable) in unique_constraint_names {
             let index_id = ObjectId::new(&create.id.schema, &name);
             self.snapshot_constraint(&create.id, &name);
             self.local.constraints.insert(
@@ -2469,7 +2540,12 @@ impl AnalysisState {
             self.local.graph.add_edge(DependencyEdge::new(
                 index_id,
                 create.id.clone(),
-                Self::constraint_index_dependency(columns.clone(), true),
+                Self::constraint_index_dependency(
+                    columns.clone(),
+                    true,
+                    without_overlaps,
+                    is_deferrable,
+                ),
             ));
             self.local.graph.add_edge(DependencyEdge::new(
                 create.id.clone(),
@@ -2756,6 +2832,29 @@ impl AnalysisState {
             // PostgreSQL creates and attaches the partition's indexes as part
             // of creating the partition, not as a separate step.
             self.ensure_partition_indexes_and_constraints(parent, &create.id);
+        }
+        for column in &create.columns {
+            if let Some(ref default_expr) = column.default {
+                let raw_routines = default_expr.extract_routine_refs();
+                let has_nextval = Self::expression_contains_nextval(default_expr);
+                if !raw_routines.is_empty() || has_nextval {
+                    self.snapshot_graph_full();
+                    if !raw_routines.is_empty() {
+                        self.record_column_default_routine_deps(
+                            &create.id,
+                            &column.name,
+                            &raw_routines,
+                        );
+                    }
+                    if has_nextval {
+                        self.record_column_default_sequence_deps(
+                            &create.id,
+                            &column.name,
+                            default_expr,
+                        );
+                    }
+                }
+            }
         }
         MutationResult::Applied
     }

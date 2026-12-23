@@ -2770,7 +2770,7 @@
         "004_set_transaction.sql",
         "005_set_constraints.sql",
         "006_do_block_language.sql",
-        "008_set_transaction_read_only.sql",
+        "safe_016_set_transaction_read_only.sql",
         "010_do_block_with_declare.sql",
         "013_invalid_set_role_current_user.sql",
         "safe_001_create_table.sql",

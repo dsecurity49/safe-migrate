@@ -42,6 +42,15 @@ impl AnalysisState {
         &mut self,
         alter: &AlterTable,
     ) -> MutationResult {
+        self.apply_alter_table_internal(alter, false)
+    }
+
+    /// Internal `ALTER TABLE` entry point allowing `ALTER TYPE ... ATTRIBUTE` propagation onto typed tables.
+    pub(in crate::_internal::analysis::state) fn apply_alter_table_internal(
+        &mut self,
+        alter: &AlterTable,
+        allow_typed_table_structural_ddl: bool,
+    ) -> MutationResult {
         // A column rename recurses into inheritance children, so collect the
         // closure once and use the same set for validation and application.
         let recursive_rename_descendants = if !alter.only
@@ -79,27 +88,52 @@ impl AnalysisState {
                         for obj in objects {
                             if let crate::_internal::analysis::facts::PublicationObjectFact::Table {
                                 name: tbl_name,
-                                row_filter: Some(rf),
+                                columns: pub_cols,
+                                row_filter,
                                 ..
                             } = obj
                             {
                                 let pub_tid = self.resolve_relation_id(tbl_name);
                                 let resolved_pub_tid = self.local.graph.resolve_rename(&pub_tid);
-                                if targets.contains(resolved_pub_tid)
-                                    && crate::_internal::rules::replication::row_filter_columns(
-                                        rf,
-                                        &resolved_pub_tid.name,
-                                    )
-                                    .contains(column)
-                                {
-                                    return MutationResult::conflict(format!(
-                                        "cannot alter type of column \"{}\" used by publication \"{}\" WHERE clause",
-                                        column, pub_state.name
-                                    ));
+                                if targets.contains(resolved_pub_tid) {
+                                    if let Some(rf) = row_filter
+                                        && crate::_internal::rules::replication::row_filter_columns(
+                                            rf,
+                                            &resolved_pub_tid.name,
+                                        )
+                                        .contains(column)
+                                    {
+                                        return MutationResult::conflict(format!(
+                                            "cannot alter type of column \"{}\" used by publication \"{}\" WHERE clause",
+                                            column, pub_state.name
+                                        ));
+                                    }
+                                    if let Some(cols) = pub_cols
+                                        && cols.iter().any(|c| c == column)
+                                    {
+                                        return MutationResult::conflict(format!(
+                                            "cannot alter type of column \"{}\" used by publication \"{}\" column list",
+                                            column, pub_state.name
+                                        ));
+                                    }
                                 }
                             }
                         }
                     }
+                }
+                if let Some(((pub_name, _), _)) =
+                    self.local
+                        .publication_rel_columns
+                        .iter()
+                        .find(|((_, tid), cols)| {
+                            targets.contains(self.local.graph.resolve_rename(tid))
+                                && cols.contains(column)
+                        })
+                {
+                    return MutationResult::conflict(format!(
+                        "cannot alter type of column \"{}\" used by publication \"{}\" WHERE clause or column list",
+                        column, pub_name
+                    ));
                 }
             }
             let mut targets = vec![alter.id.clone()];
@@ -261,12 +295,14 @@ impl AnalysisState {
             .relations
             .get(&alter.id)
             .and_then(|overlay| match overlay {
-                RelationOverlay::Present(relation) => {
-                    Some((relation.kind.clone(), relation.partition_type.is_some()))
-                }
+                RelationOverlay::Present(relation) => Some((
+                    relation.kind.clone(),
+                    relation.partition_type.is_some(),
+                    relation.of_type.is_some(),
+                )),
                 RelationOverlay::Dropped => None,
             });
-        let Some((kind, partitioned)) = target else {
+        let Some((kind, partitioned, is_typed_table)) = target else {
             return self.unresolved(EvidenceCode::UnknownObjectState);
         };
         let partitioned_persistence = partitioned
@@ -285,6 +321,26 @@ impl AnalysisState {
                 alter.id
             ));
         }
+        if is_typed_table && !allow_typed_table_structural_ddl {
+            let typed_err = match &alter.action {
+                AlterTableActionMutation::AddColumn { .. } => {
+                    Some("cannot add column to typed table")
+                }
+                AlterTableActionMutation::DropColumn { .. } => {
+                    Some("cannot drop column from typed table")
+                }
+                AlterTableActionMutation::SetType { .. } => {
+                    Some("cannot alter column type of typed table")
+                }
+                AlterTableActionMutation::RenameColumn { .. } => {
+                    Some("cannot rename column of typed table")
+                }
+                _ => None,
+            };
+            if let Some(msg) = typed_err {
+                return MutationResult::conflict(format!("{msg} '{}'", alter.id));
+            }
+        }
         // Cluster 1: PostgreSQL rejects ADD COLUMN directly on a partition.
         if matches!(alter.action, AlterTableActionMutation::AddColumn { .. }) {
             let resolved_tbl = self.local.graph.resolve_rename(&alter.id).clone();
@@ -300,11 +356,21 @@ impl AnalysisState {
                 ));
             }
         }
-        // Note: Cache V13 does not inventory all cluster `pg_tablespace` entries (only
-        // `database_default_tablespace` and per-relation `reltablespace`), so `ALTER TABLE ...
-        // SET TABLESPACE` targeting a custom cluster tablespace (e.g. a newly provisioned NVMe
-        // tablespace with 0 tables yet) must not be rejected as a conflict; let
-        // `table-rewrite-access-method` evaluate its table-rewrite lock impact instead.
+        // Cache V14: validate SET TABLESPACE against synced pg_tablespace (when authoritative)
+        // and SET ACCESS METHOD against synced/built-in pg_am TABLE access methods.
+        if let AlterTableActionMutation::SetTablespace { tablespace } = &alter.action
+            && let Err(result) = self.validate_tablespace(tablespace, true)
+        {
+            return result;
+        }
+        if let AlterTableActionMutation::SetAccessMethod {
+            access_method: Some(am),
+        } = &alter.action
+            && let Err(result) = self
+                .validate_access_method(am, crate::_internal::db::cache::AccessMethodKind::Table)
+        {
+            return result;
+        }
         // Wave 4: ADD CONSTRAINT ... UNIQUE NULLS NOT DISTINCT requires PostgreSQL 15+
         if let AlterTableActionMutation::AddUniqueConstraint {
             nulls_not_distinct: true,
@@ -1791,6 +1857,15 @@ impl AnalysisState {
                         name, alter.id
                     )));
                 };
+                if !matches!(
+                    constraint.kind,
+                    ConstraintKind::Check | ConstraintKind::ForeignKey | ConstraintKind::NotNull
+                ) {
+                    return Some(MutationResult::conflict(format!(
+                        "constraint \"{name}\" of relation \"{}\" is not a foreign key, check, or not-null constraint",
+                        alter.id
+                    )));
+                }
                 if !constraint.enforced {
                     return Some(MutationResult::conflict(format!(
                         "cannot validate constraint \"{name}\" on relation \"{}\" because it is NOT ENFORCED",
@@ -2417,6 +2492,7 @@ impl AnalysisState {
                             | "localtimestamp"
                             | "current_user"
                             | "session_user"
+                            | "system_user"
                             | "user"
                             | "current_role"
                             | "current_catalog"
@@ -2639,6 +2715,145 @@ impl AnalysisState {
                         "partition '{}' {} parent '{}'",
                         child, action, alter.id
                     )));
+                }
+            }
+            AlterTableActionMutation::MergePartitions { sources, target } => {
+                if self.pg_version().num().is_some_and(|v| v < 190_000) {
+                    return Some(MutationResult::conflict(
+                        "MERGE PARTITIONS requires PostgreSQL 19 or later".to_string(),
+                    ));
+                }
+                if sources.len() < 2 {
+                    return Some(MutationResult::conflict(
+                        "at least two partitions are required to merge".to_string(),
+                    ));
+                }
+                let mut seen_sources = HashSet::new();
+                for src in sources {
+                    if !seen_sources.insert(src.clone()) {
+                        return Some(MutationResult::conflict(format!(
+                            "partition '{}' is specified more than once",
+                            src
+                        )));
+                    }
+                    if let Err(result) = self.ensure_relation_target(
+                        src,
+                        |kind| *kind == RelationKind::Table,
+                        format!("partition '{}' does not exist", src),
+                        format!("relation '{}' is not a leaf partition table", src),
+                    ) {
+                        return Some(result);
+                    }
+                    let is_child = self.local.graph.edges().iter().any(|edge| {
+                        self.dependency_edge_is_current(edge)
+                            && matches!(edge.kind, DependencyKind::PartitionOf)
+                            && edge.dependent == *src
+                            && edge.referenced == alter.id
+                    });
+                    if !is_child {
+                        return Some(MutationResult::conflict(format!(
+                            "relation '{}' is not a partition of '{}'",
+                            src, alter.id
+                        )));
+                    }
+                    let is_subpartitioned = matches!(
+                        self.local.relations.get(src),
+                        Some(RelationOverlay::Present(r)) if r.partition_type.is_some()
+                    ) || self.local.graph.edges().iter().any(|edge| {
+                        self.dependency_edge_is_current(edge)
+                            && matches!(edge.kind, DependencyKind::PartitionOf)
+                            && edge.referenced == *src
+                    });
+                    if is_subpartitioned {
+                        return Some(MutationResult::conflict(format!(
+                            "cannot merge partitioned table '{}': source partition must be a leaf partition",
+                            src
+                        )));
+                    }
+                }
+                let target_reuses_source = sources.iter().any(|s| s == target);
+                if !target_reuses_source {
+                    if let Err(err) = self.ensure_schema_target(&target.schema) {
+                        return Some(err);
+                    }
+                    if self.relation_namespace_is_taken(target) {
+                        return Some(MutationResult::conflict(format!(
+                            "relation '{}' already exists",
+                            target
+                        )));
+                    }
+                }
+                if let Err(err) = self.compute_merged_partition_bound(&alter.id, sources) {
+                    return Some(err);
+                }
+            }
+            AlterTableActionMutation::SplitPartition { source, targets } => {
+                if self.pg_version().num().is_some_and(|v| v < 190_000) {
+                    return Some(MutationResult::conflict(
+                        "SPLIT PARTITION requires PostgreSQL 19 or later".to_string(),
+                    ));
+                }
+                if targets.len() < 2 {
+                    return Some(MutationResult::conflict(
+                        "at least two target partitions are required to split".to_string(),
+                    ));
+                }
+                if let Err(result) = self.ensure_relation_target(
+                    source,
+                    |kind| *kind == RelationKind::Table,
+                    format!("partition '{}' does not exist", source),
+                    format!("relation '{}' is not a leaf partition table", source),
+                ) {
+                    return Some(result);
+                }
+                let is_child = self.local.graph.edges().iter().any(|edge| {
+                    self.dependency_edge_is_current(edge)
+                        && matches!(edge.kind, DependencyKind::PartitionOf)
+                        && edge.dependent == *source
+                        && edge.referenced == alter.id
+                });
+                if !is_child {
+                    return Some(MutationResult::conflict(format!(
+                        "relation '{}' is not a partition of '{}'",
+                        source, alter.id
+                    )));
+                }
+                let is_subpartitioned = matches!(
+                    self.local.relations.get(source),
+                    Some(RelationOverlay::Present(r)) if r.partition_type.is_some()
+                ) || self.local.graph.edges().iter().any(|edge| {
+                    self.dependency_edge_is_current(edge)
+                        && matches!(edge.kind, DependencyKind::PartitionOf)
+                        && edge.referenced == *source
+                });
+                if is_subpartitioned {
+                    return Some(MutationResult::conflict(format!(
+                        "cannot split partitioned table '{}': source partition must be a leaf partition",
+                        source
+                    )));
+                }
+                let mut seen_targets = HashSet::new();
+                for t in targets {
+                    if !seen_targets.insert(t.id.clone()) {
+                        return Some(MutationResult::conflict(format!(
+                            "target partition '{}' is specified more than once",
+                            t.id
+                        )));
+                    }
+                    if t.id != *source {
+                        if let Err(err) = self.ensure_schema_target(&t.id.schema) {
+                            return Some(err);
+                        }
+                        if self.relation_namespace_is_taken(&t.id) {
+                            return Some(MutationResult::conflict(format!(
+                                "relation '{}' already exists",
+                                t.id
+                            )));
+                        }
+                    }
+                }
+                if let Err(err) = self.validate_split_partition_bounds(&alter.id, source, targets) {
+                    return Some(err);
                 }
             }
             AlterTableActionMutation::InheritTable { parent }
@@ -2966,9 +3181,15 @@ impl AnalysisState {
             to_table,
             from_columns,
             to_columns,
+            unsupported_period_action,
             ..
         } = &alter.action
         {
+            if let Some(action) = unsupported_period_action {
+                return Err(MutationResult::conflict(format!(
+                    "unsupported {action} action for foreign key constraint using PERIOD"
+                )));
+            }
             if from_columns.is_empty() {
                 return Err(MutationResult::conflict(format!(
                     "foreign key on relation '{}' has no source columns",

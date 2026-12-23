@@ -230,10 +230,12 @@ impl AnalysisState {
     pub(super) fn constraint_index_dependency(
         columns: Vec<String>,
         is_unique: bool,
+        without_overlaps: bool,
+        is_deferrable: bool,
     ) -> DependencyKind {
         DependencyKind::IndexOnRelation {
             definition: IndexDefinition {
-                method: Some("btree".to_string()),
+                method: Some(if without_overlaps { "gist" } else { "btree" }.to_string()),
                 keys: index_keys(columns.clone()),
                 included: index_keys(Vec::new()),
                 expression_keys: 0,
@@ -248,7 +250,7 @@ impl AnalysisState {
             dependency_columns: columns,
             dependency_columns_known: true,
             is_concurrent: false,
-            is_immediate: true,
+            is_immediate: !is_deferrable,
             eligibility_known: true,
         }
     }

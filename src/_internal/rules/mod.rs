@@ -256,6 +256,9 @@ impl RuleCapability {
     }
 }
 
+pub(crate) const UNKNOWN_ROW_COUNT_SUFFIX: &str =
+    " (unknown row count — run `safe-migrate sync` for size-aware tiering)";
+
 pub(crate) const BASELINE_STATS_CAPABILITIES: &[RuleCapability] = &[
     RuleCapability::BaselineRelations,
     RuleCapability::RowStatistics,
@@ -334,6 +337,10 @@ pub(crate) trait Rule {
     fn id(&self) -> &'static str;
     fn default_tier(&self) -> ViolationTier;
     fn recipe(&self) -> &'static str;
+
+    /// Returns `true` when this rule can evaluate or emit a coverage gap for `mutation`.
+    /// Used to keep `not_evaluated` scoped to rules that actually apply to the statement.
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool;
 
     /// Whether this rule can still state findings when the post-state is
     /// unresolved. A rule opts in only for transitions it can answer from the

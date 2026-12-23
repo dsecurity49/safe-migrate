@@ -509,6 +509,9 @@ impl AnalysisState {
                 (create_trigger.timing_event_mask & TriggerState::MASK_INSTEAD_OF) != 0;
             let is_before = (create_trigger.timing_event_mask & TriggerState::MASK_BEFORE) != 0;
             let is_after = !is_instead_of && !is_before;
+            let has_insert = (create_trigger.timing_event_mask & TriggerState::MASK_INSERT) != 0;
+            let has_update = (create_trigger.timing_event_mask & TriggerState::MASK_UPDATE) != 0;
+            let has_delete = (create_trigger.timing_event_mask & TriggerState::MASK_DELETE) != 0;
             let has_truncate =
                 (create_trigger.timing_event_mask & TriggerState::MASK_TRUNCATE) != 0;
             let has_transition_tables =
@@ -520,12 +523,6 @@ impl AnalysisState {
                             .to_string(),
                     );
                 }
-                let has_insert =
-                    (create_trigger.timing_event_mask & TriggerState::MASK_INSERT) != 0;
-                let has_update =
-                    (create_trigger.timing_event_mask & TriggerState::MASK_UPDATE) != 0;
-                let has_delete =
-                    (create_trigger.timing_event_mask & TriggerState::MASK_DELETE) != 0;
                 let event_count = (has_insert as u8)
                     + (has_update as u8)
                     + (has_delete as u8)
@@ -587,6 +584,41 @@ impl AnalysisState {
                 if !create_trigger.when_columns.is_empty() {
                     return MutationResult::conflict(
                         "INSTEAD OF triggers cannot have WHEN conditions".to_string(),
+                    );
+                }
+            }
+            if create_trigger.is_constraint {
+                if !is_after {
+                    return MutationResult::conflict(
+                        "CONSTRAINT triggers must be AFTER".to_string(),
+                    );
+                }
+                if !create_trigger.row_level {
+                    return MutationResult::conflict(
+                        "CONSTRAINT triggers must be FOR EACH ROW".to_string(),
+                    );
+                }
+                if has_truncate {
+                    return MutationResult::conflict(
+                        "CONSTRAINT triggers cannot be TRUNCATE".to_string(),
+                    );
+                }
+            }
+            if create_trigger.when_uses_new || create_trigger.when_uses_old {
+                if !create_trigger.row_level {
+                    return MutationResult::conflict(
+                        "statement trigger's WHEN condition cannot reference column values"
+                            .to_string(),
+                    );
+                }
+                if create_trigger.when_uses_new && !(has_insert || has_update) {
+                    return MutationResult::conflict(
+                        "DELETE trigger's WHEN condition cannot reference NEW values".to_string(),
+                    );
+                }
+                if create_trigger.when_uses_old && !(has_delete || has_update) {
+                    return MutationResult::conflict(
+                        "INSERT trigger's WHEN condition cannot reference OLD values".to_string(),
                     );
                 }
             }
@@ -891,12 +923,71 @@ impl AnalysisState {
         MutationResult::Applied
     }
 
+    /// Validates an access method name (`USING <am>` / `SET ACCESS METHOD <am>`) against
+    /// synced/local `pg_am` state, checking both kind (`TABLE` vs `INDEX`) and existence.
+    pub(super) fn validate_access_method(
+        &self,
+        am: &str,
+        expected: crate::_internal::db::cache::AccessMethodKind,
+    ) -> Result<(), MutationResult> {
+        if let Some(entry) = self.local.access_methods.get(am) {
+            if entry.kind != expected {
+                let kind_label = match expected {
+                    crate::_internal::db::cache::AccessMethodKind::Table => "TABLE",
+                    crate::_internal::db::cache::AccessMethodKind::Index => "INDEX",
+                };
+                return Err(MutationResult::conflict(format!(
+                    "access method \"{am}\" is not of type {kind_label}"
+                )));
+            }
+            return Ok(());
+        }
+        if self.local.access_methods_authoritative {
+            return Err(MutationResult::conflict(format!(
+                "access method \"{am}\" does not exist"
+            )));
+        }
+        Ok(())
+    }
+
+    /// Validates a tablespace name (`TABLESPACE <ts>` / `SET TABLESPACE <ts>`) against
+    /// synced/local `pg_tablespace` state. When `require_authoritative` is true, skips the
+    /// absence check unless V14 `pg_tablespace` was synchronized.
+    pub(super) fn validate_tablespace(
+        &self,
+        ts: &str,
+        require_authoritative: bool,
+    ) -> Result<(), MutationResult> {
+        if ts.eq_ignore_ascii_case("pg_default")
+            || ts.eq_ignore_ascii_case("pg_global")
+            || self.database_default_tablespace.as_deref() == Some(ts)
+            || self.local.tablespaces.contains_key(ts)
+            || self.local.created_tablespaces.contains(ts)
+        {
+            return Ok(());
+        }
+        if self.local.tablespaces_authoritative
+            || (!require_authoritative && self.baseline_is_available())
+        {
+            return Err(MutationResult::conflict(format!(
+                "tablespace '{ts}' does not exist"
+            )));
+        }
+        Ok(())
+    }
+
     /// Validates and applies `CREATE EVENT TRIGGER`, verifying the event name (`ddl_command_start`, `ddl_command_end`,
-    /// `sql_drop`, `table_rewrite`) and that the handler function takes zero arguments and returns `event_trigger`.
+    /// `sql_drop`, `table_rewrite`, `login`) and that the handler function takes zero arguments and returns `event_trigger`.
     pub(super) fn apply_create_event_trigger(
         &mut self,
         cet: &crate::_internal::analysis::mutations::CreateEventTriggerMutation,
     ) -> MutationResult {
+        if self.local.event_triggers.contains_key(&cet.name) {
+            return MutationResult::conflict(format!(
+                "event trigger \"{}\" already exists",
+                cet.name
+            ));
+        }
         let ev = cet.event.to_ascii_lowercase();
         if !matches!(
             ev.as_str(),
@@ -938,7 +1029,20 @@ impl AnalysisState {
                 cet.function_id
             ));
         }
-        self.taint(EvidenceCode::UnmodeledState, EvidenceScope::Chain);
+        self.snapshot_event_triggers();
+        self.local.event_triggers.insert(
+            cet.name.clone(),
+            crate::_internal::db::cache::EventTriggerCache {
+                name: cet.name.clone(),
+                event: ev,
+                function_id: cet.function_id.clone(),
+                owner: self
+                    .local
+                    .current_role_known
+                    .then(|| self.local.current_role.clone()),
+                enabled: 'O',
+            },
+        );
         MutationResult::Applied
     }
 
@@ -946,21 +1050,85 @@ impl AnalysisState {
         &mut self,
         aet: &crate::_internal::analysis::mutations::AlterEventTriggerMutation,
     ) -> MutationResult {
-        if let crate::_internal::analysis::facts::AlterEventTriggerActionFact::OwnerTo(role) =
-            &aet.action
+        use crate::_internal::analysis::facts::AlterEventTriggerActionFact;
+        if let AlterEventTriggerActionFact::OwnerTo(role) = &aet.action
             && let Err(result) = self.validate_role_facts(std::slice::from_ref(role))
         {
             return result;
         }
-        self.taint(EvidenceCode::UnmodeledState, EvidenceScope::Chain);
+        if !self.local.event_triggers.contains_key(&aet.name) {
+            if self.local.event_triggers_authoritative {
+                return MutationResult::conflict(format!(
+                    "event trigger \"{}\" does not exist",
+                    aet.name
+                ));
+            }
+            return self.unresolved(EvidenceCode::UnknownObjectState);
+        }
+        if let AlterEventTriggerActionFact::RenameTo(new_name) = &aet.action
+            && new_name != &aet.name
+            && self.local.event_triggers.contains_key(new_name)
+        {
+            return MutationResult::conflict(format!(
+                "event trigger \"{new_name}\" already exists"
+            ));
+        }
+        self.snapshot_event_triggers();
+        match &aet.action {
+            AlterEventTriggerActionFact::Disable => {
+                if let Some(et) = self.local.event_triggers.get_mut(&aet.name) {
+                    et.enabled = 'D';
+                }
+            }
+            AlterEventTriggerActionFact::Enable => {
+                if let Some(et) = self.local.event_triggers.get_mut(&aet.name) {
+                    et.enabled = 'O';
+                }
+            }
+            AlterEventTriggerActionFact::EnableReplica => {
+                if let Some(et) = self.local.event_triggers.get_mut(&aet.name) {
+                    et.enabled = 'R';
+                }
+            }
+            AlterEventTriggerActionFact::EnableAlways => {
+                if let Some(et) = self.local.event_triggers.get_mut(&aet.name) {
+                    et.enabled = 'A';
+                }
+            }
+            AlterEventTriggerActionFact::OwnerTo(role) => {
+                let owner_name = self.role_fact_identity(role).map(|(name, _)| name);
+                if let Some(et) = self.local.event_triggers.get_mut(&aet.name) {
+                    et.owner = owner_name;
+                }
+            }
+            AlterEventTriggerActionFact::RenameTo(new_name) => {
+                if let Some(mut et) = self.local.event_triggers.remove(&aet.name) {
+                    et.name = new_name.clone();
+                    self.local.event_triggers.insert(new_name.clone(), et);
+                }
+            }
+        }
         MutationResult::Applied
     }
 
     pub(super) fn apply_drop_event_trigger(
         &mut self,
-        _det: &crate::_internal::analysis::mutations::DropEventTriggerMutation,
+        det: &crate::_internal::analysis::mutations::DropEventTriggerMutation,
     ) -> MutationResult {
-        self.taint(EvidenceCode::UnmodeledState, EvidenceScope::Chain);
+        if !self.local.event_triggers.contains_key(&det.name) {
+            if det.if_exists {
+                return MutationResult::NoOp;
+            }
+            if self.local.event_triggers_authoritative {
+                return MutationResult::conflict(format!(
+                    "event trigger \"{}\" does not exist",
+                    det.name
+                ));
+            }
+            return self.unresolved(EvidenceCode::UnknownObjectState);
+        }
+        self.snapshot_event_triggers();
+        self.local.event_triggers.remove(&det.name);
         MutationResult::Applied
     }
 
@@ -970,6 +1138,12 @@ impl AnalysisState {
         &mut self,
         cam: &crate::_internal::analysis::mutations::CreateAccessMethodMutation,
     ) -> MutationResult {
+        if self.local.access_methods.contains_key(&cam.name) {
+            return MutationResult::conflict(format!(
+                "access method \"{}\" already exists",
+                cam.name
+            ));
+        }
         if let Err(result) = self.ensure_routine_target(
             &cam.handler_id,
             crate::_internal::model::function::RoutineKind::Function,
@@ -992,9 +1166,15 @@ impl AnalysisState {
             .filter(|(schema, _)| schema.eq_ignore_ascii_case("pg_catalog"))
             .map(|(_, type_name)| type_name)
             .unwrap_or(return_type);
-        let expected_ret = match cam.method_type {
-            crate::_internal::analysis::facts::AccessMethodTypeFact::Table => "table_am_handler",
-            crate::_internal::analysis::facts::AccessMethodTypeFact::Index => "index_am_handler",
+        let (expected_ret, kind) = match cam.method_type {
+            crate::_internal::analysis::facts::AccessMethodTypeFact::Table => (
+                "table_am_handler",
+                crate::_internal::db::cache::AccessMethodKind::Table,
+            ),
+            crate::_internal::analysis::facts::AccessMethodTypeFact::Index => (
+                "index_am_handler",
+                crate::_internal::db::cache::AccessMethodKind::Index,
+            ),
         };
         if !return_type.is_empty()
             && !return_type.eq_ignore_ascii_case("unknown")
@@ -1005,15 +1185,132 @@ impl AnalysisState {
                 cam.handler_id, expected_ret
             ));
         }
-        self.taint(EvidenceCode::UnmodeledState, EvidenceScope::Chain);
+        self.snapshot_access_methods();
+        self.local.access_methods.insert(
+            cam.name.clone(),
+            crate::_internal::db::cache::AccessMethodCache {
+                name: cam.name.clone(),
+                kind,
+                handler: Some(cam.handler_id.clone()),
+            },
+        );
         MutationResult::Applied
+    }
+
+    pub(super) fn cascade_drop_access_method(&mut self, am_name: &str) {
+        self.snapshot_access_methods();
+        self.local.access_methods.remove(am_name);
+        let mut dependent_rels: Vec<ObjectId> = self
+            .local
+            .relations
+            .iter()
+            .filter_map(|(id, overlay)| match overlay {
+                RelationOverlay::Present(rel) if rel.access_method.as_deref() == Some(am_name) => {
+                    Some(id.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        dependent_rels.sort();
+        for rel_id in dependent_rels {
+            self.cascade_drop_relation_and_dependents(&rel_id);
+        }
+        let mut dependent_indexes: Vec<ObjectId> = self
+            .local
+            .graph
+            .edges()
+            .iter()
+            .filter_map(|edge| {
+                let DependencyKind::IndexOnRelation { definition, .. } = &edge.kind else {
+                    return None;
+                };
+                (definition.method.as_deref() == Some(am_name)
+                    && !matches!(
+                        self.local.relations.get(&edge.dependent),
+                        Some(RelationOverlay::Dropped)
+                    ))
+                .then(|| edge.dependent.clone())
+            })
+            .collect();
+        dependent_indexes.sort();
+        dependent_indexes.dedup();
+        if !dependent_indexes.is_empty() {
+            self.snapshot_graph_full();
+            for idx_id in dependent_indexes {
+                self.snapshot_relation(&idx_id);
+                self.local
+                    .relations
+                    .insert(idx_id.clone(), RelationOverlay::Dropped);
+                self.local
+                    .graph
+                    .retain_edges(|edge| edge.dependent != idx_id && edge.referenced != idx_id);
+            }
+        }
     }
 
     pub(super) fn apply_drop_access_method(
         &mut self,
-        _dam: &crate::_internal::analysis::mutations::DropAccessMethodMutation,
+        dam: &crate::_internal::analysis::mutations::DropAccessMethodMutation,
     ) -> MutationResult {
-        self.taint(EvidenceCode::UnmodeledState, EvidenceScope::Chain);
+        if matches!(
+            dam.name.as_str(),
+            "heap" | "btree" | "hash" | "gist" | "spgist" | "gin" | "brin"
+        ) {
+            return MutationResult::conflict(format!(
+                "cannot drop access method \"{}\" because it is required by the database system",
+                dam.name
+            ));
+        }
+        if !self.local.access_methods.contains_key(&dam.name) {
+            if dam.if_exists {
+                return MutationResult::NoOp;
+            }
+            if self.local.access_methods_authoritative {
+                return MutationResult::conflict(format!(
+                    "access method \"{}\" does not exist",
+                    dam.name
+                ));
+            }
+            return self.unresolved(EvidenceCode::UnknownObjectState);
+        }
+        if !dam.cascade {
+            let dependent_rel = self.local.relations.iter().find_map(|(id, overlay)| {
+                let RelationOverlay::Present(rel) = overlay else {
+                    return None;
+                };
+                rel.access_method
+                    .as_deref()
+                    .filter(|am| *am == dam.name)
+                    .map(|_| id.clone())
+            });
+            if let Some(rel_id) = dependent_rel {
+                return MutationResult::conflict(format!(
+                    "cannot drop access method \"{}\" because relation '{}' depends on it; use CASCADE",
+                    dam.name, rel_id
+                ));
+            }
+            let dependent_idx = self.local.graph.edges().iter().find_map(|edge| {
+                let DependencyKind::IndexOnRelation { definition, .. } = &edge.kind else {
+                    return None;
+                };
+                (definition.method.as_deref() == Some(dam.name.as_str())
+                    && !matches!(
+                        self.local.relations.get(&edge.dependent),
+                        Some(RelationOverlay::Dropped)
+                    ))
+                .then(|| edge.dependent.clone())
+            });
+            if let Some(idx_id) = dependent_idx {
+                return MutationResult::conflict(format!(
+                    "cannot drop access method \"{}\" because index '{}' depends on it; use CASCADE",
+                    dam.name, idx_id
+                ));
+            }
+            self.snapshot_access_methods();
+            self.local.access_methods.remove(&dam.name);
+        } else {
+            self.cascade_drop_access_method(&dam.name);
+        }
         MutationResult::Applied
     }
 
@@ -1032,13 +1329,34 @@ impl AnalysisState {
                 cts.name
             ));
         }
+        if self.local.tablespaces.contains_key(&cts.name)
+            || self.local.created_tablespaces.contains(&cts.name)
+        {
+            return MutationResult::conflict(format!("tablespace \"{}\" already exists", cts.name));
+        }
         if let Some(owner) = &cts.owner
             && let Err(result) = self.validate_role_facts(std::slice::from_ref(owner))
         {
             return result;
         }
+        self.snapshot_created_tablespaces();
+        self.snapshot_tablespaces();
         self.local.created_tablespaces.insert(cts.name.clone());
-        self.taint(EvidenceCode::UnmodeledState, EvidenceScope::Chain);
+        self.local.tablespaces.insert(
+            cts.name.clone(),
+            crate::_internal::db::cache::TablespaceCache {
+                name: cts.name.clone(),
+                owner: cts
+                    .owner
+                    .as_ref()
+                    .and_then(|r| self.role_fact_identity(r).map(|(name, _)| name))
+                    .or_else(|| {
+                        self.local
+                            .current_role_known
+                            .then(|| self.local.current_role.clone())
+                    }),
+            },
+        );
         MutationResult::Applied
     }
 
@@ -1046,22 +1364,75 @@ impl AnalysisState {
         &mut self,
         ats: &crate::_internal::analysis::mutations::AlterTablespaceMutation,
     ) -> MutationResult {
+        let present = self.local.tablespaces.contains_key(&ats.name)
+            || self.local.created_tablespaces.contains(&ats.name);
+        if !present {
+            if self.local.tablespaces_authoritative {
+                return MutationResult::conflict(format!(
+                    "tablespace \"{}\" does not exist",
+                    ats.name
+                ));
+            }
+            return self.unresolved(EvidenceCode::UnknownObjectState);
+        }
         match &ats.action {
             crate::_internal::analysis::facts::AlterTablespaceActionFact::OwnerTo(owner) => {
                 if let Err(result) = self.validate_role_facts(std::slice::from_ref(owner)) {
                     return result;
                 }
+                let owner_name = self.role_fact_identity(owner).map(|(name, _)| name);
+                self.snapshot_tablespaces();
+                if let Some(ts) = self.local.tablespaces.get_mut(&ats.name) {
+                    ts.owner = owner_name;
+                }
             }
-            crate::_internal::analysis::facts::AlterTablespaceActionFact::RenameTo(new_name)
-                if self.local.created_tablespaces.contains(&ats.name) =>
-            {
+            crate::_internal::analysis::facts::AlterTablespaceActionFact::RenameTo(new_name) => {
+                if new_name != &ats.name
+                    && (self.local.tablespaces.contains_key(new_name)
+                        || self.local.created_tablespaces.contains(new_name))
+                {
+                    return MutationResult::conflict(format!(
+                        "tablespace \"{new_name}\" already exists"
+                    ));
+                }
                 self.snapshot_created_tablespaces();
-                self.local.created_tablespaces.remove(&ats.name);
-                self.local.created_tablespaces.insert(new_name.clone());
+                self.snapshot_tablespaces();
+                if self.local.created_tablespaces.remove(&ats.name) {
+                    self.local.created_tablespaces.insert(new_name.clone());
+                }
+                if let Some(mut ts) = self.local.tablespaces.remove(&ats.name) {
+                    ts.name = new_name.clone();
+                    self.local.tablespaces.insert(new_name.clone(), ts);
+                }
+                if new_name != &ats.name {
+                    if self.database_default_tablespace.as_deref() == Some(ats.name.as_str()) {
+                        self.database_default_tablespace = Some(new_name.clone());
+                    }
+                    let matching_rels: Vec<ObjectId> = self
+                        .local
+                        .relations
+                        .iter()
+                        .filter_map(|(id, overlay)| match overlay {
+                            RelationOverlay::Present(rel)
+                                if rel.tablespace.as_deref() == Some(ats.name.as_str()) =>
+                            {
+                                Some(id.clone())
+                            }
+                            _ => None,
+                        })
+                        .collect();
+                    for rel_id in matching_rels {
+                        self.snapshot_relation(&rel_id);
+                        if let Some(RelationOverlay::Present(rel)) =
+                            self.local.relations.get_mut(&rel_id)
+                        {
+                            rel.tablespace = Some(new_name.clone());
+                        }
+                    }
+                }
             }
             _ => {}
         }
-        self.taint(EvidenceCode::UnmodeledState, EvidenceScope::Chain);
         MutationResult::Applied
     }
 
@@ -1077,8 +1448,34 @@ impl AnalysisState {
         if matches!(dts.name.as_str(), "pg_default" | "pg_global") {
             return MutationResult::conflict(format!("cannot drop tablespace \"{}\"", dts.name));
         }
+        let present = self.local.tablespaces.contains_key(&dts.name)
+            || self.local.created_tablespaces.contains(&dts.name);
+        if !present {
+            if dts.if_exists {
+                return MutationResult::NoOp;
+            }
+            if self.local.tablespaces_authoritative {
+                return MutationResult::conflict(format!(
+                    "tablespace \"{}\" does not exist",
+                    dts.name
+                ));
+            }
+            return self.unresolved(EvidenceCode::UnknownObjectState);
+        }
+        let non_empty = self.local.relations.values().any(|overlay| {
+            matches!(
+                overlay,
+                RelationOverlay::Present(rel)
+                    if rel.tablespace.as_deref() == Some(dts.name.as_str())
+            )
+        });
+        if non_empty {
+            return MutationResult::conflict(format!("tablespace \"{}\" is not empty", dts.name));
+        }
+        self.snapshot_created_tablespaces();
+        self.snapshot_tablespaces();
         self.local.created_tablespaces.remove(&dts.name);
-        self.taint(EvidenceCode::UnmodeledState, EvidenceScope::Chain);
+        self.local.tablespaces.remove(&dts.name);
         MutationResult::Applied
     }
 
@@ -1172,6 +1569,10 @@ impl AnalysisState {
                 "ALTER SYSTEM cannot run inside a transaction block".to_string(),
             );
         }
+        // Cluster-wide configuration in postgresql.auto.conf is outside the
+        // per-database schema model, so record unmodeled-state taint rather than
+        // claiming an exact state transition.
+        self.taint(EvidenceCode::UnmodeledState, EvidenceScope::Chain);
         MutationResult::Applied
     }
 }

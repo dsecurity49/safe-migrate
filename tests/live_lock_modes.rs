@@ -702,7 +702,7 @@ fn engine_lock_mode_and_table_rewrite_parity_matches_postgresql() {
     let decoded_bytes = zstd::stream::decode_all(raw.as_slice()).expect("decompress V13 cache");
     let payload = decoded_bytes
         .strip_prefix(CACHE_MAGIC)
-        .expect("synced cache must carry SMCACHE13 magic");
+        .expect("synced cache must carry SMCACHE14 magic");
     let bincode_cfg = bincode::config::standard().with_variable_int_encoding();
     let versioned: DbCacheVersioned = bincode::serde::decode_from_slice(payload, bincode_cfg)
         .expect("decode V13 cache")

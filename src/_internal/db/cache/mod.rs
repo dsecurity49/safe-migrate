@@ -238,6 +238,49 @@ pub(crate) struct DbCache {
     pub subscription_relations: std::collections::BTreeMap<String, Vec<SubscriptionRelCache>>,
     pub server_timezone_is_utc: Option<bool>,
     pub capability_bits: u64,
+    /// Cluster access methods from `pg_am`. `None` when unsynchronized.
+    pub access_methods: Option<std::collections::BTreeMap<String, AccessMethodCache>>,
+    /// Cluster tablespaces from `pg_tablespace`. `None` when unsynchronized.
+    pub tablespaces: Option<std::collections::BTreeMap<String, TablespaceCache>>,
+    /// Database event triggers from `pg_event_trigger`. `None` when unsynchronized.
+    pub event_triggers: Option<std::collections::BTreeMap<String, EventTriggerCache>>,
+    /// Default privileges from `pg_default_acl`. `None` when unsynchronized.
+    pub default_acls: Option<Vec<DefaultAclCache>>,
+    /// Non-table explicit privileges from `pg_namespace`, `pg_proc`, `pg_type`, and sequences.
+    pub schema_privileges:
+        std::collections::BTreeMap<String, crate::_internal::model::relation::PrivilegeMatrix>,
+    pub function_privileges:
+        std::collections::BTreeMap<ObjectId, crate::_internal::model::relation::PrivilegeMatrix>,
+    pub type_privileges:
+        std::collections::BTreeMap<ObjectId, crate::_internal::model::relation::PrivilegeMatrix>,
+    pub sequence_privileges:
+        std::collections::BTreeMap<ObjectId, crate::_internal::model::relation::PrivilegeMatrix>,
+    /// Foreign-data wrappers from `pg_foreign_data_wrapper`. `None` when unsynchronized.
+    pub foreign_data_wrappers: Option<std::collections::BTreeMap<String, ForeignDataWrapperCache>>,
+    /// Foreign servers from `pg_foreign_server`. `None` when unsynchronized.
+    pub foreign_servers: Option<std::collections::BTreeMap<String, ForeignServerCache>>,
+    /// User mappings `(role_or_PUBLIC, server_name)` from `pg_user_mapping` (never stores `umoptions` secrets).
+    pub user_mappings: Option<std::collections::BTreeSet<(String, String)>>,
+    /// Procedural languages from `pg_language`. `None` when unsynchronized.
+    pub languages: Option<std::collections::BTreeMap<String, LanguageCache>>,
+    /// Language transforms from `pg_transform`. `None` when unsynchronized.
+    pub transforms: Option<std::collections::BTreeMap<(ObjectId, String), TransformCache>>,
+    /// User-defined operators from `pg_operator`. `None` when unsynchronized.
+    pub operators: Option<std::collections::BTreeMap<OperatorKey, OperatorCache>>,
+    /// Operator families from `pg_opfamily`. `None` when unsynchronized.
+    pub opfamilies: Option<std::collections::BTreeMap<(String, String, String), OpfamilyCache>>,
+    /// Encoding conversions from `pg_conversion`. `None` when unsynchronized.
+    pub conversions: Option<std::collections::BTreeMap<ObjectId, ConversionCache>>,
+    /// Text search parsers from `pg_ts_parser`. `None` when unsynchronized.
+    pub ts_parsers: Option<std::collections::BTreeMap<ObjectId, TsParserCache>>,
+    /// Text search templates from `pg_ts_template`. `None` when unsynchronized.
+    pub ts_templates: Option<std::collections::BTreeMap<ObjectId, TsTemplateCache>>,
+    /// Text search dictionaries from `pg_ts_dict`. `None` when unsynchronized.
+    pub ts_dicts: Option<std::collections::BTreeMap<ObjectId, TsDictCache>>,
+    /// Text search configurations from `pg_ts_config`. `None` when unsynchronized.
+    pub ts_configs: Option<std::collections::BTreeMap<ObjectId, TsConfigCache>>,
+    /// View-to-operator dependencies from `pg_depend`. `None` when unsynchronized.
+    pub view_operator_deps: Option<std::collections::BTreeMap<ObjectId, Vec<OperatorKey>>>,
 }
 
 // Durable cache layout version.
@@ -246,12 +289,19 @@ pub(crate) struct DbCache {
 // this: bincode carries no field names, so bytes are laid out exactly as the
 // current definitions describe. The header encodes the same number, and the
 // magic must stay one digit wide or the fixed-size prefix read breaks.
-pub(crate) const CACHE_FORMAT_VERSION: u32 = 13;
+pub(crate) const CACHE_FORMAT_VERSION: u32 = 14;
 
-/// Current durable cache header. V13 consolidates all catalog metadata (casts,
-/// routine/policy/FK/CDC dependencies, capability flags, and `pg_stats`
-/// summaries) natively into `DbCache` with deterministic ordered serialization.
-pub(crate) const CACHE_MAGIC: &[u8] = b"SMCACHE13";
+/// Current durable cache header. V14 extends V13 with synced cluster objects
+/// (`pg_am`, `pg_tablespace`, `pg_event_trigger`, `pg_default_acl`) and
+/// non-table privilege matrices (schemas, routines, types, sequences).
+pub(crate) const CACHE_MAGIC: &[u8] = b"SMCACHE14";
+pub(crate) const MAX_CACHE_DECODE_BYTES: usize = 256 * 1024 * 1024;
+pub(crate) const MIN_POSTGRES_VERSION_NUM: u32 = 140_000;
+pub(crate) const MAX_POSTGRES_VERSION_NUM: u32 = 189_999;
+
+pub(crate) fn is_supported_postgres_version(version: u32) -> bool {
+    (MIN_POSTGRES_VERSION_NUM..=MAX_POSTGRES_VERSION_NUM).contains(&version)
+}
 
 // The prefix read in `api.rs` consumes a fixed number of bytes, so the magic
 // must stay the same width as the version grows. Two version digits fit.
@@ -265,6 +315,13 @@ pub(crate) const CAPABILITY_LOGICAL_SLOTS: u64 = 1 << 1;
 pub(crate) const CAPABILITY_SUB_RELS: u64 = 1 << 2;
 pub(crate) const CAPABILITY_SERVER_TIMEZONE: u64 = 1 << 3;
 pub(crate) const CAPABILITY_COLUMN_STATS: u64 = 1 << 4;
+pub(crate) const CAPABILITY_ACCESS_METHODS: u64 = 1 << 5;
+pub(crate) const CAPABILITY_TABLESPACES: u64 = 1 << 6;
+pub(crate) const CAPABILITY_EVENT_TRIGGERS: u64 = 1 << 7;
+pub(crate) const CAPABILITY_DEFAULT_ACLS: u64 = 1 << 8;
+pub(crate) const CAPABILITY_NON_TABLE_PRIVILEGES: u64 = 1 << 9;
+pub(crate) const CAPABILITY_FDW: u64 = 1 << 10;
+pub(crate) const CAPABILITY_EXTENSIBILITY: u64 = 1 << 11;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) enum DbCacheVersioned {
@@ -288,14 +345,15 @@ pub(crate) enum DbCacheVersioned {
     V12_3,
     V12_4,
     V12_5,
-    V13(Box<DbCache>),
+    V13,
+    V14(Box<DbCache>),
 }
 
 impl DbCacheVersioned {
     /// The variant this build writes. Naming it in one place keeps a format
     /// bump from silently leaving a writer or a fixture on a stale layout.
     pub(crate) fn current(cache: DbCache) -> Self {
-        DbCacheVersioned::V13(Box::new(cache))
+        DbCacheVersioned::V14(Box::new(cache))
     }
 
     /// Returns the numeric schema-cache format version tag for this serialized payload.
@@ -318,7 +376,8 @@ impl DbCacheVersioned {
             | DbCacheVersioned::V12_3
             | DbCacheVersioned::V12_4
             | DbCacheVersioned::V12_5 => 12,
-            DbCacheVersioned::V13(_) => 13,
+            DbCacheVersioned::V13 => 13,
+            DbCacheVersioned::V14(_) => 14,
         }
     }
 
@@ -352,11 +411,12 @@ impl DbCacheVersioned {
             | DbCacheVersioned::V12_2
             | DbCacheVersioned::V12_3
             | DbCacheVersioned::V12_4
-            | DbCacheVersioned::V12_5 => Err(
+            | DbCacheVersioned::V12_5
+            | DbCacheVersioned::V13 => Err(
                 "This cache format is unsupported. Run `safe-migrate sync` to rebuild it."
                     .to_string(),
             ),
-            DbCacheVersioned::V13(c) => {
+            DbCacheVersioned::V14(c) => {
                 c.validate_semantics()?;
                 Ok(*c)
             }
@@ -418,6 +478,27 @@ impl DbCache {
             subscription_relations: std::collections::BTreeMap::new(),
             server_timezone_is_utc: None,
             capability_bits: 0,
+            access_methods: None,
+            tablespaces: None,
+            event_triggers: None,
+            default_acls: None,
+            schema_privileges: std::collections::BTreeMap::new(),
+            function_privileges: std::collections::BTreeMap::new(),
+            type_privileges: std::collections::BTreeMap::new(),
+            sequence_privileges: std::collections::BTreeMap::new(),
+            foreign_data_wrappers: None,
+            foreign_servers: None,
+            user_mappings: None,
+            languages: None,
+            transforms: None,
+            operators: None,
+            opfamilies: None,
+            conversions: None,
+            ts_parsers: None,
+            ts_templates: None,
+            ts_dicts: None,
+            ts_configs: None,
+            view_operator_deps: None,
         }
     }
 

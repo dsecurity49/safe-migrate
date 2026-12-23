@@ -6,7 +6,7 @@ fn test_begin_transaction() {
     let facts = parse_and_extract_statement(sql);
     assert!(facts.is_some());
     match facts.unwrap() {
-        StatementFact::BeginTransaction => {}
+        StatementFact::BeginTransaction { read_only: _ } => {}
         _ => panic!("Expected BeginTransaction fact"),
     }
 }

@@ -115,7 +115,7 @@ fi
 [ "${#dirs[@]}" -gt 0 ] || { echo "No rule directories found" >&2; exit 1; }
 
 # Fast path: when running the full cached corpus without single-dir/file filters,
-# run the in-process Rust fixture runner (loads V13 cache once) plus a CLI JSON schema check.
+# run the in-process Rust fixture runner (loads V14 cache once) plus a CLI JSON schema check.
 if [ "$OFFLINE" -eq 0 ] && [ -z "$TARGET_DIR" ] && [ -z "$TARGET_FILE" ] && command -v cargo >/dev/null 2>&1; then
     echo "Starting fast in-process fixture runner..."
     (cd "${SCRIPT_DIR}/.." && cargo test --locked --lib offline_fixture_runner -- --nocapture) || exit 1

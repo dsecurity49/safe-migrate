@@ -114,13 +114,382 @@ impl DbCache {
         Ok(())
     }
 
+    fn validate_cluster_objects_and_non_table_privileges(&self) -> Result<(), String> {
+        if let Some(access_methods) = &self.access_methods {
+            if (self.capability_bits & CAPABILITY_ACCESS_METHODS) == 0 {
+                return Err(
+                    "access_methods populated without CAPABILITY_ACCESS_METHODS bit".to_string(),
+                );
+            }
+            for (key, entry) in access_methods {
+                if key.is_empty() || entry.name != *key {
+                    return Err(format!(
+                        "access_methods entry '{}' has empty or mismatched name '{}'",
+                        key, entry.name
+                    ));
+                }
+            }
+        }
+        if let Some(tablespaces) = &self.tablespaces {
+            if (self.capability_bits & CAPABILITY_TABLESPACES) == 0 {
+                return Err("tablespaces populated without CAPABILITY_TABLESPACES bit".to_string());
+            }
+            for (key, entry) in tablespaces {
+                if key.is_empty() || entry.name != *key {
+                    return Err(format!(
+                        "tablespaces entry '{}' has empty or mismatched name '{}'",
+                        key, entry.name
+                    ));
+                }
+            }
+        }
+        if let Some(event_triggers) = &self.event_triggers {
+            if (self.capability_bits & CAPABILITY_EVENT_TRIGGERS) == 0 {
+                return Err(
+                    "event_triggers populated without CAPABILITY_EVENT_TRIGGERS bit".to_string(),
+                );
+            }
+            for (key, entry) in event_triggers {
+                if key.is_empty() || entry.name != *key {
+                    return Err(format!(
+                        "event_triggers entry '{}' has empty or mismatched name '{}'",
+                        key, entry.name
+                    ));
+                }
+                if entry.event.is_empty() || entry.function_id.name.is_empty() {
+                    return Err(format!(
+                        "event_triggers entry '{}' has empty event or handler identity",
+                        key
+                    ));
+                }
+                if !matches!(entry.enabled, 'O' | 'D' | 'R' | 'A') {
+                    return Err(format!(
+                        "event_triggers entry '{}' has invalid enabled mode '{}'",
+                        key, entry.enabled
+                    ));
+                }
+            }
+        }
+        if let Some(default_acls) = &self.default_acls {
+            if (self.capability_bits & CAPABILITY_DEFAULT_ACLS) == 0 {
+                return Err(
+                    "default_acls populated without CAPABILITY_DEFAULT_ACLS bit".to_string()
+                );
+            }
+            for entry in default_acls {
+                if entry.role.is_empty()
+                    || entry.grantee.is_empty()
+                    || entry.grantor.is_empty()
+                    || entry.privilege.is_empty()
+                {
+                    return Err(
+                        "default_acls contains an entry with empty identity or privilege"
+                            .to_string(),
+                    );
+                }
+                if !matches!(entry.objtype, 'r' | 'S' | 'f' | 'T' | 'n' | 'L') {
+                    return Err(format!(
+                        "default_acls entry has invalid objtype '{}'",
+                        entry.objtype
+                    ));
+                }
+            }
+        }
+        let has_non_table_privs = !self.schema_privileges.is_empty()
+            || !self.function_privileges.is_empty()
+            || !self.type_privileges.is_empty()
+            || !self.sequence_privileges.is_empty();
+        if has_non_table_privs && (self.capability_bits & CAPABILITY_NON_TABLE_PRIVILEGES) == 0 {
+            return Err(
+                "non-table privileges populated without CAPABILITY_NON_TABLE_PRIVILEGES bit"
+                    .to_string(),
+            );
+        }
+        if self.schema_privileges.keys().any(String::is_empty)
+            || self.function_privileges.keys().any(|id| id.name.is_empty())
+            || self.type_privileges.keys().any(|id| id.name.is_empty())
+            || self.sequence_privileges.keys().any(|id| id.name.is_empty())
+        {
+            return Err("non-table privileges contain an empty object key".to_string());
+        }
+        if (self.foreign_data_wrappers.is_some()
+            || self.foreign_servers.is_some()
+            || self.user_mappings.is_some())
+            && (self.capability_bits & CAPABILITY_FDW) == 0
+        {
+            return Err("FDW catalog fields populated without CAPABILITY_FDW bit".to_string());
+        }
+        if (self.languages.is_some()
+            || self.transforms.is_some()
+            || self.operators.is_some()
+            || self.opfamilies.is_some()
+            || self.conversions.is_some()
+            || self.ts_parsers.is_some()
+            || self.ts_templates.is_some()
+            || self.ts_dicts.is_some()
+            || self.ts_configs.is_some()
+            || self.view_operator_deps.is_some())
+            && (self.capability_bits & CAPABILITY_EXTENSIBILITY) == 0
+        {
+            return Err(
+                "extensibility catalog fields populated without CAPABILITY_EXTENSIBILITY bit"
+                    .to_string(),
+            );
+        }
+        if let Some(langs) = &self.languages {
+            for (key, entry) in langs {
+                if key.is_empty() || entry.name != *key {
+                    return Err(format!(
+                        "languages entry '{}' has empty or mismatched name",
+                        key
+                    ));
+                }
+            }
+        }
+        if let Some(transforms) = &self.transforms {
+            for ((type_id, lang), entry) in transforms {
+                if type_id.name.is_empty()
+                    || lang.is_empty()
+                    || entry.type_id != *type_id
+                    || entry.language != *lang
+                {
+                    return Err(format!(
+                        "transforms entry ({}, {}) is malformed",
+                        type_id, lang
+                    ));
+                }
+                if let Some(langs) = &self.languages
+                    && !langs.contains_key(lang)
+                {
+                    return Err(format!(
+                        "transform for {} references missing language '{}'",
+                        type_id, lang
+                    ));
+                }
+            }
+        }
+        if let Some(ops) = &self.operators {
+            for ((schema, name, left, right), entry) in ops {
+                if schema.is_empty()
+                    || name.is_empty()
+                    || entry.schema != *schema
+                    || entry.name != *name
+                    || entry.left_type != *left
+                    || entry.right_type != *right
+                {
+                    return Err(format!(
+                        "operators entry '{}.{}' is malformed",
+                        schema, name
+                    ));
+                }
+            }
+        }
+        if let Some(opfs) = &self.opfamilies {
+            for ((schema, name, method), entry) in opfs {
+                if schema.is_empty()
+                    || name.is_empty()
+                    || method.is_empty()
+                    || entry.schema != *schema
+                    || entry.name != *name
+                    || entry.method != *method
+                {
+                    return Err(format!(
+                        "opfamilies entry '{}.{}' ({}) is malformed",
+                        schema, name, method
+                    ));
+                }
+            }
+        }
+        if let Some(convs) = &self.conversions {
+            for (id, entry) in convs {
+                if id.schema.is_empty()
+                    || id.name.is_empty()
+                    || entry.schema != id.schema
+                    || entry.name != id.name
+                {
+                    return Err(format!("conversions entry '{}' is malformed", id));
+                }
+            }
+        }
+        if let Some(parsers) = &self.ts_parsers {
+            for (id, entry) in parsers {
+                if id.schema.is_empty()
+                    || id.name.is_empty()
+                    || entry.schema != id.schema
+                    || entry.name != id.name
+                {
+                    return Err(format!("ts_parsers entry '{}' is malformed", id));
+                }
+            }
+        }
+        if let Some(tmpls) = &self.ts_templates {
+            for (id, entry) in tmpls {
+                if id.schema.is_empty()
+                    || id.name.is_empty()
+                    || entry.schema != id.schema
+                    || entry.name != id.name
+                {
+                    return Err(format!("ts_templates entry '{}' is malformed", id));
+                }
+            }
+        }
+        if let Some(dicts) = &self.ts_dicts {
+            for (id, entry) in dicts {
+                if id.schema.is_empty()
+                    || id.name.is_empty()
+                    || entry.name != id.name
+                    || entry.schema != id.schema
+                {
+                    return Err(format!("ts_dicts entry '{}' is malformed", id));
+                }
+                if let Some(tmpls) = &self.ts_templates
+                    && !tmpls.contains_key(&entry.template)
+                {
+                    return Err(format!(
+                        "text search dictionary '{}' references missing template '{}'",
+                        id, entry.template
+                    ));
+                }
+            }
+        }
+        if let Some(cfgs) = &self.ts_configs {
+            for (id, entry) in cfgs {
+                if id.schema.is_empty()
+                    || id.name.is_empty()
+                    || entry.name != id.name
+                    || entry.schema != id.schema
+                {
+                    return Err(format!("ts_configs entry '{}' is malformed", id));
+                }
+                if let Some(parsers) = &self.ts_parsers
+                    && !parsers.contains_key(&entry.parser)
+                {
+                    return Err(format!(
+                        "text search configuration '{}' references missing parser '{}'",
+                        id, entry.parser
+                    ));
+                }
+                if let Some(dicts) = &self.ts_dicts {
+                    for dict_id in &entry.dictionaries {
+                        if !dicts.contains_key(dict_id) {
+                            return Err(format!(
+                                "text search configuration '{}' references missing dictionary '{}'",
+                                id, dict_id
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(view_ops) = &self.view_operator_deps {
+            for (view_id, ops) in view_ops {
+                if view_id.schema.is_empty() || view_id.name.is_empty() {
+                    return Err(format!(
+                        "view_operator_deps entry '{}' is malformed",
+                        view_id
+                    ));
+                }
+                if let Some(operators) = &self.operators {
+                    for op_key in ops {
+                        if !operators.contains_key(op_key) {
+                            return Err(format!(
+                                "view '{}' references missing operator '{}.{}'",
+                                view_id, op_key.0, op_key.1
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(fdws) = &self.foreign_data_wrappers {
+            for (key, entry) in fdws {
+                if key.is_empty() || entry.name != *key {
+                    return Err(format!(
+                        "foreign_data_wrappers entry '{}' has empty or mismatched name '{}'",
+                        key, entry.name
+                    ));
+                }
+                if entry.handler.as_ref().is_some_and(|id| id.name.is_empty())
+                    || entry
+                        .validator
+                        .as_ref()
+                        .is_some_and(|id| id.name.is_empty())
+                {
+                    return Err(format!(
+                        "foreign_data_wrappers entry '{}' has empty handler or validator identity",
+                        key
+                    ));
+                }
+            }
+        }
+        if let Some(servers) = &self.foreign_servers {
+            for (key, entry) in servers {
+                if key.is_empty() || entry.name != *key || entry.fdw_name.is_empty() {
+                    return Err(format!(
+                        "foreign_servers entry '{}' has empty or mismatched name/fdw",
+                        key
+                    ));
+                }
+                if let Some(fdws) = &self.foreign_data_wrappers
+                    && !fdws.contains_key(&entry.fdw_name)
+                {
+                    return Err(format!(
+                        "foreign server '{}' references missing foreign-data wrapper '{}'",
+                        key, entry.fdw_name
+                    ));
+                }
+            }
+        }
+        if let Some(mappings) = &self.user_mappings {
+            for (role, server_name) in mappings {
+                if role.is_empty() || server_name.is_empty() {
+                    return Err(
+                        "user_mappings contains an empty role or server identity".to_string()
+                    );
+                }
+                if let Some(servers) = &self.foreign_servers
+                    && !servers.contains_key(server_name)
+                {
+                    return Err(format!(
+                        "user mapping for '{}' references missing foreign server '{}'",
+                        role, server_name
+                    ));
+                }
+            }
+        }
+        for (rel_id, rel) in &self.relations {
+            if let Some(srv) = &rel.foreign_server {
+                if srv.is_empty() {
+                    return Err(format!(
+                        "relation '{}' has an empty foreign_server identity",
+                        rel_id
+                    ));
+                }
+                if rel.kind != RelationKind::ForeignTable {
+                    return Err(format!(
+                        "non-foreign relation '{}' cannot carry foreign_server '{}'",
+                        rel_id, srv
+                    ));
+                }
+                if let Some(servers) = &self.foreign_servers
+                    && !servers.contains_key(srv)
+                {
+                    return Err(format!(
+                        "foreign table '{}' references missing foreign server '{}'",
+                        rel_id, srv
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Validates PostgreSQL version support, schema scope metadata, search path,
     /// required catalog-family coverage, and scoped external dependency edges.
     fn validate_metadata_and_coverage(&self) -> Result<(), String> {
-        if self
-            .pg_version_num
-            .is_some_and(|version| !crate::_internal::sync::is_supported_postgres_version(version))
-        {
+        if self.pg_version_num.is_some_and(|version| {
+            !crate::_internal::db::cache::is_supported_postgres_version(version)
+        }) {
             return Err("This cache was synchronized from an unsupported PostgreSQL version; PostgreSQL 14 through 18 is required".to_string());
         }
 
@@ -275,6 +644,7 @@ impl DbCache {
         {
             return Err("column_stats populated without CAPABILITY_COLUMN_STATS bit".to_string());
         }
+        self.validate_cluster_objects_and_non_table_privileges()?;
 
         for schema in &self.search_path {
             if schema.is_empty() {

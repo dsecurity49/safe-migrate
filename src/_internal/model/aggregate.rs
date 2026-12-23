@@ -22,6 +22,7 @@ pub(crate) enum AggregateKind {
 }
 
 impl AggregateKind {
+    #[cfg(feature = "sync")]
     pub(crate) fn from_catalog(value: &str) -> Option<Self> {
         match value {
             "n" => Some(Self::Normal),

@@ -31,7 +31,7 @@ impl AstVisitor {
         use crate::_internal::analysis::facts::{
             AlterSequenceActionFact, SequenceOptionFact as OptionFact,
         };
-        let integer = |expr: ast::Expr| expr.syntax().text().to_string().trim().parse::<i64>().ok();
+        let integer = |expr: ast::Expr| Self::resolve_i64_expr(&expr);
 
         let mut options = Vec::new();
         let mut action: Option<AlterSequenceActionFact> = None;

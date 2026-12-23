@@ -24,6 +24,20 @@ pub(crate) struct NamespaceSnapshot {
     pub functions: HashMap<ObjectId, crate::_internal::model::function::FunctionOverlay>,
     pub sequences: HashMap<ObjectId, SequenceOverlay>,
     pub collations: crate::_internal::model::collation::CollationCatalogue,
+    pub opclasses: crate::_internal::model::opclass::OpclassCatalogue,
+    pub transforms: HashMap<(ObjectId, String), crate::_internal::db::cache::TransformCache>,
+    pub operators: HashMap<
+        crate::_internal::db::cache::OperatorKey,
+        crate::_internal::db::cache::OperatorCache,
+    >,
+    pub opfamilies: HashMap<(String, String, String), crate::_internal::db::cache::OpfamilyCache>,
+    pub conversions: HashMap<ObjectId, crate::_internal::db::cache::ConversionCache>,
+    pub ts_parsers: HashMap<ObjectId, crate::_internal::db::cache::TsParserCache>,
+    pub ts_templates: HashMap<ObjectId, crate::_internal::db::cache::TsTemplateCache>,
+    pub ts_dicts: HashMap<ObjectId, crate::_internal::db::cache::TsDictCache>,
+    pub ts_configs: HashMap<ObjectId, crate::_internal::db::cache::TsConfigCache>,
+    pub view_operator_deps:
+        std::collections::BTreeMap<ObjectId, Vec<crate::_internal::db::cache::OperatorKey>>,
     pub casts: crate::_internal::model::cast::CastCatalogue,
     pub extensions: HashMap<String, crate::_internal::model::extension::ExtensionOverlay>,
     pub publications: HashMap<String, crate::_internal::model::replication::PublicationOverlay>,
@@ -114,8 +128,80 @@ pub(crate) enum StateChange {
     CreatedTablespacesSnapshot {
         previous: HashSet<String>,
     },
+    AccessMethodsSnapshot {
+        previous: HashMap<String, crate::_internal::db::cache::AccessMethodCache>,
+        authoritative: bool,
+    },
+    TablespacesSnapshot {
+        previous: HashMap<String, crate::_internal::db::cache::TablespaceCache>,
+        default_tablespace: Option<String>,
+    },
+    EventTriggersSnapshot {
+        previous: HashMap<String, crate::_internal::db::cache::EventTriggerCache>,
+    },
+    ForeignDataWrappersSnapshot {
+        previous: HashMap<String, crate::_internal::db::cache::ForeignDataWrapperCache>,
+    },
+    ForeignServersSnapshot {
+        previous: HashMap<String, crate::_internal::db::cache::ForeignServerCache>,
+    },
+    UserMappingsSnapshot {
+        previous: std::collections::BTreeSet<(String, String)>,
+    },
+    LanguagesSnapshot {
+        previous: HashMap<String, crate::_internal::db::cache::LanguageCache>,
+    },
+    TransformsSnapshot {
+        previous: HashMap<(ObjectId, String), crate::_internal::db::cache::TransformCache>,
+    },
+    OperatorsSnapshot {
+        previous: HashMap<
+            crate::_internal::db::cache::OperatorKey,
+            crate::_internal::db::cache::OperatorCache,
+        >,
+    },
+    OpfamiliesSnapshot {
+        previous: HashMap<(String, String, String), crate::_internal::db::cache::OpfamilyCache>,
+    },
+    OpclassesSnapshot {
+        previous: crate::_internal::model::opclass::OpclassCatalogue,
+    },
+    CollationsSnapshot {
+        previous: crate::_internal::model::collation::CollationCatalogue,
+    },
+    ConversionsSnapshot {
+        previous: HashMap<ObjectId, crate::_internal::db::cache::ConversionCache>,
+    },
+    TsParsersSnapshot {
+        previous: HashMap<ObjectId, crate::_internal::db::cache::TsParserCache>,
+    },
+    TsTemplatesSnapshot {
+        previous: HashMap<ObjectId, crate::_internal::db::cache::TsTemplateCache>,
+    },
+    TsDictsSnapshot {
+        previous: HashMap<ObjectId, crate::_internal::db::cache::TsDictCache>,
+    },
+    TsConfigsSnapshot {
+        previous: HashMap<ObjectId, crate::_internal::db::cache::TsConfigCache>,
+    },
+    ViewOperatorDepsSnapshot {
+        previous:
+            std::collections::BTreeMap<ObjectId, Vec<crate::_internal::db::cache::OperatorKey>>,
+    },
+    DefaultAclsSnapshot {
+        previous: Vec<crate::_internal::db::cache::DefaultAclCache>,
+    },
+    NonTablePrivilegesSnapshot {
+        schemas: HashMap<String, crate::_internal::model::relation::PrivilegeMatrix>,
+        functions: HashMap<ObjectId, crate::_internal::model::relation::PrivilegeMatrix>,
+        types: HashMap<ObjectId, crate::_internal::model::relation::PrivilegeMatrix>,
+        sequences: HashMap<ObjectId, crate::_internal::model::relation::PrivilegeMatrix>,
+    },
     TxAddedEnumValuesSnapshot {
         previous: HashMap<ObjectId, HashSet<String>>,
+    },
+    TxReadOnlySnapshot {
+        previous: bool,
     },
     GraphLengthMarker {
         len: usize,

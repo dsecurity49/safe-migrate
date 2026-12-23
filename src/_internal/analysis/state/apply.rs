@@ -16,13 +16,20 @@ impl AnalysisState {
     ) -> Option<crate::_internal::analysis::facts::LockModeFact> {
         use crate::_internal::analysis::facts::LockModeFact;
         match action {
+            AlterTableActionMutation::SetTableOptions { attributes }
+            | AlterTableActionMutation::ResetTableOptions { attributes }
+                if !attributes.iter().any(|a| {
+                    a.namespace.is_none() && a.name.eq_ignore_ascii_case("user_catalog_table")
+                }) =>
+            {
+                None
+            }
             AlterTableActionMutation::ValidateConstraint { .. }
             | AlterTableActionMutation::AttachPartition { .. }
             | AlterTableActionMutation::SetStatistics { .. }
-            | AlterTableActionMutation::SetTableOptions { .. }
-            | AlterTableActionMutation::ResetTableOptions { .. }
             | AlterTableActionMutation::SetColumnOptions { .. }
             | AlterTableActionMutation::ResetColumnOptions { .. }
+            | AlterTableActionMutation::SetCluster { .. }
             | AlterTableActionMutation::DetachPartition {
                 mode:
                     crate::_internal::analysis::facts::DetachPartitionMode::Concurrently
@@ -59,6 +66,15 @@ impl AnalysisState {
             )
         {
             return MutationResult::NotExecuted;
+        }
+
+        if self.local.tx_read_only && Self::is_read_only_forbidden_mutation(mutation) {
+            if self.in_transaction() {
+                self.local.transaction_aborted = true;
+            }
+            return MutationResult::conflict(
+                "cannot execute write statement in a read-only transaction".to_string(),
+            );
         }
 
         let drop_index_tables: Vec<ObjectId> = match mutation {
@@ -349,6 +365,123 @@ impl AnalysisState {
                 }
                 MutationResult::Applied
             }
+            Mutation::CommentOnConstraint {
+                table,
+                domain,
+                constraint,
+            } => {
+                if let Some(table_id) = table {
+                    match self.relation_lookup(table_id, |_| true) {
+                        ObjectLookup::Present => {
+                            if !self
+                                .local
+                                .constraints
+                                .contains_key(&(table_id.clone(), constraint.clone()))
+                                && (self.baseline_is_available()
+                                    || matches!(
+                                        self.local.relations.get(table_id),
+                                        Some(RelationOverlay::Present(rel)) if rel.generation > 0
+                                    ))
+                            {
+                                return MutationResult::conflict(format!(
+                                    "constraint \"{constraint}\" for table \"{table_id}\" does not exist"
+                                ));
+                            }
+                            MutationResult::Applied
+                        }
+                        ObjectLookup::AuthoritativelyAbsent | ObjectLookup::Tombstone => {
+                            MutationResult::conflict(format!(
+                                "relation '{table_id}' does not exist"
+                            ))
+                        }
+                        ObjectLookup::WrongKind | ObjectLookup::Unknown => MutationResult::Applied,
+                    }
+                } else if let Some(domain_ty) = domain {
+                    if self.baseline_has_coverage(crate::_internal::db::cache::CatalogFamily::Types)
+                        && !self.declared_type_resolves(domain_ty)
+                    {
+                        return MutationResult::conflict(format!(
+                            "type \"{domain_ty}\" does not exist"
+                        ));
+                    }
+                    MutationResult::Applied
+                } else {
+                    MutationResult::Applied
+                }
+            }
+            Mutation::CommentOnFunction {
+                name,
+                explicit_schema,
+                arg_types,
+            } => {
+                let is_builtin = (!*explicit_schema || name.schema == "pg_catalog")
+                    && crate::_internal::model::builtin_routine::is_builtin_pg_catalog_routine_for_version(
+                        &name.name,
+                        self.pg_version().num(),
+                    );
+                if is_builtin {
+                    return MutationResult::Applied;
+                }
+                let candidate_schemas: Vec<String> = if *explicit_schema {
+                    vec![name.schema.clone()]
+                } else {
+                    let mut schemas = Vec::new();
+                    for entry in self.routine_search_path() {
+                        if let Some(sch) = entry.searched_schema()
+                            && sch != "pg_catalog"
+                            && !schemas.iter().any(|s| s == sch)
+                        {
+                            schemas.push(sch.to_string());
+                        }
+                    }
+                    if schemas.is_empty() {
+                        schemas.push(name.schema.clone());
+                    }
+                    schemas
+                };
+                let found = if let Some(args) = arg_types {
+                    let norm: Vec<String> = args
+                        .iter()
+                        .map(|a| {
+                            crate::_internal::analysis::resolver::Resolver::normalize_function_arg_type(
+                                a,
+                                self.builtin_types(),
+                            )
+                            .render()
+                        })
+                        .collect();
+                    let sig_name = format!("{}({})", name.name, norm.join(","));
+                    candidate_schemas.iter().any(|sch| {
+                        let sig = ObjectId::new(sch.clone(), sig_name.clone());
+                        matches!(
+                            self.local.functions.get(&sig),
+                            Some(crate::_internal::model::function::FunctionOverlay::Present(
+                                _
+                            ))
+                        )
+                    })
+                } else {
+                    candidate_schemas.iter().any(|sch| {
+                        let target = ObjectId::new(sch.clone(), name.name.clone());
+                        self.routine_overloads_under(&target).next().is_some()
+                    })
+                };
+                let provable = if *explicit_schema {
+                    self.routine_catalog_authoritative_for_schema(&name.schema)
+                } else {
+                    let path = self.routine_search_path();
+                    !path.is_empty()
+                        && path.iter().all(|entry| match entry.searched_schema() {
+                            Some("pg_catalog") => true,
+                            Some(sch) => self.routine_catalog_authoritative_for_schema(sch),
+                            None => false,
+                        })
+                };
+                if !found && provable {
+                    return MutationResult::conflict(format!("function {name} does not exist"));
+                }
+                MutationResult::Applied
+            }
             Mutation::NoStateChange { .. } => MutationResult::Applied,
             Mutation::ResetReloptions {
                 id,
@@ -360,6 +493,46 @@ impl AnalysisState {
             Mutation::ResetSettings(target) => self.apply_reset_settings(target),
             Mutation::CheckTimeouts { .. } => self.apply_check_timeouts(),
             Mutation::Sleep { .. } => MutationResult::Applied,
+            Mutation::SetTransactionMode { read_only } => {
+                if let Some(ro) = read_only {
+                    let previous = self.local.tx_read_only;
+                    self.local.push_undo(
+                        crate::_internal::analysis::transaction::StateChange::TxReadOnlySnapshot {
+                            previous,
+                        },
+                    );
+                    self.local.tx_read_only = *ro;
+                }
+                MutationResult::Applied
+            }
+            Mutation::Discard { all } => {
+                if *all && self.in_transaction() {
+                    self.local.transaction_aborted = true;
+                    return MutationResult::conflict(
+                        "DISCARD ALL cannot run inside a transaction block".to_string(),
+                    );
+                }
+                self.taint(
+                    crate::_internal::analysis::evidence::EvidenceCode::UnmodeledState,
+                    crate::_internal::analysis::evidence::EvidenceScope::Chain,
+                );
+                MutationResult::Applied
+            }
+            Mutation::CheckTxEnumCasts(casts) => {
+                if !self.local.tx_added_enum_values.is_empty() {
+                    for (literal, target_type) in casts {
+                        if let Some(conflict) =
+                            self.check_tx_added_enum_literal(None, Some(target_type), literal)
+                        {
+                            if self.in_transaction() {
+                                self.local.transaction_aborted = true;
+                            }
+                            return conflict;
+                        }
+                    }
+                }
+                MutationResult::Applied
+            }
             Mutation::SwitchRole {
                 role,
                 local,
@@ -412,6 +585,45 @@ impl AnalysisState {
             Mutation::AlterTriggerExtensionDependency(dep) => {
                 self.apply_alter_trigger_extension_dependency(dep)
             }
+            Mutation::AlterMaterializedViewExtensionDependency {
+                id,
+                extension,
+                is_no: _,
+            } => {
+                if let Err(result) = self.ensure_relation_target(
+                    id,
+                    |kind| {
+                        *kind == crate::_internal::model::relation::RelationKind::MaterializedView
+                    },
+                    format!("relation \"{id}\" does not exist"),
+                    format!("\"{id}\" is not a materialized view"),
+                ) {
+                    return result;
+                }
+                match self.local.extensions.get(extension) {
+                    Some(crate::_internal::model::extension::ExtensionOverlay::Present(_)) => {
+                        MutationResult::Applied
+                    }
+                    Some(crate::_internal::model::extension::ExtensionOverlay::Dropped) => {
+                        MutationResult::conflict(format!(
+                            "extension \"{extension}\" does not exist"
+                        ))
+                    }
+                    None if self.baseline_is_available()
+                        && self.baseline_has_coverage(
+                            crate::_internal::db::cache::CatalogFamily::Extensions,
+                        ) =>
+                    {
+                        MutationResult::conflict(format!(
+                            "extension \"{extension}\" does not exist"
+                        ))
+                    }
+                    None => {
+                        self.taint(EvidenceCode::UnknownObjectState, EvidenceScope::Chain);
+                        MutationResult::Applied
+                    }
+                }
+            }
             Mutation::CreateAccessMethod(cam) => self.apply_create_access_method(cam),
             Mutation::DropAccessMethod(dam) => self.apply_drop_access_method(dam),
             Mutation::CreateTablespace(cts) => self.apply_create_tablespace(cts),
@@ -422,17 +634,116 @@ impl AnalysisState {
             Mutation::AlterEventTrigger(aet) => self.apply_alter_event_trigger(aet),
             Mutation::DropEventTrigger(det) => self.apply_drop_event_trigger(det),
             Mutation::AlterSystem(asys) => self.apply_alter_system(asys),
+            Mutation::Copy(copy) => self.apply_copy(copy),
+            Mutation::Call(call) => self.apply_call(call),
+            Mutation::Explain(explain) => self.apply_explain(explain),
+            Mutation::Prepare(prepare) => self.apply_prepare(prepare),
+            Mutation::Deallocate(deallocate) => self.apply_deallocate(deallocate),
+            Mutation::CreateLanguage(f) => self.apply_create_language(f),
+            Mutation::AlterLanguage(f) => self.apply_alter_language(f),
+            Mutation::DropLanguage(f) => self.apply_drop_language(f),
+            Mutation::CreateTransform(f) => self.apply_create_transform(f),
+            Mutation::DropTransform(f) => self.apply_drop_transform(f),
+            Mutation::CreateOperator(f) => self.apply_create_operator(f),
+            Mutation::AlterOperator(f) => self.apply_alter_operator(f),
+            Mutation::DropOperator(f) => self.apply_drop_operator(f),
+            Mutation::CreateOperatorFamily(f) => self.apply_create_operator_family(f),
+            Mutation::AlterOperatorFamily(f) => self.apply_alter_operator_family(f),
+            Mutation::DropOperatorFamily(f) => self.apply_drop_operator_family(f),
+            Mutation::CreateOperatorClass(f) => self.apply_create_operator_class(f),
+            Mutation::AlterOperatorClass(f) => self.apply_alter_operator_class(f),
+            Mutation::DropOperatorClass(f) => self.apply_drop_operator_class(f),
+            Mutation::CreateCollation(f) => self.apply_create_collation(f),
+            Mutation::AlterCollation(f) => self.apply_alter_collation(f),
+            Mutation::DropCollation(f) => self.apply_drop_collation(f),
+            Mutation::CreateConversion(f) => self.apply_create_conversion(f),
+            Mutation::AlterConversion(f) => self.apply_alter_conversion(f),
+            Mutation::DropConversion(f) => self.apply_drop_conversion(f),
+            Mutation::CreateTextSearch(f) => self.apply_create_text_search(f),
+            Mutation::AlterTextSearch(f) => self.apply_alter_text_search(f),
+            Mutation::DropTextSearch(f) => self.apply_drop_text_search(f),
+            Mutation::CreateForeignDataWrapper(f) => self.apply_create_foreign_data_wrapper(f),
+            Mutation::AlterForeignDataWrapper(f) => self.apply_alter_foreign_data_wrapper(f),
+            Mutation::DropForeignDataWrapper(f) => self.apply_drop_foreign_data_wrapper(f),
+            Mutation::CreateServer(f) => self.apply_create_server(f),
+            Mutation::AlterServer(f) => self.apply_alter_server(f),
+            Mutation::DropServer(f) => self.apply_drop_server(f),
+            Mutation::CreateUserMapping(f) => self.apply_create_user_mapping(f),
+            Mutation::AlterUserMapping(f) => self.apply_alter_user_mapping(f),
+            Mutation::DropUserMapping(f) => self.apply_drop_user_mapping(f),
+            Mutation::CreateForeignTable { table, server_name } => {
+                self.apply_create_foreign_table(table, server_name)
+            }
+            Mutation::AlterForeignTable {
+                target,
+                if_exists,
+                has_unsupported_action,
+            } => self.apply_alter_foreign_table(target, *if_exists, *has_unsupported_action),
+            Mutation::DropForeignTable {
+                targets,
+                if_exists,
+                cascade,
+            } => self.apply_drop_foreign_table(targets, *if_exists, *cascade),
+            Mutation::ImportForeignSchema(f) => self.apply_import_foreign_schema(f),
             Mutation::CreateDatabase(create_database) => {
                 self.apply_create_database(create_database)
             }
             Mutation::AlterDatabase(alter_database) => self.apply_alter_database(alter_database),
             Mutation::DropDatabase(drop_database) => self.apply_drop_database(drop_database),
-            Mutation::Vacuum { table_id, is_full } => self.apply_vacuum(table_id, *is_full),
+            Mutation::Vacuum {
+                table_id,
+                is_full,
+                only_database_stats,
+                invalid_option,
+            } => self.apply_vacuum(
+                table_id,
+                *is_full,
+                *only_database_stats,
+                invalid_option.as_deref(),
+            ),
             Mutation::Reindex {
                 target,
                 concurrently,
             } => self.apply_reindex(target, *concurrently),
             Mutation::Dml(dml) => self.apply_dml(dml),
+        }
+    }
+
+    /// Returns `true` when `mutation` modifies persistent database state and is
+    /// rejected by PostgreSQL (`25006 read_only_sql_transaction`) in a `READ ONLY`
+    /// transaction.
+    fn is_read_only_forbidden_mutation(mutation: &Mutation) -> bool {
+        match mutation {
+            Mutation::BeginTransaction
+            | Mutation::CommitTransaction
+            | Mutation::CommitAndChain
+            | Mutation::RollbackTransaction
+            | Mutation::RollbackAndChain
+            | Mutation::RollbackToSavepoint(_)
+            | Mutation::Savepoint(_)
+            | Mutation::ReleaseSavepoint(_)
+            | Mutation::SetTransactionMode { .. }
+            | Mutation::SearchPath(_)
+            | Mutation::TimeoutSetting(_)
+            | Mutation::ResetSettings(_)
+            | Mutation::CheckTimeouts { .. }
+            | Mutation::Sleep { .. }
+            | Mutation::SwitchRole { .. }
+            | Mutation::Discard { .. }
+            | Mutation::CheckTxEnumCasts(_)
+            | Mutation::NoStateChange { .. }
+            | Mutation::Opaque(_)
+            | Mutation::Analyze(_)
+            | Mutation::Vacuum { .. }
+            | Mutation::Explain(_)
+            | Mutation::Prepare(_)
+            | Mutation::Deallocate(_) => false,
+            Mutation::CreateTable(ct) => {
+                ct.persistence
+                    != crate::_internal::analysis::mutations::PersistenceMutation::Temporary
+            }
+            Mutation::Dml(dml) => dml.target_id.schema != "pg_temp",
+            _ => true,
         }
     }
 }

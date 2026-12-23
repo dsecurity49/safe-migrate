@@ -118,7 +118,7 @@ impl ExprVisitor {
         let replacement = if Self::can_render_unquoted_identifier(to) {
             to.to_string()
         } else {
-            format!("\"{}\"", to.replace('"', "\"\""))
+            squawk_syntax::quote::quote_ident_always(to)
         };
         let mut result = source.to_string();
         ranges.sort_unstable();
@@ -247,7 +247,7 @@ impl ExprVisitor {
                     Some(PrefixOp::Minus(_)) => "-".into(),
                     Some(PrefixOp::Plus(_)) => "+".into(),
                     Some(PrefixOp::Not(_)) => "NOT".into(),
-                    Some(PrefixOp::CustomOp(op)) => op.syntax().text().to_string(),
+                    Some(PrefixOp::CustomOp(op)) => op.operator_text().into_owned(),
                     Some(PrefixOp::OperatorCall(op)) => op.syntax().text().to_string(),
                     None => return ExprIr::Sentinel("<prefix>".into()),
                 };
@@ -294,24 +294,8 @@ impl ExprVisitor {
     }
 
     fn convert_name_ref(nr: squawk_syntax::ast::NameRef) -> ExprIr {
-        let raw = nr.syntax().text().to_string();
         let name = crate::_internal::ast::visitor::AstVisitor::resolve_name_ref(&nr);
-        if !raw.trim_start().starts_with('"')
-            && matches!(
-                name.to_ascii_lowercase().as_str(),
-                "current_timestamp"
-                    | "current_date"
-                    | "current_time"
-                    | "localtime"
-                    | "localtimestamp"
-                    | "current_user"
-                    | "session_user"
-                    | "user"
-                    | "current_role"
-                    | "current_catalog"
-                    | "current_schema"
-            )
-        {
+        if !nr.is_quoted() && nr.sql_value_function().is_some() {
             return ExprIr::FunctionCall {
                 name: name.to_ascii_lowercase(),
                 args: Vec::new(),
@@ -324,6 +308,25 @@ impl ExprVisitor {
         let name = ce
             .expr()
             .map(|e| match e {
+                Expr::NameRef(nr)
+                    if nr.is_quoted()
+                        && matches!(
+                            nr.text().to_ascii_lowercase().as_str(),
+                            "current_timestamp"
+                                | "current_date"
+                                | "current_time"
+                                | "localtime"
+                                | "localtimestamp"
+                                | "current_user"
+                                | "current_role"
+                                | "session_user"
+                                | "system_user"
+                                | "user"
+                                | "current_catalog"
+                        ) =>
+                {
+                    nr.syntax().text().to_string()
+                }
                 Expr::NameRef(nr) => nr.text().to_string(),
                 other => other.syntax().text().to_string(),
             })
@@ -388,7 +391,7 @@ impl ExprVisitor {
                 BinOp::Star(t) => t.text().to_string(),
                 BinOp::AtTimeZone(n) => n.syntax().text().to_string(),
                 BinOp::ColonColon(n) => n.syntax().text().to_string(),
-                BinOp::CustomOp(n) => n.syntax().text().to_string(),
+                BinOp::CustomOp(n) => n.operator_text().into_owned(),
                 BinOp::IsDistinctFrom(n) => n.syntax().text().to_string(),
                 BinOp::IsNot(n) => n.syntax().text().to_string(),
                 BinOp::IsNotDistinctFrom(n) => n.syntax().text().to_string(),
@@ -463,10 +466,10 @@ impl ExprVisitor {
 
     fn convert_between_expr(be: squawk_syntax::ast::BetweenExpr) -> ExprIr {
         let is_not = be.not_token().is_some();
-        let is_sym = be.syntax().descendants_with_tokens().any(|el| {
-            el.as_token()
-                .is_some_and(|tok| tok.text().eq_ignore_ascii_case("SYMMETRIC"))
-        });
+        let is_sym = matches!(
+            be.between_symmetry(),
+            Some(squawk_syntax::ast::BetweenSymmetry::Symmetric(_))
+        );
         let args = vec![
             be.target().map(Self::convert).unwrap_or(ExprIr::Omitted),
             be.start().map(Self::convert).unwrap_or(ExprIr::Omitted),
@@ -544,36 +547,22 @@ impl ExprVisitor {
     }
 
     fn convert_postfix_expr(pe: squawk_syntax::ast::PostfixExpr) -> ExprIr {
-        use squawk_syntax::SyntaxKind;
-        let expr_node = pe.expr();
-        let expr_range = expr_node.as_ref().map(|e| e.syntax().text_range());
-        let mut has_isnull = false;
-        let mut has_notnull = false;
-        let mut op_tokens = String::new();
-        for elem in pe.syntax().children_with_tokens() {
-            if let Some(tok) = elem.into_token() {
-                if expr_range.is_some_and(|r| r.contains_range(tok.text_range()))
-                    || tok.kind().is_trivia()
-                {
-                    continue;
-                }
-                match tok.kind() {
-                    SyntaxKind::ISNULL_KW => has_isnull = true,
-                    SyntaxKind::NOTNULL_KW => has_notnull = true,
-                    _ => op_tokens.push_str(tok.text()),
+        use squawk_syntax::ast::PostfixOp;
+        let name = match pe.op() {
+            Some(PostfixOp::IsNull(_)) => "<isnull>".to_string(),
+            Some(PostfixOp::NotNull(_)) => "<notnull>".to_string(),
+            Some(other) => {
+                let text = other.syntax_element().to_string();
+                let trimmed = text.trim();
+                if trimmed.is_empty() {
+                    "<postfix>".to_string()
+                } else {
+                    format!("<postfix:{}>", trimmed.to_ascii_lowercase())
                 }
             }
-        }
-        let name = if has_isnull {
-            "<isnull>".to_string()
-        } else if has_notnull {
-            "<notnull>".to_string()
-        } else if !op_tokens.trim().is_empty() {
-            format!("<postfix:{}>", op_tokens.trim().to_ascii_lowercase())
-        } else {
-            "<postfix>".to_string()
+            None => "<postfix>".to_string(),
         };
-        let args = expr_node.map(Self::convert).into_iter().collect();
+        let args = pe.expr().map(Self::convert).into_iter().collect();
         ExprIr::FunctionCall { name, args }
     }
 }
@@ -618,5 +607,56 @@ mod tests {
         assert_eq!(ExprVisitor::parse_expression("1, 2"), None);
         assert_eq!(ExprVisitor::parse_expression("1 FROM items"), None);
         assert_eq!(ExprVisitor::parse_expression_list(""), None);
+    }
+
+    #[test]
+    fn handles_between_symmetric_postfix_null_and_sql_value_functions() {
+        assert_eq!(
+            ExprVisitor::parse_expression_preserving_partials("x BETWEEN SYMMETRIC 10 AND 1"),
+            Some(ExprIr::FunctionCall {
+                name: "<between_symmetric>".into(),
+                args: vec![
+                    ExprIr::ColumnRef("x".into()),
+                    ExprIr::Literal("10".into()),
+                    ExprIr::Literal("1".into()),
+                ],
+            })
+        );
+        assert_eq!(
+            ExprVisitor::parse_expression_preserving_partials("x NOT BETWEEN SYMMETRIC 10 AND 1"),
+            Some(ExprIr::FunctionCall {
+                name: "<not_between_symmetric>".into(),
+                args: vec![
+                    ExprIr::ColumnRef("x".into()),
+                    ExprIr::Literal("10".into()),
+                    ExprIr::Literal("1".into()),
+                ],
+            })
+        );
+        assert_eq!(
+            ExprVisitor::parse_expression_preserving_partials("x ISNULL"),
+            Some(ExprIr::FunctionCall {
+                name: "<isnull>".into(),
+                args: vec![ExprIr::ColumnRef("x".into())],
+            })
+        );
+        assert_eq!(
+            ExprVisitor::parse_expression_preserving_partials("x NOTNULL"),
+            Some(ExprIr::FunctionCall {
+                name: "<notnull>".into(),
+                args: vec![ExprIr::ColumnRef("x".into())],
+            })
+        );
+        assert_eq!(
+            ExprVisitor::parse_expression("SYSTEM_USER"),
+            Some(ExprIr::FunctionCall {
+                name: "system_user".into(),
+                args: vec![],
+            })
+        );
+        assert_eq!(
+            ExprVisitor::parse_expression(r#""current_user""#),
+            Some(ExprIr::ColumnRef("current_user".into()))
+        );
     }
 }

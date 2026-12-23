@@ -55,11 +55,15 @@ impl Resolver {
     pub(super) fn resolve_vacuum(
         relation: Option<&QualifiedName>,
         is_full: bool,
+        only_database_stats: bool,
+        invalid_option: Option<String>,
         state: &AnalysisState,
     ) -> Mutation {
         Mutation::Vacuum {
             table_id: relation.map(|relation| Self::resolve_relation_lookup_name(relation, state)),
             is_full,
+            only_database_stats,
+            invalid_option,
         }
     }
 

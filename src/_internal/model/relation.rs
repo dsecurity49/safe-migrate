@@ -24,6 +24,12 @@ pub(crate) enum Privilege {
     /// Keep this variant after the historical variants so V6 cache enum
     /// discriminants remain stable for caches written before PostgreSQL 17.
     Maintain,
+    /// Schema, sequence, and type USAGE privilege (Cache V14+).
+    Usage,
+    /// Schema CREATE privilege (Cache V14+).
+    Create,
+    /// Routine EXECUTE privilege (Cache V14+).
+    Execute,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -535,6 +541,7 @@ pub(crate) enum GeneratedColumnKind {
 }
 
 impl GeneratedColumnKind {
+    #[cfg(feature = "sync")]
     pub(crate) fn from_pg_code(code: char) -> Option<Self> {
         match code {
             's' => Some(Self::Stored),
@@ -563,6 +570,7 @@ pub(crate) struct ExtendedStatisticsState {
 }
 
 impl IdentityGeneration {
+    #[cfg(feature = "sync")]
     pub(crate) fn from_pg_code(code: char) -> Option<Self> {
         match code {
             'a' => Some(Self::Always),
@@ -573,6 +581,7 @@ impl IdentityGeneration {
 }
 
 impl RuleEnableMode {
+    #[cfg(feature = "sync")]
     pub(crate) fn from_pg_code(code: char) -> Option<Self> {
         match code {
             'O' => Some(Self::Origin),
@@ -709,6 +718,9 @@ pub(crate) struct RelationState {
     /// supplied clause's dependencies.
     #[serde(skip)]
     pub policy_clause_columns: HashMap<String, (HashSet<String>, HashSet<String>)>,
+    /// Foreign server name from `pg_foreign_table` when `kind == RelationKind::ForeignTable`.
+    #[serde(default)]
+    pub foreign_server: Option<String>,
 }
 
 fn columns_are_complete() -> bool {
@@ -748,6 +760,7 @@ impl Default for RelationState {
             view_updatability: ViewUpdatability::Unknown,
             tablespace: None,
             access_method: None,
+            foreign_server: None,
             cluster_index: None,
             row_security: None,
             force_row_security: None,
@@ -821,6 +834,7 @@ impl RelationState {
             view_updatability: ViewUpdatability::Unknown,
             tablespace: None,
             access_method: None,
+            foreign_server: None,
             cluster_index: None,
             row_security: None,
             force_row_security: None,
@@ -840,6 +854,7 @@ impl RelationState {
         }
     }
 
+    #[cfg(any(feature = "sync", test))]
     pub(crate) fn mark_fk_dependency(&mut self) {
         self.is_fk_dependency = true;
     }

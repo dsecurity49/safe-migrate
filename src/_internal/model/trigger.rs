@@ -13,6 +13,7 @@ pub(crate) enum TriggerEnableMode {
 }
 
 impl TriggerEnableMode {
+    #[cfg(feature = "sync")]
     pub(crate) fn from_pg_code(code: &str) -> Option<Self> {
         match code {
             "D" => Some(Self::Disabled),

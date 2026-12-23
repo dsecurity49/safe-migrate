@@ -23,6 +23,7 @@ pub(crate) struct ScopedDependencyEdge {
 }
 
 impl ScopedDependencyEdge {
+    #[cfg(any(feature = "sync", test))]
     pub(crate) fn new(family: CatalogFamily, scoped: ObjectId, external: ObjectId) -> Self {
         Self {
             family,
@@ -31,6 +32,7 @@ impl ScopedDependencyEdge {
         }
     }
 
+    #[cfg(any(feature = "sync", test))]
     pub(crate) fn unresolved_external(family: CatalogFamily, scoped: ObjectId) -> Self {
         Self {
             family,
@@ -280,4 +282,139 @@ pub(crate) struct LogicalReplicationSlotCache {
 pub(crate) struct SubscriptionRelCache {
     pub relation: ObjectId,
     pub state: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub(crate) enum AccessMethodKind {
+    Table,
+    Index,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct AccessMethodCache {
+    pub name: String,
+    pub kind: AccessMethodKind,
+    pub handler: Option<ObjectId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct TablespaceCache {
+    pub name: String,
+    pub owner: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct EventTriggerCache {
+    pub name: String,
+    pub event: String,
+    pub function_id: ObjectId,
+    pub owner: Option<String>,
+    pub enabled: char,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub(crate) struct DefaultAclCache {
+    pub role: String,
+    pub schema: Option<String>,
+    pub objtype: char,
+    pub grantee: String,
+    pub grantor: String,
+    pub privilege: String,
+    pub is_grantable: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct ForeignDataWrapperCache {
+    pub name: String,
+    pub owner: Option<String>,
+    pub handler: Option<ObjectId>,
+    pub validator: Option<ObjectId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct ForeignServerCache {
+    pub name: String,
+    pub fdw_name: String,
+    pub server_type: Option<String>,
+    pub server_version: Option<String>,
+    pub owner: Option<String>,
+}
+
+/// Canonical operator identity `(schema, operator_name, left_type, right_type)`.
+pub(crate) type OperatorKey = (String, String, Option<String>, Option<String>);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct LanguageCache {
+    pub name: String,
+    pub owner: Option<String>,
+    pub trusted: bool,
+    pub handler: Option<ObjectId>,
+    pub inline_handler: Option<ObjectId>,
+    pub validator: Option<ObjectId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct TransformCache {
+    pub type_id: ObjectId,
+    pub language: String,
+    pub from_sql: Option<ObjectId>,
+    pub to_sql: Option<ObjectId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct OperatorCache {
+    pub schema: String,
+    pub name: String,
+    pub left_type: Option<String>,
+    pub right_type: Option<String>,
+    pub owner: Option<String>,
+    pub procedure: Option<ObjectId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct OpfamilyCache {
+    pub schema: String,
+    pub name: String,
+    pub method: String,
+    pub owner: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct ConversionCache {
+    pub schema: String,
+    pub name: String,
+    pub source_encoding: String,
+    pub dest_encoding: String,
+    pub function: Option<ObjectId>,
+    pub is_default: bool,
+    pub owner: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct TsParserCache {
+    pub schema: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct TsTemplateCache {
+    pub schema: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct TsDictCache {
+    pub schema: String,
+    pub name: String,
+    pub template: ObjectId,
+    pub owner: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct TsConfigCache {
+    pub schema: String,
+    pub name: String,
+    pub parser: ObjectId,
+    pub owner: Option<String>,
+    pub dictionaries: Vec<ObjectId>,
 }

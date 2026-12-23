@@ -520,7 +520,13 @@ impl AnalysisState {
                 drop_schema.names.contains(&id.schema)
                     && !matches!(overlay, TriggerOverlay::Dropped)
             });
-            if has_relation || has_type || has_sequence || has_function || has_trigger {
+            if has_relation
+                || has_type
+                || has_sequence
+                || has_function
+                || has_trigger
+                || self.schema_has_extensibility_objects(&drop_schema.names)
+            {
                 return MutationResult::conflict(format!(
                     "schema(s) {:?} still contain objects; use CASCADE to drop them",
                     drop_schema.names
@@ -533,6 +539,9 @@ impl AnalysisState {
             return self.unresolved(EvidenceCode::UnmodeledState);
         }
         for name in present_names {
+            if drop_schema.cascade {
+                self.drop_extensibility_in_schema(&name);
+            }
             self.snapshot_schema(&name);
             self.local.schemas.insert(name, SchemaOverlay::Dropped);
         }
@@ -836,6 +845,7 @@ impl AnalysisState {
         // Collation names are embedded in type and index definitions, so they
         // move with the schema before extension membership is rewritten.
         self.local.collations = self.local.collations.remap_schema(old_name, new_name);
+        self.remap_extensibility_schema(old_name, new_name);
         self.local
             .graph
             .remap_index_collation_schema(old_name, new_name);

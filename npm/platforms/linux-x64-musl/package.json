@@ -1,0 +1,29 @@
+{
+  "name": "@safe-migrate/cli-linux-x64-musl",
+  "version": "0.17.0",
+  "description": "Prebuilt Linux x64 (musl) binary for safe-migrate",
+  "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/dsecurity49/safe-migrate.git",
+    "directory": "npm/platforms/linux-x64-musl"
+  },
+  "homepage": "https://github.com/dsecurity49/safe-migrate",
+  "os": [
+    "linux"
+  ],
+  "cpu": [
+    "x64"
+  ],
+  "libc": [
+    "musl"
+  ],
+  "files": [
+    "bin/safe-migrate",
+    "LICENSE-MIT",
+    "LICENSE-APACHE"
+  ],
+  "publishConfig": {
+    "access": "public"
+  }
+}

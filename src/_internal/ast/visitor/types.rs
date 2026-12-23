@@ -302,11 +302,11 @@ impl AstVisitor {
                     .map(|val| {
                         if let Some((schema, name)) = val.split_once('.') {
                             QualifiedName::new(
-                                Some(Self::identifier_from_name(schema.trim(), false)),
-                                Self::identifier_from_name(name.trim(), false),
+                                Some(Self::identifier_from_token(schema.trim())),
+                                Self::identifier_from_token(name.trim()),
                             )
                         } else {
-                            QualifiedName::new(None, Self::identifier_from_name(val.trim(), false))
+                            QualifiedName::new(None, Self::identifier_from_token(val.trim()))
                         }
                     });
                 TypeCreationKind::Range {
@@ -463,8 +463,8 @@ impl AstVisitor {
                     .to_string();
                 let new_field = rename_attr.composite_field()?.syntax().text().to_string();
                 actions.push(AlterTypeActionFact::RenameAttribute {
-                    old_name: Self::identifier_from_name(old_field.trim(), false),
-                    new_name: Self::identifier_from_name(new_field.trim(), false),
+                    old_name: Self::identifier_from_token(old_field.trim()),
+                    new_name: Self::identifier_from_token(new_field.trim()),
                     cascade: Self::is_cascade(rename_attr.drop_behavior()),
                 });
             }
@@ -479,7 +479,7 @@ impl AstVisitor {
                     match action {
                         ast::AlterTypeAttributeAction::AddAttribute(add) => {
                             let field_syntax = add.composite_field()?.syntax().text().to_string();
-                            let name = Self::identifier_from_name(field_syntax.trim(), false);
+                            let name = Self::identifier_from_token(field_syntax.trim());
                             let data_type = add.ty()?.syntax().text().to_string();
                             let collation =
                                 Self::index_item_written_name(add.collate(), |collate| {
@@ -501,7 +501,7 @@ impl AstVisitor {
                         ast::AlterTypeAttributeAction::DropAttribute(drop) => {
                             let field_syntax =
                                 drop.composite_field_ref()?.syntax().text().to_string();
-                            let name = Self::identifier_from_name(field_syntax.trim(), false);
+                            let name = Self::identifier_from_token(field_syntax.trim());
                             let if_exists = drop.if_exists().is_some();
                             let cascade = Self::is_cascade(drop.drop_behavior());
                             actions.push(AlterTypeActionFact::DropAttribute {
@@ -513,7 +513,7 @@ impl AstVisitor {
                         ast::AlterTypeAttributeAction::AlterAttribute(alter) => {
                             let field_syntax =
                                 alter.composite_field_ref()?.syntax().text().to_string();
-                            let name = Self::identifier_from_name(field_syntax.trim(), false);
+                            let name = Self::identifier_from_token(field_syntax.trim());
                             let data_type = alter.ty()?.syntax().text().to_string();
                             let collation =
                                 Self::index_item_written_name(alter.collate(), |collate| {

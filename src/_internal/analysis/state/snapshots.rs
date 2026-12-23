@@ -83,6 +83,16 @@ impl AnalysisState {
             functions: self.local.functions.clone(),
             sequences: self.local.sequences.clone(),
             collations: self.local.collations.clone(),
+            opclasses: self.local.opclasses.clone(),
+            transforms: self.local.transforms.clone(),
+            operators: self.local.operators.clone(),
+            opfamilies: self.local.opfamilies.clone(),
+            conversions: self.local.conversions.clone(),
+            ts_parsers: self.local.ts_parsers.clone(),
+            ts_templates: self.local.ts_templates.clone(),
+            ts_dicts: self.local.ts_dicts.clone(),
+            ts_configs: self.local.ts_configs.clone(),
+            view_operator_deps: self.local.view_operator_deps.clone(),
             casts: self.local.casts.clone(),
             extensions: self.local.extensions.clone(),
             publications: self.local.publications.clone(),
@@ -114,6 +124,196 @@ impl AnalysisState {
         let previous = self.local.created_tablespaces.clone();
         self.local
             .push_undo(StateChange::CreatedTablespacesSnapshot { previous });
+    }
+
+    pub(super) fn snapshot_access_methods(&mut self) {
+        if !self.local.records_undo() {
+            return;
+        }
+        let previous = self.local.access_methods.clone();
+        let authoritative = self.local.access_methods_authoritative;
+        self.local.push_undo(StateChange::AccessMethodsSnapshot {
+            previous,
+            authoritative,
+        });
+    }
+
+    pub(super) fn snapshot_tablespaces(&mut self) {
+        if !self.local.records_undo() {
+            return;
+        }
+        let previous = self.local.tablespaces.clone();
+        let default_tablespace = self.database_default_tablespace.clone();
+        self.local.push_undo(StateChange::TablespacesSnapshot {
+            previous,
+            default_tablespace,
+        });
+    }
+
+    pub(super) fn snapshot_event_triggers(&mut self) {
+        if !self.local.records_undo() {
+            return;
+        }
+        let previous = self.local.event_triggers.clone();
+        self.local
+            .push_undo(StateChange::EventTriggersSnapshot { previous });
+    }
+
+    pub(super) fn snapshot_foreign_data_wrappers(&mut self) {
+        if !self.local.records_undo() {
+            return;
+        }
+        let previous = self.local.foreign_data_wrappers.clone();
+        self.local
+            .push_undo(StateChange::ForeignDataWrappersSnapshot { previous });
+    }
+
+    pub(super) fn snapshot_foreign_servers(&mut self) {
+        if !self.local.records_undo() {
+            return;
+        }
+        let previous = self.local.foreign_servers.clone();
+        self.local
+            .push_undo(StateChange::ForeignServersSnapshot { previous });
+    }
+
+    pub(super) fn snapshot_user_mappings(&mut self) {
+        if !self.local.records_undo() {
+            return;
+        }
+        let previous = self.local.user_mappings.clone();
+        self.local
+            .push_undo(StateChange::UserMappingsSnapshot { previous });
+    }
+
+    pub(super) fn snapshot_languages(&mut self) {
+        if !self.local.records_undo() {
+            return;
+        }
+        let previous = self.local.languages.clone();
+        self.local
+            .push_undo(StateChange::LanguagesSnapshot { previous });
+    }
+
+    pub(super) fn snapshot_transforms(&mut self) {
+        if !self.local.records_undo() {
+            return;
+        }
+        let previous = self.local.transforms.clone();
+        self.local
+            .push_undo(StateChange::TransformsSnapshot { previous });
+    }
+
+    pub(super) fn snapshot_operators(&mut self) {
+        if !self.local.records_undo() {
+            return;
+        }
+        let previous = self.local.operators.clone();
+        self.local
+            .push_undo(StateChange::OperatorsSnapshot { previous });
+    }
+
+    pub(super) fn snapshot_opfamilies(&mut self) {
+        if !self.local.records_undo() {
+            return;
+        }
+        let previous = self.local.opfamilies.clone();
+        self.local
+            .push_undo(StateChange::OpfamiliesSnapshot { previous });
+    }
+
+    pub(super) fn snapshot_opclasses(&mut self) {
+        if !self.local.records_undo() {
+            return;
+        }
+        let previous = self.local.opclasses.clone();
+        self.local
+            .push_undo(StateChange::OpclassesSnapshot { previous });
+    }
+
+    pub(super) fn snapshot_collations(&mut self) {
+        if !self.local.records_undo() {
+            return;
+        }
+        let previous = self.local.collations.clone();
+        self.local
+            .push_undo(StateChange::CollationsSnapshot { previous });
+    }
+
+    pub(super) fn snapshot_conversions(&mut self) {
+        if !self.local.records_undo() {
+            return;
+        }
+        let previous = self.local.conversions.clone();
+        self.local
+            .push_undo(StateChange::ConversionsSnapshot { previous });
+    }
+
+    pub(super) fn snapshot_ts_parsers(&mut self) {
+        if !self.local.records_undo() {
+            return;
+        }
+        let previous = self.local.ts_parsers.clone();
+        self.local
+            .push_undo(StateChange::TsParsersSnapshot { previous });
+    }
+
+    pub(super) fn snapshot_ts_templates(&mut self) {
+        if !self.local.records_undo() {
+            return;
+        }
+        let previous = self.local.ts_templates.clone();
+        self.local
+            .push_undo(StateChange::TsTemplatesSnapshot { previous });
+    }
+
+    pub(super) fn snapshot_ts_dicts(&mut self) {
+        if !self.local.records_undo() {
+            return;
+        }
+        let previous = self.local.ts_dicts.clone();
+        self.local
+            .push_undo(StateChange::TsDictsSnapshot { previous });
+    }
+
+    pub(super) fn snapshot_ts_configs(&mut self) {
+        if !self.local.records_undo() {
+            return;
+        }
+        let previous = self.local.ts_configs.clone();
+        self.local
+            .push_undo(StateChange::TsConfigsSnapshot { previous });
+    }
+
+    pub(super) fn snapshot_view_operator_deps(&mut self) {
+        if !self.local.records_undo() {
+            return;
+        }
+        let previous = self.local.view_operator_deps.clone();
+        self.local
+            .push_undo(StateChange::ViewOperatorDepsSnapshot { previous });
+    }
+
+    pub(super) fn snapshot_default_acls(&mut self) {
+        if !self.local.records_undo() {
+            return;
+        }
+        let previous = self.local.default_acls.clone();
+        self.local
+            .push_undo(StateChange::DefaultAclsSnapshot { previous });
+    }
+
+    pub(super) fn snapshot_non_table_privileges(&mut self) {
+        if !self.local.records_undo() {
+            return;
+        }
+        self.local
+            .push_undo(StateChange::NonTablePrivilegesSnapshot {
+                schemas: self.local.schema_privileges.clone(),
+                functions: self.local.function_privileges.clone(),
+                types: self.local.type_privileges.clone(),
+                sequences: self.local.sequence_privileges.clone(),
+            });
     }
 
     pub(super) fn snapshot_casts(&mut self) {
@@ -219,6 +419,45 @@ impl AnalysisState {
                 self.local.triggers.get_mut(&trigger_id)
             {
                 trigger.function_id = new_id.clone();
+            }
+        }
+        if self
+            .local
+            .event_triggers
+            .values()
+            .any(|et| et.function_id == *old_id)
+        {
+            self.snapshot_event_triggers();
+            for et in self.local.event_triggers.values_mut() {
+                if et.function_id == *old_id {
+                    et.function_id = new_id.clone();
+                }
+            }
+        }
+        if self
+            .local
+            .access_methods
+            .values()
+            .any(|am| am.handler.as_ref() == Some(old_id))
+        {
+            self.snapshot_access_methods();
+            for am in self.local.access_methods.values_mut() {
+                if am.handler.as_ref() == Some(old_id) {
+                    am.handler = Some(new_id.clone());
+                }
+            }
+        }
+        if self.local.foreign_data_wrappers.values().any(|fdw| {
+            fdw.handler.as_ref() == Some(old_id) || fdw.validator.as_ref() == Some(old_id)
+        }) {
+            self.snapshot_foreign_data_wrappers();
+            for fdw in self.local.foreign_data_wrappers.values_mut() {
+                if fdw.handler.as_ref() == Some(old_id) {
+                    fdw.handler = Some(new_id.clone());
+                }
+                if fdw.validator.as_ref() == Some(old_id) {
+                    fdw.validator = Some(new_id.clone());
+                }
             }
         }
         let support_users: Vec<ObjectId> = self
@@ -354,6 +593,57 @@ impl AnalysisState {
                         DependencyKind::StatisticsUsesRoutine { .. }
                             | DependencyKind::StatisticsUsesType { .. }
                     ))
+            });
+        }
+        let col_default_edges: Vec<(ObjectId, String, Option<ObjectId>)> = self
+            .local
+            .graph
+            .column_defaults_for_function(id)
+            .into_iter()
+            .filter_map(|e| match &e.kind {
+                DependencyKind::ColumnDefaultOnRoutine {
+                    column,
+                    unresolved_name,
+                } => Some((e.dependent.clone(), column.clone(), unresolved_name.clone())),
+                _ => None,
+            })
+            .collect();
+        let mut defaults_to_clear: Vec<(ObjectId, String)> = Vec::new();
+        let mut taint_default_overload = false;
+        for (table_id, col_name, unresolved_name) in col_default_edges {
+            if let Some(ref name_id) = unresolved_name
+                && self.routine_overloads_under(name_id).any(|ov| ov != id)
+            {
+                taint_default_overload = true;
+                continue;
+            }
+            defaults_to_clear.push((table_id, col_name));
+        }
+        if taint_default_overload {
+            self.taint(EvidenceCode::UnresolvedReference, EvidenceScope::Chain);
+        }
+        if !defaults_to_clear.is_empty() {
+            for (table_id, col_name) in &defaults_to_clear {
+                let resolved_table = self.local.graph.resolve_rename(table_id).clone();
+                if self.local.relations.contains_key(&resolved_table) {
+                    self.snapshot_relation(&resolved_table);
+                    if let Some(RelationOverlay::Present(rel)) =
+                        self.local.relations.get_mut(&resolved_table)
+                        && let Some(col) = rel.columns.iter_mut().find(|c| c.name == *col_name)
+                    {
+                        col.default = None;
+                        col.default_expr_text = None;
+                    }
+                }
+            }
+            let clear_set: HashSet<(ObjectId, String)> = defaults_to_clear.into_iter().collect();
+            self.snapshot_graph_full();
+            self.local.graph.retain_edges(|edge| {
+                !matches!(
+                    &edge.kind,
+                    DependencyKind::ColumnDefaultOnRoutine { column, .. }
+                        if clear_set.contains(&(edge.dependent.clone(), column.clone()))
+                )
             });
         }
         self.snapshot_function(id);

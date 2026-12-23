@@ -815,6 +815,9 @@ impl AnalysisState {
         if let Some(conflict) = Self::validate_input_parameter_default_order(&function.params) {
             return conflict;
         }
+        if let Some(conflict) = self.validate_variadic_parameters(&function.params) {
+            return conflict;
+        }
         if self.database_default_tablespace.is_some() {
             for param in &function.params {
                 let raw = param.ty.trim();
@@ -1647,6 +1650,97 @@ impl AnalysisState {
                             id, dependent_stats[0]
                         ));
                     }
+                    let dependent_col_defaults: Vec<(ObjectId, String)> = self
+                        .local
+                        .graph
+                        .column_defaults_for_function(&id)
+                        .into_iter()
+                        .filter_map(|edge| {
+                            let DependencyKind::ColumnDefaultOnRoutine { column, .. } = &edge.kind
+                            else {
+                                return None;
+                            };
+                            let table_id = self.local.graph.resolve_rename(&edge.dependent).clone();
+                            if self.co_dropped_objects.contains(&table_id) {
+                                return None;
+                            }
+                            let has_default = match self.local.relations.get(&table_id) {
+                                Some(super::RelationOverlay::Present(rel)) => {
+                                    rel.columns.iter().any(|c| {
+                                        c.name == *column
+                                            && (c.default.is_some()
+                                                || c.default_expr_text.is_some())
+                                    })
+                                }
+                                _ => false,
+                            };
+                            has_default.then_some((table_id, column.clone()))
+                        })
+                        .collect();
+                    if !dependent_col_defaults.is_empty() && !function.cascade {
+                        return MutationResult::conflict(format!(
+                            "cannot drop function {} because default value for column {} of table {} depends on it; use CASCADE",
+                            id, dependent_col_defaults[0].1, dependent_col_defaults[0].0
+                        ));
+                    }
+                    let dependent_event_triggers: Vec<String> = self
+                        .local
+                        .event_triggers
+                        .values()
+                        .filter(|et| et.function_id == id)
+                        .map(|et| et.name.clone())
+                        .collect();
+                    if !dependent_event_triggers.is_empty() && !function.cascade {
+                        return MutationResult::conflict(format!(
+                            "cannot drop function {} because event trigger {} depends on it; use CASCADE",
+                            id, dependent_event_triggers[0]
+                        ));
+                    }
+                    let dependent_access_methods: Vec<String> = self
+                        .local
+                        .access_methods
+                        .values()
+                        .filter(|am| am.handler.as_ref() == Some(&id))
+                        .map(|am| am.name.clone())
+                        .collect();
+                    if !dependent_access_methods.is_empty() && !function.cascade {
+                        return MutationResult::conflict(format!(
+                            "cannot drop function {} because access method {} depends on it; use CASCADE",
+                            id, dependent_access_methods[0]
+                        ));
+                    }
+                    let dependent_fdws: Vec<String> = self
+                        .local
+                        .foreign_data_wrappers
+                        .values()
+                        .filter(|fdw| {
+                            fdw.handler.as_ref() == Some(&id) || fdw.validator.as_ref() == Some(&id)
+                        })
+                        .map(|fdw| fdw.name.clone())
+                        .collect();
+                    if !dependent_fdws.is_empty() && !function.cascade {
+                        return MutationResult::conflict(format!(
+                            "cannot drop function {} because foreign-data wrapper {} depends on it; use CASCADE",
+                            id, dependent_fdws[0]
+                        ));
+                    }
+                    let dependent_operators: Vec<(String, String)> = self
+                        .local
+                        .operators
+                        .values()
+                        .filter(|op| {
+                            op.procedure.as_ref().is_some_and(|proc_id| {
+                                Self::operator_procedure_matches(proc_id, &id)
+                            })
+                        })
+                        .map(|op| (op.schema.clone(), op.name.clone()))
+                        .collect();
+                    if !dependent_operators.is_empty() && !function.cascade {
+                        return MutationResult::conflict(format!(
+                            "cannot drop function {} because operator {}.{} depends on it; use CASCADE",
+                            id, dependent_operators[0].0, dependent_operators[0].1
+                        ));
+                    }
                     if !targets.iter().any(|(existing, _, _)| existing == &id) {
                         targets.push((id, dependent_triggers, dependent_views));
                     }
@@ -1683,6 +1777,75 @@ impl AnalysisState {
         let mut surviving_reference = false;
         for (id, dependent_triggers, dependent_views) in &targets {
             if function.cascade {
+                let et_names: Vec<String> = self
+                    .local
+                    .event_triggers
+                    .iter()
+                    .filter(|(_, et)| &et.function_id == id)
+                    .map(|(k, _)| k.clone())
+                    .collect();
+                if !et_names.is_empty() {
+                    self.snapshot_event_triggers();
+                    for name in et_names {
+                        self.local.event_triggers.remove(&name);
+                    }
+                }
+                let am_names: Vec<String> = self
+                    .local
+                    .access_methods
+                    .iter()
+                    .filter(|(_, am)| am.handler.as_ref() == Some(id))
+                    .map(|(k, _)| k.clone())
+                    .collect();
+                for name in am_names {
+                    self.cascade_drop_access_method(&name);
+                }
+                let fdw_names: Vec<String> = self
+                    .local
+                    .foreign_data_wrappers
+                    .iter()
+                    .filter(|(_, fdw)| {
+                        fdw.handler.as_ref() == Some(id) || fdw.validator.as_ref() == Some(id)
+                    })
+                    .map(|(k, _)| k.clone())
+                    .collect();
+                for name in fdw_names {
+                    self.cascade_drop_foreign_data_wrapper(&name);
+                }
+                let op_keys: Vec<(String, String, Option<String>, Option<String>)> = self
+                    .local
+                    .operators
+                    .iter()
+                    .filter(|(_, op)| {
+                        op.procedure
+                            .as_ref()
+                            .is_some_and(|proc_id| Self::operator_procedure_matches(proc_id, id))
+                    })
+                    .map(|(k, _)| k.clone())
+                    .collect();
+                if !op_keys.is_empty() {
+                    for key in op_keys {
+                        let dep_views: Vec<ObjectId> = self
+                            .local
+                            .view_operator_deps
+                            .iter()
+                            .filter(|(_, ops)| ops.contains(&key))
+                            .map(|(view_id, _)| view_id.clone())
+                            .collect();
+                        for view_id in dep_views {
+                            self.cascade_drop_relation_and_dependents(&view_id);
+                        }
+                        self.snapshot_view_operator_deps();
+                        for ops in self.local.view_operator_deps.values_mut() {
+                            ops.retain(|op| op != &key);
+                        }
+                        self.local
+                            .view_operator_deps
+                            .retain(|_, ops| !ops.is_empty());
+                        self.snapshot_operators();
+                        self.local.operators.remove(&key);
+                    }
+                }
                 if self.apply_routine_cascade_drop(
                     id,
                     dependent_triggers,
@@ -1715,12 +1878,71 @@ impl AnalysisState {
         }
     }
 
+    fn operator_procedure_matches(proc_id: &ObjectId, fn_id: &ObjectId) -> bool {
+        if proc_id == fn_id {
+            return true;
+        }
+        proc_id.schema == fn_id.schema
+            && proc_id.name.replace(", ", ",") == fn_id.name.replace(", ", ",")
+    }
+
+    fn validate_variadic_parameters(
+        &self,
+        params: &[crate::_internal::analysis::facts::ParamFact],
+    ) -> Option<MutationResult> {
+        for param in params {
+            if param.mode != crate::_internal::analysis::facts::ParamModeFact::Variadic {
+                continue;
+            }
+            let normalized =
+                crate::_internal::analysis::resolver::Resolver::normalize_function_arg_type(
+                    &param.ty,
+                    self.builtin_types(),
+                )
+                .render();
+            let low = normalized.trim().to_ascii_lowercase();
+            let is_array = low.ends_with("[]")
+                || matches!(low.as_str(), "any" | "anyarray" | "anycompatiblearray")
+                || self.type_resolves_to_array_domain(&param.ty);
+            if !is_array {
+                return Some(MutationResult::conflict(
+                    "VARIADIC parameter must be an array".to_string(),
+                ));
+            }
+        }
+        None
+    }
+
+    fn type_resolves_to_array_domain(&self, raw_type: &str) -> bool {
+        let trimmed = raw_type.trim();
+        let (schema_opt, name) = match trimmed.rsplit_once('.') {
+            Some((s, n)) => (Some(s.trim().trim_matches('"')), n.trim().trim_matches('"')),
+            None => (None, trimmed.trim_matches('"')),
+        };
+        self.local.types.iter().any(|(id, overlay)| {
+            let crate::_internal::model::types::TypeOverlay::Present(ty) = overlay else {
+                return false;
+            };
+            if id.name != name || schema_opt.is_some_and(|s| id.schema != s) {
+                return false;
+            }
+            matches!(
+                &ty.kind,
+                crate::_internal::model::types::TypeKind::Domain { base_type, .. }
+                    if base_type.trim().ends_with("[]")
+            )
+        })
+    }
+
     /// Create or replace a procedure, recording its parameter identity and attributes.
     pub(super) fn apply_create_procedure(
         &mut self,
         procedure: &CreateProcedureMutation,
     ) -> MutationResult {
         if let Some(conflict) = Self::validate_input_parameter_default_order(&procedure.params) {
+            return conflict;
+        }
+        if let Some(conflict) = self.validate_variadic_parameters(&procedure.params) {
             return conflict;
         }
         if let Err(result) = self.ensure_creation_target(&procedure.id) {

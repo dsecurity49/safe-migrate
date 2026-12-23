@@ -58,6 +58,9 @@ jobs:
       - name: Verify Action shell contracts
         run: sh scripts/test-action-contract
 
+      - name: Verify distribution packaging
+        run: bash scripts/test-dist-packaging
+
       - name: Build (locked)
         run: cargo build --locked --verbose
 
@@ -371,7 +374,7 @@ jobs:
         run: |
           test "$SYNC_STATUS" = "refreshed"
           test "$BASELINE_SOURCE" = "synced"
-          test "$CACHE_PATH" = "$HOME/.cache/safe-migrate-action/baselines/action-smoke/baseline-v13.cache"
+          test "$CACHE_PATH" = "$HOME/.cache/safe-migrate-action/baselines/action-smoke/baseline-v14.cache"
           test -z "$JSON_REPORT"
           rm -f -- "$CACHE_PATH"
 

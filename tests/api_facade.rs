@@ -173,6 +173,7 @@ fn outcome_exposes_the_same_verdict_and_summary_as_its_reports() {
     );
 }
 
+#[cfg(feature = "cache-io")]
 #[test]
 fn optional_baseline_only_downgrades_a_missing_file() {
     let directory = tempfile::tempdir().unwrap();
@@ -197,6 +198,7 @@ fn configuration_errors_have_a_stable_kind_and_source() {
     assert_eq!(unknown.kind(), api::ErrorKind::UnknownRule);
 }
 
+#[cfg(all(feature = "sync", feature = "cache-io"))]
 #[test]
 fn public_io_and_validation_errors_retain_their_source_chain() {
     let remote = api::DatabaseUrl::new("postgres://db.example.com/app").unwrap_err();
@@ -230,10 +232,14 @@ fn public_api_values_remain_send_and_sync() {
     assert_send_sync::<api::Baseline>();
     assert_send_sync::<api::AnalysisOutcome>();
     assert_send_sync::<api::Error>();
+    #[cfg(feature = "sync")]
     assert_send_sync::<api::DatabaseUrl>();
+    #[cfg(feature = "cache-io")]
     assert_send_sync::<api::CacheKey>();
+    assert_send_sync::<api::FrameworkPreset>();
 }
 
+#[cfg(all(feature = "sync", feature = "cache-io"))]
 #[test]
 fn public_secret_inputs_are_validated_and_redacted() {
     let secret_url = "postgres://private-user:private-password@localhost/app";
@@ -255,6 +261,7 @@ fn public_secret_inputs_are_validated_and_redacted() {
     assert!(api::CacheKey::from_hex("not-a-key").is_err());
 }
 
+#[cfg(all(feature = "sync", feature = "cache-io"))]
 #[test]
 fn explicit_sync_secrets_must_match_encryption_configuration() {
     let database_url = api::DatabaseUrl::new("postgres://localhost/app").unwrap();
@@ -335,5 +342,216 @@ fn unsafe_conservative_defaults_are_rejected_at_the_api_boundary() {
             api::ErrorKind::Configuration,
             "unsupported assumed PostgreSQL version {unsupported} was accepted"
         );
+    }
+}
+
+#[test]
+fn public_api_framework_preset_and_strict_lock_timeout_control_verdicts() {
+    let prisma = api::Config::default().with_framework(api::FrameworkPreset::Prisma);
+    assert_eq!(prisma.framework(), Some(api::FrameworkPreset::Prisma));
+    assert!(prisma.assume_in_transaction());
+
+    // Single-statement Prisma script does NOT open an implicit transaction block.
+    let single_prisma_outcome = api::analyze(
+        &prisma,
+        "20260101_add_idx.sql",
+        "CREATE INDEX CONCURRENTLY idx_users_email ON users (email);",
+        &api::Baseline::unavailable(),
+    )
+    .unwrap();
+    assert!(
+        !single_prisma_outcome
+            .findings()
+            .iter()
+            .any(|f| f.rule_id == "concurrent-in-transaction")
+    );
+
+    // Multi-statement Prisma script DOES run inside an implicit transaction block.
+    let multi_prisma_outcome = api::analyze(
+        &prisma,
+        "20260101_add_idx_multi.sql",
+        "SET lock_timeout = '2s'; CREATE INDEX CONCURRENTLY idx_users_email ON users (email);",
+        &api::Baseline::unavailable(),
+    )
+    .unwrap();
+    assert_eq!(multi_prisma_outcome.verdict(), api::Verdict::Halt);
+    assert!(
+        multi_prisma_outcome
+            .findings()
+            .iter()
+            .any(|f| f.rule_id == "concurrent-in-transaction" && f.tier == api::Tier::Tier1)
+    );
+
+    // Flyway runs pure non-transactional scripts outside an implicit transaction,
+    // while mixed transactional + non-transactional scripts stay transactional under mixed=false.
+    let flyway = api::Config::default().with_framework(api::FrameworkPreset::Flyway);
+    let flyway_pure_concurrent = api::analyze(
+        &flyway,
+        "V1__add_idx.sql",
+        "CREATE INDEX CONCURRENTLY idx_users_email ON users (email);",
+        &api::Baseline::unavailable(),
+    )
+    .unwrap();
+    assert!(
+        !flyway_pure_concurrent
+            .findings()
+            .iter()
+            .any(|f| f.rule_id == "concurrent-in-transaction")
+    );
+    let flyway_mixed = api::analyze(
+        &flyway,
+        "V1b__mixed_idx.sql",
+        "SET lock_timeout = '2s'; CREATE INDEX CONCURRENTLY idx_users_email ON users (email);",
+        &api::Baseline::unavailable(),
+    )
+    .unwrap();
+    assert!(
+        flyway_mixed
+            .findings()
+            .iter()
+            .any(|f| f.rule_id == "concurrent-in-transaction" && f.tier == api::Tier::Tier1)
+    );
+    // Explicit override still forces an implicit transaction even under Flyway.
+    let flyway_forced = flyway.with_assume_in_transaction(true);
+    let flyway_forced_outcome = api::analyze(
+        &flyway_forced,
+        "V2__add_idx.sql",
+        "CREATE INDEX CONCURRENTLY idx_users_email ON users (email);",
+        &api::Baseline::unavailable(),
+    )
+    .unwrap();
+    assert!(
+        flyway_forced_outcome
+            .findings()
+            .iter()
+            .any(|f| f.rule_id == "concurrent-in-transaction" && f.tier == api::Tier::Tier1)
+    );
+
+    let strict = api::Config::default().with_strict_lock_timeout(true);
+    assert!(strict.strict_lock_timeout());
+    let alter_outcome = api::analyze(
+        &strict,
+        "20260102_alter_users.sql",
+        "ALTER TABLE users ADD COLUMN nickname text;",
+        &api::Baseline::unavailable(),
+    )
+    .unwrap();
+    assert_eq!(alter_outcome.verdict(), api::Verdict::Halt);
+    assert!(
+        alter_outcome
+            .findings()
+            .iter()
+            .any(|f| f.rule_id == "require-lock-timeout" && f.tier == api::Tier::Tier1)
+    );
+
+    let create_table_outcome = api::analyze(
+        &strict,
+        "20260103_create_events.sql",
+        "CREATE TABLE IF NOT EXISTS events (id bigint);",
+        &api::Baseline::unavailable(),
+    )
+    .unwrap();
+    assert_eq!(create_table_outcome.verdict(), api::Verdict::Safe);
+    assert!(
+        !create_table_outcome
+            .findings()
+            .iter()
+            .any(|f| f.rule_id == "require-lock-timeout" && f.tier == api::Tier::Tier1)
+    );
+}
+
+#[test]
+fn flyway_non_transactional_scripts_include_reindex_schema_and_targetless_cluster() {
+    let flyway = api::Config::default().with_framework(api::FrameworkPreset::Flyway);
+    for (filename, sql) in [
+        ("V1__reindex_schema.sql", "REINDEX SCHEMA public;"),
+        ("V2__cluster_all.sql", "CLUSTER;"),
+    ] {
+        let outcome = api::analyze(&flyway, filename, sql, &api::Baseline::unavailable()).unwrap();
+        assert!(
+            !outcome.findings().iter().any(|f| {
+                f.rule_id == "concurrent-in-transaction" || f.rule_id == "chain-conflict"
+            }),
+            "{filename} should run non-transactionally under Flyway: {:?}",
+            outcome.findings()
+        );
+    }
+
+    // Contrast: under a transactional framework preset, targetless CLUSTER conflicts.
+    let diesel = api::Config::default().with_framework(api::FrameworkPreset::Diesel);
+    let tx_cluster =
+        api::analyze(&diesel, "up.sql", "CLUSTER;", &api::Baseline::unavailable()).unwrap();
+    assert!(
+        tx_cluster.findings().iter().any(|f| {
+            f.rule_id == "chain-conflict"
+                && f.reason.contains("cannot run inside a transaction block")
+        }),
+        "targetless CLUSTER should conflict inside a transactional framework: {:?}",
+        tx_cluster.findings()
+    );
+}
+
+#[test]
+fn in_memory_baseline_rejects_malformed_bytes_without_native_io() {
+    let err = api::Baseline::from_uncompressed_bytes(b"not-a-cache").unwrap_err();
+    assert_eq!(err.kind(), api::ErrorKind::Cache);
+
+    let err = api::Baseline::unavailable()
+        .to_uncompressed_bytes()
+        .unwrap_err();
+    assert_eq!(err.kind(), api::ErrorKind::Cache);
+}
+
+#[cfg(feature = "cache-io")]
+#[test]
+fn demo_baseline_round_trips_through_uncompressed_bytes_with_identical_analysis() {
+    let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let demo_dir = manifest_dir.join("examples").join("demo");
+    let config = api::Config::load_required_from_file(&demo_dir.join("safe-migrate.toml"))
+        .expect("demo safe-migrate.toml should load");
+    let disk_baseline = api::Baseline::load(&demo_dir.join(".safe-migrate.cache"), &config)
+        .expect("demo .safe-migrate.cache should load");
+
+    let uncompressed = disk_baseline
+        .to_uncompressed_bytes()
+        .expect("demo baseline should serialize to uncompressed bytes");
+    let memory_baseline = api::Baseline::from_uncompressed_bytes(&uncompressed)
+        .expect("uncompressed demo baseline should decode in memory");
+
+    assert!(memory_baseline.is_available());
+    assert_eq!(
+        memory_baseline.inspect().contents,
+        disk_baseline.inspect().contents
+    );
+
+    for filename in [
+        "001_safe_migration.sql",
+        "002_blocking_index.sql",
+        "003_dangerous_rewrite.sql",
+    ] {
+        let sql = std::fs::read_to_string(demo_dir.join(filename))
+            .expect("demo migration SQL should be readable");
+        let disk_outcome = api::analyze(&config, filename, &sql, &disk_baseline)
+            .expect("disk baseline analysis should succeed");
+        let mem_outcome = api::analyze(&config, filename, &sql, &memory_baseline)
+            .expect("in-memory baseline analysis should succeed");
+
+        assert_eq!(mem_outcome.verdict(), disk_outcome.verdict(), "{filename}");
+        assert_eq!(
+            mem_outcome.findings().len(),
+            disk_outcome.findings().len(),
+            "{filename}"
+        );
+        let disk_rules: Vec<&str> = disk_outcome
+            .findings()
+            .iter()
+            .map(|f| f.rule_id.as_str())
+            .collect();
+        let mem_rules: Vec<&str> = mem_outcome
+            .findings()
+            .iter()
+            .map(|f| f.rule_id.as_str())
+            .collect();
+        assert_eq!(mem_rules, disk_rules, "{filename}");
     }
 }

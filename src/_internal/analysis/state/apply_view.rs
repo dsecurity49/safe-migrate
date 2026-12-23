@@ -726,6 +726,9 @@ impl AnalysisState {
         if let Some(message) = &create.invalid_aggregate {
             return MutationResult::conflict(message.clone());
         }
+        if let Some(conflict) = self.validate_view_routine_aggregate_clauses(&create.routines) {
+            return conflict;
+        }
         if let Err(result) = self.ensure_creation_target(&create.id) {
             return result;
         }
@@ -888,10 +891,64 @@ impl AnalysisState {
     }
 
     /// Create a materialized view and record whether it has data.
+    fn validate_view_routine_aggregate_clauses(
+        &self,
+        routines: &[crate::_internal::analysis::mutations::ViewRoutine],
+    ) -> Option<MutationResult> {
+        use crate::_internal::model::function::{FunctionOverlay, RoutineKind};
+        for routine in routines {
+            let Some(clause) = routine.aggregate_only_clause else {
+                continue;
+            };
+            if routine.name.inferred_schema
+                && self
+                    .aggregates()
+                    .signatures(&routine.name.name)
+                    .is_some_and(|sigs| !sigs.is_empty())
+            {
+                continue;
+            }
+            if let Some(sig) = &routine.signature {
+                if let Some(FunctionOverlay::Present(func)) = self.local.functions.get(sig)
+                    && func.routine_kind != RoutineKind::Aggregate
+                {
+                    return Some(MutationResult::conflict(format!(
+                        "{} specified, but {} is not an aggregate function",
+                        clause.label(),
+                        routine.name
+                    )));
+                }
+            } else {
+                let overloads: Vec<_> = self
+                    .routine_overloads_under(&routine.name)
+                    .filter_map(|id| match self.local.functions.get(id) {
+                        Some(FunctionOverlay::Present(func)) => Some(func),
+                        _ => None,
+                    })
+                    .collect();
+                if !overloads.is_empty()
+                    && overloads
+                        .iter()
+                        .all(|func| func.routine_kind != RoutineKind::Aggregate)
+                {
+                    return Some(MutationResult::conflict(format!(
+                        "{} specified, but {} is not an aggregate function",
+                        clause.label(),
+                        routine.name
+                    )));
+                }
+            }
+        }
+        None
+    }
+
     pub(super) fn apply_create_materialized_view(
         &mut self,
         create: &CreateMaterializedView,
     ) -> MutationResult {
+        if let Some(conflict) = self.validate_view_routine_aggregate_clauses(&create.routines) {
+            return conflict;
+        }
         if let Err(result) = self.ensure_creation_target(&create.id) {
             return result;
         }
@@ -920,20 +977,27 @@ impl AnalysisState {
                 }
             }
         }
-        if let Some(am) = &create.access_method
-            && self.database_default_tablespace.is_some()
-            && !am.eq_ignore_ascii_case("heap")
-        {
-            return MutationResult::conflict(format!("access method \"{am}\" does not exist"));
+        if let Some(am) = &create.access_method {
+            if let Err(result) = self
+                .validate_access_method(am, crate::_internal::db::cache::AccessMethodKind::Table)
+            {
+                return result;
+            }
+            if !self.local.access_methods_authoritative
+                && self.database_default_tablespace.is_some()
+                && !self
+                    .local
+                    .access_methods
+                    .contains_key(&am.to_ascii_lowercase())
+            {
+                return MutationResult::conflict(format!("access method \"{am}\" does not exist"));
+            }
         }
         if let Some(ts) = &create.tablespace
-            && self.database_default_tablespace.is_some()
-            && !ts.eq_ignore_ascii_case("pg_default")
-            && !ts.eq_ignore_ascii_case("pg_global")
-            && self.database_default_tablespace.as_deref() != Some(ts.as_str())
-            && !self.local.created_tablespaces.contains(ts)
+            && let Err(result) =
+                self.validate_tablespace(ts, self.database_default_tablespace.is_none())
         {
-            return MutationResult::conflict(format!("tablespace \"{ts}\" does not exist"));
+            return result;
         }
         if let Err(result) = self.validate_reloptions(
             &create.options,

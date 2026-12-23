@@ -66,6 +66,7 @@ impl Resolver {
                 cycle: options.cycle,
                 persistence: options.persistence,
                 sequence_name: None,
+                duplicate_option: options.duplicate_option.clone(),
             },
         })
     }

@@ -351,6 +351,7 @@ impl AnalysisState {
                         DependencyKind::ForeignKey { .. }
                             | DependencyKind::ColumnGeneratedFrom { .. }
                             | DependencyKind::ColumnDefaultOnSequence { .. }
+                            | DependencyKind::ColumnDefaultOnRoutine { .. }
                             | DependencyKind::PartitionOf
                             | DependencyKind::PartitionDetachPending
                     );

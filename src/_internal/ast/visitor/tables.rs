@@ -86,6 +86,11 @@ impl AstVisitor {
             None => (Vec::new(), Vec::new(), Vec::new(), Vec::new()),
         };
 
+        let access_method = node
+            .using_method()
+            .and_then(|method| method.access_method_ref())
+            .and_then(|method| method.ident_token())
+            .map(|tok| Self::resolve_identifier_token(tok.text()));
         let tablespace = node
             .tablespace_clause()
             .and_then(|clause| clause.tablespace_ref())
@@ -119,6 +124,7 @@ impl AstVisitor {
             select_source: None,
             select_outputs: Vec::new(),
             select_projection_complete: false,
+            access_method,
             tablespace,
             options,
         })
@@ -174,6 +180,11 @@ impl AstVisitor {
             select_source: None,
             select_outputs: Vec::new(),
             select_projection_complete: false,
+            access_method: node
+                .using_method()
+                .and_then(|method| method.access_method_ref())
+                .and_then(|method| method.ident_token())
+                .map(|tok| Self::resolve_identifier_token(tok.text())),
             tablespace: node
                 .tablespace_clause()
                 .and_then(|clause| clause.tablespace_ref())
@@ -240,6 +251,7 @@ impl AstVisitor {
             select_source,
             select_outputs: select_outputs.unwrap_or_default(),
             select_projection_complete,
+            access_method: None,
             tablespace: None,
             options: Vec::new(),
         })
@@ -468,34 +480,64 @@ impl AstVisitor {
         options: impl Iterator<Item = ast::SequenceOption>,
     ) -> Option<crate::_internal::analysis::facts::IdentitySequenceOptionsFact> {
         let mut result = crate::_internal::analysis::facts::IdentitySequenceOptionsFact::default();
-        let integer = |expr: ast::Expr| expr.syntax().text().to_string().trim().parse::<i64>().ok();
+        let integer = |expr: ast::Expr| Self::resolve_i64_expr(&expr);
+        let mut note_dup = |already_set: bool, label: &str| {
+            if already_set && result.duplicate_option.is_none() {
+                result.duplicate_option = Some(label.to_string());
+            }
+        };
         for option in options {
             match option {
                 ast::SequenceOption::OptionAsType(option) => {
+                    note_dup(result.data_type.is_some(), "as");
                     result.data_type = Some(option.ty()?.syntax().text().to_string());
                 }
                 ast::SequenceOption::OptionCache(option) => {
+                    note_dup(result.cache_size.is_some(), "cache");
                     result.cache_size = Some(integer(option.expr()?)?);
                 }
-                ast::SequenceOption::OptionCycle(_) => result.cycle = Some(true),
-                ast::SequenceOption::OptionNoCycle(_) => result.cycle = Some(false),
+                ast::SequenceOption::OptionCycle(_) => {
+                    note_dup(result.cycle.is_some(), "cycle");
+                    result.cycle = Some(true);
+                }
+                ast::SequenceOption::OptionNoCycle(_) => {
+                    note_dup(result.cycle.is_some(), "cycle");
+                    result.cycle = Some(false);
+                }
                 ast::SequenceOption::OptionIncrement(option) => {
+                    note_dup(result.increment.is_some(), "increment");
                     result.increment = Some(integer(option.expr()?)?);
                 }
                 ast::SequenceOption::OptionMaxValue(option) => {
+                    note_dup(result.max_value.is_some(), "maxvalue");
                     result.max_value = Some(Some(integer(option.expr()?)?));
                 }
-                ast::SequenceOption::OptionNoMaxValue(_) => result.max_value = Some(None),
+                ast::SequenceOption::OptionNoMaxValue(_) => {
+                    note_dup(result.max_value.is_some(), "maxvalue");
+                    result.max_value = Some(None);
+                }
                 ast::SequenceOption::OptionMinValue(option) => {
+                    note_dup(result.min_value.is_some(), "minvalue");
                     result.min_value = Some(Some(integer(option.expr()?)?));
                 }
-                ast::SequenceOption::OptionNoMinValue(_) => result.min_value = Some(None),
+                ast::SequenceOption::OptionNoMinValue(_) => {
+                    note_dup(result.min_value.is_some(), "minvalue");
+                    result.min_value = Some(None);
+                }
                 ast::SequenceOption::OptionStart(option) => {
+                    note_dup(result.start_value.is_some(), "start");
                     result.start_value = Some(integer(option.expr()?)?);
                 }
-                ast::SequenceOption::OptionLogged(_) => result.persistence = Some(true),
-                ast::SequenceOption::OptionUnlogged(_) => result.persistence = Some(false),
+                ast::SequenceOption::OptionLogged(_) => {
+                    note_dup(result.persistence.is_some(), "logged");
+                    result.persistence = Some(true);
+                }
+                ast::SequenceOption::OptionUnlogged(_) => {
+                    note_dup(result.persistence.is_some(), "unlogged");
+                    result.persistence = Some(false);
+                }
                 ast::SequenceOption::OptionSequenceName(option) => {
+                    note_dup(result.sequence_name.is_some(), "sequence name");
                     result.sequence_name = option
                         .sequence()
                         .and_then(|sequence| sequence.path())
@@ -546,48 +588,60 @@ impl AstVisitor {
             )
         });
         let collation = col.clauses().find_map(|clause| {
-            if let ast::ColumnClause::Collate(collate) = clause {
-                let text = collate.syntax().text().to_string();
-                let rest = text
-                    .trim()
-                    .strip_prefix("COLLATE")
-                    .or_else(|| text.trim().strip_prefix("collate"))
-                    .unwrap_or(text.trim())
-                    .trim();
-                let cleaned = rest.trim_matches('"').to_string();
-                (!cleaned.is_empty()).then_some(cleaned)
-            } else {
-                None
-            }
+            let ast::ColumnClause::Collate(collate) = clause else {
+                return None;
+            };
+            let qn = collate
+                .collation_ref()
+                .and_then(|c| c.path_ref())
+                .and_then(|pr| Self::path_ref_to_qualified_name(&pr))?;
+            let formatted = match qn.schema {
+                Some(schema) => format!("{}.{}", schema.resolve(), qn.name.resolve()),
+                None => qn.name.resolve(),
+            };
+            (!formatted.is_empty()).then_some(formatted)
         });
-        let primary_key_constraint_name = Self::column_constraints(col).find_map(|constraint| {
+        let primary_key_info = Self::column_constraints(col).find_map(|constraint| {
             let ColumnConstraint::PrimaryKeyConstraint(primary_key) = constraint else {
                 return None;
             };
-            Some(
-                primary_key
-                    .constraint_name_clause()
-                    .and_then(|clause| clause.constraint_name())
-                    .and_then(|name| name.ident_token())
-                    .map(|token| Self::resolve_identifier_token(token.text())),
-            )
+            let name = primary_key
+                .constraint_name_clause()
+                .and_then(|clause| clause.constraint_name())
+                .and_then(|name| name.ident_token())
+                .map(|token| Self::resolve_identifier_token(token.text()));
+            let is_deferrable = primary_key.constraint_options().any(|opt| {
+                matches!(
+                    opt,
+                    ast::ConstraintOption::DeferrableConstraintOption(_)
+                        | ast::ConstraintOption::InitiallyDeferredConstraintOption(_)
+                )
+            });
+            Some((name, is_deferrable))
         });
-        let is_primary_key = primary_key_constraint_name.is_some();
-        let primary_key_constraint_name = primary_key_constraint_name.flatten();
-        let unique_constraint_name = Self::column_constraints(col).find_map(|constraint| {
+        let is_primary_key = primary_key_info.is_some();
+        let (primary_key_constraint_name, primary_key_is_deferrable) =
+            primary_key_info.unwrap_or((None, false));
+        let unique_info = Self::column_constraints(col).find_map(|constraint| {
             let ColumnConstraint::UniqueConstraint(unique) = constraint else {
                 return None;
             };
-            Some(
-                unique
-                    .constraint_name_clause()
-                    .and_then(|clause| clause.constraint_name())
-                    .and_then(|name| name.ident_token())
-                    .map(|token| Self::resolve_identifier_token(token.text())),
-            )
+            let name = unique
+                .constraint_name_clause()
+                .and_then(|clause| clause.constraint_name())
+                .and_then(|name| name.ident_token())
+                .map(|token| Self::resolve_identifier_token(token.text()));
+            let is_deferrable = unique.constraint_options().any(|opt| {
+                matches!(
+                    opt,
+                    ast::ConstraintOption::DeferrableConstraintOption(_)
+                        | ast::ConstraintOption::InitiallyDeferredConstraintOption(_)
+                )
+            });
+            Some((name, is_deferrable))
         });
-        let is_unique = unique_constraint_name.is_some();
-        let unique_constraint_name = unique_constraint_name.flatten();
+        let is_unique = unique_info.is_some();
+        let (unique_constraint_name, unique_is_deferrable) = unique_info.unwrap_or((None, false));
         let default = Self::column_constraints(col).find_map(|c| {
             if let ColumnConstraint::DefaultConstraint(dc) = c {
                 Some(crate::_internal::analysis::expr_visitor::ExprVisitor::convert(dc.expr()?))
@@ -634,8 +688,10 @@ impl AstVisitor {
             not_null,
             is_primary_key,
             primary_key_constraint_name,
+            primary_key_is_deferrable,
             is_unique,
             unique_constraint_name,
+            unique_is_deferrable,
             default,
             generation,
             identity_sequence,
@@ -693,6 +749,13 @@ impl AstVisitor {
                     .syntax()
                     .descendants()
                     .any(|n| n.kind() == squawk_syntax::SyntaxKind::WITHOUT_OVERLAPS),
+                is_deferrable: pkc.constraint_options().any(|option| {
+                    matches!(
+                        option,
+                        ast::ConstraintOption::DeferrableConstraintOption(_)
+                            | ast::ConstraintOption::InitiallyDeferredConstraintOption(_)
+                    )
+                }),
             }),
             TableConstraint::UniqueConstraint(uc) => Some(TableConstraintFact::Unique {
                 constraint_name: uc
@@ -713,6 +776,13 @@ impl AstVisitor {
                     .syntax()
                     .descendants()
                     .any(|n| n.kind() == squawk_syntax::SyntaxKind::NULLS_NOT_DISTINCT),
+                is_deferrable: uc.constraint_options().any(|option| {
+                    matches!(
+                        option,
+                        ast::ConstraintOption::DeferrableConstraintOption(_)
+                            | ast::ConstraintOption::InitiallyDeferredConstraintOption(_)
+                    )
+                }),
             }),
             TableConstraint::CheckConstraint(check) => {
                 let (columns, columns_complete) = check
@@ -859,6 +929,7 @@ impl AstVisitor {
                             .unwrap_or_default(),
                         on_delete_cascade,
                         on_update_cascade,
+                        unsupported_period_action: None,
                         not_enforced,
                         has_enforced_clause,
                     })
@@ -907,6 +978,7 @@ impl AstVisitor {
                 || fkc
                     .constraint_options()
                     .any(|option| matches!(option, ast::ConstraintOption::Enforced(_)));
+            let unsupported_period_action = Self::foreign_key_unsupported_period_action(fkc);
             return Some(FkFact {
                 constraint_name,
                 references,
@@ -914,6 +986,7 @@ impl AstVisitor {
                 to_columns,
                 on_delete_cascade,
                 on_update_cascade,
+                unsupported_period_action,
                 not_enforced,
                 has_enforced_clause,
             });
@@ -931,6 +1004,51 @@ impl AstVisitor {
             .collect()
     }
 
+    pub(super) fn foreign_key_unsupported_period_action(
+        constraint: &ast::ForeignKeyConstraint,
+    ) -> Option<String> {
+        let uses_period = constraint
+            .syntax()
+            .children()
+            .filter_map(ast::ForeignKeyColumnList::cast)
+            .any(|list| list.period_column().is_some());
+        if !uses_period {
+            return None;
+        }
+        // PG 18 rejects CASCADE / SET NULL / SET DEFAULT on PERIOD foreign keys
+        // (ERROR 0A000); only NO ACTION and RESTRICT are allowed.
+        for action in constraint.referential_actions() {
+            match action {
+                ast::ReferentialAction::OnDeleteAction(od)
+                    if matches!(
+                        od.ref_action(),
+                        Some(
+                            ast::RefAction::Cascade(_)
+                                | ast::RefAction::SetNullColumns(_)
+                                | ast::RefAction::SetDefaultColumns(_)
+                        )
+                    ) =>
+                {
+                    return Some("ON DELETE".to_string());
+                }
+                ast::ReferentialAction::OnUpdateAction(ou)
+                    if matches!(
+                        ou.ref_action(),
+                        Some(
+                            ast::RefAction::Cascade(_)
+                                | ast::RefAction::SetNullColumns(_)
+                                | ast::RefAction::SetDefaultColumns(_)
+                        )
+                    ) =>
+                {
+                    return Some("ON UPDATE".to_string());
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
     pub(super) fn extract_foreign_key_column_lists(
         constraint: &ast::ForeignKeyConstraint,
     ) -> Vec<Vec<String>> {
@@ -942,11 +1060,21 @@ impl AstVisitor {
             .children()
             .filter_map(ast::ForeignKeyColumnList::cast)
             .map(|list| {
-                list.column_name_refs()
+                let mut cols: Vec<String> = list
+                    .column_name_refs()
                     // Squawk's pg_name keeps legal keyword names as keyword tokens.
                     .filter_map(|column| column.syntax().first_token())
                     .map(|token| Self::resolve_identifier_token(token.text()))
-                    .collect()
+                    .collect();
+                if let Some(period_col) = list
+                    .period_column()
+                    .and_then(|pc| pc.name())
+                    .and_then(|column| column.syntax().first_token())
+                    .map(|token| Self::resolve_identifier_token(token.text()))
+                {
+                    cols.push(period_col);
+                }
+                cols
             })
             .collect()
     }

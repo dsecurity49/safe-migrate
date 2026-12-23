@@ -34,6 +34,61 @@ pub(crate) enum ExprIr {
 }
 
 impl ExprIr {
+    /// Extracts routine references from all `FunctionCall` nodes in this expression.
+    pub(crate) fn extract_routine_refs(
+        &self,
+    ) -> Vec<crate::_internal::analysis::facts::RoutineReferenceFact> {
+        fn walk(
+            expr: &ExprIr,
+            out: &mut Vec<crate::_internal::analysis::facts::RoutineReferenceFact>,
+        ) {
+            match expr {
+                ExprIr::FunctionCall { name, args } => {
+                    let trimmed = name.trim();
+                    if !trimmed.is_empty() {
+                        let qname = if let Some((schema, bare)) = trimmed.split_once('.') {
+                            crate::_internal::ast::identifiers::QualifiedName {
+                                schema: Some(crate::_internal::ast::identifiers::Ident::new(
+                                    schema.trim_matches('"'),
+                                    schema.starts_with('"'),
+                                )),
+                                name: crate::_internal::ast::identifiers::Ident::new(
+                                    bare.trim_matches('"'),
+                                    bare.starts_with('"'),
+                                ),
+                            }
+                        } else {
+                            crate::_internal::ast::identifiers::QualifiedName {
+                                schema: None,
+                                name: crate::_internal::ast::identifiers::Ident::new(
+                                    trimmed.trim_matches('"'),
+                                    trimmed.starts_with('"'),
+                                ),
+                            }
+                        };
+                        out.push(crate::_internal::analysis::facts::RoutineReferenceFact {
+                            name: qname,
+                            argument_types: args.is_empty().then(Vec::new),
+                            aggregate_only_clause: None,
+                        });
+                    }
+                    for arg in args {
+                        walk(arg, out);
+                    }
+                }
+                ExprIr::BinaryOp { left, right, .. } => {
+                    walk(left, out);
+                    walk(right, out);
+                }
+                ExprIr::UnaryOp { expr, .. } | ExprIr::Cast { expr, .. } => walk(expr, out),
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        walk(self, &mut out);
+        out
+    }
+
     /// Returns `true` if this expression tree invokes `bare_name` (unqualified or qualified with `schema`).
     pub(crate) fn calls_function(&self, schema: &str, bare_name: &str) -> bool {
         self.calls_function_with_arity(schema, bare_name, None)
@@ -368,11 +423,14 @@ impl ExprIr {
 
                 // The lookup contains only VOLATILE functions; nested calls
                 // are classified recursively below.
-                let normalized = name.to_ascii_lowercase();
-                let known_volatile = VOLATILE.contains(&normalized.as_str())
-                    || normalized
-                        .strip_prefix("pg_catalog.")
-                        .is_some_and(|name| VOLATILE.contains(&name));
+                let (schema_opt, bare) = match name.rsplit_once('.') {
+                    Some((s, b)) => (Some(s.trim().trim_matches('"')), b.trim().trim_matches('"')),
+                    None => (None, name.trim().trim_matches('"')),
+                };
+                let is_builtin_scope =
+                    schema_opt.is_none_or(|s| s.eq_ignore_ascii_case("pg_catalog"));
+                let normalized = bare.to_ascii_lowercase();
+                let known_volatile = is_builtin_scope && VOLATILE.contains(&normalized.as_str());
                 known_volatile || args.iter().any(ExprIr::is_volatile)
             }
             ExprIr::BinaryOp { left, right, .. } => left.is_volatile() || right.is_volatile(),
@@ -398,36 +456,49 @@ impl ExprIr {
                 left.calls_non_immutable_builtin() || right.calls_non_immutable_builtin()
             }
             Self::FunctionCall { name, args } => {
-                let bare = name.rsplit('.').next().unwrap_or(name.as_str());
-                matches!(
-                    bare.to_ascii_lowercase().as_str(),
-                    "now"
-                        | "current_timestamp"
-                        | "current_date"
-                        | "current_time"
-                        | "localtime"
-                        | "localtimestamp"
-                        | "statement_timestamp"
-                        | "transaction_timestamp"
-                        | "current_setting"
-                        | "current_user"
-                        | "current_role"
-                        | "session_user"
-                        | "user"
-                        | "current_schema"
-                        | "current_schemas"
-                        | "current_database"
-                        | "current_catalog"
-                        | "inet_client_addr"
-                        | "inet_client_port"
-                        | "inet_server_addr"
-                        | "inet_server_port"
-                        | "version"
-                        | "to_char"
-                        | "to_date"
-                        | "to_timestamp"
-                        | "to_number"
-                ) || (bare.eq_ignore_ascii_case("age") && args.len() == 1)
+                let (schema_opt, raw_bare) = match name.rsplit_once('.') {
+                    Some((s, b)) => (Some(s.trim().trim_matches('"')), b.trim()),
+                    None => (None, name.trim()),
+                };
+                let unquoted_bare = raw_bare.trim_matches('"');
+                let is_builtin_scope =
+                    schema_opt.is_none_or(|s| s.eq_ignore_ascii_case("pg_catalog"));
+                let is_sql_value_fn = schema_opt.is_none()
+                    && matches!(
+                        raw_bare.to_ascii_lowercase().as_str(),
+                        "current_timestamp"
+                            | "current_date"
+                            | "current_time"
+                            | "localtime"
+                            | "localtimestamp"
+                            | "current_user"
+                            | "current_role"
+                            | "session_user"
+                            | "system_user"
+                            | "user"
+                            | "current_catalog"
+                    );
+                let is_pg_catalog_stable = is_builtin_scope
+                    && (matches!(
+                        unquoted_bare.to_ascii_lowercase().as_str(),
+                        "now"
+                            | "statement_timestamp"
+                            | "transaction_timestamp"
+                            | "current_setting"
+                            | "current_schema"
+                            | "current_schemas"
+                            | "current_database"
+                            | "inet_client_addr"
+                            | "inet_client_port"
+                            | "inet_server_addr"
+                            | "inet_server_port"
+                            | "version"
+                            | "to_char"
+                            | "to_date"
+                            | "to_timestamp"
+                            | "to_number"
+                    ) || (unquoted_bare.eq_ignore_ascii_case("age") && args.len() == 1));
+                (is_sql_value_fn || is_pg_catalog_stable)
                     || args.iter().any(Self::calls_non_immutable_builtin)
             }
         }

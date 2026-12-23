@@ -1,0 +1,155 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+  cat >&2 <<'EOF'
+Usage: scripts/stage-npm-packages --version <X.Y.Z> --assets-dir <dir> --out-dir <dir>
+
+Stages the root `safe-migrate` npm package and all 7 `@safe-migrate/*` platform
+packages into `--out-dir` using prebuilt release archives in `--assets-dir`.
+EOF
+  exit 1
+}
+
+version=""
+assets_dir=""
+out_dir=""
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --version)
+      [ $# -ge 2 ] || usage
+      version="$2"
+      shift 2
+      ;;
+    --assets-dir)
+      [ $# -ge 2 ] || usage
+      assets_dir="$2"
+      shift 2
+      ;;
+    --out-dir)
+      [ $# -ge 2 ] || usage
+      out_dir="$2"
+      shift 2
+      ;;
+    *)
+      usage
+      ;;
+  esac
+done
+
+[ -n "$version" ] || usage
+[ -n "$assets_dir" ] || usage
+[ -n "$out_dir" ] || usage
+
+if ! printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)?$'; then
+  echo "Invalid npm package version: $version" >&2
+  exit 1
+fi
+
+if [ ! -d "$assets_dir" ]; then
+  echo "Assets directory does not exist: $assets_dir" >&2
+  exit 1
+fi
+
+repo_root="$(cd "$(dirname "$0")/.." && pwd)"
+
+rm -rf "$out_dir"
+mkdir -p "$out_dir/platforms"
+
+cp -R "$repo_root/npm/safe-migrate" "$out_dir/safe-migrate"
+cp "$repo_root/README.md" "$out_dir/safe-migrate/README.md"
+cp "$repo_root/LICENSE-MIT" "$out_dir/safe-migrate/LICENSE-MIT"
+cp "$repo_root/LICENSE-APACHE" "$out_dir/safe-migrate/LICENSE-APACHE"
+chmod +x "$out_dir/safe-migrate/bin/safe-migrate.js"
+
+# Format: "<npm_dir>|<rust_target>|<archive_ext>|<binary_name>"
+targets=(
+  "darwin-arm64|aarch64-apple-darwin|tar.gz|safe-migrate"
+  "darwin-x64|x86_64-apple-darwin|tar.gz|safe-migrate"
+  "linux-arm64-gnu|aarch64-unknown-linux-gnu|tar.gz|safe-migrate"
+  "linux-arm64-musl|aarch64-unknown-linux-musl|tar.gz|safe-migrate"
+  "linux-x64-gnu|x86_64-unknown-linux-gnu|tar.gz|safe-migrate"
+  "linux-x64-musl|x86_64-unknown-linux-musl|tar.gz|safe-migrate"
+  "win32-x64-msvc|x86_64-pc-windows-msvc|zip|safe-migrate.exe"
+)
+
+extract_tmp="$(mktemp -d)"
+trap 'rm -rf "$extract_tmp"' EXIT
+
+for spec in "${targets[@]}"; do
+  IFS='|' read -r pkg_dir target ext bin_name <<<"$spec"
+  archive="$assets_dir/safe-migrate-${target}.${ext}"
+  if [ ! -f "$archive" ]; then
+    echo "Missing release archive: $archive" >&2
+    exit 1
+  fi
+
+  staged_pkg="$out_dir/platforms/$pkg_dir"
+  cp -R "$repo_root/npm/platforms/$pkg_dir" "$staged_pkg"
+  cp "$repo_root/LICENSE-MIT" "$staged_pkg/LICENSE-MIT"
+  cp "$repo_root/LICENSE-APACHE" "$staged_pkg/LICENSE-APACHE"
+  mkdir -p "$staged_pkg/bin"
+
+  work="$extract_tmp/$target"
+  mkdir -p "$work"
+  case "$ext" in
+    tar.gz)
+      tar -xzf "$archive" -C "$work"
+      ;;
+    zip)
+      if command -v unzip >/dev/null 2>&1; then
+        unzip -q "$archive" -d "$work"
+      else
+        python3 -m zipfile -e "$archive" "$work"
+      fi
+      ;;
+    *)
+      echo "Unsupported archive extension: $ext" >&2
+      exit 1
+      ;;
+  esac
+
+  extracted_bin="$(find "$work" -type f -name "$bin_name" | head -n 1)"
+  if [ -z "$extracted_bin" ] || [ ! -f "$extracted_bin" ]; then
+    echo "Expected binary '$bin_name' not found inside $archive" >&2
+    exit 1
+  fi
+
+  cp "$extracted_bin" "$staged_pkg/bin/$bin_name"
+  if [ "$bin_name" != "safe-migrate.exe" ]; then
+    chmod +x "$staged_pkg/bin/$bin_name"
+  fi
+done
+
+node - "$out_dir" "$version" <<'NODE'
+const fs = require("node:fs");
+const path = require("node:path");
+
+const [outDir, version] = process.argv.slice(2);
+
+function updateManifest(manifestPath, isRoot) {
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+  if (manifest.scripts && Object.keys(manifest.scripts).length > 0) {
+    throw new Error(`Refusing to stage package with lifecycle scripts: ${manifestPath}`);
+  }
+  manifest.version = version;
+  if (isRoot) {
+    if (!manifest.optionalDependencies || Object.keys(manifest.optionalDependencies).length !== 7) {
+      throw new Error(`Root manifest must declare 7 optionalDependencies: ${manifestPath}`);
+    }
+    for (const dep of Object.keys(manifest.optionalDependencies)) {
+      manifest.optionalDependencies[dep] = version;
+    }
+  }
+  fs.writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
+}
+
+updateManifest(path.join(outDir, "safe-migrate", "package.json"), true);
+const platformsDir = path.join(outDir, "platforms");
+for (const entry of fs.readdirSync(platformsDir)) {
+  updateManifest(path.join(platformsDir, entry, "package.json"), false);
+}
+NODE
+
+echo "Staged 8 npm packages for safe-migrate v${version} in ${out_dir}"

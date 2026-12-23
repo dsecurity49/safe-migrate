@@ -26,6 +26,44 @@ impl Rule for PartitionLockRule {
         BASELINE_STATS_CAPABILITIES
     }
 
+    fn evaluates_when_unresolved(
+        &self,
+        transition: &crate::_internal::rules::TransitionRecord<'_>,
+    ) -> bool {
+        matches!(
+            transition.mutation(),
+            Mutation::AlterTable(alter)
+                if matches!(
+                    alter.action,
+                    AlterTableActionMutation::AttachPartition { .. }
+                        | AlterTableActionMutation::DetachPartition {
+                            mode: crate::_internal::analysis::facts::DetachPartitionMode::Immediate,
+                            ..
+                        }
+                        | AlterTableActionMutation::MergePartitions { .. }
+                        | AlterTableActionMutation::SplitPartition { .. }
+                )
+        )
+    }
+
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        matches!(mutation, Mutation::CreateTable(create) if create.partition_of.is_some())
+            || matches!(
+                mutation,
+                Mutation::AlterTable(alter)
+                    if matches!(
+                        alter.action,
+                        AlterTableActionMutation::AttachPartition { .. }
+                            | AlterTableActionMutation::DetachPartition {
+                                mode: crate::_internal::analysis::facts::DetachPartitionMode::Immediate,
+                                ..
+                            }
+                            | AlterTableActionMutation::MergePartitions { .. }
+                            | AlterTableActionMutation::SplitPartition { .. }
+                    )
+            )
+    }
+
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
         if let Mutation::CreateTable(create) = context.mutation() {
             if let Some(parent) = &create.partition_of {
@@ -51,12 +89,110 @@ impl Rule for PartitionLockRule {
                     self.evaluate_detach(context, alter)
                 }
             }
+            AlterTableActionMutation::MergePartitions { sources, .. } => {
+                self.evaluate_reshape(context, alter, sources, true)
+            }
+            AlterTableActionMutation::SplitPartition { source, .. } => {
+                self.evaluate_reshape(context, alter, std::slice::from_ref(source), false)
+            }
             _ => Vec::new(),
         }
     }
 }
 
 impl PartitionLockRule {
+    fn evaluate_reshape(
+        &self,
+        context: &RuleContext<'_>,
+        alter: &crate::_internal::analysis::mutations::AlterTable,
+        sources: &[crate::_internal::ast::identifiers::ObjectId],
+        is_merge: bool,
+    ) -> Vec<Violation> {
+        let parent = &alter.id;
+        let baseline_available = context.state().baseline_is_available();
+        let Some(parent_state) = context.pre_state().relations.get(parent) else {
+            if crate::_internal::analysis::namespace::is_session_temp_schema(&parent.schema) {
+                return Vec::new();
+            }
+            let tier = self.tier_for(context, context.config().default_rows, false);
+            if tier == ViolationTier::Tier3 {
+                return Vec::new();
+            }
+            let op = if is_merge {
+                "Merging partitions"
+            } else {
+                "Splitting a partition"
+            };
+            let mut reason = format!(
+                "{op} on parent table {parent} acquires ACCESS EXCLUSIVE lock while copying rows"
+            );
+            if !baseline_available {
+                reason.push_str(crate::_internal::rules::UNKNOWN_ROW_COUNT_SUFFIX);
+            }
+            return vec![Violation {
+                source_range: None,
+                rule_id: self.id(),
+                object_kind: ObjectKind::Table,
+                object_name: parent.to_string(),
+                tier,
+                reason,
+                recipe: self.recipe(),
+                dedup_key: None,
+                sql: None,
+            }];
+        };
+        if parent_state.persistence == Persistence::Temporary
+            || parent_state.created_at_tx_depth > 0
+        {
+            return Vec::new();
+        }
+        let mut total_rows: u64 = 0;
+        let mut used_default = false;
+        for src in sources {
+            match context
+                .pre_state()
+                .relations
+                .get(src)
+                .and_then(|r| r.estimated_rows)
+            {
+                Some(rows) => total_rows = total_rows.saturating_add(rows),
+                None => {
+                    used_default = true;
+                    total_rows = total_rows.saturating_add(context.config().default_rows);
+                }
+            }
+        }
+        let tier = self.tier_for(context, total_rows, false);
+        if tier == ViolationTier::Tier3 {
+            return Vec::new();
+        }
+        let op = if is_merge {
+            "Merging partitions"
+        } else {
+            "Splitting a partition"
+        };
+        let reason = if used_default {
+            format!(
+                "{op} on parent table {parent} acquires ACCESS EXCLUSIVE lock while copying rows{}",
+                crate::_internal::rules::UNKNOWN_ROW_COUNT_SUFFIX
+            )
+        } else {
+            format!(
+                "{op} on parent table {parent} acquires ACCESS EXCLUSIVE lock while copying ~{total_rows} rows"
+            )
+        };
+        vec![Violation {
+            source_range: None,
+            rule_id: self.id(),
+            object_kind: ObjectKind::Table,
+            object_name: parent.to_string(),
+            tier,
+            reason,
+            recipe: self.recipe(),
+            dedup_key: None,
+            sql: None,
+        }]
+    }
     /// Flags `CREATE TABLE child PARTITION OF parent` when `parent` has a `DEFAULT` partition,
     /// since PostgreSQL acquires `ACCESS EXCLUSIVE` on both parent and default partition and scans
     /// the default partition.
@@ -74,7 +210,10 @@ impl PartitionLockRule {
                     .as_ref()
                     .is_some_and(|kind| kind.to_uppercase().contains("HASH")),
             ),
-            None => (false, false),
+            None => (
+                crate::_internal::analysis::namespace::is_session_temp_schema(&parent.schema),
+                false,
+            ),
         };
         if is_temp {
             return Vec::new();
@@ -82,11 +221,18 @@ impl PartitionLockRule {
         let mut total = 0u64;
         let mut sources = Vec::new();
         let mut stale_leaves = Vec::new();
+        let mut used_default_estimate = false;
         for default in context.state().default_partitions_of(parent) {
             if &default == child {
                 continue;
             }
-            if accumulate_scan_rows(context, &default, &mut total, &mut stale_leaves) {
+            if accumulate_scan_rows(
+                context,
+                &default,
+                &mut total,
+                &mut stale_leaves,
+                &mut used_default_estimate,
+            ) {
                 sources.push(format!("default partition {default}"));
             }
         }
@@ -100,13 +246,23 @@ impl PartitionLockRule {
         } else if tier == ViolationTier::Tier3 {
             return violations;
         }
-        let reason = format!(
-            "Creating partition {} of {} takes ACCESS EXCLUSIVE on parent and {} and scans {} rows",
-            child,
-            parent,
-            sources.join(" and "),
-            total
-        );
+        let reason = if used_default_estimate || !context.state().baseline_is_available() {
+            format!(
+                "Creating partition {} of {} takes ACCESS EXCLUSIVE on parent and {} and scans the default partition{}",
+                child,
+                parent,
+                sources.join(" and "),
+                crate::_internal::rules::UNKNOWN_ROW_COUNT_SUFFIX,
+            )
+        } else {
+            format!(
+                "Creating partition {} of {} takes ACCESS EXCLUSIVE on parent and {} and scans {} rows",
+                child,
+                parent,
+                sources.join(" and "),
+                total
+            )
+        };
         violations.push(Violation {
             source_range: None,
             rule_id: self.id(),
@@ -138,7 +294,10 @@ impl PartitionLockRule {
                     .as_ref()
                     .is_some_and(|kind| kind.to_uppercase().contains("HASH")),
             ),
-            None => (false, false),
+            None => (
+                crate::_internal::analysis::namespace::is_session_temp_schema(&parent.schema),
+                false,
+            ),
         };
         if is_temp {
             return Vec::new();
@@ -148,10 +307,17 @@ impl PartitionLockRule {
         let mut default_total = 0u64;
         let mut sources = Vec::new();
         let mut stale_leaves = Vec::new();
+        let mut used_default_estimate = false;
         let child_lacks_check =
             !Self::child_has_validated_partition_bound_check(context, parent, child);
         if child_lacks_check
-            && accumulate_scan_rows(context, child, &mut child_total, &mut stale_leaves)
+            && accumulate_scan_rows(
+                context,
+                child,
+                &mut child_total,
+                &mut stale_leaves,
+                &mut used_default_estimate,
+            )
         {
             sources.push(format!("partition {child}"));
         }
@@ -159,7 +325,13 @@ impl PartitionLockRule {
             if &default == child {
                 continue;
             }
-            if accumulate_scan_rows(context, &default, &mut default_total, &mut stale_leaves) {
+            if accumulate_scan_rows(
+                context,
+                &default,
+                &mut default_total,
+                &mut stale_leaves,
+                &mut used_default_estimate,
+            ) {
                 sources.push(format!("default partition {default}"));
             }
         }
@@ -194,16 +366,29 @@ impl PartitionLockRule {
             return violations;
         }
 
-        let mut reason = format!(
-            "Attaching {} to {} scans {} rows",
-            sources.join(" and "),
-            parent,
-            total
-        );
+        let unknown_row_count = used_default_estimate
+            || (!context.state().baseline_is_available()
+                && !context.pre_state().relations.contains_key(child));
+        let mut reason = if unknown_row_count {
+            format!(
+                "Attaching {} to {} scans the partition",
+                sources.join(" and "),
+                parent
+            )
+        } else {
+            format!(
+                "Attaching {} to {} scans {} rows",
+                sources.join(" and "),
+                parent,
+                total
+            )
+        };
         if is_hash_partitioned {
             reason.push_str(" [HASH partitioning escalates lock severity]");
         }
-        if !stale_leaves.is_empty() {
+        if unknown_row_count {
+            reason.push_str(crate::_internal::rules::UNKNOWN_ROW_COUNT_SUFFIX);
+        } else if !stale_leaves.is_empty() {
             reason.push_str(" [WARNING: Based on offline/stale statistics]");
         }
         violations.push(Violation {
@@ -496,7 +681,8 @@ impl PartitionLockRule {
         alter: &crate::_internal::analysis::mutations::AlterTable,
     ) -> Vec<Violation> {
         let parent = &alter.id;
-        let (is_temp, is_stale, rows, is_hash_partitioned) =
+        let baseline_available = context.state().baseline_is_available();
+        let (is_temp, is_stale, baseline_missing, rows, is_hash_partitioned) =
             match context.pre_state().relations.get(parent) {
                 Some(relation) => {
                     let stale =
@@ -508,13 +694,20 @@ impl PartitionLockRule {
                     (
                         relation.persistence == Persistence::Temporary,
                         stale,
+                        false,
                         relation
                             .estimated_rows
                             .unwrap_or(context.config().default_rows),
                         is_hash,
                     )
                 }
-                None => (false, true, context.config().default_rows, false),
+                None => (
+                    crate::_internal::analysis::namespace::is_session_temp_schema(&parent.schema),
+                    context.state().baseline_covers_object(parent),
+                    !baseline_available,
+                    context.config().default_rows,
+                    false,
+                ),
             };
         if is_temp {
             return Vec::new();
@@ -539,6 +732,8 @@ impl PartitionLockRule {
         }
         if is_stale {
             reason.push_str(" [WARNING: Based on offline/stale statistics]");
+        } else if baseline_missing {
+            reason.push_str(crate::_internal::rules::UNKNOWN_ROW_COUNT_SUFFIX);
         }
         violations.push(Violation {
             source_range: None,
@@ -602,6 +797,7 @@ fn accumulate_scan_rows(
     root: &crate::_internal::ast::identifiers::ObjectId,
     total: &mut u64,
     stale_leaves: &mut Vec<crate::_internal::ast::identifiers::ObjectId>,
+    used_default_estimate: &mut bool,
 ) -> bool {
     let leaves = context.state().partition_scan_relations(root);
     if leaves.is_empty() {
@@ -610,11 +806,14 @@ fn accumulate_scan_rows(
     for leaf in leaves {
         match context.pre_state().relations.get(&leaf) {
             Some(relation) => {
-                *total = total.saturating_add(
-                    relation
-                        .estimated_rows
-                        .unwrap_or(context.config().default_rows),
-                );
+                let rows = match relation.estimated_rows {
+                    Some(rows) => rows,
+                    None => {
+                        *used_default_estimate = true;
+                        context.config().default_rows
+                    }
+                };
+                *total = total.saturating_add(rows);
                 if context.state().baseline_relation_is_known(&leaf)
                     && (relation.is_stale() || relation.estimated_rows.is_none())
                 {
@@ -622,8 +821,11 @@ fn accumulate_scan_rows(
                 }
             }
             None => {
+                *used_default_estimate = true;
                 *total = total.saturating_add(context.config().default_rows);
-                stale_leaves.push(leaf);
+                if context.state().baseline_covers_object(&leaf) {
+                    stale_leaves.push(leaf);
+                }
             }
         }
     }
@@ -658,6 +860,17 @@ impl Rule for PartitionStrategyMismatchRule {
 
     fn required_capabilities(&self) -> &'static [RuleCapability] {
         crate::_internal::rules::BASELINE_RELATION_CAPABILITIES
+    }
+
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        matches!(
+            mutation,
+            Mutation::AlterTable(alter)
+                if matches!(
+                    alter.action,
+                    AlterTableActionMutation::AttachPartition { .. }
+                )
+        )
     }
 
     /// Checks `ATTACH PARTITION` bounds (`IN`, `FROM ... TO`, `WITH (MODULUS ...)`) against the parent

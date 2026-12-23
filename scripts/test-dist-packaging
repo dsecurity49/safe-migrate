@@ -1,0 +1,168 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+repo_root="$(cd "$(dirname "$0")/.." && pwd)"
+tmp_dir="$(mktemp -d)"
+trap 'rm -rf "$tmp_dir"' EXIT
+
+assets_dir="$tmp_dir/assets"
+stage_dir="$tmp_dir/staged"
+mkdir -p "$assets_dir"
+
+test_version="0.17.0"
+
+# 1. Create synthetic release archives + SHA256 files for all 7 targets.
+make_unix_tar() {
+  local target="$1"
+  local work="$tmp_dir/build-$target"
+  mkdir -p "$work"
+  cat >"$work/safe-migrate" <<'SH'
+#!/usr/bin/env sh
+echo "stub-safe-migrate"
+exit 0
+SH
+  chmod +x "$work/safe-migrate"
+  tar -czf "$assets_dir/safe-migrate-${target}.tar.gz" -C "$work" safe-migrate
+  (cd "$assets_dir" && sha256sum "safe-migrate-${target}.tar.gz" >"safe-migrate-${target}.sha256")
+}
+
+for target in \
+  aarch64-apple-darwin \
+  x86_64-apple-darwin \
+  aarch64-unknown-linux-gnu \
+  aarch64-unknown-linux-musl \
+  x86_64-unknown-linux-gnu \
+  x86_64-unknown-linux-musl
+do
+  make_unix_tar "$target"
+done
+
+# Synthetic Windows zip archive using Python's stdlib zipfile (no zip binary required).
+python3 - "$assets_dir/safe-migrate-x86_64-pc-windows-msvc.zip" <<'PY'
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1], "w") as zf:
+    zf.writestr("safe-migrate.exe", b"MZ-stub")
+PY
+(cd "$assets_dir" && sha256sum "safe-migrate-x86_64-pc-windows-msvc.zip" >"safe-migrate-x86_64-pc-windows-msvc.sha256")
+
+# 2. Stage npm packages and verify with `npm pack --dry-run`.
+"$repo_root/scripts/stage-npm-packages" \
+  --version "$test_version" \
+  --assets-dir "$assets_dir" \
+  --out-dir "$stage_dir"
+
+npm_cache="$tmp_dir/npm-cache"
+mkdir -p "$npm_cache"
+
+for pkg_dir in "$stage_dir/safe-migrate" "$stage_dir"/platforms/*; do
+  pack_out="$(cd "$pkg_dir" && npm_config_cache="$npm_cache" npm pack --dry-run --json 2>/dev/null)"
+  node - "$pack_out" "$pkg_dir" "$test_version" <<'NODE'
+const fs = require("node:fs");
+const path = require("node:path");
+
+const [packJson, pkgDir, expectedVersion] = process.argv.slice(2);
+const parsed = JSON.parse(packJson);
+if (!Array.isArray(parsed) || parsed.length !== 1) {
+  throw new Error(`Unexpected npm pack output for ${pkgDir}`);
+}
+const entry = parsed[0];
+if (entry.version !== expectedVersion) {
+  throw new Error(`Expected version ${expectedVersion}, got ${entry.version} in ${pkgDir}`);
+}
+const manifest = JSON.parse(fs.readFileSync(path.join(pkgDir, "package.json"), "utf8"));
+if (manifest.scripts && Object.keys(manifest.scripts).length > 0) {
+  throw new Error(`Lifecycle scripts are forbidden in ${pkgDir}`);
+}
+const files = new Set(entry.files.map((f) => f.path));
+if (!files.has("package.json") || !files.has("LICENSE-MIT") || !files.has("LICENSE-APACHE")) {
+  throw new Error(`Missing core package files in ${pkgDir}: ${[...files].join(", ")}`);
+}
+if (manifest.name === "safe-migrate") {
+  if (!files.has("bin/safe-migrate.js") || !files.has("README.md")) {
+    throw new Error(`Missing root wrapper files in ${pkgDir}`);
+  }
+} else if (manifest.name.endsWith("win32-x64-msvc")) {
+  if (!files.has("bin/safe-migrate.exe")) {
+    throw new Error(`Missing bin/safe-migrate.exe in ${pkgDir}`);
+  }
+} else if (!files.has("bin/safe-migrate")) {
+  throw new Error(`Missing bin/safe-migrate in ${pkgDir}`);
+}
+NODE
+done
+
+# 3. Verify Node shim exit-code forwarding (0, 1, 2) via SAFE_MIGRATE_BINARY_PATH
+#    and via simulated node_modules/@safe-migrate/* resolution, plus missing-binary error.
+stub_bin="$tmp_dir/exit-stub.sh"
+cat >"$stub_bin" <<'SH'
+#!/usr/bin/env sh
+printf 'args:%s\n' "$*"
+exit "${STUB_EXIT_CODE:-0}"
+SH
+chmod +x "$stub_bin"
+
+shim="$stage_dir/safe-migrate/bin/safe-migrate.js"
+
+for expected_code in 0 1 2; do
+  set +e
+  out="$(SAFE_MIGRATE_BINARY_PATH="$stub_bin" STUB_EXIT_CODE="$expected_code" node "$shim" lint --no-cache 2>&1)"
+  rc=$?
+  set -e
+  if [ "$rc" -ne "$expected_code" ]; then
+    echo "Shim failed to forward exit code $expected_code (got $rc)" >&2
+    exit 1
+  fi
+  if [ "$out" != "args:lint --no-cache" ]; then
+    echo "Shim failed to forward arguments (got: $out)" >&2
+    exit 1
+  fi
+done
+
+# Verify missing-binary fallback exits 1 with an actionable diagnostic.
+set +e
+missing_out="$(node "$shim" --version 2>&1)"
+missing_rc=$?
+set -e
+if [ "$missing_rc" -ne 1 ]; then
+  echo "Expected missing binary to exit 1 (got $missing_rc)" >&2
+  exit 1
+fi
+if ! printf '%s' "$missing_out" | grep -q "could not locate a prebuilt native binary"; then
+  echo "Unexpected missing-binary diagnostic: $missing_out" >&2
+  exit 1
+fi
+
+# Verify automatic resolution via node_modules/@safe-migrate/cli-<platform>
+sim_root="$tmp_dir/sim-install"
+mkdir -p "$sim_root/node_modules/@safe-migrate"
+cp -R "$stage_dir/safe-migrate" "$sim_root/node_modules/safe-migrate"
+for pkg in "$stage_dir"/platforms/*; do
+  base="$(basename "$pkg")"
+  cp -R "$pkg" "$sim_root/node_modules/@safe-migrate/cli-$base"
+done
+sim_out="$(node "$sim_root/node_modules/safe-migrate/bin/safe-migrate.js" --version)"
+if [ "$sim_out" != "stub-safe-migrate" ]; then
+  echo "Automatic node_modules resolution failed (got: $sim_out)" >&2
+  exit 1
+fi
+
+# 4. Verify Homebrew formula rendering and structure.
+rendered_formula="$tmp_dir/Formula/safe-migrate.rb"
+"$repo_root/scripts/render-homebrew-formula" \
+  --version "$test_version" \
+  --assets-dir "$assets_dir" \
+  --output "$rendered_formula"
+
+grep -q 'version "0.17.0"' "$rendered_formula"
+grep -q 'safe-migrate-aarch64-apple-darwin.tar.gz' "$rendered_formula"
+grep -q 'safe-migrate-x86_64-apple-darwin.tar.gz' "$rendered_formula"
+grep -q 'safe-migrate-aarch64-unknown-linux-gnu.tar.gz' "$rendered_formula"
+grep -q 'safe-migrate-x86_64-unknown-linux-gnu.tar.gz' "$rendered_formula"
+test "$(grep -c 'sha256 "[0-9a-f]\{64\}"' "$rendered_formula")" -eq 4
+
+if command -v ruby >/dev/null 2>&1; then
+  ruby -c "$rendered_formula" >/dev/null
+  ruby -c "$repo_root/Formula/safe-migrate.rb" >/dev/null
+fi
+
+echo "All distribution packaging checks passed."

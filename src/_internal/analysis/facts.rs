@@ -60,6 +60,7 @@ pub(crate) enum PolicyCommand {
 }
 
 impl PolicyCommand {
+    #[cfg(feature = "sync")]
     pub(crate) fn from_pg_code(code: char) -> Option<Self> {
         match code {
             '*' => Some(Self::All),
@@ -143,6 +144,7 @@ pub(crate) struct CompositeFieldFact {
 pub(crate) struct RoutineReferenceFact {
     pub name: QualifiedName,
     pub argument_types: Option<Vec<String>>,
+    pub aggregate_only_clause: Option<AggregateOnlyClauseFact>,
 }
 
 /// The types a view body casts to.
@@ -250,6 +252,7 @@ pub(crate) enum StatementFact {
         select_source: Option<QualifiedName>,
         select_outputs: Vec<SelectOutputFact>,
         select_projection_complete: bool,
+        access_method: Option<String>,
         tablespace: Option<String>,
         options: Vec<AttributeFact>,
     },
@@ -365,10 +368,13 @@ pub(crate) enum StatementFact {
         table: QualifiedName,
         function: Option<QualifiedName>,
         row_level: bool,
+        is_constraint: bool,
         timing_event_mask: u8,
         or_replace: bool,
         update_of_columns: Vec<String>,
         when_columns: Vec<String>,
+        when_uses_old: bool,
+        when_uses_new: bool,
         has_old_table: bool,
         has_new_table: bool,
     },
@@ -480,7 +486,9 @@ pub(crate) enum StatementFact {
     ResetSettings {
         target: ResetSettingTarget,
     },
-    BeginTransaction,
+    BeginTransaction {
+        read_only: bool,
+    },
     CommitTransaction,
     CommitAndChain,
     RollbackTransaction,
@@ -497,7 +505,12 @@ pub(crate) enum StatementFact {
     PrepareTransaction {
         name: String,
     },
-    SetTransaction,
+    SetTransaction {
+        read_only: Option<bool>,
+    },
+    Discard {
+        all: bool,
+    },
     SetConstraints,
     OpaqueBlock,
     Sleep {
@@ -519,6 +532,15 @@ pub(crate) enum StatementFact {
     CommentOnType {
         ty: String,
     },
+    CommentOnConstraint {
+        table: Option<QualifiedName>,
+        domain: Option<String>,
+        constraint: String,
+    },
+    CommentOnFunction {
+        name: QualifiedName,
+        arg_types: Option<Vec<String>>,
+    },
     SchemaNeutralNoop,
     Reindex {
         target_kind: ReindexTargetKindFact,
@@ -528,6 +550,8 @@ pub(crate) enum StatementFact {
     Vacuum {
         relations: Vec<QualifiedName>,
         is_full: bool,
+        only_database_stats: bool,
+        invalid_option: Option<String>,
     },
     CreateFunction(CreateFunctionFact),
     AlterFunction(AlterFunctionFact),
@@ -584,7 +608,48 @@ pub(crate) enum StatementFact {
     AlterEventTrigger(AlterEventTriggerFact),
     DropEventTrigger(DropEventTriggerFact),
     AlterSystem(AlterSystemFact),
+    Copy(CopyFact),
+    Call(CallFact),
+    Explain(ExplainFact),
+    Prepare(PrepareFact),
+    Deallocate(DeallocateFact),
     Dml(DmlFact),
+    CreateForeignDataWrapper(CreateForeignDataWrapperFact),
+    AlterForeignDataWrapper(AlterForeignDataWrapperFact),
+    DropForeignDataWrapper(DropForeignDataWrapperFact),
+    CreateServer(CreateServerFact),
+    AlterServer(AlterServerFact),
+    DropServer(DropServerFact),
+    CreateUserMapping(CreateUserMappingFact),
+    AlterUserMapping(AlterUserMappingFact),
+    DropUserMapping(DropUserMappingFact),
+    CreateForeignTable(CreateForeignTableFact),
+    AlterForeignTable(AlterForeignTableFact),
+    DropForeignTable(DropForeignTableFact),
+    ImportForeignSchema(ImportForeignSchemaFact),
+    CreateLanguage(CreateLanguageFact),
+    AlterLanguage(AlterLanguageFact),
+    DropLanguage(DropLanguageFact),
+    CreateTransform(CreateTransformFact),
+    DropTransform(DropTransformFact),
+    CreateOperator(CreateOperatorFact),
+    AlterOperator(AlterOperatorFact),
+    DropOperator(DropOperatorFact),
+    CreateOperatorClass(CreateOperatorClassFact),
+    AlterOperatorClass(AlterOperatorClassFact),
+    DropOperatorClass(DropOperatorClassFact),
+    CreateOperatorFamily(CreateOperatorFamilyFact),
+    AlterOperatorFamily(AlterOperatorFamilyFact),
+    DropOperatorFamily(DropOperatorFamilyFact),
+    CreateCollation(CreateCollationFact),
+    AlterCollation(AlterCollationFact),
+    DropCollation(DropCollationFact),
+    CreateConversion(CreateConversionFact),
+    AlterConversion(AlterConversionFact),
+    DropConversion(DropConversionFact),
+    CreateTextSearch(CreateTextSearchFact),
+    AlterTextSearch(AlterTextSearchFact),
+    DropTextSearch(DropTextSearchFact),
 }
 
 /// A relation target whose `ONLY` modifier materially changes inheritance and
@@ -861,6 +926,11 @@ pub(crate) enum ExtensionMemberFact {
 
 #[path = "facts/dml.rs"]
 mod dml;
+#[path = "facts/extensibility.rs"]
+mod extensibility;
+#[path = "facts/fdw.rs"]
+mod fdw;
+pub(crate) use extensibility::*;
 #[path = "facts/replication.rs"]
 mod replication;
 #[path = "facts/routines.rs"]
@@ -868,10 +938,12 @@ mod routines;
 #[path = "facts/security.rs"]
 mod security;
 pub(crate) use dml::{
-    DmlAssignmentFact, DmlConflictActionFact, DmlConflictTargetFact, DmlFact, DmlInsertSourceFact,
-    DmlKind, DmlMergeActionFact, DmlOnConflictFact, DmlOverridingKind, DmlTargetColumnFact,
-    DmlValueExprFact,
+    CallFact, CopyFact, DeallocateFact, DmlAssignmentFact, DmlConflictActionFact,
+    DmlConflictTargetFact, DmlFact, DmlInsertSourceFact, DmlKind, DmlMergeActionFact,
+    DmlOnConflictFact, DmlOverridingKind, DmlTargetColumnFact, DmlValueExprFact, ExplainFact,
+    PrepareFact,
 };
+pub(crate) use fdw::*;
 pub(crate) use replication::*;
 pub(crate) use routines::*;
 pub(crate) use security::*;
@@ -922,6 +994,8 @@ pub(crate) struct IdentitySequenceOptionsFact {
     pub cycle: Option<bool>,
     pub persistence: Option<bool>,
     pub sequence_name: Option<QualifiedName>,
+    #[serde(default)]
+    pub duplicate_option: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -931,8 +1005,10 @@ pub(crate) struct ColumnFact {
     pub not_null: bool,
     pub is_primary_key: bool,
     pub primary_key_constraint_name: Option<String>,
+    pub primary_key_is_deferrable: bool,
     pub is_unique: bool,
     pub unique_constraint_name: Option<String>,
+    pub unique_is_deferrable: bool,
     pub default: Option<ExprIr>,
     pub generation: ColumnGeneration,
     pub identity_sequence: Option<IdentitySequenceOptionsFact>,
@@ -1114,6 +1190,7 @@ pub(crate) struct FkFact {
     pub to_columns: Vec<String>,
     pub on_delete_cascade: bool,
     pub on_update_cascade: bool,
+    pub unsupported_period_action: Option<String>,
     pub not_enforced: bool,
     pub has_enforced_clause: bool,
 }
@@ -1124,12 +1201,14 @@ pub(crate) enum TableConstraintFact {
         constraint_name: Option<String>,
         columns: Vec<String>,
         without_overlaps: bool,
+        is_deferrable: bool,
     },
     Unique {
         constraint_name: Option<String>,
         columns: Vec<String>,
         without_overlaps: bool,
         nulls_not_distinct: bool,
+        is_deferrable: bool,
     },
     Check {
         constraint_name: Option<String>,
@@ -1215,6 +1294,13 @@ pub(crate) enum AlterDomainActionFact {
     },
 }
 
+/// A single target partition specification in `ALTER TABLE ... SPLIT PARTITION ... INTO (...)`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SplitPartitionTargetFact {
+    pub name: QualifiedName,
+    pub bound: String,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum AlterTableActionFact {
     AddColumn {
@@ -1251,6 +1337,7 @@ pub(crate) enum AlterTableActionFact {
         has_enforced_clause: bool,
         on_delete_cascade: bool,
         on_update_cascade: bool,
+        unsupported_period_action: Option<String>,
     },
     AlterConstraint {
         name: Option<String>,
@@ -1284,12 +1371,14 @@ pub(crate) enum AlterTableActionFact {
         using_index: Option<QualifiedName>,
         nulls_not_distinct: bool,
         without_overlaps: bool,
+        is_deferrable: bool,
     },
     AddPrimaryKeyConstraint {
         constraint_name: Option<String>,
         columns: Vec<String>,
         using_index: Option<QualifiedName>,
         without_overlaps: bool,
+        is_deferrable: bool,
     },
     AddExcludeConstraint {
         constraint_name: Option<String>,
@@ -1411,9 +1500,13 @@ pub(crate) enum AlterTableActionFact {
     },
     NotOf,
     MergePartitions {
-        parent: QualifiedName,
+        sources: Vec<QualifiedName>,
+        target: QualifiedName,
     },
-    SplitPartition,
+    SplitPartition {
+        source: QualifiedName,
+        targets: Vec<SplitPartitionTargetFact>,
+    },
     SetSchema {
         new_schema: String,
     },
