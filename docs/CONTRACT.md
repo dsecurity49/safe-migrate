@@ -1,6 +1,6 @@
 # CLI and Report Contract
 
-Technical reference for safe-migrate v0.17.0: CLI flags, `safe-migrate.toml`,
+Technical reference for safe-migrate v0.17.1: CLI flags, `safe-migrate.toml`,
 exit codes, JSON v3 schemas, Cache V14 (`SMCACHE14`), precision boundaries, and
 the Rust library API. In JSON reports and GitHub Action inputs, the synced
 **schema cache** is referred to as `baseline`.

@@ -101,7 +101,7 @@ transaction behavior:
 Example for **Prisma** (requires `safe-migrate.toml` with `framework = "prisma"` on the base branch; falls back to built-in defaults if absent):
 
 ```yaml
-      - uses: dsecurity49/safe-migrate@v0.17.0
+      - uses: dsecurity49/safe-migrate@v0.17.1
         with:
           path: prisma/migrations
           config: safe-migrate.toml
@@ -114,7 +114,7 @@ Example for **Prisma** (requires `safe-migrate.toml` with `framework = "prisma"`
 Example for **Diesel** (directory mode excludes `down.sql` automatically):
 
 ```yaml
-      - uses: dsecurity49/safe-migrate@v0.17.0
+      - uses: dsecurity49/safe-migrate@v0.17.1
         with:
           path: migrations
           config: safe-migrate.toml
@@ -154,7 +154,7 @@ jobs:
     timeout-minutes: 15
     steps:
       # Use localhost/tunnel or a remote DATABASE_URL with sslmode=verify-full.
-      - uses: dsecurity49/safe-migrate@v0.17.0
+      - uses: dsecurity49/safe-migrate@v0.17.1
         with:
           sync: 'true'
         env:
@@ -189,7 +189,7 @@ jobs:
           persist-credentials: false
 
       - id: analyze
-        uses: dsecurity49/safe-migrate@v0.17.0
+        uses: dsecurity49/safe-migrate@v0.17.1
         with:
           path: migrations
           changed-only: 'true'
@@ -233,7 +233,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: dsecurity49/safe-migrate@v0.17.0
+      - uses: dsecurity49/safe-migrate@v0.17.1
         with:
           path: migrations
           no-cache: 'true'

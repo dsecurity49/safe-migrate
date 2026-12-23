@@ -1,6 +1,6 @@
 {
   "name": "@safe-migrate/cli-linux-arm64-musl",
-  "version": "0.17.0",
+  "version": "0.17.1",
   "description": "Prebuilt Linux arm64 (musl) binary for safe-migrate",
   "license": "MIT OR Apache-2.0",
   "repository": {

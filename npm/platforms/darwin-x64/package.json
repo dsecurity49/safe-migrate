@@ -1,6 +1,6 @@
 {
   "name": "@safe-migrate/cli-darwin-x64",
-  "version": "0.17.0",
+  "version": "0.17.1",
   "description": "Prebuilt macOS x64 binary for safe-migrate",
   "license": "MIT OR Apache-2.0",
   "repository": {
