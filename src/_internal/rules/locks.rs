@@ -6,7 +6,7 @@ use crate::_internal::analysis::facts::{
 };
 use crate::_internal::analysis::graph::DependencyKind;
 use crate::_internal::analysis::mutations::{
-    AlterTableActionMutation, Mutation, ReindexTargetMutation,
+    AlterIndexActionMutation, AlterTableActionMutation, Mutation, ReindexTargetMutation,
 };
 use crate::_internal::analysis::state::{AnalysisState, PreState};
 use crate::_internal::ast::identifiers::ObjectId;
@@ -112,6 +112,29 @@ impl Rule for LockRiskRule {
         true
     }
 
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        !matches!(
+            mutation,
+            Mutation::NoStateChange { .. }
+                | Mutation::CheckTimeouts { .. }
+                | Mutation::TimeoutSetting { .. }
+                | Mutation::SearchPath(_)
+                | Mutation::ResetSettings { .. }
+                | Mutation::Sleep { .. }
+                | Mutation::SetTransactionMode { .. }
+                | Mutation::Discard { .. }
+                | Mutation::CheckTxEnumCasts(_)
+                | Mutation::BeginTransaction
+                | Mutation::CommitTransaction
+                | Mutation::CommitAndChain
+                | Mutation::RollbackTransaction
+                | Mutation::RollbackAndChain
+                | Mutation::Savepoint(_)
+                | Mutation::ReleaseSavepoint(_)
+                | Mutation::RollbackToSavepoint(_)
+        )
+    }
+
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
         if context.result().is_noop()
             || (context.result().is_conflict()
@@ -182,6 +205,7 @@ impl Rule for LockRiskRule {
 fn mutation_targets_only_temporary_relations(mutation: &Mutation, pre_state: &PreState) -> bool {
     let ids: Vec<&ObjectId> = match mutation {
         Mutation::DropTable(drop) => drop.ids.iter().collect(),
+        Mutation::DropForeignTable { targets, .. } => targets.iter().collect(),
         Mutation::DropView(drop) => drop.ids.iter().collect(),
         Mutation::DropMaterializedView(drop) => drop.ids.iter().collect(),
         Mutation::AlterViewFamily(alter) => vec![&alter.id],
@@ -229,6 +253,8 @@ fn mutation_targets_only_temporary_relations(mutation: &Mutation, pre_state: &Pr
 fn lock_prediction_expected(mutation: &Mutation) -> bool {
     match mutation {
         Mutation::CreateTable(create) => create.partition_of.is_some(),
+        Mutation::CreateForeignTable { table, .. } => lock_prediction_expected(table),
+        Mutation::DropForeignTable { .. } => true,
         Mutation::AlterTable(alter) => !alter_table_action_is_known_metadata_only(&alter.action),
         Mutation::CreateIndex(create) => !create.concurrently,
         Mutation::DropIndex(drop) => !drop.concurrently,
@@ -285,6 +311,9 @@ fn lock_prediction_expected(mutation: &Mutation) -> bool {
         | Mutation::ResetSettings(_)
         | Mutation::CheckTimeouts { .. }
         | Mutation::Sleep { .. }
+        | Mutation::SetTransactionMode { .. }
+        | Mutation::Discard { .. }
+        | Mutation::CheckTxEnumCasts(_)
         | Mutation::BeginTransaction
         | Mutation::CommitTransaction
         | Mutation::CommitAndChain
@@ -337,10 +366,52 @@ fn lock_prediction_expected(mutation: &Mutation) -> bool {
         | Mutation::AlterEventTrigger(_)
         | Mutation::DropEventTrigger(_)
         | Mutation::AlterSystem(_)
+        | Mutation::Copy(_)
+        | Mutation::Call(_)
+        | Mutation::Explain(_)
+        | Mutation::Prepare(_)
+        | Mutation::Deallocate(_)
         | Mutation::CreateDatabase(_)
         | Mutation::AlterDatabase(_)
         | Mutation::DropDatabase(_)
         | Mutation::SwitchRole { .. }
+        | Mutation::CreateLanguage(_)
+        | Mutation::AlterLanguage(_)
+        | Mutation::DropLanguage(_)
+        | Mutation::CreateTransform(_)
+        | Mutation::DropTransform(_)
+        | Mutation::CreateOperator(_)
+        | Mutation::AlterOperator(_)
+        | Mutation::DropOperator(_)
+        | Mutation::CreateOperatorFamily(_)
+        | Mutation::AlterOperatorFamily(_)
+        | Mutation::DropOperatorFamily(_)
+        | Mutation::CreateOperatorClass(_)
+        | Mutation::AlterOperatorClass(_)
+        | Mutation::DropOperatorClass(_)
+        | Mutation::CreateCollation(_)
+        | Mutation::AlterCollation(_)
+        | Mutation::DropCollation(_)
+        | Mutation::CreateConversion(_)
+        | Mutation::AlterConversion(_)
+        | Mutation::DropConversion(_)
+        | Mutation::CreateTextSearch(_)
+        | Mutation::AlterTextSearch(_)
+        | Mutation::DropTextSearch(_)
+        | Mutation::CreateForeignDataWrapper(_)
+        | Mutation::AlterForeignDataWrapper(_)
+        | Mutation::DropForeignDataWrapper(_)
+        | Mutation::CreateServer(_)
+        | Mutation::AlterServer(_)
+        | Mutation::DropServer(_)
+        | Mutation::CreateUserMapping(_)
+        | Mutation::AlterUserMapping(_)
+        | Mutation::DropUserMapping(_)
+        | Mutation::AlterForeignTable { .. }
+        | Mutation::ImportForeignSchema(_)
+        | Mutation::CommentOnConstraint { .. }
+        | Mutation::CommentOnFunction { .. }
+        | Mutation::AlterMaterializedViewExtensionDependency { .. }
         | Mutation::Opaque(_) => false,
     }
 }
@@ -348,6 +419,13 @@ fn lock_prediction_expected(mutation: &Mutation) -> bool {
 /// Catalog-only actions that the lock predictor deliberately leaves silent.
 /// They take brief locks but do not scan or rewrite table data.
 fn alter_table_action_is_known_metadata_only(action: &AlterTableActionMutation) -> bool {
+    if let AlterTableActionMutation::SetTableOptions { attributes }
+    | AlterTableActionMutation::ResetTableOptions { attributes } = action
+    {
+        return !attributes
+            .iter()
+            .any(|a| a.namespace.is_none() && a.name.eq_ignore_ascii_case("user_catalog_table"));
+    }
     matches!(
         action,
         AlterTableActionMutation::AddColumn { .. }
@@ -359,8 +437,6 @@ fn alter_table_action_is_known_metadata_only(action: &AlterTableActionMutation) 
             | AlterTableActionMutation::SetDefault { .. }
             | AlterTableActionMutation::SetColumnOptions { .. }
             | AlterTableActionMutation::ResetColumnOptions { .. }
-            | AlterTableActionMutation::SetTableOptions { .. }
-            | AlterTableActionMutation::ResetTableOptions { .. }
             | AlterTableActionMutation::SetStatistics { .. }
             | AlterTableActionMutation::SetCompression { .. }
             | AlterTableActionMutation::DropGeneratedExpression { .. }
@@ -388,6 +464,22 @@ fn target_is_temporary(pre_state: &PreState, id: &ObjectId) -> bool {
     is_temporary(pre_state, id)
         || relation_for_index(pre_state, id)
             .is_some_and(|relation| is_temporary(pre_state, &relation))
+}
+
+/// Return whether `id` (or the relation an index belongs to) is invisible to
+/// other sessions: either a session-local `TEMPORARY` relation or a relation
+/// created earlier in the current uncommitted transaction.
+fn target_is_session_private(pre_state: &PreState, state: &AnalysisState, id: &ObjectId) -> bool {
+    is_session_private(pre_state, state, id)
+        || relation_for_index(pre_state, id)
+            .is_some_and(|relation| is_session_private(pre_state, state, &relation))
+}
+
+fn is_session_private(pre_state: &PreState, state: &AnalysisState, id: &ObjectId) -> bool {
+    pre_state.relations.get(id).is_some_and(|relation| {
+        relation.persistence == Persistence::Temporary
+            || (state.in_transaction() && relation.created_at_tx_depth > 0)
+    })
 }
 
 fn is_temporary(pre_state: &PreState, id: &ObjectId) -> bool {
@@ -427,6 +519,111 @@ fn format_reason(operation: &str, work: LockWork, targets: &[LockTarget]) -> Str
     )
 }
 
+/// Return whether `mutation` is predicted to acquire an `ACCESS EXCLUSIVE`
+/// lock on at least one non-temporary relation (including metadata-only
+/// `ALTER TABLE` actions and `DROP`/`RENAME`/`REINDEX`/`VACUUM FULL`/`CLUSTER`
+/// statements that still queue behind active readers even without a baseline).
+pub(crate) fn acquires_access_exclusive(
+    mutation: &Mutation,
+    pre_state: &PreState,
+    state: &AnalysisState,
+) -> bool {
+    let direct = match mutation {
+        Mutation::CreateTable(ct) => ct
+            .partition_of
+            .as_ref()
+            .is_some_and(|parent| !target_is_session_private(pre_state, state, parent)),
+        Mutation::AlterTable(alter) => {
+            !target_is_session_private(pre_state, state, &alter.id)
+                && AnalysisState::alter_table_strong_lock_mode(&alter.action)
+                    == Some(LockModeFact::AccessExclusive)
+        }
+        Mutation::DropTable(drop) => drop
+            .ids
+            .iter()
+            .any(|id| !target_is_session_private(pre_state, state, id)),
+        Mutation::DropForeignTable { targets, .. } => targets
+            .iter()
+            .any(|id| !target_is_session_private(pre_state, state, id)),
+        Mutation::DropView(drop) => drop
+            .ids
+            .iter()
+            .any(|id| !target_is_session_private(pre_state, state, id)),
+        Mutation::DropMaterializedView(drop) => drop
+            .ids
+            .iter()
+            .any(|id| !target_is_session_private(pre_state, state, id)),
+        Mutation::DropIndex(drop) if !drop.concurrently => drop
+            .ids
+            .iter()
+            .any(|id| !target_is_session_private(pre_state, state, id)),
+        Mutation::LockTable(lock) if !lock.nowait && lock.mode == LockModeFact::AccessExclusive => {
+            lock.targets
+                .iter()
+                .any(|target| !target_is_session_private(pre_state, state, &target.id))
+        }
+        Mutation::Vacuum {
+            table_id,
+            is_full: true,
+            ..
+        } => table_id
+            .as_ref()
+            .is_none_or(|id| !target_is_session_private(pre_state, state, id)),
+        Mutation::Cluster(cluster) => cluster
+            .table
+            .as_ref()
+            .is_none_or(|id| !target_is_session_private(pre_state, state, id)),
+        Mutation::Reindex {
+            target,
+            concurrently: false,
+        } => match target {
+            Some(ReindexTargetMutation::Table(id) | ReindexTargetMutation::Index(id)) => {
+                !target_is_session_private(pre_state, state, id)
+            }
+            _ => true,
+        },
+        Mutation::CreatePolicy(p) => !target_is_session_private(pre_state, state, &p.table),
+        Mutation::AlterPolicy(p) => !target_is_session_private(pre_state, state, &p.table),
+        Mutation::DropPolicy(p) => !target_is_session_private(pre_state, state, &p.table),
+        Mutation::CreateRule(r) => !target_is_session_private(pre_state, state, &r.table),
+        Mutation::AlterRule(r) => !target_is_session_private(pre_state, state, &r.table),
+        Mutation::DropRule(r) => !target_is_session_private(pre_state, state, &r.table),
+        Mutation::ChangeRelationOwner { id, .. } | Mutation::SetColumnDefault { id, .. } => {
+            !target_is_session_private(pre_state, state, id)
+        }
+        Mutation::AlterIndex(alter) => {
+            !target_is_session_private(pre_state, state, &alter.index_id)
+                && alter.actions.iter().any(|action| {
+                    matches!(
+                        action,
+                        AlterIndexActionMutation::RenameTo { .. }
+                            | AlterIndexActionMutation::SetTablespace { .. }
+                    )
+                })
+        }
+        Mutation::AlterViewFamily(alter) => {
+            !target_is_session_private(pre_state, state, &alter.id)
+                && alter
+                    .actions
+                    .iter()
+                    .any(|action| acquires_access_exclusive(action, pre_state, state))
+        }
+        Mutation::Rename(rename) => !target_is_session_private(pre_state, state, &rename.old_id),
+        _ => false,
+    };
+    if direct {
+        return true;
+    }
+    predict_locks(mutation, pre_state, state)
+        .iter()
+        .any(|prediction| {
+            prediction.targets.iter().any(|target| {
+                target.mode == LockModeFact::AccessExclusive
+                    && !target_is_session_private(pre_state, state, &target.relation)
+            })
+        })
+}
+
 /// Translate a mutation into the locks PostgreSQL would take.
 fn predict_locks(
     mutation: &Mutation,
@@ -434,6 +631,7 @@ fn predict_locks(
     state: &AnalysisState,
 ) -> Vec<LockPrediction> {
     match mutation {
+        Mutation::CreateForeignTable { table, .. } => predict_locks(table, pre_state, state),
         Mutation::CreateTable(create) => {
             let Some(parent) = &create.partition_of else {
                 return Vec::new();
@@ -567,6 +765,7 @@ fn predict_locks(
         Mutation::Vacuum {
             table_id: Some(table),
             is_full: true,
+            ..
         } => vec![LockPrediction {
             object_kind: ObjectKind::Table,
             object_name: table.to_string(),
@@ -1001,6 +1200,45 @@ fn predict_alter_table(
                 object_name: subject.to_string(),
                 operation: "Detaching a partition",
                 work: LockWork::MetadataOnly,
+                targets,
+            }]
+        }
+        AlterTableActionMutation::MergePartitions { sources, .. } => {
+            let mut targets = vec![LockTarget {
+                relation: subject.clone(),
+                mode: LockModeFact::AccessExclusive,
+                role: LockTargetRole::Parent,
+            }];
+            let mut seen = HashSet::from([subject.clone()]);
+            for src in sources {
+                push_partition_target(&mut targets, &mut seen, src.clone(), LockTargetRole::Child);
+            }
+            vec![LockPrediction {
+                object_kind: ObjectKind::Table,
+                object_name: subject.to_string(),
+                operation: "Merging partitions",
+                work: LockWork::TableRewrite,
+                targets,
+            }]
+        }
+        AlterTableActionMutation::SplitPartition { source, .. } => {
+            let mut targets = vec![LockTarget {
+                relation: subject.clone(),
+                mode: LockModeFact::AccessExclusive,
+                role: LockTargetRole::Parent,
+            }];
+            let mut seen = HashSet::from([subject.clone()]);
+            push_partition_target(
+                &mut targets,
+                &mut seen,
+                source.clone(),
+                LockTargetRole::Child,
+            );
+            vec![LockPrediction {
+                object_kind: ObjectKind::Table,
+                object_name: subject.to_string(),
+                operation: "Splitting a partition",
+                work: LockWork::TableRewrite,
                 targets,
             }]
         }

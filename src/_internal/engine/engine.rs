@@ -63,6 +63,16 @@ enum StatementCheckpoint {
     },
 }
 
+/// Returns `true` when a statement acquires table locks or performs work that
+/// warrants `lock_timeout` and `statement_timeout` checks.
+fn needs_timeout_check(stmt: &squawk_syntax::ast::Stmt, mutations: &[Mutation]) -> bool {
+    squawk_linter::analyze::possibly_slow_stmt(stmt)
+        || (matches!(stmt, squawk_syntax::ast::Stmt::CreateTable(_))
+            && mutations
+                .iter()
+                .any(|m| matches!(m, Mutation::CreateTable(ct) if ct.partition_of.is_some())))
+}
+
 fn is_transaction_control(mutation: &Mutation) -> bool {
     matches!(
         mutation,
@@ -221,6 +231,7 @@ impl SafeMigrateEngine {
 
     /// Returns primary rule IDs in evaluation order.
     #[cfg(test)]
+    #[cfg(feature = "cli")]
     pub(crate) fn primary_rule_ids(&self) -> Vec<&'static str> {
         registry::primary_rule_ids().collect()
     }
@@ -368,6 +379,56 @@ impl SafeMigrateEngine {
         ))
     }
 
+    /// Returns `true` when `stmt` cannot run inside a PostgreSQL transaction block,
+    /// matching Flyway's automatic non-transactional script detection.
+    fn stmt_disallows_transaction_block(stmt: &squawk_syntax::ast::Stmt) -> bool {
+        use crate::_internal::analysis::facts::{
+            AlterTableActionFact, ReindexTargetKindFact, StatementFact,
+        };
+        if matches!(stmt, squawk_syntax::ast::Stmt::Discard(_)) {
+            return true;
+        }
+        match AstVisitor::extract(stmt) {
+            Some(
+                StatementFact::CreateIndex {
+                    concurrently: true, ..
+                }
+                | StatementFact::DropIndex {
+                    concurrently: true, ..
+                }
+                | StatementFact::Reindex {
+                    concurrently: true, ..
+                }
+                | StatementFact::Reindex {
+                    target_kind:
+                        ReindexTargetKindFact::Schema
+                        | ReindexTargetKindFact::Database
+                        | ReindexTargetKindFact::System,
+                    ..
+                }
+                | StatementFact::Vacuum { .. }
+                | StatementFact::CreateDatabase { .. }
+                | StatementFact::DropDatabase { .. }
+                | StatementFact::CreateTablespace { .. }
+                | StatementFact::DropTablespace { .. }
+                | StatementFact::AlterSystem { .. }
+                | StatementFact::CreateSubscription(_)
+                | StatementFact::DropSubscription(_),
+            ) => true,
+            Some(StatementFact::Cluster(cluster)) if cluster.table.is_none() => true,
+            Some(StatementFact::AlterTable { actions, .. }) => actions.iter().any(|action| {
+                matches!(
+                    action,
+                    AlterTableActionFact::DetachPartition {
+                        mode: crate::_internal::analysis::facts::DetachPartitionMode::Concurrently,
+                        ..
+                    }
+                )
+            }),
+            _ => false,
+        }
+    }
+
     /// Analyze one migration and return immutable findings, confidence, and
     /// conservative-analysis evidence together.
     #[cfg(test)]
@@ -418,24 +479,41 @@ impl SafeMigrateEngine {
                 "syntax error at or near \"{meta_cmd}\": psql meta-commands are not valid PostgreSQL SQL"
             )]);
         }
-        let errors: Vec<String> = parsed.errors().iter().map(|e| e.to_string()).collect();
-        if !errors.is_empty() {
+        let raw_errors = parsed.errors();
+        if !raw_errors.is_empty() {
+            let line_index = LineIndex::new(sql);
+            let errors: Vec<String> = raw_errors
+                .iter()
+                .map(|e| {
+                    let loc = line_index
+                        .location(usize::from(e.range().start()))
+                        .map(|(line, col)| format!(" (line {line}, col {col})"))
+                        .unwrap_or_default();
+                    match e.hint() {
+                        Some(hint) => format!("{}{loc} (hint: {hint})", e.message()),
+                        None => format!("{}{loc}", e.message()),
+                    }
+                })
+                .collect();
             return Err(errors);
         }
-        for node in parsed.tree().syntax().descendants() {
-            if matches!(
-                node.kind(),
-                SyntaxKind::MERGE_PARTITIONS | SyntaxKind::SPLIT_PARTITION
-            ) {
-                return Err(vec![
-                    "syntax error: MERGE PARTITIONS / SPLIT PARTITION is not supported in PostgreSQL 14-18"
-                        .to_string(),
-                ]);
+        if state.pg_version().num().is_none_or(|v| v < 190_000) {
+            for node in parsed.tree().syntax().descendants() {
+                if matches!(
+                    node.kind(),
+                    SyntaxKind::MERGE_PARTITIONS | SyntaxKind::SPLIT_PARTITION
+                ) {
+                    return Err(vec![
+                        "syntax error: MERGE PARTITIONS / SPLIT PARTITION is not supported in PostgreSQL 14-18"
+                            .to_string(),
+                    ]);
+                }
             }
         }
 
         let mut all_violations = Vec::new();
         let mut warned_keys = HashSet::new();
+        let mut tx_violation_marks: Vec<(Option<String>, usize)> = Vec::new();
         let mut pre_state = PreState::default();
 
         let mut file_ignores = HashMap::new();
@@ -455,12 +533,26 @@ impl SafeMigrateEngine {
             );
         }
 
-        let opened_implicit_tx = self.config.assume_in_transaction() && !state.in_transaction();
+        let stmts: Vec<_> = parsed.tree().stmts().collect();
+        let should_open_implicit_tx = match self.config.explicit_assume_in_transaction() {
+            Some(explicit) => explicit,
+            None => match self.config.framework() {
+                Some(crate::api::FrameworkPreset::Prisma) => stmts.len() > 1,
+                Some(crate::api::FrameworkPreset::Flyway) => {
+                    // Flyway defaults to mixed=false: only pure non-transactional scripts
+                    // run outside an implicit transaction; mixed scripts are rejected.
+                    stmts.is_empty() || !stmts.iter().all(Self::stmt_disallows_transaction_block)
+                }
+                Some(preset) => preset.assumes_in_transaction(),
+                None => false,
+            },
+        };
+        let opened_implicit_tx = should_open_implicit_tx && !state.in_transaction();
         if opened_implicit_tx {
             let _ = state.apply(&Mutation::BeginTransaction, None);
         }
 
-        for (statement_offset, stmt) in parsed.tree().stmts().enumerate() {
+        for (statement_offset, stmt) in stmts.into_iter().enumerate() {
             state.set_evidence_location(Some(EvidenceLocation {
                 file: filename.to_string(),
                 statement_index: statement_offset + 1,
@@ -587,6 +679,7 @@ impl SafeMigrateEngine {
             // ignoring it would claim exact confidence for later SQL.
             let mut statement_violations = Vec::new();
             let mut statement_warned_keys = HashSet::new();
+            let mut stmt_tx_events: Vec<(u8, Option<String>)> = Vec::new();
             let mut fallback_source_range: Option<squawk_rowan::TextRange> = None;
             // Syntax-level PostgreSQL version gates for options not carried in typed mutations.
             let syntax_version_conflict: Option<String> = state.pg_version().num().and_then(|ver| {
@@ -734,7 +827,9 @@ impl SafeMigrateEngine {
                 is_conditional: bool,
                 conditional_group_start: bool,
                 conditional_group_end: bool,
+                inner_stmt_start: bool,
                 is_inner_tx_commit: bool,
+                source_range: Option<squawk_rowan::TextRange>,
                 compound_alter_targets: HashSet<crate::_internal::ast::identifiers::ObjectId>,
             }
             impl DoMutationMeta {
@@ -743,7 +838,9 @@ impl SafeMigrateEngine {
                         is_conditional: false,
                         conditional_group_start: false,
                         conditional_group_end: false,
+                        inner_stmt_start: false,
                         is_inner_tx_commit: false,
+                        source_range: None,
                         compound_alter_targets: HashSet::new(),
                     }
                 }
@@ -840,7 +937,7 @@ impl SafeMigrateEngine {
                         ms
                     }
                 }
-            } else if matches!(&stmt, squawk_syntax::ast::Stmt::Do(_)) {
+            } else if let squawk_syntax::ast::Stmt::Do(do_node) = &stmt {
                 let mut ms = vec![Mutation::Opaque(
                     crate::_internal::analysis::mutations::OpaqueMutation::DoBlock,
                 )];
@@ -849,138 +946,170 @@ impl SafeMigrateEngine {
                     .trim_start()
                     .get(..7)
                     .is_some_and(|prefix| prefix.eq_ignore_ascii_case("EXECUTE"));
-                let raw_do = stmt.syntax().text().to_string();
                 let outer_in_tx = state.in_transaction();
                 if !is_normalized_execute
-                    && let Some(body) = super::do_block::extract_do_block_body(&raw_do)
+                    && let Some(extracted) = super::do_block::extract_do_block(do_node)
                 {
-                    let extracted = super::do_block::extract_static_sql_statements(&body);
                     let is_benign_only_do =
-                        !extracted.has_opaque_plpgsql && extracted.statements.is_empty();
+                        !extracted.has_opaque_plpgsql && extracted.items.is_empty();
                     do_block_has_exception_handler = extracted.has_exception_handler;
                     let mut inner_mutations: Vec<(Mutation, DoMutationMeta)> = Vec::new();
                     let mut preview_state = state.clone();
                     if !preview_state.in_transaction() {
                         let _ = preview_state.apply(&Mutation::BeginTransaction, None);
                     }
-                    for (stmt_i, inner_sql) in extracted.statements.into_iter().enumerate() {
-                        let is_cond = extracted
-                            .statement_is_conditional
-                            .get(stmt_i)
-                            .copied()
-                            .unwrap_or(false);
-                        let inner_parse = squawk_syntax::SourceFile::parse(&inner_sql);
-                        if !inner_parse.errors().is_empty() {
-                            continue;
-                        }
-                        for inner_stmt in inner_parse.tree().stmts() {
-                            // In PL/pgSQL, `SELECT ... INTO var` assigns to a local variable
-                            // rather than creating a table; only inspect it for pg_sleep calls.
-                            if matches!(&inner_stmt, squawk_syntax::ast::Stmt::SelectInto(_)) {
-                                if let Some(sleep_fact) =
-                                    AstVisitor::extract_sleep_in_syntax(inner_stmt.syntax())
-                                {
-                                    let resolved = Resolver::resolve(&sleep_fact, &preview_state);
-                                    let len = resolved.len();
-                                    for (idx, m) in resolved.into_iter().enumerate() {
-                                        inner_mutations.push((
-                                            m,
-                                            DoMutationMeta {
-                                                is_conditional: is_cond,
-                                                conditional_group_start: is_cond && idx == 0,
-                                                conditional_group_end: is_cond && idx + 1 == len,
-                                                is_inner_tx_commit: false,
-                                                compound_alter_targets: HashSet::new(),
-                                            },
-                                        ));
-                                    }
-                                }
-                                continue;
-                            }
-                            let mut stmt_muts: Vec<Mutation> = Vec::new();
-                            if let Some(fact) = AstVisitor::extract(&inner_stmt) {
-                                let resolved = Resolver::resolve(&fact, &preview_state);
-                                let subject = resolved.iter().find_map(|m| m.primary_object());
-                                for m in resolved {
-                                    // PostgreSQL rejects COMMIT/ROLLBACK inside a DO block
-                                    // when entered from an explicit outer transaction.
-                                    if outer_in_tx
-                                        && matches!(
-                                            m,
-                                            Mutation::CommitTransaction
-                                                | Mutation::RollbackTransaction
-                                                | Mutation::CommitAndChain
-                                                | Mutation::RollbackAndChain
-                                        )
-                                    {
-                                        stmt_muts.push(Mutation::Opaque(
-                                            crate::_internal::analysis::mutations::OpaqueMutation::SyntaxConflict(
-                                                "COMMIT/ROLLBACK is not allowed inside a DO block within an explicit transaction".to_string(),
-                                            ),
-                                        ));
-                                        continue;
-                                    }
+                    for item in extracted.items {
+                        let is_cond = item.is_conditional;
+                        let item_range = Some(item.source_range);
+                        let mut stmt_muts: Vec<Mutation> = Vec::new();
+                        match item.kind {
+                            super::do_block::ExtractedDoKind::Commit { and_chain } => {
+                                let m = if and_chain {
+                                    Mutation::CommitAndChain
+                                } else {
+                                    Mutation::CommitTransaction
+                                };
+                                if outer_in_tx {
+                                    stmt_muts.push(Mutation::Opaque(
+                                        crate::_internal::analysis::mutations::OpaqueMutation::SyntaxConflict(
+                                            "COMMIT/ROLLBACK is not allowed inside a DO block within an explicit transaction".to_string(),
+                                        ),
+                                    ));
+                                } else {
                                     if !is_cond {
                                         let _ = preview_state.apply(&m, None);
-                                        if !outer_in_tx
-                                            && matches!(
-                                                m,
-                                                Mutation::CommitTransaction
-                                                    | Mutation::RollbackTransaction
-                                            )
-                                        {
+                                        if !and_chain {
                                             let _ = preview_state
                                                 .apply(&Mutation::BeginTransaction, None);
                                         }
                                     }
                                     stmt_muts.push(m);
                                 }
-                                if squawk_linter::analyze::possibly_slow_stmt(&inner_stmt) {
-                                    stmt_muts.push(Mutation::CheckTimeouts { subject });
-                                }
                             }
-                            if AstVisitor::stmt_executes_embedded_sleep(&inner_stmt)
-                                && let Some(sleep_fact) =
-                                    AstVisitor::extract_sleep_in_syntax(inner_stmt.syntax())
-                            {
-                                stmt_muts.extend(Resolver::resolve(&sleep_fact, &preview_state));
-                            }
-                            if stmt_muts.is_empty() {
-                                continue;
-                            }
-                            let compound_targets = compute_compound_alter_targets(&stmt_muts);
-                            let len = stmt_muts.len();
-                            for (idx, m) in stmt_muts.into_iter().enumerate() {
-                                let is_tx_end = !outer_in_tx
-                                    && !is_cond
-                                    && matches!(
-                                        m,
-                                        Mutation::CommitTransaction | Mutation::RollbackTransaction
-                                    );
-                                let is_inner_commit = !outer_in_tx
-                                    && !is_cond
-                                    && matches!(
-                                        m,
-                                        Mutation::CommitTransaction | Mutation::CommitAndChain
-                                    );
-                                inner_mutations.push((
-                                    m,
-                                    DoMutationMeta {
-                                        is_conditional: is_cond,
-                                        conditional_group_start: is_cond && idx == 0,
-                                        conditional_group_end: is_cond && idx + 1 == len,
-                                        is_inner_tx_commit: is_inner_commit,
-                                        compound_alter_targets: compound_targets.clone(),
-                                    },
-                                ));
-                                // PostgreSQL automatically starts a replacement transaction
-                                // after an inner COMMIT/ROLLBACK in a top-level DO block.
-                                if is_tx_end {
-                                    inner_mutations.push((
-                                        Mutation::BeginTransaction,
-                                        DoMutationMeta::plain(),
+                            super::do_block::ExtractedDoKind::Rollback { and_chain } => {
+                                let m = if and_chain {
+                                    Mutation::RollbackAndChain
+                                } else {
+                                    Mutation::RollbackTransaction
+                                };
+                                if outer_in_tx {
+                                    stmt_muts.push(Mutation::Opaque(
+                                        crate::_internal::analysis::mutations::OpaqueMutation::SyntaxConflict(
+                                            "COMMIT/ROLLBACK is not allowed inside a DO block within an explicit transaction".to_string(),
+                                        ),
                                     ));
+                                } else {
+                                    if !is_cond {
+                                        let _ = preview_state.apply(&m, None);
+                                        if !and_chain {
+                                            let _ = preview_state
+                                                .apply(&Mutation::BeginTransaction, None);
+                                        }
+                                    }
+                                    stmt_muts.push(m);
                                 }
+                            }
+                            super::do_block::ExtractedDoKind::Stmt(inner_stmt) => {
+                                // In PL/pgSQL, `SELECT ... INTO var` assigns to a local variable
+                                // rather than creating a table; only inspect it for pg_sleep calls.
+                                if matches!(&inner_stmt, squawk_syntax::ast::Stmt::SelectInto(_)) {
+                                    if let Some(sleep_fact) =
+                                        AstVisitor::extract_sleep_in_syntax(inner_stmt.syntax())
+                                    {
+                                        stmt_muts
+                                            .extend(Resolver::resolve(&sleep_fact, &preview_state));
+                                    }
+                                } else {
+                                    if let Some(fact) = AstVisitor::extract(&inner_stmt) {
+                                        let resolved = Resolver::resolve(&fact, &preview_state);
+                                        let subject =
+                                            resolved.iter().find_map(|m| m.primary_object());
+                                        for m in resolved {
+                                            // PostgreSQL rejects COMMIT/ROLLBACK inside a DO block
+                                            // when entered from an explicit outer transaction.
+                                            if outer_in_tx
+                                                && matches!(
+                                                    m,
+                                                    Mutation::CommitTransaction
+                                                        | Mutation::RollbackTransaction
+                                                        | Mutation::CommitAndChain
+                                                        | Mutation::RollbackAndChain
+                                                )
+                                            {
+                                                stmt_muts.push(Mutation::Opaque(
+                                                    crate::_internal::analysis::mutations::OpaqueMutation::SyntaxConflict(
+                                                        "COMMIT/ROLLBACK is not allowed inside a DO block within an explicit transaction".to_string(),
+                                                    ),
+                                                ));
+                                                continue;
+                                            }
+                                            if !is_cond {
+                                                let _ = preview_state.apply(&m, None);
+                                                if !outer_in_tx
+                                                    && matches!(
+                                                        m,
+                                                        Mutation::CommitTransaction
+                                                            | Mutation::RollbackTransaction
+                                                    )
+                                                {
+                                                    let _ = preview_state
+                                                        .apply(&Mutation::BeginTransaction, None);
+                                                }
+                                            }
+                                            stmt_muts.push(m);
+                                        }
+                                        if needs_timeout_check(&inner_stmt, &stmt_muts) {
+                                            stmt_muts.push(Mutation::CheckTimeouts {
+                                                subject,
+                                                acquires_access_exclusive: false,
+                                            });
+                                        }
+                                    }
+                                    if AstVisitor::stmt_executes_embedded_sleep(&inner_stmt)
+                                        && let Some(sleep_fact) =
+                                            AstVisitor::extract_sleep_in_syntax(inner_stmt.syntax())
+                                    {
+                                        stmt_muts
+                                            .extend(Resolver::resolve(&sleep_fact, &preview_state));
+                                    }
+                                }
+                            }
+                        }
+                        if stmt_muts.is_empty() {
+                            continue;
+                        }
+                        let compound_targets = compute_compound_alter_targets(&stmt_muts);
+                        let len = stmt_muts.len();
+                        for (idx, m) in stmt_muts.into_iter().enumerate() {
+                            let is_tx_end = !outer_in_tx
+                                && !is_cond
+                                && matches!(
+                                    m,
+                                    Mutation::CommitTransaction | Mutation::RollbackTransaction
+                                );
+                            let is_inner_commit = !outer_in_tx
+                                && !is_cond
+                                && matches!(
+                                    m,
+                                    Mutation::CommitTransaction | Mutation::CommitAndChain
+                                );
+                            inner_mutations.push((
+                                m,
+                                DoMutationMeta {
+                                    is_conditional: is_cond,
+                                    conditional_group_start: is_cond && idx == 0,
+                                    conditional_group_end: is_cond && idx + 1 == len,
+                                    inner_stmt_start: idx == 0,
+                                    is_inner_tx_commit: is_inner_commit,
+                                    source_range: item_range,
+                                    compound_alter_targets: compound_targets.clone(),
+                                },
+                            ));
+                            // PostgreSQL automatically starts a replacement transaction
+                            // after an inner COMMIT/ROLLBACK in a top-level DO block.
+                            if is_tx_end {
+                                inner_mutations
+                                    .push((Mutation::BeginTransaction, DoMutationMeta::plain()));
                             }
                         }
                     }
@@ -1009,9 +1138,17 @@ impl SafeMigrateEngine {
             } else {
                 let mut ms = match AstVisitor::extract(&stmt) {
                     Some(fact) => Resolver::resolve(&fact, state),
-                    None => vec![Mutation::Opaque(
-                        crate::_internal::analysis::mutations::OpaqueMutation::UnsupportedStatement,
-                    )],
+                    None => {
+                        let mut fallback = Vec::new();
+                        let casts = AstVisitor::extract_literal_type_casts(stmt.syntax());
+                        if !casts.is_empty() {
+                            fallback.push(Mutation::CheckTxEnumCasts(casts));
+                        }
+                        fallback.push(Mutation::Opaque(
+                            crate::_internal::analysis::mutations::OpaqueMutation::UnsupportedStatement,
+                        ));
+                        fallback
+                    }
                 };
                 if AstVisitor::stmt_executes_embedded_sleep(&stmt)
                     && let Some(sleep_fact) = AstVisitor::extract_sleep_in_syntax(stmt.syntax())
@@ -1020,11 +1157,14 @@ impl SafeMigrateEngine {
                 }
                 ms
             };
-            if squawk_linter::analyze::possibly_slow_stmt(&stmt) {
+            if needs_timeout_check(&stmt, &mutations) {
                 // Name the object the statement acts on. Diagnostic mutations
                 // have no subject, so they are never mistaken for one.
                 let subject = mutations.iter().find_map(|m| m.primary_object());
-                mutations.push(Mutation::CheckTimeouts { subject });
+                mutations.push(Mutation::CheckTimeouts {
+                    subject,
+                    acquires_access_exclusive: false,
+                });
                 if !do_mutation_meta.is_empty() {
                     do_mutation_meta.push(DoMutationMeta::plain());
                 }
@@ -1051,7 +1191,8 @@ impl SafeMigrateEngine {
             let mut embedded_ctx_active = false;
             let mut conditional_checkpoint: Option<StatementCheckpoint> = None;
             let mut skip_conditional_group = false;
-            for (mutation_idx, mutation) in mutations.into_iter().enumerate() {
+            let mut stmt_acquires_access_exclusive = false;
+            for (mutation_idx, mut mutation) in mutations.into_iter().enumerate() {
                 let meta_is_cond = do_mutation_meta
                     .get(mutation_idx)
                     .is_some_and(|m| m.is_conditional);
@@ -1064,12 +1205,19 @@ impl SafeMigrateEngine {
                 let meta_is_inner_commit = do_mutation_meta
                     .get(mutation_idx)
                     .is_some_and(|m| m.is_inner_tx_commit);
+                let meta_source_range = do_mutation_meta
+                    .get(mutation_idx)
+                    .and_then(|m| m.source_range);
                 if let Some(meta) = do_mutation_meta.get(mutation_idx) {
                     state.local.compound_alter_access_exclusive_targets =
                         meta.compound_alter_targets.clone();
+                    if meta.inner_stmt_start {
+                        stmt_acquires_access_exclusive = false;
+                    }
                 }
                 if meta_cond_start {
                     skip_conditional_group = false;
+                    stmt_acquires_access_exclusive = false;
                     conditional_checkpoint =
                         Some(StatementCheckpoint::capture(state, &[], true, true));
                 }
@@ -1096,14 +1244,56 @@ impl SafeMigrateEngine {
                     }
                     PreStateCaptureMode::Full => PreStateReadSet::full(),
                 };
+                if let Mutation::CheckTimeouts {
+                    acquires_access_exclusive,
+                    ..
+                } = &mut mutation
+                {
+                    *acquires_access_exclusive = stmt_acquires_access_exclusive;
+                    stmt_acquires_access_exclusive = false;
+                }
                 state.capture_pre_state_into(&mut pre_state, &reads);
                 let result = state.apply(&mutation, pre_cascade.as_ref());
+                if result == crate::_internal::analysis::state::MutationResult::Applied {
+                    match &mutation {
+                        Mutation::BeginTransaction => stmt_tx_events.push((0, None)),
+                        Mutation::Savepoint(sp) => stmt_tx_events.push((1, Some(sp.name.clone()))),
+                        Mutation::ReleaseSavepoint(rel) => {
+                            stmt_tx_events.push((2, Some(rel.name.clone())))
+                        }
+                        Mutation::CommitTransaction => stmt_tx_events.push((3, None)),
+                        Mutation::CommitAndChain => stmt_tx_events.push((4, None)),
+                        Mutation::RollbackToSavepoint(rb) => {
+                            stmt_tx_events.push((5, Some(rb.name.clone())))
+                        }
+                        Mutation::RollbackTransaction => stmt_tx_events.push((6, None)),
+                        Mutation::RollbackAndChain => stmt_tx_events.push((7, None)),
+                        _ => {}
+                    }
+                }
+                if !matches!(mutation, Mutation::CheckTimeouts { .. })
+                    // PostgreSQL acquires the ALTER TABLE lock before evaluating IF [NOT] EXISTS
+                    // subcommands on an existing table, but skips absent ALTER TABLE IF EXISTS targets.
+                    && (!result.is_noop()
+                        || matches!(
+                            &mutation,
+                            Mutation::AlterTable(alter) if pre_state.relations.contains_key(&alter.id)
+                        ))
+                    && !result.is_conflict()
+                    && result != crate::_internal::analysis::state::MutationResult::NotExecuted
+                    && crate::_internal::rules::locks::acquires_access_exclusive(
+                        &mutation, &pre_state, state,
+                    )
+                {
+                    stmt_acquires_access_exclusive = true;
+                }
 
                 statement_failed = matches!(
                     result,
                     crate::_internal::analysis::state::MutationResult::Conflict(_)
                 );
                 if statement_failed {
+                    stmt_acquires_access_exclusive = false;
                     if meta_is_cond {
                         if let Some(mut cp) = conditional_checkpoint.take()
                             && let Err(error) = cp.restore(state)
@@ -1163,7 +1353,9 @@ impl SafeMigrateEngine {
                                 }
                                 continue;
                             }
-                            if self.config.is_rule_disabled(rule.id()) {
+                            if self.config.is_rule_disabled(rule.id())
+                                || !rule.is_relevant_to(&mutation)
+                            {
                                 continue;
                             }
                             state.record_not_evaluated(
@@ -1220,6 +1412,9 @@ impl SafeMigrateEngine {
                     if let Some(cause) = result.unresolved_cause()
                         && !rule.evaluates_when_unresolved(&transition)
                     {
+                        if !rule.is_relevant_to(&mutation) {
+                            continue;
+                        }
                         let (missing_schemas, recipe) =
                             unresolved_context.get_or_insert_with(|| {
                                 let mut missing_schemas = state.external_referenced_schemas();
@@ -1265,6 +1460,13 @@ impl SafeMigrateEngine {
                         RuleContext::from_transition(transition, state, &self.config);
                     let violations = rule.evaluate(&rule_context);
                     let coverage_gap = rule.not_evaluated_cause(&rule_context);
+                    debug_assert!(
+                        (violations.is_empty() && coverage_gap.is_none())
+                            || rule.is_relevant_to(&mutation),
+                        "rule {} produced output for mutation {:?} despite is_relevant_to() == false",
+                        rule.id(),
+                        std::mem::discriminant(&mutation),
+                    );
 
                     // A capability is relevant only when this rule actually
                     // produces a finding for the current mutation. Recording
@@ -1288,37 +1490,48 @@ impl SafeMigrateEngine {
                     }
 
                     for v in violations {
-                        if let Some(key) = &v.dedup_key
-                            && (warned_keys.contains(key)
-                                || !statement_warned_keys.insert(key.clone()))
-                        {
-                            continue;
+                        if let Some(key) = &v.dedup_key {
+                            if warned_keys.contains(key)
+                                || !statement_warned_keys.insert(key.clone())
+                            {
+                                continue;
+                            }
+                            // Once a strict Tier 1 lock-timeout violation has fired in this file,
+                            // suppress subsequent Tier 2 lock-timeout findings for weaker locks.
+                            if key == "require-lock-timeout:tier1" {
+                                statement_warned_keys.insert("require-lock-timeout".to_string());
+                            }
                         }
                         let mut v = v;
                         if v.source_range.is_none() {
-                            let fallback = *fallback_source_range.get_or_insert_with(|| {
-                                let start = stmt
-                                    .syntax()
-                                    .descendants_with_tokens()
-                                    .filter_map(|element| element.into_token())
-                                    .find(|token| {
-                                        let text = token.text().trim();
-                                        !text.is_empty()
-                                            && !text.starts_with("--")
-                                            && !text.starts_with("/*")
-                                    })
-                                    .map(|token| token.text_range().start())
-                                    .unwrap_or_else(|| stmt.syntax().text_range().start());
-                                let end = stmt.syntax().text_range().end();
-                                squawk_rowan::TextRange::new(start, end)
+                            v.source_range = meta_source_range.or_else(|| {
+                                Some(*fallback_source_range.get_or_insert_with(|| {
+                                    let start = stmt
+                                        .syntax()
+                                        .descendants_with_tokens()
+                                        .filter_map(|element| element.into_token())
+                                        .find(|token| {
+                                            let text = token.text().trim();
+                                            !text.is_empty()
+                                                && !text.starts_with("--")
+                                                && !text.starts_with("/*")
+                                        })
+                                        .map(|token| token.text_range().start())
+                                        .unwrap_or_else(|| stmt.syntax().text_range().start());
+                                    let end = stmt.syntax().text_range().end();
+                                    squawk_rowan::TextRange::new(start, end)
+                                }))
                             });
-                            v.source_range = Some(fallback);
                         }
                         if v.sql.is_none() {
                             if let Some(range) = v.source_range {
                                 let start = usize::from(range.start());
                                 let end = usize::from(range.end());
-                                if start < original_sql.len() && end <= original_sql.len() {
+                                if start < original_sql.len()
+                                    && end <= original_sql.len()
+                                    && original_sql.is_char_boundary(start)
+                                    && original_sql.is_char_boundary(end)
+                                {
                                     v.sql = Some(original_sql[start..end].trim().to_string());
                                 } else {
                                     v.sql = Some(stmt_text.trim().to_string());
@@ -1430,6 +1643,78 @@ impl SafeMigrateEngine {
 
             warned_keys.extend(statement_warned_keys);
             all_violations.extend(statement_violations);
+            if !statement_failed {
+                for (kind, sp_name) in stmt_tx_events {
+                    match kind {
+                        0 => tx_violation_marks.push((None, all_violations.len())),
+                        1 => tx_violation_marks.push((sp_name, all_violations.len())),
+                        2 => {
+                            if let Some(pos) = tx_violation_marks
+                                .iter()
+                                .rposition(|(sp, _)| sp.as_deref() == sp_name.as_deref())
+                            {
+                                tx_violation_marks.truncate(pos);
+                            }
+                        }
+                        3 => tx_violation_marks.clear(),
+                        4 => {
+                            tx_violation_marks.clear();
+                            tx_violation_marks.push((None, all_violations.len()));
+                        }
+                        5 => {
+                            if let Some(pos) = tx_violation_marks
+                                .iter()
+                                .rposition(|(sp, _)| sp.as_deref() == sp_name.as_deref())
+                            {
+                                let mark = tx_violation_marks[pos].1;
+                                tx_violation_marks.truncate(pos + 1);
+                                let mut idx = 0;
+                                all_violations.retain(|v| {
+                                    let keep = idx < mark
+                                        || !matches!(
+                                            v.rule_id,
+                                            "irreversible-migration"
+                                                | "destructive-object-drop"
+                                                | "destructive-cascade"
+                                        );
+                                    if !keep && let Some(key) = &v.dedup_key {
+                                        warned_keys.remove(key);
+                                    }
+                                    idx += 1;
+                                    keep
+                                });
+                            }
+                        }
+                        6 | 7 => {
+                            if let Some(pos) =
+                                tx_violation_marks.iter().rposition(|(sp, _)| sp.is_none())
+                            {
+                                let mark = tx_violation_marks[pos].1;
+                                tx_violation_marks.truncate(pos);
+                                let mut idx = 0;
+                                all_violations.retain(|v| {
+                                    let keep = idx < mark
+                                        || !matches!(
+                                            v.rule_id,
+                                            "irreversible-migration"
+                                                | "destructive-object-drop"
+                                                | "destructive-cascade"
+                                        );
+                                    if !keep && let Some(key) = &v.dedup_key {
+                                        warned_keys.remove(key);
+                                    }
+                                    idx += 1;
+                                    keep
+                                });
+                            }
+                            if kind == 7 {
+                                tx_violation_marks.push((None, all_violations.len()));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
         }
 
         if !self.config.allow_inline_suppressions && !file_ignores.is_empty() {
@@ -1454,6 +1739,7 @@ impl SafeMigrateEngine {
         if opened_implicit_tx && state.in_transaction() {
             let _ = state.apply(&Mutation::CommitTransaction, None);
         }
+        state.reset_implicit_tx_read_only();
 
         state.set_evidence_location(None);
         Ok(all_violations)
@@ -1487,6 +1773,7 @@ impl SafeMigrateEngine {
         let mut at_statement_start = true;
         let mut rewrite_offsets = Vec::new();
         let mut alter_stats_if_exists_spans = Vec::new();
+        let mut create_lang_modifier_spans = Vec::new();
         let mut spoofed_marker_offsets = Vec::new();
 
         while index < bytes.len() {
@@ -1503,7 +1790,9 @@ impl SafeMigrateEngine {
                     index = skip_line_comment(bytes, index);
                 }
                 b'/' if bytes.get(index + 1) == Some(&b'*') => {
-                    if bytes.get(index..index + 6) == Some(b"/*\x1fE*/") {
+                    if bytes.get(index..index + 6) == Some(b"/*\x1fE*/")
+                        || bytes.get(index..index + 6) == Some(b"/*\x1fT*/")
+                    {
                         spoofed_marker_offsets.push(index);
                     }
                     index = skip_block_comment(bytes, index);
@@ -1530,6 +1819,8 @@ impl SafeMigrateEngine {
                             rewrite_offsets.push(index);
                         } else if let Some(span) = alter_statistics_if_exists_span(bytes, index) {
                             alter_stats_if_exists_spans.push(span);
+                        } else if let Some(span) = create_language_modifier_span(bytes, index) {
+                            create_lang_modifier_spans.push(span);
                         }
                     }
                     index += 1;
@@ -1540,6 +1831,7 @@ impl SafeMigrateEngine {
 
         if rewrite_offsets.is_empty()
             && alter_stats_if_exists_spans.is_empty()
+            && create_lang_modifier_spans.is_empty()
             && spoofed_marker_offsets.is_empty()
         {
             return std::borrow::Cow::Borrowed(sql);
@@ -1555,6 +1847,14 @@ impl SafeMigrateEngine {
         for (if_pos, exists_pos) in alter_stats_if_exists_spans {
             mutated[if_pos..if_pos + 2].copy_from_slice(b"  ");
             mutated[exists_pos..exists_pos + 6].copy_from_slice(b"/*\x1fE*/");
+        }
+        for (trusted_pos, procedural_pos) in create_lang_modifier_spans {
+            if let Some(pos) = trusted_pos {
+                mutated[pos..pos + 7].copy_from_slice(b"/*\x1fT*/ ");
+            }
+            if let Some(pos) = procedural_pos {
+                mutated[pos..pos + 10].copy_from_slice(b"          ");
+            }
         }
         std::borrow::Cow::Owned(
             String::from_utf8(mutated)
@@ -1685,6 +1985,36 @@ fn skip_ws_and_comments(bytes: &[u8], mut index: usize) -> usize {
         break;
     }
     index
+}
+
+/// Detects `CREATE [TRUSTED] [PROCEDURAL] LANGUAGE` (without `OR REPLACE`) where
+/// squawk-parser 2.72's top-level dispatch misses `(CREATE_KW, TRUSTED_KW | PROCEDURAL_KW)`.
+/// Returns `(trusted_offset, procedural_offset)` for same-byte-length masking.
+fn create_language_modifier_span(
+    bytes: &[u8],
+    start: usize,
+) -> Option<(Option<usize>, Option<usize>)> {
+    if !starts_with_keyword(bytes, start, b"CREATE") {
+        return None;
+    }
+    let mut pos = skip_ws_and_comments(bytes, start + b"CREATE".len());
+    let mut trusted_pos = None;
+    let mut procedural_pos = None;
+    if starts_with_keyword(bytes, pos, b"TRUSTED") {
+        trusted_pos = Some(pos);
+        pos = skip_ws_and_comments(bytes, pos + b"TRUSTED".len());
+    }
+    if starts_with_keyword(bytes, pos, b"PROCEDURAL") {
+        procedural_pos = Some(pos);
+        pos = skip_ws_and_comments(bytes, pos + b"PROCEDURAL".len());
+    }
+    if (trusted_pos.is_some() || procedural_pos.is_some())
+        && starts_with_keyword(bytes, pos, b"LANGUAGE")
+    {
+        Some((trusted_pos, procedural_pos))
+    } else {
+        None
+    }
 }
 
 fn alter_statistics_if_exists_span(bytes: &[u8], start: usize) -> Option<(usize, usize)> {

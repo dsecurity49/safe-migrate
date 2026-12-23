@@ -11,10 +11,47 @@ impl AstVisitor {
     pub(super) fn extract_alter_table(node: &AlterTable) -> Option<StatementFact> {
         let path = node.table_relation_name()?.table_name_ref()?.path_ref()?;
         let table_name = Self::path_ref_to_qualified_name(&path)?;
+        let (mut actions, unsupported_action) =
+            Self::extract_alter_table_actions(node.actions(), false)?;
+        // The parser does not always put SET SCHEMA in the action list, so
+        // fall back to the direct child when the loop did not supply one.
+        for child in node.syntax().children() {
+            if let Some(ss) = SetSchema::cast(child)
+                && !actions
+                    .iter()
+                    .any(|a| matches!(a, AlterTableActionFact::SetSchema { .. }))
+                && let Some(schema_ref) = ss.schema_ref()
+            {
+                actions.push(AlterTableActionFact::SetSchema {
+                    new_schema: Self::resolve_schema_ref(&schema_ref),
+                });
+            }
+        }
+        if unsupported_action {
+            return None;
+        }
+
+        Some(StatementFact::AlterTable {
+            name: table_name,
+            only: node.table_relation_name()?.only_token().is_some(),
+            if_exists: node.if_exists().is_some(),
+            actions,
+        })
+    }
+
+    pub(super) fn extract_alter_table_actions(
+        actions_iter: impl Iterator<Item = AlterTableAction>,
+        allow_foreign_options: bool,
+    ) -> Option<(Vec<AlterTableActionFact>, bool)> {
         let mut actions = Vec::new();
         let mut unsupported_action = false;
 
-        for action in node.actions() {
+        for action in actions_iter {
+            if allow_foreign_options
+                && ast::AlterOptionList::cast(action.syntax().clone()).is_some()
+            {
+                continue;
+            }
             if let Some(ap) = AttachPartition::cast(action.syntax().clone()) {
                 if let Some(child) = ap
                     .table_name_ref()
@@ -133,12 +170,20 @@ impl AstVisitor {
                                         .and_then(|using_index| using_index.index_ref())
                                         .and_then(|index_ref| index_ref.path_ref())
                                         .and_then(|path| Self::path_ref_to_qualified_name(&path));
+                                    let is_deferrable = primary_key.constraint_options().any(|option| {
+                                        matches!(
+                                            option,
+                                            ast::ConstraintOption::DeferrableConstraintOption(_)
+                                                | ast::ConstraintOption::InitiallyDeferredConstraintOption(_)
+                                        )
+                                    });
                                     inline_constraints.push(
                                         AlterTableActionFact::AddPrimaryKeyConstraint {
                                             constraint_name,
                                             columns: vec![name.clone()],
                                             using_index,
                                             without_overlaps: false,
+                                            is_deferrable,
                                         },
                                     );
                                 }
@@ -157,6 +202,13 @@ impl AstVisitor {
                                         .syntax()
                                         .descendants()
                                         .any(|n| ast::NullsNotDistinct::cast(n).is_some());
+                                    let is_deferrable = unique.constraint_options().any(|option| {
+                                        matches!(
+                                            option,
+                                            ast::ConstraintOption::DeferrableConstraintOption(_)
+                                                | ast::ConstraintOption::InitiallyDeferredConstraintOption(_)
+                                        )
+                                    });
                                     inline_constraints.push(
                                         AlterTableActionFact::AddUniqueConstraint {
                                             constraint_name,
@@ -164,6 +216,7 @@ impl AstVisitor {
                                             using_index,
                                             nulls_not_distinct,
                                             without_overlaps: false,
+                                            is_deferrable,
                                         },
                                     );
                                 }
@@ -220,6 +273,7 @@ impl AstVisitor {
                                         has_enforced_clause,
                                         on_delete_cascade,
                                         on_update_cascade,
+                                        unsupported_period_action: None,
                                     });
                                 }
                                 Constraint::CheckConstraint(cc) => {
@@ -668,14 +722,57 @@ impl AstVisitor {
                 }
                 AlterTableAction::NotOf(_) => actions.push(AlterTableActionFact::NotOf),
                 AlterTableAction::MergePartitions(mp) => {
-                    if let Some(path) = mp.table_name().and_then(|t| t.path())
-                        && let Some(parent) = Self::path_to_qualified_name(&path)
+                    let sources: Vec<QualifiedName> = mp
+                        .table_name_ref_list()
+                        .map(|list| {
+                            list.table_name_refs()
+                                .filter_map(|t| {
+                                    t.path_ref()
+                                        .and_then(|p| Self::path_ref_to_qualified_name(&p))
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    if let Some(target) = mp
+                        .table_name()
+                        .and_then(|t| t.path())
+                        .and_then(|p| Self::path_to_qualified_name(&p))
                     {
-                        actions.push(AlterTableActionFact::MergePartitions { parent });
+                        actions.push(AlterTableActionFact::MergePartitions { sources, target });
+                    } else {
+                        unsupported_action = true;
                     }
                 }
-                AlterTableAction::SplitPartition(_sp) => {
-                    actions.push(AlterTableActionFact::SplitPartition);
+                AlterTableAction::SplitPartition(sp) => {
+                    let source = sp
+                        .table_name_ref()
+                        .and_then(|t| t.path_ref())
+                        .and_then(|p| Self::path_ref_to_qualified_name(&p));
+                    let targets: Vec<crate::_internal::analysis::facts::SplitPartitionTargetFact> = sp
+                        .partition_list()
+                        .map(|list| {
+                            list.partitions()
+                                .filter_map(|part| {
+                                    let name = part
+                                        .table_name_ref()
+                                        .and_then(|t| t.path_ref())
+                                        .and_then(|p| Self::path_ref_to_qualified_name(&p))?;
+                                    let bound = part
+                                        .partition_type()
+                                        .map(|pt| pt.syntax().text().to_string().trim().to_string())?;
+                                    Some(crate::_internal::analysis::facts::SplitPartitionTargetFact {
+                                        name,
+                                        bound,
+                                    })
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    if let Some(source) = source {
+                        actions.push(AlterTableActionFact::SplitPartition { source, targets });
+                    } else {
+                        unsupported_action = true;
+                    }
                 }
                 AlterTableAction::ForceRls(_) => {
                     actions.push(AlterTableActionFact::ForceRls);
@@ -760,30 +857,7 @@ impl AstVisitor {
             }
         }
 
-        // The parser does not always put SET SCHEMA in the action list, so
-        // fall back to the direct child when the loop did not supply one.
-        for child in node.syntax().children() {
-            if let Some(ss) = SetSchema::cast(child)
-                && !actions
-                    .iter()
-                    .any(|a| matches!(a, AlterTableActionFact::SetSchema { .. }))
-                && let Some(schema_ref) = ss.schema_ref()
-            {
-                actions.push(AlterTableActionFact::SetSchema {
-                    new_schema: Self::resolve_schema_ref(&schema_ref),
-                });
-            }
-        }
-        if unsupported_action {
-            return None;
-        }
-
-        Some(StatementFact::AlterTable {
-            name: table_name,
-            only: node.table_relation_name()?.only_token().is_some(),
-            if_exists: node.if_exists().is_some(),
-            actions,
-        })
+        Some((actions, unsupported_action))
     }
 
     /// Extracts a single `ALTER COLUMN` subcommand (`SET DATA TYPE`, `SET/DROP DEFAULT`,
@@ -1146,6 +1220,7 @@ impl AstVisitor {
                             if matches!(ou.ref_action(), Some(ast::RefAction::Cascade(_)))
                     )
                 });
+                let unsupported_period_action = Self::foreign_key_unsupported_period_action(&fkc);
                 Some(AlterTableActionFact::AddForeignKey {
                     constraint_name,
                     references,
@@ -1156,6 +1231,7 @@ impl AstVisitor {
                     has_enforced_clause,
                     on_delete_cascade,
                     on_update_cascade,
+                    unsupported_period_action,
                 })
             }
             ast::Constraint::CheckConstraint(cc) => {
@@ -1239,12 +1315,20 @@ impl AstVisitor {
                     .syntax()
                     .descendants()
                     .any(|n| n.kind() == SyntaxKind::WITHOUT_OVERLAPS);
+                let is_deferrable = unique.constraint_options().any(|option| {
+                    matches!(
+                        option,
+                        ast::ConstraintOption::DeferrableConstraintOption(_)
+                            | ast::ConstraintOption::InitiallyDeferredConstraintOption(_)
+                    )
+                });
                 Some(AlterTableActionFact::AddUniqueConstraint {
                     constraint_name,
                     columns,
                     using_index,
                     nulls_not_distinct,
                     without_overlaps,
+                    is_deferrable,
                 })
             }
             ast::Constraint::PrimaryKeyConstraint(primary_key) => {
@@ -1267,11 +1351,19 @@ impl AstVisitor {
                     .syntax()
                     .descendants()
                     .any(|n| n.kind() == SyntaxKind::WITHOUT_OVERLAPS);
+                let is_deferrable = primary_key.constraint_options().any(|option| {
+                    matches!(
+                        option,
+                        ast::ConstraintOption::DeferrableConstraintOption(_)
+                            | ast::ConstraintOption::InitiallyDeferredConstraintOption(_)
+                    )
+                });
                 Some(AlterTableActionFact::AddPrimaryKeyConstraint {
                     constraint_name,
                     columns,
                     using_index,
                     without_overlaps,
+                    is_deferrable,
                 })
             }
             ast::Constraint::NotNullConstraint(nn) => {

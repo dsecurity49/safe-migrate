@@ -191,6 +191,11 @@ impl AnalysisState {
                         ty.as_deref().unwrap_or("unknown")
                     )));
                 }
+                if rel.columns.len() >= 1600 {
+                    return Some(MutationResult::conflict(
+                        "tables can have at most 1600 columns".to_string(),
+                    ));
+                }
                 rel.apply_column_action(&ColumnAction::Add {
                     name: name.clone(),
                     data_type: ty.clone(),
@@ -530,12 +535,159 @@ impl AnalysisState {
                     generated.expression = Some(expression_sql.clone());
                 }
             }
-            AlterTableActionMutation::AlterColumnInheritance
-            | AlterTableActionMutation::PartitionReshape => {
-                // These forms have a typed parse but change physical or
-                // inheritance metadata that RelationState cannot yet
-                // represent. Never leave subsequent statements exact.
+            AlterTableActionMutation::AlterColumnInheritance => {
+                // This form has a typed parse but changes inheritance metadata
+                // that RelationState cannot yet represent. Never leave
+                // subsequent statements exact.
                 self.taint(EvidenceCode::UnsupportedSemantics, EvidenceScope::Chain);
+            }
+            AlterTableActionMutation::MergePartitions { sources, target } => {
+                let merged_bound = self
+                    .compute_merged_partition_bound(&alter.id, sources)
+                    .ok()
+                    .flatten();
+                if merged_bound.is_none() {
+                    self.taint(EvidenceCode::UnsupportedSemantics, EvidenceScope::Chain);
+                }
+                let mut all_known_rows = true;
+                let mut total_rows: u64 = 0;
+                for src in sources {
+                    match self.local.relations.get(src) {
+                        Some(RelationOverlay::Present(r)) => match r.estimated_rows {
+                            Some(rows) => total_rows = total_rows.saturating_add(rows),
+                            None => all_known_rows = false,
+                        },
+                        _ => all_known_rows = false,
+                    }
+                }
+                let parent_template = match self.local.relations.get(&alter.id) {
+                    Some(RelationOverlay::Present(parent)) => Some((
+                        parent.columns.clone(),
+                        parent.columns_complete,
+                        parent.persistence.clone(),
+                        parent.owner.clone(),
+                    )),
+                    _ => None,
+                };
+                self.snapshot_graph_full();
+                for src in sources {
+                    self.snapshot_relation(src);
+                    if src != target {
+                        self.local
+                            .relations
+                            .insert(src.clone(), RelationOverlay::Dropped);
+                    }
+                    self.local.graph.retain_edges(|edge| {
+                        !(matches!(edge.kind, DependencyKind::PartitionOf)
+                            && edge.dependent == *src
+                            && edge.referenced == alter.id)
+                    });
+                }
+                self.snapshot_relation(target);
+                let mut new_rel = RelationState {
+                    id: target.clone(),
+                    kind: RelationKind::Table,
+                    created_at_tx_depth: self.local.transactions.len(),
+                    partition_bound: merged_bound,
+                    estimated_rows: all_known_rows.then_some(total_rows),
+                    ..Default::default()
+                };
+                if let Some((cols, cols_complete, persistence, owner)) = parent_template {
+                    for col in &cols {
+                        new_rel.column_inheritance.insert(
+                            col.name.clone(),
+                            crate::_internal::model::relation::ColumnInheritance {
+                                parent_count: 1,
+                                is_local: false,
+                            },
+                        );
+                    }
+                    new_rel.columns = cols;
+                    new_rel.columns_complete = cols_complete;
+                    new_rel.persistence = persistence;
+                    new_rel.owner = owner;
+                }
+                self.local
+                    .relations
+                    .insert(target.clone(), RelationOverlay::Present(new_rel));
+                self.local.graph.add_edge(DependencyEdge::new(
+                    target.clone(),
+                    alter.id.clone(),
+                    DependencyKind::PartitionOf,
+                ));
+            }
+            AlterTableActionMutation::SplitPartition { source, targets } => {
+                let all_bounds_modeled = self
+                    .validate_split_partition_bounds(&alter.id, source, targets)
+                    .unwrap_or(false);
+                if !all_bounds_modeled {
+                    self.taint(EvidenceCode::UnsupportedSemantics, EvidenceScope::Chain);
+                }
+                let parent_template = match self.local.relations.get(&alter.id) {
+                    Some(RelationOverlay::Present(parent)) => Some((
+                        parent.columns.clone(),
+                        parent.columns_complete,
+                        parent.persistence.clone(),
+                        parent.owner.clone(),
+                    )),
+                    _ => None,
+                };
+                let source_estimated_rows = match self.local.relations.get(source) {
+                    Some(RelationOverlay::Present(rel)) => rel.estimated_rows,
+                    _ => None,
+                };
+                let target_estimated_rows = if source_estimated_rows == Some(0) {
+                    Some(0)
+                } else {
+                    None
+                };
+                self.snapshot_graph_full();
+                self.snapshot_relation(source);
+                let source_reused = targets.iter().any(|t| t.id == *source);
+                if !source_reused {
+                    self.local
+                        .relations
+                        .insert(source.clone(), RelationOverlay::Dropped);
+                }
+                self.local.graph.retain_edges(|edge| {
+                    !(matches!(edge.kind, DependencyKind::PartitionOf)
+                        && edge.dependent == *source
+                        && edge.referenced == alter.id)
+                });
+                for t in targets {
+                    self.snapshot_relation(&t.id);
+                    let mut new_rel = RelationState {
+                        id: t.id.clone(),
+                        kind: RelationKind::Table,
+                        partition_bound: Some(canonical_partition_bound(&t.bound)),
+                        estimated_rows: target_estimated_rows,
+                        created_at_tx_depth: self.local.transactions.len(),
+                        ..Default::default()
+                    };
+                    if let Some((cols, cols_complete, persistence, owner)) = &parent_template {
+                        for col in cols {
+                            new_rel.column_inheritance.insert(
+                                col.name.clone(),
+                                crate::_internal::model::relation::ColumnInheritance {
+                                    parent_count: 1,
+                                    is_local: false,
+                                },
+                            );
+                        }
+                        new_rel.columns = cols.clone();
+                        new_rel.columns_complete = *cols_complete;
+                        new_rel.persistence = persistence.clone();
+                        new_rel.owner = owner.clone();
+                    }
+                    self.local
+                        .relations
+                        .insert(t.id.clone(), RelationOverlay::Present(new_rel));
+                    self.local.graph.add_edge(DependencyEdge::new(
+                        t.id.clone(),
+                        alter.id.clone(),
+                        DependencyKind::PartitionOf,
+                    ));
+                }
             }
             _ => {}
         }
@@ -1246,6 +1398,8 @@ impl AnalysisState {
                 constraint_name,
                 columns,
                 using_index,
+                without_overlaps,
+                is_deferrable,
                 ..
             } => {
                 let constraint_name = constraint_name
@@ -1269,7 +1423,12 @@ impl AnalysisState {
                     self.local.graph.add_edge(DependencyEdge::new(
                         ObjectId::new(&alter.id.schema, &constraint_name),
                         alter.id.clone(),
-                        Self::constraint_index_dependency(columns.clone(), true),
+                        Self::constraint_index_dependency(
+                            columns.clone(),
+                            true,
+                            *without_overlaps,
+                            *is_deferrable,
+                        ),
                     ));
                 }
                 self.snapshot_constraint(&alter.id, &constraint_name);
@@ -1307,7 +1466,8 @@ impl AnalysisState {
                 constraint_name,
                 columns,
                 using_index,
-                ..
+                without_overlaps,
+                is_deferrable,
             } => {
                 let constraint_name = constraint_name
                     .clone()
@@ -1330,7 +1490,12 @@ impl AnalysisState {
                     self.local.graph.add_edge(DependencyEdge::new(
                         ObjectId::new(&alter.id.schema, &constraint_name),
                         alter.id.clone(),
-                        Self::constraint_index_dependency(columns.clone(), true),
+                        Self::constraint_index_dependency(
+                            columns.clone(),
+                            true,
+                            *without_overlaps,
+                            *is_deferrable,
+                        ),
                     ));
                 }
                 self.snapshot_constraint(&alter.id, &constraint_name);
@@ -1698,43 +1863,44 @@ impl AnalysisState {
             }
             _ => {}
         }
-        // Phase 3: Refresh `ColumnDefaultOnSequence` edges when a column's `DEFAULT` expression changes.
+        // Phase 3: Refresh `ColumnDefaultOnSequence` and `ColumnDefaultOnRoutine` edges on `DEFAULT` changes.
+        if let AlterTableActionMutation::AddColumn {
+            name,
+            default: Some(default_expr),
+            ..
+        } = &alter.action
+        {
+            let raw_routines = default_expr.extract_routine_refs();
+            let has_nextval = Self::expression_contains_nextval(default_expr);
+            if !raw_routines.is_empty() || has_nextval {
+                self.snapshot_graph_full();
+                if !raw_routines.is_empty() {
+                    self.record_column_default_routine_deps(&alter.id, name, &raw_routines);
+                }
+                if has_nextval {
+                    self.record_column_default_sequence_deps(&alter.id, name, default_expr);
+                }
+            }
+        }
         if let AlterTableActionMutation::SetDefault { column, default } = &alter.action {
             self.snapshot_graph_full();
             self.local.graph.retain_edges(|edge| {
                 !matches!(
                     &edge.kind,
                     DependencyKind::ColumnDefaultOnSequence { column: edge_column }
+                        | DependencyKind::ColumnDefaultOnRoutine {
+                            column: edge_column,
+                            ..
+                        }
                         if edge.dependent == alter.id && edge_column == column
                 )
             });
+            if let Some(default_expr) = default {
+                let raw_routines = default_expr.extract_routine_refs();
+                self.record_column_default_routine_deps(&alter.id, column, &raw_routines);
+            }
             if let Some(default) = default {
-                let matching_sequences = self
-                    .local
-                    .sequences
-                    .iter()
-                    .filter_map(|(id, overlay)| {
-                        matches!(overlay, SequenceOverlay::Present(_)).then_some(id.clone())
-                    })
-                    .filter(|id| Self::expression_references_sequence(default, id))
-                    .collect::<Vec<_>>();
-                match matching_sequences.as_slice() {
-                    [sequence] => self.local.graph.add_edge(DependencyEdge::new(
-                        alter.id.clone(),
-                        sequence.clone(),
-                        DependencyKind::ColumnDefaultOnSequence {
-                            column: column.clone(),
-                        },
-                    )),
-                    [] if Self::expression_contains_nextval(default) => self.taint(
-                        EvidenceCode::CatalogCoverageIncomplete,
-                        EvidenceScope::Chain,
-                    ),
-                    _ => self.taint(
-                        EvidenceCode::CatalogCoverageIncomplete,
-                        EvidenceScope::Chain,
-                    ),
-                }
+                self.record_column_default_sequence_deps(&alter.id, column, default);
             }
         }
         // Phase 4: Refresh `ColumnGeneratedFrom` edges when a generated column expression is updated or dropped.
@@ -2043,6 +2209,7 @@ impl AnalysisState {
                         &edge.kind,
                         DependencyKind::ColumnGeneratedFrom { column, .. }
                             | DependencyKind::ColumnDefaultOnSequence { column }
+                            | DependencyKind::ColumnDefaultOnRoutine { column, .. }
                             if column == name || cascade_generated_columns.contains(column)
                     )
             }) {
@@ -2053,6 +2220,7 @@ impl AnalysisState {
                             &edge.kind,
                             DependencyKind::ColumnGeneratedFrom { column, .. }
                                 | DependencyKind::ColumnDefaultOnSequence { column }
+                                | DependencyKind::ColumnDefaultOnRoutine { column, .. }
                                 if column == name || cascade_generated_columns.contains(column)
                         ))
                 });

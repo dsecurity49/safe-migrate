@@ -32,7 +32,9 @@ use squawk_syntax::{SyntaxKind, ast};
 mod alter_table;
 mod databases;
 mod dml;
+mod extensibility;
 mod extensions;
+mod fdw;
 mod grants;
 mod indexes;
 mod names;
@@ -41,6 +43,7 @@ mod roles;
 mod routines;
 mod schemas;
 mod sequences;
+mod session_ops;
 mod settings;
 mod tables;
 mod transactions;
@@ -183,6 +186,59 @@ impl AstVisitor {
         Some(literal.decoded_value()?.into_text())
     }
 
+    /// Parses a non-negative integer expression using `squawk_syntax` radix/underscore decoding,
+    /// unwrapping parentheses, casts, and unary `+`.
+    fn resolve_u64_expr(expr: &ast::Expr) -> Option<u64> {
+        match expr.unparen() {
+            ast::Expr::Literal(lit) => lit.integer_value_u64(),
+            ast::Expr::CastExpr(cast) => cast.expr().and_then(|e| Self::resolve_u64_expr(&e)),
+            ast::Expr::PrefixExpr(prefix)
+                if matches!(prefix.op(), Some(ast::PrefixOp::Plus(_))) =>
+            {
+                prefix.expr().and_then(|e| Self::resolve_u64_expr(&e))
+            }
+            _ => None,
+        }
+    }
+
+    /// Parses a signed 64-bit integer expression (including PG 16+ `1_000`, `0x10`, `0o20`, `0b10`
+    /// literals and unary `-`/`+` prefix operators).
+    fn resolve_i64_expr(expr: &ast::Expr) -> Option<i64> {
+        match expr.unparen() {
+            ast::Expr::Literal(lit) => i64::try_from(lit.integer_value_u64()?).ok(),
+            ast::Expr::PrefixExpr(prefix) => {
+                let inner = prefix.expr()?.unparen();
+                match prefix.op()? {
+                    ast::PrefixOp::Plus(_) => Self::resolve_i64_expr(&inner),
+                    ast::PrefixOp::Minus(_) => {
+                        let ast::Expr::Literal(lit) = inner else {
+                            return None;
+                        };
+                        let mag = lit.integer_value_u64()?;
+                        if mag == (i64::MAX as u64) + 1 {
+                            Some(i64::MIN)
+                        } else {
+                            i64::try_from(mag).ok().and_then(i64::checked_neg)
+                        }
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    fn resolve_i32_expr(expr: &ast::Expr) -> Option<i32> {
+        Self::resolve_i64_expr(expr).and_then(|v| i32::try_from(v).ok())
+    }
+
+    fn expr_is_null_literal(expr: &ast::Expr) -> bool {
+        matches!(
+            expr.unparen().as_literal().and_then(|lit| lit.kind()),
+            Some(ast::LitKind::Null(_))
+        )
+    }
+
     fn resolve_name(n: PathSegment) -> String {
         Self::identifier_from_name(n.text(), n.is_quoted()).resolve()
     }
@@ -192,6 +248,14 @@ impl AstVisitor {
     }
 
     fn resolve_ast_identifier(node: &impl AstNode) -> String {
+        if let Some(tok) = node
+            .syntax()
+            .descendants_with_tokens()
+            .filter_map(|e| e.into_token())
+            .find(|t| !t.kind().is_trivia())
+        {
+            return Self::resolve_identifier_token(tok.text());
+        }
         Self::resolve_identifier_token(node.syntax().text().to_string().trim())
     }
 
@@ -221,6 +285,7 @@ impl AstVisitor {
             Stmt::CreateMaterializedView(mv) => {
                 !matches!(mv.data_option(), Some(ast::DataOption::WithNoData(_)))
             }
+            Stmt::Explain(explain) => Self::explain_is_analyze(explain),
             _ => false,
         }
     }
@@ -270,6 +335,58 @@ impl AstVisitor {
         None
     }
 
+    /// Extracts `READ ONLY` (`Some(true)`) or `READ WRITE` (`Some(false)`) from a
+    /// `BEGIN` / `START TRANSACTION` / `SET TRANSACTION` syntax tree.
+    fn extract_tx_read_only(syntax: &squawk_syntax::SyntaxNode) -> Option<bool> {
+        let mut saw_read = false;
+        let mut result = None;
+        for tok in syntax
+            .descendants_with_tokens()
+            .filter_map(|e| e.into_token())
+        {
+            if tok.kind().is_trivia() {
+                continue;
+            }
+            if saw_read {
+                saw_read = false;
+                if tok.kind() == SyntaxKind::ONLY_KW {
+                    result = Some(true);
+                } else if tok.kind() == SyntaxKind::WRITE_KW {
+                    result = Some(false);
+                }
+            } else if tok.kind() == SyntaxKind::READ_KW {
+                saw_read = true;
+            }
+        }
+        result
+    }
+
+    /// Extracts `(unquoted_literal, target_type)` pairs from explicit cast expressions
+    /// (`'lit'::type` or `CAST('lit' AS type)`) in a statement syntax tree.
+    pub(crate) fn extract_literal_type_casts(
+        syntax: &squawk_syntax::SyntaxNode,
+    ) -> Vec<(String, String)> {
+        let mut casts = Vec::new();
+        for cast in syntax.descendants().filter_map(ast::CastExpr::cast) {
+            let Some(expr) = cast.expr() else {
+                continue;
+            };
+            let Some(ty) = cast.ty() else {
+                continue;
+            };
+            let ast::Expr::Literal(lit) = expr else {
+                continue;
+            };
+            if let Some(unquoted) = Self::resolve_string_literal(&lit) {
+                let target_type = ty.syntax().text().to_string().trim().to_string();
+                if !target_type.is_empty() {
+                    casts.push((unquoted, target_type));
+                }
+            }
+        }
+        casts
+    }
+
     pub(crate) fn extract(stmt: &Stmt) -> Option<StatementFact> {
         let syntax = stmt.syntax();
         match stmt {
@@ -302,7 +419,10 @@ impl AstVisitor {
             Stmt::Grant(node) => return Self::extract_grant(node),
             Stmt::Revoke(node) => return Self::extract_revoke(node),
             Stmt::CreateUser(node) => return Self::extract_create_user(node),
-            Stmt::Begin(_) => return Some(StatementFact::BeginTransaction),
+            Stmt::Begin(node) => {
+                let read_only = Self::extract_tx_read_only(node.syntax()).unwrap_or(false);
+                return Some(StatementFact::BeginTransaction { read_only });
+            }
             Stmt::Commit(node) => {
                 return Some(match node {
                     ast::Commit::CommitPrepared(_) => StatementFact::OpaqueBlock,
@@ -349,9 +469,54 @@ impl AstVisitor {
                             .collect()
                     })
                     .unwrap_or_default();
+                let mut only_database_stats = false;
+                let mut invalid_option: Option<String> = None;
+                if let Some(opt_list) = node.vacuum_option_list() {
+                    for opt in opt_list.vacuum_options() {
+                        let Some(name_node) = opt.vacuum_option_name() else {
+                            continue;
+                        };
+                        let opt_name = Self::resolve_identifier_token(
+                            name_node.syntax().text().to_string().trim(),
+                        );
+                        let low = opt_name.to_ascii_lowercase();
+                        let known = matches!(
+                            low.as_str(),
+                            "full"
+                                | "freeze"
+                                | "verbose"
+                                | "analyze"
+                                | "analyse"
+                                | "disable_page_skipping"
+                                | "skip_locked"
+                                | "index_cleanup"
+                                | "process_main"
+                                | "process_toast"
+                                | "truncate"
+                                | "parallel"
+                                | "skip_database_stats"
+                                | "only_database_stats"
+                                | "buffer_usage_limit"
+                        );
+                        if !known && invalid_option.is_none() {
+                            invalid_option = Some(opt_name);
+                        } else if low == "only_database_stats" {
+                            let is_false = opt.vacuum_option_value().is_some_and(|val| {
+                                let raw = val.syntax().text().to_string();
+                                let trimmed = raw.trim().trim_matches('\'').to_ascii_lowercase();
+                                matches!(trimmed.as_str(), "false" | "off" | "0" | "no" | "f" | "n")
+                            });
+                            if !is_false {
+                                only_database_stats = true;
+                            }
+                        }
+                    }
+                }
                 return Some(StatementFact::Vacuum {
                     relations,
                     is_full: node.is_full(),
+                    only_database_stats,
+                    invalid_option,
                 });
             }
             Stmt::Reindex(node) => return Self::extract_reindex_fact(node),
@@ -359,6 +524,11 @@ impl AstVisitor {
             Stmt::Update(node) => return Self::extract_update_dml(node),
             Stmt::Delete(node) => return Self::extract_delete_dml(node),
             Stmt::Merge(node) => return Self::extract_merge_dml(node),
+            Stmt::Copy(node) => return Self::extract_copy(node),
+            Stmt::Call(node) => return Self::extract_call(node),
+            Stmt::Explain(node) => return Self::extract_explain(node),
+            Stmt::Prepare(node) => return Self::extract_prepare(node),
+            Stmt::Deallocate(node) => return Self::extract_deallocate(node),
             _ => {}
         }
 
@@ -514,16 +684,53 @@ impl AstVisitor {
                         None
                     }
                     ast::CommentObject::ObjectType(o) => {
-                        let raw = o.syntax().text().to_string();
-                        let trimmed = raw.trim();
-                        let ty = trimmed
-                            .strip_prefix("TYPE")
-                            .or_else(|| trimmed.strip_prefix("type"))
-                            .unwrap_or(trimmed)
-                            .trim()
-                            .to_string();
+                        let ty = o
+                            .type_name_ref()
+                            .map(|r| r.syntax().text().to_string().trim().to_string())
+                            .unwrap_or_default();
                         if !ty.is_empty() {
                             return Some(StatementFact::CommentOnType { ty });
+                        }
+                        None
+                    }
+                    ast::CommentObject::ObjectConstraint(o) => {
+                        if let Some(c_ref) = o.constraint_name_ref() {
+                            let constraint = Self::resolve_identifier_token(
+                                c_ref.syntax().text().to_string().trim(),
+                            );
+                            let table = o
+                                .table_name_ref()
+                                .and_then(|t| t.path_ref())
+                                .and_then(|p| Self::path_ref_to_qualified_name(&p));
+                            let domain = o
+                                .domain_ref()
+                                .map(|d| d.syntax().text().to_string().trim().to_string())
+                                .filter(|s| !s.is_empty());
+                            if !constraint.is_empty() && (table.is_some() || domain.is_some()) {
+                                return Some(StatementFact::CommentOnConstraint {
+                                    table,
+                                    domain,
+                                    constraint,
+                                });
+                            }
+                        }
+                        None
+                    }
+                    ast::CommentObject::ObjectFunction(o) => {
+                        if let Some(sig) = o.function_sig()
+                            && let Some(path) = sig.function_name_ref().and_then(|r| r.path_ref())
+                            && let Some(name) = Self::path_ref_to_qualified_name(&path)
+                        {
+                            let arg_types = sig.param_list().map(|pl| {
+                                pl.params()
+                                    .filter_map(|p| {
+                                        p.func_type().map(|t| {
+                                            t.syntax().text().to_string().trim().to_string()
+                                        })
+                                    })
+                                    .collect::<Vec<_>>()
+                            });
+                            return Some(StatementFact::CommentOnFunction { name, arg_types });
                         }
                         None
                     }
@@ -545,8 +752,22 @@ impl AstVisitor {
                 .unwrap_or_default();
             return Some(StatementFact::PrepareTransaction { name });
         }
-        if ast::SetTransaction::cast(syntax.clone()).is_some() {
-            return Some(StatementFact::SetTransaction);
+        if let Some(node) = ast::SetTransaction::cast(syntax.clone()) {
+            let read_only = if node.session_characteristics().is_some() {
+                None
+            } else {
+                Self::extract_tx_read_only(node.syntax())
+            };
+            return Some(StatementFact::SetTransaction { read_only });
+        }
+        if let Some(node) = ast::Discard::cast(syntax.clone()) {
+            let all = node.discard_target().is_some_and(|t| {
+                t.syntax()
+                    .descendants_with_tokens()
+                    .filter_map(|e| e.into_token())
+                    .any(|tok| tok.kind() == SyntaxKind::ALL_KW)
+            });
+            return Some(StatementFact::Discard { all });
         }
         if ast::SetConstraints::cast(syntax.clone()).is_some() {
             return Some(StatementFact::SetConstraints);
@@ -693,7 +914,295 @@ impl AstVisitor {
         if let Some(node) = ast::AlterSystem::cast(syntax.clone()) {
             return Self::extract_alter_system(&node);
         }
+        if let Some(node) = ast::CreateForeignDataWrapper::cast(syntax.clone()) {
+            return Self::extract_create_foreign_data_wrapper(&node);
+        }
+        if let Some(node) = ast::AlterForeignDataWrapper::cast(syntax.clone()) {
+            return Self::extract_alter_foreign_data_wrapper(&node);
+        }
+        if let Some(node) = ast::DropForeignDataWrapper::cast(syntax.clone()) {
+            return Self::extract_drop_foreign_data_wrapper(&node);
+        }
+        if let Some(node) = ast::CreateServer::cast(syntax.clone()) {
+            return Self::extract_create_server(&node);
+        }
+        if let Some(node) = ast::AlterServer::cast(syntax.clone()) {
+            return Self::extract_alter_server(&node);
+        }
+        if let Some(node) = ast::DropServer::cast(syntax.clone()) {
+            return Self::extract_drop_server(&node);
+        }
+        if let Some(node) = ast::CreateUserMapping::cast(syntax.clone()) {
+            return Self::extract_create_user_mapping(&node);
+        }
+        if let Some(node) = ast::AlterUserMapping::cast(syntax.clone()) {
+            return Self::extract_alter_user_mapping(&node);
+        }
+        if let Some(node) = ast::DropUserMapping::cast(syntax.clone()) {
+            return Self::extract_drop_user_mapping(&node);
+        }
+        if let Some(node) = ast::CreateForeignTable::cast(syntax.clone()) {
+            return Self::extract_create_foreign_table(&node);
+        }
+        if let Some(node) = ast::AlterForeignTable::cast(syntax.clone()) {
+            return Self::extract_alter_foreign_table(&node);
+        }
+        if let Some(node) = ast::DropForeignTable::cast(syntax.clone()) {
+            return Self::extract_drop_foreign_table(&node);
+        }
+        if let Some(node) = ast::ImportForeignSchema::cast(syntax.clone()) {
+            return Self::extract_import_foreign_schema(&node);
+        }
+        if let Some(node) = ast::CreateLanguage::cast(syntax.clone()) {
+            return Self::extract_create_language(&node);
+        }
+        if let Some(node) = ast::AlterLanguage::cast(syntax.clone()) {
+            return Self::extract_alter_language(&node);
+        }
+        if let Some(node) = ast::DropLanguage::cast(syntax.clone()) {
+            return Self::extract_drop_language(&node);
+        }
+        if let Some(node) = ast::CreateTransform::cast(syntax.clone()) {
+            return Self::extract_create_transform(&node);
+        }
+        if let Some(node) = ast::DropTransform::cast(syntax.clone()) {
+            return Self::extract_drop_transform(&node);
+        }
+        if let Some(node) = ast::CreateOperator::cast(syntax.clone()) {
+            return Self::extract_create_operator(&node);
+        }
+        if let Some(node) = ast::AlterOperator::cast(syntax.clone()) {
+            return Self::extract_alter_operator(&node);
+        }
+        if let Some(node) = ast::DropOperator::cast(syntax.clone()) {
+            return Self::extract_drop_operator(&node);
+        }
+        if let Some(node) = ast::CreateOperatorClass::cast(syntax.clone()) {
+            return Self::extract_create_operator_class(&node);
+        }
+        if let Some(node) = ast::AlterOperatorClass::cast(syntax.clone()) {
+            return Self::extract_alter_operator_class(&node);
+        }
+        if let Some(node) = ast::DropOperatorClass::cast(syntax.clone()) {
+            return Self::extract_drop_operator_class(&node);
+        }
+        if let Some(node) = ast::CreateOperatorFamily::cast(syntax.clone()) {
+            return Self::extract_create_operator_family(&node);
+        }
+        if let Some(node) = ast::AlterOperatorFamily::cast(syntax.clone()) {
+            return Self::extract_alter_operator_family(&node);
+        }
+        if let Some(node) = ast::DropOperatorFamily::cast(syntax.clone()) {
+            return Self::extract_drop_operator_family(&node);
+        }
+        if let Some(node) = ast::CreateCollation::cast(syntax.clone()) {
+            return Self::extract_create_collation(&node);
+        }
+        if let Some(node) = ast::AlterCollation::cast(syntax.clone()) {
+            return Self::extract_alter_collation(&node);
+        }
+        if let Some(node) = ast::DropCollation::cast(syntax.clone()) {
+            return Self::extract_drop_collation(&node);
+        }
+        if let Some(node) = ast::CreateConversion::cast(syntax.clone()) {
+            return Self::extract_create_conversion(&node);
+        }
+        if let Some(node) = ast::AlterConversion::cast(syntax.clone()) {
+            return Self::extract_alter_conversion(&node);
+        }
+        if let Some(node) = ast::DropConversion::cast(syntax.clone()) {
+            return Self::extract_drop_conversion(&node);
+        }
+        if let Some(node) = ast::CreateTextSearchParser::cast(syntax.clone()) {
+            return Self::extract_create_ts_parser(&node);
+        }
+        if let Some(node) = ast::AlterTextSearchParser::cast(syntax.clone()) {
+            return Self::extract_alter_ts_parser(&node);
+        }
+        if let Some(node) = ast::DropTextSearchParser::cast(syntax.clone()) {
+            return Self::extract_drop_ts_parser(&node);
+        }
+        if let Some(node) = ast::CreateTextSearchTemplate::cast(syntax.clone()) {
+            return Self::extract_create_ts_template(&node);
+        }
+        if let Some(node) = ast::AlterTextSearchTemplate::cast(syntax.clone()) {
+            return Self::extract_alter_ts_template(&node);
+        }
+        if let Some(node) = ast::DropTextSearchTemplate::cast(syntax.clone()) {
+            return Self::extract_drop_ts_template(&node);
+        }
+        if let Some(node) = ast::CreateTextSearchDictionary::cast(syntax.clone()) {
+            return Self::extract_create_ts_dictionary(&node);
+        }
+        if let Some(node) = ast::AlterTextSearchDictionary::cast(syntax.clone()) {
+            return Self::extract_alter_ts_dictionary(&node);
+        }
+        if let Some(node) = ast::DropTextSearchDict::cast(syntax.clone()) {
+            return Self::extract_drop_ts_dictionary(&node);
+        }
+        if let Some(node) = ast::CreateTextSearchConfiguration::cast(syntax.clone()) {
+            return Self::extract_create_ts_configuration(&node);
+        }
+        if let Some(node) = ast::AlterTextSearchConfiguration::cast(syntax.clone()) {
+            return Self::extract_alter_ts_configuration(&node);
+        }
+        if let Some(node) = ast::DropTextSearchConfig::cast(syntax.clone()) {
+            return Self::extract_drop_ts_configuration(&node);
+        }
 
         None
+    }
+}
+
+#[cfg(test)]
+mod squawk_accessor_tests {
+    use super::*;
+    use crate::_internal::analysis::facts::{
+        DmlInsertSourceFact, DmlValueExprFact, StatementFact, TimeoutSetting, TimeoutSettingValue,
+    };
+
+    fn parse_single_fact(sql: &str) -> StatementFact {
+        let parsed = squawk_syntax::SourceFile::parse(sql);
+        assert!(
+            parsed.errors().is_empty(),
+            "unexpected parse errors for `{sql}`: {:?}",
+            parsed.errors()
+        );
+        let stmt = parsed.tree().stmts().next().expect("expected statement");
+        AstVisitor::extract(&stmt).expect("expected StatementFact")
+    }
+
+    #[test]
+    fn decodes_pg16_radix_and_underscore_integers_across_ddl_and_dml() {
+        let StatementFact::CreateSequence { options, .. } = parse_single_fact(
+            "CREATE SEQUENCE s INCREMENT BY 1_000 MINVALUE -0x10 MAXVALUE 0o200 START WITH 0b101;",
+        ) else {
+            panic!("expected CreateSequence");
+        };
+        assert_eq!(options.increment, Some(1000));
+        assert_eq!(options.min_value, Some(Some(-16)));
+        assert_eq!(options.max_value, Some(Some(128)));
+        assert_eq!(options.start_value, Some(5));
+
+        let StatementFact::CreateRole(role) =
+            parse_single_fact("CREATE ROLE r CONNECTION LIMIT 1_000;")
+        else {
+            panic!("expected CreateRole");
+        };
+        assert_eq!(role.connection_limit, Some(1000));
+
+        let StatementFact::Dml(dml) = parse_single_fact("INSERT INTO t SELECT * FROM s LIMIT 0x0;")
+        else {
+            panic!("expected Dml");
+        };
+        let Some(DmlInsertSourceFact::Select {
+            definitely_empty,
+            limit,
+            ..
+        }) = dml.insert_source
+        else {
+            panic!("expected Select insert source");
+        };
+        assert!(definitely_empty);
+        assert_eq!(limit, Some(0));
+    }
+
+    #[test]
+    fn handles_group_by_empty_set_and_const_false_via_typed_ast() {
+        let StatementFact::Dml(dml) = parse_single_fact(
+            "INSERT INTO t SELECT count(*) FROM s WHERE 1 /*c*/ = 0 GROUP BY f();",
+        ) else {
+            panic!("expected Dml");
+        };
+        let Some(DmlInsertSourceFact::Select {
+            definitely_empty, ..
+        }) = dml.insert_source
+        else {
+            panic!("expected Select insert source");
+        };
+        assert!(
+            definitely_empty,
+            "GROUP BY f() must not be misclassified as an empty grouping set"
+        );
+
+        let StatementFact::Dml(dml) = parse_single_fact(
+            "INSERT INTO t SELECT count(*) FROM s WHERE NOT TRUE GROUP BY /*c*/ ();",
+        ) else {
+            panic!("expected Dml");
+        };
+        let Some(DmlInsertSourceFact::Select {
+            definitely_empty, ..
+        }) = dml.insert_source
+        else {
+            panic!("expected Select insert source");
+        };
+        assert!(
+            !definitely_empty,
+            "GROUP BY () emits one row even on empty input"
+        );
+
+        let StatementFact::Dml(dml) = parse_single_fact(
+            "INSERT INTO t SELECT count(*) FROM s WHERE FALSE GROUP BY GROUPING SETS ((a), (b));",
+        ) else {
+            panic!("expected Dml");
+        };
+        let Some(DmlInsertSourceFact::Select {
+            definitely_empty, ..
+        }) = dml.insert_source
+        else {
+            panic!("expected Select insert source");
+        };
+        assert!(
+            definitely_empty,
+            "GROUPING SETS without () must not emit a row on empty input"
+        );
+    }
+
+    #[test]
+    fn decodes_unicode_identifiers_collations_comments_and_set_config() {
+        let StatementFact::CreateTable { name, columns, .. } =
+            parse_single_fact(r#"CREATE TABLE U&"\0061" (c text COLLATE "my""col");"#)
+        else {
+            panic!("expected CreateTable");
+        };
+        assert_eq!(name.name.resolve(), "a");
+        assert_eq!(columns[0].collation.as_deref(), Some(r#"my"col"#));
+
+        let StatementFact::CommentOnType { ty } =
+            parse_single_fact("COMMENT ON TYPE /*c*/ my_type IS 'hi';")
+        else {
+            panic!("expected CommentOnType");
+        };
+        assert_eq!(ty, "my_type");
+
+        let StatementFact::SetTimeout {
+            setting,
+            value,
+            local,
+        } = parse_single_fact("SELECT set_config($$lock_timeout$$, E'5s', true);")
+        else {
+            panic!("expected SetTimeout");
+        };
+        assert_eq!(setting, TimeoutSetting::Lock);
+        assert_eq!(value, TimeoutSettingValue::Milliseconds(5_000));
+        assert!(local);
+
+        let StatementFact::Dml(dml) =
+            parse_single_fact("INSERT INTO t VALUES (DEFAULT, NULL, $$hi'there$$, E'a\\nb');")
+        else {
+            panic!("expected Dml");
+        };
+        let Some(DmlInsertSourceFact::Values { rows, .. }) = dml.insert_source else {
+            panic!("expected Values insert source");
+        };
+        assert_eq!(
+            rows,
+            vec![vec![
+                DmlValueExprFact::Default,
+                DmlValueExprFact::ExplicitNull,
+                DmlValueExprFact::StringLiteral("hi'there".into()),
+                DmlValueExprFact::StringLiteral("a\nb".into()),
+            ]]
+        );
     }
 }

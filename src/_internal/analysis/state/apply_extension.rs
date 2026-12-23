@@ -109,6 +109,12 @@ impl AnalysisState {
                 generation,
             }),
         );
+        // The extension script may install custom access methods (e.g. bloom, vector),
+        // so the baseline pg_am set is no longer authoritative for absence checks.
+        if self.local.access_methods_authoritative {
+            self.snapshot_access_methods();
+            self.local.access_methods_authoritative = false;
+        }
         // The extension script creates arbitrary objects that the analyzer
         // cannot reproduce, so the installation is never exact.
         self.taint(EvidenceCode::UnmodeledState, EvidenceScope::Chain);

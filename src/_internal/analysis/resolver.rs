@@ -480,6 +480,26 @@ impl Resolver {
             StatementFact::CommentOnType { ty } => {
                 mutations.push(Mutation::CommentOnType { ty: ty.clone() });
             }
+            StatementFact::CommentOnConstraint {
+                table,
+                domain,
+                constraint,
+            } => {
+                mutations.push(Mutation::CommentOnConstraint {
+                    table: table
+                        .as_ref()
+                        .map(|t| Self::resolve_relation_lookup_name(t, state)),
+                    domain: domain.clone(),
+                    constraint: constraint.clone(),
+                });
+            }
+            StatementFact::CommentOnFunction { name, arg_types } => {
+                mutations.push(Mutation::CommentOnFunction {
+                    name: Self::resolve_routine_namespace_name(name, state),
+                    explicit_schema: name.schema.is_some(),
+                    arg_types: arg_types.clone(),
+                });
+            }
             StatementFact::SchemaNeutralNoop => mutations.push(Mutation::NoStateChange {
                 reason: "metadata outside the modeled schema state",
             }),
@@ -524,6 +544,7 @@ impl Resolver {
                 select_source,
                 select_outputs,
                 select_projection_complete,
+                access_method,
                 tablespace,
                 options,
             } => {
@@ -548,6 +569,7 @@ impl Resolver {
                     select_source,
                     select_outputs,
                     *select_projection_complete,
+                    access_method,
                     tablespace,
                     options,
                     state,
@@ -746,10 +768,13 @@ impl Resolver {
                 table,
                 function,
                 row_level,
+                is_constraint,
                 timing_event_mask,
                 or_replace,
                 update_of_columns,
                 when_columns,
+                when_uses_old,
+                when_uses_new,
                 has_old_table,
                 has_new_table,
             } => {
@@ -758,10 +783,13 @@ impl Resolver {
                     table,
                     function,
                     *row_level,
+                    *is_constraint,
                     *timing_event_mask,
                     *or_replace,
                     update_of_columns,
                     when_columns,
+                    *when_uses_old,
+                    *when_uses_new,
                     *has_old_table,
                     *has_new_table,
                     state,
@@ -948,7 +976,14 @@ impl Resolver {
             StatementFact::ResetSettings { target } => {
                 mutations.push(Mutation::ResetSettings(*target))
             }
-            StatementFact::BeginTransaction => mutations.push(Mutation::BeginTransaction),
+            StatementFact::BeginTransaction { read_only } => {
+                mutations.push(Mutation::BeginTransaction);
+                if *read_only {
+                    mutations.push(Mutation::SetTransactionMode {
+                        read_only: Some(true),
+                    });
+                }
+            }
             StatementFact::CommitTransaction => mutations.push(Mutation::CommitTransaction),
             StatementFact::CommitAndChain => mutations.push(Mutation::CommitAndChain),
             StatementFact::RollbackTransaction => mutations.push(Mutation::RollbackTransaction),
@@ -963,8 +998,17 @@ impl Resolver {
             StatementFact::PrepareTransaction { .. } => {
                 mutations.push(Mutation::Opaque(OpaqueMutation::PrepareTransaction))
             }
-            StatementFact::SetTransaction => {
-                mutations.push(Mutation::Opaque(OpaqueMutation::SetTransaction))
+            StatementFact::SetTransaction { read_only } => {
+                if read_only.is_some() {
+                    mutations.push(Mutation::SetTransactionMode {
+                        read_only: *read_only,
+                    });
+                } else {
+                    mutations.push(Mutation::Opaque(OpaqueMutation::SetTransaction));
+                }
+            }
+            StatementFact::Discard { all } => {
+                mutations.push(Mutation::Discard { all: *all });
             }
             StatementFact::SetConstraints => {
                 mutations.push(Mutation::Opaque(OpaqueMutation::SetConstraints))
@@ -974,12 +1018,29 @@ impl Resolver {
                 function: function.clone(),
             }),
             StatementFact::Execute => mutations.push(Mutation::Opaque(OpaqueMutation::Execute)),
-            StatementFact::Vacuum { relations, is_full } => {
+            StatementFact::Vacuum {
+                relations,
+                is_full,
+                only_database_stats,
+                invalid_option,
+            } => {
                 if relations.is_empty() {
-                    mutations.push(Self::resolve_vacuum(None, *is_full, state));
+                    mutations.push(Self::resolve_vacuum(
+                        None,
+                        *is_full,
+                        *only_database_stats,
+                        invalid_option.clone(),
+                        state,
+                    ));
                 } else {
                     for rel in relations {
-                        mutations.push(Self::resolve_vacuum(Some(rel), *is_full, state));
+                        mutations.push(Self::resolve_vacuum(
+                            Some(rel),
+                            *is_full,
+                            *only_database_stats,
+                            invalid_option.clone(),
+                            state,
+                        ));
                     }
                 }
             }
@@ -1121,6 +1182,68 @@ impl Resolver {
             }
             StatementFact::AlterSystem(fact) => {
                 mutations.push(Self::resolve_alter_system(fact));
+            }
+            StatementFact::Copy(copy) => {
+                for query_stmt in &copy.query_stmt {
+                    mutations.extend(Self::resolve(query_stmt, state));
+                }
+                let target_id = copy
+                    .target
+                    .as_ref()
+                    .map(|t| Self::resolve_relation_lookup_name(t, state));
+                mutations.push(Mutation::Copy(
+                    crate::_internal::analysis::mutations::CopyMutation {
+                        target_id,
+                        columns: copy.columns.clone(),
+                        is_from: copy.is_from,
+                        has_where: copy.has_where,
+                        is_query: copy.is_query,
+                        freeze: copy.freeze,
+                        on_error: copy.on_error.clone(),
+                        reject_limit: copy.reject_limit.clone(),
+                    },
+                ));
+            }
+            StatementFact::Call(call) => {
+                mutations.push(Mutation::Call(
+                    crate::_internal::analysis::mutations::CallMutation {
+                        schema: call.name.schema.as_ref().map(|s| s.resolve()),
+                        name: call.name.name.resolve(),
+                        arg_count: call.arg_count,
+                    },
+                ));
+            }
+            StatementFact::Explain(explain) => {
+                if explain.is_analyze && !explain.inner.is_empty() {
+                    for inner in &explain.inner {
+                        mutations.extend(Self::resolve(inner, state));
+                    }
+                } else {
+                    mutations.push(Mutation::Explain(
+                        crate::_internal::analysis::mutations::ExplainMutation {
+                            is_analyze: explain.is_analyze,
+                        },
+                    ));
+                }
+            }
+            StatementFact::Prepare(prep) => {
+                let mut body = Vec::new();
+                for inner in &prep.stmt {
+                    body.extend(Self::resolve(inner, state));
+                }
+                mutations.push(Mutation::Prepare(
+                    crate::_internal::analysis::mutations::PrepareMutation {
+                        name: prep.name.clone(),
+                        body,
+                    },
+                ));
+            }
+            StatementFact::Deallocate(dealloc) => {
+                mutations.push(Mutation::Deallocate(
+                    crate::_internal::analysis::mutations::DeallocateMutation {
+                        name: dealloc.name.clone(),
+                    },
+                ));
             }
             StatementFact::Dml(dml) => {
                 for single in dml.cte_dml_facts.iter().chain(std::iter::once(dml)) {
@@ -1363,9 +1486,170 @@ impl Resolver {
                             predicate_target_columns,
                             referenced_columns,
                             has_returning: single.has_returning,
+                            has_merge_not_matched_by_source: single.has_merge_not_matched_by_source,
                         },
                     ));
                 }
+            }
+            StatementFact::CreateLanguage(f) => {
+                mutations.push(Mutation::CreateLanguage(f.clone()));
+            }
+            StatementFact::AlterLanguage(f) => {
+                mutations.push(Mutation::AlterLanguage(f.clone()));
+            }
+            StatementFact::DropLanguage(f) => {
+                mutations.push(Mutation::DropLanguage(f.clone()));
+            }
+            StatementFact::CreateTransform(f) => {
+                mutations.push(Mutation::CreateTransform(f.clone()));
+            }
+            StatementFact::DropTransform(f) => {
+                mutations.push(Mutation::DropTransform(f.clone()));
+            }
+            StatementFact::CreateOperator(f) => {
+                mutations.push(Mutation::CreateOperator(f.clone()));
+            }
+            StatementFact::AlterOperator(f) => {
+                mutations.push(Mutation::AlterOperator(f.clone()));
+            }
+            StatementFact::DropOperator(f) => {
+                mutations.push(Mutation::DropOperator(f.clone()));
+            }
+            StatementFact::CreateOperatorFamily(f) => {
+                mutations.push(Mutation::CreateOperatorFamily(f.clone()));
+            }
+            StatementFact::AlterOperatorFamily(f) => {
+                mutations.push(Mutation::AlterOperatorFamily(f.clone()));
+            }
+            StatementFact::DropOperatorFamily(f) => {
+                mutations.push(Mutation::DropOperatorFamily(f.clone()));
+            }
+            StatementFact::CreateOperatorClass(f) => {
+                mutations.push(Mutation::CreateOperatorClass(f.clone()));
+            }
+            StatementFact::AlterOperatorClass(f) => {
+                mutations.push(Mutation::AlterOperatorClass(f.clone()));
+            }
+            StatementFact::DropOperatorClass(f) => {
+                mutations.push(Mutation::DropOperatorClass(f.clone()));
+            }
+            StatementFact::CreateCollation(f) => {
+                mutations.push(Mutation::CreateCollation(f.clone()));
+            }
+            StatementFact::AlterCollation(f) => {
+                mutations.push(Mutation::AlterCollation(f.clone()));
+            }
+            StatementFact::DropCollation(f) => {
+                mutations.push(Mutation::DropCollation(f.clone()));
+            }
+            StatementFact::CreateConversion(f) => {
+                mutations.push(Mutation::CreateConversion(f.clone()));
+            }
+            StatementFact::AlterConversion(f) => {
+                mutations.push(Mutation::AlterConversion(f.clone()));
+            }
+            StatementFact::DropConversion(f) => {
+                mutations.push(Mutation::DropConversion(f.clone()));
+            }
+            StatementFact::CreateTextSearch(f) => {
+                mutations.push(Mutation::CreateTextSearch(f.clone()));
+            }
+            StatementFact::AlterTextSearch(f) => {
+                mutations.push(Mutation::AlterTextSearch(f.clone()));
+            }
+            StatementFact::DropTextSearch(f) => {
+                mutations.push(Mutation::DropTextSearch(f.clone()));
+            }
+            StatementFact::CreateForeignDataWrapper(f) => {
+                mutations.push(Mutation::CreateForeignDataWrapper(f.clone()));
+            }
+            StatementFact::AlterForeignDataWrapper(f) => {
+                mutations.push(Mutation::AlterForeignDataWrapper(f.clone()));
+            }
+            StatementFact::DropForeignDataWrapper(f) => {
+                mutations.push(Mutation::DropForeignDataWrapper(f.clone()));
+            }
+            StatementFact::CreateServer(f) => {
+                mutations.push(Mutation::CreateServer(f.clone()));
+            }
+            StatementFact::AlterServer(f) => {
+                mutations.push(Mutation::AlterServer(f.clone()));
+            }
+            StatementFact::DropServer(f) => {
+                mutations.push(Mutation::DropServer(f.clone()));
+            }
+            StatementFact::CreateUserMapping(f) => {
+                mutations.push(Mutation::CreateUserMapping(f.clone()));
+            }
+            StatementFact::AlterUserMapping(f) => {
+                mutations.push(Mutation::AlterUserMapping(f.clone()));
+            }
+            StatementFact::DropUserMapping(f) => {
+                mutations.push(Mutation::DropUserMapping(f.clone()));
+            }
+            StatementFact::CreateForeignTable(f) => {
+                let table_mut = Self::resolve_create_table(
+                    &f.name,
+                    f.if_not_exists,
+                    false,
+                    false,
+                    &crate::_internal::analysis::facts::PersistenceFact::Permanent,
+                    None,
+                    &f.columns,
+                    &f.foreign_keys,
+                    &f.table_constraints,
+                    &None,
+                    &[],
+                    &None,
+                    &f.partition_of,
+                    &f.partition_bound,
+                    &f.inherits,
+                    &f.like_sources,
+                    &None,
+                    &None,
+                    &[],
+                    false,
+                    &None,
+                    &None,
+                    &[],
+                    state,
+                );
+                mutations.push(Mutation::CreateForeignTable {
+                    table: Box::new(table_mut),
+                    server_name: f.server_name.clone(),
+                });
+            }
+            StatementFact::AlterForeignTable(f) => {
+                let target = Self::resolve_relation_lookup_name(&f.name, state);
+                mutations.push(Mutation::AlterForeignTable {
+                    target,
+                    if_exists: f.if_exists,
+                    has_unsupported_action: f.has_unsupported_action,
+                });
+                if !f.actions.is_empty() {
+                    mutations.extend(Self::resolve_alter_table(
+                        &f.name,
+                        f.only,
+                        f.if_exists,
+                        &f.actions,
+                        state,
+                    ));
+                }
+            }
+            StatementFact::DropForeignTable(f) => {
+                let targets = f
+                    .names
+                    .iter()
+                    .map(|n| Self::resolve_relation_lookup_name(n, state))
+                    .collect();
+                mutations.push(Mutation::DropForeignTable {
+                    targets,
+                    if_exists: f.if_exists,
+                    cascade: f.cascade,
+                });
+            }
+            StatementFact::ImportForeignSchema(f) => {
+                mutations.push(Mutation::ImportForeignSchema(f.clone()));
             }
         }
         debug_assert!(

@@ -57,6 +57,16 @@ impl AnalysisState {
                     self.local.functions = snapshot.functions;
                     self.local.sequences = snapshot.sequences;
                     self.local.collations = snapshot.collations;
+                    self.local.opclasses = snapshot.opclasses;
+                    self.local.transforms = snapshot.transforms;
+                    self.local.operators = snapshot.operators;
+                    self.local.opfamilies = snapshot.opfamilies;
+                    self.local.conversions = snapshot.conversions;
+                    self.local.ts_parsers = snapshot.ts_parsers;
+                    self.local.ts_templates = snapshot.ts_templates;
+                    self.local.ts_dicts = snapshot.ts_dicts;
+                    self.local.ts_configs = snapshot.ts_configs;
+                    self.local.view_operator_deps = snapshot.view_operator_deps;
                     self.local.casts = snapshot.casts;
                     self.local.extensions = snapshot.extensions;
                     self.local.publications = snapshot.publications;
@@ -305,8 +315,87 @@ impl AnalysisState {
                 StateChange::CreatedTablespacesSnapshot { previous } => {
                     self.local.created_tablespaces = previous;
                 }
+                StateChange::AccessMethodsSnapshot {
+                    previous,
+                    authoritative,
+                } => {
+                    self.local.access_methods = previous;
+                    self.local.access_methods_authoritative = authoritative;
+                }
+                StateChange::TablespacesSnapshot {
+                    previous,
+                    default_tablespace,
+                } => {
+                    self.local.tablespaces = previous;
+                    self.database_default_tablespace = default_tablespace;
+                }
+                StateChange::EventTriggersSnapshot { previous } => {
+                    self.local.event_triggers = previous;
+                }
+                StateChange::ForeignDataWrappersSnapshot { previous } => {
+                    self.local.foreign_data_wrappers = previous;
+                }
+                StateChange::ForeignServersSnapshot { previous } => {
+                    self.local.foreign_servers = previous;
+                }
+                StateChange::UserMappingsSnapshot { previous } => {
+                    self.local.user_mappings = previous;
+                }
+                StateChange::LanguagesSnapshot { previous } => {
+                    self.local.languages = previous;
+                }
+                StateChange::TransformsSnapshot { previous } => {
+                    self.local.transforms = previous;
+                }
+                StateChange::OperatorsSnapshot { previous } => {
+                    self.local.operators = previous;
+                }
+                StateChange::OpfamiliesSnapshot { previous } => {
+                    self.local.opfamilies = previous;
+                }
+                StateChange::OpclassesSnapshot { previous } => {
+                    self.local.opclasses = previous;
+                }
+                StateChange::CollationsSnapshot { previous } => {
+                    self.local.collations = previous;
+                }
+                StateChange::ConversionsSnapshot { previous } => {
+                    self.local.conversions = previous;
+                }
+                StateChange::TsParsersSnapshot { previous } => {
+                    self.local.ts_parsers = previous;
+                }
+                StateChange::TsTemplatesSnapshot { previous } => {
+                    self.local.ts_templates = previous;
+                }
+                StateChange::TsDictsSnapshot { previous } => {
+                    self.local.ts_dicts = previous;
+                }
+                StateChange::TsConfigsSnapshot { previous } => {
+                    self.local.ts_configs = previous;
+                }
+                StateChange::ViewOperatorDepsSnapshot { previous } => {
+                    self.local.view_operator_deps = previous;
+                }
+                StateChange::DefaultAclsSnapshot { previous } => {
+                    self.local.default_acls = previous;
+                }
+                StateChange::NonTablePrivilegesSnapshot {
+                    schemas,
+                    functions,
+                    types,
+                    sequences,
+                } => {
+                    self.local.schema_privileges = schemas;
+                    self.local.function_privileges = functions;
+                    self.local.type_privileges = types;
+                    self.local.sequence_privileges = sequences;
+                }
                 StateChange::TxAddedEnumValuesSnapshot { previous } => {
                     self.local.tx_added_enum_values = previous;
+                }
+                StateChange::TxReadOnlySnapshot { previous } => {
+                    self.local.tx_read_only = previous;
                 }
                 StateChange::ConfidenceSnapshot { previous } => {
                     self.local.confidence = previous;

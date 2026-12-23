@@ -167,23 +167,38 @@ impl AnalysisState {
                     || self.expr_has_user_function_matching(right, predicate)
             }
             ExprIr::FunctionCall { name, args } => {
-                let bare = name.rsplit('.').next().unwrap_or(name.as_str());
+                let bare = name
+                    .rsplit('.')
+                    .next()
+                    .unwrap_or(name.as_str())
+                    .trim()
+                    .trim_matches('"');
                 let schema_hint = name
-                    .contains('.')
-                    .then(|| name.rsplit_once('.').map(|(s, _)| s).unwrap_or("public"));
+                    .rsplit_once('.')
+                    .map(|(s, _)| s.trim().trim_matches('"'));
                 let matches_fn = self.local.functions.values().any(|overlay| {
                     let crate::_internal::model::function::FunctionOverlay::Present(func) = overlay
                     else {
                         return false;
                     };
-                    func.id
-                        .name
-                        .split('(')
-                        .next()
-                        .unwrap_or(func.id.name.as_str())
-                        .eq_ignore_ascii_case(bare)
-                        && schema_hint.is_none_or(|s| func.id.schema.eq_ignore_ascii_case(s))
-                        && predicate(func.volatility.clone())
+                    if !func.bare_name().eq_ignore_ascii_case(bare)
+                        || !schema_hint.is_none_or(|s| func.id.schema.eq_ignore_ascii_case(s))
+                    {
+                        return false;
+                    }
+                    let has_variadic = func.parameters.iter().any(|p| {
+                        matches!(
+                            p.mode,
+                            crate::_internal::model::function::ParameterMode::Variadic
+                        )
+                    });
+                    let input_param_count =
+                        func.parameters.iter().filter(|p| p.mode.is_input()).count();
+                    let max_args = func.arg_types.len().max(input_param_count);
+                    let min_args = max_args.saturating_sub(func.default_count as usize);
+                    let arity_ok =
+                        args.len() >= min_args && (has_variadic || args.len() <= max_args);
+                    arity_ok && predicate(func.volatility.clone())
                 });
                 matches_fn
                     || args

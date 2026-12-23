@@ -121,6 +121,11 @@ impl AnalysisState {
             TypeKind::Enum { variants } => {
                 let mut seen = HashSet::new();
                 for label in variants {
+                    if label.len() > 63 {
+                        return Err(MutationResult::conflict(format!(
+                            "invalid enum label \"{label}\": must be 63 bytes or less"
+                        )));
+                    }
                     if !seen.insert(label) {
                         return Err(MutationResult::conflict(format!(
                             "enum label \"{label}\" already exists"
@@ -1264,6 +1269,11 @@ impl AnalysisState {
                     before,
                     if_not_exists,
                 } => {
+                    if new_value.len() > 63 {
+                        return MutationResult::conflict(format!(
+                            "invalid enum label \"{new_value}\": must be 63 bytes or less"
+                        ));
+                    }
                     if let TypeKind::Enum { variants } = &mut existing.kind {
                         if variants.contains(new_value) {
                             return if *if_not_exists {
@@ -1307,6 +1317,11 @@ impl AnalysisState {
                     old_value,
                     new_value,
                 } => {
+                    if new_value.len() > 63 {
+                        return MutationResult::conflict(format!(
+                            "invalid enum label \"{new_value}\": must be 63 bytes or less"
+                        ));
+                    }
                     let TypeKind::Enum { variants } = &mut existing.kind else {
                         return MutationResult::conflict(format!(
                             "type '{}' is not an enum",
@@ -1521,7 +1536,7 @@ impl AnalysisState {
                                     cascade: *cascade,
                                 },
                         };
-                        match self.apply_alter_table(&alter_tbl) {
+                        match self.apply_alter_table_internal(&alter_tbl, true) {
                             MutationResult::Applied | MutationResult::NoOp => {}
                             result => return result,
                         }

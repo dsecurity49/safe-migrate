@@ -145,6 +145,7 @@ impl CatalogCoverageBuilder {
         }
     }
 
+    #[cfg(any(feature = "sync", test))]
     pub(crate) fn record(&mut self, family: CatalogFamily) {
         self.families.insert(family);
     }

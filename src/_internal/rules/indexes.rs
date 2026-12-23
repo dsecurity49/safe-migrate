@@ -28,11 +28,15 @@ impl Rule for ConcurrentIndexRule {
     }
 
     fn evaluates_when_unresolved(&self, transition: &TransitionRecord<'_>) -> bool {
-        // A DROP INDEX on a target present in the pre-state blocks writes even
-        // when catalog metadata is incomplete. Every other transition needs the
-        // post-state to size the lock, so the engine records those.
-        matches!(transition.mutation(), Mutation::DropIndex(drop)
-            if drop.ids.iter().any(|id| transition.pre_state().indexes.iter().any(|edge| edge.dependent == *id)))
+        self.is_relevant_to(transition.mutation())
+    }
+
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        match mutation {
+            Mutation::CreateIndex(c) => !c.concurrently,
+            Mutation::DropIndex(d) => !d.concurrently,
+            _ => false,
+        }
     }
 
     /// Flags `CREATE INDEX` and `DROP INDEX` statements without `CONCURRENTLY` on tables that were not
@@ -61,25 +65,33 @@ impl Rule for ConcurrentIndexRule {
                 {
                     return violations;
                 }
-                let (is_temp, is_stale, rows, tx_depth, confirmed_empty) =
+                let baseline_available = context.state().baseline_is_available();
+                let (is_temp, is_stale, baseline_missing, rows, tx_depth, confirmed_empty) =
                     match context.pre_state().relations.get(&create.table) {
                         Some(rel) => {
                             let eff_rows =
                                 context.state().effective_estimated_rows(&create.table, rel);
                             let stale = rel.is_stale()
                                 && context.state().baseline_relation_is_known(&create.table);
-                            let empty = context.state().baseline_is_available()
-                                && eff_rows == Some(0)
-                                && (rel.generation > 0 || !stale);
+                            let empty = eff_rows == Some(0)
+                                && (rel.generation > 0 || (baseline_available && !stale));
                             (
                                 rel.persistence == Persistence::Temporary,
                                 stale,
+                                false,
                                 eff_rows.unwrap_or(context.config().default_rows),
                                 rel.created_at_tx_depth,
                                 empty,
                             )
                         }
-                        None => (false, true, context.config().default_rows, 0, false),
+                        None => (
+                            false,
+                            context.state().baseline_covers_object(&create.table),
+                            !baseline_available,
+                            context.config().default_rows,
+                            0,
+                            false,
+                        ),
                     };
 
                 if is_temp
@@ -119,6 +131,8 @@ impl Rule for ConcurrentIndexRule {
                 let mut reason = format!("Synchronous index creation on {}", create.table);
                 if is_stale {
                     reason.push_str(" [WARNING: Based on offline/stale statistics]");
+                } else if baseline_missing {
+                    reason.push_str(crate::_internal::rules::UNKNOWN_ROW_COUNT_SUFFIX);
                 }
 
                 violations.push(Violation {
@@ -159,7 +173,15 @@ impl Rule for ConcurrentIndexRule {
                             object_kind: ObjectKind::Index,
                             object_name: id.to_string(),
                             tier,
-                            reason: format!("Synchronous index drop for {}", id),
+                            reason: if context.state().baseline_is_available() {
+                                format!("Synchronous index drop for {}", id)
+                            } else {
+                                format!(
+                                    "Synchronous index drop for {}{}",
+                                    id,
+                                    crate::_internal::rules::UNKNOWN_ROW_COUNT_SUFFIX
+                                )
+                            },
                             recipe: self.recipe(),
                             dedup_key: None,
                             sql: None,
@@ -194,7 +216,15 @@ impl Rule for ConcurrentIndexRule {
                                 object_kind: ObjectKind::Index,
                                 object_name: id.to_string(),
                                 tier,
-                                reason: format!("Synchronous index drop for {}", id),
+                                reason: if context.state().baseline_is_available() {
+                                    format!("Synchronous index drop for {}", id)
+                                } else {
+                                    format!(
+                                        "Synchronous index drop for {}{}",
+                                        id,
+                                        crate::_internal::rules::UNKNOWN_ROW_COUNT_SUFFIX
+                                    )
+                                },
                                 recipe: self.recipe(),
                                 dedup_key: None,
                                 sql: None,
@@ -259,6 +289,20 @@ impl Rule for RequireConcurrentReindexRule {
 
     fn required_capabilities(&self) -> &'static [RuleCapability] {
         &[]
+    }
+
+    fn evaluates_when_unresolved(&self, transition: &TransitionRecord<'_>) -> bool {
+        self.is_relevant_to(transition.mutation())
+    }
+
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        matches!(
+            mutation,
+            Mutation::Reindex {
+                concurrently: false,
+                ..
+            }
+        )
     }
 
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
@@ -326,6 +370,26 @@ impl RequireConcurrentReindexRule {
         };
         let target_name = target.object_name();
         let tier = Self::tier_for_target(context, target);
+        let mut reason = format!("Synchronous REINDEX on {target_name}");
+        let table_unknown_without_baseline = !context.state().baseline_is_available()
+            && match target {
+                ReindexTargetMutation::Table(id) => !context.pre_state().relations.contains_key(id),
+                ReindexTargetMutation::Index(idx_id) => {
+                    let table_id = context
+                        .pre_state()
+                        .indexes
+                        .iter()
+                        .find(|edge| &edge.dependent == idx_id)
+                        .map(|edge| &edge.referenced);
+                    table_id.is_none_or(|id| !context.pre_state().relations.contains_key(id))
+                }
+                ReindexTargetMutation::Schema(_)
+                | ReindexTargetMutation::Database(_)
+                | ReindexTargetMutation::System(_) => false,
+            };
+        if table_unknown_without_baseline {
+            reason.push_str(crate::_internal::rules::UNKNOWN_ROW_COUNT_SUFFIX);
+        }
 
         vec![Violation {
             source_range: None,
@@ -334,7 +398,7 @@ impl RequireConcurrentReindexRule {
             object_kind,
             object_name: target_name.clone(),
             tier,
-            reason: format!("Synchronous REINDEX on {target_name}"),
+            reason,
             recipe: RequireConcurrentReindexRule.recipe(),
             dedup_key: Some(format!(
                 "{}_{}",

@@ -88,13 +88,16 @@ impl AnalysisState {
             return result;
         }
         if let Some(ts) = &create.tablespace
-            && self.database_default_tablespace.is_some()
-            && !ts.eq_ignore_ascii_case("pg_default")
-            && !ts.eq_ignore_ascii_case("pg_global")
-            && self.database_default_tablespace.as_deref() != Some(ts.as_str())
-            && !self.local.created_tablespaces.contains(ts)
+            && let Err(result) =
+                self.validate_tablespace(ts, self.database_default_tablespace.is_none())
         {
-            return MutationResult::conflict(format!("tablespace '{}' does not exist", ts));
+            return result;
+        }
+        if let Some(am) = &create.using_method
+            && let Err(result) = self
+                .validate_access_method(am, crate::_internal::db::cache::AccessMethodKind::Index)
+        {
+            return result;
         }
         if self.database_default_tablespace.is_some() {
             for coll in create.key_collations.iter().flatten() {
@@ -161,7 +164,10 @@ impl AnalysisState {
                     | "rum"
                     | "bloom"
             );
-            if !builtin_am && self.baseline_is_available() {
+            if !builtin_am
+                && !self.local.access_methods.contains_key(method_raw)
+                && self.baseline_is_available()
+            {
                 return MutationResult::conflict(format!(
                     "access method \"{method_raw}\" does not exist"
                 ));
@@ -173,24 +179,25 @@ impl AnalysisState {
                     "access method \"{method_raw}\" does not support unique indexes"
                 ));
             }
-            if method == "hash" {
-                if create.key_columns.len()
+            if !create.included_columns.is_empty()
+                && matches!(method.as_str(), "hash" | "brin" | "gin" | "spgist")
+            {
+                return MutationResult::conflict(format!(
+                    "access method \"{method_raw}\" does not support included columns"
+                ));
+            }
+            if method == "hash"
+                && create.key_columns.len()
                     + create
                         .key_expressions
                         .iter()
                         .filter(|e| e.is_some())
                         .count()
                     > 1
-                {
-                    return MutationResult::conflict(
-                        "access method \"hash\" does not support multicolumn indexes".to_string(),
-                    );
-                }
-                if !create.included_columns.is_empty() {
-                    return MutationResult::conflict(
-                        "access method \"hash\" does not support included columns".to_string(),
-                    );
-                }
+            {
+                return MutationResult::conflict(
+                    "access method \"hash\" does not support multicolumn indexes".to_string(),
+                );
             }
             if method == "gin"
                 && create.key_opclasses.iter().all(Option::is_none)
@@ -806,16 +813,10 @@ impl AnalysisState {
                 AlterIndexActionMutation::SetTablespace {
                     tablespace_name: tablespace,
                 } => {
-                    if self.database_default_tablespace.is_some()
-                        && !tablespace.eq_ignore_ascii_case("pg_default")
-                        && !tablespace.eq_ignore_ascii_case("pg_global")
-                        && self.database_default_tablespace.as_deref() != Some(tablespace.as_str())
-                        && !self.local.created_tablespaces.contains(tablespace)
+                    if let Err(result) = self
+                        .validate_tablespace(tablespace, self.database_default_tablespace.is_none())
                     {
-                        return MutationResult::conflict(format!(
-                            "tablespace '{}' does not exist",
-                            tablespace
-                        ));
+                        return result;
                     }
                 }
                 AlterIndexActionMutation::SetOptions { options } => {
@@ -924,6 +925,11 @@ impl AnalysisState {
         column: &IndexStatisticsColumn,
         target: &StatisticsTarget,
     ) -> MutationResult {
+        if let IndexStatisticsColumn::Number(col_num) = column
+            && *col_num < 1
+        {
+            return MutationResult::conflict(format!("column number {col_num} must be positive"));
+        }
         let StatisticsTarget::Value(value) = target else {
             return MutationResult::Applied;
         };

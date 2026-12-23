@@ -357,7 +357,23 @@ impl AstVisitor {
             }
         }
         let mut when_columns = Vec::new();
+        let mut when_uses_old = false;
+        let mut when_uses_new = false;
         if let Some(when_expr) = node.when_condition().and_then(|w| w.expr()) {
+            for field in when_expr
+                .syntax()
+                .descendants()
+                .filter_map(ast::FieldExpr::cast)
+            {
+                if let Some(ast::Expr::NameRef(base)) = field.base() {
+                    let qual = Self::resolve_identifier_token(base.syntax().text().to_string());
+                    if qual == "old" {
+                        when_uses_old = true;
+                    } else if qual == "new" {
+                        when_uses_new = true;
+                    }
+                }
+            }
             let scope = AggregateScopeFact {
                 bindings: vec![
                     AggregateBindingFact {
@@ -407,10 +423,13 @@ impl AstVisitor {
             table,
             function,
             row_level: matches!(node.trigger_level(), Some(ast::TriggerLevel::ForEachRow(_))),
+            is_constraint: node.constraint_token().is_some(),
             timing_event_mask,
             or_replace: node.or_replace().is_some(),
             update_of_columns,
             when_columns,
+            when_uses_old,
+            when_uses_new,
             has_old_table,
             has_new_table,
         })
@@ -647,42 +666,8 @@ impl AstVisitor {
     /// Extract `ALTER SYSTEM SET param = value` or `ALTER SYSTEM RESET param | ALL`.
     pub(super) fn extract_alter_system(node: &ast::AlterSystem) -> Option<StatementFact> {
         let action = match node.action()? {
-            ast::AlterSystemAction::SetConfigParam(scp) => {
-                let param = scp
-                    .config_parameter_ref()
-                    .and_then(|cpr| cpr.path_ref())
-                    .and_then(|pr| Self::path_ref_to_qualified_name(&pr))
-                    .map(|qn| {
-                        if let Some(schema) = qn.schema {
-                            format!("{}.{}", schema.resolve(), qn.name.resolve())
-                        } else {
-                            qn.name.resolve()
-                        }
-                    })
-                    .unwrap_or_default();
-                crate::_internal::analysis::facts::AlterRoleConfigActionFact::Set {
-                    param,
-                    value: None,
-                    from_current: false,
-                }
-            }
-            ast::AlterSystemAction::ResetConfigParam(rcp) => {
-                let param = if rcp.all_token().is_some() {
-                    None
-                } else {
-                    rcp.config_parameter_ref()
-                        .and_then(|cpr| cpr.path_ref())
-                        .and_then(|pr| Self::path_ref_to_qualified_name(&pr))
-                        .map(|qn| {
-                            if let Some(schema) = qn.schema {
-                                format!("{}.{}", schema.resolve(), qn.name.resolve())
-                            } else {
-                                qn.name.resolve()
-                            }
-                        })
-                };
-                crate::_internal::analysis::facts::AlterRoleConfigActionFact::Reset { param }
-            }
+            ast::AlterSystemAction::SetConfigParam(scp) => Self::extract_set_config_param(&scp),
+            ast::AlterSystemAction::ResetConfigParam(rcp) => Self::extract_reset_config_param(&rcp),
         };
         Some(StatementFact::AlterSystem(
             crate::_internal::analysis::facts::AlterSystemFact { action },

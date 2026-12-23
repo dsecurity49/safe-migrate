@@ -1,10 +1,12 @@
 // Implementation tests are compiled inside the crate so they can exercise
 // invariants without promoting the mutable engine model to public API.
+#[cfg(feature = "sync")]
 pub(crate) use crate::_internal::test_support::LiveDatabaseGuard;
 
 /// Live tests share disposable PostgreSQL fixtures and the `DATABASE_URL`
 /// environment variable, so they must exclude each other and every
 /// environment-mutating test. Both needs are served by one lock.
+#[cfg(feature = "sync")]
 pub(crate) fn live_database_test_lock() -> LiveDatabaseGuard {
     LiveDatabaseGuard::acquire()
 }
@@ -19,6 +21,7 @@ mod baseline_stats_and_cascade_guards;
 mod cascade_and_alter_table_semantics;
 #[path = "../tests/chain_execution.rs"]
 mod chain_execution;
+#[cfg(all(feature = "cli", feature = "sync", feature = "cache-io"))]
 #[path = "../tests/cli_tests.rs"]
 mod cli_tests;
 #[path = "../tests/destructive_rules.rs"]
@@ -33,28 +36,38 @@ mod exhaustive_fuzz;
 mod expression_parsing;
 #[path = "../tests/invariant_sequences.rs"]
 mod invariant_sequences_file;
+#[cfg(feature = "sync")]
 #[path = "../tests/live_auto_sync.rs"]
 mod live_auto_sync;
+#[cfg(feature = "sync")]
 #[path = "../tests/live_cache_encryption.rs"]
 mod live_cache_encryption;
+#[cfg(feature = "sync")]
 #[path = "../tests/live_catalog_sync.rs"]
 mod live_catalog_sync;
+#[cfg(feature = "sync")]
 #[path = "../tests/live_cdc_oracle.rs"]
 mod live_cdc_oracle;
+#[cfg(feature = "sync")]
 #[path = "../tests/live_differential_harness/mod.rs"]
 mod live_differential_harness;
+#[cfg(feature = "sync")]
 #[path = "../tests/live_dml_oracle.rs"]
 mod live_dml_oracle;
+#[cfg(feature = "sync")]
 #[path = "../tests/live_lock_modes.rs"]
 mod live_lock_modes;
+#[cfg(feature = "sync")]
 #[path = "../tests/live_parity_oracle_file.rs"]
 mod live_parity_oracle;
 #[path = "../tests/lock_predictions.rs"]
 mod lock_predictions;
 #[path = "../tests/metamorphic_invariants.rs"]
 mod metamorphic_invariants;
+#[cfg(feature = "cache-io")]
 #[path = "../tests/offline_fixture_runner.rs"]
 mod offline_fixture_runner;
+#[cfg(feature = "cache-io")]
 #[path = "../tests/performance_scenarios.rs"]
 mod performance_scenarios_file;
 #[path = "../tests/pg18_constraints_and_replication.rs"]

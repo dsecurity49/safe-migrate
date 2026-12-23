@@ -12,6 +12,13 @@ use crate::_internal::analysis::transaction::TransactionFrame;
 use crate::_internal::model::relation::{OnCommitAction, Persistence, RelationOverlay};
 
 impl AnalysisState {
+    /// Clears file-scoped `SET TRANSACTION READ ONLY` when no explicit transaction is open.
+    pub(crate) fn reset_implicit_tx_read_only(&mut self) {
+        if !self.in_transaction() {
+            self.local.tx_read_only = false;
+        }
+    }
+
     pub(super) fn apply_begin_transaction(&mut self) -> MutationResult {
         if self.local.transactions.is_empty() {
             self.local.transactions.push(TransactionFrame::root());
@@ -35,12 +42,20 @@ impl AnalysisState {
             while let Some(frame) = self.local.transactions.pop() {
                 self.rollback_frame(frame);
             }
-            self.local.tx_added_enum_values.clear();
         } else {
             while self.local.transactions.pop().is_some() {}
             self.restore_persistent_role_context();
             self.apply_on_commit_actions();
+            // Committed relations become visible to other sessions and are no
+            // longer scoped to an uncommitted transaction.
+            for overlay in self.local.relations.values_mut() {
+                if let RelationOverlay::Present(relation) = overlay {
+                    relation.created_at_tx_depth = 0;
+                }
+            }
         }
+        self.local.tx_added_enum_values.clear();
+        self.local.tx_read_only = false;
         self.local.transaction_aborted = false;
         if chain {
             self.local.transactions.push(TransactionFrame::root());
@@ -111,6 +126,7 @@ impl AnalysisState {
             self.rollback_frame(frame);
         }
         self.local.tx_added_enum_values.clear();
+        self.local.tx_read_only = false;
         self.local.transaction_aborted = false;
         if chain {
             self.local.transactions.push(TransactionFrame::root());

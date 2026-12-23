@@ -61,6 +61,60 @@ impl Rule for DriftDetectionRule {
         true
     }
 
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        match mutation {
+            Mutation::Opaque(
+                crate::_internal::analysis::mutations::OpaqueMutation::UnresolvedReference {
+                    ..
+                },
+            )
+            | Mutation::Rename(_)
+            | Mutation::AlterType(_)
+            | Mutation::AlterDomain(_)
+            | Mutation::AlterExtension(_)
+            | Mutation::AlterFunction(_)
+            | Mutation::AlterRoutine(_)
+            | Mutation::AlterProcedure(_) => true,
+            Mutation::DropTable(d) => !d.if_exists,
+            Mutation::AlterTable(a) => !a.if_exists,
+            Mutation::DropView(d) => !d.if_exists,
+            Mutation::DropMaterializedView(d) => !d.if_exists,
+            Mutation::DropSequence(d) => !d.if_exists,
+            Mutation::DropFunction(d) => !d.if_exists,
+            Mutation::DropIndex(d) => !d.if_exists,
+            Mutation::DropDomain(d) => !d.if_exists,
+            Mutation::DropType(d) => !d.if_exists,
+            Mutation::AlterSequence(a) => !a.if_exists,
+            Mutation::DropExtension(d) => !d.if_exists,
+            Mutation::DropProcedure(d) => !d.if_exists,
+            Mutation::AlterStatistics(a) => !a.if_exists,
+            Mutation::DropStatistics(d) => !d.if_exists,
+            Mutation::DropRoutine(d) => !d.if_exists,
+            Mutation::CreateTable(c) => c.partition_of.is_some(),
+            _ => false,
+        }
+    }
+
+    fn not_evaluated_cause(
+        &self,
+        context: &RuleContext<'_>,
+    ) -> Option<crate::_internal::analysis::evidence::EvidenceCode> {
+        if context.state().baseline_is_available() || !self.is_relevant_to(context.mutation()) {
+            return None;
+        }
+        if context.result().unresolved_cause().is_some()
+            || matches!(
+                context.mutation(),
+                Mutation::Opaque(
+                    crate::_internal::analysis::mutations::OpaqueMutation::UnresolvedReference { .. }
+                )
+            )
+        {
+            return Some(crate::_internal::analysis::evidence::EvidenceCode::BaselineUnavailable);
+        }
+        None
+    }
+
     /// Checks resolved mutations against authoritative baseline presence to report missing schemas,
     /// tables, views, indexes, sequences, types, or routines before execution.
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {

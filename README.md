@@ -11,170 +11,223 @@
 </p>
 
 safe-migrate catches dangerous PostgreSQL migrations before they reach production.
-It parses your `.sql` files, simulates schema changes step by step against a read-only snapshot of your database, and reports what will lock, break, or fail—without ever running your migration SQL.
+It parses your `.sql` files, simulates schema changes step by step without running your SQL, and reports what will lock, break, or fail against a read-only **schema cache** (`.safe-migrate.cache`) of your real table sizes, indexes, views, triggers, and replication state. You can also preview it in 10 seconds with `--no-cache` (conservative SQL-only checks, no database required).
 
 Supports **PostgreSQL 14–18**.
 
+```text
+ [HALT] Require concurrent index (require-concurrent-index)
+   object : index public.orders_user_id_idx
+   reason : Synchronous index creation on public.orders
+   recipe : Index operations block writes (or both reads and writes) when executed synchronously. Add the CONCURRENTLY keyword.
+   sql    : CREATE INDEX orders_user_id_idx
+    ON public.orders (user_id);
+   also   : [SAFE] lock-risk
+   also   : [SAFE] missing-idempotency
+```
+
 ## Install
 
-With Rust 1.99 or newer:
+Try immediately with Node.js (zero build, prebuilt native binary):
+
+```bash
+npx -y safe-migrate lint --no-cache --file migrations/20261126_add_index.sql
+```
+
+With Homebrew (macOS & Linux):
+
+```bash
+brew install dsecurity49/tap/safe-migrate
+```
+
+With Cargo:
 
 ```bash
 cargo install safe-migrate --locked
 ```
 
-Or download a checksum-verified binary from [GitHub Releases](https://github.com/dsecurity49/safe-migrate/releases):
+Or install the latest checksum-verified binary from [GitHub Releases](https://github.com/dsecurity49/safe-migrate/releases):
 
 ```bash
-VERSION='v0.16.0'
-curl -fsSL "https://raw.githubusercontent.com/dsecurity49/safe-migrate/${VERSION}/install.sh" |
-  bash -s -- --version "${VERSION}"
+curl -fsSL https://raw.githubusercontent.com/dsecurity49/safe-migrate/main/install.sh | sh
 ```
 
 ## Quick start
 
-1. **Sync a read-only snapshot** of your database catalog (supports localhost, Unix sockets, SSH tunnels, and remote TLS):
-   ```bash
-   export DATABASE_URL='postgres://readonly_user@localhost:5432/app'
-   safe-migrate sync
-   ```
-2. **Lint a single file or a migration directory offline**:
-   ```bash
-   safe-migrate lint --file migrations/20261126_add_index.sql
-   safe-migrate lint-chain --dir migrations/
-   ```
+### Step 1: Preview on your migrations (10 seconds, no database)
 
-When safe-migrate finds a problem, it tells you what breaks, why, and how to fix it:
+Run a quick SQL-only check on a single file or a full migration directory without `DATABASE_URL`:
 
-```text
-[HALT] Require concurrent index (require-concurrent-index)
-  object : public.users_email_idx (index)
-  file   : migrations/20261126_add_index.sql:4:1
-  reason : CREATE INDEX on table 'public.users' (250,000 rows) takes a SHARE lock that blocks writes while the index builds.
-  recipe : Use CREATE INDEX CONCURRENTLY outside a transaction block.
+```bash
+safe-migrate lint --no-cache --file migrations/20261126_add_index.sql
+safe-migrate lint-chain --no-cache --dir migrations/
+```
+
+`--no-cache` runs with **conservative assumptions** and catches syntactic and intra-migration hazards right away, while skipping checks that need real database metadata (table sizes, existing indexes, views/triggers, and replication).
+
+`lint-chain --dir` auto-detects **Prisma**, **Diesel**, **Drizzle**, **Supabase**, **Flyway**, and flat SQL directories (excluding rollback files such as `down.sql` and `U*__*.sql`). Pass `--framework <name>` to match your runner's implicit transaction behavior.
+
+### Step 2: Sync your schema cache (recommended)
+
+Connect a read-only database user once to build `.safe-migrate.cache` (supports localhost, Unix sockets, SSH tunnels, or remote TLS — your migration SQL is never executed):
+
+```bash
+export DATABASE_URL='postgres://readonly_user@localhost:5432/app'
+safe-migrate sync
+```
+
+Then lint offline against your real schema:
+
+```bash
+safe-migrate lint --file migrations/20261126_add_index.sql
+safe-migrate lint-chain --dir migrations/
+```
+
+### What the schema cache unlocks
+
+| Check category | Preview (`--no-cache`) | Schema cache (recommended) |
+| --- | --- | --- |
+| Locks, rewrites & transaction-incompatible DDL | Checked with conservative assumptions | Sized against real `reltuples` (fewer false positives on tiny tables, exact severity on large ones) |
+| Heavy DML & unindexed scans / FK cascades | Skipped on existing tables | Checks real indexes, FK graphs, and column statistics |
+| Views, triggers, functions & schema drift | Intra-migration objects only | Full cross-object dependency graph and drift detection against live catalog |
+| Logical replication & CDC | Skipped on existing publications | Verifies `REPLICA IDENTITY`, published columns, and row filters |
+
+### Try the offline demo
+
+Want to see full schema-cache accuracy before connecting your own database? This repo ships a sample schema cache and three example migrations in [`examples/demo/`](examples/demo/README.md) (`--config` disables staleness checks for the bundled sample cache):
+
+```bash
+safe-migrate cache inspect --cache examples/demo/.safe-migrate.cache
+safe-migrate lint --cache examples/demo/.safe-migrate.cache --config examples/demo/safe-migrate.toml --file examples/demo/002_blocking_index.sql
 ```
 
 ## What it checks
 
-safe-migrate simulates your schema across tables, indexes, constraints, partitions, views, routines, roles, and logical replication:
-
-- **Locks & table rewrites**: blocking index builds, constraint scans, column type rewrites, partition changes, and missing `lock_timeout` / `statement_timeout`.
-- **Risky DML**: unbounded or unindexed `UPDATE`/`DELETE` statements on large tables, cascading deletes, and `pg_sleep()` or bulk writes while holding strong locks.
-- **Logical replication & CDC**: missing or downgraded replica identities, breaking DDL on published tables, and unsafe publication or subscription changes.
-- **Correctness & access control**: destructive drops, schema drift, broken views/triggers/functions, ordering conflicts, transaction-incompatible DDL, and unsafe grants or RLS policies.
+- **Locks & rewrites**: synchronous index builds, full-table constraint scans, rewriting `ALTER COLUMN TYPE`, partition attach/detach locks, and missing `lock_timeout` / `statement_timeout`.
+- **Heavy DML**: unbounded or unindexed `UPDATE`/`DELETE` on large tables, cascading deletes, and `pg_sleep()` or bulk writes while holding strong locks.
+- **Logical replication & CDC**: missing or downgraded `REPLICA IDENTITY`, breaking DDL on published tables, and unsafe publication or subscription changes.
+- **Schema correctness & security**: destructive drops, broken views/triggers/functions, migration ordering conflicts, transaction-incompatible DDL, and unsafe grants or RLS policies.
 
 Run `safe-migrate rules` to browse all 47 built-in rules and their defaults.
 
 ## GitHub Actions
 
-To keep database credentials out of pull requests, a scheduled workflow refreshes an encrypted baseline snapshot (`SAFE_MIGRATE_DATABASE_URL`), and pull requests lint changed migrations offline using only the decryption key (`SAFE_MIGRATE_CACHE_KEY`).
+### Recommended: Encrypted schema cache (1-command setup)
 
-Generate both workflows and upload the secrets with GitHub CLI (after creating a protected `safe-migrate-baseline` environment on your default branch):
+A scheduled workflow refreshes an encrypted schema cache using `SAFE_MIGRATE_DATABASE_URL`, and pull requests lint changed migrations offline with only the decryption key (`SAFE_MIGRATE_CACHE_KEY`) — keeping database credentials out of PR jobs.
+
+Generate both workflows and configure secrets in one interactive command (requires `gh` CLI):
 
 ```bash
 safe-migrate init github-actions --path migrations --configure-secrets
 ```
 
-Or add the PR check directly:
+See the [GitHub Action guide](docs/GITHUB_ACTIONS.md) for the encrypted cache architecture, **Prisma / Drizzle / Supabase / Flyway / Diesel** snippets, and all Action inputs and outputs.
+
+### Starter preview (no database)
+
+Want PR diff annotations running in 30 seconds before setting up secrets? Start with `no-cache: 'true'` (conservative SQL-only checks; skips table sizes, existing indexes, and dependency checks), then switch to `safe-migrate init github-actions` when ready:
 
 ```yaml
 name: Check migrations
-on:
-  pull_request:
-  merge_group:
-
+on: [pull_request]
 permissions:
   contents: read
-  actions: read
-
 jobs:
   safe-migrate:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - uses: dsecurity49/safe-migrate@v0.16.0
+        with: { persist-credentials: false }
+      - uses: dsecurity49/safe-migrate@v0.17.0 # check GitHub Releases for the latest tag
         with:
           path: migrations
+          no-cache: 'true'
           changed-only: 'true'
-        env:
-          SAFE_MIGRATE_CACHE_KEY: ${{ secrets.SAFE_MIGRATE_CACHE_KEY }}
 ```
 
-See the [GitHub Action guide](docs/GITHUB_ACTIONS.md) for the baseline workflow, runner setup, and all Action inputs/outputs.
-
-## CLI commands
+## CLI commands and verdicts
 
 | Command | Purpose |
 | --- | --- |
-| `lint --file <path>` | Check one migration file (`--json`, `--markdown`, `--report-dir <dir>`). |
+| `lint --file <path>` | Check one migration file (`--no-cache`, `--framework`, `--json`, `--markdown`). |
 | `lint-chain --dir <path>` | Check `.sql` files in order, carrying schema state across files. |
-| `sync` | Refresh `.safe-migrate.cache` from `DATABASE_URL` (`--schemas a,b`, `--encrypted-cache`). |
+| `sync` | Refresh `.safe-migrate.cache` from `DATABASE_URL` (`--encrypted-cache`). |
 | `cache inspect` | Inspect cache metadata, PostgreSQL version, and object counts offline. |
 | `rules` | List built-in rules (`--rule <id>` for details, `--json` for machine output). |
 | `init github-actions --path <dir>` | Generate the two-workflow GitHub Actions setup. |
 | `init cache-key` | Generate a 32-byte hex encryption key (`--set-github-secret`). |
 
-### Verdicts and exit codes
-
-| Verdict | Meaning | Exit code |
-| --- | --- | --- |
-| `HALT` (`Tier1`) | Blocking safety or migration-ordering error | `2` |
-| `CAUTIOUS` (`Tier2`) | Review required, or a blocking check lacked baseline data | `0` |
-| `SAFE WITH RISK` / `SAFE` (`Tier3`) | Advisory only or clean | `0` |
-| Operational error | Syntax, I/O, config, or cache error | `1` |
-
-See the [CLI and report contract](docs/CONTRACT.md) for all flags, TOML keys, JSON schemas, and cache details.
+| Verdict | Finding label / tier | Meaning | Exit code |
+| --- | --- | --- | --- |
+| `HALT` | `[HALT]` (`Tier1`) | Blocking safety or migration-ordering error | `2` |
+| `CAUTIOUS` | `[WARN]` (`Tier2`) | Review required, or a blocking check lacked cached schema data | `0` |
+| `SAFE WITH RISK` | `[SAFE]` (`Tier3`) | Irreversible DDL only (e.g. drops) | `0` |
+| `SAFE` | `[SAFE]` (`Tier3`) | Advisory only or clean | `0` |
+| Operational error | — | Syntax, I/O, config, or cache error | `1` |
 
 ## Configuration
 
-Create a `safe-migrate.toml` in your repo root to customize thresholds, rules, or runner behavior:
+Create a `safe-migrate.toml` in your repo root to customize thresholds, framework presets, timeouts, or rule overrides:
 
 ```toml
 schemas = ["public", "auth"]
+framework = "prisma"
 tier1_threshold_rows = 100000
 assume_pg_version = 180000
-assume_in_transaction = false
+strict_lock_timeout = false
 stale_stats_days = 7
 
 [rules.missing-idempotency]
 disabled = true
 ```
 
-- Set `assume_in_transaction = true` (or pass `--assume-in-transaction`) if your migration runner automatically wraps each file in a transaction.
-- Set `allow_inline_suppressions = true` to permit `-- safe-migrate: ignore(<rule-id>)` comments in SQL (disabled by default so suppressions stay in config review).
-- If your runner doesn't configure timeouts, set them at the top of lock-sensitive migrations:
-  ```sql
-  SET lock_timeout = '5s';
-  SET statement_timeout = '15min';
-  ```
+See the [CLI and report contract](docs/CONTRACT.md) for all flags, TOML keys (`framework`, `strict_lock_timeout`, `allow_inline_suppressions`), JSON schemas, and cache internals.
 
-## Rust library
+## AI coding agent hooks
 
-Embed safe-migrate in Rust tools via `safe_migrate::api`:
+Catch unsafe AI-generated migrations before they leave your editor. Both snippets below automatically use `.safe-migrate.cache` when present and fall back to conservative SQL-only checks until you run `safe-migrate sync`.
 
-```rust,no_run
-use safe_migrate::api::{self, Baseline, Config};
-use std::path::Path;
+### Claude Code (`PostToolUse` hook)
 
-let config = Config::load_from_file(Path::new("safe-migrate.toml"))?;
-let baseline = Baseline::load_optional(Path::new(".safe-migrate.cache"), &config)?;
-let outcome = api::analyze(
-    &config,
-    "2026-09-05_add_index.sql",
-    "CREATE INDEX ...",
-    &baseline,
-)?;
+Add to `.claude/settings.json` to lint every `.sql` file written or edited by Claude Code. Requires `jq`; redirects stdout to stderr (`1>&2`) so Claude Code receives the report on exit code `2`:
 
-if outcome.should_halt() {
-    eprintln!("{}", outcome.markdown());
+```json
+{
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash -c 'f=$(jq -r \".tool_input.file_path // empty\"); case \"$f\" in *.sql) npx -y safe-migrate lint --file \"$f\" 1>&2 ;; esac'"
+          }
+        ]
+      }
+    ]
+  }
 }
-# Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-API docs are on [docs.rs](https://docs.rs/safe-migrate). See [CONTRIBUTING.md](CONTRIBUTING.md) for development and architecture.
+### Cursor rule (`.cursor/rules/postgres-migrations.mdc`)
+
+```markdown
+---
+description: Verify PostgreSQL migrations with safe-migrate before finishing
+globs: ["**/*.sql"]
+---
+
+After creating or editing any PostgreSQL `.sql` migration file, run:
+
+`safe-migrate lint --file <path-to-migration.sql>`
+
+Fix all `[HALT]` (exit code 2) findings and review `[WARN]` findings before completing the task.
+```
+
+## Rust library & contributing
+
+Embed safe-migrate in Rust tools via `safe_migrate::api`. See [docs.rs](https://docs.rs/safe-migrate) for the API reference and [CONTRIBUTING.md](CONTRIBUTING.md) for development and architecture.
 
 ## License
 

@@ -12,8 +12,8 @@ use crate::_internal::analysis::facts::{
     RoutineRelationReferenceFact, StatementFact,
 };
 use crate::_internal::ast::identifiers::{Ident, QualifiedName};
+use squawk_syntax::SyntaxNode;
 use squawk_syntax::ast::{self, AstNode, HasSelectTail};
-use squawk_syntax::{SyntaxKind, SyntaxNode};
 use std::collections::HashSet;
 
 impl AstVisitor {
@@ -45,23 +45,13 @@ impl AstVisitor {
     fn classify_value_expr(expr: &ast::Expr) -> DmlValueExprFact {
         match expr {
             ast::Expr::Literal(lit) => {
-                if let Some(tok) = lit.syntax().first_token() {
-                    if tok.kind() == SyntaxKind::DEFAULT_KW {
-                        return DmlValueExprFact::Default;
-                    }
-                    if tok.kind() == SyntaxKind::NULL_KW {
-                        return DmlValueExprFact::ExplicitNull;
-                    }
+                match lit.kind() {
+                    Some(ast::LitKind::Default(_)) => return DmlValueExprFact::Default,
+                    Some(ast::LitKind::Null(_)) => return DmlValueExprFact::ExplicitNull,
+                    _ => {}
                 }
-                let raw = lit.syntax().text().to_string();
-                let trimmed = raw.trim();
-                let body = trimmed
-                    .strip_prefix('\'')
-                    .or_else(|| trimmed.strip_prefix("E'"))
-                    .or_else(|| trimmed.strip_prefix("e'"))
-                    .and_then(|rest| rest.strip_suffix('\''));
-                if let Some(body) = body {
-                    return DmlValueExprFact::StringLiteral(body.replace("''", "'"));
+                if let Some(decoded) = Self::resolve_string_literal(lit) {
+                    return DmlValueExprFact::StringLiteral(decoded);
                 }
                 DmlValueExprFact::Other
             }
@@ -226,16 +216,7 @@ impl AstVisitor {
     /// Returns true when a `SELECT` query has a literal `LIMIT 0` or `FETCH FIRST 0 ROWS ONLY`,
     /// meaning it produces zero rows at runtime.
     fn parse_constant_u64_expr(expr: &ast::Expr) -> Option<u64> {
-        match expr {
-            ast::Expr::ParenExpr(p) => p
-                .expr()
-                .and_then(|inner| Self::parse_constant_u64_expr(&inner)),
-            ast::Expr::CastExpr(c) => c
-                .expr()
-                .and_then(|inner| Self::parse_constant_u64_expr(&inner)),
-            ast::Expr::Literal(lit) => lit.syntax().text().to_string().trim().parse::<u64>().ok(),
-            _ => None,
-        }
+        Self::resolve_u64_expr(expr)
     }
 
     fn fetch_clause_has_with_ties(fc: &ast::FetchClause) -> bool {
@@ -261,8 +242,7 @@ impl AstVisitor {
         sel.tail_clauses().any(|tail| match tail {
             ast::SelectTailClause::LimitClause(lc) => matches!(
                 lc.limit_value(),
-                Some(ast::LimitValue::Expr(expr))
-                    if !expr.syntax().text().to_string().trim().eq_ignore_ascii_case("null")
+                Some(ast::LimitValue::Expr(expr)) if !Self::expr_is_null_literal(&expr)
             ),
             ast::SelectTailClause::FetchClause(_) => true,
             _ => false,
@@ -301,7 +281,7 @@ impl AstVisitor {
             match tail {
                 ast::SelectTailClause::LimitClause(lc) => {
                     if let Some(ast::LimitValue::Expr(expr)) = lc.limit_value()
-                        && expr.syntax().text().to_string().trim() == "0"
+                        && Self::parse_constant_u64_expr(&expr) == Some(0)
                     {
                         return true;
                     }
@@ -311,7 +291,7 @@ impl AstVisitor {
                         .syntax()
                         .children()
                         .find_map(ast::Expr::cast)
-                        .is_some_and(|e| e.syntax().text().to_string().trim() == "0") =>
+                        .is_some_and(|e| Self::parse_constant_u64_expr(&e) == Some(0)) =>
                 {
                     return true;
                 }
@@ -327,7 +307,7 @@ impl AstVisitor {
             oc.syntax()
                 .children()
                 .find_map(ast::Expr::cast)
-                .is_none_or(|e| e.syntax().text().to_string().trim() != "0")
+                .is_none_or(|e| Self::parse_constant_u64_expr(&e) != Some(0))
         };
         for tail in sel.tail_clauses() {
             if let ast::SelectTailClause::OffsetClause(oc) = tail
@@ -343,17 +323,22 @@ impl AstVisitor {
     /// `SELECT count(*) WHERE false` without a non-empty `GROUP BY`, or `GROUP BY ()` / `ROLLUP` / `CUBE`).
     fn select_may_emit_row_on_empty_input(sel: &ast::Select) -> bool {
         if let Some(gbc) = sel.group_by_clause() {
-            let text_compact = gbc.syntax().text().to_string().replace(' ', "");
-            let has_empty_grouping_set = text_compact.contains("()")
-                || gbc.syntax().descendants_with_tokens().any(|el| {
-                    el.into_token().is_some_and(|t| {
-                        matches!(
-                            t.kind(),
-                            SyntaxKind::ROLLUP_KW | SyntaxKind::CUBE_KW | SyntaxKind::SETS_KW
-                        )
-                    })
-                });
-            return has_empty_grouping_set;
+            fn group_by_has_empty_set(item: &ast::GroupBy) -> bool {
+                match item {
+                    ast::GroupBy::GroupingRollup(_) | ast::GroupBy::GroupingCube(_) => true,
+                    ast::GroupBy::GroupingSets(sets) => {
+                        sets.group_bys().any(|inner| group_by_has_empty_set(&inner))
+                    }
+                    ast::GroupBy::GroupingExpr(ge) => match ge.expr() {
+                        None => true,
+                        Some(ast::Expr::TupleExpr(t)) => t.exprs().next().is_none(),
+                        Some(_) => false,
+                    },
+                }
+            }
+            return gbc
+                .group_by_list()
+                .is_some_and(|list| list.group_bys().any(|item| group_by_has_empty_set(&item)));
         }
         if sel.having_clause().is_some() {
             return true;
@@ -713,27 +698,38 @@ impl AstVisitor {
         }
     }
 
-    /// Returns true when a `WHERE` predicate is a constant `FALSE` (such as `WHERE FALSE` or `WHERE NOT TRUE`).
+    /// Returns true when a `WHERE` predicate is a constant `FALSE` (such as `WHERE FALSE`,
+    /// `WHERE NOT TRUE`, or `WHERE 1 = 0`).
     fn expr_is_const_false(expr: Option<ast::Expr>) -> bool {
         let Some(expr) = expr else {
             return false;
         };
-        match expr {
-            ast::Expr::Literal(lit) => lit
-                .syntax()
-                .first_token()
-                .is_some_and(|t| t.kind() == SyntaxKind::FALSE_KW),
-            ast::Expr::ParenExpr(pe) => Self::expr_is_const_false(pe.expr()),
+        match expr.unparen() {
+            ast::Expr::Literal(lit) => lit.bool_value() == Some(false),
+            ast::Expr::PrefixExpr(pe) if matches!(pe.op(), Some(ast::PrefixOp::Not(_))) => pe
+                .expr()
+                .and_then(|inner| inner.unparen().as_literal())
+                .is_some_and(|lit| lit.bool_value() == Some(true)),
             ast::Expr::BinExpr(be) => {
-                let text = be.syntax().text().to_string().replace(' ', "");
-                text == "1=0" || text == "0=1"
+                if !matches!(be.op(), Some(ast::BinOp::Eq(_))) {
+                    return false;
+                }
+                let (Some(lhs), Some(rhs)) = (be.lhs(), be.rhs()) else {
+                    return false;
+                };
+                match (Self::resolve_i64_expr(&lhs), Self::resolve_i64_expr(&rhs)) {
+                    (Some(a), Some(b)) => a != b,
+                    _ => false,
+                }
             }
             _ => false,
         }
     }
 
     /// Extract data-modifying CTEs (`WITH cte AS (INSERT/UPDATE/DELETE/MERGE ...)`) in execution order.
-    fn extract_with_clause_dml_facts(with_clause: Option<ast::WithClause>) -> Vec<DmlFact> {
+    pub(super) fn extract_with_clause_dml_facts(
+        with_clause: Option<ast::WithClause>,
+    ) -> Vec<DmlFact> {
         let Some(with_clause) = with_clause else {
             return Vec::new();
         };
@@ -1241,6 +1237,7 @@ impl AstVisitor {
             referenced_relations,
             multi_table_scope: false,
             has_returning: insert.returning_clause().is_some(),
+            has_merge_not_matched_by_source: false,
             cte_dml_facts,
         }))
     }
@@ -1355,6 +1352,7 @@ impl AstVisitor {
             referenced_relations,
             multi_table_scope,
             has_returning: update.returning_clause().is_some(),
+            has_merge_not_matched_by_source: false,
             cte_dml_facts,
         }))
     }
@@ -1468,6 +1466,7 @@ impl AstVisitor {
             referenced_relations,
             multi_table_scope,
             has_returning: delete.returning_clause().is_some(),
+            has_merge_not_matched_by_source: false,
             cte_dml_facts,
         }))
     }
@@ -1544,7 +1543,7 @@ impl AstVisitor {
             .map(|t| Self::resolve_identifier_token(t.text()))
             .unwrap_or_else(|| rel_qname.name.resolve());
         let target_binding = AggregateBindingFact {
-            alias: target_alias,
+            alias: target_alias.clone(),
             relation: Some(rel_qname.clone()),
             column_aliases: Vec::new(),
         };
@@ -1567,10 +1566,14 @@ impl AstVisitor {
         };
 
         let mut merge_actions = Vec::new();
+        let mut has_merge_not_matched_by_source = false;
         for when_clause in merge.merge_when_clauses() {
             let action_opt = match &when_clause {
                 ast::MergeWhenClause::MergeWhenMatched(m) => m.merge_action(),
-                ast::MergeWhenClause::MergeWhenNotMatchedSource(ms) => ms.merge_action(),
+                ast::MergeWhenClause::MergeWhenNotMatchedSource(ms) => {
+                    has_merge_not_matched_by_source = true;
+                    ms.merge_action()
+                }
                 ast::MergeWhenClause::MergeWhenNotMatchedTarget(mt) => mt.merge_action(),
             };
             if let Some(action) = action_opt {
@@ -1658,6 +1661,13 @@ impl AstVisitor {
                 Self::extract_merge_using_source_fact(&item, merge.with_clause(), &cte_names)
             });
 
+        let where_expr_ir = merge
+            .using_on_clause()
+            .and_then(|u| u.on_clause())
+            .and_then(|on_c| on_c.expr())
+            .map(ExprVisitor::convert)
+            .map(|ir| ir.normalize_target_qualifier(&target_alias));
+
         Some(StatementFact::Dml(DmlFact {
             kind: DmlKind::Merge,
             target: rel_qname,
@@ -1671,12 +1681,13 @@ impl AstVisitor {
             merge_actions,
             has_where: true,
             where_is_const_false: false,
-            where_expr_ir: None,
+            where_expr_ir,
             has_from_or_using: true,
             predicate_target_columns,
             referenced_relations,
             multi_table_scope: true,
             has_returning: merge.returning_clause().is_some(),
+            has_merge_not_matched_by_source,
             cte_dml_facts,
         }))
     }

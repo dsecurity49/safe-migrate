@@ -52,6 +52,7 @@ impl ParameterMode {
         matches!(self, Self::Out | Self::InOut | Self::Table)
     }
 
+    #[cfg(feature = "sync")]
     pub(crate) fn from_pg(code: &str) -> Option<Self> {
         Some(match code {
             "i" => Self::In,
@@ -147,10 +148,34 @@ impl FunctionState {
             .and_then(|s| s.strip_suffix(')'))
         {
             if inner.is_empty() {
-                Vec::new()
-            } else {
-                inner.split(',').map(|s| s.trim().to_string()).collect()
+                return Vec::new();
             }
+            // Split signature arguments on top-level commas while preserving commas
+            // inside double-quoted type identifiers (e.g. `public."x, y"`).
+            let mut out = Vec::new();
+            let mut start = 0usize;
+            let mut in_quotes = false;
+            let bytes = inner.as_bytes();
+            let mut i = 0usize;
+            while i < bytes.len() {
+                match bytes[i] {
+                    b'"' => {
+                        if in_quotes && i + 1 < bytes.len() && bytes[i + 1] == b'"' {
+                            i += 1;
+                        } else {
+                            in_quotes = !in_quotes;
+                        }
+                    }
+                    b',' if !in_quotes => {
+                        out.push(inner[start..i].trim().to_string());
+                        start = i + 1;
+                    }
+                    _ => {}
+                }
+                i += 1;
+            }
+            out.push(inner[start..].trim().to_string());
+            out
         } else {
             self.arg_types.clone()
         }

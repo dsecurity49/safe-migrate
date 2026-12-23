@@ -33,6 +33,16 @@ impl Rule for CascadingDropRule {
         BASELINE_RELATION_CAPABILITIES
     }
 
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        matches!(
+            mutation,
+            Mutation::DropTable(d) if d.cascade
+        ) || matches!(
+            mutation,
+            Mutation::DropType(d) if d.cascade
+        )
+    }
+
     /// Flags CASCADE on type drops and on table drops that remove baseline
     /// objects or pull FK-dependent tables outside the dropped set.
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
@@ -155,6 +165,21 @@ impl Rule for SizeAwareAddColumnRule {
         BASELINE_STATS_CAPABILITIES
     }
 
+    fn evaluates_when_unresolved(
+        &self,
+        transition: &crate::_internal::rules::TransitionRecord<'_>,
+    ) -> bool {
+        self.is_relevant_to(transition.mutation())
+    }
+
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        matches!(
+            mutation,
+            Mutation::AlterTable(alter)
+                if matches!(alter.action, AlterTableActionMutation::AddColumn { .. })
+        )
+    }
+
     /// Flags `ALTER TABLE ... ADD COLUMN` statements that force a full table rewrite (such as
     /// volatile defaults, `GENERATED ... STORED` columns, or `NOT NULL` without a default on non-empty tables).
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
@@ -231,20 +256,22 @@ impl Rule for SizeAwareAddColumnRule {
                 || (default.is_some() && pg_version < 110000);
 
             if is_not_null_without_default {
-                let (newly_created_empty, rows) = match pre_state.relations.get(&alter.id) {
-                    Some(rel) => (
-                        rel.generation > 0 && rel.estimated_rows == Some(0),
-                        rel.estimated_rows.unwrap_or(config.default_rows),
-                    ),
-                    None => (false, config.default_rows),
-                };
+                let (newly_created_empty, baseline_missing, rows) =
+                    match pre_state.relations.get(&alter.id) {
+                        Some(rel) => (
+                            rel.generation > 0 && rel.estimated_rows == Some(0),
+                            false,
+                            rel.estimated_rows.unwrap_or(config.default_rows),
+                        ),
+                        None => (false, !state.baseline_is_available(), config.default_rows),
+                    };
                 if !newly_created_empty {
                     let tier = if rows > 0 {
                         ViolationTier::Tier1
                     } else {
                         ViolationTier::Tier2
                     };
-                    let reason = if rows > 0 {
+                    let mut reason = if rows > 0 {
                         format!(
                             "Adding NOT NULL column '{}' without a DEFAULT to non-empty table {} fails at runtime and scans the table",
                             name, alter.id
@@ -255,6 +282,9 @@ impl Rule for SizeAwareAddColumnRule {
                             name, alter.id
                         )
                     };
+                    if baseline_missing {
+                        reason.push_str(crate::_internal::rules::UNKNOWN_ROW_COUNT_SUFFIX);
+                    }
                     violations.push(Violation {
                         source_range: None,
                         rule_id: self.id(),
@@ -270,63 +300,71 @@ impl Rule for SizeAwareAddColumnRule {
             }
 
             if requires_rewrite {
-                let (has_wide_columns, is_stale, rows) = match pre_state.relations.get(&alter.id) {
-                    Some(rel) => {
-                        let mut wide = rel.columns.iter().any(|c| {
-                            c.avg_width.unwrap_or(0) >= config.toast_width_threshold_bytes
-                        });
-                        // Only cache-backed relations have meaningful statistics age.
-                        let mut stale =
-                            rel.is_stale() && state.baseline_relation_is_known(&alter.id);
-                        let effective_rows = if rel.partition_type.is_some() {
-                            let descendants = state.local.graph.partition_descendants(&alter.id);
-                            if descendants.is_empty() {
-                                rel.estimated_rows.unwrap_or(config.default_rows)
-                            } else {
-                                let mut leaf_sum = 0u64;
-                                let mut any_known = false;
-                                let mut any_unknown = false;
-                                for child_id in descendants {
-                                    if let Some(child) = pre_state.relations.get(&child_id)
-                                        && child.partition_type.is_none()
-                                    {
-                                        if let Some(r) = child.estimated_rows {
-                                            leaf_sum = leaf_sum.saturating_add(r);
-                                            any_known = true;
-                                        } else {
-                                            any_unknown = true;
-                                        }
-                                        if child.is_stale()
-                                            && state.baseline_relation_is_known(&child_id)
+                let baseline_available = state.baseline_is_available();
+                let (has_wide_columns, is_stale, baseline_missing, rows) =
+                    match pre_state.relations.get(&alter.id) {
+                        Some(rel) => {
+                            let mut wide = rel.columns.iter().any(|c| {
+                                c.avg_width.unwrap_or(0) >= config.toast_width_threshold_bytes
+                            });
+                            // Only cache-backed relations have meaningful statistics age.
+                            let mut stale =
+                                rel.is_stale() && state.baseline_relation_is_known(&alter.id);
+                            let effective_rows = if rel.partition_type.is_some() {
+                                let descendants =
+                                    state.local.graph.partition_descendants(&alter.id);
+                                if descendants.is_empty() {
+                                    rel.estimated_rows.unwrap_or(config.default_rows)
+                                } else {
+                                    let mut leaf_sum = 0u64;
+                                    let mut any_known = false;
+                                    let mut any_unknown = false;
+                                    for child_id in descendants {
+                                        if let Some(child) = pre_state.relations.get(&child_id)
+                                            && child.partition_type.is_none()
                                         {
-                                            stale = true;
-                                        }
-                                        if child.columns.iter().any(|c| {
-                                            c.avg_width.unwrap_or(0)
-                                                >= config.toast_width_threshold_bytes
-                                        }) {
-                                            wide = true;
+                                            if let Some(r) = child.estimated_rows {
+                                                leaf_sum = leaf_sum.saturating_add(r);
+                                                any_known = true;
+                                            } else {
+                                                any_unknown = true;
+                                            }
+                                            if child.is_stale()
+                                                && state.baseline_relation_is_known(&child_id)
+                                            {
+                                                stale = true;
+                                            }
+                                            if child.columns.iter().any(|c| {
+                                                c.avg_width.unwrap_or(0)
+                                                    >= config.toast_width_threshold_bytes
+                                            }) {
+                                                wide = true;
+                                            }
                                         }
                                     }
+                                    if any_unknown {
+                                        leaf_sum.max(config.default_rows)
+                                    } else if any_known {
+                                        leaf_sum
+                                    } else {
+                                        rel.estimated_rows.unwrap_or(config.default_rows)
+                                    }
                                 }
-                                if any_unknown {
-                                    leaf_sum.max(config.default_rows)
-                                } else if any_known {
-                                    leaf_sum
-                                } else {
-                                    rel.estimated_rows.unwrap_or(config.default_rows)
-                                }
-                            }
-                        } else {
-                            rel.estimated_rows.unwrap_or(config.default_rows)
-                        };
-                        (wide, stale, effective_rows)
-                    }
-                    None => {
-                        // Missing relation metadata uses the conservative fallback.
-                        (false, true, config.default_rows)
-                    }
-                };
+                            } else {
+                                rel.estimated_rows.unwrap_or(config.default_rows)
+                            };
+                            (wide, stale, false, effective_rows)
+                        }
+                        None => {
+                            // Missing relation metadata uses the conservative fallback.
+                            (
+                                false,
+                                state.baseline_covers_object(&alter.id),
+                                !baseline_available,
+                                config.default_rows,
+                            )
+                        }
+                    };
 
                 if is_stale {
                     let key = format!("{}_stale_{}", self.id(), alter.id);
@@ -360,7 +398,11 @@ impl Rule for SizeAwareAddColumnRule {
                 if has_wide_columns && tier != ViolationTier::Tier1 {
                     tier = ViolationTier::Tier1;
                 }
-                if (is_volatile && !is_domain_with_check && !is_stale && rows == 0)
+                if (is_volatile
+                    && !is_domain_with_check
+                    && !is_stale
+                    && !baseline_missing
+                    && rows == 0)
                     || (is_serial && !is_volatile && tier == ViolationTier::Tier3)
                 {
                     return violations;
@@ -403,6 +445,8 @@ impl Rule for SizeAwareAddColumnRule {
                 }
                 if is_stale {
                     reason.push_str(" [WARNING: Based on unknown offline statistics]");
+                } else if baseline_missing {
+                    reason.push_str(crate::_internal::rules::UNKNOWN_ROW_COUNT_SUFFIX);
                 }
 
                 violations.push(Violation {
@@ -436,6 +480,17 @@ impl Rule for DropDatabaseRule {
         "DROP DATABASE is an irreversible, high-blast-radius operation that destroys the entire database context."
     }
 
+    fn evaluates_when_unresolved(
+        &self,
+        transition: &crate::_internal::rules::TransitionRecord<'_>,
+    ) -> bool {
+        self.is_relevant_to(transition.mutation())
+    }
+
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        matches!(mutation, Mutation::DropDatabase(_))
+    }
+
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
         let mutation = context.mutation();
         if let Mutation::DropDatabase(d) = mutation {
@@ -467,6 +522,17 @@ impl Rule for DropSchemaCascadeRule {
     }
     fn recipe(&self) -> &'static str {
         "DROP SCHEMA ... CASCADE recursively destroys every object in the schema. Handle dependencies explicitly."
+    }
+
+    fn evaluates_when_unresolved(
+        &self,
+        transition: &crate::_internal::rules::TransitionRecord<'_>,
+    ) -> bool {
+        self.is_relevant_to(transition.mutation())
+    }
+
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        matches!(mutation, Mutation::DropSchema(d) if d.cascade)
     }
 
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
@@ -505,6 +571,17 @@ impl Rule for CreateTableAsSelectRule {
     }
     fn recipe(&self) -> &'static str {
         "CREATE TABLE AS SELECT can be extremely slow and resource-intensive on large datasets. Consider creating the table first and using INSERT INTO ... SELECT in batches."
+    }
+
+    fn evaluates_when_unresolved(
+        &self,
+        transition: &crate::_internal::rules::TransitionRecord<'_>,
+    ) -> bool {
+        self.is_relevant_to(transition.mutation())
+    }
+
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        matches!(mutation, Mutation::CreateTable(c) if c.as_select && !c.with_no_data)
     }
 
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
@@ -571,9 +648,98 @@ impl Rule for ReversibilityRule {
     }
     fn evaluates_when_unresolved(
         &self,
-        _transition: &crate::_internal::rules::TransitionRecord<'_>,
+        transition: &crate::_internal::rules::TransitionRecord<'_>,
     ) -> bool {
-        true
+        match transition.mutation() {
+            Mutation::DropTable(_)
+            | Mutation::Truncate(_)
+            | Mutation::DropView(_)
+            | Mutation::DropMaterializedView(_)
+            | Mutation::DropDatabase(_)
+            | Mutation::Rename(_)
+            | Mutation::RenameType(_)
+            | Mutation::RenameDomain(_)
+            | Mutation::SetReloptions { .. } => true,
+            Mutation::AlterSchema(
+                crate::_internal::analysis::mutations::AlterSchemaMutation::Rename { .. },
+            ) => true,
+            Mutation::AlterFunction(a) => matches!(
+                a.action,
+                crate::_internal::analysis::facts::AlterFunctionAction::Rename { .. }
+            ),
+            Mutation::AlterRole(a) => a.rename_to.is_some(),
+            Mutation::AlterType(a) => matches!(
+                a.action,
+                crate::_internal::analysis::mutations::AlterTypeActionMutation::RenameValue { .. }
+                    | crate::_internal::analysis::mutations::AlterTypeActionMutation::RenameAttribute { .. }
+            ),
+            Mutation::AlterTable(a) => matches!(
+                a.action,
+                AlterTableActionMutation::DropColumn { .. }
+                    | AlterTableActionMutation::RenameColumn { .. }
+                    | AlterTableActionMutation::SetTableOptions { .. }
+                    | AlterTableActionMutation::SetStatistics { .. }
+            ),
+            _ => false,
+        }
+    }
+
+    fn not_evaluated_cause(
+        &self,
+        context: &RuleContext<'_>,
+    ) -> Option<crate::_internal::analysis::evidence::EvidenceCode> {
+        let cause = context.result().unresolved_cause()?;
+        if !context.state().baseline_is_available() {
+            return None;
+        }
+        let pre_state = context.pre_state();
+        let missing_scoped_target = match context.mutation() {
+            Mutation::Rename(r) => !pre_state.relations.contains_key(&r.old_id),
+            Mutation::AlterTable(a)
+                if matches!(a.action, AlterTableActionMutation::RenameColumn { .. }) =>
+            {
+                !pre_state.relations.contains_key(&a.id)
+            }
+            Mutation::AlterType(a)
+                if matches!(
+                    a.action,
+                    crate::_internal::analysis::mutations::AlterTypeActionMutation::RenameValue { .. }
+                        | crate::_internal::analysis::mutations::AlterTypeActionMutation::RenameAttribute { .. }
+                ) =>
+            {
+                !pre_state.types.contains_key(&a.id)
+            }
+            Mutation::DropView(d) => d.ids.iter().any(|id| !pre_state.relations.contains_key(id)),
+            Mutation::DropMaterializedView(d) => {
+                d.ids.iter().any(|id| !pre_state.relations.contains_key(id))
+            }
+            _ => false,
+        };
+        missing_scoped_target.then_some(cause)
+    }
+
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        matches!(
+            mutation,
+            Mutation::DropTable(_)
+                | Mutation::DropView(_)
+                | Mutation::DropMaterializedView(_)
+                | Mutation::DropDatabase(_)
+                | Mutation::DropFunction(_)
+                | Mutation::DropProcedure(_)
+                | Mutation::DropRoutine(_)
+                | Mutation::DropAggregate(_)
+                | Mutation::Truncate(_)
+                | Mutation::Rename(_)
+                | Mutation::RenameType(_)
+                | Mutation::RenameDomain(_)
+                | Mutation::AlterSchema(_)
+                | Mutation::AlterFunction(_)
+                | Mutation::AlterRole(_)
+                | Mutation::AlterType(_)
+                | Mutation::AlterTable(_)
+                | Mutation::SetReloptions { .. }
+        )
     }
 
     /// Flags irreversible data-destroying operations (`DROP TABLE`, `DROP COLUMN`, `TRUNCATE`,
@@ -584,27 +750,7 @@ impl Rule for ReversibilityRule {
         let pre_state = context.pre_state();
         let state = context.state();
         let config = context.config();
-        let skipped_known_drop_column = result.is_unresolved()
-            && matches!(
-                mutation,
-                Mutation::AlterTable(crate::_internal::analysis::mutations::AlterTable {
-                    id: _,
-                    action: AlterTableActionMutation::DropColumn { .. },
-                    ..
-                })
-            )
-            && matches!(
-                mutation,
-                Mutation::AlterTable(alter)
-                    if pre_state.relations.get(&alter.id).is_some_and(|relation| {
-                        matches!(
-                            &alter.action,
-                            AlterTableActionMutation::DropColumn { name, .. }
-                                if relation.has_column(name)
-                        )
-                    })
-            );
-        if *result != MutationResult::Applied && !skipped_known_drop_column {
+        if *result != MutationResult::Applied && !result.is_unresolved() {
             return vec![];
         }
 
@@ -685,6 +831,27 @@ impl Rule for ReversibilityRule {
             if matches!(mutation, Mutation::DropDatabase(_)) {
                 return violations;
             }
+            let created_in_current_tx = |id: &crate::_internal::ast::identifiers::ObjectId| {
+                state.in_transaction()
+                    && pre_state
+                        .relations
+                        .get(id)
+                        .is_some_and(|rel| rel.created_at_tx_depth > 0)
+            };
+            let all_targets_created_in_current_tx = match mutation {
+                Mutation::AlterTable(a) => created_in_current_tx(&a.id),
+                Mutation::DropTable(d) => {
+                    !d.ids.is_empty() && d.ids.iter().all(created_in_current_tx)
+                }
+                Mutation::Truncate(truncate) => {
+                    let affected = state.truncate_affected_relations(truncate);
+                    !affected.is_empty() && affected.iter().all(created_in_current_tx)
+                }
+                _ => false,
+            };
+            if all_targets_created_in_current_tx {
+                return violations;
+            }
             let mut rows = if let Mutation::AlterTable(a) = mutation {
                 pre_state
                     .relations
@@ -698,13 +865,13 @@ impl Rule for ReversibilityRule {
                     .max()
                     .unwrap_or(config.default_rows)
             } else if let Mutation::Truncate(truncate) = mutation {
-                truncate
-                    .targets
+                state
+                    .truncate_affected_relations(truncate)
                     .iter()
-                    .filter_map(|target| {
+                    .filter_map(|id| {
                         pre_state
                             .relations
-                            .get(&target.id)
+                            .get(id)
                             .and_then(|relation| relation.estimated_rows)
                     })
                     .max()
@@ -755,32 +922,50 @@ impl Rule for ReversibilityRule {
                 _ => (ObjectKind::Table, "unknown".to_string()),
             };
 
+            let target_known = match mutation {
+                Mutation::AlterTable(a) => pre_state.relations.contains_key(&a.id),
+                Mutation::DropTable(d) => {
+                    d.ids.iter().any(|id| pre_state.relations.contains_key(id))
+                }
+                Mutation::Truncate(truncate) => truncate
+                    .targets
+                    .iter()
+                    .any(|t| pre_state.relations.contains_key(&t.id)),
+                _ => false,
+            };
+            let mut reason = "Irreversible data-destructive operation detected".to_string();
+            if !target_known && !state.baseline_is_available() {
+                reason.push_str(crate::_internal::rules::UNKNOWN_ROW_COUNT_SUFFIX);
+            }
+
             violations.push(Violation {
                 source_range: None,
                 rule_id: self.id(),
                 object_kind,
                 object_name,
                 tier,
-                reason: "Irreversible data-destructive operation detected".to_string(),
+                reason,
                 recipe: self.recipe(),
                 dedup_key: None,
                 sql: None,
             });
         }
 
-        if *result == MutationResult::Applied {
+        if *result == MutationResult::Applied || result.is_unresolved() {
             match mutation {
                 Mutation::Rename(r) => {
-                    if let Some(rel) = pre_state.relations.get(&r.old_id)
-                        && rel.generation == 0
-                    {
-                        let object_kind = match rel.kind {
-                            crate::_internal::model::relation::RelationKind::View => {
+                    let known_rel = pre_state.relations.get(&r.old_id);
+                    let is_preexisting = known_rel
+                        .map(|rel| rel.generation == 0)
+                        .unwrap_or(!state.baseline_is_available());
+                    if is_preexisting {
+                        let object_kind = match known_rel.map(|rel| &rel.kind) {
+                            Some(crate::_internal::model::relation::RelationKind::View) => {
                                 ObjectKind::View
                             }
-                            crate::_internal::model::relation::RelationKind::MaterializedView => {
-                                ObjectKind::MaterializedView
-                            }
+                            Some(
+                                crate::_internal::model::relation::RelationKind::MaterializedView,
+                            ) => ObjectKind::MaterializedView,
                             _ => ObjectKind::Table,
                         };
                         violations.push(Violation {
@@ -801,10 +986,13 @@ impl Rule for ReversibilityRule {
                 }
                 Mutation::AlterTable(a) => match &a.action {
                     AlterTableActionMutation::RenameColumn { from, to } => {
-                        if let Some(rel) = pre_state.relations.get(&a.id)
-                            && rel.generation == 0
-                            && !rel.migration_added_columns.contains(from)
-                        {
+                        let is_preexisting = match pre_state.relations.get(&a.id) {
+                            Some(rel) => {
+                                rel.generation == 0 && !rel.migration_added_columns.contains(from)
+                            }
+                            None => !state.baseline_is_available(),
+                        };
+                        if is_preexisting {
                             violations.push(Violation {
                                 source_range: None,
                                 rule_id: "backwards-incompatible-rename",
@@ -1076,9 +1264,12 @@ impl Rule for ReversibilityRule {
                         new_name: to,
                         ..
                     } => {
-                        if let Some(ty) = pre_state.types.get(&a.id)
-                            && ty.generation == 0
-                        {
+                        let is_preexisting = pre_state
+                            .types
+                            .get(&a.id)
+                            .map(|ty| ty.generation == 0)
+                            .unwrap_or(!state.baseline_is_available());
+                        if is_preexisting {
                             violations.push(Violation {
                                 source_range: None,
                                 rule_id: "backwards-incompatible-rename",
@@ -1099,9 +1290,12 @@ impl Rule for ReversibilityRule {
                 },
                 Mutation::DropView(d) => {
                     for id in &d.ids {
-                        if let Some(rel) = pre_state.relations.get(id)
-                            && rel.generation == 0
-                        {
+                        let is_preexisting = pre_state
+                            .relations
+                            .get(id)
+                            .map(|rel| rel.generation == 0)
+                            .unwrap_or(!state.baseline_is_available());
+                        if is_preexisting {
                             violations.push(Violation {
                                 source_range: None,
                                 rule_id: "destructive-object-drop",
@@ -1121,16 +1315,16 @@ impl Rule for ReversibilityRule {
                 }
                 Mutation::DropMaterializedView(d) => {
                     for id in &d.ids {
-                        if let Some(rel) = pre_state.relations.get(id)
-                            && rel.generation == 0
-                        {
-                            let object_kind = if matches!(
-                                rel.kind,
-                                crate::_internal::model::relation::RelationKind::MaterializedView
-                            ) {
-                                ObjectKind::MaterializedView
-                            } else {
-                                ObjectKind::View
+                        let known_rel = pre_state.relations.get(id);
+                        let is_preexisting = known_rel
+                            .map(|rel| rel.generation == 0)
+                            .unwrap_or(!state.baseline_is_available());
+                        if is_preexisting {
+                            let object_kind = match known_rel.map(|rel| &rel.kind) {
+                                Some(crate::_internal::model::relation::RelationKind::View) => {
+                                    ObjectKind::View
+                                }
+                                _ => ObjectKind::MaterializedView,
                             };
                             violations.push(Violation {
                                 source_range: None,
@@ -1242,6 +1436,35 @@ impl Rule for GeneralCascadeRule {
     }
     fn recipe(&self) -> &'static str {
         "Using CASCADE on DROP operations can silently delete dependent objects. Explicitly drop dependencies to avoid accidental data loss."
+    }
+
+    fn evaluates_when_unresolved(
+        &self,
+        transition: &crate::_internal::rules::TransitionRecord<'_>,
+    ) -> bool {
+        self.is_relevant_to(transition.mutation())
+    }
+
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        match mutation {
+            Mutation::DropView(d) => d.cascade,
+            Mutation::DropMaterializedView(d) => d.cascade,
+            Mutation::DropSequence(d) => d.cascade,
+            Mutation::DropDomain(d) => d.cascade,
+            Mutation::DropFunction(d) => d.cascade,
+            Mutation::DropProcedure(d) => d.cascade,
+            Mutation::DropRoutine(d) => d.cascade,
+            Mutation::DropAggregate(d) => d.cascade,
+            Mutation::DropCast(d) => d.cascade,
+            Mutation::DropExtension(d) => d.cascade,
+            Mutation::DropPublication(d) => d.cascade,
+            Mutation::AlterType(a) => matches!(
+                a.action,
+                AlterTypeActionMutation::DropAttribute { cascade: true, .. }
+                    | AlterTypeActionMutation::AlterAttributeType { cascade: true, .. }
+            ),
+            _ => false,
+        }
     }
 
     /// Flags CASCADE on drops of objects that can silently remove dependents.
@@ -1526,6 +1749,14 @@ impl Rule for TypeChangeRewriteRule {
         true
     }
 
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        matches!(
+            mutation,
+            Mutation::AlterTable(alter)
+                if matches!(alter.action, AlterTableActionMutation::SetType { .. })
+        ) || matches!(mutation, Mutation::AlterType(_))
+    }
+
     /// Flags `ALTER TABLE ... ALTER COLUMN ... TYPE` changes that are not binary-coercible in PostgreSQL
     /// and therefore require a full table and index rewrite under `ACCESS EXCLUSIVE` lock.
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
@@ -1660,6 +1891,13 @@ impl Rule for TypeChangeRewriteRule {
                 } else {
                     ViolationTier::Tier3
                 };
+                let unknown_row_count =
+                    !state.baseline_is_available() && !pre_state.relations.contains_key(&alter.id);
+                let suffix = if unknown_row_count {
+                    crate::_internal::rules::UNKNOWN_ROW_COUNT_SUFFIX
+                } else {
+                    ""
+                };
 
                 if collation_index_rebuild_only {
                     violations.push(Violation {
@@ -1669,40 +1907,38 @@ impl Rule for TypeChangeRewriteRule {
                         object_name: alter.id.column_name(column),
                         tier,
                         reason: format!(
-                            "Changing column {}.{} collation rebuilds dependent indexes under ACCESS EXCLUSIVE lock (no table heap rewrite)",
-                            alter.id, column
+                            "Changing column {}.{} collation rebuilds dependent indexes under ACCESS EXCLUSIVE lock (no table heap rewrite){}",
+                            alter.id, column, suffix
                         ),
                         recipe: "Rebuilding indexes due to a collation change acquires ACCESS EXCLUSIVE lock on the table. Consider adding a new column with the target collation, backfilling, building a CONCURRENTLY index, and swapping columns.",
                         dedup_key: None,
                         sql: None,
                     });
                 } else if is_type_change_lossy(&old_type_str, ty, state.builtin_types()) {
-                    violations.push(Violation { source_range: None,
+                    violations.push(Violation {
+                        source_range: None,
                         rule_id: self.id(),
-
                         object_kind: ObjectKind::Table,
                         object_name: alter.id.column_name(column),
                         tier,
                         reason: format!(
-                            "Changing column {}.{} type from {} to {} truncates data (lossy narrowing)",
-                            alter.id, column, old_type_str, ty
+                            "Changing column {}.{} type from {} to {} truncates data (lossy narrowing){}",
+                            alter.id, column, old_type_str, ty, suffix
                         ),
                         recipe: "Narrowing a data type may cause data truncation. Consider adding a new column, backfilling, and then dropping the old one.",
                         dedup_key: None,
-                                    sql: None,
-
+                        sql: None,
                     });
                 } else {
                     violations.push(Violation {
                         source_range: None,
                         rule_id: self.id(),
-
                         object_kind: ObjectKind::Table,
                         object_name: alter.id.column_name(column),
                         tier,
                         reason: format!(
-                            "Changing column {}.{} type from {} to {} causes a table rewrite",
-                            alter.id, column, old_type_str, ty
+                            "Changing column {}.{} type from {} to {} causes a table rewrite{}",
+                            alter.id, column, old_type_str, ty, suffix
                         ),
                         recipe: self.recipe(),
                         dedup_key: None,

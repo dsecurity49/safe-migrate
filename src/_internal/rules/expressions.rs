@@ -18,6 +18,30 @@ impl Rule for VolatileDefaultRule {
         "Using volatile functions such as random() or gen_random_uuid() as defaults can cause unexpected behavior in logical replication or caching."
     }
 
+    fn evaluates_when_unresolved(
+        &self,
+        transition: &crate::_internal::rules::TransitionRecord<'_>,
+    ) -> bool {
+        self.is_relevant_to(transition.mutation())
+    }
+
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        match mutation {
+            Mutation::CreateTable(c) => c.columns.iter().any(|col| col.default.is_some()),
+            Mutation::AlterTable(alter) => matches!(
+                &alter.action,
+                crate::_internal::analysis::mutations::AlterTableActionMutation::AddColumn {
+                    default: Some(_),
+                    ..
+                } | crate::_internal::analysis::mutations::AlterTableActionMutation::SetDefault {
+                    default: Some(_),
+                    ..
+                }
+            ),
+            _ => false,
+        }
+    }
+
     /// Inspects `CREATE TABLE` and `ALTER TABLE ... ADD COLUMN / SET DEFAULT` expressions for volatile functions.
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
         // The statement was skipped, so no default was created.

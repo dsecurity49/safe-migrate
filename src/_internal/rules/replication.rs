@@ -1,4 +1,4 @@
-//! Logical replication and CDC safety rules (Batch 8):
+//! Logical replication and CDC safety rules:
 //! - `publication-missing-replica-identity`
 //! - `ban-replica-identity-downgrade`
 //! - `replicated-table-breaking-ddl`
@@ -518,6 +518,41 @@ impl Rule for PublicationMissingReplicaIdentityRule {
         BASELINE_RELATION_CAPABILITIES
     }
 
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        match mutation {
+            Mutation::CreatePublication(_) | Mutation::AlterPublication(_) => true,
+            Mutation::CreateTable(ct) => ct.persistence
+                == crate::_internal::analysis::mutations::PersistenceMutation::Permanent
+                && ct.partition_by.is_none()
+                && !ct.table_constraints.iter().any(|c| {
+                    matches!(
+                        c,
+                        crate::_internal::analysis::facts::TableConstraintFact::PrimaryKey { .. }
+                    )
+                })
+                && !ct.columns.iter().any(|c| c.is_primary_key),
+            Mutation::Dml(dml) => {
+                dml.kind == DmlKind::Update
+                    || dml.kind == DmlKind::Delete
+                    || dml.on_conflict.as_ref().is_some_and(|oc| {
+                        matches!(oc.action, DmlConflictActionFact::DoUpdate { .. })
+                    })
+                    || dml.merge_actions.iter().any(|a| {
+                        matches!(
+                            a,
+                            DmlMergeActionFact::Update { .. } | DmlMergeActionFact::Delete
+                        )
+                    })
+            }
+            Mutation::AlterTable(alter) => matches!(
+                alter.action,
+                AlterTableActionMutation::AttachPartition { .. }
+                    | AlterTableActionMutation::SetPersistence { .. }
+            ),
+            _ => false,
+        }
+    }
+
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
         let pre = context.pre_state();
         let state = context.state();
@@ -785,6 +820,20 @@ impl Rule for BanReplicaIdentityDowngradeRule {
 
     fn required_capabilities(&self) -> &'static [RuleCapability] {
         BASELINE_RELATION_CAPABILITIES
+    }
+
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        matches!(mutation, Mutation::DropIndex(_))
+            || matches!(
+                mutation,
+                Mutation::AlterTable(alter)
+                    if matches!(
+                        alter.action,
+                        AlterTableActionMutation::SetReplicaIdentity { .. }
+                            | AlterTableActionMutation::DropConstraint { .. }
+                            | AlterTableActionMutation::DropColumn { .. }
+                    )
+            )
     }
 
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
@@ -1175,6 +1224,28 @@ impl Rule for ReplicatedTableBreakingDdlRule {
 
     fn required_capabilities(&self) -> &'static [RuleCapability] {
         BASELINE_RELATION_CAPABILITIES
+    }
+
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        matches!(
+            mutation,
+            Mutation::DropTable(_)
+                | Mutation::Truncate(_)
+                | Mutation::Rename(_)
+                | Mutation::AlterPublication(_)
+        ) || matches!(
+            mutation,
+            Mutation::AlterTable(alter)
+                if matches!(
+                    alter.action,
+                    AlterTableActionMutation::AddColumn { .. }
+                        | AlterTableActionMutation::DropColumn { .. }
+                        | AlterTableActionMutation::RenameColumn { .. }
+                        | AlterTableActionMutation::SetType { .. }
+                        | AlterTableActionMutation::AttachPartition { .. }
+                        | AlterTableActionMutation::DetachPartition { .. }
+                )
+        )
     }
 
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
@@ -1932,6 +2003,19 @@ impl Rule for PublicationRowFilterEvictionRule {
         None
     }
 
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        matches!(
+            mutation,
+            Mutation::AlterTable(alter)
+                if matches!(
+                    alter.action,
+                    AlterTableActionMutation::DropColumn { .. }
+                        | AlterTableActionMutation::RenameColumn { .. }
+                        | AlterTableActionMutation::SetType { .. }
+                )
+        )
+    }
+
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
         let state = context.state();
         if state.pg_version().conservative_num() < 150_000 {
@@ -2260,6 +2344,22 @@ impl Rule for ReplicaIdentityColumnMismatchRule {
         BASELINE_RELATION_CAPABILITIES
     }
 
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        matches!(
+            mutation,
+            Mutation::CreatePublication(_) | Mutation::AlterPublication(_)
+        ) || matches!(
+            mutation,
+            Mutation::AlterTable(alter)
+                if matches!(
+                    alter.action,
+                    AlterTableActionMutation::SetReplicaIdentity { .. }
+                        | AlterTableActionMutation::AddPrimaryKeyConstraint { .. }
+                        | AlterTableActionMutation::DropConstraint { .. }
+                )
+        )
+    }
+
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
         let state = context.state();
         if state.pg_version().conservative_num() < 150_000 {
@@ -2467,6 +2567,48 @@ impl Rule for UnboundedReplicaIdentityFullRule {
         BASELINE_STATS_CAPABILITIES
     }
 
+    fn evaluates_when_unresolved(
+        &self,
+        transition: &crate::_internal::rules::TransitionRecord<'_>,
+    ) -> bool {
+        self.is_relevant_to(transition.mutation())
+    }
+
+    fn not_evaluated_cause(
+        &self,
+        context: &RuleContext<'_>,
+    ) -> Option<crate::_internal::analysis::evidence::EvidenceCode> {
+        let cause = context.result().unresolved_cause()?;
+        if !context.state().baseline_is_available() {
+            return None;
+        }
+        if let Mutation::AlterTable(alter) = context.mutation()
+            && matches!(
+                alter.action,
+                AlterTableActionMutation::SetReplicaIdentity {
+                    option: ReplicaIdentityMutation::Full,
+                }
+            )
+            && !context.pre_state().relations.contains_key(&alter.id)
+        {
+            return Some(cause);
+        }
+        None
+    }
+
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        matches!(
+            mutation,
+            Mutation::AlterTable(alter)
+                if matches!(
+                    alter.action,
+                    AlterTableActionMutation::SetReplicaIdentity {
+                        option: ReplicaIdentityMutation::Full,
+                    }
+                )
+        )
+    }
+
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
         let Mutation::AlterTable(alter) = context.mutation() else {
             return Vec::new();
@@ -2478,7 +2620,34 @@ impl Rule for UnboundedReplicaIdentityFullRule {
             return Vec::new();
         };
         let Some(rel) = context.pre_state().relations.get(&alter.id) else {
-            return Vec::new();
+            if context.state().baseline_is_available() || alter.id.schema == "pg_temp" {
+                return Vec::new();
+            }
+            let t1 = context.config().rule_tier1_threshold(Self::ID);
+            let t2 = context.config().rule_tier2_threshold(Self::ID);
+            let rows_for_tier = context.config().default_rows;
+            let tier = if rows_for_tier >= t1 {
+                ViolationTier::Tier1
+            } else if rows_for_tier >= t2 {
+                ViolationTier::Tier2
+            } else {
+                ViolationTier::Tier3
+            };
+            return vec![Violation {
+                source_range: None,
+                rule_id: Self::ID,
+                object_kind: ObjectKind::Table,
+                object_name: alter.id.to_string(),
+                tier,
+                reason: format!(
+                    "Setting REPLICA IDENTITY FULL on table '{}' logs entire before-images to WAL (amplifying WAL volume, especially with wide/TOASTed columns) and can force sequential scans on logical replication subscribers.{}",
+                    alter.id,
+                    crate::_internal::rules::UNKNOWN_ROW_COUNT_SUFFIX
+                ),
+                recipe: Self::RECIPE,
+                dedup_key: None,
+                sql: None,
+            }];
         };
         if !is_replicated_table_candidate(rel) {
             return Vec::new();
@@ -2587,6 +2756,15 @@ impl Rule for ConcurrentSubscriptionInTransactionRule {
 
     fn required_capabilities(&self) -> &'static [RuleCapability] {
         TRANSACTION_CAPABILITIES
+    }
+
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        matches!(
+            mutation,
+            Mutation::CreateSubscription(_)
+                | Mutation::AlterSubscription(_)
+                | Mutation::DropSubscription(_)
+        )
     }
 
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
@@ -2753,6 +2931,10 @@ impl Rule for SubscriptionUncoordinatedTeardownRule {
             return Some(EvidenceCode::CatalogCoverageIncomplete);
         }
         None
+    }
+
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        matches!(mutation, Mutation::DropPublication(_))
     }
 
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
@@ -2953,6 +3135,41 @@ impl Rule for UnreplicatedSequenceWarningRule {
 
     fn required_capabilities(&self) -> &'static [RuleCapability] {
         BASELINE_RELATION_CAPABILITIES
+    }
+
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        fn is_serial_type(ty: Option<&str>) -> bool {
+            ty.is_some_and(|t| {
+                matches!(
+                    t.trim().to_ascii_lowercase().as_str(),
+                    "serial" | "serial4" | "bigserial" | "serial8" | "smallserial" | "serial2"
+                )
+            })
+        }
+        match mutation {
+            Mutation::CreatePublication(_)
+            | Mutation::AlterPublication(_)
+            | Mutation::AlterSequence(_) => true,
+            Mutation::CreateSequence(cs) => cs.owned_by.is_some(),
+            Mutation::CreateTable(ct) => {
+                ct.persistence
+                    == crate::_internal::analysis::mutations::PersistenceMutation::Permanent
+                    && ct
+                        .columns
+                        .iter()
+                        .any(|c| c.identity_sequence.is_some() || is_serial_type(c.ty.as_deref()))
+            }
+            Mutation::AlterTable(alter) => match &alter.action {
+                AlterTableActionMutation::AddColumn {
+                    ty,
+                    identity_sequence,
+                    ..
+                } => identity_sequence.is_some() || is_serial_type(ty.as_deref()),
+                AlterTableActionMutation::AddIdentity { .. } => true,
+                _ => false,
+            },
+            _ => false,
+        }
     }
 
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {

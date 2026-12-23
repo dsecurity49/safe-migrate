@@ -2061,3 +2061,172 @@ fn create_alter_drop_statistics_and_analyze_update_relation_state() {
     };
     assert!(rel_after.extended_statistics.is_empty());
 }
+
+#[test]
+fn generated_column_rejects_system_user_as_non_immutable_but_allows_quoted_column() {
+    let engine = setup_engine();
+    let mut state = setup_state();
+    let bad = "
+        CREATE TABLE t_sysuser (
+            id int,
+            who text GENERATED ALWAYS AS (system_user) STORED
+        );
+    ";
+    let v = engine.analyze(bad, &mut state).unwrap();
+    assert!(
+        v.iter().any(|x| x.rule_id == "chain-conflict"),
+        "unquoted SYSTEM_USER in GENERATED STORED column must conflict as non-immutable, got: {v:#?}"
+    );
+
+    let mut state_ok = setup_state();
+    let ok = r#"
+        CREATE TABLE t_sysuser_col (
+            "system_user" text,
+            copy_val text GENERATED ALWAYS AS ("system_user") STORED
+        );
+    "#;
+    let v_ok = engine.analyze(ok, &mut state_ok).unwrap();
+    assert!(
+        !v_ok.iter().any(|x| x.rule_id == "chain-conflict"),
+        "quoted \"system_user\" column ref must be allowed in GENERATED STORED, got: {v_ok:#?}"
+    );
+}
+
+#[test]
+fn drop_then_create_table_if_not_exists_creates_fresh_table() {
+    let engine = setup_engine();
+    let mut state = setup_state();
+    let sql = "
+        CREATE TABLE t_recreate (old_col int);
+        DROP TABLE t_recreate;
+        CREATE TABLE IF NOT EXISTS t_recreate (new_col text);
+        ALTER TABLE t_recreate ALTER COLUMN new_col SET NOT NULL;
+    ";
+    let v = engine.analyze(sql, &mut state).unwrap();
+    assert!(
+        !v.iter().any(|x| x.rule_id == "chain-conflict"),
+        "DROP followed by CREATE TABLE IF NOT EXISTS must create new_col cleanly, got: {v:#?}"
+    );
+}
+
+#[test]
+fn truncate_cascade_does_not_pull_traditional_inherits_child_of_fk_target() {
+    let engine = setup_engine();
+    let mut state = setup_state();
+    let sql = "
+        CREATE TABLE a (id int PRIMARY KEY);
+        CREATE TABLE b (id int PRIMARY KEY, a_id int REFERENCES a(id));
+        CREATE TABLE c (extra text) INHERITS (b);
+        TRUNCATE a CASCADE;
+    ";
+    let v = engine.analyze(sql, &mut state).unwrap();
+    assert!(
+        !v.iter().any(|x| x.rule_id == "chain-conflict"),
+        "TRUNCATE a CASCADE with unrelated INHERITS child c must succeed, got: {v:#?}"
+    );
+    let lock_finding = v
+        .iter()
+        .find(|x| x.rule_id == "lock-risk" && x.sql.as_deref() == Some("TRUNCATE a CASCADE;"))
+        .expect("expected lock-risk finding for TRUNCATE a CASCADE");
+    assert!(
+        !lock_finding.reason.contains("public.c"),
+        "TRUNCATE a CASCADE must not report traditional INHERITS child c: {}",
+        lock_finding.reason
+    );
+}
+
+#[test]
+fn double_quoted_u_ampersand_identifier_is_not_unicode_decoded() {
+    let engine = setup_engine();
+    let mut state = setup_state();
+    let sql = r#"
+        CREATE TABLE "U&""x""" (id int);
+        ALTER TABLE "U&""x""" ADD COLUMN name text;
+        CREATE TABLE U&"a\0062" (id int);
+        ALTER TABLE "ab" ADD COLUMN ok bool;
+    "#;
+    let v = engine.analyze(sql, &mut state).unwrap();
+    assert!(
+        !v.iter().any(|x| x.rule_id == "chain-conflict"),
+        "quoted U&\"x\" and U&\"a\\0062\" must resolve distinctly without double-decoding, got: {v:#?}"
+    );
+    assert!(
+        state.local.relations.contains_key(
+            &safe_migrate::_internal::ast::identifiers::ObjectId::new("public", "U&\"x\"")
+        ),
+        "literal identifier U&\"x\" must exist in state"
+    );
+    assert!(
+        state.local.relations.contains_key(
+            &safe_migrate::_internal::ast::identifiers::ObjectId::new("public", "ab")
+        ),
+        "unicode-decoded identifier ab must exist in state"
+    );
+}
+
+#[test]
+fn quoted_immutable_system_user_function_allowed_in_generated_column() {
+    let engine = setup_engine();
+    let mut state = setup_state();
+    let ok = r#"
+        CREATE FUNCTION "system_user"() RETURNS text LANGUAGE sql IMMUTABLE AS $$ SELECT 'ok' $$;
+        CREATE TABLE t_quoted_su_ok (
+            id int,
+            v text GENERATED ALWAYS AS ("system_user"()) STORED
+        );
+    "#;
+    let v_ok = engine.analyze(ok, &mut state).unwrap();
+    assert!(
+        !v_ok.iter().any(|x| x.rule_id == "chain-conflict"),
+        "quoted IMMUTABLE \"system_user\"() must be allowed in GENERATED STORED, got: {v_ok:#?}"
+    );
+
+    let bad_volatile = r#"
+        CREATE FUNCTION "system_user"(int) RETURNS text LANGUAGE sql VOLATILE AS $$ SELECT 'no' $$;
+        CREATE TABLE t_quoted_su_bad (
+            id int,
+            v text GENERATED ALWAYS AS ("system_user"(id)) STORED
+        );
+    "#;
+    let v_vol = engine.analyze(bad_volatile, &mut state).unwrap();
+    assert!(
+        v_vol
+            .iter()
+            .any(|x| x.rule_id == "chain-conflict" && x.reason.contains("immutable")),
+        "quoted VOLATILE \"system_user\"(int) must still conflict in GENERATED STORED, got: {v_vol:#?}"
+    );
+
+    let bad_builtin = r#"
+        CREATE TABLE t_unquoted_su (
+            id int,
+            v text GENERATED ALWAYS AS (SYSTEM_USER) STORED
+        );
+    "#;
+    let v_bi = engine.analyze(bad_builtin, &mut state).unwrap();
+    assert!(
+        v_bi.iter()
+            .any(|x| x.rule_id == "chain-conflict" && x.reason.contains("immutable")),
+        "unquoted SYSTEM_USER must still conflict in GENERATED STORED, got: {v_bi:#?}"
+    );
+
+    let bad_quoted_builtins = r#"
+        CREATE TABLE t_quoted_now (
+            id int,
+            ts timestamptz GENERATED ALWAYS AS ("now"()) STORED
+        );
+        CREATE TABLE t_quoted_random (
+            id int,
+            r double precision GENERATED ALWAYS AS ("random"()) STORED
+        );
+    "#;
+    let v_qb = engine.analyze(bad_quoted_builtins, &mut state).unwrap();
+    let qb_conflicts: Vec<_> = v_qb
+        .iter()
+        .filter(|x| x.rule_id == "chain-conflict" && x.reason.contains("immutable"))
+        .collect();
+    assert_eq!(
+        qb_conflicts.len(),
+        2,
+        "quoted \"now\"() and \"random\"() must still conflict in GENERATED STORED, got: {v_qb:#?}"
+    );
+}

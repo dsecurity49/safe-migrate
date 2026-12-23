@@ -597,7 +597,62 @@ fn parse_typed_bound(bound: &str) -> Option<TypedBound> {
     }
 }
 
+fn classify_partition_key_numeric(ty: &str) -> Option<bool> {
+    let without_mod = ty.split('(').next().unwrap_or(ty).trim();
+    let (schema_opt, name_part) = match without_mod.rsplit_once('.') {
+        Some((s, n)) => (Some(s.trim().trim_matches('"')), n.trim().trim_matches('"')),
+        None => (None, without_mod.trim_matches('"')),
+    };
+    if let Some(schema) = schema_opt
+        && !schema.eq_ignore_ascii_case("pg_catalog")
+    {
+        return None;
+    }
+    let base = name_part.to_ascii_lowercase();
+    match base.as_str() {
+        "smallint" | "int2" | "integer" | "int" | "int4" | "bigint" | "int8" | "numeric"
+        | "decimal" | "real" | "float4" | "double precision" | "float8" => Some(true),
+        "text"
+        | "varchar"
+        | "character varying"
+        | "char"
+        | "character"
+        | "bpchar"
+        | "name"
+        | "bytea"
+        | "uuid"
+        | "date"
+        | "time"
+        | "timetz"
+        | "time without time zone"
+        | "time with time zone"
+        | "timestamp"
+        | "timestamptz"
+        | "timestamp without time zone"
+        | "timestamp with time zone"
+        | "bool"
+        | "boolean"
+        | "inet"
+        | "cidr"
+        | "macaddr"
+        | "macaddr8"
+        | "bit"
+        | "varbit"
+        | "bit varying" => Some(false),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
 fn compare_bound_datum(a: &BoundDatum, b: &BoundDatum) -> Option<std::cmp::Ordering> {
+    compare_bound_datum_typed(a, b, None)
+}
+
+fn compare_bound_datum_typed(
+    a: &BoundDatum,
+    b: &BoundDatum,
+    key_type: Option<&str>,
+) -> Option<std::cmp::Ordering> {
     use std::cmp::Ordering;
     match (&a.kind, &b.kind) {
         (DatumKind::UnboundedMin, DatumKind::UnboundedMin) => Some(Ordering::Equal),
@@ -609,31 +664,223 @@ fn compare_bound_datum(a: &BoundDatum, b: &BoundDatum) -> Option<std::cmp::Order
         (DatumKind::Null, DatumKind::Null) => Some(Ordering::Equal),
         (DatumKind::Null, _) | (_, DatumKind::Null) => None,
         (DatumKind::Const, DatumKind::Const) => {
-            let strip_cast = |s: &str| -> String {
-                let s = s.trim();
-                let s = s.split("::").next().unwrap_or(s).trim();
-                s.trim_matches('\'').to_string()
-            };
-            let sa = strip_cast(&a.text);
-            let sb = strip_cast(&b.text);
-            if let (Ok(na), Ok(nb)) = (sa.parse::<i128>(), sb.parse::<i128>()) {
-                return Some(na.cmp(&nb));
+            enum DecodedBound {
+                Int(i128),
+                Text(String),
             }
-            if let (Ok(fa), Ok(fb)) = (sa.parse::<f64>(), sb.parse::<f64>()) {
-                return fa.partial_cmp(&fb);
+            fn decode_literal(expr: &squawk_syntax::ast::Expr) -> Option<DecodedBound> {
+                use squawk_syntax::ast::AstNode;
+                match expr {
+                    squawk_syntax::ast::Expr::Literal(lit) => {
+                        if let Some(v) = lit.integer_value_u64() {
+                            return Some(DecodedBound::Int(i128::from(v)));
+                        }
+                        if lit.is_string()
+                            && let Some(text) = lit.string_value()
+                        {
+                            return Some(DecodedBound::Text(text));
+                        }
+                        let text = lit.syntax().text().to_string();
+                        let trimmed = text.trim();
+                        if trimmed.parse::<f64>().is_ok() {
+                            return Some(DecodedBound::Text(trimmed.to_string()));
+                        }
+                        None
+                    }
+                    squawk_syntax::ast::Expr::PrefixExpr(pe) => {
+                        let inner = pe.expr()?.unparen();
+                        let squawk_syntax::ast::Expr::Literal(lit) = inner else {
+                            return None;
+                        };
+                        if let Some(v) = lit.integer_value_u64() {
+                            return match pe.op() {
+                                Some(squawk_syntax::ast::PrefixOp::Minus(_)) => {
+                                    Some(DecodedBound::Int(-i128::from(v)))
+                                }
+                                Some(squawk_syntax::ast::PrefixOp::Plus(_)) => {
+                                    Some(DecodedBound::Int(i128::from(v)))
+                                }
+                                _ => None,
+                            };
+                        }
+                        let raw_num = lit.syntax().text().to_string();
+                        let trimmed = raw_num.trim();
+                        if trimmed.parse::<f64>().is_ok() {
+                            return match pe.op() {
+                                Some(squawk_syntax::ast::PrefixOp::Minus(_)) => {
+                                    Some(DecodedBound::Text(format!("-{trimmed}")))
+                                }
+                                Some(squawk_syntax::ast::PrefixOp::Plus(_)) => {
+                                    Some(DecodedBound::Text(trimmed.to_string()))
+                                }
+                                _ => None,
+                            };
+                        }
+                        None
+                    }
+                    _ => None,
+                }
             }
-            // ISO-8601 dates/timestamps and quoted strings compare lexicographically.
-            Some(sa.cmp(&sb))
+            fn decode_bound(raw: &str) -> Option<DecodedBound> {
+                use squawk_syntax::ast::AstNode;
+                let parsed = squawk_syntax::SourceFile::parse(&format!("SELECT {raw}"));
+                let top_expr = parsed
+                    .errors()
+                    .is_empty()
+                    .then(|| {
+                        let mut stmts = parsed.tree().stmts();
+                        let squawk_syntax::ast::Stmt::Select(sel) = stmts.next()? else {
+                            return None;
+                        };
+                        if stmts.next().is_some() {
+                            return None;
+                        }
+                        let mut targets = sel.select_clause()?.target_list()?.targets();
+                        let expr = targets.next()?.expr()?.unparen();
+                        if targets.next().is_some() {
+                            return None;
+                        }
+                        Some(expr)
+                    })
+                    .flatten()?;
+                match top_expr {
+                    squawk_syntax::ast::Expr::CastExpr(cast) => {
+                        let inner = cast.expr()?.unparen();
+                        let target_raw = cast.ty()?.syntax().text().to_string();
+                        let target = target_raw
+                            .trim()
+                            .to_ascii_lowercase()
+                            .split_whitespace()
+                            .collect::<Vec<_>>()
+                            .join(" ");
+                        let target = target.strip_prefix("pg_catalog.").unwrap_or(&target);
+                        let base = decode_literal(&inner)?;
+                        match target {
+                            "int" | "int2" | "int4" | "int8" | "integer" | "smallint"
+                            | "bigint" => match base {
+                                DecodedBound::Int(v) => Some(DecodedBound::Int(v)),
+                                DecodedBound::Text(s) => {
+                                    let t = s.trim();
+                                    if let Ok(v) = t.parse::<i128>() {
+                                        Some(DecodedBound::Int(v))
+                                    } else if let Ok(f) = t.parse::<f64>()
+                                        && f.is_finite()
+                                    {
+                                        Some(DecodedBound::Int(f.round() as i128))
+                                    } else {
+                                        None
+                                    }
+                                }
+                            },
+                            "numeric" | "decimal" => match base {
+                                DecodedBound::Int(v) => Some(DecodedBound::Int(v)),
+                                DecodedBound::Text(s) => {
+                                    let t = s.trim();
+                                    if t.parse::<f64>().is_ok() {
+                                        Some(DecodedBound::Text(t.to_string()))
+                                    } else {
+                                        None
+                                    }
+                                }
+                            },
+                            "text"
+                            | "varchar"
+                            | "character varying"
+                            | "date"
+                            | "timestamp"
+                            | "timestamp without time zone"
+                            | "timestamptz"
+                            | "timestamp with time zone"
+                            | "time"
+                            | "time without time zone"
+                            | "timetz"
+                            | "time with time zone"
+                            | "uuid"
+                            | "inet"
+                            | "cidr" => match base {
+                                DecodedBound::Text(s) => Some(DecodedBound::Text(s)),
+                                DecodedBound::Int(_) => None,
+                            },
+                            _ => None,
+                        }
+                    }
+                    other => decode_literal(&other),
+                }
+            }
+            let numeric_key = key_type.and_then(classify_partition_key_numeric);
+            match (decode_bound(&a.text)?, decode_bound(&b.text)?) {
+                (DecodedBound::Int(na), DecodedBound::Int(nb)) => Some(na.cmp(&nb)),
+                (DecodedBound::Text(sa), DecodedBound::Text(sb)) => match numeric_key {
+                    Some(true) => {
+                        if let (Ok(na), Ok(nb)) = (sa.parse::<i128>(), sb.parse::<i128>()) {
+                            Some(na.cmp(&nb))
+                        } else if let (Ok(fa), Ok(fb)) = (sa.parse::<f64>(), sb.parse::<f64>()) {
+                            fa.partial_cmp(&fb)
+                        } else {
+                            None
+                        }
+                    }
+                    Some(false) => {
+                        // Non-numeric keys (text, date, timestamp, etc.) must never use numeric ordering.
+                        Some(sa.cmp(&sb))
+                    }
+                    None => {
+                        let lex_ord = sa.cmp(&sb);
+                        let num_ord = if let (Ok(na), Ok(nb)) =
+                            (sa.parse::<i128>(), sb.parse::<i128>())
+                        {
+                            Some(na.cmp(&nb))
+                        } else if let (Ok(fa), Ok(fb)) = (sa.parse::<f64>(), sb.parse::<f64>()) {
+                            fa.partial_cmp(&fb)
+                        } else {
+                            None
+                        };
+                        match num_ord {
+                            Some(ord) if ord != lex_ord => None,
+                            _ => Some(lex_ord),
+                        }
+                    }
+                },
+                (DecodedBound::Int(na), DecodedBound::Text(sb)) => {
+                    if numeric_key == Some(false) {
+                        return None;
+                    }
+                    if let Ok(nb) = sb.parse::<i128>() {
+                        Some(na.cmp(&nb))
+                    } else if let Ok(fb) = sb.parse::<f64>() {
+                        (na as f64).partial_cmp(&fb)
+                    } else {
+                        None
+                    }
+                }
+                (DecodedBound::Text(sa), DecodedBound::Int(nb)) => {
+                    if numeric_key == Some(false) {
+                        return None;
+                    }
+                    if let Ok(na) = sa.parse::<i128>() {
+                        Some(na.cmp(&nb))
+                    } else if let Ok(fa) = sa.parse::<f64>() {
+                        fa.partial_cmp(&(nb as f64))
+                    } else {
+                        None
+                    }
+                }
+            }
         }
     }
 }
 
-fn compare_bound_tuples(a: &[BoundDatum], b: &[BoundDatum]) -> Option<std::cmp::Ordering> {
+fn compare_bound_tuples(
+    a: &[BoundDatum],
+    b: &[BoundDatum],
+    key_types: &[Option<String>],
+) -> Option<std::cmp::Ordering> {
     if a.len() != b.len() || a.is_empty() {
         return None;
     }
-    for (x, y) in a.iter().zip(b.iter()) {
-        let ord = compare_bound_datum(x, y)?;
+    for (idx, (x, y)) in a.iter().zip(b.iter()).enumerate() {
+        let key_ty = key_types.get(idx).and_then(|t| t.as_deref());
+        let ord = compare_bound_datum_typed(x, y, key_ty)?;
         if ord != std::cmp::Ordering::Equal {
             return Some(ord);
         }
@@ -655,6 +902,544 @@ fn gcd_i64(mut a: i64, mut b: i64) -> i64 {
 }
 
 impl AnalysisState {
+    /// Resolves declared column data types for each partition key position on `parent_id`,
+    /// returning an empty vec when keys are expression-based, collated, or unknown.
+    fn partition_key_types(&self, parent_id: &ObjectId) -> Vec<Option<String>> {
+        let Some(RelationOverlay::Present(parent)) = self.local.relations.get(parent_id) else {
+            return Vec::new();
+        };
+        let Some(keys) = self.partition_key_columns(parent_id) else {
+            return Vec::new();
+        };
+        keys.iter()
+            .map(|(col_name, _)| {
+                parent
+                    .columns
+                    .iter()
+                    .find(|c| c.name == *col_name)
+                    .and_then(|c| c.data_type.clone())
+            })
+            .collect()
+    }
+
+    /// Computes the merged partition bound for `ALTER TABLE ... MERGE PARTITIONS (sources...) INTO target`.
+    /// Validates RANGE contiguity (no gaps) and LIST union; rejects HASH partitioning.
+    pub(super) fn compute_merged_partition_bound(
+        &self,
+        parent_id: &ObjectId,
+        sources: &[ObjectId],
+    ) -> Result<Option<String>, MutationResult> {
+        let Some(RelationOverlay::Present(parent)) = self.local.relations.get(parent_id) else {
+            return Ok(None);
+        };
+        let Some(strategy) = parent.partition_type.as_deref() else {
+            return Err(MutationResult::conflict(format!(
+                "partition parent '{}' is not partitioned",
+                parent_id
+            )));
+        };
+        let strategy_upper = strategy.to_ascii_uppercase();
+        if strategy_upper.contains("HASH") {
+            return Err(MutationResult::conflict(format!(
+                "cannot merge partitions of hash-partitioned table '{}'",
+                parent_id
+            )));
+        }
+
+        let mut parsed_sources: Vec<(ObjectId, TypedBound)> = Vec::new();
+        for src in sources {
+            let Some(RelationOverlay::Present(rel)) = self.local.relations.get(src) else {
+                return Ok(None);
+            };
+            let Some(bound_str) = rel.partition_bound.as_deref() else {
+                return Ok(None);
+            };
+            let Some(parsed) = parse_typed_bound(bound_str) else {
+                return Ok(None);
+            };
+            parsed_sources.push((src.clone(), parsed));
+        }
+
+        let has_default = parsed_sources
+            .iter()
+            .any(|(_, b)| matches!(b, TypedBound::Default));
+        let non_default_sources: Vec<(ObjectId, TypedBound)> = parsed_sources
+            .into_iter()
+            .filter(|(_, b)| !matches!(b, TypedBound::Default))
+            .collect();
+
+        let key_types = self.partition_key_types(parent_id);
+        let first_key_type = key_types.first().and_then(|t| t.as_deref());
+
+        if strategy_upper.contains("RANGE") {
+            let mut ranges: Vec<(ObjectId, Vec<BoundDatum>, Vec<BoundDatum>)> = Vec::new();
+            for (src_id, bound) in non_default_sources {
+                let TypedBound::FromTo { from, to } = bound else {
+                    return Ok(None);
+                };
+                ranges.push((src_id, from, to));
+            }
+            // Sort by lower bound; bail out gracefully if any pair is incomparable.
+            let mut comparable = true;
+            for i in 0..ranges.len() {
+                for j in (i + 1)..ranges.len() {
+                    if compare_bound_tuples(&ranges[i].1, &ranges[j].1, &key_types).is_none() {
+                        comparable = false;
+                        break;
+                    }
+                }
+            }
+            if !comparable || ranges.is_empty() {
+                return Ok(None);
+            }
+            ranges.sort_by(|a, b| {
+                compare_bound_tuples(&a.1, &b.1, &key_types).unwrap_or(std::cmp::Ordering::Equal)
+            });
+            for window in ranges.windows(2) {
+                let (_, _, prev_to) = &window[0];
+                let (next_id, next_from, _) = &window[1];
+                match compare_bound_tuples(prev_to, next_from, &key_types) {
+                    Some(std::cmp::Ordering::Equal) => {}
+                    Some(_) => {
+                        return Err(MutationResult::conflict(format!(
+                            "lower bound of partition '{}' does not match upper bound of previous partition",
+                            next_id
+                        )));
+                    }
+                    None => return Ok(None),
+                }
+            }
+            if has_default {
+                return Ok(Some("DEFAULT".to_string()));
+            }
+            let min_from = ranges
+                .first()
+                .map(|(_, f, _)| {
+                    f.iter()
+                        .map(|d| d.text.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                })
+                .unwrap_or_default();
+            let max_to = ranges
+                .last()
+                .map(|(_, _, t)| {
+                    t.iter()
+                        .map(|d| d.text.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                })
+                .unwrap_or_default();
+            return Ok(Some(canonical_partition_bound(&format!(
+                "FOR VALUES FROM ({min_from}) TO ({max_to})"
+            ))));
+        }
+
+        if strategy_upper.contains("LIST") {
+            let mut all_vals: Vec<BoundDatum> = Vec::new();
+            for (_, bound) in non_default_sources {
+                let TypedBound::In(vals) = bound else {
+                    return Ok(None);
+                };
+                for v in vals {
+                    if !all_vals.iter().any(|existing| {
+                        compare_bound_datum_typed(existing, &v, first_key_type)
+                            == Some(std::cmp::Ordering::Equal)
+                    }) {
+                        all_vals.push(v);
+                    }
+                }
+            }
+            if has_default {
+                return Ok(Some("DEFAULT".to_string()));
+            }
+            let joined = all_vals
+                .iter()
+                .map(|d| d.text.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Ok(Some(canonical_partition_bound(&format!(
+                "FOR VALUES IN ({joined})"
+            ))));
+        }
+
+        Ok(None)
+    }
+
+    /// Validates target partition bounds for `ALTER TABLE ... SPLIT PARTITION source INTO (targets...)`.
+    /// Checks strategy match, non-empty RANGE bounds, pairwise non-overlap, sibling non-overlap,
+    /// and containment within `source`'s bound when `source` is not a DEFAULT partition.
+    pub(super) fn validate_split_partition_bounds(
+        &self,
+        parent_id: &ObjectId,
+        source_id: &ObjectId,
+        targets: &[crate::_internal::analysis::mutations::SplitPartitionTargetMutation],
+    ) -> Result<bool, MutationResult> {
+        let Some(RelationOverlay::Present(parent)) = self.local.relations.get(parent_id) else {
+            return Ok(false);
+        };
+        let Some(strategy) = parent.partition_type.as_deref() else {
+            return Err(MutationResult::conflict(format!(
+                "partition parent '{}' is not partitioned",
+                parent_id
+            )));
+        };
+        let strategy_upper = strategy.to_ascii_uppercase();
+        if strategy_upper.contains("HASH") {
+            return Err(MutationResult::conflict(format!(
+                "cannot split partition of hash-partitioned table '{}'",
+                parent_id
+            )));
+        }
+
+        let source_bound = match self.local.relations.get(source_id) {
+            Some(RelationOverlay::Present(rel)) => {
+                rel.partition_bound.as_deref().and_then(parse_typed_bound)
+            }
+            _ => None,
+        };
+
+        let key_types = self.partition_key_types(parent_id);
+        let first_key_type = key_types.first().and_then(|t| t.as_deref());
+        let mut all_modeled = source_bound.is_some();
+        let mut parsed_targets: Vec<(ObjectId, TypedBound)> = Vec::new();
+        let mut default_count = 0usize;
+        for t in targets {
+            let Some(parsed) = parse_typed_bound(&t.bound) else {
+                all_modeled = false;
+                continue;
+            };
+            match (&parsed, strategy_upper.as_str()) {
+                (TypedBound::Default, _) => {
+                    default_count += 1;
+                    if default_count > 1 {
+                        return Err(MutationResult::conflict(format!(
+                            "partition '{}' conflicts with another default partition in SPLIT PARTITION",
+                            t.id
+                        )));
+                    }
+                    let existing_other_default = self
+                        .default_partitions_of(parent_id)
+                        .into_iter()
+                        .find(|d| d != source_id);
+                    if let Some(existing) = existing_other_default {
+                        return Err(MutationResult::conflict(format!(
+                            "partition '{}' conflicts with existing default partition '{}'",
+                            t.id, existing
+                        )));
+                    }
+                }
+                (TypedBound::FromTo { from, to }, s) if s.contains("RANGE") => {
+                    if let Some(ord) = compare_bound_tuples(from, to, &key_types)
+                        && ord != std::cmp::Ordering::Less
+                    {
+                        return Err(MutationResult::conflict(format!(
+                            "empty range bound specified for partition '{}'",
+                            t.id
+                        )));
+                    }
+                }
+                (TypedBound::In(_), s) if s.contains("LIST") => {}
+                _ => {
+                    return Err(MutationResult::conflict(format!(
+                        "invalid bound specification '{}' for {} partitioned table '{}'",
+                        t.bound, strategy_upper, parent_id
+                    )));
+                }
+            }
+            // Containment check against non-DEFAULT source partition
+            if let Some(ref src_b) = source_bound {
+                match (src_b, &parsed) {
+                    (TypedBound::Default, _) => {}
+                    (_, TypedBound::Default) => {
+                        return Err(MutationResult::conflict(format!(
+                            "cannot create DEFAULT partition '{}' when splitting non-default partition '{}'",
+                            t.id, source_id
+                        )));
+                    }
+                    (
+                        TypedBound::FromTo {
+                            from: src_from,
+                            to: src_to,
+                        },
+                        TypedBound::FromTo { from: tf, to: tt },
+                    ) => {
+                        if tf.len() != src_from.len() || tt.len() != src_to.len() {
+                            return Err(MutationResult::conflict(format!(
+                                "partition bound of '{}' has mismatched column count for split partition '{}'",
+                                t.id, source_id
+                            )));
+                        }
+                        match (
+                            compare_bound_tuples(tf, src_from, &key_types),
+                            compare_bound_tuples(tt, src_to, &key_types),
+                        ) {
+                            (Some(lo), Some(hi)) => {
+                                if lo == std::cmp::Ordering::Less
+                                    || hi == std::cmp::Ordering::Greater
+                                {
+                                    return Err(MutationResult::conflict(format!(
+                                        "partition bound of '{}' exceeds bounds of split partition '{}'",
+                                        t.id, source_id
+                                    )));
+                                }
+                            }
+                            _ => {
+                                all_modeled = false;
+                            }
+                        }
+                    }
+                    (TypedBound::In(src_vals), TypedBound::In(t_vals)) => {
+                        for tv in t_vals {
+                            let in_src = src_vals.iter().any(|sv| {
+                                compare_bound_datum_typed(sv, tv, first_key_type)
+                                    == Some(std::cmp::Ordering::Equal)
+                            });
+                            if !in_src {
+                                return Err(MutationResult::conflict(format!(
+                                    "partition bound of '{}' contains value '{}' not in split partition '{}'",
+                                    t.id, tv.text, source_id
+                                )));
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            parsed_targets.push((t.id.clone(), parsed));
+        }
+
+        // Pairwise overlap among new split targets
+        for i in 0..parsed_targets.len() {
+            for j in (i + 1)..parsed_targets.len() {
+                let (id1, b1) = &parsed_targets[i];
+                let (id2, b2) = &parsed_targets[j];
+                match (b1, b2) {
+                    (
+                        TypedBound::FromTo { from: f1, to: t1 },
+                        TypedBound::FromTo { from: f2, to: t2 },
+                    ) => match (
+                        compare_bound_tuples(f1, t2, &key_types),
+                        compare_bound_tuples(f2, t1, &key_types),
+                    ) {
+                        (Some(o1), Some(o2)) => {
+                            if o1 == std::cmp::Ordering::Less && o2 == std::cmp::Ordering::Less {
+                                return Err(MutationResult::conflict(format!(
+                                    "partition '{}' would overlap partition '{}'",
+                                    id2, id1
+                                )));
+                            }
+                        }
+                        _ => {
+                            all_modeled = false;
+                        }
+                    },
+                    (TypedBound::In(v1), TypedBound::In(v2))
+                        if v1.iter().any(|a| {
+                            v2.iter().any(|b| {
+                                compare_bound_datum_typed(a, b, first_key_type)
+                                    == Some(std::cmp::Ordering::Equal)
+                            })
+                        }) =>
+                    {
+                        return Err(MutationResult::conflict(format!(
+                            "partition '{}' would overlap partition '{}'",
+                            id2, id1
+                        )));
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        // Overlap against existing sibling partitions (excluding source_id)
+        let siblings: Vec<(ObjectId, TypedBound)> = self
+            .local
+            .graph
+            .edges()
+            .iter()
+            .filter(|e| {
+                self.dependency_edge_is_current(e)
+                    && matches!(e.kind, DependencyKind::PartitionOf)
+                    && e.referenced == *parent_id
+                    && e.dependent != *source_id
+            })
+            .filter_map(|e| {
+                let RelationOverlay::Present(rel) = self.local.relations.get(&e.dependent)? else {
+                    return None;
+                };
+                let parsed = parse_typed_bound(rel.partition_bound.as_deref()?)?;
+                Some((e.dependent.clone(), parsed))
+            })
+            .collect();
+
+        for (tid, tb) in &parsed_targets {
+            for (sib_id, sib_b) in &siblings {
+                match (tb, sib_b) {
+                    (
+                        TypedBound::FromTo { from: f1, to: t1 },
+                        TypedBound::FromTo { from: f2, to: t2 },
+                    ) => match (
+                        compare_bound_tuples(f1, t2, &key_types),
+                        compare_bound_tuples(f2, t1, &key_types),
+                    ) {
+                        (Some(o1), Some(o2)) => {
+                            if o1 == std::cmp::Ordering::Less && o2 == std::cmp::Ordering::Less {
+                                return Err(MutationResult::conflict(format!(
+                                    "partition '{}' would overlap partition '{}'",
+                                    tid, sib_id
+                                )));
+                            }
+                        }
+                        _ => {
+                            all_modeled = false;
+                        }
+                    },
+                    (TypedBound::In(v1), TypedBound::In(v2))
+                        if v1.iter().any(|a| {
+                            v2.iter().any(|b| {
+                                compare_bound_datum_typed(a, b, first_key_type)
+                                    == Some(std::cmp::Ordering::Equal)
+                            })
+                        }) =>
+                    {
+                        return Err(MutationResult::conflict(format!(
+                            "partition '{}' would overlap partition '{}'",
+                            tid, sib_id
+                        )));
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        // Coverage check: when no DEFAULT partition is involved (neither source, nor a new target,
+        // nor an existing sibling), the new targets must cover the split partition's bound exactly.
+        let has_sibling_default = siblings
+            .iter()
+            .any(|(_, b)| matches!(b, TypedBound::Default));
+        if default_count == 0
+            && !has_sibling_default
+            && parsed_targets.len() == targets.len()
+            && let Some(ref src_b) = source_bound
+        {
+            match src_b {
+                TypedBound::FromTo {
+                    from: src_from,
+                    to: src_to,
+                } => {
+                    let mut ranges: Vec<(&ObjectId, &Vec<BoundDatum>, &Vec<BoundDatum>)> =
+                        Vec::new();
+                    for (tid, tb) in &parsed_targets {
+                        if let TypedBound::FromTo { from, to } = tb {
+                            ranges.push((tid, from, to));
+                        }
+                    }
+                    if ranges.len() == parsed_targets.len() && !ranges.is_empty() {
+                        let mut comparable = true;
+                        for i in 0..ranges.len() {
+                            for j in (i + 1)..ranges.len() {
+                                if compare_bound_tuples(ranges[i].1, ranges[j].1, &key_types)
+                                    .is_none()
+                                {
+                                    comparable = false;
+                                    break;
+                                }
+                            }
+                        }
+                        if !comparable {
+                            all_modeled = false;
+                        } else {
+                            ranges.sort_by(|a, b| {
+                                compare_bound_tuples(a.1, b.1, &key_types)
+                                    .unwrap_or(std::cmp::Ordering::Equal)
+                            });
+                            if let Some((first_id, first_from, _)) = ranges.first() {
+                                match compare_bound_tuples(first_from, src_from, &key_types) {
+                                    Some(std::cmp::Ordering::Equal) => {}
+                                    Some(_) => {
+                                        return Err(MutationResult::conflict(format!(
+                                            "split partition '{}' does not cover lower bound of split partition '{}'",
+                                            first_id, source_id
+                                        )));
+                                    }
+                                    None => all_modeled = false,
+                                }
+                            }
+                            for window in ranges.windows(2) {
+                                let (_, _, prev_to) = window[0];
+                                let (next_id, next_from, _) = window[1];
+                                match compare_bound_tuples(prev_to, next_from, &key_types) {
+                                    Some(std::cmp::Ordering::Equal) => {}
+                                    Some(_) => {
+                                        return Err(MutationResult::conflict(format!(
+                                            "lower bound of split partition '{}' does not match upper bound of previous partition",
+                                            next_id
+                                        )));
+                                    }
+                                    None => all_modeled = false,
+                                }
+                            }
+                            if let Some((last_id, _, last_to)) = ranges.last() {
+                                match compare_bound_tuples(last_to, src_to, &key_types) {
+                                    Some(std::cmp::Ordering::Equal) => {}
+                                    Some(_) => {
+                                        return Err(MutationResult::conflict(format!(
+                                            "split partition '{}' does not cover upper bound of split partition '{}'",
+                                            last_id, source_id
+                                        )));
+                                    }
+                                    None => all_modeled = false,
+                                }
+                            }
+                        }
+                    }
+                }
+                TypedBound::In(src_vals) => {
+                    let mut all_target_vals: Vec<&BoundDatum> = Vec::new();
+                    let mut all_in = true;
+                    for (_, tb) in &parsed_targets {
+                        if let TypedBound::In(vals) = tb {
+                            all_target_vals.extend(vals.iter());
+                        } else {
+                            all_in = false;
+                            break;
+                        }
+                    }
+                    if all_in {
+                        for sv in src_vals {
+                            let mut matched = false;
+                            let mut uncertain = false;
+                            for tv in &all_target_vals {
+                                match compare_bound_datum_typed(sv, tv, first_key_type) {
+                                    Some(std::cmp::Ordering::Equal) => {
+                                        matched = true;
+                                        break;
+                                    }
+                                    None => uncertain = true,
+                                    Some(_) => {}
+                                }
+                            }
+                            if !matched {
+                                if uncertain {
+                                    all_modeled = false;
+                                } else {
+                                    return Err(MutationResult::conflict(format!(
+                                        "split partition bounds do not cover value '{}' of split partition '{}'",
+                                        sv.text, source_id
+                                    )));
+                                }
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        Ok(all_modeled)
+    }
+
     /// Validates a partition bound specification against the parent's partitioning strategy
     /// and existing sibling partitions (`ERR-1` .. `ERR-5`).
     pub(super) fn validate_partition_bound_for_parent(
@@ -709,9 +1494,12 @@ impl AnalysisState {
             }
         }
 
+        let key_types = self.partition_key_types(parent_id);
+        let first_key_type = key_types.first().and_then(|t| t.as_deref());
+
         // ERR-3: Reversed or empty RANGE bound
         if let TypedBound::FromTo { from, to } = &parsed
-            && let Some(ord) = compare_bound_tuples(from, to)
+            && let Some(ord) = compare_bound_tuples(from, to, &key_types)
             && ord != std::cmp::Ordering::Less
         {
             return Err(MutationResult::conflict(format!(
@@ -769,9 +1557,10 @@ impl AnalysisState {
                     TypedBound::FromTo { from: f1, to: t1 },
                     TypedBound::FromTo { from: f2, to: t2 },
                 ) => {
-                    if let (Some(o1), Some(o2)) =
-                        (compare_bound_tuples(f1, t2), compare_bound_tuples(f2, t1))
-                        && o1 == std::cmp::Ordering::Less
+                    if let (Some(o1), Some(o2)) = (
+                        compare_bound_tuples(f1, t2, &key_types),
+                        compare_bound_tuples(f2, t1, &key_types),
+                    ) && o1 == std::cmp::Ordering::Less
                         && o2 == std::cmp::Ordering::Less
                     {
                         return Err(MutationResult::conflict(format!(
@@ -783,7 +1572,8 @@ impl AnalysisState {
                 (TypedBound::In(vals1), TypedBound::In(vals2)) => {
                     let overlaps = vals1.iter().any(|v1| {
                         vals2.iter().any(|v2| {
-                            compare_bound_datum(v1, v2) == Some(std::cmp::Ordering::Equal)
+                            compare_bound_datum_typed(v1, v2, first_key_type)
+                                == Some(std::cmp::Ordering::Equal)
                         })
                     });
                     if overlaps {
@@ -884,10 +1674,12 @@ fn alter_table_action_permits(
         | Action::SetRowSecurity { .. }
         | Action::SetForceRowSecurity { .. }
         | Action::SetRuleMode { .. }
-        | Action::SetOfType { .. }
-        | Action::PartitionReshape => table || partitioned_table,
+        | Action::SetOfType { .. } => table || partitioned_table,
         Action::RenameConstraint { .. } => table_like,
-        Action::AttachPartition { .. } | Action::DetachPartition { .. } => partitioned_table,
+        Action::AttachPartition { .. }
+        | Action::DetachPartition { .. }
+        | Action::MergePartitions { .. }
+        | Action::SplitPartition { .. } => partitioned_table,
         Action::OwnerTo { .. } => table_like || view || matview,
     }
 }
@@ -911,6 +1703,79 @@ impl AnalysisState {
         // is exact; retaining them in the schema snapshot would incorrectly
         // make a lock survive COMMIT or ROLLBACK.
         MutationResult::Applied
+    }
+
+    /// Returns all relations truncated by `truncate`, including inherited and partition
+    /// descendants (unless `ONLY`) and transitive foreign-key dependents when `CASCADE`.
+    pub(crate) fn truncate_affected_relations(&self, truncate: &TruncateMutation) -> Vec<ObjectId> {
+        let mut affected = Vec::new();
+        let mut seen = HashSet::new();
+        let mut expanded_inherited = HashSet::new();
+        let mut expanded_partitions = HashSet::new();
+        let mut expanded_cascade = HashSet::new();
+        let mut queue = std::collections::VecDeque::new();
+        for target in &truncate.targets {
+            let resolved = self.local.graph.resolve_rename(&target.id).clone();
+            if seen.insert(resolved.clone()) {
+                affected.push(resolved.clone());
+            }
+            // Explicit non-ONLY targets expand both traditional INHERITS and partition children.
+            queue.push_back((resolved, !target.only, !target.only));
+        }
+        while let Some((rel, expand_inh, expand_part)) = queue.pop_front() {
+            if expand_inh && expanded_inherited.insert(rel.clone()) {
+                for desc in self.inherited_descendants(&rel) {
+                    let resolved = self.local.graph.resolve_rename(&desc).clone();
+                    if seen.insert(resolved.clone()) {
+                        affected.push(resolved.clone());
+                    }
+                    if !expanded_inherited.contains(&resolved)
+                        || !expanded_partitions.contains(&resolved)
+                        || (truncate.cascade && !expanded_cascade.contains(&resolved))
+                    {
+                        queue.push_back((resolved, true, true));
+                    }
+                }
+            }
+            if expand_part && expanded_partitions.insert(rel.clone()) {
+                for desc in self.partition_descendants(&rel) {
+                    let resolved = self.local.graph.resolve_rename(&desc).clone();
+                    if seen.insert(resolved.clone()) {
+                        affected.push(resolved.clone());
+                    }
+                    if !expanded_partitions.contains(&resolved)
+                        || (truncate.cascade && !expanded_cascade.contains(&resolved))
+                    {
+                        queue.push_back((resolved, false, true));
+                    }
+                }
+            }
+            if truncate.cascade && expanded_cascade.insert(rel.clone()) {
+                for edge in self.local.graph.edges() {
+                    if !self.dependency_edge_is_current(edge) {
+                        continue;
+                    }
+                    if matches!(edge.kind, DependencyKind::ForeignKey { .. }) {
+                        let referenced = self.local.graph.resolve_rename(&edge.referenced);
+                        if referenced == &rel {
+                            let dependent =
+                                self.local.graph.resolve_rename(&edge.dependent).clone();
+                            if seen.insert(dependent.clone()) {
+                                affected.push(dependent.clone());
+                            }
+                            // PG TRUNCATE CASCADE follows FKs (which partitions inherit) but does
+                            // not pull in unrelated traditional INHERITS children.
+                            if !expanded_partitions.contains(&dependent)
+                                || !expanded_cascade.contains(&dependent)
+                            {
+                                queue.push_back((dependent, false, true));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        affected
     }
 
     pub(in crate::_internal::analysis::state) fn apply_truncate(
@@ -1000,13 +1865,32 @@ impl AnalysisState {
 
     pub(in crate::_internal::analysis::state) fn apply_vacuum(
         &mut self,
-        _table_id: &Option<ObjectId>,
-        _is_full: bool,
+        table_id: &Option<ObjectId>,
+        is_full: bool,
+        only_database_stats: bool,
+        invalid_option: Option<&str>,
     ) -> MutationResult {
         if self.in_transaction() {
             return MutationResult::conflict(
                 "VACUUM cannot run inside a transaction block".to_string(),
             );
+        }
+        if let Some(opt) = invalid_option {
+            return MutationResult::conflict(format!("unrecognized VACUUM option \"{opt}\""));
+        }
+        if only_database_stats && table_id.is_some() {
+            return MutationResult::conflict(
+                "ONLY_DATABASE_STATS cannot be specified with a list of tables".to_string(),
+            );
+        }
+        // Defer absent-table conflicts on `VACUUM FULL` so the `vacuum-full` Tier1 rule still fires.
+        if !is_full && let Some(id) = table_id {
+            match self.relation_lookup(id, |_| true) {
+                ObjectLookup::AuthoritativelyAbsent | ObjectLookup::Tombstone => {
+                    return MutationResult::conflict(format!("relation \"{id}\" does not exist"));
+                }
+                _ => {}
+            }
         }
         // VACUUM changes physical visibility/storage state and may refresh
         // planner statistics, neither of which is represented in the
@@ -1014,5 +1898,68 @@ impl AnalysisState {
         // but do not claim an exact post-VACUUM catalog state.
         self.taint(EvidenceCode::UnsupportedSemantics, EvidenceScope::Statement);
         MutationResult::Applied
+    }
+}
+
+#[cfg(test)]
+mod bound_datum_tests {
+    use super::*;
+    use std::cmp::Ordering;
+
+    fn const_datum(text: &str) -> BoundDatum {
+        BoundDatum {
+            kind: DatumKind::Const,
+            text: text.to_string(),
+        }
+    }
+
+    #[test]
+    fn compares_cast_strings_with_double_colons_and_pg16_radix_bounds() {
+        assert_eq!(
+            compare_bound_datum(&const_datum("'a::b'::text"), &const_datum("'a::c'::text")),
+            Some(Ordering::Less)
+        );
+        assert_eq!(
+            compare_bound_datum(&const_datum("1_000"), &const_datum("0x3e8")),
+            Some(Ordering::Equal)
+        );
+        assert_eq!(
+            compare_bound_datum(&const_datum("-0x10"), &const_datum("-10")),
+            Some(Ordering::Less)
+        );
+    }
+
+    #[test]
+    fn truncate_cascade_excludes_traditional_inherits_child_of_fk_cascaded_table() {
+        use crate::_internal::analysis::mutations::{RelationTargetMutation, TruncateMutation};
+        use crate::_internal::engine::engine::SafeMigrateEngine;
+        use crate::api::Config;
+
+        let engine = SafeMigrateEngine::new(Config::default());
+        let mut state = AnalysisState::new(crate::_internal::db::cache::DbCache::new());
+        let sql = "
+            CREATE TABLE a (id int PRIMARY KEY);
+            CREATE TABLE b (id int PRIMARY KEY, a_id int REFERENCES a(id));
+            CREATE TABLE c (extra text) INHERITS (b);
+        ";
+        let v = engine.analyze(sql, &mut state).unwrap();
+        assert!(
+            !v.iter().any(|x| x.rule_id == "chain-conflict"),
+            "setup failed: {v:#?}"
+        );
+        let affected = state.truncate_affected_relations(&TruncateMutation {
+            targets: vec![RelationTargetMutation {
+                id: ObjectId::new("public", "a"),
+                only: false,
+            }],
+            cascade: true,
+            restart_identity: false,
+        });
+        assert!(affected.contains(&ObjectId::new("public", "a")));
+        assert!(affected.contains(&ObjectId::new("public", "b")));
+        assert!(
+            !affected.contains(&ObjectId::new("public", "c")),
+            "traditional INHERITS child 'c' of FK-cascaded table 'b' must not be truncated"
+        );
     }
 }

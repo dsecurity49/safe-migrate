@@ -238,10 +238,7 @@ fn do_block_and_assume_in_transaction_preserve_aborted_evidence() {
         ObjectId::new("public", "t"),
         make_table("t", &[("id", "integer", false)], 100_000),
     );
-    let cfg = Config {
-        assume_in_transaction: true,
-        ..Default::default()
-    };
+    let cfg = Config::default().with_assume_in_transaction(true);
     let engine = SafeMigrateEngine::new(cfg);
 
     let mut state = AnalysisState::new(cache.clone());

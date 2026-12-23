@@ -36,6 +36,7 @@ pub(crate) enum TypeCategory {
 
 impl TypeCategory {
     /// Converts a single-character `pg_type.typcategory` code (`"A"`, `"B"`, `"N"`, `"S"`, etc.) into [`TypeCategory`].
+    #[cfg(feature = "sync")]
     pub(crate) fn from_catalog(code: &str) -> Self {
         match code {
             "A" => Self::Array,

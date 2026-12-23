@@ -1,3 +1,5 @@
+#![allow(dead_code)]
+
 //! Shared process-global mutex (`env_lock`) and environment variable RAII guard (`EnvGuard`) for tests.
 
 use std::sync::{Mutex, MutexGuard, OnceLock};

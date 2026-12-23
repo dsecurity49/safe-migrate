@@ -186,6 +186,18 @@ pub(crate) fn for_mutation(
                 AlterTableActionMutation::DetachPartition { child, .. } => {
                     reads.relations.insert(child.clone());
                 }
+                AlterTableActionMutation::MergePartitions { sources, target } => {
+                    for src in sources {
+                        reads.relations.insert(src.clone());
+                    }
+                    reads.relations.insert(target.clone());
+                }
+                AlterTableActionMutation::SplitPartition { source, targets } => {
+                    reads.relations.insert(source.clone());
+                    for t in targets {
+                        reads.relations.insert(t.id.clone());
+                    }
+                }
                 AlterTableActionMutation::SetNotNull { .. } => {
                     for (table_id, name) in state.local.constraints.keys() {
                         if table_id == &alter.id {
@@ -234,16 +246,8 @@ pub(crate) fn for_mutation(
         }
         Mutation::Truncate(truncate) => {
             reads.publications.require_all();
-            for target in &truncate.targets {
-                reads.relations.insert(target.id.clone());
-                if !target.only {
-                    for child in state.local.graph.partition_descendants(&target.id) {
-                        reads.relations.insert(child);
-                    }
-                    for child in state.inherited_descendants(&target.id) {
-                        reads.relations.insert(child);
-                    }
-                }
+            for id in state.truncate_affected_relations(truncate) {
+                reads.relations.insert(id);
             }
         }
         Mutation::DropIndex(drop) => {
@@ -438,12 +442,34 @@ pub(crate) fn for_mutation(
         Mutation::RenameTrigger(t) => {
             reads.relations.insert(t.table.clone());
         }
+        Mutation::ChangeRelationOwner { id, .. } | Mutation::SetColumnDefault { id, .. } => {
+            reads.relations.insert(id.clone());
+        }
+        Mutation::AlterViewFamily(alter) => {
+            reads.relations.insert(alter.id.clone());
+            for action in &alter.actions {
+                let nested = for_mutation(state, action, cascade);
+                reads.merge(nested);
+            }
+        }
+        Mutation::AlterIndex(alter) => {
+            reads.indexes.insert(alter.index_id.clone());
+            reads.relations.insert(alter.index_id.clone());
+            let idx_set = HashSet::from([alter.index_id.clone()]);
+            for edge in state.local.graph.edges_for_dependents(&idx_set) {
+                if matches!(
+                    edge.kind,
+                    crate::_internal::analysis::graph::DependencyKind::IndexOnRelation { .. }
+                ) {
+                    reads.relations.insert(edge.referenced.clone());
+                }
+            }
+        }
         Mutation::CreateSchema(_)
         | Mutation::AlterSchema(_)
         | Mutation::DropSchema(_)
         | Mutation::CreateView(_)
         | Mutation::CreateMaterializedView(_)
-        | Mutation::AlterViewFamily(_)
         | Mutation::AlterDefaultPrivileges(_)
         | Mutation::ReassignOwned(_)
         | Mutation::DropOwned(_)
@@ -452,12 +478,9 @@ pub(crate) fn for_mutation(
         | Mutation::CreateType(_)
         | Mutation::RenameType(_)
         | Mutation::RenameDomain(_)
-        | Mutation::AlterIndex(_)
         | Mutation::AlterIndexAllInTablespace(_)
-        | Mutation::ChangeRelationOwner { .. }
         | Mutation::SetReloptions { .. }
         | Mutation::ResetReloptions { .. }
-        | Mutation::SetColumnDefault { .. }
         | Mutation::CommentOnRelation { .. }
         | Mutation::CommentOnColumn { .. }
         | Mutation::CommentOnSchema { .. }
@@ -468,6 +491,9 @@ pub(crate) fn for_mutation(
         | Mutation::ResetSettings(_)
         | Mutation::CheckTimeouts { .. }
         | Mutation::Sleep { .. }
+        | Mutation::SetTransactionMode { .. }
+        | Mutation::Discard { .. }
+        | Mutation::CheckTxEnumCasts(_)
         | Mutation::BeginTransaction
         | Mutation::CommitTransaction
         | Mutation::CommitAndChain
@@ -499,6 +525,7 @@ pub(crate) fn for_mutation(
         Mutation::Vacuum {
             is_full: true,
             table_id: Some(id),
+            ..
         }
         | Mutation::Cluster(crate::_internal::analysis::mutations::ClusterMutation {
             table: Some(id),
@@ -519,7 +546,16 @@ pub(crate) fn for_mutation(
         | Mutation::CreateEventTrigger(_)
         | Mutation::AlterEventTrigger(_)
         | Mutation::DropEventTrigger(_)
-        | Mutation::AlterSystem(_) => {}
+        | Mutation::AlterSystem(_)
+        | Mutation::Call(_)
+        | Mutation::Explain(_)
+        | Mutation::Prepare(_)
+        | Mutation::Deallocate(_) => {}
+        Mutation::Copy(copy) => {
+            if let Some(target_id) = &copy.target_id {
+                reads.relations.insert(target_id.clone());
+            }
+        }
         Mutation::LockTable(lt) if lt.mode.blocks_writes() => {
             for target in &lt.targets {
                 reads.relations.insert(target.id.clone());
@@ -693,6 +729,61 @@ pub(crate) fn for_mutation(
                 }
             }
         }
+        Mutation::CreateForeignTable { table, .. } => {
+            if let Mutation::CreateTable(spec) = table.as_ref() {
+                reads.relations.insert(spec.id.clone());
+                if let Some(parent) = &spec.partition_of {
+                    reads.relations.insert(parent.clone());
+                }
+                for parent in &spec.inherits {
+                    reads.relations.insert(parent.clone());
+                }
+            }
+        }
+        Mutation::AlterForeignTable { target, .. } => {
+            reads.relations.insert(target.clone());
+        }
+        Mutation::DropForeignTable { targets, .. } => {
+            for id in targets {
+                reads.relations.insert(id.clone());
+            }
+        }
+        Mutation::CreateLanguage(_)
+        | Mutation::AlterLanguage(_)
+        | Mutation::DropLanguage(_)
+        | Mutation::CreateTransform(_)
+        | Mutation::DropTransform(_)
+        | Mutation::CreateOperator(_)
+        | Mutation::AlterOperator(_)
+        | Mutation::DropOperator(_)
+        | Mutation::CreateOperatorFamily(_)
+        | Mutation::AlterOperatorFamily(_)
+        | Mutation::DropOperatorFamily(_)
+        | Mutation::CreateOperatorClass(_)
+        | Mutation::AlterOperatorClass(_)
+        | Mutation::DropOperatorClass(_)
+        | Mutation::CreateCollation(_)
+        | Mutation::AlterCollation(_)
+        | Mutation::DropCollation(_)
+        | Mutation::CreateConversion(_)
+        | Mutation::AlterConversion(_)
+        | Mutation::DropConversion(_)
+        | Mutation::CreateTextSearch(_)
+        | Mutation::AlterTextSearch(_)
+        | Mutation::DropTextSearch(_)
+        | Mutation::CreateForeignDataWrapper(_)
+        | Mutation::AlterForeignDataWrapper(_)
+        | Mutation::DropForeignDataWrapper(_)
+        | Mutation::CreateServer(_)
+        | Mutation::AlterServer(_)
+        | Mutation::DropServer(_)
+        | Mutation::CreateUserMapping(_)
+        | Mutation::AlterUserMapping(_)
+        | Mutation::DropUserMapping(_)
+        | Mutation::ImportForeignSchema(_)
+        | Mutation::CommentOnConstraint { .. }
+        | Mutation::CommentOnFunction { .. }
+        | Mutation::AlterMaterializedViewExtensionDependency { .. } => {}
     }
 
     reads

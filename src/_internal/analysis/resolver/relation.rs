@@ -49,6 +49,7 @@ impl Resolver {
         select_source: &Option<QualifiedName>,
         select_outputs: &[SelectOutputFact],
         select_projection_complete: bool,
+        access_method: &Option<String>,
         tablespace: &Option<String>,
         options: &[crate::_internal::analysis::facts::AttributeFact],
         state: &AnalysisState,
@@ -78,8 +79,10 @@ impl Resolver {
                 not_null: column.not_null,
                 is_primary_key: column.is_primary_key,
                 primary_key_constraint_name: column.primary_key_constraint_name.clone(),
+                primary_key_is_deferrable: column.primary_key_is_deferrable,
                 is_unique: column.is_unique,
                 unique_constraint_name: column.unique_constraint_name.clone(),
+                unique_is_deferrable: column.unique_is_deferrable,
                 default: column.default.clone(),
                 generation: column.generation,
                 identity_sequence: column.identity_sequence.as_ref().map(|options| {
@@ -101,6 +104,7 @@ impl Resolver {
                                 Self::resolve_creation_name(seq_name, state)
                             }
                         }),
+                        duplicate_option: options.duplicate_option.clone(),
                     }
                 }),
                 generated_expr: column.generated_expr.clone(),
@@ -138,8 +142,10 @@ impl Resolver {
                                 not_null: false,
                                 is_primary_key: false,
                                 primary_key_constraint_name: None,
+                                primary_key_is_deferrable: false,
                                 is_unique: false,
                                 unique_constraint_name: None,
+                                unique_is_deferrable: false,
                                 default: None,
                                 generation:
                                     crate::_internal::analysis::facts::ColumnGeneration::Ordinary,
@@ -166,8 +172,10 @@ impl Resolver {
                                 not_null: false,
                                 is_primary_key: false,
                                 primary_key_constraint_name: None,
+                                primary_key_is_deferrable: false,
                                 is_unique: false,
                                 unique_constraint_name: None,
+                                unique_is_deferrable: false,
                                 default: None,
                                 generation:
                                     crate::_internal::analysis::facts::ColumnGeneration::Ordinary,
@@ -190,8 +198,10 @@ impl Resolver {
                                 not_null: false,
                                 is_primary_key: false,
                                 primary_key_constraint_name: None,
+                                primary_key_is_deferrable: false,
                                 is_unique: false,
                                 unique_constraint_name: None,
+                                unique_is_deferrable: false,
                                 default: None,
                                 generation:
                                     crate::_internal::analysis::facts::ColumnGeneration::Ordinary,
@@ -220,6 +230,7 @@ impl Resolver {
                 to_columns: foreign_key.to_columns.clone(),
                 on_delete_cascade: foreign_key.on_delete_cascade,
                 on_update_cascade: foreign_key.on_update_cascade,
+                unsupported_period_action: foreign_key.unsupported_period_action.clone(),
                 not_enforced: foreign_key.not_enforced,
                 has_enforced_clause: foreign_key.has_enforced_clause,
             })
@@ -260,6 +271,7 @@ impl Resolver {
                 })
                 .collect(),
             of_type,
+            access_method: access_method.clone(),
             tablespace: tablespace.clone(),
             options: options.to_vec(),
         })
@@ -390,6 +402,7 @@ impl Resolver {
                     has_enforced_clause,
                     on_delete_cascade,
                     on_update_cascade,
+                    unsupported_period_action,
                 } => {
                     let to_table = Self::resolve_relation_lookup_name(references, state);
                     AlterTableActionMutation::AddForeignKey {
@@ -402,6 +415,7 @@ impl Resolver {
                         has_enforced_clause: *has_enforced_clause,
                         on_delete_cascade: *on_delete_cascade,
                         on_update_cascade: *on_update_cascade,
+                        unsupported_period_action: unsupported_period_action.clone(),
                         inline_with_add_column: false,
                     }
                 }
@@ -458,6 +472,7 @@ impl Resolver {
                     using_index,
                     nulls_not_distinct,
                     without_overlaps,
+                    is_deferrable,
                 } => AlterTableActionMutation::AddUniqueConstraint {
                     constraint_name: constraint_name.clone(),
                     columns: columns.clone(),
@@ -466,12 +481,14 @@ impl Resolver {
                         .map(|name| Self::resolve_constraint_index_name(name, &id)),
                     nulls_not_distinct: *nulls_not_distinct,
                     without_overlaps: *without_overlaps,
+                    is_deferrable: *is_deferrable,
                 },
                 AlterTableActionFact::AddPrimaryKeyConstraint {
                     constraint_name,
                     columns,
                     using_index,
                     without_overlaps,
+                    is_deferrable,
                 } => AlterTableActionMutation::AddPrimaryKeyConstraint {
                     constraint_name: constraint_name.clone(),
                     columns: columns.clone(),
@@ -479,6 +496,7 @@ impl Resolver {
                         .as_ref()
                         .map(|name| Self::resolve_constraint_index_name(name, &id)),
                     without_overlaps: *without_overlaps,
+                    is_deferrable: *is_deferrable,
                 },
                 AlterTableActionFact::AddExcludeConstraint {
                     constraint_name,
@@ -735,9 +753,41 @@ impl Resolver {
                 AlterTableActionFact::Inherit { .. } | AlterTableActionFact::NoInherit { .. } => {
                     AlterTableActionMutation::AlterColumnInheritance
                 }
-                AlterTableActionFact::MergePartitions { .. }
-                | AlterTableActionFact::SplitPartition => {
-                    AlterTableActionMutation::PartitionReshape
+                AlterTableActionFact::MergePartitions { sources, target } => {
+                    let resolved_sources = sources
+                        .iter()
+                        .map(|src| Self::resolve_relation_lookup_name(src, state))
+                        .collect();
+                    let resolved_target = if let Some(schema) = &target.schema {
+                        ObjectId::new(schema.resolve(), target.name.resolve())
+                    } else {
+                        ObjectId::new(id.schema.clone(), target.name.resolve())
+                    };
+                    AlterTableActionMutation::MergePartitions {
+                        sources: resolved_sources,
+                        target: resolved_target,
+                    }
+                }
+                AlterTableActionFact::SplitPartition { source, targets } => {
+                    let resolved_source = Self::resolve_relation_lookup_name(source, state);
+                    let resolved_targets = targets
+                        .iter()
+                        .map(|t| {
+                            let target_id = if let Some(schema) = &t.name.schema {
+                                ObjectId::new(schema.resolve(), t.name.name.resolve())
+                            } else {
+                                ObjectId::new(id.schema.clone(), t.name.name.resolve())
+                            };
+                            crate::_internal::analysis::mutations::SplitPartitionTargetMutation {
+                                id: target_id,
+                                bound: t.bound.clone(),
+                            }
+                        })
+                        .collect();
+                    AlterTableActionMutation::SplitPartition {
+                        source: resolved_source,
+                        targets: resolved_targets,
+                    }
                 }
                 AlterTableActionFact::OwnerTo { new_owner } => AlterTableActionMutation::OwnerTo {
                     new_owner: new_owner.clone(),
@@ -862,6 +912,7 @@ impl Resolver {
                     Self::resolve_creation_name(name, state)
                 }
             }),
+            duplicate_option: options.duplicate_option.clone(),
         }
     }
 

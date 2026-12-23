@@ -194,7 +194,8 @@ impl DependencyGraph {
                     (table_ids.contains(&edge.dependent) && column == old_name)
                         || (table_ids.contains(&edge.referenced) && depends_on_column == old_name)
                 }
-                DependencyKind::ColumnDefaultOnSequence { column } => {
+                DependencyKind::ColumnDefaultOnSequence { column }
+                | DependencyKind::ColumnDefaultOnRoutine { column, .. } => {
                     table_ids.contains(&edge.dependent) && column == old_name
                 }
                 DependencyKind::IndexOnRelation {
@@ -295,7 +296,8 @@ impl DependencyGraph {
                         *depends_on_column = new_name.to_string();
                     }
                 }
-                DependencyKind::ColumnDefaultOnSequence { column } => {
+                DependencyKind::ColumnDefaultOnSequence { column }
+                | DependencyKind::ColumnDefaultOnRoutine { column, .. } => {
                     *column = new_name.to_string();
                 }
                 DependencyKind::IndexOnRelation {
@@ -427,6 +429,7 @@ impl DependencyGraph {
                         }
                     }
                     DependencyKind::ColumnDefaultOnSequence { column }
+                    | DependencyKind::ColumnDefaultOnRoutine { column, .. }
                         if edge.dependent == *table_id && column == old_name =>
                     {
                         *column = new_name.to_string();
@@ -635,6 +638,26 @@ impl DependencyGraph {
             .iter()
             .filter(|edge| match &edge.kind {
                 DependencyKind::StatisticsUsesRoutine {
+                    unresolved_name, ..
+                } => match unresolved_name {
+                    None => &edge.referenced == function_id,
+                    Some(name) => name.schema == schema && name.name == signature,
+                },
+                _ => false,
+            })
+            .collect()
+    }
+
+    /// Returns all `ColumnDefaultOnRoutine` edges whose column default calls `function_id`.
+    pub(crate) fn column_defaults_for_function(
+        &self,
+        function_id: &ObjectId,
+    ) -> Vec<&DependencyEdge> {
+        let (schema, signature) = Self::split_routine_signature(function_id);
+        self.edges
+            .iter()
+            .filter(|edge| match &edge.kind {
+                DependencyKind::ColumnDefaultOnRoutine {
                     unresolved_name, ..
                 } => match unresolved_name {
                     None => &edge.referenced == function_id,

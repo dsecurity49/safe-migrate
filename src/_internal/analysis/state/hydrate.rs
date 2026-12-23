@@ -731,6 +731,171 @@ impl AnalysisState {
             })
             .collect();
 
+        let access_methods_authoritative = baseline_available && cache.access_methods.is_some();
+        let access_methods: HashMap<String, crate::_internal::db::cache::AccessMethodCache> =
+            if let Some(synced_ams) = cache.access_methods.clone() {
+                synced_ams.into_iter().collect()
+            } else {
+                use crate::_internal::db::cache::{AccessMethodCache, AccessMethodKind};
+                [
+                    ("heap", AccessMethodKind::Table),
+                    ("btree", AccessMethodKind::Index),
+                    ("hash", AccessMethodKind::Index),
+                    ("gist", AccessMethodKind::Index),
+                    ("spgist", AccessMethodKind::Index),
+                    ("gin", AccessMethodKind::Index),
+                    ("brin", AccessMethodKind::Index),
+                ]
+                .into_iter()
+                .map(|(name, kind)| {
+                    (
+                        name.to_string(),
+                        AccessMethodCache {
+                            name: name.to_string(),
+                            kind,
+                            handler: None,
+                        },
+                    )
+                })
+                .collect()
+            };
+
+        let tablespaces_authoritative = baseline_available && cache.tablespaces.is_some();
+        let mut tablespaces: HashMap<String, crate::_internal::db::cache::TablespaceCache> =
+            if let Some(synced_ts) = cache.tablespaces.clone() {
+                synced_ts.into_iter().collect()
+            } else {
+                HashMap::new()
+            };
+        for builtin_ts in ["pg_default", "pg_global"] {
+            tablespaces
+                .entry(builtin_ts.to_string())
+                .or_insert_with(|| crate::_internal::db::cache::TablespaceCache {
+                    name: builtin_ts.to_string(),
+                    owner: None,
+                });
+        }
+        if let Some(default_ts) = cache.database_default_tablespace.as_ref() {
+            tablespaces.entry(default_ts.clone()).or_insert_with(|| {
+                crate::_internal::db::cache::TablespaceCache {
+                    name: default_ts.clone(),
+                    owner: None,
+                }
+            });
+        }
+        for ts_name in &created_tablespaces {
+            tablespaces.entry(ts_name.clone()).or_insert_with(|| {
+                crate::_internal::db::cache::TablespaceCache {
+                    name: ts_name.clone(),
+                    owner: None,
+                }
+            });
+        }
+
+        let event_triggers_authoritative = baseline_available && cache.event_triggers.is_some();
+        let event_triggers: HashMap<String, crate::_internal::db::cache::EventTriggerCache> = cache
+            .event_triggers
+            .clone()
+            .map(|m| m.into_iter().collect())
+            .unwrap_or_default();
+        let foreign_data_wrappers_authoritative =
+            baseline_available && cache.foreign_data_wrappers.is_some();
+        let foreign_data_wrappers: HashMap<
+            String,
+            crate::_internal::db::cache::ForeignDataWrapperCache,
+        > = cache
+            .foreign_data_wrappers
+            .clone()
+            .map(|m| m.into_iter().collect())
+            .unwrap_or_default();
+        let foreign_servers_authoritative = baseline_available && cache.foreign_servers.is_some();
+        let foreign_servers: HashMap<String, crate::_internal::db::cache::ForeignServerCache> =
+            cache
+                .foreign_servers
+                .clone()
+                .map(|m| m.into_iter().collect())
+                .unwrap_or_default();
+        let user_mappings_authoritative = baseline_available && cache.user_mappings.is_some();
+        let user_mappings = cache.user_mappings.clone().unwrap_or_default();
+        let opclasses_authoritative = baseline_available && cache.opclasses.is_some();
+        let collations_authoritative = baseline_available && cache.collations.is_some();
+        let languages_authoritative = baseline_available && cache.languages.is_some();
+        let languages: HashMap<String, crate::_internal::db::cache::LanguageCache> = cache
+            .languages
+            .clone()
+            .map(|m| m.into_iter().collect())
+            .unwrap_or_default();
+        let transforms_authoritative = baseline_available && cache.transforms.is_some();
+        let transforms: HashMap<(ObjectId, String), crate::_internal::db::cache::TransformCache> =
+            cache
+                .transforms
+                .clone()
+                .map(|m| m.into_iter().collect())
+                .unwrap_or_default();
+        let operators_authoritative = baseline_available && cache.operators.is_some();
+        let operators: HashMap<
+            crate::_internal::db::cache::OperatorKey,
+            crate::_internal::db::cache::OperatorCache,
+        > = cache
+            .operators
+            .clone()
+            .map(|m| m.into_iter().collect())
+            .unwrap_or_default();
+        let opfamilies_authoritative = baseline_available && cache.opfamilies.is_some();
+        let opfamilies: HashMap<
+            (String, String, String),
+            crate::_internal::db::cache::OpfamilyCache,
+        > = cache
+            .opfamilies
+            .clone()
+            .map(|m| m.into_iter().collect())
+            .unwrap_or_default();
+        let conversions_authoritative = baseline_available && cache.conversions.is_some();
+        let conversions: HashMap<ObjectId, crate::_internal::db::cache::ConversionCache> = cache
+            .conversions
+            .clone()
+            .map(|m| m.into_iter().collect())
+            .unwrap_or_default();
+        let ts_parsers_authoritative = baseline_available && cache.ts_parsers.is_some();
+        let ts_parsers: HashMap<ObjectId, crate::_internal::db::cache::TsParserCache> = cache
+            .ts_parsers
+            .clone()
+            .map(|m| m.into_iter().collect())
+            .unwrap_or_default();
+        let ts_templates_authoritative = baseline_available && cache.ts_templates.is_some();
+        let ts_templates: HashMap<ObjectId, crate::_internal::db::cache::TsTemplateCache> = cache
+            .ts_templates
+            .clone()
+            .map(|m| m.into_iter().collect())
+            .unwrap_or_default();
+        let ts_dicts_authoritative = baseline_available && cache.ts_dicts.is_some();
+        let ts_dicts: HashMap<ObjectId, crate::_internal::db::cache::TsDictCache> = cache
+            .ts_dicts
+            .clone()
+            .map(|m| m.into_iter().collect())
+            .unwrap_or_default();
+        let ts_configs_authoritative = baseline_available && cache.ts_configs.is_some();
+        let ts_configs: HashMap<ObjectId, crate::_internal::db::cache::TsConfigCache> = cache
+            .ts_configs
+            .clone()
+            .map(|m| m.into_iter().collect())
+            .unwrap_or_default();
+        let view_operator_deps = cache.view_operator_deps.clone().unwrap_or_default();
+
+        let default_acls = cache.default_acls.clone().unwrap_or_default();
+        let schema_privileges: HashMap<String, crate::_internal::model::relation::PrivilegeMatrix> =
+            cache.schema_privileges.clone().into_iter().collect();
+        let function_privileges: HashMap<
+            ObjectId,
+            crate::_internal::model::relation::PrivilegeMatrix,
+        > = cache.function_privileges.clone().into_iter().collect();
+        let type_privileges: HashMap<ObjectId, crate::_internal::model::relation::PrivilegeMatrix> =
+            cache.type_privileges.clone().into_iter().collect();
+        let sequence_privileges: HashMap<
+            ObjectId,
+            crate::_internal::model::relation::PrivilegeMatrix,
+        > = cache.sequence_privileges.clone().into_iter().collect();
+
         let mut state = Self {
             pg_version_num: cache.pg_version_num,
             not_evaluated: Vec::new(),
@@ -835,6 +1000,45 @@ impl AnalysisState {
                     },
                 ),
                 created_tablespaces,
+                access_methods,
+                access_methods_authoritative,
+                tablespaces,
+                tablespaces_authoritative,
+                event_triggers,
+                event_triggers_authoritative,
+                foreign_data_wrappers,
+                foreign_data_wrappers_authoritative,
+                foreign_servers,
+                foreign_servers_authoritative,
+                user_mappings,
+                user_mappings_authoritative,
+                opclasses_authoritative,
+                collations_authoritative,
+                languages,
+                languages_authoritative,
+                transforms,
+                transforms_authoritative,
+                operators,
+                operators_authoritative,
+                opfamilies,
+                opfamilies_authoritative,
+                conversions,
+                conversions_authoritative,
+                ts_parsers,
+                ts_parsers_authoritative,
+                ts_templates,
+                ts_templates_authoritative,
+                ts_dicts,
+                ts_dicts_authoritative,
+                ts_configs,
+                ts_configs_authoritative,
+                view_operator_deps,
+                default_acls,
+                schema_privileges,
+                function_privileges,
+                type_privileges,
+                sequence_privileges,
+                prepared_statements: HashSet::new(),
                 tx_added_enum_values: HashMap::new(),
                 current_role,
                 current_role_known,
@@ -850,10 +1054,12 @@ impl AnalysisState {
                 confidence: Confidence::Exact,
                 evidence: EvidenceLog::default(),
                 current_evidence_location: None,
+                prepare_validation_only: false,
                 transactions: Vec::new(),
                 statement_undo_log: None,
                 statement_snapshot_ids: HashSet::new(),
                 transaction_aborted: false,
+                tx_read_only: false,
                 subscription_baseline_names,
                 statement_dml_targets: Vec::new(),
                 script_locked_tables: Vec::new(),
@@ -871,6 +1077,7 @@ impl AnalysisState {
         }
         state.hydrate_range_type_references(&catalog_search_path);
         state.hydrate_statistics_expression_dependencies(&baseline_statistics_routines);
+        state.hydrate_column_default_routine_dependencies();
         state.hydrate_cast_dependencies();
         state
     }
@@ -940,6 +1147,105 @@ impl AnalysisState {
                     required_casts,
                 );
             }
+        }
+    }
+
+    /// Records `ColumnDefaultOnSequence` edges for `nextval(...)` calls inside a column's `DEFAULT` expression.
+    pub(super) fn record_column_default_sequence_deps(
+        &mut self,
+        table_id: &ObjectId,
+        column: &str,
+        default_expr: &crate::_internal::analysis::expr_ir::ExprIr,
+    ) {
+        if !Self::expression_contains_nextval(default_expr) {
+            return;
+        }
+        let matching_sequences = self
+            .local
+            .sequences
+            .iter()
+            .filter_map(|(id, overlay)| {
+                matches!(
+                    overlay,
+                    crate::_internal::model::sequence::SequenceOverlay::Present(_)
+                )
+                .then_some(id.clone())
+            })
+            .filter(|id| Self::expression_references_sequence(default_expr, id))
+            .collect::<Vec<_>>();
+        match matching_sequences.as_slice() {
+            [sequence] => self.local.graph.add_edge(DependencyEdge::new(
+                table_id.clone(),
+                sequence.clone(),
+                DependencyKind::ColumnDefaultOnSequence {
+                    column: column.to_string(),
+                },
+            )),
+            _ => self.taint(
+                EvidenceCode::CatalogCoverageIncomplete,
+                EvidenceScope::Chain,
+            ),
+        }
+    }
+
+    /// Records `ColumnDefaultOnRoutine` edges for routine calls inside a column's `DEFAULT` expression.
+    pub(super) fn record_column_default_routine_deps(
+        &mut self,
+        table_id: &ObjectId,
+        column: &str,
+        raw_routines: &[crate::_internal::analysis::facts::RoutineReferenceFact],
+    ) {
+        if raw_routines.is_empty() {
+            return;
+        }
+        for routine in crate::_internal::analysis::resolver::Resolver::resolve_view_routines(
+            raw_routines,
+            Some(table_id),
+            self,
+        ) {
+            let (referenced, unresolved_name) = match routine.signature {
+                Some(sig) => (sig, None),
+                None => (routine.name.clone(), Some(routine.name.clone())),
+            };
+            if routine.name.schema == "pg_catalog"
+                && !self.local.functions.contains_key(&referenced)
+            {
+                continue;
+            }
+            self.local.graph.add_edge(DependencyEdge::new(
+                table_id.clone(),
+                referenced,
+                DependencyKind::ColumnDefaultOnRoutine {
+                    column: column.to_string(),
+                    unresolved_name,
+                },
+            ));
+        }
+    }
+
+    /// Populates `ColumnDefaultOnRoutine` edges from hydrated column `DEFAULT` expressions.
+    fn hydrate_column_default_routine_dependencies(&mut self) {
+        let mut default_exprs = Vec::new();
+        for (table_id, overlay) in &self.local.relations {
+            let RelationOverlay::Present(rel) = overlay else {
+                continue;
+            };
+            for col in &rel.columns {
+                if let Some(ref expr_sql) = col.default_expr_text
+                    && !expr_sql.trim().is_empty()
+                {
+                    default_exprs.push((table_id.clone(), col.name.clone(), expr_sql.clone()));
+                }
+            }
+        }
+        for (table_id, col_name, expr_sql) in default_exprs {
+            let synthetic = format!("SELECT {expr_sql};");
+            let parsed = squawk_syntax::SourceFile::parse(&synthetic);
+            use squawk_syntax::ast::AstNode;
+            let raw_routines = crate::_internal::ast::visitor::AstVisitor::extract_view_routines(
+                parsed.tree().syntax(),
+            );
+            self.record_column_default_routine_deps(&table_id, &col_name, &raw_routines);
         }
     }
 

@@ -160,7 +160,7 @@ impl AnalysisState {
 
     /// Returns `true` if `view_id` has an `INSTEAD OF` trigger or `DO INSTEAD` rewrite rule for `dml_kind`,
     /// making an otherwise non-updatable view accept the DML statement.
-    fn has_view_dml_trigger(
+    pub(super) fn has_view_dml_trigger(
         &self,
         table_id: &ObjectId,
         rel: &RelationState,
@@ -455,7 +455,8 @@ impl AnalysisState {
             }
             let discarded_by_overriding_user = overriding == Some(DmlOverridingKind::UserValue)
                 && rel.identity_columns.contains_key(col_name);
-            if !has_row_trigger
+            if !self.local.prepare_validation_only
+                && !has_row_trigger
                 && !discarded_by_overriding_user
                 && rel.kind == RelationKind::Table
                 && let Some(col_meta) = rel.columns.iter().find(|c| &c.name == col_name)
@@ -492,7 +493,11 @@ impl AnalysisState {
             } => !*definitely_empty,
             DmlInsertSourceFact::Other => false,
         };
-        if !has_row_trigger && rel.kind == RelationKind::Table && source_may_produce_rows {
+        if !self.local.prepare_validation_only
+            && !has_row_trigger
+            && rel.kind == RelationKind::Table
+            && source_may_produce_rows
+        {
             for col in &rel.columns {
                 if !target_col_names.contains(&col.name)
                     && !col.is_nullable
@@ -555,7 +560,8 @@ impl AnalysisState {
                         col.name
                     )));
                 }
-                if !has_row_trigger
+                if !self.local.prepare_validation_only
+                    && !has_row_trigger
                     && !where_is_const_false
                     && rel.kind == RelationKind::Table
                     && !col_meta.is_nullable
@@ -708,6 +714,10 @@ impl AnalysisState {
                             if !definition.is_usable()
                                 || !definition.unique
                                 || definition.has_expression_keys()
+                                || definition
+                                    .method
+                                    .as_deref()
+                                    .is_some_and(|m| !m.eq_ignore_ascii_case("btree"))
                             {
                                 continue;
                             }
@@ -997,6 +1007,15 @@ impl AnalysisState {
                 "MERGE ... RETURNING requires PostgreSQL 17 or later, but the baseline reports {version}"
             ));
         }
+        if dml.kind == DmlKind::Merge
+            && dml.has_merge_not_matched_by_source
+            && let Some(version) = self.pg_version().num()
+            && version < 170_000
+        {
+            return MutationResult::conflict(format!(
+                "MERGE ... WHEN NOT MATCHED BY SOURCE requires PostgreSQL 17 or later, but the baseline reports {version}"
+            ));
+        }
         if let Some(cols) = &dml.explicit_target_columns
             && let Some(conflict) = Self::check_duplicate_insert_targets(cols)
         {
@@ -1076,12 +1095,14 @@ impl AnalysisState {
                 ));
             }
             ObjectLookup::Unknown => {
+                self.record_dml_activity(&dml.target_id, dml.target_id.schema == "pg_temp");
                 return self.unresolved(EvidenceCode::UnknownObjectState);
             }
         }
 
         let Some(RelationOverlay::Present(rel)) = self.local.relations.get(&dml.target_id).cloned()
         else {
+            self.record_dml_activity(&dml.target_id, dml.target_id.schema == "pg_temp");
             return self.unresolved(EvidenceCode::UnknownObjectState);
         };
 
@@ -1390,18 +1411,24 @@ impl AnalysisState {
         let is_temp_or_new = dml.target_id.schema == "pg_temp"
             || rel.persistence == Persistence::Temporary
             || rel.generation > 0;
+        self.record_dml_activity(&dml.target_id, is_temp_or_new);
+
+        MutationResult::Applied
+    }
+
+    pub(super) fn record_dml_activity(&mut self, target_id: &ObjectId, is_temp_or_new: bool) {
         if self.in_transaction() {
             self.local.push_undo(StateChange::TransactionTableActivity {
-                id: dml.target_id.clone(),
+                id: target_id.clone(),
                 is_dml: true,
                 lock_mode: None,
                 is_temp_or_new,
             });
         } else if !is_temp_or_new {
-            if !self.local.statement_dml_targets.contains(&dml.target_id) {
-                self.local.statement_dml_targets.push(dml.target_id.clone());
+            if !self.local.statement_dml_targets.contains(target_id) {
+                self.local.statement_dml_targets.push(target_id.clone());
             }
-            if !self.local.script_dml_targets.contains(&dml.target_id) {
+            if !self.local.script_dml_targets.contains(target_id) {
                 let locked_len = self.local.script_locked_tables.len();
                 let dml_len = self.local.script_dml_targets.len();
                 if self.local.statement_undo_log.is_some() {
@@ -1410,10 +1437,8 @@ impl AnalysisState {
                         dml_len,
                     });
                 }
-                self.local.script_dml_targets.push(dml.target_id.clone());
+                self.local.script_dml_targets.push(target_id.clone());
             }
         }
-
-        MutationResult::Applied
     }
 }

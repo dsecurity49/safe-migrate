@@ -214,7 +214,7 @@ fn quote_schema_list(schemas: &[String]) -> String {
                     .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
                 || schema.chars().next().is_some_and(|c| c.is_ascii_digit());
             if needs_quotes {
-                format!("\"{}\"", schema.replace('"', "\"\""))
+                squawk_syntax::quote::quote_ident_always(schema)
             } else {
                 schema.clone()
             }

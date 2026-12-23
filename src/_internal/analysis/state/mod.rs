@@ -38,7 +38,9 @@ use std::hash::Hash;
 
 mod apply_cast;
 mod apply_dml;
+mod apply_extensibility;
 mod apply_extension;
+mod apply_fdw;
 mod apply_index;
 mod apply_policy_trigger;
 mod apply_relation;
@@ -47,6 +49,7 @@ mod apply_role;
 mod apply_routine;
 mod apply_schema;
 mod apply_sequence;
+mod apply_session_ops;
 mod apply_settings;
 mod apply_statistics;
 mod apply_transaction;
@@ -238,6 +241,50 @@ pub(crate) struct LocalState {
     pub check_function_bodies: ScopedSetting<bool>,
     pub timezone_is_utc: ScopedSetting<bool>,
     pub created_tablespaces: HashSet<String>,
+    pub access_methods: HashMap<String, crate::_internal::db::cache::AccessMethodCache>,
+    pub access_methods_authoritative: bool,
+    pub tablespaces: HashMap<String, crate::_internal::db::cache::TablespaceCache>,
+    pub tablespaces_authoritative: bool,
+    pub event_triggers: HashMap<String, crate::_internal::db::cache::EventTriggerCache>,
+    pub event_triggers_authoritative: bool,
+    pub foreign_data_wrappers:
+        HashMap<String, crate::_internal::db::cache::ForeignDataWrapperCache>,
+    pub foreign_data_wrappers_authoritative: bool,
+    pub foreign_servers: HashMap<String, crate::_internal::db::cache::ForeignServerCache>,
+    pub foreign_servers_authoritative: bool,
+    pub user_mappings: std::collections::BTreeSet<(String, String)>,
+    pub user_mappings_authoritative: bool,
+    pub opclasses_authoritative: bool,
+    pub collations_authoritative: bool,
+    pub languages: HashMap<String, crate::_internal::db::cache::LanguageCache>,
+    pub languages_authoritative: bool,
+    pub transforms: HashMap<(ObjectId, String), crate::_internal::db::cache::TransformCache>,
+    pub transforms_authoritative: bool,
+    pub operators: HashMap<
+        crate::_internal::db::cache::OperatorKey,
+        crate::_internal::db::cache::OperatorCache,
+    >,
+    pub operators_authoritative: bool,
+    pub opfamilies: HashMap<(String, String, String), crate::_internal::db::cache::OpfamilyCache>,
+    pub opfamilies_authoritative: bool,
+    pub conversions: HashMap<ObjectId, crate::_internal::db::cache::ConversionCache>,
+    pub conversions_authoritative: bool,
+    pub ts_parsers: HashMap<ObjectId, crate::_internal::db::cache::TsParserCache>,
+    pub ts_parsers_authoritative: bool,
+    pub ts_templates: HashMap<ObjectId, crate::_internal::db::cache::TsTemplateCache>,
+    pub ts_templates_authoritative: bool,
+    pub ts_dicts: HashMap<ObjectId, crate::_internal::db::cache::TsDictCache>,
+    pub ts_dicts_authoritative: bool,
+    pub ts_configs: HashMap<ObjectId, crate::_internal::db::cache::TsConfigCache>,
+    pub ts_configs_authoritative: bool,
+    pub view_operator_deps:
+        std::collections::BTreeMap<ObjectId, Vec<crate::_internal::db::cache::OperatorKey>>,
+    pub default_acls: Vec<crate::_internal::db::cache::DefaultAclCache>,
+    pub schema_privileges: HashMap<String, crate::_internal::model::relation::PrivilegeMatrix>,
+    pub function_privileges: HashMap<ObjectId, crate::_internal::model::relation::PrivilegeMatrix>,
+    pub type_privileges: HashMap<ObjectId, crate::_internal::model::relation::PrivilegeMatrix>,
+    pub sequence_privileges: HashMap<ObjectId, crate::_internal::model::relation::PrivilegeMatrix>,
+    pub prepared_statements: HashSet<String>,
     pub tx_added_enum_values: HashMap<ObjectId, HashSet<String>>,
     /// Role currently active for this session context (updated by SET ROLE /
     /// SET SESSION AUTHORIZATION). Begins equal to `session_role`.
@@ -267,6 +314,7 @@ pub(crate) struct LocalState {
     pub confidence: Confidence,
     pub evidence: EvidenceLog,
     pub current_evidence_location: Option<EvidenceLocation>,
+    pub prepare_validation_only: bool,
     pub transactions: Vec<TransactionFrame>,
     /// Undo log for the autocommit statement currently being applied. `None`
     /// outside a statement; explicit transactions use the innermost frame.
@@ -275,6 +323,7 @@ pub(crate) struct LocalState {
     /// needs only the state before its first mutation for statement rollback.
     pub statement_snapshot_ids: HashSet<ObjectId>,
     pub transaction_aborted: bool,
+    pub tx_read_only: bool,
     /// Maps each active subscription's current name to its original baseline name
     /// (so `subscription_relations` rows survive renames and are not reused after drop/recreate).
     pub subscription_baseline_names: HashMap<String, String>,

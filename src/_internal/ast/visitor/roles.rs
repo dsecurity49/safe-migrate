@@ -188,11 +188,7 @@ impl AstVisitor {
                     }
                 }
                 ast::RoleOption::RoleOptionConnectionLimit(cl) => {
-                    let raw = cl
-                        .expr()
-                        .map(|e| e.syntax().text().to_string())
-                        .unwrap_or_default();
-                    if let Ok(limit) = raw.trim().parse::<i32>() {
+                    if let Some(limit) = cl.expr().and_then(|e| Self::resolve_i32_expr(&e)) {
                         out.connection_limit = Some(limit);
                     } else {
                         out.unsupported = true;
@@ -394,7 +390,7 @@ impl AstVisitor {
     }
 
     /// Extract a `SET param = value` or `SET param FROM CURRENT` configuration action.
-    fn extract_set_config_param(
+    pub(super) fn extract_set_config_param(
         scp: &ast::SetConfigParam,
     ) -> crate::_internal::analysis::facts::AlterRoleConfigActionFact {
         let param = scp
@@ -438,7 +434,7 @@ impl AstVisitor {
     }
 
     /// Extract a `RESET param` or `RESET ALL` configuration action.
-    fn extract_reset_config_param(
+    pub(super) fn extract_reset_config_param(
         rcp: &ast::ResetConfigParam,
     ) -> crate::_internal::analysis::facts::AlterRoleConfigActionFact {
         let param = if rcp.all_token().is_some() {

@@ -29,6 +29,25 @@ impl Rule for ConflictRule {
         Self::RECIPE
     }
 
+    fn evaluates_when_unresolved(
+        &self,
+        _transition: &crate::_internal::rules::TransitionRecord<'_>,
+    ) -> bool {
+        true
+    }
+
+    fn is_relevant_to(&self, mutation: &crate::_internal::analysis::mutations::Mutation) -> bool {
+        use crate::_internal::analysis::mutations::Mutation;
+        !matches!(
+            mutation,
+            Mutation::NoStateChange { .. }
+                | Mutation::CheckTimeouts { .. }
+                | Mutation::SearchPath(_)
+                | Mutation::ResetSettings { .. }
+                | Mutation::Sleep { .. }
+        )
+    }
+
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
         match Self::extract_conflict_reason(context.result()) {
             Some(_reason) if context.result().is_concurrent_transaction_conflict() => Vec::new(),

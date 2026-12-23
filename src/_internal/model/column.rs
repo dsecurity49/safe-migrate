@@ -21,6 +21,7 @@ pub(crate) struct ColumnStatsCache {
     pub histogram_bounds: Vec<String>,
 }
 
+#[cfg(any(feature = "sync", test))]
 fn canonicalize_f32(value: f32) -> f32 {
     if value == 0.0 { 0.0 } else { value }
 }
@@ -35,6 +36,7 @@ impl ColumnStatsCache {
     }
 
     /// Normalize IEEE 754 `-0.0` to `+0.0` so serialized stats bytes stay deterministic.
+    #[cfg(any(feature = "sync", test))]
     pub(crate) fn canonicalize(&mut self) {
         if let Some(nf) = self.null_frac.as_mut() {
             *nf = canonicalize_f32(*nf);

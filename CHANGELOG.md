@@ -5,6 +5,36 @@ commits and pull requests. Published binaries, checksums, and generated release
 notes are available on the
 [GitHub Releases page](https://github.com/dsecurity49/safe-migrate/releases).
 
+## v0.17.0 — 2026-12-22
+
+- **Stronger `--no-cache` analysis, framework presets & strict lock timeouts**:
+  enables 32 syntactic and intra-migration rules without a schema cache while
+  keeping catalog-dependent checks honest in `not_evaluated`, adds
+  `--framework` / `framework` runner presets (11 frameworks inferring default
+  transaction wrapping), and adds opt-in `--strict-lock-timeout` /
+  `strict_lock_timeout = true` Tier 1 escalation.
+- **Layout-aware discovery, packaging & zero-DB onboarding**: adds
+  `lint-chain --layout auto|flat|prisma|diesel|drizzle|supabase|flyway`
+  recursive migration discovery, adds npm (`npx safe-migrate`) and Homebrew
+  release automation, and ships `examples/demo/` plus a 5-line `no-cache: 'true'`
+  GitHub Action starter and AI agent hook docs.
+- **Cache V14 (`SMCACHE14`) catalog expansion**: bumps the deterministic cache
+  format to **Cache V14** (`SMCACHE14`; run `safe-migrate sync` to upgrade from
+  V13) and syncs access methods, tablespaces, event triggers, default
+  privileges and non-table ACLs, foreign-data wrappers (`FDW`, servers, user
+  mappings, foreign tables), and extensibility catalogs (languages, transforms,
+  operators, operator families/classes, collations, conversions, text search).
+- **Expanded SQL modeling & `squawk-syntax` 2.72 AST adoption**: models `COPY`,
+  `CALL`, `EXPLAIN [ANALYZE]`, `PREPARE`/`EXECUTE`/`DEALLOCATE`, PG 17 `MERGE`
+  clauses, `CREATE AGGREGATE` support-function signatures, PG 19 `MERGE`/`SPLIT
+  PARTITION` bound arithmetic, and `ALTER SYSTEM` tainting, while adopting
+  `squawk-syntax` 2.72 typed routine bodies, source ranges, and literal/operator
+  accessors.
+- **WASM-compatible library build**: feature-gates native I/O behind default-on
+  `cli`, `sync`, and `cache-io` Cargo features so `--no-default-features`
+  compiles to pure Rust with `Baseline::from_uncompressed_bytes` and
+  `Baseline::to_uncompressed_bytes` for in-browser playgrounds.
+
 ## v0.16.0 — 2026-12-16
 
 - **Logical replication & CDC safety (9 new rules)**: flags missing or downgraded

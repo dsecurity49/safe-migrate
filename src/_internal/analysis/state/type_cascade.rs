@@ -206,7 +206,7 @@ impl AnalysisState {
                     cascade: true,
                 },
             };
-            let result = self.apply_alter_table(&alter);
+            let result = self.apply_alter_table_internal(&alter, true);
             match result {
                 MutationResult::Applied | MutationResult::NoOp => {}
                 _ => complete = false,

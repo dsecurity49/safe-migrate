@@ -2162,3 +2162,20 @@ fn quoted_type_signatures_procedure_out_args_and_builtin_cast_gates() {
         );
     }
 }
+
+#[test]
+fn view_integer_literals_type_as_int_bigint_or_numeric_by_value() {
+    let engine = setup_engine();
+    let mut state = setup_state();
+    let sql = "
+        CREATE VIEW v_int_types AS
+            SELECT 0x7fffffff AS a, 0x80000000 AS b, 9223372036854775808 AS c;
+        CREATE OR REPLACE VIEW v_int_types AS
+            SELECT 1::integer AS a, 2::bigint AS b, 3::numeric AS c;
+    ";
+    let v = engine.analyze(sql, &mut state).unwrap();
+    assert!(
+        !v.iter().any(|x| x.rule_id == "chain-conflict"),
+        "0x7fffffff -> integer, 0x80000000 -> bigint, 9223372036854775808 -> numeric must match on CREATE OR REPLACE VIEW, got: {v:#?}"
+    );
+}

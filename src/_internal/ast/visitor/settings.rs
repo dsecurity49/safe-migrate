@@ -155,7 +155,12 @@ impl AstVisitor {
                     };
                     TimeoutSettingValue::Milliseconds(u64::from(Self::is_utc_timezone(&raw)))
                 } else {
-                    let raw = stz.syntax().text().to_string();
+                    let raw = stz
+                        .syntax()
+                        .descendants()
+                        .find_map(ast::Literal::cast)
+                        .and_then(|lit| Self::resolve_string_literal(&lit))
+                        .unwrap_or_else(|| stz.syntax().text().to_string());
                     TimeoutSettingValue::Milliseconds(u64::from(Self::is_utc_timezone(&raw)))
                 };
                 Some(StatementFact::SetTimeout {
@@ -276,18 +281,20 @@ impl AstVisitor {
             return None;
         }
         let extract_str = |arg: &ast::Arg| -> Option<String> {
-            let text = arg.syntax().text().to_string();
-            let trimmed = text.trim();
-            if trimmed.starts_with('\'') && trimmed.ends_with('\'') && trimmed.len() >= 2 {
-                Some(trimmed[1..trimmed.len() - 1].replace("''", "'"))
-            } else {
-                None
-            }
+            let lit = arg.expr()?.unparen().as_literal()?;
+            Self::resolve_string_literal(&lit)
         };
         let setting_name = extract_str(&args[0])?.trim().to_ascii_lowercase();
         let val_str = extract_str(&args[1])?;
-        let local_raw = args[2].syntax().text().to_string();
-        let local = crate::_internal::analysis::settings::parse_guc_boolean(local_raw.trim())?;
+        let local = args[2]
+            .expr()
+            .and_then(|e| e.unparen().as_literal())
+            .and_then(|lit| {
+                lit.bool_value().or_else(|| {
+                    Self::resolve_string_literal(&lit)
+                        .and_then(|s| crate::_internal::analysis::settings::parse_guc_boolean(&s))
+                })
+            })?;
 
         match setting_name.as_str() {
             "search_path" => {

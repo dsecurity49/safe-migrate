@@ -104,33 +104,31 @@ impl AstVisitor {
                         })
                     }
                     ast::Expr::Literal(lit) => {
-                        let raw = lit.syntax().text().to_string();
-                        let trimmed = raw.trim();
-                        let declared_type = if trimmed.eq_ignore_ascii_case("true")
-                            || trimmed.eq_ignore_ascii_case("false")
-                        {
-                            Some("boolean".to_string())
-                        } else if trimmed.eq_ignore_ascii_case("null")
-                            || trimmed.starts_with('\'')
-                            || trimmed.starts_with("E\'")
-                            || trimmed.starts_with("e\'")
-                            || (trimmed.starts_with('$')
-                                && trimmed.ends_with('$')
-                                && trimmed.len() >= 2)
-                        {
-                            Some("text".to_string())
-                        } else if trimmed.chars().all(|c| c.is_ascii_digit() || c == '_') {
-                            Some("integer".to_string())
-                        } else if trimmed.chars().all(|c| {
-                            c.is_ascii_digit() || matches!(c, '.' | 'e' | 'E' | '+' | '-' | '_')
-                        }) {
-                            Some("numeric".to_string())
-                        } else {
-                            None
+                        let kind = lit.kind();
+                        let declared_type = match kind {
+                            Some(ast::LitKind::True(_) | ast::LitKind::False(_)) => {
+                                Some("boolean".to_string())
+                            }
+                            Some(
+                                ast::LitKind::Null(_)
+                                | ast::LitKind::String(_)
+                                | ast::LitKind::EscString(_)
+                                | ast::LitKind::DollarQuotedString(_)
+                                | ast::LitKind::UnicodeEscString(_)
+                                | ast::LitKind::NationalString(_),
+                            ) => Some("text".to_string()),
+                            Some(ast::LitKind::IntNumber(_)) => {
+                                let ty = match lit.integer_value_u64() {
+                                    Some(v) if i32::try_from(v).is_ok() => "integer",
+                                    Some(v) if i64::try_from(v).is_ok() => "bigint",
+                                    _ => "numeric",
+                                };
+                                Some(ty.to_string())
+                            }
+                            Some(ast::LitKind::NumericNumber(_)) => Some("numeric".to_string()),
+                            _ => None,
                         };
-                        let default_name = if trimmed.eq_ignore_ascii_case("true")
-                            || trimmed.eq_ignore_ascii_case("false")
-                        {
+                        let default_name = if lit.bool_value().is_some() {
                             "bool".to_string()
                         } else {
                             "?column?".to_string()
@@ -1266,9 +1264,30 @@ impl AstVisitor {
                     })
                     .collect::<Option<Vec<String>>>()
             });
+            let args_ref = call.arg_list();
+            let aggregate_only_clause = if args_ref.as_ref().is_some_and(|args| {
+                matches!(
+                    args.all_or_distinct(),
+                    Some(ast::AllOrDistinct::Distinct(_))
+                )
+            }) {
+                Some(AggregateOnlyClauseFact::Distinct)
+            } else if call.filter_clause().is_some() {
+                Some(AggregateOnlyClauseFact::Filter)
+            } else if args_ref
+                .as_ref()
+                .is_some_and(|args| args.args().any(|arg| arg.order_by_clause().is_some()))
+            {
+                Some(AggregateOnlyClauseFact::OrderBy)
+            } else if call.within_clause().is_some() {
+                Some(AggregateOnlyClauseFact::WithinGroup)
+            } else {
+                None
+            };
             let reference = crate::_internal::analysis::facts::RoutineReferenceFact {
                 name: qualified,
                 argument_types,
+                aggregate_only_clause,
             };
             if !references.contains(&reference) {
                 references.push(reference);

@@ -3,7 +3,8 @@
 use anyhow::{Context, Result, anyhow};
 use clap::{Parser, Subcommand};
 use safe_migrate::api::{
-    self, AnalysisOutcome, AutoSyncStatus, Baseline, BaselineInspection, Config, Migration, Rule,
+    self, AnalysisOutcome, AutoSyncStatus, Baseline, BaselineInspection, Config, FrameworkPreset,
+    Migration, Rule,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -56,12 +57,14 @@ pub(crate) fn write_report_file_atomically(
     Ok(())
 }
 
-fn display_path(path: &Path) -> String {
+pub(crate) fn display_path(path: &Path) -> String {
     terminal_inline(&path.display().to_string())
 }
 
 mod cli_init;
+mod cli_layout;
 use cli_init::InitCommands;
+use cli_layout::MigrationLayout;
 
 #[derive(Parser, Debug)]
 #[command(name = "safe-migrate")]
@@ -98,7 +101,7 @@ enum Commands {
         #[arg(long, default_value = ".safe-migrate.cache")]
         cache: PathBuf,
 
-        /// Bypass the local cache file and evaluate with default worst-case assumptions
+        /// Bypass the local cache file and evaluate with conservative assumptions (skips cache-dependent checks)
         #[arg(long)]
         no_cache: bool,
 
@@ -110,13 +113,25 @@ enum Commands {
         #[arg(long)]
         no_auto_sync: bool,
 
+        /// Migration framework preset for default transaction assumptions (e.g. prisma, drizzle, flyway, diesel, sqlx, goose, alembic, rails, liquibase, supabase, golang-migrate)
+        #[arg(long)]
+        framework: Option<FrameworkPreset>,
+
         /// Assume the migration executes inside an implicit transaction block
         #[arg(long, conflicts_with = "no_assume_in_transaction")]
         assume_in_transaction: bool,
 
-        /// Disable implicit transaction block assumption (overrides assume_in_transaction = true in TOML)
+        /// Disable implicit transaction block assumption (overrides framework preset and assume_in_transaction = true in TOML)
         #[arg(long, conflicts_with = "assume_in_transaction")]
         no_assume_in_transaction: bool,
+
+        /// Escalate missing lock_timeout on ACCESS EXCLUSIVE DDL to Tier 1 (blocking)
+        #[arg(long, conflicts_with = "no_strict_lock_timeout")]
+        strict_lock_timeout: bool,
+
+        /// Disable strict lock_timeout escalation (overrides strict_lock_timeout = true in TOML)
+        #[arg(long, conflicts_with = "strict_lock_timeout")]
+        no_strict_lock_timeout: bool,
 
         /// Assume a specific PostgreSQL version number (e.g. 160000 for PG 16)
         #[arg(long)]
@@ -149,9 +164,13 @@ enum Commands {
             .args(["dir", "files", "file_list_nul"])
     ))]
     LintChain {
-        /// Directory of .sql migration files (sorted lexicographically by filename)
+        /// Directory of SQL migration files (layout auto-detected or selected via --layout)
         #[arg(short, long, conflicts_with_all = ["files", "file_list_nul"])]
         dir: Option<PathBuf>,
+
+        /// Directory layout for `--dir` discovery (auto, flat, prisma, diesel, drizzle, supabase, flyway)
+        #[arg(long, value_enum, conflicts_with_all = ["files", "file_list_nul"])]
+        layout: Option<MigrationLayout>,
 
         /// Explicit SQL migration file(s) to analyze in the given order (repeatable)
         #[arg(short, long = "file", conflicts_with_all = ["dir", "file_list_nul"])]
@@ -168,7 +187,7 @@ enum Commands {
         #[arg(long, default_value = ".safe-migrate.cache")]
         cache: PathBuf,
 
-        /// Bypass the local cache file and evaluate with default worst-case assumptions
+        /// Bypass the local cache file and evaluate with conservative assumptions (skips cache-dependent checks)
         #[arg(long)]
         no_cache: bool,
 
@@ -180,13 +199,25 @@ enum Commands {
         #[arg(long)]
         no_auto_sync: bool,
 
+        /// Migration framework preset for default transaction assumptions (e.g. prisma, drizzle, flyway, diesel, sqlx, goose, alembic, rails, liquibase, supabase, golang-migrate)
+        #[arg(long)]
+        framework: Option<FrameworkPreset>,
+
         /// Assume each migration file executes inside an implicit transaction block
         #[arg(long, conflicts_with = "no_assume_in_transaction")]
         assume_in_transaction: bool,
 
-        /// Disable implicit transaction block assumption (overrides assume_in_transaction = true in TOML)
+        /// Disable implicit transaction block assumption (overrides framework preset and assume_in_transaction = true in TOML)
         #[arg(long, conflicts_with = "assume_in_transaction")]
         no_assume_in_transaction: bool,
+
+        /// Escalate missing lock_timeout on ACCESS EXCLUSIVE DDL to Tier 1 (blocking)
+        #[arg(long, conflicts_with = "no_strict_lock_timeout")]
+        strict_lock_timeout: bool,
+
+        /// Disable strict lock_timeout escalation (overrides strict_lock_timeout = true in TOML)
+        #[arg(long, conflicts_with = "strict_lock_timeout")]
+        no_strict_lock_timeout: bool,
 
         /// Assume a specific PostgreSQL version number (e.g. 160000 for PG 16)
         #[arg(long)]
@@ -318,8 +349,11 @@ fn run() -> Result<()> {
             no_cache,
             encrypted_cache,
             no_auto_sync,
+            framework,
             assume_in_transaction,
             no_assume_in_transaction,
+            strict_lock_timeout,
+            no_strict_lock_timeout,
             assume_pg_version,
             target_database,
             json,
@@ -333,8 +367,11 @@ fn run() -> Result<()> {
             no_cache,
             encrypted_cache,
             no_auto_sync,
+            framework,
             assume_in_transaction,
             no_assume_in_transaction,
+            strict_lock_timeout,
+            no_strict_lock_timeout,
             assume_pg_version,
             target_database.as_deref(),
             OutputMode::from_flags(json, markdown, interactive, report_dir),
@@ -342,6 +379,7 @@ fn run() -> Result<()> {
         ),
         Commands::LintChain {
             dir,
+            layout,
             files,
             file_list_nul,
             config,
@@ -349,8 +387,11 @@ fn run() -> Result<()> {
             no_cache,
             encrypted_cache,
             no_auto_sync,
+            framework,
             assume_in_transaction,
             no_assume_in_transaction,
+            strict_lock_timeout,
+            no_strict_lock_timeout,
             assume_pg_version,
             target_database,
             json,
@@ -359,6 +400,7 @@ fn run() -> Result<()> {
             report_dir,
         } => run_lint_chain(
             dir.as_deref(),
+            layout.unwrap_or(MigrationLayout::Auto),
             &files,
             file_list_nul.as_deref(),
             config.as_deref(),
@@ -366,8 +408,11 @@ fn run() -> Result<()> {
             no_cache,
             encrypted_cache,
             no_auto_sync,
+            framework,
             assume_in_transaction,
             no_assume_in_transaction,
+            strict_lock_timeout,
+            no_strict_lock_timeout,
             assume_pg_version,
             target_database.as_deref(),
             OutputMode::from_flags(json, markdown, interactive, report_dir),
@@ -513,8 +558,11 @@ fn run_lint(
     no_cache: bool,
     encrypted_cache: bool,
     no_auto_sync: bool,
+    framework: Option<FrameworkPreset>,
     assume_in_transaction: bool,
     no_assume_in_transaction: bool,
+    strict_lock_timeout: bool,
+    no_strict_lock_timeout: bool,
     assume_pg_version: Option<u32>,
     target_database: Option<&str>,
     output_mode: OutputMode,
@@ -527,10 +575,18 @@ fn run_lint(
     if encrypted_cache {
         config = config.with_cache_encryption(true);
     }
+    if let Some(framework) = framework {
+        config = config.with_framework(framework);
+    }
     if assume_in_transaction {
         config = config.with_assume_in_transaction(true);
     } else if no_assume_in_transaction {
         config = config.with_assume_in_transaction(false);
+    }
+    if strict_lock_timeout {
+        config = config.with_strict_lock_timeout(true);
+    } else if no_strict_lock_timeout {
+        config = config.with_strict_lock_timeout(false);
     }
     if let Some(version) = assume_pg_version {
         config = config.with_assumed_postgres_version(version);
@@ -612,36 +668,21 @@ fn validate_chain_file_path(path: &Path, confine_to_cwd: bool) -> Result<()> {
 /// `--dir`, repeatable `--file`, or `--file-list-nul`.
 fn resolve_chain_files(
     dir: Option<&Path>,
+    layout: MigrationLayout,
+    framework_hint: Option<FrameworkPreset>,
     explicit_files: &[PathBuf],
     file_list_nul: Option<&Path>,
 ) -> Result<(Vec<PathBuf>, String)> {
     if let Some(dir) = dir {
-        let mut entries = Vec::new();
-        for entry in fs::read_dir(dir)
-            .with_context(|| format!("Failed to read directory: {}", dir.display()))?
-        {
-            let entry = entry.with_context(|| {
-                format!("Failed to read an entry in directory: {}", dir.display())
+        let discovered =
+            cli_layout::discover_dir_migrations(dir, layout, framework_hint, |path| {
+                validate_chain_file_path(path, false)
             })?;
-            if entry
-                .path()
-                .extension()
-                .is_some_and(|extension| extension.eq_ignore_ascii_case("sql"))
-            {
-                entries.push(entry);
-            }
-        }
-        entries.sort_by_key(|entry| entry.file_name());
-        if entries.is_empty() {
-            anyhow::bail!("No .sql migration files found in {}", display_path(dir));
-        }
-        let mut paths = Vec::with_capacity(entries.len());
-        for entry in entries {
-            let path = entry.path();
-            validate_chain_file_path(&path, false)?;
-            paths.push(path);
-        }
-        return Ok((paths, format!("in: {}", display_path(dir))));
+        let label = match discovered.effective_layout {
+            MigrationLayout::Flat => format!("in: {}", display_path(dir)),
+            other => format!("in: {} (layout: {})", display_path(dir), other.as_str()),
+        };
+        return Ok((discovered.paths, label));
     }
 
     if !explicit_files.is_empty() {
@@ -679,8 +720,7 @@ fn resolve_chain_files(
         if paths.is_empty() {
             anyhow::bail!("No migration files listed in {}", display_path(list_path));
         }
-        paths.sort();
-        paths.dedup();
+        let paths = cli_layout::order_file_list(paths)?;
         let label = format!("({} file(s) from {})", paths.len(), display_path(list_path));
         return Ok((paths, label));
     }
@@ -694,6 +734,7 @@ fn resolve_chain_files(
 #[allow(clippy::too_many_arguments)]
 fn run_lint_chain(
     dir: Option<&Path>,
+    layout: MigrationLayout,
     files: &[PathBuf],
     file_list_nul: Option<&Path>,
     config_path: Option<&Path>,
@@ -701,14 +742,26 @@ fn run_lint_chain(
     no_cache: bool,
     encrypted_cache: bool,
     no_auto_sync: bool,
+    framework: Option<FrameworkPreset>,
     assume_in_transaction: bool,
     no_assume_in_transaction: bool,
+    strict_lock_timeout: bool,
+    no_strict_lock_timeout: bool,
     assume_pg_version: Option<u32>,
     target_database: Option<&str>,
     output_mode: OutputMode,
     no_color: bool,
 ) -> Result<()> {
-    let (paths, label) = resolve_chain_files(dir, files, file_list_nul)?;
+    let mut config = load_config(config_path)?;
+    if encrypted_cache {
+        config = config.with_cache_encryption(true);
+    }
+    if let Some(framework) = framework {
+        config = config.with_framework(framework);
+    }
+
+    let (paths, label) =
+        resolve_chain_files(dir, layout, config.framework(), files, file_list_nul)?;
 
     let mut migrations = Vec::with_capacity(paths.len());
     for path in paths {
@@ -717,15 +770,15 @@ fn run_lint_chain(
             .with_context(|| format!("Failed to read migration file: {}", path.display()))?;
         migrations.push((filename, sql));
     }
-
-    let mut config = load_config(config_path)?;
-    if encrypted_cache {
-        config = config.with_cache_encryption(true);
-    }
     if assume_in_transaction {
         config = config.with_assume_in_transaction(true);
     } else if no_assume_in_transaction {
         config = config.with_assume_in_transaction(false);
+    }
+    if strict_lock_timeout {
+        config = config.with_strict_lock_timeout(true);
+    } else if no_strict_lock_timeout {
+        config = config.with_strict_lock_timeout(false);
     }
     if let Some(version) = assume_pg_version {
         config = config.with_assumed_postgres_version(version);
@@ -963,7 +1016,9 @@ fn prepare_cache(
 ) -> Result<PreparedCache> {
     let auto_sync = maybe_auto_sync(config, cache, no_cache, no_auto_sync);
     let baseline = if no_cache {
-        eprintln!("[ INFO ] --no-cache passed. Running with default worst-case assumptions.");
+        eprintln!(
+            "[ INFO ] --no-cache passed. Running with conservative assumptions (table sizes, existing indexes, and dependency checks skipped)."
+        );
         Baseline::unavailable()
     } else {
         match fs::symlink_metadata(cache) {
@@ -977,7 +1032,9 @@ fn prepare_cache(
                     );
                     let _ = api::CacheKey::from_hex(&raw_key).map_err(anyhow::Error::new)?;
                 }
-                eprintln!("[ INFO ] No cache found. Running with default worst-case assumptions.");
+                eprintln!(
+                    "[ WARN ] No schema cache found. Running with conservative assumptions (table sizes, existing indexes, and dependency checks skipped). Run `safe-migrate sync` for full accuracy."
+                );
                 Baseline::unavailable()
             }
             Err(err) => {
@@ -1106,7 +1163,9 @@ fn finish_analysis(
 
 #[cfg(test)]
 mod tests {
-    use super::{Cli, Commands, display_path, resolve_chain_files, terminal_inline};
+    use super::{
+        Cli, Commands, MigrationLayout, display_path, resolve_chain_files, terminal_inline,
+    };
     use clap::Parser;
     use std::fs;
     use std::path::{Path, PathBuf};
@@ -1182,6 +1241,34 @@ mod tests {
             ])
             .is_err()
         );
+
+        // --layout works with --dir and conflicts with --file / --file-list-nul.
+        let layout_cli = Cli::try_parse_from([
+            "safe-migrate",
+            "lint-chain",
+            "--dir",
+            "prisma/migrations",
+            "--layout",
+            "prisma",
+        ])
+        .expect("lint-chain --dir --layout prisma should parse");
+        match layout_cli.command {
+            Commands::LintChain { layout, .. } => {
+                assert_eq!(layout, Some(MigrationLayout::Prisma));
+            }
+            other => panic!("expected LintChain, got {other:?}"),
+        }
+        assert!(
+            Cli::try_parse_from([
+                "safe-migrate",
+                "lint-chain",
+                "--file",
+                "a.sql",
+                "--layout",
+                "prisma",
+            ])
+            .is_err()
+        );
     }
 
     #[test]
@@ -1191,23 +1278,35 @@ mod tests {
         let real_sql = temp_root.join("001.sql");
         fs::write(&real_sql, "SELECT 1;").expect("write sql");
 
-        let (resolved, _) =
-            resolve_chain_files(None, std::slice::from_ref(&real_sql), None).expect("real file");
+        let (resolved, _) = resolve_chain_files(
+            None,
+            MigrationLayout::Auto,
+            None,
+            std::slice::from_ref(&real_sql),
+            None,
+        )
+        .expect("real file");
         assert_eq!(resolved, vec![real_sql.clone()]);
 
         #[cfg(unix)]
         {
             let link_sql = temp_root.join("link.sql");
             std::os::unix::fs::symlink(&real_sql, &link_sql).expect("symlink");
-            let err =
-                resolve_chain_files(None, &[link_sql], None).expect_err("symlink must be rejected");
+            let err = resolve_chain_files(None, MigrationLayout::Auto, None, &[link_sql], None)
+                .expect_err("symlink must be rejected");
             assert!(err.to_string().contains("symlink"));
         }
 
         let traversal_list = temp_root.join("list.bin");
         fs::write(&traversal_list, b"../escape.sql\0").expect("write nul list");
-        let err = resolve_chain_files(None, &[], Some(&traversal_list))
-            .expect_err("parent dir traversal in --file-list-nul must be rejected");
+        let err = resolve_chain_files(
+            None,
+            MigrationLayout::Auto,
+            None,
+            &[],
+            Some(&traversal_list),
+        )
+        .expect_err("parent dir traversal in --file-list-nul must be rejected");
         assert!(err.to_string().contains("outside workspace root"));
     }
 }

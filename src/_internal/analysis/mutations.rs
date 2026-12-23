@@ -155,6 +155,16 @@ pub(crate) enum Mutation {
     CommentOnType {
         ty: String,
     },
+    CommentOnConstraint {
+        table: Option<ObjectId>,
+        domain: Option<String>,
+        constraint: String,
+    },
+    CommentOnFunction {
+        name: ObjectId,
+        explicit_schema: bool,
+        arg_types: Option<Vec<String>>,
+    },
     NoStateChange {
         reason: &'static str,
     },
@@ -172,11 +182,19 @@ pub(crate) enum Mutation {
     /// the object the statement acts on, absent when it has no single one.
     CheckTimeouts {
         subject: Option<(crate::_internal::report::violations::ObjectKind, String)>,
+        acquires_access_exclusive: bool,
     },
     Sleep {
         function: String,
     },
     BeginTransaction,
+    SetTransactionMode {
+        read_only: Option<bool>,
+    },
+    Discard {
+        all: bool,
+    },
+    CheckTxEnumCasts(Vec<(String, String)>),
     CommitTransaction,
     CommitAndChain,
     RollbackTransaction,
@@ -227,6 +245,11 @@ pub(crate) enum Mutation {
     ReassignOwned(ReassignOwnedMutation),
     DropOwned(DropOwnedMutation),
     AlterTriggerExtensionDependency(AlterTriggerExtensionDependencyMutation),
+    AlterMaterializedViewExtensionDependency {
+        id: ObjectId,
+        extension: String,
+        is_no: bool,
+    },
     CreateAccessMethod(CreateAccessMethodMutation),
     DropAccessMethod(DropAccessMethodMutation),
     CreateTablespace(CreateTablespaceMutation),
@@ -237,6 +260,11 @@ pub(crate) enum Mutation {
     AlterEventTrigger(AlterEventTriggerMutation),
     DropEventTrigger(DropEventTriggerMutation),
     AlterSystem(AlterSystemMutation),
+    Copy(CopyMutation),
+    Call(CallMutation),
+    Explain(ExplainMutation),
+    Prepare(PrepareMutation),
+    Deallocate(DeallocateMutation),
     Opaque(OpaqueMutation),
     Reindex {
         target: Option<ReindexTargetMutation>,
@@ -245,8 +273,57 @@ pub(crate) enum Mutation {
     Vacuum {
         table_id: Option<ObjectId>,
         is_full: bool,
+        only_database_stats: bool,
+        invalid_option: Option<String>,
     },
     Dml(DmlMutation),
+    CreateLanguage(crate::_internal::analysis::facts::CreateLanguageFact),
+    AlterLanguage(crate::_internal::analysis::facts::AlterLanguageFact),
+    DropLanguage(crate::_internal::analysis::facts::DropLanguageFact),
+    CreateTransform(crate::_internal::analysis::facts::CreateTransformFact),
+    DropTransform(crate::_internal::analysis::facts::DropTransformFact),
+    CreateOperator(crate::_internal::analysis::facts::CreateOperatorFact),
+    AlterOperator(crate::_internal::analysis::facts::AlterOperatorFact),
+    DropOperator(crate::_internal::analysis::facts::DropOperatorFact),
+    CreateOperatorFamily(crate::_internal::analysis::facts::CreateOperatorFamilyFact),
+    AlterOperatorFamily(crate::_internal::analysis::facts::AlterOperatorFamilyFact),
+    DropOperatorFamily(crate::_internal::analysis::facts::DropOperatorFamilyFact),
+    CreateOperatorClass(crate::_internal::analysis::facts::CreateOperatorClassFact),
+    AlterOperatorClass(crate::_internal::analysis::facts::AlterOperatorClassFact),
+    DropOperatorClass(crate::_internal::analysis::facts::DropOperatorClassFact),
+    CreateCollation(crate::_internal::analysis::facts::CreateCollationFact),
+    AlterCollation(crate::_internal::analysis::facts::AlterCollationFact),
+    DropCollation(crate::_internal::analysis::facts::DropCollationFact),
+    CreateConversion(crate::_internal::analysis::facts::CreateConversionFact),
+    AlterConversion(crate::_internal::analysis::facts::AlterConversionFact),
+    DropConversion(crate::_internal::analysis::facts::DropConversionFact),
+    CreateTextSearch(crate::_internal::analysis::facts::CreateTextSearchFact),
+    AlterTextSearch(crate::_internal::analysis::facts::AlterTextSearchFact),
+    DropTextSearch(crate::_internal::analysis::facts::DropTextSearchFact),
+    CreateForeignDataWrapper(crate::_internal::analysis::facts::CreateForeignDataWrapperFact),
+    AlterForeignDataWrapper(crate::_internal::analysis::facts::AlterForeignDataWrapperFact),
+    DropForeignDataWrapper(crate::_internal::analysis::facts::DropForeignDataWrapperFact),
+    CreateServer(crate::_internal::analysis::facts::CreateServerFact),
+    AlterServer(crate::_internal::analysis::facts::AlterServerFact),
+    DropServer(crate::_internal::analysis::facts::DropServerFact),
+    CreateUserMapping(crate::_internal::analysis::facts::CreateUserMappingFact),
+    AlterUserMapping(crate::_internal::analysis::facts::AlterUserMappingFact),
+    DropUserMapping(crate::_internal::analysis::facts::DropUserMappingFact),
+    CreateForeignTable {
+        table: Box<Mutation>,
+        server_name: String,
+    },
+    AlterForeignTable {
+        target: ObjectId,
+        if_exists: bool,
+        has_unsupported_action: bool,
+    },
+    DropForeignTable {
+        targets: Vec<ObjectId>,
+        if_exists: bool,
+        cascade: bool,
+    },
+    ImportForeignSchema(crate::_internal::analysis::facts::ImportForeignSchemaFact),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -356,10 +433,13 @@ pub(crate) struct CreateTriggerMutation {
     pub table: ObjectId,
     pub function_id: ObjectId,
     pub row_level: bool,
+    pub is_constraint: bool,
     pub timing_event_mask: u8,
     pub or_replace: bool,
     pub update_of_columns: Vec<String>,
     pub when_columns: Vec<String>,
+    pub when_uses_old: bool,
+    pub when_uses_new: bool,
     pub has_old_table: bool,
     pub has_new_table: bool,
 }
@@ -496,6 +576,7 @@ pub(crate) struct RefreshMaterializedViewMutation {
 pub(crate) struct ViewRoutine {
     pub name: ObjectId,
     pub signature: Option<ObjectId>,
+    pub aggregate_only_clause: Option<crate::_internal::analysis::facts::AggregateOnlyClauseFact>,
 }
 
 /// A view or materialized view `ALTER`, with every action of the statement.
@@ -723,6 +804,7 @@ pub(crate) struct CreateTable {
     /// rejected until their complete lifecycles are represented.
     pub like_sources: Vec<LikeSourceMutation>,
     pub of_type: Option<ObjectId>,
+    pub access_method: Option<String>,
     pub tablespace: Option<String>,
     pub options: Vec<crate::_internal::analysis::facts::AttributeFact>,
 }
@@ -741,8 +823,10 @@ pub(crate) struct ColumnMutation {
     pub not_null: bool,
     pub is_primary_key: bool,
     pub primary_key_constraint_name: Option<String>,
+    pub primary_key_is_deferrable: bool,
     pub is_unique: bool,
     pub unique_constraint_name: Option<String>,
+    pub unique_is_deferrable: bool,
     pub default: Option<ExprIr>,
     pub generation: crate::_internal::analysis::facts::ColumnGeneration,
     pub identity_sequence: Option<IdentitySequenceOptionsMutation>,
@@ -764,6 +848,8 @@ pub(crate) struct IdentitySequenceOptionsMutation {
     pub cycle: Option<bool>,
     pub persistence: Option<bool>,
     pub sequence_name: Option<ObjectId>,
+    #[serde(default)]
+    pub duplicate_option: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -774,6 +860,7 @@ pub(crate) struct FkMutation {
     pub to_columns: Vec<String>,
     pub on_delete_cascade: bool,
     pub on_update_cascade: bool,
+    pub unsupported_period_action: Option<String>,
     pub not_enforced: bool,
     pub has_enforced_clause: bool,
 }
@@ -1205,6 +1292,13 @@ pub(crate) enum OpaqueMutation {
     SyntaxConflict(String),
 }
 
+/// A single resolved target partition in `ALTER TABLE ... SPLIT PARTITION ... INTO (...)`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SplitPartitionTargetMutation {
+    pub id: ObjectId,
+    pub bound: String,
+}
+
 #[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum AlterTableActionMutation {
@@ -1239,6 +1333,7 @@ pub(crate) enum AlterTableActionMutation {
         has_enforced_clause: bool,
         on_delete_cascade: bool,
         on_update_cascade: bool,
+        unsupported_period_action: Option<String>,
         inline_with_add_column: bool,
     },
     AlterConstraint {
@@ -1273,12 +1368,14 @@ pub(crate) enum AlterTableActionMutation {
         using_index: Option<ObjectId>,
         nulls_not_distinct: bool,
         without_overlaps: bool,
+        is_deferrable: bool,
     },
     AddPrimaryKeyConstraint {
         constraint_name: Option<String>,
         columns: Vec<String>,
         using_index: Option<ObjectId>,
         without_overlaps: bool,
+        is_deferrable: bool,
     },
     AddExcludeConstraint {
         constraint_name: Option<String>,
@@ -1341,7 +1438,14 @@ pub(crate) enum AlterTableActionMutation {
         attributes: Vec<crate::_internal::analysis::facts::AttributeFact>,
     },
     AlterColumnInheritance,
-    PartitionReshape,
+    MergePartitions {
+        sources: Vec<ObjectId>,
+        target: ObjectId,
+    },
+    SplitPartition {
+        source: ObjectId,
+        targets: Vec<SplitPartitionTargetMutation>,
+    },
     ValidateConstraint {
         constraint_name: String,
     },
@@ -1559,6 +1663,42 @@ pub(crate) struct DmlMutation {
     pub predicate_target_columns: Vec<String>,
     pub referenced_columns: Vec<DmlReferencedColumnMutation>,
     pub has_returning: bool,
+    pub has_merge_not_matched_by_source: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CopyMutation {
+    pub target_id: Option<ObjectId>,
+    pub columns: Vec<String>,
+    pub is_from: bool,
+    pub has_where: bool,
+    pub is_query: bool,
+    pub freeze: bool,
+    pub on_error: Option<String>,
+    pub reject_limit: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CallMutation {
+    pub schema: Option<String>,
+    pub name: String,
+    pub arg_count: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ExplainMutation {
+    pub is_analyze: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct PrepareMutation {
+    pub name: String,
+    pub body: Vec<Mutation>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct DeallocateMutation {
+    pub name: Option<String>,
 }
 
 impl Mutation {
@@ -1625,6 +1765,17 @@ impl Mutation {
                 .map(|id| (ObjectKind::Table, id.to_string())),
             Mutation::LockTable(m) => relation_target(&m.targets),
             Mutation::Truncate(m) => relation_target(&m.targets),
+            Mutation::Copy(m) => m
+                .target_id
+                .as_ref()
+                .map(|id| (ObjectKind::Table, id.to_string())),
+            Mutation::Call(m) => Some((
+                ObjectKind::Procedure,
+                match &m.schema {
+                    Some(schema) => format!("{schema}.{}", m.name),
+                    None => m.name.clone(),
+                },
+            )),
             Mutation::Dml(m) => one(ObjectKind::Table, &m.target_id),
 
             _ => None,
