@@ -5,6 +5,19 @@ commits and pull requests. Published binaries, checksums, and generated release
 notes are available on the
 [GitHub Releases page](https://github.com/dsecurity49/safe-migrate/releases).
 
+## v0.17.1 — 2026-12-23
+
+- **Linux glibc 2.28 compatibility (`cargo-zigbuild`)**: builds
+  `x86_64-unknown-linux-gnu` and `aarch64-unknown-linux-gnu` release binaries
+  against glibc 2.28 with `cargo-zigbuild` and verifies the packaged ELF symbol
+  floor (`<= GLIBC_2.28`), eliminating the `weak version 'GLIBC_2.39' not found`
+  stderr warning on Debian 12, Ubuntu 22.04, and RHEL 9 hosts.
+- **Trusted Publishing (OIDC) for crates.io and npm**: migrates the release
+  workflow to short-lived OIDC authentication via
+  `rust-lang/crates-io-auth-action` (crates.io) and Node 24 npm Trusted
+  Publishing (npm), removing long-lived `CARGO_REGISTRY_TOKEN` and `NPM_TOKEN`
+  secrets.
+
 ## v0.17.0 — 2026-12-22
 
 - **Stronger `--no-cache` analysis, framework presets & strict lock timeouts**:
