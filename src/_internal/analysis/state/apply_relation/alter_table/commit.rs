@@ -1543,6 +1543,7 @@ impl AnalysisState {
                 constraint_name,
                 columns,
                 columns_complete,
+                ..
             } => {
                 let constraint_name = constraint_name.clone().unwrap_or_else(|| {
                     let name2 = (*columns_complete).then(|| columns.join("_"));

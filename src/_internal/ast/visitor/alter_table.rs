@@ -1405,10 +1405,14 @@ impl AstVisitor {
                         columns_complete = false;
                         Vec::new()
                     });
+                let not_enforced = exclusion
+                    .constraint_options()
+                    .any(|option| matches!(option, ast::ConstraintOption::NotEnforced(_)));
                 Some(AlterTableActionFact::AddExcludeConstraint {
                     constraint_name,
                     columns,
                     columns_complete,
+                    not_enforced,
                 })
             }
             _ => None,

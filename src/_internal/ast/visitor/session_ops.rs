@@ -65,10 +65,21 @@ impl AstVisitor {
             })
             .unwrap_or_default();
         let has_where = copy.where_clause().is_some();
-        let mut freeze = copy.copy_legacy_options().any(|opt| {
-            Self::first_non_trivia_ident(opt.syntax())
-                .is_some_and(|ident| ident.eq_ignore_ascii_case("freeze"))
-        });
+        let mut freeze = false;
+        let mut format: Option<String> = None;
+        for opt in copy.copy_legacy_options() {
+            if let Some(ident) = Self::first_non_trivia_ident(opt.syntax()) {
+                if ident.eq_ignore_ascii_case("freeze") {
+                    freeze = true;
+                } else if ident.eq_ignore_ascii_case("binary") {
+                    format = Some("binary".to_string());
+                } else if ident.eq_ignore_ascii_case("csv") {
+                    format = Some("csv".to_string());
+                } else if ident.eq_ignore_ascii_case("json") {
+                    format = Some("json".to_string());
+                }
+            }
+        }
         let mut on_error: Option<String> = None;
         let mut reject_limit: Option<String> = None;
         if let Some(opts) = copy.copy_option_list() {
@@ -95,6 +106,8 @@ impl AstVisitor {
                         )
                     });
                     freeze = !is_false;
+                } else if key.eq_ignore_ascii_case("format") {
+                    format = Some(val_str.unwrap_or_default());
                 } else if key.eq_ignore_ascii_case("on_error") {
                     on_error = Some(val_str.unwrap_or_default());
                 } else if key.eq_ignore_ascii_case("reject_limit") {
@@ -115,6 +128,7 @@ impl AstVisitor {
             has_where,
             is_query,
             freeze,
+            format,
             on_error,
             reject_limit,
             query_stmt,

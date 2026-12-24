@@ -1199,6 +1199,7 @@ impl Resolver {
                         has_where: copy.has_where,
                         is_query: copy.is_query,
                         freeze: copy.freeze,
+                        format: copy.format.clone(),
                         on_error: copy.on_error.clone(),
                         reject_limit: copy.reject_limit.clone(),
                     },

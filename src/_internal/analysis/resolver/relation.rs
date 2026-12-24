@@ -502,10 +502,12 @@ impl Resolver {
                     constraint_name,
                     columns,
                     columns_complete,
+                    not_enforced,
                 } => AlterTableActionMutation::AddExcludeConstraint {
                     constraint_name: constraint_name.clone(),
                     columns: columns.clone(),
                     columns_complete: *columns_complete,
+                    not_enforced: *not_enforced,
                 },
                 AlterTableActionFact::SetNotNull { column } => {
                     AlterTableActionMutation::SetNotNull {

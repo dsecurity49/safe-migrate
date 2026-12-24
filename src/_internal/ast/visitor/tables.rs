@@ -844,6 +844,9 @@ impl AstVisitor {
                         columns_complete = false;
                         Vec::new()
                     });
+                let not_enforced = exclude
+                    .constraint_options()
+                    .any(|option| matches!(option, ast::ConstraintOption::NotEnforced(_)));
                 Some(TableConstraintFact::Exclude {
                     constraint_name: exclude
                         .constraint_name_clause()
@@ -852,6 +855,7 @@ impl AstVisitor {
                         .map(|token| Self::resolve_identifier_token(token.text())),
                     columns,
                     columns_complete,
+                    not_enforced,
                 })
             }
             _ => None,

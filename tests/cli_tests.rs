@@ -2272,3 +2272,92 @@ fn test_cli_lint_chain_file_list_nul_orders_flyway_v2_before_v10() {
         "expected no false 'does not exist' violation in --file-list-nul: {nul_json}"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn cli_handles_broken_pipe_without_panicking() {
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let sql = tmp.path().join("migration.sql");
+    fs::write(
+        &sql,
+        "CREATE TABLE public.orders (id bigint PRIMARY KEY, note text);\n\
+         ALTER TABLE public.orders ADD COLUMN extra text NOT NULL;\n",
+    )
+    .unwrap();
+    let cache_path = tmp.path().join(".safe-migrate.cache");
+    write_cache_file(&cache_path, build_demo_cache());
+
+    let _ = crate::common::safe_migrate_command();
+    let bin = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("target")
+        .join("debug")
+        .join(format!("safe-migrate{}", std::env::consts::EXE_SUFFIX));
+    let cases: &[Vec<String>] = &[
+        vec![
+            "lint".into(),
+            "--file".into(),
+            sql.display().to_string(),
+            "--cache".into(),
+            cache_path.display().to_string(),
+            "--json".into(),
+        ],
+        vec![
+            "lint".into(),
+            "--file".into(),
+            sql.display().to_string(),
+            "--cache".into(),
+            cache_path.display().to_string(),
+            "--markdown".into(),
+        ],
+        vec![
+            "lint".into(),
+            "--file".into(),
+            sql.display().to_string(),
+            "--cache".into(),
+            cache_path.display().to_string(),
+        ],
+        vec![
+            "cache".into(),
+            "inspect".into(),
+            "--cache".into(),
+            cache_path.display().to_string(),
+        ],
+        vec![
+            "cache".into(),
+            "inspect".into(),
+            "--cache".into(),
+            cache_path.display().to_string(),
+            "--json".into(),
+        ],
+    ];
+
+    for args in cases {
+        let mut child = Command::new(&bin)
+            .args(args)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // Close the read end of stdout immediately so the child hits EPIPE.
+        drop(child.stdout.take());
+        let mut stderr = String::new();
+        child
+            .stderr
+            .take()
+            .unwrap()
+            .read_to_string(&mut stderr)
+            .unwrap();
+        let status = child.wait().unwrap();
+        assert!(
+            !stderr.contains("panicked at") && !stderr.contains("Broken pipe"),
+            "args={args:?} panicked on broken pipe (status={status:?}): {stderr}"
+        );
+        assert!(
+            matches!(status.code(), Some(0) | Some(2)),
+            "args={args:?} expected clean exit (0 or 2) on broken pipe, got status={status:?}, stderr={stderr}"
+        );
+    }
+}

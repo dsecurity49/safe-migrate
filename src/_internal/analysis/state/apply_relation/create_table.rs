@@ -1094,7 +1094,55 @@ impl AnalysisState {
             })
             .map(|c| c.name.as_str())
             .collect();
+        let mut virtual_generated_names: HashSet<&str> = create
+            .columns
+            .iter()
+            .filter(|c| {
+                matches!(
+                    c.generation,
+                    crate::_internal::analysis::facts::ColumnGeneration::GeneratedVirtual
+                )
+            })
+            .map(|c| c.name.as_str())
+            .collect();
+        for (col_name, gen_col) in inherited_generated_columns {
+            if gen_col.kind == crate::_internal::model::relation::GeneratedColumnKind::Virtual {
+                virtual_generated_names.insert(col_name.as_str());
+            }
+        }
+        for (col_name, gen_col) in &sources.like_generated_columns {
+            if gen_col.kind == crate::_internal::model::relation::GeneratedColumnKind::Virtual {
+                virtual_generated_names.insert(col_name.as_str());
+            }
+        }
         for column in &create.columns {
+            if matches!(
+                column.generation,
+                crate::_internal::analysis::facts::ColumnGeneration::GeneratedVirtual
+            ) {
+                if column
+                    .ty
+                    .as_deref()
+                    .is_some_and(|ty| self.type_is_domain(ty))
+                {
+                    return Err(MutationResult::conflict(format!(
+                        "virtual generated column \"{}\" cannot have a domain type",
+                        column.name
+                    )));
+                }
+                if column.is_primary_key {
+                    return Err(MutationResult::conflict(format!(
+                        "primary key constraints on virtual generated columns are not supported (column \"{}\")",
+                        column.name
+                    )));
+                }
+                if column.is_unique {
+                    return Err(MutationResult::conflict(format!(
+                        "unique constraints on virtual generated columns are not supported (column \"{}\")",
+                        column.name
+                    )));
+                }
+            }
             if column.default.is_some()
                 && matches!(
                     column.generation,
@@ -1227,8 +1275,14 @@ impl AnalysisState {
                 TableConstraintFact::Exclude {
                     columns,
                     columns_complete,
+                    not_enforced,
                     ..
                 } => {
+                    if *not_enforced {
+                        return Err(MutationResult::conflict(
+                            "exclusion constraints cannot be marked NOT ENFORCED".to_string(),
+                        ));
+                    }
                     if create.partition_strategy.is_some() {
                         return Err(MutationResult::conflict(format!(
                             "exclusion constraints are not supported on partitioned tables (\"{}\")",
@@ -1251,9 +1305,17 @@ impl AnalysisState {
                 }
                 TableConstraintFact::PrimaryKey { .. } | TableConstraintFact::Unique { .. } => {}
             }
-            let (columns, kind_label) = match constraint {
-                TableConstraintFact::PrimaryKey { columns, .. } => (columns, "PRIMARY KEY"),
-                TableConstraintFact::Unique { columns, .. } => (columns, "UNIQUE"),
+            let (columns, without_overlaps, kind_label) = match constraint {
+                TableConstraintFact::PrimaryKey {
+                    columns,
+                    without_overlaps,
+                    ..
+                } => (columns, *without_overlaps, "PRIMARY KEY"),
+                TableConstraintFact::Unique {
+                    columns,
+                    without_overlaps,
+                    ..
+                } => (columns, *without_overlaps, "UNIQUE"),
                 _ => unreachable!(),
             };
             if columns.is_empty() {
@@ -1273,6 +1335,31 @@ impl AnalysisState {
                     return Err(MutationResult::conflict(format!(
                         "constraint references column '{}' which does not exist on relation '{}'",
                         column, create.id
+                    )));
+                }
+                if virtual_generated_names.contains(column.as_str()) {
+                    return Err(MutationResult::conflict(format!(
+                        "{kind_label} constraints on virtual generated columns are not supported (column \"{column}\")"
+                    )));
+                }
+            }
+            if without_overlaps && let Some(last_col) = columns.last() {
+                let col_ty = create
+                    .columns
+                    .iter()
+                    .find(|c| c.name == *last_col && c.ty.is_some())
+                    .and_then(|c| c.ty.as_deref())
+                    .or_else(|| {
+                        inherited_columns
+                            .iter()
+                            .find(|c| c.name == *last_col)
+                            .and_then(|c| c.data_type.as_deref())
+                    });
+                if let Some(ty) = col_ty
+                    && self.type_is_range_or_multirange(ty) == Some(false)
+                {
+                    return Err(MutationResult::conflict(format!(
+                        "column \"{last_col}\" in WITHOUT OVERLAPS constraint must be a range or multirange type (got {ty})"
                     )));
                 }
             }
@@ -1444,6 +1531,36 @@ impl AnalysisState {
             } else {
                 fk.to_columns.clone()
             };
+            if let Some(col) = fk
+                .from_columns
+                .iter()
+                .find(|col| virtual_generated_names.contains(col.as_str()))
+            {
+                return Err(MutationResult::conflict(format!(
+                    "foreign key constraints on virtual generated columns are not supported (column \"{col}\")"
+                )));
+            }
+            if fk.to_table == create.id {
+                if let Some(col) = referenced_columns
+                    .iter()
+                    .find(|col| virtual_generated_names.contains(col.as_str()))
+                {
+                    return Err(MutationResult::conflict(format!(
+                        "foreign key constraints referencing virtual generated columns are not supported (column \"{col}\")"
+                    )));
+                }
+            } else if let Some(RelationOverlay::Present(parent)) =
+                self.local.relations.get(&fk.to_table)
+                && let Some(col) = referenced_columns.iter().find(|col| {
+                    parent.generated_columns.get(*col).is_some_and(|g| {
+                        g.kind == crate::_internal::model::relation::GeneratedColumnKind::Virtual
+                    })
+                })
+            {
+                return Err(MutationResult::conflict(format!(
+                    "foreign key constraints referencing virtual generated columns are not supported (column \"{col}\")"
+                )));
+            }
             effective_fk_target_columns.push(referenced_columns.clone());
             if let Some(keys) = target_keys.as_ref()
                 && !keys
@@ -1900,6 +2017,7 @@ impl AnalysisState {
                     constraint_name,
                     columns,
                     columns_complete,
+                    ..
                 } => (
                     ConstraintKind::Exclusion,
                     constraint_name,

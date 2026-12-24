@@ -582,6 +582,67 @@ impl AnalysisState {
             || self.local.casts.coerces_implicitly(&call_base, &param_base)
     }
 
+    /// Returns `Some(true)` if `raw_ty` resolves to a built-in or custom range/multirange type
+    /// (unwrapping domains), `Some(false)` if it is definitely another known type, or `None` if
+    /// the type cannot be resolved from the current catalog/baseline.
+    pub(in crate::_internal::analysis::state) fn type_is_range_or_multirange(
+        &self,
+        raw_ty: &str,
+    ) -> Option<bool> {
+        let canon = self.canonical_cast_type(raw_ty);
+        let base = self.unwrap_domain_to_base(canon);
+        let short = base
+            .strip_prefix("pg_catalog.")
+            .unwrap_or(&base)
+            .split('(')
+            .next()
+            .unwrap_or(&base)
+            .trim();
+        if matches!(
+            short,
+            "int4range"
+                | "int8range"
+                | "numrange"
+                | "tsrange"
+                | "tstzrange"
+                | "daterange"
+                | "int4multirange"
+                | "int8multirange"
+                | "nummultirange"
+                | "tsmultirange"
+                | "tstzmultirange"
+                | "datemultirange"
+        ) {
+            return Some(true);
+        }
+        if let Some(type_id) = self.resolve_type_reference(&base)
+            && let Some(crate::_internal::model::types::TypeOverlay::Present(st)) =
+                self.local.types.get(&type_id)
+        {
+            return Some(matches!(
+                st.kind,
+                crate::_internal::model::types::TypeKind::Range { .. }
+                    | crate::_internal::model::types::TypeKind::Multirange { .. }
+            ));
+        }
+        if base.ends_with("[]") || self.builtin_types().resolve(short).is_some() {
+            return Some(false);
+        }
+        None
+    }
+
+    /// Returns `true` if `raw_ty` resolves to a modeled domain type in the current state.
+    pub(in crate::_internal::analysis::state) fn type_is_domain(&self, raw_ty: &str) -> bool {
+        let Some(type_id) = self.resolve_type_reference(raw_ty) else {
+            return false;
+        };
+        matches!(
+            self.local.types.get(&type_id),
+            Some(crate::_internal::model::types::TypeOverlay::Present(st))
+                if matches!(st.kind, crate::_internal::model::types::TypeKind::Domain { .. })
+        )
+    }
+
     /// Returns `true` if `fn_state` accepts `call_arg_types` by arity (including default parameters and `VARIADIC`)
     /// and implicit argument-type coercion.
     pub(in crate::_internal::analysis::state) fn routine_overload_accepts_arg_types(

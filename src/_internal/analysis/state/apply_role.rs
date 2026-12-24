@@ -381,16 +381,18 @@ impl AnalysisState {
                 ));
             }
         }
-        // DROP ROLE can fail because a role owns objects or has
-        // memberships/privileges. Those dependencies are not represented
-        // completely in RoleState, so do not claim an exact drop when a
-        // catalog-backed role list is available.
-        if self.local.roles_known && !present_roles.is_empty() {
-            return self.unresolved(EvidenceCode::UnmodeledState);
-        }
+        let had_present_roles = !present_roles.is_empty();
         for role_id in present_roles {
             self.snapshot_role(&role_id);
             self.local.roles.insert(role_id, RoleOverlay::Dropped);
+        }
+        // DROP ROLE can fail because a role owns objects or has
+        // memberships/privileges. Those dependencies are not represented
+        // completely in RoleState, so still taint when a catalog-backed
+        // role list is available, while preserving the dropped tombstones
+        // for downstream statements such as SET ROLE.
+        if self.local.roles_known && had_present_roles {
+            return self.unresolved(EvidenceCode::UnmodeledState);
         }
         MutationResult::Applied
     }

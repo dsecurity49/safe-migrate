@@ -493,13 +493,6 @@ fn run_rules(rule_id: Option<&str>, json: bool, config_path: Option<&Path>) -> R
 
     use std::io::Write;
     let mut out = std::io::stdout().lock();
-    let ignore_broken_pipe = |res: std::io::Result<()>| -> Result<bool> {
-        match res {
-            Ok(()) => Ok(false),
-            Err(err) if err.kind() == std::io::ErrorKind::BrokenPipe => Ok(true),
-            Err(err) => Err(err.into()),
-        }
-    };
     if json {
         let payload = serde_json::to_string_pretty(&serde_json::json!({
             "schema_version": RULES_JSON_SCHEMA_VERSION,
@@ -805,6 +798,14 @@ fn run_lint_chain(
     finish_analysis(outcome, auto_sync, output_mode, no_color)
 }
 
+pub(crate) fn ignore_broken_pipe(res: std::io::Result<()>) -> Result<bool> {
+    match res {
+        Ok(()) => Ok(false),
+        Err(err) if err.kind() == std::io::ErrorKind::BrokenPipe => Ok(true),
+        Err(err) => Err(err.into()),
+    }
+}
+
 fn run_sync(
     out: &Path,
     config_path: Option<&Path>,
@@ -817,18 +818,30 @@ fn run_sync(
     }
     let effective_schemas = schemas.or(config.schema_scope());
 
-    println!("Syncing PostgreSQL schema metadata and statistics...");
-    if let Some(schemas) = effective_schemas {
-        println!(
-            "Filtering to schemas: {}",
-            terminal_inline(&schemas.join(", "))
-        );
+    use std::io::Write;
+    {
+        let mut stdout = std::io::stdout().lock();
+        let _ = ignore_broken_pipe(writeln!(
+            stdout,
+            "Syncing PostgreSQL schema metadata and statistics..."
+        ))?;
+        if let Some(schemas) = effective_schemas {
+            let _ = ignore_broken_pipe(writeln!(
+                stdout,
+                "Filtering to schemas: {}",
+                terminal_inline(&schemas.join(", "))
+            ))?;
+        }
     }
     api::sync(out, &config, schemas).map_err(anyhow::Error::new)?;
-    println!(
-        "[ SAFE ] Cache successfully written to {}",
-        display_path(out)
-    );
+    {
+        let mut stdout = std::io::stdout().lock();
+        let _ = ignore_broken_pipe(writeln!(
+            stdout,
+            "[ SAFE ] Cache successfully written to {}",
+            display_path(out)
+        ))?;
+    }
     Ok(())
 }
 
@@ -847,16 +860,24 @@ fn run_cache_inspect(
         .inspect();
 
     if json {
-        println!("{}", serde_json::to_string_pretty(&inspection)?);
+        use std::io::Write;
+        let payload = serde_json::to_string_pretty(&inspection)?;
+        let mut stdout = std::io::stdout().lock();
+        let _ = ignore_broken_pipe(writeln!(stdout, "{payload}"))?;
     } else {
-        print_cache_inspection(cache_path, &inspection);
+        print_cache_inspection(cache_path, &inspection)?;
     }
     Ok(())
 }
-/// Prints a human-readable summary of a `.safe-migrate.cache` snapshot for `safe-migrate inspect-cache`.
-fn print_cache_inspection(cache_path: &Path, inspection: &BaselineInspection) {
-    println!("Cache: {}", display_path(cache_path));
-    println!(
+/// Prints a human-readable summary of a `.safe-migrate.cache` snapshot for `safe-migrate cache inspect`.
+fn print_cache_inspection(cache_path: &Path, inspection: &BaselineInspection) -> Result<()> {
+    use std::fmt::Write as _;
+    use std::io::Write as _;
+
+    let mut buf = String::new();
+    let _ = writeln!(buf, "Cache: {}", display_path(cache_path));
+    let _ = writeln!(
+        buf,
         "Format version: {}",
         match (inspection.format_version, inspection.format_minor_version) {
             (Some(major), Some(minor)) if minor > 0 => format!("{major}.{minor}"),
@@ -864,7 +885,8 @@ fn print_cache_inspection(cache_path: &Path, inspection: &BaselineInspection) {
             (None, _) => "unavailable".to_owned(),
         }
     );
-    println!(
+    let _ = writeln!(
+        buf,
         "Encryption: {}",
         if inspection.encrypted {
             "enabled"
@@ -872,20 +894,23 @@ fn print_cache_inspection(cache_path: &Path, inspection: &BaselineInspection) {
             "disabled"
         }
     );
-    println!(
+    let _ = writeln!(
+        buf,
         "Created at (Unix seconds): {}",
         inspection
             .created_at_unix_secs
             .map_or_else(|| "unknown".to_string(), |value| value.to_string())
     );
-    println!(
+    let _ = writeln!(
+        buf,
         "Age: {}",
         inspection.age_seconds.map_or_else(
             || "unknown".to_string(),
             |seconds| format!("{} seconds", seconds)
         )
     );
-    println!(
+    let _ = writeln!(
+        buf,
         "Source database: {}",
         terminal_inline(inspection.source_database.as_deref().unwrap_or("unknown"))
     );
@@ -894,8 +919,9 @@ fn print_cache_inspection(cache_path: &Path, inspection: &BaselineInspection) {
         .as_deref()
         .map(|schemas| schemas.join(", "))
         .unwrap_or_else(|| "all non-system schemas".to_string());
-    println!("Schema scope: {}", terminal_inline(&schema_scope));
-    println!(
+    let _ = writeln!(buf, "Schema scope: {}", terminal_inline(&schema_scope));
+    let _ = writeln!(
+        buf,
         "Catalog coverage: {}",
         inspection
             .coverage
@@ -905,24 +931,28 @@ fn print_cache_inspection(cache_path: &Path, inspection: &BaselineInspection) {
             .collect::<Vec<_>>()
             .join(", ")
     );
-    println!(
+    let _ = writeln!(
+        buf,
         "Search path: {}",
         terminal_inline(&inspection.search_path.join(", "))
     );
-    println!(
+    let _ = writeln!(
+        buf,
         "PostgreSQL version: {}",
         inspection
             .postgresql_version_num
             .map_or_else(|| "unknown".to_string(), |value| value.to_string())
     );
-    println!(
+    let _ = writeln!(
+        buf,
         "Observed lock_timeout: {}",
         inspection
             .observed_settings
             .lock_timeout_ms
             .map_or_else(|| "unknown".to_string(), |value| format!("{value} ms"))
     );
-    println!(
+    let _ = writeln!(
+        buf,
         "Observed statement_timeout: {}",
         inspection
             .observed_settings
@@ -930,63 +960,81 @@ fn print_cache_inspection(cache_path: &Path, inspection: &BaselineInspection) {
             .map_or_else(|| "unknown".to_string(), |value| format!("{value} ms"))
     );
     let contents = &inspection.contents;
-    println!();
-    println!("Contents (counts only):");
-    println!("  Database objects");
-    println!("    {:<22} {}", "Schemas:", contents.schemas);
-    println!("    {:<22} {}", "Sequences:", contents.sequences);
-    println!("    {:<22} {}", "Relations:", contents.relations);
-    println!("      {:<20} {}", "Tables:", contents.tables);
-    println!("      {:<20} {}", "Views:", contents.views);
-    println!(
+    let _ = writeln!(buf);
+    let _ = writeln!(buf, "Contents (counts only):");
+    let _ = writeln!(buf, "  Database objects");
+    let _ = writeln!(buf, "    {:<22} {}", "Schemas:", contents.schemas);
+    let _ = writeln!(buf, "    {:<22} {}", "Sequences:", contents.sequences);
+    let _ = writeln!(buf, "    {:<22} {}", "Relations:", contents.relations);
+    let _ = writeln!(buf, "      {:<20} {}", "Tables:", contents.tables);
+    let _ = writeln!(buf, "      {:<20} {}", "Views:", contents.views);
+    let _ = writeln!(
+        buf,
         "      {:<20} {}",
         "Materialized views:", contents.materialized_views
     );
-    println!(
+    let _ = writeln!(
+        buf,
         "      {:<20} {}",
         "Foreign tables:", contents.foreign_tables
     );
-    println!("    {:<22} {}", "Columns:", contents.columns);
-    println!("    {:<22} {}", "Indexes:", contents.indexes);
-    println!("    {:<22} {}", "Constraints:", contents.constraints);
-    println!(
+    let _ = writeln!(buf, "    {:<22} {}", "Columns:", contents.columns);
+    let _ = writeln!(buf, "    {:<22} {}", "Indexes:", contents.indexes);
+    let _ = writeln!(buf, "    {:<22} {}", "Constraints:", contents.constraints);
+    let _ = writeln!(
+        buf,
         "    {:<22} {}",
         "Constraint keys:", contents.constraint_keys
     );
-    println!("    {:<22} {}", "Foreign keys:", contents.foreign_keys);
-    println!("    {:<22} {}", "Triggers:", contents.triggers);
-    println!("    {:<22} {}", "Types:", contents.types);
-    println!("    {:<22} {}", "Casts:", contents.casts);
-    println!(
+    let _ = writeln!(buf, "    {:<22} {}", "Foreign keys:", contents.foreign_keys);
+    let _ = writeln!(buf, "    {:<22} {}", "Triggers:", contents.triggers);
+    let _ = writeln!(buf, "    {:<22} {}", "Types:", contents.types);
+    let _ = writeln!(buf, "    {:<22} {}", "Casts:", contents.casts);
+    let _ = writeln!(
+        buf,
         "    {:<22} {}",
         "Extended statistics:", contents.extended_statistics
     );
-    println!();
-    println!("  Routines");
-    println!("    {:<22} {}", "Functions:", contents.functions);
-    println!("    {:<22} {}", "Procedures:", contents.procedures);
-    println!("    {:<22} {}", "Aggregates:", contents.aggregates);
-    println!(
+    let _ = writeln!(buf);
+    let _ = writeln!(buf, "  Routines");
+    let _ = writeln!(buf, "    {:<22} {}", "Functions:", contents.functions);
+    let _ = writeln!(buf, "    {:<22} {}", "Procedures:", contents.procedures);
+    let _ = writeln!(buf, "    {:<22} {}", "Aggregates:", contents.aggregates);
+    let _ = writeln!(
+        buf,
         "    {:<22} {}",
         "Window functions:", contents.window_functions
     );
-    println!();
-    println!("  Replication");
-    println!("    {:<22} {}", "Publications:", contents.publications);
-    println!("    {:<22} {}", "Subscriptions:", contents.subscriptions);
-    println!();
-    println!("  Security and graph");
-    println!("    {:<22} {}", "Roles:", contents.roles);
-    println!("    {:<22} {}", "Dependencies:", contents.dependencies);
-    println!("    {:<22} {}", "Inheritance edges:", contents.inheritances);
-    println!(
+    let _ = writeln!(buf);
+    let _ = writeln!(buf, "  Replication");
+    let _ = writeln!(buf, "    {:<22} {}", "Publications:", contents.publications);
+    let _ = writeln!(
+        buf,
+        "    {:<22} {}",
+        "Subscriptions:", contents.subscriptions
+    );
+    let _ = writeln!(buf);
+    let _ = writeln!(buf, "  Security and graph");
+    let _ = writeln!(buf, "    {:<22} {}", "Roles:", contents.roles);
+    let _ = writeln!(buf, "    {:<22} {}", "Dependencies:", contents.dependencies);
+    let _ = writeln!(
+        buf,
+        "    {:<22} {}",
+        "Inheritance edges:", contents.inheritances
+    );
+    let _ = writeln!(
+        buf,
         "    {:<22} {}",
         "Routine dependencies:", contents.routine_dependencies
     );
-    println!();
-    println!(
+    let _ = writeln!(buf);
+    let _ = writeln!(
+        buf,
         "Redaction: this summary intentionally omits object, column, role, and dependency names; cache files still contain that metadata and must be handled as sensitive."
     );
+    let mut stdout = std::io::stdout().lock();
+    let _ = ignore_broken_pipe(stdout.write_all(buf.as_bytes()))?;
+    Ok(())
 }
 
 fn load_config(path: Option<&Path>) -> Result<Config> {
@@ -1116,10 +1164,16 @@ fn finish_analysis(
             }
         }
         OutputMode::Json => {
-            println!("{}", serde_json::to_string_pretty(&outcome.json())?);
+            use std::io::Write;
+            let payload = serde_json::to_string_pretty(&outcome.json())?;
+            let mut stdout = std::io::stdout().lock();
+            let _ = ignore_broken_pipe(writeln!(stdout, "{payload}"))?;
         }
         OutputMode::Markdown => {
-            println!("{}", outcome.markdown());
+            use std::io::Write;
+            let payload = outcome.markdown();
+            let mut stdout = std::io::stdout().lock();
+            let _ = ignore_broken_pipe(writeln!(stdout, "{payload}"))?;
         }
         OutputMode::Interactive => {
             outcome.run_interactive().map_err(anyhow::Error::new)?;

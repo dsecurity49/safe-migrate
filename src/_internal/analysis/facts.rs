@@ -1229,6 +1229,7 @@ pub(crate) enum TableConstraintFact {
         constraint_name: Option<String>,
         columns: Vec<String>,
         columns_complete: bool,
+        not_enforced: bool,
     },
 }
 
@@ -1384,6 +1385,7 @@ pub(crate) enum AlterTableActionFact {
         constraint_name: Option<String>,
         columns: Vec<String>,
         columns_complete: bool,
+        not_enforced: bool,
     },
     SetNotNull {
         column: String,

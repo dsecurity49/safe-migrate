@@ -1381,6 +1381,7 @@ pub(crate) enum AlterTableActionMutation {
         constraint_name: Option<String>,
         columns: Vec<String>,
         columns_complete: bool,
+        not_enforced: bool,
     },
     SetNotNull {
         column: String,
@@ -1674,6 +1675,7 @@ pub(crate) struct CopyMutation {
     pub has_where: bool,
     pub is_query: bool,
     pub freeze: bool,
+    pub format: Option<String>,
     pub on_error: Option<String>,
     pub reject_limit: Option<String>,
 }

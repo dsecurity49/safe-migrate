@@ -22,10 +22,21 @@ impl AnalysisState {
                     "COPY ON_ERROR cannot be used with COPY TO".to_string(),
                 );
             }
-            if !matches!(on_error.to_ascii_lowercase().as_str(), "stop" | "ignore") {
+            let lower = on_error.to_ascii_lowercase();
+            if !matches!(lower.as_str(), "stop" | "ignore") {
                 return MutationResult::conflict(format!(
                     "COPY ON_ERROR \"{on_error}\" not recognized"
                 ));
+            }
+            if lower != "stop"
+                && copy
+                    .format
+                    .as_deref()
+                    .is_some_and(|fmt| fmt.eq_ignore_ascii_case("binary"))
+            {
+                return MutationResult::conflict(
+                    "only ON_ERROR STOP is allowed in BINARY mode".to_string(),
+                );
             }
         }
         if let Some(reject_limit) = &copy.reject_limit {
