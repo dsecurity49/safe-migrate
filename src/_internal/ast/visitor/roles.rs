@@ -433,24 +433,30 @@ impl AstVisitor {
         }
     }
 
+    /// Extract the configuration parameter name from a `RESET` target, or `None` for `RESET ALL`.
+    pub(super) fn extract_reset_target_name(target: ast::ResetTarget) -> Option<String> {
+        match target {
+            ast::ResetTarget::All(_) => None,
+            ast::ResetTarget::ConfigParameterRef(cpr) => cpr
+                .path_ref()
+                .and_then(|pr| Self::path_ref_to_qualified_name(&pr))
+                .map(|qn| match qn.schema {
+                    Some(schema) => format!("{}.{}", schema.resolve(), qn.name.resolve()),
+                    None => qn.name.resolve(),
+                }),
+            ast::ResetTarget::ResetTimeZone(_) => Some("timezone".to_string()),
+            ast::ResetTarget::ResetTransactionIsolation(_) => {
+                Some("transaction_isolation".to_string())
+            }
+            ast::ResetTarget::SessionAuthorization(_) => Some("session_authorization".to_string()),
+        }
+    }
+
     /// Extract a `RESET param` or `RESET ALL` configuration action.
     pub(super) fn extract_reset_config_param(
         rcp: &ast::ResetConfigParam,
     ) -> crate::_internal::analysis::facts::AlterRoleConfigActionFact {
-        let param = if rcp.all_token().is_some() {
-            None
-        } else {
-            rcp.config_parameter_ref()
-                .and_then(|cpr| cpr.path_ref())
-                .and_then(|pr| Self::path_ref_to_qualified_name(&pr))
-                .map(|qn| {
-                    if let Some(schema) = qn.schema {
-                        format!("{}.{}", schema.resolve(), qn.name.resolve())
-                    } else {
-                        qn.name.resolve()
-                    }
-                })
-        };
+        let param = rcp.reset_target().and_then(Self::extract_reset_target_name);
         crate::_internal::analysis::facts::AlterRoleConfigActionFact::Reset { param }
     }
 
@@ -830,8 +836,8 @@ impl AstVisitor {
             }
             PrivilegeObjects::PrivilegeLargeObject(lo) => {
                 let oids: Vec<_> = lo
-                    .literals()
-                    .map(|l| l.syntax().text().to_string().trim().to_string())
+                    .exprs()
+                    .map(|e| e.syntax().text().to_string().trim().to_string())
                     .filter(|s| !s.is_empty())
                     .collect();
                 (!oids.is_empty()).then_some(GrantTarget::LargeObjects(oids))

@@ -1148,8 +1148,6 @@ mod state_machine_guards_tests {
             "CREATE FUNCTION tr_fn() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END; $$;
              CREATE TABLE t_tr (id int);
              CREATE TRIGGER bad_tr BEFORE INSERT ON t_tr REFERENCING NEW TABLE AS nt FOR EACH STATEMENT EXECUTE FUNCTION tr_fn();",
-            "CREATE TABLE t_lit (id int);
-             CREATE INDEX idx_lit ON t_lit (1);",
         ];
         for sql in conflict_cases {
             let mut state = setup_state();
@@ -1159,6 +1157,16 @@ mod state_machine_guards_tests {
                 "expected chain-conflict for:\n{sql}\ngot: {v:?}"
             );
         }
+        let mut state_lit = setup_state();
+        assert!(
+            engine
+                .analyze(
+                    "CREATE TABLE t_lit (id int);\nCREATE INDEX idx_lit ON t_lit (1);",
+                    &mut state_lit,
+                )
+                .is_err(),
+            "expected parse error for bare literal index expression"
+        );
 
         // UTF-8 BOM and reverted PG17 MERGE PARTITIONS / SPLIT PARTITION must fail with syntax error.
         let mut state_bom = setup_state();

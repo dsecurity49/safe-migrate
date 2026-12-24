@@ -384,8 +384,8 @@ fn create_domain_models_collation_default_checks_and_not_null() {
     let mut state = domain_state(Some(180_000));
     engine
         .analyze(
-            "CREATE DOMAIN bounded AS text COLLATE \"C\" DEFAULT 'x' NOT NULL
-                 CONSTRAINT positive CHECK (VALUE <> '') NOT VALID;",
+            "CREATE DOMAIN bounded AS text COLLATE \"C\" DEFAULT 'x' NOT NULL;
+             ALTER DOMAIN bounded ADD CONSTRAINT positive CHECK (VALUE <> '') NOT VALID;",
             &mut state,
         )
         .unwrap();
@@ -588,7 +588,8 @@ fn domain_validation_and_rename_update_check_state() {
     let mut state = setup_state();
     engine
         .analyze(
-            "CREATE DOMAIN d AS integer CONSTRAINT c CHECK (VALUE > 0) NOT VALID;
+            "CREATE DOMAIN d AS integer;
+             ALTER DOMAIN d ADD CONSTRAINT c CHECK (VALUE > 0) NOT VALID;
              ALTER DOMAIN d VALIDATE CONSTRAINT c;
              ALTER DOMAIN d VALIDATE CONSTRAINT c;
              ALTER DOMAIN d RENAME CONSTRAINT c TO renamed;

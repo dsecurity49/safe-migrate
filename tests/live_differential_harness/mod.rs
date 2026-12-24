@@ -208,8 +208,16 @@ fn default_transactional() -> bool {
 
 fn split_fixture_statements(sql: &str) -> Result<Vec<String>, String> {
     let parsed = ast::SourceFile::parse(sql);
-    if !parsed.errors().is_empty() {
-        return Err(format!("SQL parse errors: {:?}", parsed.errors()));
+    let errors: Vec<_> = parsed
+        .errors()
+        .into_iter()
+        .filter(|e| {
+            !e.message()
+                .starts_with("unrecognized partitioning strategy `")
+        })
+        .collect();
+    if !errors.is_empty() {
+        return Err(format!("SQL parse errors: {errors:?}"));
     }
     // Typed statement boundaries preserve semicolons inside bodies and literals.
     Ok(parsed

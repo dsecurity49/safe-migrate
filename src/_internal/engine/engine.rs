@@ -479,7 +479,19 @@ impl SafeMigrateEngine {
                 "syntax error at or near \"{meta_cmd}\": psql meta-commands are not valid PostgreSQL SQL"
             )]);
         }
-        let raw_errors = parsed.errors();
+        // `squawk-syntax` 2.75.0's `validate_partition_strategy` rejects
+        // PostgreSQL-valid quoted/uppercase strategies like `"RANGE"` and
+        // treats unknown strategy names as syntax errors instead of PG's
+        // SQLSTATE 22023. Defer partition strategy validation to safe-migrate's
+        // own `chain-conflict` rule, which matches PostgreSQL's `pg_strcasecmp`.
+        let raw_errors: Vec<_> = parsed
+            .errors()
+            .into_iter()
+            .filter(|e| {
+                !e.message()
+                    .starts_with("unrecognized partitioning strategy `")
+            })
+            .collect();
         if !raw_errors.is_empty() {
             let line_index = LineIndex::new(sql);
             let errors: Vec<String> = raw_errors

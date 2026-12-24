@@ -66,17 +66,9 @@ impl AstVisitor {
         };
         let of_type = node
             .of_type()
-            .and_then(|of_type| of_type.ty())
-            .and_then(|ty| match ty {
-                ast::Type::PathType(path_type)
-                    if path_type.arg_list().is_none() && path_type.setof_token().is_none() =>
-                {
-                    path_type
-                        .path_ref()
-                        .and_then(|path| Self::path_ref_to_qualified_name(&path))
-                }
-                _ => None,
-            });
+            .and_then(|of_type| of_type.type_name_ref())
+            .and_then(|name| name.path_ref())
+            .and_then(|path| Self::path_ref_to_qualified_name(&path));
         if node.of_type().is_some() && of_type.is_none() {
             return None;
         }
@@ -324,7 +316,7 @@ impl AstVisitor {
             targets,
             cascade: Self::is_cascade(node.drop_behavior()),
             restart_identity: matches!(
-                node.identity_action(),
+                node.identity_actions().last(),
                 Some(ast::IdentityAction::RestartIdentity(_))
             ),
         })

@@ -703,17 +703,10 @@ impl AstVisitor {
                     }
                 }
                 AlterTableAction::OfType(of_type) => {
-                    let type_name = of_type.ty().and_then(|ty| match ty {
-                        ast::Type::PathType(path_type)
-                            if path_type.arg_list().is_none()
-                                && path_type.setof_token().is_none() =>
-                        {
-                            path_type
-                                .path_ref()
-                                .and_then(|path| Self::path_ref_to_qualified_name(&path))
-                        }
-                        _ => None,
-                    });
+                    let type_name = of_type
+                        .type_name_ref()
+                        .and_then(|name| name.path_ref())
+                        .and_then(|path| Self::path_ref_to_qualified_name(&path));
                     if let Some(type_name) = type_name {
                         actions.push(AlterTableActionFact::OfType { type_name });
                     } else {

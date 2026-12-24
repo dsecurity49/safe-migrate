@@ -401,6 +401,13 @@ impl AstVisitor {
             ResetTarget::ResetTransactionIsolation(_) => {
                 return Some(StatementFact::SchemaNeutralNoop);
             }
+            ResetTarget::SessionAuthorization(_) => {
+                return Some(StatementFact::SetRole {
+                    role: None,
+                    local: false,
+                    is_session_auth: true,
+                });
+            }
         };
         Some(StatementFact::ResetSettings { target })
     }

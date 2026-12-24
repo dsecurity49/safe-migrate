@@ -2215,10 +2215,17 @@ fn static_validation_rejects_invalid_reloptions_tablespaces_constraints_comments
         "ALTER TABLE orders ADD CONSTRAINT ck_sub CHECK (user_id IN (SELECT id FROM users));",
         "cannot use subquery in check constraint",
     );
-    assert_conflicts(
-        "ALTER TABLE orders ADD CONSTRAINT ck_def CHECK (amount >= 0) DEFERRABLE;",
-        "CHECK constraints cannot be marked DEFERRABLE",
-    );
+    {
+        let mut state = AnalysisState::new(cache.clone());
+        state.baseline_available = true;
+        let full = format!(
+            "{setup_sql}\nALTER TABLE orders ADD CONSTRAINT ck_def CHECK (amount >= 0) DEFERRABLE;"
+        );
+        assert!(
+            engine.analyze(&full, &mut state).is_err(),
+            "expected parse error for DEFERRABLE CHECK constraint"
+        );
+    }
     assert_conflicts(
         "ALTER TABLE orders ADD CONSTRAINT ck_ne CHECK (amount > 0) NOT ENFORCED;
          ALTER TABLE orders ALTER CONSTRAINT ck_ne ENFORCED;",

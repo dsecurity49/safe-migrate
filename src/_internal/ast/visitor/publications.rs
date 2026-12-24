@@ -146,21 +146,22 @@ impl AstVisitor {
             .unwrap_or_default();
         let scope = match node.publication_for_clause() {
             Some(ast::PublicationForClause::ForAllPublicationObjects(all_objects)) => {
-                crate::_internal::analysis::facts::PublicationScope::AllTables {
-                    except: all_objects
-                        .except_table_clause()
-                        .map(|clause| {
-                            clause
-                                .except_table_names()
-                                .filter_map(|name| name.table_relation_name())
-                                .filter_map(|name| name.table_name_ref())
-                                .filter_map(|name| name.path_ref())
-                                .filter_map(|path| Self::path_ref_to_qualified_name(&path))
-                                .map(|name| name.name.resolve())
-                                .collect()
-                        })
-                        .unwrap_or_default(),
-                }
+                let except = all_objects
+                    .all_publication_objects()
+                    .filter_map(|obj| match obj {
+                        ast::AllPublicationObject::AllPublicationTables(tables) => {
+                            tables.except_table_clause()
+                        }
+                        ast::AllPublicationObject::AllPublicationSequences(_) => None,
+                    })
+                    .flat_map(|clause| clause.except_table_names())
+                    .filter_map(|name| name.table_relation_name())
+                    .filter_map(|name| name.table_name_ref())
+                    .filter_map(|name| name.path_ref())
+                    .filter_map(|path| Self::path_ref_to_qualified_name(&path))
+                    .map(|name| name.name.resolve())
+                    .collect();
+                crate::_internal::analysis::facts::PublicationScope::AllTables { except }
             }
             Some(ast::PublicationForClause::ForPublicationObjects(objects)) => {
                 crate::_internal::analysis::facts::PublicationScope::Explicit(
@@ -218,18 +219,20 @@ impl AstVisitor {
             }
             ast::AlterPublicationAction::SetAllPublicationObjectList(action) => {
                 let except = action
-                    .except_table_clause()
-                    .map(|clause| {
-                        clause
-                            .except_table_names()
-                            .filter_map(|name| name.table_relation_name())
-                            .filter_map(|name| name.table_name_ref())
-                            .filter_map(|name| name.path_ref())
-                            .filter_map(|path| Self::path_ref_to_qualified_name(&path))
-                            .map(|name| name.name.resolve())
-                            .collect()
+                    .all_publication_objects()
+                    .filter_map(|obj| match obj {
+                        ast::AllPublicationObject::AllPublicationTables(tables) => {
+                            tables.except_table_clause()
+                        }
+                        ast::AllPublicationObject::AllPublicationSequences(_) => None,
                     })
-                    .unwrap_or_default();
+                    .flat_map(|clause| clause.except_table_names())
+                    .filter_map(|name| name.table_relation_name())
+                    .filter_map(|name| name.table_name_ref())
+                    .filter_map(|name| name.path_ref())
+                    .filter_map(|path| Self::path_ref_to_qualified_name(&path))
+                    .map(|name| name.name.resolve())
+                    .collect();
                 crate::_internal::analysis::facts::AlterPublicationActionFact::SetObjects(
                     crate::_internal::analysis::facts::PublicationScope::AllTables { except },
                 )
@@ -387,6 +390,7 @@ impl AstVisitor {
                     ),
                 )
             }
+            ast::AlterSubscriptionAction::RefreshSequences(_) => return None,
             ast::AlterSubscriptionAction::EnableSubscription(_) => {
                 crate::_internal::analysis::facts::AlterSubscriptionActionFact::SetEnabled(true)
             }

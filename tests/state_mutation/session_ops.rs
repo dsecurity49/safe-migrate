@@ -149,16 +149,16 @@ fn copy_rejects_views_matviews_and_where_on_copy_to() {
     );
 
     let mut s_where_to = setup_state();
-    let v = engine
+    let err = engine
         .analyze(
             "CREATE TABLE base (id int); COPY base TO STDOUT WHERE id > 0;",
             &mut s_where_to,
         )
-        .unwrap();
+        .unwrap_err();
     assert!(
-        v.iter()
-            .any(|v| v.rule_id == "chain-conflict" && v.reason.contains("WHERE clause")),
-        "expected WHERE on COPY TO conflict, got: {v:#?}"
+        err.iter()
+            .any(|msg| msg.contains("where") && msg.contains("copy to")),
+        "expected WHERE on COPY TO parse error, got: {err:#?}"
     );
 
     let mut s_query_to = setup_state();

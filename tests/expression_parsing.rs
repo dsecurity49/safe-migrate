@@ -53,7 +53,7 @@ mod expression_parsing_tests {
     }
     #[test]
     fn test_expr_between() {
-        assert_expr("5 BETWEEN 1 AND 10");
+        assert_expr("(5 BETWEEN 1 AND 10)");
     }
     #[test]
     fn test_expr_index() {

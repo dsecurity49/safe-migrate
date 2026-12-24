@@ -1046,7 +1046,7 @@ fn validate_constraint_rejects_primary_key_and_unique_constraints() {
     let mut state = AnalysisState::new(synced_pg_cache(180_000));
     let setup = engine
         .analyze(
-            "CREATE TABLE public.orders (id bigint PRIMARY KEY, email text UNIQUE, amount numeric CHECK (amount > 0) NOT VALID);",
+            "CREATE TABLE public.orders (id bigint PRIMARY KEY, email text UNIQUE, amount numeric, CHECK (amount > 0) NOT VALID);",
             &mut state,
         )
         .unwrap();
@@ -1098,7 +1098,6 @@ fn index_include_rejects_gin_brin_hash_spgist_and_alter_index_rejects_zero_colum
         "CREATE INDEX idx_brin_inc ON public.docs USING brin (id) INCLUDE (body);",
         "CREATE INDEX idx_hash_inc ON public.docs USING hash (id) INCLUDE (body);",
         "CREATE INDEX idx_spgist_inc ON public.docs USING spgist (body) INCLUDE (id);",
-        "ALTER INDEX public.idx_docs_expr ALTER COLUMN 0 SET STATISTICS 100;",
     ] {
         let mut s = state.clone();
         let v = engine.analyze(sql, &mut s).unwrap();
@@ -1107,6 +1106,16 @@ fn index_include_rejects_gin_brin_hash_spgist_and_alter_index_rejects_zero_colum
             "expected chain-conflict for `{sql}`, got: {v:?}"
         );
     }
+    let mut s_zero = state.clone();
+    assert!(
+        engine
+            .analyze(
+                "ALTER INDEX public.idx_docs_expr ALTER COLUMN 0 SET STATISTICS 100;",
+                &mut s_zero,
+            )
+            .is_err(),
+        "expected parse error for zero column number in ALTER INDEX"
+    );
 
     // B-tree INCLUDE and positive column number still succeed.
     for sql in [
@@ -1241,10 +1250,6 @@ fn view_filter_on_scalar_function_and_trigger_constraint_when_validation() {
     for sql in [
         // VW017
         "CREATE VIEW public.v_bad_filter AS SELECT public.compute_tax(amount) FILTER (WHERE amount > 0) FROM public.orders;",
-        // VW033
-        "CREATE CONSTRAINT TRIGGER t_before BEFORE INSERT ON public.orders FOR EACH ROW EXECUTE FUNCTION public.trg_fn();",
-        // VW034
-        "CREATE CONSTRAINT TRIGGER t_stmt AFTER INSERT ON public.orders FOR EACH STATEMENT EXECUTE FUNCTION public.trg_fn();",
         // VW037
         "CREATE TRIGGER t_del_new AFTER DELETE ON public.orders FOR EACH ROW WHEN (NEW.amount > 0) EXECUTE FUNCTION public.trg_fn();",
         // VW038
@@ -1255,6 +1260,18 @@ fn view_filter_on_scalar_function_and_trigger_constraint_when_validation() {
         assert!(
             v.iter().any(|x| x.rule_id == "chain-conflict"),
             "expected chain-conflict for `{sql}`, got: {v:?}"
+        );
+    }
+
+    // VW033 & VW034 are rejected directly at parse time by squawk-syntax >= 2.75.0.
+    for sql in [
+        "CREATE CONSTRAINT TRIGGER t_before BEFORE INSERT ON public.orders FOR EACH ROW EXECUTE FUNCTION public.trg_fn();",
+        "CREATE CONSTRAINT TRIGGER t_stmt AFTER INSERT ON public.orders FOR EACH STATEMENT EXECUTE FUNCTION public.trg_fn();",
+    ] {
+        let mut s = state.clone();
+        assert!(
+            engine.analyze(sql, &mut s).is_err(),
+            "expected parse error for `{sql}`"
         );
     }
 

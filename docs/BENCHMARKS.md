@@ -8,7 +8,7 @@ benchmark.
 
 ## Running the suite
 
-Requires **Rust 1.99+**. Always run in `--release` mode with `--test-threads=1`:
+Requires **Rust 1.100+**. Always run in `--release` mode with `--test-threads=1`:
 
 ```sh
 cargo test --release --locked --lib internal_tests::performance_scenarios_file::performance_scenarios -- --ignored --nocapture --test-threads=1

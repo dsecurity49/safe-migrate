@@ -685,7 +685,7 @@ impl AstVisitor {
                     }
                     ast::CommentObject::ObjectType(o) => {
                         let ty = o
-                            .type_name_ref()
+                            .ty()
                             .map(|r| r.syntax().text().to_string().trim().to_string())
                             .unwrap_or_default();
                         if !ty.is_empty() {

@@ -252,80 +252,83 @@ impl AstVisitor {
         let if_exists = node.if_exists().is_some();
         let mut actions = Vec::new();
 
-        match node.action()? {
-            squawk_syntax::ast::AlterIndexAction::IndexRenameTo(rt) => {
-                let new_name = rt
-                    .index()
-                    .and_then(|i| i.path())
-                    .and_then(|p| Self::path_to_qualified_name(&p))?;
-                actions.push(AlterIndexActionFact::RenameTo {
-                    new_name: new_name.name,
-                });
-            }
-            squawk_syntax::ast::AlterIndexAction::SetTablespace(st) => {
-                let ts = st.tablespace_ref()?.ident_token()?;
-                actions.push(AlterIndexActionFact::SetTablespace {
-                    new_tablespace: Self::identifier_from_token(ts.text()),
-                });
-            }
-            squawk_syntax::ast::AlterIndexAction::AttachIndexPartition(ap) => {
-                let partition_path = ap.index_ref()?.path_ref()?;
-                let partition_name = Self::path_ref_to_qualified_name(&partition_path)?;
-                actions.push(AlterIndexActionFact::AttachPartition { partition_name });
-            }
-            squawk_syntax::ast::AlterIndexAction::DependsOnExtension(dep) => {
-                let ext = dep.extension_ref()?.ident_token()?;
-                actions.push(AlterIndexActionFact::DependsOnExtension {
-                    extension_name: Self::identifier_from_token(ext.text()),
-                });
-            }
-            squawk_syntax::ast::AlterIndexAction::NoDependsOnExtension(dep) => {
-                let ext = dep.extension_ref()?.ident_token()?;
-                actions.push(AlterIndexActionFact::NoDependsOnExtension {
-                    extension_name: Self::identifier_from_token(ext.text()),
-                });
-            }
-            squawk_syntax::ast::AlterIndexAction::AlterSetStatistics(ss) => {
-                // PostgreSQL requires a column, by name or 1-based number;
-                // the bare form is a syntax error.
-                let column = if let Some(name_ref) = ss.column_name_ref() {
-                    let name = name_ref.ident_token()?.text().to_string();
-                    IndexStatisticsColumn::Name(Self::identifier_from_token(&name).resolve())
-                } else {
-                    let number = ss.expr()?.syntax().text().to_string();
-                    IndexStatisticsColumn::Number(number.parse::<i32>().ok()?)
-                };
-                if let Some(stat_node) = ss.set_statistics() {
-                    let target = if stat_node.default_token().is_some() {
-                        crate::_internal::analysis::facts::StatisticsTarget::Default
+        for action in node.actions() {
+            match action {
+                squawk_syntax::ast::AlterIndexAction::IndexRenameTo(rt) => {
+                    let new_name = rt
+                        .index()
+                        .and_then(|i| i.path())
+                        .and_then(|p| Self::path_to_qualified_name(&p))?;
+                    actions.push(AlterIndexActionFact::RenameTo {
+                        new_name: new_name.name,
+                    });
+                }
+                squawk_syntax::ast::AlterIndexAction::SetTablespace(st) => {
+                    let ts = st.tablespace_ref()?.ident_token()?;
+                    actions.push(AlterIndexActionFact::SetTablespace {
+                        new_tablespace: Self::identifier_from_token(ts.text()),
+                    });
+                }
+                squawk_syntax::ast::AlterIndexAction::AttachIndexPartition(ap) => {
+                    let partition_path = ap.index_ref()?.path_ref()?;
+                    let partition_name = Self::path_ref_to_qualified_name(&partition_path)?;
+                    actions.push(AlterIndexActionFact::AttachPartition { partition_name });
+                }
+                squawk_syntax::ast::AlterIndexAction::DependsOnExtension(dep) => {
+                    let ext = dep.extension_ref()?.ident_token()?;
+                    actions.push(AlterIndexActionFact::DependsOnExtension {
+                        extension_name: Self::identifier_from_token(ext.text()),
+                    });
+                }
+                squawk_syntax::ast::AlterIndexAction::NoDependsOnExtension(dep) => {
+                    let ext = dep.extension_ref()?.ident_token()?;
+                    actions.push(AlterIndexActionFact::NoDependsOnExtension {
+                        extension_name: Self::identifier_from_token(ext.text()),
+                    });
+                }
+                squawk_syntax::ast::AlterIndexAction::AlterSetStatistics(ss) => {
+                    // PostgreSQL requires a column, by name or 1-based number;
+                    // the bare form is a syntax error.
+                    let column = if let Some(name_ref) = ss.column_name_ref() {
+                        let name = name_ref.ident_token()?.text().to_string();
+                        IndexStatisticsColumn::Name(Self::identifier_from_token(&name).resolve())
                     } else {
-                        let n = stat_node
-                            .expr()?
-                            .syntax()
-                            .text()
-                            .to_string()
-                            .parse::<i32>()
-                            .ok()?;
-                        crate::_internal::analysis::facts::StatisticsTarget::Value(n)
+                        let number = ss.expr()?.syntax().text().to_string();
+                        IndexStatisticsColumn::Number(number.parse::<i32>().ok()?)
                     };
-                    actions.push(AlterIndexActionFact::SetStatistics { column, target });
-                } else {
-                    // The SetOptions child may be absent from an unannotated
-                    // degenerate form; propagating None models nothing rather
-                    // than silently degrading a reachable SET (options) form.
-                    let so = ss.set_options()?;
+                    if let Some(stat_node) = ss.set_statistics() {
+                        let target = if stat_node.default_token().is_some() {
+                            crate::_internal::analysis::facts::StatisticsTarget::Default
+                        } else {
+                            let n = stat_node
+                                .expr()?
+                                .syntax()
+                                .text()
+                                .to_string()
+                                .parse::<i32>()
+                                .ok()?;
+                            crate::_internal::analysis::facts::StatisticsTarget::Value(n)
+                        };
+                        actions.push(AlterIndexActionFact::SetStatistics { column, target });
+                    } else {
+                        // The SetOptions child may be absent from an unannotated
+                        // degenerate form; propagating None models nothing rather
+                        // than silently degrading a reachable SET (options) form.
+                        let so = ss.set_options()?;
+                        let options = Self::extract_attribute_list(so.attribute_list());
+                        actions.push(AlterIndexActionFact::SetOptions { options });
+                    }
+                }
+                squawk_syntax::ast::AlterIndexAction::SetOptions(so) => {
                     let options = Self::extract_attribute_list(so.attribute_list());
                     actions.push(AlterIndexActionFact::SetOptions { options });
                 }
-            }
-            squawk_syntax::ast::AlterIndexAction::SetOptions(so) => {
-                let options = Self::extract_attribute_list(so.attribute_list());
-                actions.push(AlterIndexActionFact::SetOptions { options });
-            }
-            squawk_syntax::ast::AlterIndexAction::ResetOptions(ro) => {
-                let options =
-                    Self::extract_attribute_options_raw(ro.attribute_list()).unwrap_or_default();
-                actions.push(AlterIndexActionFact::ResetOptions { options });
+                squawk_syntax::ast::AlterIndexAction::ResetOptions(ro) => {
+                    let options = Self::extract_attribute_options_raw(ro.attribute_list())
+                        .unwrap_or_default();
+                    actions.push(AlterIndexActionFact::ResetOptions { options });
+                }
+                squawk_syntax::ast::AlterIndexAction::OwnerTo(_) => return None,
             }
         }
 

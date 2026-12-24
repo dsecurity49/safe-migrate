@@ -160,6 +160,7 @@ impl AstVisitor {
             ast::ExplainStmt::Merge(n) => Self::extract_merge_dml(n).into_iter().collect(),
             ast::ExplainStmt::Execute(_) => vec![StatementFact::Execute],
             ast::ExplainStmt::Select(n) => Self::extract_select_facts(n),
+            ast::ExplainStmt::Refresh(n) => Self::extract_refresh(n).into_iter().collect(),
             ast::ExplainStmt::CompoundSelect(_)
             | ast::ExplainStmt::ParenSelect(_)
             | ast::ExplainStmt::Table(_)
