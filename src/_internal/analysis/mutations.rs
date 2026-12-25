@@ -1696,6 +1696,8 @@ pub(crate) struct ExplainMutation {
 pub(crate) struct PrepareMutation {
     pub name: String,
     pub body: Vec<Mutation>,
+    pub query_relations: Vec<ObjectId>,
+    pub query_columns: Vec<RoutineRelationDependency>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

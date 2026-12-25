@@ -636,3 +636,115 @@ fn large_insert_select_halts_while_limited_insert_select_is_safe() {
         "INSERT ... SELECT with LIMIT 500 must not fire unbounded-dml: {limited:#?}"
     );
 }
+
+#[test]
+fn partitioned_parent_wide_dml_uses_effective_rows_and_leaf_selectivity() {
+    let engine = setup_engine();
+
+    let make_stats = |old_freq: f32, rare_freq: f32| {
+        let mut stats = std::collections::BTreeMap::new();
+        stats.insert(
+            "status".to_string(),
+            ColumnStatsCache {
+                null_frac: Some(0.0),
+                n_distinct: Some(2.0),
+                most_common_vals: vec!["old".to_string(), "rare".to_string()],
+                most_common_freqs: vec![old_freq, rare_freq],
+                histogram_bounds: vec![],
+            },
+        );
+        stats
+    };
+
+    let build_state = |parent_has_stats: bool, leaves_have_stats: bool| {
+        let mut cache = synced_cache();
+        cache.capability_bits |= safe_migrate::_internal::db::cache::CAPABILITY_COLUMN_STATS;
+        let parent_id = object_id("public", "events");
+        let mut parent = large_table_with_cols(
+            "events",
+            0,
+            &[("id", "bigint", false), ("status", "text", false)],
+        );
+        parent.partition_type = Some("RANGE".to_string());
+        if parent_has_stats {
+            parent.column_stats = make_stats(0.5, 0.001);
+        }
+        cache.insert_baseline(parent_id.clone(), parent);
+
+        for leaf_name in ["events_2025", "events_2026"] {
+            let mut leaf = large_table_with_cols(
+                leaf_name,
+                150_000,
+                &[("id", "bigint", false), ("status", "text", false)],
+            );
+            if leaves_have_stats {
+                leaf.column_stats = make_stats(0.5, 0.001);
+            }
+            cache.insert_baseline(object_id("public", leaf_name), leaf);
+        }
+        cache.indexes.push(IndexCache {
+            index_id: object_id("public", "idx_events_status"),
+            table_id: parent_id.clone(),
+            definition: IndexDefinition::new(vec![IndexKey::column("status")]),
+            dependency_columns: vec!["status".to_string()],
+            dependency_columns_known: true,
+            is_immediate: true,
+        });
+
+        let mut state = AnalysisState::new(cache);
+        for leaf_name in ["events_2025", "events_2026"] {
+            state.local.graph.add_edge(
+                safe_migrate::_internal::analysis::graph::DependencyEdge::new(
+                    object_id("public", leaf_name),
+                    parent_id.clone(),
+                    safe_migrate::_internal::analysis::graph::DependencyKind::PartitionOf,
+                ),
+            );
+        }
+        engine
+            .analyze(
+                "SET lock_timeout = '5s'; SET statement_timeout = '30s';",
+                &mut state,
+            )
+            .unwrap();
+        state
+    };
+
+    // Case A: Parent has pg_stats but reltuples = 0 (PostgreSQL partitioned parent default).
+    {
+        let mut s = build_state(true, false);
+        let v = engine
+            .analyze("DELETE FROM public.events WHERE status = 'old';", &mut s)
+            .unwrap();
+        assert!(
+            v.iter()
+                .any(|x| x.rule_id == "unbounded-dml" && x.tier == ViolationTier::Tier1),
+            "wide DELETE on partitioned parent with parent stats must fire Tier1 unbounded-dml: {v:#?}"
+        );
+    }
+
+    // Case B: Parent has NO pg_stats, only leaf partitions have pg_stats.
+    {
+        let mut s = build_state(false, true);
+        let v = engine
+            .analyze("DELETE FROM public.events WHERE status = 'old';", &mut s)
+            .unwrap();
+        assert!(
+            v.iter()
+                .any(|x| x.rule_id == "unbounded-dml" && x.tier == ViolationTier::Tier1),
+            "wide DELETE on partitioned parent with leaf-only stats must fire Tier1 unbounded-dml: {v:#?}"
+        );
+    }
+
+    // Case C: Narrow selective DELETE (~300 rows) stays silent.
+    {
+        let mut s = build_state(false, true);
+        let v = engine
+            .analyze("DELETE FROM public.events WHERE status = 'rare';", &mut s)
+            .unwrap();
+        assert!(
+            !v.iter().any(|x| x.rule_id == "unbounded-dml"),
+            "narrow selective DELETE on partitioned parent must not fire unbounded-dml: {v:#?}"
+        );
+    }
+}

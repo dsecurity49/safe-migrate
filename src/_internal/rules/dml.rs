@@ -1452,9 +1452,54 @@ impl Rule for UnboundedDmlRule {
                 && !only_on_inheritance_parent
                 && rel.generation == 0
                 && rel.persistence != Persistence::Temporary
-                && let Some(rows) = rel.estimated_rows
+                && let Some(rows) = context
+                    .state()
+                    .effective_estimated_rows(&dml.target_id, rel)
                 && let Some(expr) = &dml.where_expr_ir
                 && let Some(sel) = estimate_predicate_selectivity(context.state(), expr, rel, rows)
+                    .or_else(|| {
+                        if rel.partition_type.is_none() || rows == 0 {
+                            return None;
+                        }
+                        let mut weighted_matched = 0.0_f64;
+                        let mut covered_rows = 0u64;
+                        for leaf_id in context
+                            .state()
+                            .local
+                            .graph
+                            .partition_descendants(&dml.target_id)
+                        {
+                            let Some(leaf_rel) = context.pre_state().relations.get(&leaf_id) else {
+                                continue;
+                            };
+                            if leaf_rel.partition_type.is_some()
+                                || leaf_rel.generation > 0
+                                || leaf_rel.persistence == Persistence::Temporary
+                            {
+                                continue;
+                            }
+                            let Some(leaf_rows) = leaf_rel.estimated_rows else {
+                                continue;
+                            };
+                            if leaf_rows == 0 {
+                                continue;
+                            }
+                            if let Some(leaf_sel) = estimate_predicate_selectivity(
+                                context.state(),
+                                expr,
+                                leaf_rel,
+                                leaf_rows,
+                            ) {
+                                weighted_matched += (leaf_rows as f64) * leaf_sel;
+                                covered_rows = covered_rows.saturating_add(leaf_rows);
+                            }
+                        }
+                        if covered_rows > 0 {
+                            Some((weighted_matched / (rows as f64)).clamp(0.0, 1.0))
+                        } else {
+                            None
+                        }
+                    })
             {
                 let estimated_affected = (rows as f64 * sel).round() as u64;
                 if estimated_affected >= tier2 {

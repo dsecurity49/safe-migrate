@@ -1232,10 +1232,19 @@ impl Resolver {
                 for inner in &prep.stmt {
                     body.extend(Self::resolve(inner, state));
                 }
+                let query_relations = prep
+                    .query_relations
+                    .iter()
+                    .map(|rel| Self::resolve_relation_lookup_name(rel, state))
+                    .collect();
+                let query_columns =
+                    Self::resolve_view_column_dependencies(&prep.query_columns, state);
                 mutations.push(Mutation::Prepare(
                     crate::_internal::analysis::mutations::PrepareMutation {
                         name: prep.name.clone(),
                         body,
+                        query_relations,
+                        query_columns,
                     },
                 ));
             }

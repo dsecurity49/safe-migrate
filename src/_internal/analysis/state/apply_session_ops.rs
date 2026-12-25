@@ -349,6 +349,45 @@ impl AnalysisState {
                 }
             }
         }
+        for rel_id in &prepare.query_relations {
+            if rel_id.schema == "information_schema" {
+                continue;
+            }
+            if (rel_id.schema == "pg_catalog" || rel_id.inferred_schema)
+                && crate::_internal::model::builtin_routine::is_pg_catalog_relation_name_for_version(
+                    &rel_id.name,
+                    self.pg_version().num(),
+                )
+            {
+                continue;
+            }
+            match self.relation_lookup(rel_id, |_| true) {
+                ObjectLookup::AuthoritativelyAbsent | ObjectLookup::Tombstone => {
+                    return MutationResult::conflict(format!(
+                        "relation '{}' does not exist",
+                        rel_id
+                    ));
+                }
+                ObjectLookup::Present | ObjectLookup::WrongKind | ObjectLookup::Unknown => {}
+            }
+        }
+        const PG_SYSTEM_COLUMNS: &[&str] = &["ctid", "xmin", "xmax", "cmin", "cmax", "tableoid"];
+        for col_dep in &prepare.query_columns {
+            if let Some(col_name) = &col_dep.column {
+                let target = self.local.graph.resolve_rename(&col_dep.relation);
+                if self.relation_columns_complete(target)
+                    && let Some(RelationOverlay::Present(rel)) = self.local.relations.get(target)
+                    && !rel.columns.is_empty()
+                    && !PG_SYSTEM_COLUMNS.contains(&col_name.as_str())
+                    && !rel.has_column(col_name)
+                {
+                    return MutationResult::conflict(format!(
+                        "column '{}.{}' does not exist",
+                        target, col_name
+                    ));
+                }
+            }
+        }
         // PostgreSQL prepared statements are session-scoped and survive transaction ROLLBACK.
         self.local.prepared_statements.insert(prepare.name.clone());
         MutationResult::Applied

@@ -217,11 +217,29 @@ impl AstVisitor {
         let name = prepare
             .name()
             .and_then(|n| Self::first_non_trivia_ident(n.syntax()))?;
-        let stmt = prepare
-            .stmt()
-            .map(|ps| Self::extract_preparable_stmt(&ps))
-            .unwrap_or_default();
-        Some(StatementFact::Prepare(PrepareFact { name, stmt }))
+        let (stmt, query_relations, query_columns) = match prepare.stmt() {
+            Some(ps) => {
+                let stmt = Self::extract_preparable_stmt(&ps);
+                let (query_relations, query_columns) = match &ps {
+                    ast::PreparableStmt::Select(_)
+                    | ast::PreparableStmt::CompoundSelect(_)
+                    | ast::PreparableStmt::ParenSelect(_)
+                    | ast::PreparableStmt::Table(_) => (
+                        Self::extract_view_dependencies(ps.syntax()),
+                        Self::extract_view_column_dependencies(ps.syntax()),
+                    ),
+                    _ => (Vec::new(), Vec::new()),
+                };
+                (stmt, query_relations, query_columns)
+            }
+            None => (Vec::new(), Vec::new(), Vec::new()),
+        };
+        Some(StatementFact::Prepare(PrepareFact {
+            name,
+            stmt,
+            query_relations,
+            query_columns,
+        }))
     }
 
     pub(super) fn extract_deallocate(deallocate: &ast::Deallocate) -> Option<StatementFact> {

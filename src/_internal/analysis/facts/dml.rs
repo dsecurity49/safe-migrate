@@ -166,6 +166,8 @@ pub(crate) struct ExplainFact {
 pub(crate) struct PrepareFact {
     pub name: String,
     pub stmt: Vec<super::StatementFact>,
+    pub query_relations: Vec<QualifiedName>,
+    pub query_columns: Vec<RoutineRelationReferenceFact>,
 }
 
 /// AST summary of a `DEALLOCATE [PREPARE] { name | ALL }` statement.

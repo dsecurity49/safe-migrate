@@ -699,3 +699,64 @@ fn call_masking_uses_resolved_parameter_type_identities_across_schemas() {
         "a.run(a.kind) must not mask b.run(b.kind) when parameter type identities differ, got: {v:#?}"
     );
 }
+
+#[test]
+fn prepare_validates_select_compound_paren_and_table_references() {
+    let engine = setup_engine();
+    let mut base = AnalysisState::new(synced_cache());
+    engine
+        .analyze(
+            "CREATE TABLE public.prep_sel (id int, name text);",
+            &mut base,
+        )
+        .unwrap();
+
+    for (plan, bad_sql) in [
+        (
+            "p1",
+            "PREPARE p1 AS SELECT missing_col FROM public.prep_sel;",
+        ),
+        (
+            "p2",
+            "PREPARE p2(int) AS SELECT id FROM public.prep_sel WHERE missing_col = $1;",
+        ),
+        (
+            "p3",
+            "PREPARE p3 AS SELECT id FROM public.prep_sel UNION SELECT missing_col FROM public.prep_sel;",
+        ),
+        (
+            "p4",
+            "PREPARE p4 AS (SELECT missing_col FROM public.prep_sel);",
+        ),
+        ("p5", "PREPARE p5 AS TABLE public.missing_tbl;"),
+        ("p6", "PREPARE p6 AS SELECT * FROM public.missing_tbl;"),
+    ] {
+        let mut s = base.clone();
+        let v = engine.analyze(bad_sql, &mut s).unwrap();
+        assert!(
+            v.iter().any(|x| x.rule_id == "chain-conflict"),
+            "expected chain-conflict for `{bad_sql}`, got: {v:#?}"
+        );
+        let dealloc = engine
+            .analyze(&format!("DEALLOCATE {plan};"), &mut s)
+            .unwrap();
+        assert!(
+            dealloc.iter().any(|x| x.rule_id == "chain-conflict"),
+            "failed PREPARE `{plan}` must not register statement name"
+        );
+    }
+
+    for good_sql in [
+        "PREPARE p_ok1(int) AS SELECT id, name FROM public.prep_sel WHERE id = $1;",
+        "PREPARE p_ok2 AS TABLE public.prep_sel;",
+        "PREPARE p_ok3 AS SELECT 1;",
+        "PREPARE p_ok4 AS SELECT * FROM pg_catalog.pg_class;",
+    ] {
+        let mut s = base.clone();
+        let v = engine.analyze(good_sql, &mut s).unwrap();
+        assert!(
+            !v.iter().any(|x| x.rule_id == "chain-conflict"),
+            "valid PREPARE `{good_sql}` must succeed, got: {v:#?}"
+        );
+    }
+}
