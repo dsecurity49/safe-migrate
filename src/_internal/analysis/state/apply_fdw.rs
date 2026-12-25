@@ -257,6 +257,7 @@ impl AnalysisState {
                     .then(|| self.local.current_role.clone()),
                 handler,
                 validator,
+                connection_handler: None,
             },
         );
         MutationResult::Applied

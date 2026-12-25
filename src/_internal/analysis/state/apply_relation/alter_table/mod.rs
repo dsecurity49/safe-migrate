@@ -1623,13 +1623,14 @@ impl AnalysisState {
                 };
                 if generated.kind == crate::_internal::model::relation::GeneratedColumnKind::Virtual
                 {
-                    if self
-                        .local
-                        .constraints
-                        .iter()
-                        .any(|((table_id, _), constraint)| {
-                            table_id == &alter.id && constraint.kind == ConstraintKind::Check
-                        })
+                    if self.pg_version().num().is_some_and(|v| v < 190_000)
+                        && self
+                            .local
+                            .constraints
+                            .iter()
+                            .any(|((table_id, _), constraint)| {
+                                table_id == &alter.id && constraint.kind == ConstraintKind::Check
+                            })
                     {
                         return Some(MutationResult::conflict(
                             "ALTER TABLE / SET EXPRESSION is not supported for virtual generated columns in tables with check constraints",
@@ -2340,7 +2341,12 @@ impl AnalysisState {
                         name, alter.id
                     )));
                 };
-                if enforced.is_some() && existing.kind != ConstraintKind::ForeignKey {
+                let check_enforced_allowed = existing.kind == ConstraintKind::Check
+                    && self.pg_version().num().is_none_or(|v| v >= 190_000);
+                if enforced.is_some()
+                    && existing.kind != ConstraintKind::ForeignKey
+                    && !check_enforced_allowed
+                {
                     return Some(MutationResult::conflict(format!(
                         "cannot alter enforceability of constraint \"{}\" of relation \"{}\"",
                         name, alter.id
@@ -2767,9 +2773,9 @@ impl AnalysisState {
                 }
             }
             AlterTableActionMutation::MergePartitions { sources, target } => {
-                if self.pg_version().num().is_some_and(|v| v < 190_000) {
+                if self.pg_version().num().is_some_and(|v| v <= 199_999) {
                     return Some(MutationResult::conflict(
-                        "MERGE PARTITIONS requires PostgreSQL 19 or later".to_string(),
+                        "MERGE PARTITIONS is not supported in PostgreSQL 14-19".to_string(),
                     ));
                 }
                 if sources.len() < 2 {
@@ -2837,9 +2843,9 @@ impl AnalysisState {
                 }
             }
             AlterTableActionMutation::SplitPartition { source, targets } => {
-                if self.pg_version().num().is_some_and(|v| v < 190_000) {
+                if self.pg_version().num().is_some_and(|v| v <= 199_999) {
                     return Some(MutationResult::conflict(
-                        "SPLIT PARTITION requires PostgreSQL 19 or later".to_string(),
+                        "SPLIT PARTITION is not supported in PostgreSQL 14-19".to_string(),
                     ));
                 }
                 if targets.len() < 2 {

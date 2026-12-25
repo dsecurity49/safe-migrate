@@ -9,11 +9,20 @@ pub(super) fn load_publications(
     pg_version_num: u32,
 ) -> Result<std::collections::HashMap<String, crate::_internal::model::replication::PublicationState>>
 {
-    let publication_query = if pg_version_num >= 180_000 {
+    let publication_query = if pg_version_num >= 190_000 {
         r#"
             SELECT p.oid, p.pubname::text AS publication_name,
                    pg_catalog.pg_get_userbyid(p.pubowner) AS owner_name,
-                   p.puballtables, p.pubinsert, p.pubupdate, p.pubdelete,
+                   p.puballtables, p.puballsequences, p.pubinsert, p.pubupdate, p.pubdelete,
+                   p.pubtruncate, p.pubviaroot, p.pubgencols::text AS generated_columns
+            FROM pg_publication p
+            ORDER BY p.oid
+        "#
+    } else if pg_version_num >= 180_000 {
+        r#"
+            SELECT p.oid, p.pubname::text AS publication_name,
+                   pg_catalog.pg_get_userbyid(p.pubowner) AS owner_name,
+                   p.puballtables, FALSE AS puballsequences, p.pubinsert, p.pubupdate, p.pubdelete,
                    p.pubtruncate, p.pubviaroot, p.pubgencols::text AS generated_columns
             FROM pg_publication p
             ORDER BY p.oid
@@ -22,7 +31,7 @@ pub(super) fn load_publications(
         r#"
             SELECT p.oid, p.pubname::text AS publication_name,
                    pg_catalog.pg_get_userbyid(p.pubowner) AS owner_name,
-                   p.puballtables, p.pubinsert, p.pubupdate, p.pubdelete,
+                   p.puballtables, FALSE AS puballsequences, p.pubinsert, p.pubupdate, p.pubdelete,
                    p.pubtruncate, p.pubviaroot, NULL::text AS generated_columns
             FROM pg_publication p
             ORDER BY p.oid
@@ -93,6 +102,9 @@ pub(super) fn load_publications(
         } else {
             crate::_internal::analysis::facts::PublicationScope::Explicit(Vec::new())
         };
+        let all_sequences: bool = row
+            .try_get("puballsequences")
+            .context("publication all-sequences mode")?;
         names_by_oid.insert(oid, name.clone());
         publications.insert(
             name.clone(),
@@ -102,15 +114,36 @@ pub(super) fn load_publications(
                 scope,
                 params,
                 generation: 0,
+                all_sequences,
             },
         );
     }
 
-    let relation_query = if pg_version_num >= 150_000 {
+    let relation_query = if pg_version_num >= 190_000 {
         r#"
             SELECT pr.prpubid, n.nspname::text AS schema_name,
                    c.relname::text AS relation_name,
                    c.relkind::text AS relkind,
+                   pr.prexcept,
+                   pg_catalog.pg_get_expr(pr.prqual, pr.prrelid) AS row_filter,
+                   CASE WHEN pr.prattrs IS NULL THEN NULL ELSE ARRAY(
+                       SELECT a.attname::text
+                       FROM pg_attribute a
+                       WHERE a.attrelid = pr.prrelid
+                         AND a.attnum = ANY(pr.prattrs::smallint[])
+                       ORDER BY array_position(pr.prattrs::smallint[], a.attnum)
+                   ) END AS columns
+            FROM pg_publication_rel pr
+            JOIN pg_class c ON c.oid = pr.prrelid
+            JOIN pg_namespace n ON n.oid = c.relnamespace
+            ORDER BY pr.prpubid, pr.oid
+        "#
+    } else if pg_version_num >= 150_000 {
+        r#"
+            SELECT pr.prpubid, n.nspname::text AS schema_name,
+                   c.relname::text AS relation_name,
+                   c.relkind::text AS relkind,
+                   FALSE AS prexcept,
                    pg_catalog.pg_get_expr(pr.prqual, pr.prrelid) AS row_filter,
                    CASE WHEN pr.prattrs IS NULL THEN NULL ELSE ARRAY(
                        SELECT a.attname::text
@@ -129,6 +162,7 @@ pub(super) fn load_publications(
             SELECT pr.prpubid, n.nspname::text AS schema_name,
                    c.relname::text AS relation_name,
                    c.relkind::text AS relkind,
+                   FALSE AS prexcept,
                    NULL::text AS row_filter, NULL::text[] AS columns
             FROM pg_publication_rel pr
             JOIN pg_class c ON c.oid = pr.prrelid
@@ -147,6 +181,18 @@ pub(super) fn load_publications(
         let publication = publications
             .get_mut(name)
             .with_context(|| format!("publication '{name}' disappeared during assembly"))?;
+        let is_except: bool = row.try_get("prexcept").unwrap_or(false);
+        if is_except {
+            if let crate::_internal::analysis::facts::PublicationScope::AllTables { except } =
+                &mut publication.scope
+            {
+                let rel_name: String = row
+                    .try_get("relation_name")
+                    .context("publication excluded relation name")?;
+                except.push(rel_name);
+            }
+            continue;
+        }
         let crate::_internal::analysis::facts::PublicationScope::Explicit(objects) =
             &mut publication.scope
         else {
@@ -292,6 +338,30 @@ pub(super) fn load_subscriptions(
 > {
     // Every version-specific query deliberately omits pg_subscription.subconninfo.
     let query = match pg_version_num {
+        190_000.. => {
+            r#"
+            SELECT s.subname::text AS subscription_name,
+                   pg_catalog.pg_get_userbyid(s.subowner) AS owner_name,
+                   s.subenabled, s.subbinary, s.subslotname::text,
+                   s.subsynccommit, s.subpublications,
+                   s.substream::text AS streaming,
+                   s.subtwophasestate::text AS two_phase_state,
+                   s.subdisableonerr AS disable_on_error,
+                   s.subpasswordrequired AS password_required,
+                   s.subrunasowner AS run_as_owner,
+                   s.subfailover AS failover,
+                   s.suborigin AS origin,
+                   s.subskiplsn::text AS skip_lsn,
+                   s.subretaindeadtuples AS retain_dead_tuples,
+                   s.subretentionactive AS retention_active,
+                   s.subwalrcvtimeout::text AS wal_receiver_timeout,
+                   fs.srvname::text AS server_name
+            FROM pg_subscription s
+            LEFT JOIN pg_catalog.pg_foreign_server fs ON fs.oid = s.subserver
+            WHERE s.subdbid = (SELECT oid FROM pg_database WHERE datname = current_database())
+            ORDER BY s.oid
+        "#
+        }
         170_000.. => {
             r#"
             SELECT s.subname::text AS subscription_name,
@@ -305,7 +375,11 @@ pub(super) fn load_subscriptions(
                    s.subrunasowner AS run_as_owner,
                    s.subfailover AS failover,
                    s.suborigin AS origin,
-                   s.subskiplsn::text AS skip_lsn
+                   s.subskiplsn::text AS skip_lsn,
+                   NULL::bool AS retain_dead_tuples,
+                   NULL::bool AS retention_active,
+                   NULL::text AS wal_receiver_timeout,
+                   NULL::text AS server_name
             FROM pg_subscription s
             WHERE s.subdbid = (SELECT oid FROM pg_database WHERE datname = current_database())
             ORDER BY s.oid
@@ -324,7 +398,11 @@ pub(super) fn load_subscriptions(
                    s.subrunasowner AS run_as_owner,
                    NULL::bool AS failover,
                    s.suborigin AS origin,
-                   s.subskiplsn::text AS skip_lsn
+                   s.subskiplsn::text AS skip_lsn,
+                   NULL::bool AS retain_dead_tuples,
+                   NULL::bool AS retention_active,
+                   NULL::text AS wal_receiver_timeout,
+                   NULL::text AS server_name
             FROM pg_subscription s
             WHERE s.subdbid = (SELECT oid FROM pg_database WHERE datname = current_database())
             ORDER BY s.oid
@@ -343,7 +421,11 @@ pub(super) fn load_subscriptions(
                    NULL::bool AS run_as_owner,
                    NULL::bool AS failover,
                    NULL::text AS origin,
-                   s.subskiplsn::text AS skip_lsn
+                   s.subskiplsn::text AS skip_lsn,
+                   NULL::bool AS retain_dead_tuples,
+                   NULL::bool AS retention_active,
+                   NULL::text AS wal_receiver_timeout,
+                   NULL::text AS server_name
             FROM pg_subscription s
             WHERE s.subdbid = (SELECT oid FROM pg_database WHERE datname = current_database())
             ORDER BY s.oid
@@ -362,7 +444,11 @@ pub(super) fn load_subscriptions(
                    NULL::bool AS run_as_owner,
                    NULL::bool AS failover,
                    NULL::text AS origin,
-                   NULL::text AS skip_lsn
+                   NULL::text AS skip_lsn,
+                   NULL::bool AS retain_dead_tuples,
+                   NULL::bool AS retention_active,
+                   NULL::text AS wal_receiver_timeout,
+                   NULL::text AS server_name
             FROM pg_subscription s
             WHERE s.subdbid = (SELECT oid FROM pg_database WHERE datname = current_database())
             ORDER BY s.oid
@@ -451,12 +537,32 @@ pub(super) fn load_subscriptions(
                         .with_context(|| format!("subscription '{name}' skip LSN"))?
                         .filter(|lsn| lsn != "0/0"),
                 );
+                push_param(
+                    "retain_dead_tuples",
+                    row.try_get::<_, Option<bool>>("retain_dead_tuples")
+                        .with_context(|| format!("subscription '{name}' retain_dead_tuples"))?
+                        .map(|value| value.to_string()),
+                );
+                push_param(
+                    "wal_receiver_timeout",
+                    row.try_get::<_, Option<String>>("wal_receiver_timeout")
+                        .with_context(|| format!("subscription '{name}' wal_receiver_timeout"))?,
+                );
+                let connection = match row
+                    .try_get::<_, Option<String>>("server_name")
+                    .with_context(|| format!("subscription '{name}' server_name"))?
+                {
+                    Some(server) => {
+                        crate::_internal::analysis::facts::ConnectionTarget::Server(Some(server))
+                    }
+                    None => crate::_internal::analysis::facts::ConnectionTarget::Redacted,
+                };
                 Ok((
                     name.clone(),
                     crate::_internal::model::replication::SubscriptionState {
                         name,
                         owner: Some(row.try_get("owner_name").context("subscription owner")?),
-                        connection: crate::_internal::analysis::facts::ConnectionTarget::Redacted,
+                        connection,
                         publications: row
                             .try_get("subpublications")
                             .context("subscription publication names")?,

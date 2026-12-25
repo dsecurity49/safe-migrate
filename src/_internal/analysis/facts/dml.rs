@@ -144,6 +144,9 @@ pub(crate) struct CopyFact {
     pub format: Option<String>,
     pub on_error: Option<String>,
     pub reject_limit: Option<String>,
+    pub header: Option<String>,
+    pub force_array: bool,
+    pub where_system_columns: Vec<String>,
     pub query_stmt: Vec<super::StatementFact>,
 }
 

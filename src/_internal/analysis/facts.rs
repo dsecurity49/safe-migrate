@@ -553,6 +553,17 @@ pub(crate) enum StatementFact {
         only_database_stats: bool,
         invalid_option: Option<String>,
     },
+    Repack {
+        relations: Vec<QualifiedName>,
+        concurrently: bool,
+        using_index: Option<QualifiedName>,
+        invalid_option: Option<String>,
+    },
+    Wait,
+    ValidateGuc {
+        name: String,
+        value: Option<String>,
+    },
     CreateFunction(CreateFunctionFact),
     AlterFunction(AlterFunctionFact),
     DropFunction(DropFunctionFact),

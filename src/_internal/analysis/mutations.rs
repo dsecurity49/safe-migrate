@@ -276,6 +276,17 @@ pub(crate) enum Mutation {
         only_database_stats: bool,
         invalid_option: Option<String>,
     },
+    Repack {
+        table_id: Option<ObjectId>,
+        concurrently: bool,
+        using_index: Option<ObjectId>,
+        invalid_option: Option<String>,
+    },
+    Wait,
+    ValidateGuc {
+        name: String,
+        value: Option<String>,
+    },
     Dml(DmlMutation),
     CreateLanguage(crate::_internal::analysis::facts::CreateLanguageFact),
     AlterLanguage(crate::_internal::analysis::facts::AlterLanguageFact),
@@ -1100,6 +1111,7 @@ pub(crate) struct DropRoutineMutation {
 pub(crate) struct CreatePublicationMutation {
     pub name: String,
     pub scope: crate::_internal::analysis::facts::PublicationScope,
+    pub all_sequences: bool,
     pub params: Vec<crate::_internal::analysis::facts::AttributeFact>,
 }
 
@@ -1678,6 +1690,9 @@ pub(crate) struct CopyMutation {
     pub format: Option<String>,
     pub on_error: Option<String>,
     pub reject_limit: Option<String>,
+    pub header: Option<String>,
+    pub force_array: bool,
+    pub where_system_columns: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1760,9 +1775,10 @@ impl Mutation {
                 ReindexTargetMutation::Table(id) => (ObjectKind::Table, id.to_string()),
                 ReindexTargetMutation::Index(id) => (ObjectKind::Index, id.to_string()),
             }),
-            Mutation::Vacuum { table_id, .. } => table_id
+            Mutation::Vacuum { table_id, .. } | Mutation::Repack { table_id, .. } => table_id
                 .as_ref()
                 .map(|id| (ObjectKind::Table, id.to_string())),
+            Mutation::Wait | Mutation::ValidateGuc { .. } => None,
             Mutation::Cluster(c) => c
                 .table
                 .as_ref()

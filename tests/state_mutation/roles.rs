@@ -111,6 +111,7 @@ fn table_drop_resolves_unqualified_publication_membership_through_search_path() 
             ]),
             params: Vec::new(),
             generation: 0,
+            all_sequences: false,
         },
     );
     let mut state = crate::_internal::analysis::state::AnalysisState::new(cache);

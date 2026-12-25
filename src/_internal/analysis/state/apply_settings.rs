@@ -116,6 +116,29 @@ impl AnalysisState {
         MutationResult::Applied
     }
 
+    pub(super) fn apply_validate_guc(&mut self, name: &str, value: Option<&str>) -> MutationResult {
+        if self.pg_version().num().is_some_and(|v| v >= 190_000) {
+            match name {
+                "escape_string_warning" | "io_workers" => {
+                    return MutationResult::conflict(format!(
+                        "unrecognized configuration parameter \"{name}\""
+                    ));
+                }
+                "standard_conforming_strings"
+                    if value.is_some_and(|v| {
+                        crate::_internal::analysis::settings::parse_guc_boolean(v) == Some(false)
+                    }) =>
+                {
+                    return MutationResult::conflict(
+                        "invalid value for parameter \"standard_conforming_strings\": off is not supported in PostgreSQL 19".to_string(),
+                    );
+                }
+                _ => {}
+            }
+        }
+        MutationResult::NoOp
+    }
+
     pub(super) fn apply_reset_settings(&mut self, target: &ResetSettingTarget) -> MutationResult {
         if matches!(
             target,

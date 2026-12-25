@@ -407,6 +407,9 @@ impl SafeMigrateEngine {
                     ..
                 }
                 | StatementFact::Vacuum { .. }
+                | StatementFact::Repack { .. }
+                | StatementFact::Wait
+                | StatementFact::ValidateGuc { .. }
                 | StatementFact::CreateDatabase { .. }
                 | StatementFact::DropDatabase { .. }
                 | StatementFact::CreateTablespace { .. }
@@ -509,14 +512,14 @@ impl SafeMigrateEngine {
                 .collect();
             return Err(errors);
         }
-        if state.pg_version().num().is_none_or(|v| v < 190_000) {
+        if state.pg_version().num().is_none_or(|v| v <= 199_999) {
             for node in parsed.tree().syntax().descendants() {
                 if matches!(
                     node.kind(),
                     SyntaxKind::MERGE_PARTITIONS | SyntaxKind::SPLIT_PARTITION
                 ) {
                     return Err(vec![
-                        "syntax error: MERGE PARTITIONS / SPLIT PARTITION is not supported in PostgreSQL 14-18"
+                        "syntax error: MERGE PARTITIONS / SPLIT PARTITION is not supported in PostgreSQL 14-19"
                             .to_string(),
                     ]);
                 }

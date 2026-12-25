@@ -261,6 +261,8 @@ fn lock_prediction_expected(mutation: &Mutation) -> bool {
         Mutation::RefreshMaterializedView(refresh) => !refresh.concurrently,
         Mutation::Reindex { concurrently, .. } => !concurrently,
         Mutation::Vacuum { is_full, .. } => *is_full,
+        Mutation::Repack { concurrently, .. } => !*concurrently,
+        Mutation::Wait | Mutation::ValidateGuc { .. } => false,
         Mutation::DropTable(_)
         | Mutation::DropType(_)
         | Mutation::DropDomain(_)
@@ -566,6 +568,11 @@ pub(crate) fn acquires_access_exclusive(
             table_id,
             is_full: true,
             ..
+        }
+        | Mutation::Repack {
+            table_id,
+            concurrently: false,
+            ..
         } => table_id
             .as_ref()
             .is_none_or(|id| !target_is_session_private(pre_state, state, id)),
@@ -770,6 +777,21 @@ fn predict_locks(
             object_kind: ObjectKind::Table,
             object_name: table.to_string(),
             operation: "Running VACUUM FULL",
+            work: LockWork::TableRewrite,
+            targets: vec![LockTarget {
+                relation: table.clone(),
+                mode: LockModeFact::AccessExclusive,
+                role: LockTargetRole::Subject,
+            }],
+        }],
+        Mutation::Repack {
+            table_id: Some(table),
+            concurrently: false,
+            ..
+        } => vec![LockPrediction {
+            object_kind: ObjectKind::Table,
+            object_name: table.to_string(),
+            operation: "Running REPACK",
             work: LockWork::TableRewrite,
             targets: vec![LockTarget {
                 relation: table.clone(),

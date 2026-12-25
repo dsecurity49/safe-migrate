@@ -173,6 +173,7 @@ const ALL_CASTS: &[(&str, &str, &str, &str)] = &[
     ("bytea", "bigint", "e", "f"),
     ("bytea", "integer", "e", "f"),
     ("bytea", "smallint", "e", "f"),
+    ("bytea", "uuid", "e", "f"),
     ("character", "\"char\"", "a", "f"),
     ("character", "character", "i", "f"),
     ("character", "character varying", "i", "f"),
@@ -393,6 +394,7 @@ const ALL_CASTS: &[(&str, &str, &str, &str)] = &[
     ),
     ("tsrange", "tsmultirange", "e", "f"),
     ("tstzrange", "tstzmultirange", "e", "f"),
+    ("uuid", "bytea", "e", "f"),
     ("xid8", "xid", "e", "f"),
     ("xml", "character", "a", "b"),
     ("xml", "character varying", "a", "b"),
@@ -414,6 +416,11 @@ pub(crate) fn is_builtin_cast_for_version(
                 | ("integer", "bytea")
                 | ("smallint", "bytea")
         )
+    {
+        return false;
+    }
+    if pg_version_num.is_some_and(|v| v < 190_000)
+        && matches!((source, target), ("bytea", "uuid") | ("uuid", "bytea"))
     {
         return false;
     }

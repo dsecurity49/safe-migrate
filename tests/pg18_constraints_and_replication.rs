@@ -293,6 +293,7 @@ fn set_type_and_rename_column_read_publication_rel_columns_and_skip_omitted_row_
             }]),
             params: vec![],
             generation: 0,
+            all_sequences: false,
         },
     );
     cache.publication_rel_columns.insert(
@@ -372,6 +373,7 @@ fn explicit_column_list_overrides_publish_generated_columns_none_in_pg18() {
                 value: Some("none".to_string()),
             }],
             generation: 0,
+            all_sequences: false,
         },
     );
 
@@ -409,6 +411,7 @@ fn alter_publication_narrowing_and_set_options_emit_breaking_ddl() {
             scope: PublicationScope::AllTables { except: vec![] },
             params: vec![],
             generation: 0,
+            all_sequences: false,
         },
     );
     cache.publications.insert(
@@ -428,6 +431,7 @@ fn alter_publication_narrowing_and_set_options_emit_breaking_ddl() {
             }]),
             params: vec![],
             generation: 0,
+            all_sequences: false,
         },
     );
 
@@ -929,6 +933,7 @@ fn alter_column_type_rejects_column_in_publication_column_list() {
             }]),
             params: Default::default(),
             generation: 0,
+            all_sequences: false,
         },
     );
     cache.publication_rel_columns.insert(

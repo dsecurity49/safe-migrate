@@ -77,7 +77,7 @@ fn parse_directives(sql: &str) -> Result<FixtureDirectives, String> {
     Ok(directives)
 }
 
-fn load_frozen_v14_cache(path: &Path) -> DbCache {
+fn load_frozen_v15_cache(path: &Path) -> DbCache {
     let raw = fs::read(path)
         .unwrap_or_else(|err| panic!("failed to read frozen cache {}: {err}", path.display()));
     let bytes = zstd::stream::decode_all(raw.as_slice()).unwrap_or_else(|err| {
@@ -88,18 +88,18 @@ fn load_frozen_v14_cache(path: &Path) -> DbCache {
     });
     let payload = bytes.strip_prefix(CACHE_MAGIC).unwrap_or_else(|| {
         panic!(
-            "frozen cache {} does not start with V14 magic {:?}",
+            "frozen cache {} does not start with V15 magic {:?}",
             path.display(),
-            std::str::from_utf8(CACHE_MAGIC).unwrap_or("SMCACHE14")
+            std::str::from_utf8(CACHE_MAGIC).unwrap_or("SMCACHE15")
         )
     });
     let cfg = bincode::config::standard().with_variable_int_encoding();
     let versioned: DbCacheVersioned = bincode::serde::decode_from_slice(payload, cfg)
-        .unwrap_or_else(|err| panic!("failed to decode frozen V14 cache: {err}"))
+        .unwrap_or_else(|err| panic!("failed to decode frozen V15 cache: {err}"))
         .0;
     versioned
         .into_cache()
-        .unwrap_or_else(|err| panic!("frozen V14 cache failed validation: {err}"))
+        .unwrap_or_else(|err| panic!("frozen V15 cache failed validation: {err}"))
 }
 
 fn rule_id_from_dir(dir_name: &str) -> String {
@@ -159,7 +159,7 @@ fn eval_pg_versions(directives: &FixtureDirectives, default_ver: u32) -> Vec<u32
     }
     assert!(
         !versions.is_empty(),
-        "fixture pg-min ({:?}) / pg-max ({:?}) selected zero supported PG 14-18 versions",
+        "fixture pg-min ({:?}) / pg-max ({:?}) selected zero supported PG 14-19 versions",
         directives.pg_min,
         directives.pg_max
     );
@@ -170,7 +170,7 @@ fn eval_pg_versions(directives: &FixtureDirectives, default_ver: u32) -> Vec<u32
 fn offline_cached_fixture_corpus_matches_rule_contract() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("live_tests");
     let cache_path = root.join(".safe-migrate.cache");
-    let baseline = load_frozen_v14_cache(&cache_path);
+    let baseline = load_frozen_v15_cache(&cache_path);
     let default_pg_ver = baseline.pg_version_num.unwrap_or(160_000);
     let engine = SafeMigrateEngine::new(Config::default());
 
@@ -347,7 +347,7 @@ fn every_primary_rule_has_a_live_tests_directory() {
 #[test]
 fn offline_pg_version_matrix_gates_match_postgresql_releases() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("live_tests");
-    let baseline = load_frozen_v14_cache(&root.join(".safe-migrate.cache"));
+    let baseline = load_frozen_v15_cache(&root.join(".safe-migrate.cache"));
     let engine = SafeMigrateEngine::new(Config::default());
 
     let run_rules = |pg_ver: u32, sql: &str| -> BTreeSet<String> {

@@ -527,6 +527,11 @@ pub(crate) fn for_mutation(
             table_id: Some(id),
             ..
         }
+        | Mutation::Repack {
+            concurrently: false,
+            table_id: Some(id),
+            ..
+        }
         | Mutation::Cluster(crate::_internal::analysis::mutations::ClusterMutation {
             table: Some(id),
             ..
@@ -569,7 +574,11 @@ pub(crate) fn for_mutation(
                 }
             }
         }
-        Mutation::LockTable(_) | Mutation::Vacuum { .. } => {}
+        Mutation::LockTable(_)
+        | Mutation::Vacuum { .. }
+        | Mutation::Repack { .. }
+        | Mutation::Wait
+        | Mutation::ValidateGuc { .. } => {}
         Mutation::CreatePublication(p) => {
             add_publication_scope_footprint(state, &p.scope, &mut reads);
         }

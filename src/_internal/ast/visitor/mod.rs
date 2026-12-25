@@ -519,6 +519,66 @@ impl AstVisitor {
                     invalid_option,
                 });
             }
+            Stmt::Repack(node) => {
+                let relations = node
+                    .table_and_columns_list()
+                    .map(|list| {
+                        list.table_and_columnss()
+                            .filter_map(|tc| {
+                                tc.table_relation_name()
+                                    .and_then(|rn| rn.table_name_ref())
+                                    .and_then(|tr| tr.path_ref())
+                                    .and_then(|path| Self::path_ref_to_qualified_name(&path))
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let mut concurrently = false;
+                let mut invalid_option: Option<String> = None;
+                if let Some(opt_list) = node.option_item_list() {
+                    for opt in opt_list.option_items() {
+                        let raw = opt.syntax().text().to_string();
+                        let mut parts = raw.split_whitespace();
+                        let Some(first) = parts.next() else {
+                            continue;
+                        };
+                        let opt_name = Self::resolve_identifier_token(first);
+                        let low = opt_name.to_ascii_lowercase();
+                        let known = matches!(
+                            low.as_str(),
+                            "concurrently" | "verbose" | "analyze" | "analyse"
+                        );
+                        if !known && invalid_option.is_none() {
+                            invalid_option = Some(opt_name);
+                        } else if low == "concurrently" {
+                            let is_false = parts.next().is_some_and(|val| {
+                                let trimmed = val.trim().trim_matches('\'').to_ascii_lowercase();
+                                matches!(trimmed.as_str(), "false" | "off" | "0" | "no" | "f" | "n")
+                            });
+                            if !is_false {
+                                concurrently = true;
+                            }
+                        }
+                    }
+                }
+                let using_index = node.using_index().and_then(|u| {
+                    u.index_ref().map(|n| {
+                        QualifiedName::new(
+                            None,
+                            Ident::new(Self::resolve_ast_identifier(&n), false),
+                        )
+                    })
+                });
+                return Some(StatementFact::Repack {
+                    relations,
+                    concurrently,
+                    using_index,
+                    invalid_option,
+                });
+            }
+            Stmt::Wait(_) => {
+                return Some(StatementFact::Wait);
+            }
             Stmt::Reindex(node) => return Self::extract_reindex_fact(node),
             Stmt::Insert(node) => return Self::extract_insert_dml(node),
             Stmt::Update(node) => return Self::extract_update_dml(node),

@@ -1044,6 +1044,42 @@ impl Resolver {
                     }
                 }
             }
+            StatementFact::Repack {
+                relations,
+                concurrently,
+                using_index,
+                invalid_option,
+            } => {
+                let resolved_idx = using_index
+                    .as_ref()
+                    .map(|idx| Self::resolve_relation_lookup_name(idx, state));
+                if relations.is_empty() {
+                    mutations.push(Mutation::Repack {
+                        table_id: None,
+                        concurrently: *concurrently,
+                        using_index: resolved_idx,
+                        invalid_option: invalid_option.clone(),
+                    });
+                } else {
+                    for rel in relations {
+                        mutations.push(Mutation::Repack {
+                            table_id: Some(Self::resolve_relation_lookup_name(rel, state)),
+                            concurrently: *concurrently,
+                            using_index: resolved_idx.clone(),
+                            invalid_option: invalid_option.clone(),
+                        });
+                    }
+                }
+            }
+            StatementFact::Wait => {
+                mutations.push(Mutation::Wait);
+            }
+            StatementFact::ValidateGuc { name, value } => {
+                mutations.push(Mutation::ValidateGuc {
+                    name: name.clone(),
+                    value: value.clone(),
+                });
+            }
             StatementFact::CreateFunction(f) => {
                 mutations.push(Self::resolve_create_function(f, state));
             }
@@ -1202,6 +1238,9 @@ impl Resolver {
                         format: copy.format.clone(),
                         on_error: copy.on_error.clone(),
                         reject_limit: copy.reject_limit.clone(),
+                        header: copy.header.clone(),
+                        force_array: copy.force_array,
+                        where_system_columns: copy.where_system_columns.clone(),
                     },
                 ));
             }

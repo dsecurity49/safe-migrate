@@ -13,7 +13,7 @@
 safe-migrate catches dangerous PostgreSQL migrations before they reach production.
 It parses your `.sql` files, simulates schema changes step by step without running your SQL, and reports what will lock, break, or fail against a read-only **schema cache** (`.safe-migrate.cache`) of your real table sizes, indexes, views, triggers, and replication state. You can also preview it in 10 seconds with `--no-cache` (conservative SQL-only checks, no database required).
 
-Supports **PostgreSQL 14–18**.
+Supports **PostgreSQL 14–19**.
 
 ```text
  [HALT] Require concurrent index (require-concurrent-index)

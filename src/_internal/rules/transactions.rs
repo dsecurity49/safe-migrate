@@ -38,6 +38,9 @@ impl Rule for ConcurrentInsideTransactionRule {
             Mutation::DropIndex(d) => d.concurrently,
             Mutation::Reindex {
                 concurrently: true, ..
+            }
+            | Mutation::Repack {
+                concurrently: true, ..
             } => true,
             Mutation::AlterTable(alter) => matches!(
                 alter.action,
@@ -92,6 +95,30 @@ impl Rule for ConcurrentInsideTransactionRule {
 
                         });
                     }
+                }
+                Mutation::Repack {
+                    table_id,
+                    concurrently: true,
+                    ..
+                } => {
+                    let obj = table_id
+                        .as_ref()
+                        .map(|id| id.to_string())
+                        .unwrap_or_else(|| "<all tables>".to_string());
+                    violations.push(Violation {
+                        source_range: None,
+                        rule_id: self.id(),
+                        object_kind: ObjectKind::Table,
+                        object_name: obj.clone(),
+                        tier: self.default_tier(),
+                        reason: format!(
+                            "REPACK (CONCURRENTLY) on {} inside a transaction block",
+                            obj
+                        ),
+                        recipe: "Move REPACK (CONCURRENTLY) outside of explicit transaction blocks (PostgreSQL SQLSTATE 25001). Note: REPACK (CONCURRENTLY) still takes a brief ACCESS EXCLUSIVE lock for the final relation swap and does not preserve old MVCC snapshots.",
+                        dedup_key: Some(format!("{}_repack_{}", self.id(), obj)),
+                        sql: None,
+                    });
                 }
                 Mutation::Reindex { target, concurrently: true }
                     // REINDEX SYSTEM does not support CONCURRENTLY at all, so it
@@ -300,7 +327,12 @@ impl Rule for VacuumFullRule {
     fn is_relevant_to(&self, mutation: &Mutation) -> bool {
         matches!(
             mutation,
-            Mutation::Vacuum { is_full: true, .. } | Mutation::Cluster(_)
+            Mutation::Vacuum { is_full: true, .. }
+                | Mutation::Cluster(_)
+                | Mutation::Repack {
+                    concurrently: false,
+                    ..
+                }
         )
     }
 
@@ -327,6 +359,15 @@ impl Rule for VacuumFullRule {
                 &c.table,
                 "CLUSTER rewrites the entire table under an ACCESS EXCLUSIVE lock",
                 "CLUSTER rewrites the entire table while holding an ACCESS EXCLUSIVE lock. Run online reorganization tools (such as pg_repack) outside migration pipelines.",
+            )),
+            Mutation::Repack {
+                concurrently: false,
+                table_id,
+                ..
+            } => Some((
+                table_id,
+                "REPACK rewrites the entire table under an ACCESS EXCLUSIVE lock",
+                "REPACK without CONCURRENTLY rewrites the entire table while holding an ACCESS EXCLUSIVE lock. Use REPACK (CONCURRENTLY) outside a transaction block on PostgreSQL 19+ (note: final swap still takes a brief ACCESS EXCLUSIVE lock).",
             )),
             _ => None,
         };

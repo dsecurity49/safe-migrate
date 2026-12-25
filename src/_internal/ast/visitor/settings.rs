@@ -61,6 +61,36 @@ impl AstVisitor {
 
                 if matches!(
                     setting_name.as_str(),
+                    "standard_conforming_strings" | "escape_string_warning" | "io_workers"
+                ) {
+                    let value = match sc.config_assignment() {
+                        Some(ast::ConfigAssignment::ToConfigValue(assignment))
+                            if assignment.default_token().is_none() =>
+                        {
+                            assignment.config_values().next().and_then(|v| match v {
+                                ast::ConfigValue::ConfigValueName(name) => name
+                                    .syntax()
+                                    .first_token()
+                                    .map(|token| Self::resolve_identifier_token(token.text())),
+                                ast::ConfigValue::Literal(literal) => {
+                                    Self::resolve_string_literal(&literal)
+                                        .or_else(|| Some(literal.syntax().text().to_string()))
+                                }
+                                ast::ConfigValue::PrefixExpr(expr) => {
+                                    Some(expr.syntax().text().to_string())
+                                }
+                            })
+                        }
+                        _ => None,
+                    };
+                    return Some(StatementFact::ValidateGuc {
+                        name: setting_name,
+                        value,
+                    });
+                }
+
+                if matches!(
+                    setting_name.as_str(),
                     "application_name"
                         | "work_mem"
                         | "maintenance_work_mem"
@@ -68,7 +98,6 @@ impl AstVisitor {
                         | "idle_in_transaction_session_timeout"
                         | "client_min_messages"
                         | "extra_float_digits"
-                        | "standard_conforming_strings"
                 ) {
                     return Some(StatementFact::SchemaNeutralNoop);
                 }

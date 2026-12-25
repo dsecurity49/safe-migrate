@@ -65,6 +65,23 @@ impl AstVisitor {
             })
             .unwrap_or_default();
         let has_where = copy.where_clause().is_some();
+        let mut where_system_columns = Vec::new();
+        if let Some(wc) = copy.where_clause() {
+            for tok in wc.syntax().descendants_with_tokens() {
+                if let Some(t) = tok.as_token()
+                    && matches!(t.kind(), squawk_syntax::SyntaxKind::IDENT)
+                {
+                    let lower = Self::resolve_identifier_token(t.text()).to_ascii_lowercase();
+                    if matches!(
+                        lower.as_str(),
+                        "ctid" | "xmin" | "xmax" | "cmin" | "cmax" | "tableoid"
+                    ) && !where_system_columns.contains(&lower)
+                    {
+                        where_system_columns.push(lower);
+                    }
+                }
+            }
+        }
         let mut freeze = false;
         let mut format: Option<String> = None;
         for opt in copy.copy_legacy_options() {
@@ -82,6 +99,8 @@ impl AstVisitor {
         }
         let mut on_error: Option<String> = None;
         let mut reject_limit: Option<String> = None;
+        let mut header: Option<String> = None;
+        let mut force_array = false;
         if let Some(opts) = copy.copy_option_list() {
             for opt in opts.copy_options() {
                 let Some(key) = opt
@@ -112,6 +131,16 @@ impl AstVisitor {
                     on_error = Some(val_str.unwrap_or_default());
                 } else if key.eq_ignore_ascii_case("reject_limit") {
                     reject_limit = Some(val_str.unwrap_or_default());
+                } else if key.eq_ignore_ascii_case("header") {
+                    header = Some(val_str.unwrap_or_else(|| "true".to_string()));
+                } else if key.eq_ignore_ascii_case("force_array") {
+                    let is_false = val_str.as_deref().is_some_and(|trimmed| {
+                        matches!(
+                            trimmed.to_ascii_lowercase().as_str(),
+                            "false" | "off" | "0" | "no" | "f" | "n"
+                        )
+                    });
+                    force_array = !is_false;
                 }
             }
         }
@@ -131,6 +160,9 @@ impl AstVisitor {
             format,
             on_error,
             reject_limit,
+            header,
+            force_array,
+            where_system_columns,
             query_stmt,
         }))
     }

@@ -2249,7 +2249,7 @@ fn mr_sync_equivalence_matches_live_postgresql_catalog() {
             .expect("sync_cache_with_database_url");
         let raw = std::fs::read(f.path()).expect("read synced cache");
         let bytes = zstd::stream::decode_all(raw.as_slice()).expect("decompress cache");
-        let payload = bytes.strip_prefix(CACHE_MAGIC).expect("SMCACHE14 header");
+        let payload = bytes.strip_prefix(CACHE_MAGIC).expect("SMCACHE15 header");
         let bcfg = bincode::config::standard().with_variable_int_encoding();
         let ver: DbCacheVersioned = bincode::serde::decode_from_slice(payload, bcfg)
             .expect("decode V13")

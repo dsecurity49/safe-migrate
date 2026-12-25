@@ -221,7 +221,7 @@ fn test_sync_requires_postgresql_14_through_18() {
             .to_string()
             .contains("requires PostgreSQL 14 through 18")
     );
-    let high_error = ensure_supported_postgres_version(190_000).unwrap_err();
+    let high_error = ensure_supported_postgres_version(200_000).unwrap_err();
     assert!(
         high_error
             .to_string()
@@ -229,7 +229,7 @@ fn test_sync_requires_postgresql_14_through_18() {
     );
     assert!(ensure_supported_postgres_version(140_000).is_ok());
     assert!(ensure_supported_postgres_version(180_006).is_ok());
-    assert!(ensure_supported_postgres_version(189_999).is_ok());
+    assert!(ensure_supported_postgres_version(199_999).is_ok());
 }
 
 #[test]
@@ -441,6 +441,7 @@ fn test_db_cache_serialization_roundtrip() {
                 namespace: None,
             }],
             generation: 0,
+            all_sequences: false,
         },
     );
     cache.subscriptions.insert(
@@ -470,10 +471,10 @@ fn test_db_cache_serialization_roundtrip() {
         bincode::serde::decode_from_slice(&encoded, config)
             .unwrap()
             .0;
-    assert_eq!(decoded.format_version(), 14);
+    assert_eq!(decoded.format_version(), 15);
     assert_eq!(decoded.minor_version(), 0);
     let deserialized = match decoded {
-        crate::_internal::db::cache::DbCacheVersioned::V14(c) => c,
+        crate::_internal::db::cache::DbCacheVersioned::V15(c) => c,
         _ => panic!("Expected the current cache format"),
     };
     assert_eq!(deserialized.pg_version_num, Some(160000));
@@ -579,10 +580,10 @@ fn test_db_cache_column_sync_fields() {
         bincode::serde::decode_from_slice(&encoded, config)
             .unwrap()
             .0;
-    assert_eq!(decoded.format_version(), 14);
+    assert_eq!(decoded.format_version(), 15);
     assert_eq!(decoded.minor_version(), 0);
     let deserialized = match decoded {
-        crate::_internal::db::cache::DbCacheVersioned::V14(c) => c,
+        crate::_internal::db::cache::DbCacheVersioned::V15(c) => c,
         _ => panic!("Expected the current cache format"),
     };
     let rel = deserialized.relations.get(&id).unwrap();

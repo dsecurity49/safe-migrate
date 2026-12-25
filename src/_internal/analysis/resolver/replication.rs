@@ -136,6 +136,7 @@ impl Resolver {
         Mutation::CreatePublication(CreatePublicationMutation {
             name: fact.name.clone(),
             scope: Self::resolve_publication_scope(&fact.scope, state),
+            all_sequences: fact.all_sequences,
             params: fact.params.clone(),
         })
     }

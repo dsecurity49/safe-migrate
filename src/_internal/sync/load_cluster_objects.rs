@@ -1,4 +1,4 @@
-//! Loads cluster-wide and non-table privilege catalogs for Cache V14 (`SMCACHE14`):
+//! Loads cluster-wide and non-table privilege catalogs for Cache V15 (`SMCACHE15`):
 //! `pg_am`, `pg_tablespace`, `pg_event_trigger`, `pg_default_acl`, and non-table
 //! privilege matrices (`pg_namespace`, `pg_proc`, `pg_type`, and sequences).
 
@@ -437,17 +437,40 @@ pub(super) fn load_non_table_privileges(
 
 pub(super) fn load_foreign_data_wrappers(
     client: &mut impl GenericClient,
+    pg_version_num: u32,
 ) -> Result<BTreeMap<String, crate::_internal::db::cache::ForeignDataWrapperCache>> {
-    let rows = client
-        .query(
-            r#"
+    let query = if pg_version_num >= 190_000 {
+        r#"
             SELECT
                 fdw.fdwname,
                 r.rolname AS owner_name,
                 hn.nspname AS handler_schema,
                 hp.proname AS handler_name,
                 vn.nspname AS validator_schema,
-                vp.proname AS validator_name
+                vp.proname AS validator_name,
+                cn.nspname AS connection_schema,
+                cp.proname AS connection_name
+            FROM pg_catalog.pg_foreign_data_wrapper fdw
+            LEFT JOIN pg_catalog.pg_roles r ON r.oid = fdw.fdwowner
+            LEFT JOIN pg_catalog.pg_proc hp ON hp.oid = fdw.fdwhandler
+            LEFT JOIN pg_catalog.pg_namespace hn ON hn.oid = hp.pronamespace
+            LEFT JOIN pg_catalog.pg_proc vp ON vp.oid = fdw.fdwvalidator
+            LEFT JOIN pg_catalog.pg_namespace vn ON vn.oid = vp.pronamespace
+            LEFT JOIN pg_catalog.pg_proc cp ON cp.oid = fdw.fdwconnection
+            LEFT JOIN pg_catalog.pg_namespace cn ON cn.oid = cp.pronamespace
+            ORDER BY fdw.fdwname
+            "#
+    } else {
+        r#"
+            SELECT
+                fdw.fdwname,
+                r.rolname AS owner_name,
+                hn.nspname AS handler_schema,
+                hp.proname AS handler_name,
+                vn.nspname AS validator_schema,
+                vp.proname AS validator_name,
+                NULL::text AS connection_schema,
+                NULL::text AS connection_name
             FROM pg_catalog.pg_foreign_data_wrapper fdw
             LEFT JOIN pg_catalog.pg_roles r ON r.oid = fdw.fdwowner
             LEFT JOIN pg_catalog.pg_proc hp ON hp.oid = fdw.fdwhandler
@@ -455,9 +478,10 @@ pub(super) fn load_foreign_data_wrappers(
             LEFT JOIN pg_catalog.pg_proc vp ON vp.oid = fdw.fdwvalidator
             LEFT JOIN pg_catalog.pg_namespace vn ON vn.oid = vp.pronamespace
             ORDER BY fdw.fdwname
-            "#,
-            &[],
-        )
+            "#
+    };
+    let rows = client
+        .query(query, &[])
         .context("Failed to query pg_foreign_data_wrapper")?;
     let mut out = BTreeMap::new();
     for row in rows {
@@ -467,12 +491,18 @@ pub(super) fn load_foreign_data_wrappers(
         let handler_name: Option<String> = row.try_get("handler_name")?;
         let validator_schema: Option<String> = row.try_get("validator_schema")?;
         let validator_name: Option<String> = row.try_get("validator_name")?;
+        let connection_schema: Option<String> = row.try_get("connection_schema")?;
+        let connection_name: Option<String> = row.try_get("connection_name")?;
         let handler = match (handler_schema, handler_name) {
             (Some(s), Some(n)) => Some(ObjectId::new(s, format!("{n}()"))),
             _ => None,
         };
         let validator = match (validator_schema, validator_name) {
             (Some(s), Some(n)) => Some(ObjectId::new(s, format!("{n}(text[],oid)"))),
+            _ => None,
+        };
+        let connection_handler = match (connection_schema, connection_name) {
+            (Some(s), Some(n)) => Some(ObjectId::new(s, format!("{n}(oid,oid)"))),
             _ => None,
         };
         out.insert(
@@ -482,6 +512,7 @@ pub(super) fn load_foreign_data_wrappers(
                 owner,
                 handler,
                 validator,
+                connection_handler,
             },
         );
     }

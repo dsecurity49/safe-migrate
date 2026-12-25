@@ -75,11 +75,12 @@ fn every_legacy_cache_variant_is_rejected_generically() {
 }
 
 #[test]
-fn current_cache_format_is_v14() {
-    assert_eq!(CACHE_FORMAT_VERSION, 14);
-    assert_eq!(DbCacheVersioned::V14(Box::default()).format_version(), 14);
-    assert_eq!(DbCacheVersioned::V14(Box::default()).minor_version(), 0);
-    assert_eq!(CACHE_MAGIC, b"SMCACHE14");
+fn current_cache_format_is_v15() {
+    assert_eq!(CACHE_FORMAT_VERSION, 15);
+    assert_eq!(DbCacheVersioned::V14.format_version(), 14);
+    assert_eq!(DbCacheVersioned::V15(Box::default()).format_version(), 15);
+    assert_eq!(DbCacheVersioned::V15(Box::default()).minor_version(), 0);
+    assert_eq!(CACHE_MAGIC, b"SMCACHE15");
     assert_eq!(DbCacheVersioned::V13.format_version(), 13);
     assert_eq!(
         DbCacheVersioned::V13.into_cache().unwrap_err(),
@@ -155,7 +156,7 @@ fn current_cache_rejects_an_unsupported_postgresql_version() {
     assert!(error.contains("PostgreSQL 14 through 18 is required"));
 
     let mut cache = synced_cache();
-    cache.pg_version_num = Some(190_000);
+    cache.pg_version_num = Some(200_000);
 
     let error = cache.validate_semantics().unwrap_err();
     assert!(error.contains("PostgreSQL 14 through 18 is required"));
@@ -831,6 +832,7 @@ fn current_cache_rejects_malformed_publication_scope_metadata() {
             ]),
             params: Vec::new(),
             generation: 0,
+            all_sequences: false,
         },
     );
 
@@ -1648,13 +1650,13 @@ fn v12_0_and_v12_1_caches_coexist_under_major_v12_while_older_versions_fail() {
 
     // V14 preserves full typed CastEntry records natively in CastCatalogue.
     let v14 = DbCacheVersioned::current(cache);
-    assert_eq!(v14.format_version(), 14);
+    assert_eq!(v14.format_version(), 15);
     assert_eq!(v14.minor_version(), 0);
     let bytes_14 = bincode::serde::encode_to_vec(&v14, config).unwrap();
     let decoded_14: DbCacheVersioned = bincode::serde::decode_from_slice(&bytes_14, config)
         .unwrap()
         .0;
-    assert_eq!(decoded_14.format_version(), 14);
+    assert_eq!(decoded_14.format_version(), 15);
     assert_eq!(decoded_14.minor_version(), 0);
     let hydrated_14 = decoded_14.into_cache().expect("V14 must decode cleanly");
     let hydrated_casts = hydrated_14.casts.as_ref().unwrap();
@@ -1753,6 +1755,7 @@ fn v12_4_extension_roundtrips_replication_metadata_and_server_timezone() {
             scope: crate::_internal::analysis::facts::PublicationScope::Explicit(Vec::new()),
             params: Vec::new(),
             generation: 0,
+            all_sequences: false,
         },
     );
     cache.subscriptions.insert(
@@ -1800,7 +1803,7 @@ fn v12_4_extension_roundtrips_replication_metadata_and_server_timezone() {
         | CAPABILITY_SERVER_TIMEZONE;
 
     let versioned = DbCacheVersioned::current(cache);
-    assert_eq!(versioned.format_version(), 14);
+    assert_eq!(versioned.format_version(), 15);
     assert_eq!(versioned.minor_version(), 0);
     let config = bincode::config::standard().with_variable_int_encoding();
     let bytes = bincode::serde::encode_to_vec(&versioned, config).unwrap();
@@ -2070,7 +2073,7 @@ fn v12_5_column_stats_roundtrip_and_validation() {
     cache.capability_bits |= CAPABILITY_COLUMN_STATS;
 
     let versioned = DbCacheVersioned::current(cache.clone());
-    assert_eq!(versioned.format_version(), 14);
+    assert_eq!(versioned.format_version(), 15);
     assert_eq!(versioned.minor_version(), 0);
     let config = bincode::config::standard().with_variable_int_encoding();
     let bytes = bincode::serde::encode_to_vec(&versioned, config).unwrap();
@@ -2551,6 +2554,7 @@ fn validate_semantics_preserves_mixed_case_publication_columns_and_scoped_cross_
             }]),
             params: Vec::new(),
             generation: 0,
+            all_sequences: false,
         },
     );
 
@@ -2655,13 +2659,13 @@ fn v14_cluster_objects_and_non_table_privileges_roundtrip() {
         .insert(ObjectId::new("public", "orders_id_seq"), seq_matrix);
 
     let versioned = DbCacheVersioned::current(cache);
-    assert_eq!(versioned.format_version(), 14);
+    assert_eq!(versioned.format_version(), 15);
     assert_eq!(versioned.minor_version(), 0);
 
     let cfg = bincode::config::standard().with_variable_int_encoding();
     let encoded = bincode::serde::encode_to_vec(&versioned, cfg).unwrap();
     let decoded: DbCacheVersioned = bincode::serde::decode_from_slice(&encoded, cfg).unwrap().0;
-    assert_eq!(decoded.format_version(), 14);
+    assert_eq!(decoded.format_version(), 15);
     let hydrated = decoded.into_cache().expect("V14 must decode cleanly");
 
     assert_eq!(
@@ -2816,6 +2820,7 @@ fn v14_fdw_catalog_round_trip_and_validation() {
             owner: Some("postgres".to_string()),
             handler: Some(ObjectId::new("public", "postgres_fdw_handler")),
             validator: Some(ObjectId::new("public", "postgres_fdw_validator")),
+            connection_handler: None,
         },
     )]));
     cache.foreign_servers = Some(std::collections::BTreeMap::from([(

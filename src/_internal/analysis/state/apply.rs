@@ -701,6 +701,21 @@ impl AnalysisState {
                 *only_database_stats,
                 invalid_option.as_deref(),
             ),
+            Mutation::Repack {
+                table_id,
+                concurrently,
+                using_index,
+                invalid_option,
+            } => self.apply_repack(
+                table_id.as_ref(),
+                *concurrently,
+                using_index.as_ref(),
+                invalid_option.as_deref(),
+            ),
+            Mutation::Wait => self.apply_wait(),
+            Mutation::ValidateGuc { name, value } => {
+                self.apply_validate_guc(name, value.as_deref())
+            }
             Mutation::Reindex {
                 target,
                 concurrently,
@@ -735,6 +750,9 @@ impl AnalysisState {
             | Mutation::Opaque(_)
             | Mutation::Analyze(_)
             | Mutation::Vacuum { .. }
+            | Mutation::Repack { .. }
+            | Mutation::Wait
+            | Mutation::ValidateGuc { .. }
             | Mutation::Explain(_)
             | Mutation::Prepare(_)
             | Mutation::Deallocate(_) => false,

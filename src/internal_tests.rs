@@ -72,6 +72,8 @@ mod offline_fixture_runner;
 mod performance_scenarios_file;
 #[path = "../tests/pg18_constraints_and_replication.rs"]
 mod pg18_constraints_and_replication;
+#[path = "../tests/pg19_features.rs"]
+mod pg19_features;
 #[path = "../tests/replication_dml_and_transaction_rules.rs"]
 mod replication_dml_and_transaction_rules;
 #[path = "../tests/resolver_namespaces.rs"]

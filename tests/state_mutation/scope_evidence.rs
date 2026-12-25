@@ -718,6 +718,7 @@ fn cached_publication_and_subscription_actions_update_exact_state() {
             ]),
             params: Vec::new(),
             generation: 0,
+            all_sequences: false,
         },
     );
     cache.subscriptions.insert(
@@ -880,6 +881,7 @@ fn cached_publication_parent_edits_are_tainted_without_inheritance_catalogs() {
             ]),
             params: Vec::new(),
             generation: 0,
+            all_sequences: false,
         },
     );
 
