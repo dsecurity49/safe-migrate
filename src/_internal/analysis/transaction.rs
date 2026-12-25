@@ -119,6 +119,9 @@ pub(crate) enum StateChange {
     TimeoutSettingsSnapshot {
         lock_timeout: crate::_internal::analysis::settings::ScopedSetting<Option<u64>>,
         statement_timeout: crate::_internal::analysis::settings::ScopedSetting<Option<u64>>,
+        idle_in_transaction_session_timeout:
+            crate::_internal::analysis::settings::ScopedSetting<Option<u64>>,
+        transaction_timeout: crate::_internal::analysis::settings::ScopedSetting<Option<u64>>,
         check_function_bodies: crate::_internal::analysis::settings::ScopedSetting<bool>,
         timezone_is_utc: crate::_internal::analysis::settings::ScopedSetting<bool>,
     },

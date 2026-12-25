@@ -2018,3 +2018,68 @@ impl Rule for TypeChangeRewriteRule {
         violations
     }
 }
+
+pub(crate) struct DropGeneratedExpressionRule;
+
+impl Rule for DropGeneratedExpressionRule {
+    fn id(&self) -> &'static str {
+        "drop-generated-expression"
+    }
+
+    fn default_tier(&self) -> ViolationTier {
+        ViolationTier::Tier2
+    }
+
+    fn recipe(&self) -> &'static str {
+        "Ensure application writers populate this column explicitly after DROP EXPRESSION; restoring a generated column later requires dropping and recreating it."
+    }
+
+    fn evaluates_when_unresolved(
+        &self,
+        transition: &crate::_internal::rules::TransitionRecord<'_>,
+    ) -> bool {
+        self.is_relevant_to(transition.mutation())
+    }
+
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        matches!(
+            mutation,
+            Mutation::AlterTable(alter)
+                if matches!(
+                    alter.action,
+                    AlterTableActionMutation::DropGeneratedExpression { .. }
+                )
+        )
+    }
+
+    fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
+        if context.result().is_noop() || context.result().is_conflict() {
+            return Vec::new();
+        }
+        let Mutation::AlterTable(alter) = context.mutation() else {
+            return Vec::new();
+        };
+        let AlterTableActionMutation::DropGeneratedExpression { column, .. } = &alter.action else {
+            return Vec::new();
+        };
+        if let Some(rel) = context.pre_state().relations.get(&alter.id)
+            && rel.persistence == crate::_internal::model::relation::Persistence::Temporary
+        {
+            return Vec::new();
+        }
+        vec![Violation {
+            source_range: None,
+            rule_id: self.id(),
+            object_kind: ObjectKind::Table,
+            object_name: alter.id.column_name(column),
+            tier: self.default_tier(),
+            reason: format!(
+                "Dropping the generated expression on {}.{} permanently converts it to a regular column; future writes will no longer compute its value automatically",
+                alter.id, column
+            ),
+            recipe: self.recipe(),
+            dedup_key: None,
+            sql: None,
+        }]
+    }
+}

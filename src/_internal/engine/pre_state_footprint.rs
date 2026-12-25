@@ -148,8 +148,11 @@ pub(crate) fn for_mutation(
                 } => {
                     add_relation_ri_footprint(state, &alter.id, &mut reads);
                 }
-                AlterTableActionMutation::AddPrimaryKeyConstraint { .. } => {
+                AlterTableActionMutation::AddPrimaryKeyConstraint { using_index, .. } => {
                     add_relation_ri_footprint(state, &alter.id, &mut reads);
+                    if using_index.is_some() {
+                        reads.constraints.require_all();
+                    }
                 }
                 AlterTableActionMutation::SetReplicaIdentity { .. } => {
                     add_relation_ri_footprint(state, &alter.id, &mut reads);
@@ -231,6 +234,8 @@ pub(crate) fn for_mutation(
         }
         Mutation::CreateIndex(create) => {
             reads.relations.insert(create.table.clone());
+            reads.indexes.require_all();
+            reads.constraints.require_all();
         }
         Mutation::RefreshMaterializedView(refresh) => {
             reads.relations.insert(refresh.id.clone());

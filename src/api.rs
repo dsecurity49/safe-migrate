@@ -1651,7 +1651,7 @@ fn materialize_rule(config: &Config, descriptor: &registry::RuleDescriptor) -> R
             .copied()
             .map(RuleConfigurationField::from)
             .collect(),
-        enabled: !config.is_rule_disabled(descriptor.id),
+        enabled: registry::is_rule_enabled(config, descriptor),
         tier1_threshold_rows: descriptor
             .supports(InternalRuleConfigurationField::Tier1ThresholdRows)
             .then(|| config.rule_tier1_threshold(descriptor.id)),

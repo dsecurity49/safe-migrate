@@ -675,6 +675,7 @@ impl Resolver {
             }
             StatementFact::CreateIndex {
                 name,
+                explicit_name,
                 relation,
                 if_not_exists,
                 concurrently,
@@ -695,6 +696,7 @@ impl Resolver {
             } => {
                 mutations.push(Self::resolve_create_index(
                     name,
+                    *explicit_name,
                     relation,
                     *if_not_exists,
                     *concurrently,

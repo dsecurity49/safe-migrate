@@ -238,6 +238,8 @@ pub(crate) struct LocalState {
     pub source_existing_schemas: Option<HashSet<String>>,
     pub lock_timeout: ScopedSetting<Option<u64>>,
     pub statement_timeout: ScopedSetting<Option<u64>>,
+    pub idle_in_transaction_session_timeout: ScopedSetting<Option<u64>>,
+    pub transaction_timeout: ScopedSetting<Option<u64>>,
     pub check_function_bodies: ScopedSetting<bool>,
     pub timezone_is_utc: ScopedSetting<bool>,
     pub created_tablespaces: HashSet<String>,

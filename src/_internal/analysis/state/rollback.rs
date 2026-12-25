@@ -301,11 +301,16 @@ impl AnalysisState {
                 StateChange::TimeoutSettingsSnapshot {
                     lock_timeout,
                     statement_timeout,
+                    idle_in_transaction_session_timeout,
+                    transaction_timeout,
                     check_function_bodies,
                     timezone_is_utc,
                 } => {
                     self.local.lock_timeout = lock_timeout;
                     self.local.statement_timeout = statement_timeout;
+                    self.local.idle_in_transaction_session_timeout =
+                        idle_in_transaction_session_timeout;
+                    self.local.transaction_timeout = transaction_timeout;
                     self.local.check_function_bodies = check_function_bodies;
                     self.local.timezone_is_utc = timezone_is_utc;
                 }

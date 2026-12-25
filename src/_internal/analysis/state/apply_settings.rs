@@ -85,6 +85,10 @@ impl AnalysisState {
             TimeoutSettingValue::Default => match change.setting {
                 TimeoutSetting::Lock => self.local.lock_timeout.default,
                 TimeoutSetting::Statement => self.local.statement_timeout.default,
+                TimeoutSetting::IdleInTransaction => {
+                    self.local.idle_in_transaction_session_timeout.default
+                }
+                TimeoutSetting::Transaction => self.local.transaction_timeout.default,
                 TimeoutSetting::CheckFunctionBodies | TimeoutSetting::TimeZone => {
                     unreachable!("boolean settings are handled before timeout value resolution")
                 }
@@ -93,6 +97,10 @@ impl AnalysisState {
             TimeoutSettingValue::Current => match change.setting {
                 TimeoutSetting::Lock => self.local.lock_timeout.effective,
                 TimeoutSetting::Statement => self.local.statement_timeout.effective,
+                TimeoutSetting::IdleInTransaction => {
+                    self.local.idle_in_transaction_session_timeout.effective
+                }
+                TimeoutSetting::Transaction => self.local.transaction_timeout.effective,
                 TimeoutSetting::CheckFunctionBodies | TimeoutSetting::TimeZone => {
                     unreachable!("boolean settings are handled before timeout value resolution")
                 }
@@ -105,6 +113,10 @@ impl AnalysisState {
         let setting = match change.setting {
             TimeoutSetting::Lock => &mut self.local.lock_timeout,
             TimeoutSetting::Statement => &mut self.local.statement_timeout,
+            TimeoutSetting::IdleInTransaction => {
+                &mut self.local.idle_in_transaction_session_timeout
+            }
+            TimeoutSetting::Transaction => &mut self.local.transaction_timeout,
             TimeoutSetting::CheckFunctionBodies | TimeoutSetting::TimeZone => {
                 unreachable!("boolean settings are handled before timeout value resolution")
             }
@@ -156,6 +168,8 @@ impl AnalysisState {
             ResetSettingTarget::All
                 | ResetSettingTarget::LockTimeout
                 | ResetSettingTarget::StatementTimeout
+                | ResetSettingTarget::IdleInTransactionSessionTimeout
+                | ResetSettingTarget::TransactionTimeout
                 | ResetSettingTarget::CheckFunctionBodies
                 | ResetSettingTarget::TimeZone
         ) {
@@ -173,6 +187,22 @@ impl AnalysisState {
             ) {
                 self.local.statement_timeout.session = self.local.statement_timeout.default;
                 self.local.statement_timeout.effective = self.local.statement_timeout.default;
+            }
+            if matches!(
+                target,
+                ResetSettingTarget::All | ResetSettingTarget::IdleInTransactionSessionTimeout
+            ) {
+                self.local.idle_in_transaction_session_timeout.session =
+                    self.local.idle_in_transaction_session_timeout.default;
+                self.local.idle_in_transaction_session_timeout.effective =
+                    self.local.idle_in_transaction_session_timeout.default;
+            }
+            if matches!(
+                target,
+                ResetSettingTarget::All | ResetSettingTarget::TransactionTimeout
+            ) {
+                self.local.transaction_timeout.session = self.local.transaction_timeout.default;
+                self.local.transaction_timeout.effective = self.local.transaction_timeout.default;
             }
             if matches!(
                 target,

@@ -738,6 +738,7 @@ fn concurrent_index_drop_rejects_transaction_and_cascade_forms() {
     );
     let concurrent_create =
         Mutation::CreateIndex(crate::_internal::analysis::mutations::CreateIndex {
+            explicit_name: true,
             id: ObjectId::new("public", "idx"),
             table: ObjectId::new("public", "table"),
             if_not_exists: false,
@@ -793,6 +794,7 @@ fn concurrent_index_drop_rejects_transaction_and_cascade_forms() {
     );
     let concurrent_partition_index =
         Mutation::CreateIndex(crate::_internal::analysis::mutations::CreateIndex {
+            explicit_name: true,
             id: ObjectId::new("public", "events_id_idx"),
             table: partitioned_table,
             if_not_exists: false,
@@ -829,6 +831,7 @@ fn concurrent_index_drop_rejects_transaction_and_cascade_forms() {
     assert_eq!(
         partition_drop_state.apply(
             &Mutation::CreateIndex(crate::_internal::analysis::mutations::CreateIndex {
+                explicit_name: true,
                 id: drop_index_id.clone(),
                 table: partition_drop_table,
                 if_not_exists: false,

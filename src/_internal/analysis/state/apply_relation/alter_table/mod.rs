@@ -2100,6 +2100,7 @@ impl AnalysisState {
                 columns,
                 columns_complete,
                 not_enforced,
+                ..
             } => {
                 if *not_enforced {
                     return Some(MutationResult::conflict(

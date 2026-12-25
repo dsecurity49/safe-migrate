@@ -1392,8 +1392,10 @@ impl SafeMigrateEngine {
                                 }
                                 continue;
                             }
-                            if self.config.is_rule_disabled(rule.id())
-                                || !rule.is_relevant_to(&mutation)
+                            if !crate::_internal::rules::registry::is_rule_enabled_by_id(
+                                &self.config,
+                                rule.id(),
+                            ) || !rule.is_relevant_to(&mutation)
                             {
                                 continue;
                             }
@@ -1444,7 +1446,10 @@ impl SafeMigrateEngine {
                         continue;
                     }
 
-                    if self.config.is_rule_disabled(rule.id()) {
+                    if !crate::_internal::rules::registry::is_rule_enabled_by_id(
+                        &self.config,
+                        rule.id(),
+                    ) {
                         continue;
                     }
 

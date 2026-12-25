@@ -69,6 +69,8 @@ mod metamorphic_invariants;
 #[cfg(feature = "cache-io")]
 #[path = "../tests/offline_fixture_runner.rs"]
 mod offline_fixture_runner;
+#[path = "../tests/opt_in_indexes_constraints_timeouts.rs"]
+mod opt_in_indexes_constraints_timeouts;
 #[cfg(feature = "cache-io")]
 #[path = "../tests/performance_scenarios.rs"]
 mod performance_scenarios_file;

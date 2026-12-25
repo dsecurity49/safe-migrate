@@ -95,7 +95,6 @@ impl AstVisitor {
                         | "work_mem"
                         | "maintenance_work_mem"
                         | "synchronous_commit"
-                        | "idle_in_transaction_session_timeout"
                         | "client_min_messages"
                         | "extra_float_digits"
                 ) {
@@ -105,6 +104,8 @@ impl AstVisitor {
                 let timeout_setting = match setting_name.as_str() {
                     "lock_timeout" => TimeoutSetting::Lock,
                     "statement_timeout" => TimeoutSetting::Statement,
+                    "idle_in_transaction_session_timeout" => TimeoutSetting::IdleInTransaction,
+                    "transaction_timeout" => TimeoutSetting::Transaction,
                     "check_function_bodies" => TimeoutSetting::CheckFunctionBodies,
                     "timezone" | "time zone" => TimeoutSetting::TimeZone,
                     _ => return None,
@@ -359,6 +360,28 @@ impl AstVisitor {
                     local,
                 })
             }
+            "idle_in_transaction_session_timeout" => {
+                let value = match crate::_internal::analysis::settings::parse_timeout_ms(&val_str) {
+                    Ok(ms) => TimeoutSettingValue::Milliseconds(ms),
+                    Err(err) => TimeoutSettingValue::Invalid(err),
+                };
+                Some(StatementFact::SetTimeout {
+                    setting: TimeoutSetting::IdleInTransaction,
+                    value,
+                    local,
+                })
+            }
+            "transaction_timeout" => {
+                let value = match crate::_internal::analysis::settings::parse_timeout_ms(&val_str) {
+                    Ok(ms) => TimeoutSettingValue::Milliseconds(ms),
+                    Err(err) => TimeoutSettingValue::Invalid(err),
+                };
+                Some(StatementFact::SetTimeout {
+                    setting: TimeoutSetting::Transaction,
+                    value,
+                    local,
+                })
+            }
             "check_function_bodies" => {
                 let value = match crate::_internal::analysis::settings::parse_guc_boolean(&val_str)
                 {
@@ -402,6 +425,10 @@ impl AstVisitor {
                     "search_path" => ResetSettingTarget::SearchPath,
                     "lock_timeout" => ResetSettingTarget::LockTimeout,
                     "statement_timeout" => ResetSettingTarget::StatementTimeout,
+                    "idle_in_transaction_session_timeout" => {
+                        ResetSettingTarget::IdleInTransactionSessionTimeout
+                    }
+                    "transaction_timeout" => ResetSettingTarget::TransactionTimeout,
                     "check_function_bodies" => ResetSettingTarget::CheckFunctionBodies,
                     "timezone" | "time zone" => ResetSettingTarget::TimeZone,
                     "role" => {

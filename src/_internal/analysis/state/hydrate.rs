@@ -987,6 +987,8 @@ impl AnalysisState {
                 source_existing_schemas,
                 lock_timeout: ScopedSetting::new(source_lock_timeout),
                 statement_timeout: ScopedSetting::new(source_statement_timeout),
+                idle_in_transaction_session_timeout: ScopedSetting::new(None),
+                transaction_timeout: ScopedSetting::new(None),
                 check_function_bodies: ScopedSetting::new(true),
                 timezone_is_utc: ScopedSetting::new(
                     if baseline_available

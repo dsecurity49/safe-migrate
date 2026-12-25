@@ -3780,6 +3780,300 @@
         "safe_001_single_compound_table_rewrite.sql"
       ],
       "excluded_fixtures": []
+    },
+    {
+      "rule_dir": "rule_57_invalid-index-if-not-exists",
+      "enabled": true,
+      "schemas": [
+        "public"
+      ],
+      "scope": [
+        "relations",
+        "indexes"
+      ],
+      "fixtures": [
+        "safe_001_valid_index_if_not_exists.sql"
+      ],
+      "excluded_fixtures": []
+    },
+    {
+      "rule_dir": "rule_58_missing-fk-index",
+      "enabled": true,
+      "schemas": [
+        "public"
+      ],
+      "scope": [
+        "relations",
+        "constraints"
+      ],
+      "fixtures": [
+        "001_unindexed_fk_child.sql",
+        "safe_001_indexed_fk_child.sql"
+      ],
+      "excluded_fixtures": []
+    },
+    {
+      "rule_dir": "rule_59_drop-generated-expression",
+      "enabled": true,
+      "schemas": [
+        "public"
+      ],
+      "scope": [
+        "relations"
+      ],
+      "fixtures": [
+        "001_drop_generated_expression.sql",
+        "safe_001_regular_column_alter.sql"
+      ],
+      "excluded_fixtures": []
+    },
+    {
+      "rule_dir": "rule_60_nulls-not-distinct-nullable",
+      "enabled": true,
+      "schemas": [
+        "public"
+      ],
+      "scope": [
+        "relations",
+        "indexes"
+      ],
+      "fixtures": [],
+      "excluded_fixtures": [
+        {
+          "fixture": "001_nulls_not_distinct_nullable.sql",
+          "reason": "NULLS NOT DISTINCT requires PostgreSQL 15+ and is not supported on PG 14.",
+          "kind": "environment_dependency"
+        },
+        {
+          "fixture": "safe_001_nulls_not_distinct_not_null.sql",
+          "reason": "NULLS NOT DISTINCT requires PostgreSQL 15+ and is not supported on PG 14.",
+          "kind": "environment_dependency"
+        }
+      ]
+    },
+    {
+      "rule_dir": "rule_61_volatile-check-constraint",
+      "enabled": true,
+      "schemas": [
+        "public"
+      ],
+      "scope": [
+        "relations",
+        "constraints"
+      ],
+      "fixtures": [
+        "001_non_immutable_check.sql",
+        "safe_001_immutable_check.sql"
+      ],
+      "excluded_fixtures": []
+    },
+    {
+      "rule_dir": "rule_62_fk-restrict-sqlstate-change",
+      "enabled": true,
+      "schemas": [
+        "public"
+      ],
+      "scope": [
+        "relations",
+        "constraints"
+      ],
+      "fixtures": [
+        "001_pg18_fk_restrict.sql",
+        "safe_001_pg17_fk_restrict.sql"
+      ],
+      "excluded_fixtures": []
+    },
+    {
+      "rule_dir": "rule_63_require-idle-in-transaction-timeout",
+      "enabled": true,
+      "schemas": [
+        "public"
+      ],
+      "scope": [
+        "relations"
+      ],
+      "fixtures": [
+        "001_missing_idle_timeout.sql",
+        "safe_001_with_idle_timeout.sql"
+      ],
+      "excluded_fixtures": []
+    },
+    {
+      "rule_dir": "rule_64_require-transaction-timeout",
+      "enabled": true,
+      "schemas": [
+        "public"
+      ],
+      "scope": [
+        "relations"
+      ],
+      "fixtures": [
+        "001_missing_transaction_timeout.sql"
+      ],
+      "excluded_fixtures": [
+        {
+          "fixture": "safe_001_with_transaction_timeout.sql",
+          "reason": "SET transaction_timeout requires PostgreSQL 17+.",
+          "kind": "environment_dependency"
+        }
+      ]
+    },
+    {
+      "rule_dir": "rule_65_require-explicit-index-name",
+      "enabled": true,
+      "schemas": [
+        "public"
+      ],
+      "scope": [
+        "relations",
+        "indexes"
+      ],
+      "fixtures": [
+        "001_unnamed_index.sql",
+        "safe_001_named_index.sql"
+      ],
+      "excluded_fixtures": []
+    },
+    {
+      "rule_dir": "rule_66_prefer-jsonb-path-ops",
+      "enabled": true,
+      "schemas": [
+        "public"
+      ],
+      "scope": [
+        "relations",
+        "indexes"
+      ],
+      "fixtures": [
+        "001_default_jsonb_gin.sql",
+        "safe_001_jsonb_path_ops_gin.sql"
+      ],
+      "excluded_fixtures": []
+    },
+    {
+      "rule_dir": "rule_67_btree-index-row-size",
+      "enabled": true,
+      "schemas": [
+        "public"
+      ],
+      "scope": [
+        "relations",
+        "indexes"
+      ],
+      "fixtures": [
+        "001_btree_on_text.sql",
+        "safe_001_btree_on_int.sql"
+      ],
+      "excluded_fixtures": []
+    },
+    {
+      "rule_dir": "rule_68_index-blocks-hot-updates",
+      "enabled": true,
+      "schemas": [
+        "public"
+      ],
+      "scope": [
+        "relations",
+        "indexes"
+      ],
+      "fixtures": [
+        "001_index_blocks_hot.sql",
+        "safe_001_new_table_no_hot_warning.sql"
+      ],
+      "excluded_fixtures": []
+    },
+    {
+      "rule_dir": "rule_69_redundant-index-prefix",
+      "enabled": true,
+      "schemas": [
+        "public"
+      ],
+      "scope": [
+        "relations",
+        "indexes"
+      ],
+      "fixtures": [
+        "001_redundant_prefix_index.sql",
+        "safe_001_distinct_index.sql"
+      ],
+      "excluded_fixtures": []
+    },
+    {
+      "rule_dir": "rule_70_pgvector-hnsw-params",
+      "enabled": true,
+      "schemas": [
+        "public"
+      ],
+      "scope": [
+        "relations",
+        "indexes"
+      ],
+      "fixtures": [],
+      "excluded_fixtures": [
+        {
+          "fixture": "001_hnsw_default_params.sql",
+          "reason": "Requires the external pgvector extension which is not installed in stock PostgreSQL images.",
+          "kind": "environment_dependency"
+        },
+        {
+          "fixture": "safe_001_hnsw_explicit_params.sql",
+          "reason": "Requires the external pgvector extension which is not installed in stock PostgreSQL images.",
+          "kind": "environment_dependency"
+        }
+      ]
+    },
+    {
+      "rule_dir": "rule_71_require-btree-gist-extension",
+      "enabled": true,
+      "schemas": [
+        "public"
+      ],
+      "scope": [
+        "relations",
+        "constraints"
+      ],
+      "fixtures": [
+        "safe_001_exclude_gist_with_btree_gist.sql"
+      ],
+      "excluded_fixtures": [
+        {
+          "fixture": "001_exclude_gist_without_btree_gist.sql",
+          "reason": "Intentionally omits btree_gist so PostgreSQL rejects the scalar GiST exclusion constraint.",
+          "kind": "environment_dependency"
+        }
+      ]
+    },
+    {
+      "rule_dir": "rule_72_require-explicit-fk-on-delete",
+      "enabled": true,
+      "schemas": [
+        "public"
+      ],
+      "scope": [
+        "relations",
+        "constraints"
+      ],
+      "fixtures": [
+        "001_implicit_on_delete.sql",
+        "safe_001_explicit_on_delete.sql"
+      ],
+      "excluded_fixtures": []
+    },
+    {
+      "rule_dir": "rule_73_ban-deferrable-fk",
+      "enabled": true,
+      "schemas": [
+        "public"
+      ],
+      "scope": [
+        "relations",
+        "constraints"
+      ],
+      "fixtures": [
+        "001_deferrable_fk.sql",
+        "safe_001_non_deferrable_fk.sql"
+      ],
+      "excluded_fixtures": []
     }
   ]
 }

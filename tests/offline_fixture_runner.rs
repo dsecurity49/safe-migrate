@@ -172,7 +172,7 @@ fn offline_cached_fixture_corpus_matches_rule_contract() {
     let cache_path = root.join(".safe-migrate.cache");
     let baseline = load_frozen_v15_cache(&cache_path);
     let default_pg_ver = baseline.pg_version_num.unwrap_or(160_000);
-    let engine = SafeMigrateEngine::new(Config::default());
+    let default_engine = SafeMigrateEngine::new(Config::default());
 
     let mut rule_dirs: Vec<PathBuf> = fs::read_dir(&root)
         .expect("read live_tests/")
@@ -198,6 +198,17 @@ fn offline_cached_fixture_corpus_matches_rule_contract() {
     for dir in &rule_dirs {
         let dir_name = dir.file_name().unwrap().to_str().unwrap();
         let dir_rule = rule_id_from_dir(dir_name);
+        let opt_in_engine = crate::_internal::rules::registry::find_primary_rule(dir_rule.as_str())
+            .filter(|desc| !desc.default_enabled)
+            .map(|desc| {
+                let mut cfg = Config::default();
+                cfg.rules.insert(
+                    desc.id.to_string(),
+                    crate::api::config::RuleConfig::new().disabled(false),
+                );
+                SafeMigrateEngine::new(cfg)
+            });
+        let engine = opt_in_engine.as_ref().unwrap_or(&default_engine);
         let files = sorted_sql_files(dir);
         assert!(
             !files.is_empty(),

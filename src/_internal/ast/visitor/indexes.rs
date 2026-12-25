@@ -104,15 +104,18 @@ impl AstVisitor {
         let relation = table_relation.table_name_ref()?.path_ref()?;
         let relation = Self::path_ref_to_qualified_name(&relation)?;
 
-        let index_ident = if let Some(name) = node
+        let (index_ident, explicit_name) = if let Some(name) = node
             .index()
             .and_then(|i| i.path())
             .and_then(|p| Self::path_to_qualified_name(&p))
         {
-            name.name
+            (name.name, true)
         } else {
-            Ident::new(
-                format!("<unnamed_idx_on_{}>", relation.name.resolve()),
+            (
+                Ident::new(
+                    format!("<unnamed_idx_on_{}>", relation.name.resolve()),
+                    false,
+                ),
                 false,
             )
         };
@@ -212,6 +215,7 @@ impl AstVisitor {
             .unwrap_or_default();
         Some(StatementFact::CreateIndex {
             name: QualifiedName::new(None, index_ident),
+            explicit_name,
             relation,
             if_not_exists: node.if_not_exists().is_some(),
             concurrently: node.concurrently_token().is_some(),

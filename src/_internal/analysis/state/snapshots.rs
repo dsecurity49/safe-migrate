@@ -826,11 +826,16 @@ impl AnalysisState {
         }
         let lock_timeout = self.local.lock_timeout.clone();
         let statement_timeout = self.local.statement_timeout.clone();
+        let idle_in_transaction_session_timeout =
+            self.local.idle_in_transaction_session_timeout.clone();
+        let transaction_timeout = self.local.transaction_timeout.clone();
         let check_function_bodies = self.local.check_function_bodies.clone();
         let timezone_is_utc = self.local.timezone_is_utc.clone();
         self.local.push_undo(StateChange::TimeoutSettingsSnapshot {
             lock_timeout,
             statement_timeout,
+            idle_in_transaction_session_timeout,
+            transaction_timeout,
             check_function_bodies,
             timezone_is_utc,
         });

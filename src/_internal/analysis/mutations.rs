@@ -871,6 +871,10 @@ pub(crate) struct FkMutation {
     pub to_columns: Vec<String>,
     pub on_delete_cascade: bool,
     pub on_update_cascade: bool,
+    pub has_explicit_on_delete: bool,
+    pub on_delete_restrict: bool,
+    pub on_update_restrict: bool,
+    pub is_deferrable: bool,
     pub unsupported_period_action: Option<String>,
     pub not_enforced: bool,
     pub has_enforced_clause: bool,
@@ -913,6 +917,7 @@ pub(crate) struct ViewColumn {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct CreateIndex {
     pub id: ObjectId,
+    pub explicit_name: bool,
     pub table: ObjectId,
     pub if_not_exists: bool,
     pub concurrently: bool,
@@ -1345,6 +1350,10 @@ pub(crate) enum AlterTableActionMutation {
         has_enforced_clause: bool,
         on_delete_cascade: bool,
         on_update_cascade: bool,
+        has_explicit_on_delete: bool,
+        on_delete_restrict: bool,
+        on_update_restrict: bool,
+        is_deferrable: bool,
         unsupported_period_action: Option<String>,
         inline_with_add_column: bool,
     },
@@ -1365,6 +1374,7 @@ pub(crate) enum AlterTableActionMutation {
     AddCheckConstraint {
         constraint_name: Option<String>,
         definition: String,
+        expr: Option<ExprIr>,
         columns: Vec<String>,
         columns_complete: bool,
         not_valid: bool,
@@ -1391,6 +1401,7 @@ pub(crate) enum AlterTableActionMutation {
     },
     AddExcludeConstraint {
         constraint_name: Option<String>,
+        using_method: Option<String>,
         columns: Vec<String>,
         columns_complete: bool,
         not_enforced: bool,
