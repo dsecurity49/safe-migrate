@@ -448,6 +448,9 @@ impl AnalysisState {
                     self.local.script_locked_tables.truncate(locked_len);
                     self.local.script_dml_targets.truncate(dml_len);
                 }
+                StateChange::TableRewriteStatement { id } => {
+                    self.local.table_rewrite_statements.remove(&id);
+                }
             }
         }
         if self.not_evaluated.iter().any(|entry| {

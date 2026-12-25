@@ -3735,6 +3735,51 @@
         "safe_001_security_definer_with_search_path.sql"
       ],
       "excluded_fixtures": []
+    },
+    {
+      "rule_dir": "rule_54_multi-table-ddl-in-transaction",
+      "enabled": true,
+      "schemas": [
+        "public"
+      ],
+      "scope": [
+        "relations"
+      ],
+      "fixtures": [
+        "001_alter_two_tables_in_txn.sql",
+        "safe_001_alter_one_table_in_txn.sql"
+      ],
+      "excluded_fixtures": []
+    },
+    {
+      "rule_dir": "rule_55_compound-alter-mixed-locks",
+      "enabled": true,
+      "schemas": [
+        "public"
+      ],
+      "scope": [
+        "relations"
+      ],
+      "fixtures": [
+        "001_mixed_share_and_access_exclusive.sql",
+        "safe_001_same_lock_level_actions.sql"
+      ],
+      "excluded_fixtures": []
+    },
+    {
+      "rule_dir": "rule_56_unmerged-table-rewrite",
+      "enabled": true,
+      "schemas": [
+        "public"
+      ],
+      "scope": [
+        "relations"
+      ],
+      "fixtures": [
+        "001_two_table_rewrites_on_same_table.sql",
+        "safe_001_single_compound_table_rewrite.sql"
+      ],
+      "excluded_fixtures": []
     }
   ]
 }

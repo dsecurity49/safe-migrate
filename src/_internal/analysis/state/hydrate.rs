@@ -1065,6 +1065,9 @@ impl AnalysisState {
                 script_locked_tables: Vec::new(),
                 script_dml_targets: Vec::new(),
                 compound_alter_access_exclusive_targets: HashSet::new(),
+                compound_alter_mixed_lock_targets: HashSet::new(),
+                table_rewrite_statements: HashMap::new(),
+                current_statement_seq: 0,
                 generation_counter: 0,
             },
         };

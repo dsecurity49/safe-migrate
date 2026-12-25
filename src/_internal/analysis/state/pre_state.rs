@@ -263,6 +263,7 @@ impl AnalysisState {
             constraints,
             baseline_foreign_keys,
             baseline_constraints,
+            foreign_key_targets,
         } = pre_state;
 
         sync_selected_map(
@@ -443,7 +444,10 @@ impl AnalysisState {
         }
 
         match &reads.constraints {
-            ReadScope::None => baseline_constraints.clear(),
+            ReadScope::None => {
+                baseline_constraints.clear();
+                foreign_key_targets.clear();
+            }
             ReadScope::Selected(pairs) => {
                 baseline_constraints.clear();
                 baseline_constraints.extend(
@@ -452,8 +456,36 @@ impl AnalysisState {
                         .filter(|pair| self.baseline_constraints.contains(*pair))
                         .cloned(),
                 );
+                foreign_key_targets.clear();
+                for edge in self.local.graph.edges() {
+                    if let DependencyKind::ForeignKey {
+                        constraint_name: Some(name),
+                        ..
+                    } = &edge.kind
+                    {
+                        let key = (edge.dependent.clone(), name.clone());
+                        if pairs.contains(&key) {
+                            foreign_key_targets.insert(key, edge.referenced.clone());
+                        }
+                    }
+                }
             }
-            ReadScope::All => baseline_constraints.clone_from(&self.baseline_constraints),
+            ReadScope::All => {
+                baseline_constraints.clone_from(&self.baseline_constraints);
+                foreign_key_targets.clear();
+                for edge in self.local.graph.edges() {
+                    if let DependencyKind::ForeignKey {
+                        constraint_name: Some(name),
+                        ..
+                    } = &edge.kind
+                    {
+                        foreign_key_targets.insert(
+                            (edge.dependent.clone(), name.clone()),
+                            edge.referenced.clone(),
+                        );
+                    }
+                }
+            }
         }
     }
 }

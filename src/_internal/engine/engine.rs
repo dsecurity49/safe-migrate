@@ -846,6 +846,7 @@ impl SafeMigrateEngine {
                 is_inner_tx_commit: bool,
                 source_range: Option<squawk_rowan::TextRange>,
                 compound_alter_targets: HashSet<crate::_internal::ast::identifiers::ObjectId>,
+                compound_alter_mixed_targets: HashSet<crate::_internal::ast::identifiers::ObjectId>,
             }
             impl DoMutationMeta {
                 fn plain() -> Self {
@@ -857,35 +858,47 @@ impl SafeMigrateEngine {
                         is_inner_tx_commit: false,
                         source_range: None,
                         compound_alter_targets: HashSet::new(),
+                        compound_alter_mixed_targets: HashSet::new(),
                     }
                 }
             }
-            let compute_compound_alter_targets =
-                |muts: &[Mutation]| -> HashSet<crate::_internal::ast::identifiers::ObjectId> {
-                    let mut alter_counts: std::collections::HashMap<
-                        crate::_internal::ast::identifiers::ObjectId,
-                        (usize, bool),
-                    > = std::collections::HashMap::new();
-                    for m in muts {
-                        if let Mutation::AlterTable(alter) = m {
-                            let entry = alter_counts.entry(alter.id.clone()).or_insert((0, false));
-                            entry.0 += 1;
-                            if AnalysisState::alter_table_strong_lock_mode(&alter.action)
+            let compute_compound_alter_targets = |muts: &[Mutation]| -> (
+                HashSet<crate::_internal::ast::identifiers::ObjectId>,
+                HashSet<crate::_internal::ast::identifiers::ObjectId>,
+            ) {
+                let mut alter_counts: std::collections::HashMap<
+                    crate::_internal::ast::identifiers::ObjectId,
+                    (usize, bool, bool),
+                > = std::collections::HashMap::new();
+                for m in muts {
+                    if let Mutation::AlterTable(alter) = m {
+                        let entry = alter_counts
+                            .entry(alter.id.clone())
+                            .or_insert((0, false, false));
+                        entry.0 += 1;
+                        if AnalysisState::alter_table_strong_lock_mode(&alter.action)
                             == Some(
                                 crate::_internal::analysis::facts::LockModeFact::AccessExclusive,
                             )
                         {
                             entry.1 = true;
-                        }
+                        } else {
+                            entry.2 = true;
                         }
                     }
-                    alter_counts
-                        .into_iter()
-                        .filter_map(|(id, (count, has_strong))| {
-                            (count >= 2 && has_strong).then_some(id)
-                        })
-                        .collect()
-                };
+                }
+                let mut ae_targets = HashSet::new();
+                let mut mixed_targets = HashSet::new();
+                for (id, (count, has_ae, has_weaker)) in alter_counts {
+                    if count >= 2 && has_ae {
+                        ae_targets.insert(id.clone());
+                        if has_weaker {
+                            mixed_targets.insert(id);
+                        }
+                    }
+                }
+                (ae_targets, mixed_targets)
+            };
 
             let mut embedded_schema_ctx: Option<(String, Option<(String, bool)>)> = None;
             let mut do_block_has_exception_handler = false;
@@ -1093,7 +1106,8 @@ impl SafeMigrateEngine {
                         if stmt_muts.is_empty() {
                             continue;
                         }
-                        let compound_targets = compute_compound_alter_targets(&stmt_muts);
+                        let (compound_targets, compound_mixed_targets) =
+                            compute_compound_alter_targets(&stmt_muts);
                         let len = stmt_muts.len();
                         for (idx, m) in stmt_muts.into_iter().enumerate() {
                             let is_tx_end = !outer_in_tx
@@ -1118,6 +1132,7 @@ impl SafeMigrateEngine {
                                     is_inner_tx_commit: is_inner_commit,
                                     source_range: item_range,
                                     compound_alter_targets: compound_targets.clone(),
+                                    compound_alter_mixed_targets: compound_mixed_targets.clone(),
                                 },
                             ));
                             // PostgreSQL automatically starts a replacement transaction
@@ -1190,11 +1205,15 @@ impl SafeMigrateEngine {
             let mut statement_checkpoint =
                 StatementCheckpoint::capture(state, &mutations, force_full, transaction_control);
             let mut statement_failed = false;
+            let mut prev_statement_seq = state.local.current_statement_seq;
+            state.local.current_statement_seq = state.local.current_statement_seq.saturating_add(1);
             state.local.compound_alter_access_exclusive_targets.clear();
+            state.local.compound_alter_mixed_lock_targets.clear();
             state.local.statement_dml_targets.clear();
             if !matches!(&stmt, squawk_syntax::ast::Stmt::Do(_)) {
-                state.local.compound_alter_access_exclusive_targets =
-                    compute_compound_alter_targets(&mutations);
+                let (ae_targets, mixed_targets) = compute_compound_alter_targets(&mutations);
+                state.local.compound_alter_access_exclusive_targets = ae_targets;
+                state.local.compound_alter_mixed_lock_targets = mixed_targets;
             }
 
             let saved_embedded_role = embedded_schema_ctx.as_ref().map(|_| {
@@ -1226,8 +1245,12 @@ impl SafeMigrateEngine {
                 if let Some(meta) = do_mutation_meta.get(mutation_idx) {
                     state.local.compound_alter_access_exclusive_targets =
                         meta.compound_alter_targets.clone();
+                    state.local.compound_alter_mixed_lock_targets =
+                        meta.compound_alter_mixed_targets.clone();
                     if meta.inner_stmt_start {
                         stmt_acquires_access_exclusive = false;
+                        state.local.current_statement_seq =
+                            state.local.current_statement_seq.saturating_add(1);
                     }
                 }
                 if meta_cond_start {
@@ -1327,6 +1350,7 @@ impl SafeMigrateEngine {
                             "failed to restore PostgreSQL statement atomicity: {error}"
                         )]);
                     }
+                    state.local.current_statement_seq = prev_statement_seq;
                     if transaction_aborted
                         && state.in_transaction()
                         && !do_block_has_exception_handler
@@ -1581,6 +1605,18 @@ impl SafeMigrateEngine {
                 if statement_failed {
                     break;
                 }
+                if !result.is_conflict()
+                    && !result.is_noop()
+                    && let Mutation::AlterTable(alter) = &mutation
+                    && crate::_internal::rules::locks::alter_table_action_rewrites_table(
+                        &alter.id,
+                        &alter.action,
+                        &pre_state,
+                        state,
+                    )
+                {
+                    state.local.record_table_rewrite_statement(alter.id.clone());
+                }
                 if meta_cond_end
                     && let Some(mut cp) = conditional_checkpoint.take()
                     && let Err(error) = cp.restore(state)
@@ -1596,6 +1632,7 @@ impl SafeMigrateEngine {
                     all_violations.extend(std::mem::take(&mut statement_violations));
                     statement_checkpoint.finish(state);
                     statement_checkpoint = StatementCheckpoint::capture(state, &[], true, true);
+                    prev_statement_seq = state.local.current_statement_seq;
                 }
                 if mutation_idx == 0
                     && let Some((ref schema_name, ref auth_override)) = embedded_schema_ctx
@@ -1628,6 +1665,7 @@ impl SafeMigrateEngine {
             }
 
             state.local.compound_alter_access_exclusive_targets.clear();
+            state.local.compound_alter_mixed_lock_targets.clear();
             state.local.statement_dml_targets.clear();
             statement_checkpoint.finish(state);
 

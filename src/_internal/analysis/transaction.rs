@@ -296,6 +296,9 @@ pub(crate) enum StateChange {
         locked_len: usize,
         dml_len: usize,
     },
+    TableRewriteStatement {
+        id: ObjectId,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

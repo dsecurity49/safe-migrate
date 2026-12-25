@@ -451,3 +451,219 @@ impl Rule for VacuumFullRule {
         vec![]
     }
 }
+
+pub(crate) struct MultiTableDdlInTransactionRule;
+
+impl MultiTableDdlInTransactionRule {
+    fn current_ddl_targets(
+        mutation: &Mutation,
+        pre_state: &crate::_internal::analysis::state::PreState,
+    ) -> Option<(
+        crate::_internal::ast::identifiers::ObjectId,
+        std::collections::HashSet<crate::_internal::ast::identifiers::ObjectId>,
+    )> {
+        use crate::_internal::analysis::mutations::AlterTableActionMutation;
+        match mutation {
+            Mutation::AlterTable(alter) => {
+                if !crate::_internal::analysis::state::AnalysisState::alter_table_action_takes_strong_lock(&alter.action) {
+                    return None;
+                }
+                let mut own = std::collections::HashSet::from([alter.id.clone()]);
+                match &alter.action {
+                    AlterTableActionMutation::AddForeignKey { to_table, .. } => {
+                        own.insert(to_table.clone());
+                    }
+                    AlterTableActionMutation::DropConstraint { name, .. } => {
+                        if let Some(parent) = pre_state
+                            .foreign_key_targets
+                            .get(&(alter.id.clone(), name.clone()))
+                        {
+                            own.insert(parent.clone());
+                        }
+                    }
+                    AlterTableActionMutation::AttachPartition { child, .. }
+                    | AlterTableActionMutation::DetachPartition { child, .. } => {
+                        own.insert(child.clone());
+                    }
+                    AlterTableActionMutation::MergePartitions { sources, target } => {
+                        own.extend(sources.iter().cloned());
+                        own.insert(target.clone());
+                    }
+                    AlterTableActionMutation::SplitPartition { source, targets } => {
+                        own.insert(source.clone());
+                        own.extend(targets.iter().map(|t| t.id.clone()));
+                    }
+                    _ => {}
+                }
+                Some((alter.id.clone(), own))
+            }
+            Mutation::DropTable(drop) => {
+                let first = drop.ids.first()?.clone();
+                let own = drop.ids.iter().cloned().collect();
+                Some((first, own))
+            }
+            Mutation::Truncate(trunc) => {
+                let first = trunc.targets.first()?.id.clone();
+                let own = trunc.targets.iter().map(|t| t.id.clone()).collect();
+                Some((first, own))
+            }
+            Mutation::CreateIndex(create) if !create.concurrently => {
+                let own = std::collections::HashSet::from([create.table.clone()]);
+                Some((create.table.clone(), own))
+            }
+            Mutation::Cluster(cluster) => {
+                let table = cluster.table.as_ref()?.clone();
+                let own = std::collections::HashSet::from([table.clone()]);
+                Some((table, own))
+            }
+            Mutation::Rename(rename) => {
+                let own =
+                    std::collections::HashSet::from([rename.old_id.clone(), rename.new_id.clone()]);
+                Some((rename.old_id.clone(), own))
+            }
+            Mutation::Vacuum {
+                table_id: Some(id),
+                is_full: true,
+                ..
+            }
+            | Mutation::Repack {
+                table_id: Some(id),
+                concurrently: false,
+                ..
+            } => {
+                let own = std::collections::HashSet::from([id.clone()]);
+                Some((id.clone(), own))
+            }
+            _ => None,
+        }
+    }
+}
+
+impl Rule for MultiTableDdlInTransactionRule {
+    fn id(&self) -> &'static str {
+        "multi-table-ddl-in-transaction"
+    }
+
+    fn default_tier(&self) -> ViolationTier {
+        ViolationTier::Tier2
+    }
+
+    fn recipe(&self) -> &'static str {
+        "Split DDL statements targeting different existing tables into separate transactions to minimize lock-ordering deadlock risk (SQLSTATE 40P01) and lock queue amplification."
+    }
+
+    fn required_capabilities(&self) -> &'static [RuleCapability] {
+        TRANSACTION_CAPABILITIES
+    }
+
+    fn evaluates_when_unresolved(
+        &self,
+        transition: &crate::_internal::rules::TransitionRecord<'_>,
+    ) -> bool {
+        self.is_relevant_to(transition.mutation())
+    }
+
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        matches!(
+            mutation,
+            Mutation::AlterTable(_)
+                | Mutation::DropTable(_)
+                | Mutation::Truncate(_)
+                | Mutation::CreateIndex(_)
+                | Mutation::Cluster(_)
+                | Mutation::Rename(_)
+                | Mutation::Vacuum { is_full: true, .. }
+                | Mutation::Repack {
+                    concurrently: false,
+                    ..
+                }
+        )
+    }
+
+    fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
+        let state = context.state();
+        if !state.in_transaction() || context.result().is_conflict() || context.result().is_noop() {
+            return Vec::new();
+        }
+        let pre_state = context.pre_state();
+        let Some((primary_table, own_targets)) =
+            Self::current_ddl_targets(context.mutation(), pre_state)
+        else {
+            return Vec::new();
+        };
+        let primary_is_temp_or_new = primary_table.schema == "pg_temp"
+            || pre_state.relations.get(&primary_table).is_some_and(|r| {
+                r.persistence == crate::_internal::model::relation::Persistence::Temporary
+                    || r.generation > 0
+            });
+        if primary_is_temp_or_new {
+            return Vec::new();
+        }
+
+        let mut other_locked_table: Option<crate::_internal::ast::identifiers::ObjectId> = None;
+        let mut renamed_to_current: std::collections::HashMap<
+            crate::_internal::ast::identifiers::ObjectId,
+            crate::_internal::ast::identifiers::ObjectId,
+        > = std::collections::HashMap::new();
+        for frame in state.local.transactions.iter().rev() {
+            for change in frame.undo_log.iter().rev() {
+                match change {
+                    crate::_internal::analysis::transaction::StateChange::RelationRename {
+                        old_id,
+                        new_id,
+                        ..
+                    } => {
+                        let resolved = renamed_to_current
+                            .get(new_id)
+                            .cloned()
+                            .unwrap_or_else(|| new_id.clone());
+                        renamed_to_current.insert(old_id.clone(), resolved);
+                    }
+                    crate::_internal::analysis::transaction::StateChange::TransactionTableActivity {
+                        id,
+                        is_dml: false,
+                        lock_mode: Some(_),
+                        is_temp_or_new: false,
+                    } => {
+                        let current_id = renamed_to_current
+                            .get(id)
+                            .cloned()
+                            .unwrap_or_else(|| id.clone());
+                        if !own_targets.contains(&current_id) {
+                            other_locked_table = Some(current_id);
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if other_locked_table.is_some() {
+                break;
+            }
+        }
+
+        let Some(other_table) = other_locked_table else {
+            return Vec::new();
+        };
+
+        vec![Violation {
+            source_range: None,
+            rule_id: self.id(),
+            object_kind: ObjectKind::Table,
+            object_name: primary_table.to_string(),
+            tier: self.default_tier(),
+            reason: format!(
+                "Transaction acquires strong DDL locks on multiple existing tables ({} and {}), increasing lock-ordering deadlock risk",
+                other_table, primary_table
+            ),
+            recipe: self.recipe(),
+            dedup_key: Some(format!(
+                "{}_{}_{}",
+                self.id(),
+                primary_table,
+                state.local.transactions.len()
+            )),
+            sql: None,
+        }]
+    }
+}

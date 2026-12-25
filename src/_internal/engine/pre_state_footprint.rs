@@ -115,6 +115,9 @@ pub(crate) fn for_mutation(
                     }
                 }
             }
+            for fk in &create.foreign_keys {
+                reads.relations.insert(fk.to_table.clone());
+            }
         }
         Mutation::AlterTable(alter) => {
             reads.relations.insert(alter.id.clone());
@@ -207,6 +210,17 @@ pub(crate) fn for_mutation(
                 }
                 AlterTableActionMutation::DropConstraint { name, .. } => {
                     reads.constraints.insert((alter.id.clone(), name.clone()));
+                    for edge in state.local.graph.edges() {
+                        if edge.dependent == alter.id
+                            && let crate::_internal::analysis::graph::DependencyKind::ForeignKey {
+                                constraint_name: Some(ecname),
+                                ..
+                            } = &edge.kind
+                            && ecname == name
+                        {
+                            reads.relations.insert(edge.referenced.clone());
+                        }
+                    }
                     add_relation_ri_footprint(state, &alter.id, &mut reads);
                     for child in state.local.graph.partition_descendants(&alter.id) {
                         add_relation_ri_footprint(state, &child, &mut reads);

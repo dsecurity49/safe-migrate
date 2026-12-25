@@ -62,6 +62,8 @@ mod live_lock_modes;
 mod live_parity_oracle;
 #[path = "../tests/lock_predictions.rs"]
 mod lock_predictions;
+#[path = "../tests/locks_rewrites_and_multi_table_ddl.rs"]
+mod locks_rewrites_and_multi_table_ddl;
 #[path = "../tests/metamorphic_invariants.rs"]
 mod metamorphic_invariants;
 #[cfg(feature = "cache-io")]

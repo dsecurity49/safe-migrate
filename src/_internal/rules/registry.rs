@@ -17,7 +17,9 @@ use crate::_internal::rules::expressions::VolatileDefaultRule;
 use crate::_internal::rules::functions::{BrokenComputeRule, FunctionVolatilityRule};
 use crate::_internal::rules::idempotency::IdempotencyRule;
 use crate::_internal::rules::indexes::{ConcurrentIndexRule, RequireConcurrentReindexRule};
-use crate::_internal::rules::locks::LockRiskRule;
+use crate::_internal::rules::locks::{
+    CompoundAlterMixedLocksRule, LockRiskRule, UnmergedTableRewriteRule,
+};
 use crate::_internal::rules::opaque::OpaqueDynamicSqlRule;
 use crate::_internal::rules::partitions::{PartitionLockRule, PartitionStrategyMismatchRule};
 use crate::_internal::rules::policies::RestrictivePolicyRule;
@@ -31,7 +33,8 @@ use crate::_internal::rules::replication::{
 use crate::_internal::rules::security::{OverbroadGrantRule, SecurityDefinerWithoutSearchPathRule};
 use crate::_internal::rules::timeouts::{RequireLockTimeoutRule, RequireStatementTimeoutRule};
 use crate::_internal::rules::transactions::{
-    AlterTypeAddValueRule, ConcurrentInsideTransactionRule, LockTableRule, VacuumFullRule,
+    AlterTypeAddValueRule, ConcurrentInsideTransactionRule, LockTableRule,
+    MultiTableDdlInTransactionRule, VacuumFullRule,
 };
 use crate::_internal::rules::triggers::DisableTriggerRule;
 use crate::_internal::rules::views::MaterializedViewRefreshRule;
@@ -223,6 +226,27 @@ pub(crate) static PRIMARY_RULES: &[RuleDescriptor] = &[
         "locking",
         PartitionLockRule,
         WITH_ROW_THRESHOLDS
+    ),
+    descriptor!(
+        "multi-table-ddl-in-transaction",
+        "Multi-table DDL in transaction",
+        "Flags transactions that acquire strong DDL locks on multiple existing tables, increasing deadlock risk.",
+        "availability",
+        MultiTableDdlInTransactionRule
+    ),
+    descriptor!(
+        "compound-alter-mixed-locks",
+        "Compound ALTER TABLE mixed lock escalation",
+        "Flags compound ALTER TABLE statements that combine ACCESS EXCLUSIVE subcommands with weaker-lock subcommands.",
+        "availability",
+        CompoundAlterMixedLocksRule
+    ),
+    descriptor!(
+        "unmerged-table-rewrite",
+        "Unmerged consecutive table rewrites",
+        "Flags separate ALTER TABLE statements that rewrite the same existing table multiple times in one migration.",
+        "availability",
+        UnmergedTableRewriteRule
     ),
     descriptor!(
         "lock-risk",
@@ -654,6 +678,7 @@ mod tests {
             "broken-compute",
             "concurrent-in-transaction",
             "alter-type-add-value-txn",
+            "multi-table-ddl-in-transaction",
             "schema-drift",
             "unbounded-dml",
             "unindexed-dml-scan",

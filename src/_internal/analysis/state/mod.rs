@@ -336,6 +336,9 @@ pub(crate) struct LocalState {
     /// Non-temporary baseline tables modified by prior DML statements outside an explicit `BEGIN;`.
     pub script_dml_targets: Vec<ObjectId>,
     pub compound_alter_access_exclusive_targets: HashSet<ObjectId>,
+    pub compound_alter_mixed_lock_targets: HashSet<ObjectId>,
+    pub table_rewrite_statements: HashMap<ObjectId, usize>,
+    pub current_statement_seq: usize,
     pub generation_counter: u64,
 }
 
@@ -357,6 +360,7 @@ pub(crate) struct PreState {
     pub constraints: HashMap<(ObjectId, String), ConstraintState>,
     pub baseline_foreign_keys: HashSet<(ObjectId, String)>,
     pub baseline_constraints: HashSet<(ObjectId, String)>,
+    pub foreign_key_targets: HashMap<(ObjectId, String), ObjectId>,
 }
 
 impl PreState {
