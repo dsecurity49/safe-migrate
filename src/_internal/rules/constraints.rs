@@ -1831,11 +1831,9 @@ impl Rule for RequirePrimaryKeyRule {
                 return Vec::new();
             }
         }
-        if ct
-            .like_sources
-            .iter()
-            .any(|ls| ls.properties.constraints || ls.properties.indexes)
-        {
+        // Only INCLUDING INDEXES (or INCLUDING ALL, which sets indexes = true) copies PRIMARY KEYs;
+        // INCLUDING CONSTRAINTS copies CHECK constraints only.
+        if ct.like_sources.iter().any(|ls| ls.properties.indexes) {
             return Vec::new();
         }
         vec![Violation {

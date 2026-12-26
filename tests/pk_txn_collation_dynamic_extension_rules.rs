@@ -97,12 +97,27 @@ fn require_primary_key_opt_in_and_exemptions() {
         "permanent table without PK must fire require-primary-key: {v_bad:#?}"
     );
 
+    let mut s_like_constraints = AnalysisState::new(cache.clone());
+    let v_like_constraints = engine
+        .analyze(
+            "CREATE TABLE public.cloned_constraints (LIKE public.events_parent INCLUDING CONSTRAINTS);",
+            &mut s_like_constraints,
+        )
+        .unwrap();
+    assert!(
+        v_like_constraints
+            .iter()
+            .any(|v| v.rule_id == "require-primary-key"),
+        "LIKE ... INCLUDING CONSTRAINTS copies CHECK constraints only, not PRIMARY KEY: {v_like_constraints:#?}"
+    );
+
     for safe_sql in [
         "CREATE TABLE public.inline_pk (id bigint PRIMARY KEY, name text);",
         "CREATE TABLE public.table_pk (id bigint, name text, PRIMARY KEY (id));",
         "CREATE TEMP TABLE scratch_work (name text);",
         "CREATE TABLE public.events_p1 PARTITION OF public.events_parent FOR VALUES FROM (1) TO (100);",
-        "CREATE TABLE public.cloned (LIKE public.events_parent INCLUDING CONSTRAINTS);",
+        "CREATE TABLE public.cloned_indexes (LIKE public.events_parent INCLUDING INDEXES);",
+        "CREATE TABLE public.cloned_all (LIKE public.events_parent INCLUDING ALL);",
     ] {
         let mut st = AnalysisState::new(cache.clone());
         let v = engine.analyze(safe_sql, &mut st).unwrap();
@@ -276,6 +291,8 @@ fn implicit_libc_collation_opt_in_checks_database_and_range_partitions() {
         "CREATE DATABASE app_libc WITH LOCALE_PROVIDER = libc;",
         "CREATE TABLE public.logs_by_region (region text, id bigint) PARTITION BY RANGE (region);",
         "CREATE TABLE public.logs_by_code (code varchar(16), id bigint) PARTITION BY RANGE (code);",
+        "CREATE TABLE public.logs_multi_mixed (a text, b text) PARTITION BY RANGE (a COLLATE \"C\", b);",
+        "CREATE TABLE public.logs_collate_ident (collate_key text) PARTITION BY RANGE (collate_key);",
     ] {
         let mut st = AnalysisState::new(cache.clone());
         let v = engine.analyze(bad_sql, &mut st).unwrap();
@@ -291,6 +308,7 @@ fn implicit_libc_collation_opt_in_checks_database_and_range_partitions() {
         "CREATE DATABASE app_builtin WITH LOCALE_PROVIDER = builtin;",
         "CREATE TABLE public.logs_c (region text COLLATE \"C\", id bigint) PARTITION BY RANGE (region);",
         "CREATE TABLE public.logs_part_c (region text, id bigint) PARTITION BY RANGE (region COLLATE \"C\");",
+        "CREATE TABLE public.logs_multi_safe (a text, b text) PARTITION BY RANGE (a COLLATE \"C\", b COLLATE \"und-x-icu\");",
         "CREATE TABLE public.logs_icu (region text COLLATE \"en-x-icu\", id bigint) PARTITION BY RANGE (region);",
         "CREATE TABLE public.logs_int (id bigint, body text) PARTITION BY RANGE (id);",
         "CREATE TEMP TABLE tmp_logs (region text, id bigint) PARTITION BY RANGE (region);",

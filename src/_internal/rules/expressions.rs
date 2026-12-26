@@ -379,9 +379,8 @@ impl ImplicitLibcCollationRule {
             .to_ascii_lowercase();
         matches!(
             norm.as_str(),
-            "c" | "posix" | "ucs_basic" | "pg_c_utf8" | "c.utf-8" | "c.utf8"
+            "c" | "posix" | "ucs_basic" | "pg_c_utf8" | "c.utf-8" | "c.utf8" | "unicode"
         ) || norm.ends_with("-x-icu")
-            || norm.contains("icu")
     }
 
     fn is_text_or_char_type(ty: &str) -> bool {
@@ -410,17 +409,73 @@ impl ImplicitLibcCollationRule {
         )
     }
 
-    fn partition_by_has_safe_collation(partition_by: &str) -> bool {
-        let lower = partition_by.to_ascii_lowercase();
-        let Some(idx) = lower.find("collate") else {
-            return false;
-        };
-        let rest = partition_by[idx + "collate".len()..].trim_start();
-        let token = rest
-            .split(|c: char| c.is_whitespace() || c == ',' || c == ')')
-            .next()
-            .unwrap_or("");
-        !token.is_empty() && Self::is_safe_non_libc_collation(token)
+    fn normalize_pg_ident(raw: &str) -> String {
+        let trimmed = raw.trim();
+        if trimmed.len() >= 2 && trimmed.starts_with('"') && trimmed.ends_with('"') {
+            trimmed[1..trimmed.len() - 1].replace("\"\"", "\"")
+        } else {
+            trimmed.to_ascii_lowercase()
+        }
+    }
+
+    /// Parses each column partition key together with its own explicit `COLLATE` clause (if any)
+    /// so multi-column `PARTITION BY RANGE` keys are validated independently.
+    fn extract_partition_key_collations(
+        partition_by: Option<&str>,
+        fallback_keys: &[(String, String)],
+    ) -> Vec<(String, Option<String>)> {
+        use squawk_syntax::ast::{AstNode, Expr, SourceFile, Stmt};
+
+        if let Some(pb) = partition_by {
+            let parsed = SourceFile::parse(&format!("CREATE TABLE __key () {pb}"));
+            if parsed.errors().is_empty()
+                && parsed.tree().stmts().count() == 1
+                && let Some(Stmt::CreateTable(create_table)) = parsed.tree().stmts().next()
+                && let Some(partition) = create_table.partition_by()
+                && let Some(list) = partition.partition_item_list()
+            {
+                let mut keys = Vec::new();
+                for item in list.partition_items() {
+                    let mut expr = match item.expr() {
+                        Some(e) => e,
+                        None => continue,
+                    };
+                    let mut explicit_collation: Option<String> = None;
+                    loop {
+                        match expr {
+                            Expr::Collate(collate) => {
+                                if explicit_collation.is_none() {
+                                    explicit_collation = collate
+                                        .collation_ref()
+                                        .map(|r| r.syntax().text().to_string());
+                                }
+                                match collate.expr() {
+                                    Some(inner) => expr = inner,
+                                    None => break,
+                                }
+                            }
+                            Expr::ParenExpr(paren) => match paren.expr() {
+                                Some(inner) => expr = inner,
+                                None => break,
+                            },
+                            Expr::NameRef(name) => {
+                                keys.push((
+                                    Self::normalize_pg_ident(&name.syntax().text().to_string()),
+                                    explicit_collation,
+                                ));
+                                break;
+                            }
+                            _ => break,
+                        }
+                    }
+                }
+                return keys;
+            }
+        }
+        fallback_keys
+            .iter()
+            .map(|(col, _)| (Self::normalize_pg_ident(col), None))
+            .collect()
     }
 }
 
@@ -506,16 +561,17 @@ impl Rule for ImplicitLibcCollationRule {
                 {
                     return Vec::new();
                 }
-                if ct
-                    .partition_by
-                    .as_deref()
-                    .is_some_and(Self::partition_by_has_safe_collation)
-                {
-                    return Vec::new();
-                }
+                let key_collations = Self::extract_partition_key_collations(
+                    ct.partition_by.as_deref(),
+                    &ct.partition_keys,
+                );
                 let mut violations = Vec::new();
-                for (key_col, _) in &ct.partition_keys {
-                    let Some(col) = ct.columns.iter().find(|c| &c.name == key_col) else {
+                for (key_col, key_collation) in &key_collations {
+                    let Some(col) = ct
+                        .columns
+                        .iter()
+                        .find(|c| Self::normalize_pg_ident(&c.name) == *key_col)
+                    else {
                         continue;
                     };
                     let Some(ty) = col.ty.as_deref() else {
@@ -524,11 +580,8 @@ impl Rule for ImplicitLibcCollationRule {
                     if !Self::is_text_or_char_type(ty) {
                         continue;
                     }
-                    if col
-                        .collation
-                        .as_deref()
-                        .is_some_and(Self::is_safe_non_libc_collation)
-                    {
+                    let effective_collation = key_collation.as_deref().or(col.collation.as_deref());
+                    if effective_collation.is_some_and(Self::is_safe_non_libc_collation) {
                         continue;
                     }
                     violations.push(Violation {
