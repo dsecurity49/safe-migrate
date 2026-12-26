@@ -747,16 +747,16 @@ runs:
             while IFS= read -r uri_secret; do
               [ -n "$uri_secret" ] && [ "${#uri_secret}" -ge 4 ] && redact_values+=("$uri_secret")
             done < <(python3 -c '
-import os, urllib.parse
-url = os.environ.get("DATABASE_URL", "")
-parsed = urllib.parse.urlsplit(url)
-seen = set()
-if parsed.password:
-    for candidate in (parsed.password, urllib.parse.unquote(parsed.password)):
-        if candidate and candidate not in seen:
-            seen.add(candidate)
-            print(candidate)
-' 2>/dev/null || true)
+        import os, urllib.parse
+        url = os.environ.get("DATABASE_URL", "")
+        parsed = urllib.parse.urlsplit(url)
+        seen = set()
+        if parsed.password:
+            for candidate in (parsed.password, urllib.parse.unquote(parsed.password)):
+                if candidate and candidate not in seen:
+                    seen.add(candidate)
+                    print(candidate)
+        ' 2>/dev/null || true)
           fi
           if [ "${#redact_values[@]}" -gt 0 ]; then
             for secret_value in "${redact_values[@]}"; do
