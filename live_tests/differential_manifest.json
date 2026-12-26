@@ -3740,7 +3740,14 @@
       "rule_dir": "rule_54_multi-table-ddl-in-transaction",
       "enabled": true,
       "schemas": [
-        "public"
+        "sm_core",
+        "public",
+        "sm_identity",
+        "sm_catalog",
+        "sm_billing",
+        "sm_fulfillment",
+        "sm_audit",
+        "sm_analytics"
       ],
       "scope": [
         "relations"
@@ -3755,7 +3762,14 @@
       "rule_dir": "rule_55_compound-alter-mixed-locks",
       "enabled": true,
       "schemas": [
-        "public"
+        "sm_core",
+        "public",
+        "sm_identity",
+        "sm_catalog",
+        "sm_billing",
+        "sm_fulfillment",
+        "sm_audit",
+        "sm_analytics"
       ],
       "scope": [
         "relations"
@@ -3770,7 +3784,14 @@
       "rule_dir": "rule_56_unmerged-table-rewrite",
       "enabled": true,
       "schemas": [
-        "public"
+        "sm_core",
+        "public",
+        "sm_identity",
+        "sm_catalog",
+        "sm_billing",
+        "sm_fulfillment",
+        "sm_audit",
+        "sm_analytics"
       ],
       "scope": [
         "relations"
@@ -3785,7 +3806,14 @@
       "rule_dir": "rule_57_invalid-index-if-not-exists",
       "enabled": true,
       "schemas": [
-        "public"
+        "sm_core",
+        "public",
+        "sm_identity",
+        "sm_catalog",
+        "sm_billing",
+        "sm_fulfillment",
+        "sm_audit",
+        "sm_analytics"
       ],
       "scope": [
         "relations",
@@ -3794,13 +3822,21 @@
       "fixtures": [
         "safe_001_valid_index_if_not_exists.sql"
       ],
-      "excluded_fixtures": []
+      "excluded_fixtures": [],
+      "transactional": false
     },
     {
       "rule_dir": "rule_58_missing-fk-index",
       "enabled": true,
       "schemas": [
-        "public"
+        "sm_core",
+        "public",
+        "sm_identity",
+        "sm_catalog",
+        "sm_billing",
+        "sm_fulfillment",
+        "sm_audit",
+        "sm_analytics"
       ],
       "scope": [
         "relations",
@@ -3816,7 +3852,14 @@
       "rule_dir": "rule_59_drop-generated-expression",
       "enabled": true,
       "schemas": [
-        "public"
+        "sm_core",
+        "public",
+        "sm_identity",
+        "sm_catalog",
+        "sm_billing",
+        "sm_fulfillment",
+        "sm_audit",
+        "sm_analytics"
       ],
       "scope": [
         "relations"
@@ -3831,7 +3874,14 @@
       "rule_dir": "rule_60_nulls-not-distinct-nullable",
       "enabled": true,
       "schemas": [
-        "public"
+        "sm_core",
+        "public",
+        "sm_identity",
+        "sm_catalog",
+        "sm_billing",
+        "sm_fulfillment",
+        "sm_audit",
+        "sm_analytics"
       ],
       "scope": [
         "relations",
@@ -3855,7 +3905,14 @@
       "rule_dir": "rule_61_volatile-check-constraint",
       "enabled": true,
       "schemas": [
-        "public"
+        "sm_core",
+        "public",
+        "sm_identity",
+        "sm_catalog",
+        "sm_billing",
+        "sm_fulfillment",
+        "sm_audit",
+        "sm_analytics"
       ],
       "scope": [
         "relations",
@@ -3871,7 +3928,14 @@
       "rule_dir": "rule_62_fk-restrict-sqlstate-change",
       "enabled": true,
       "schemas": [
-        "public"
+        "sm_core",
+        "public",
+        "sm_identity",
+        "sm_catalog",
+        "sm_billing",
+        "sm_fulfillment",
+        "sm_audit",
+        "sm_analytics"
       ],
       "scope": [
         "relations",
@@ -3881,13 +3945,26 @@
         "001_pg18_fk_restrict.sql",
         "safe_001_pg17_fk_restrict.sql"
       ],
-      "excluded_fixtures": []
+      "excluded_fixtures": [],
+      "fixture_min_pg_version": {
+        "001_pg18_fk_restrict.sql": 180000
+      },
+      "fixture_max_pg_version": {
+        "safe_001_pg17_fk_restrict.sql": 179999
+      }
     },
     {
       "rule_dir": "rule_63_require-idle-in-transaction-timeout",
       "enabled": true,
       "schemas": [
-        "public"
+        "sm_core",
+        "public",
+        "sm_identity",
+        "sm_catalog",
+        "sm_billing",
+        "sm_fulfillment",
+        "sm_audit",
+        "sm_analytics"
       ],
       "scope": [
         "relations"
@@ -3902,7 +3979,14 @@
       "rule_dir": "rule_64_require-transaction-timeout",
       "enabled": true,
       "schemas": [
-        "public"
+        "sm_core",
+        "public",
+        "sm_identity",
+        "sm_catalog",
+        "sm_billing",
+        "sm_fulfillment",
+        "sm_audit",
+        "sm_analytics"
       ],
       "scope": [
         "relations"
@@ -3916,13 +4000,23 @@
           "reason": "SET transaction_timeout requires PostgreSQL 17+.",
           "kind": "environment_dependency"
         }
-      ]
+      ],
+      "fixture_min_pg_version": {
+        "001_missing_transaction_timeout.sql": 180000
+      }
     },
     {
       "rule_dir": "rule_65_require-explicit-index-name",
       "enabled": true,
       "schemas": [
-        "public"
+        "sm_core",
+        "public",
+        "sm_identity",
+        "sm_catalog",
+        "sm_billing",
+        "sm_fulfillment",
+        "sm_audit",
+        "sm_analytics"
       ],
       "scope": [
         "relations",
@@ -3932,13 +4026,21 @@
         "001_unnamed_index.sql",
         "safe_001_named_index.sql"
       ],
-      "excluded_fixtures": []
+      "excluded_fixtures": [],
+      "transactional": false
     },
     {
       "rule_dir": "rule_66_prefer-jsonb-path-ops",
       "enabled": true,
       "schemas": [
-        "public"
+        "sm_core",
+        "public",
+        "sm_identity",
+        "sm_catalog",
+        "sm_billing",
+        "sm_fulfillment",
+        "sm_audit",
+        "sm_analytics"
       ],
       "scope": [
         "relations",
@@ -3954,7 +4056,14 @@
       "rule_dir": "rule_67_btree-index-row-size",
       "enabled": true,
       "schemas": [
-        "public"
+        "sm_core",
+        "public",
+        "sm_identity",
+        "sm_catalog",
+        "sm_billing",
+        "sm_fulfillment",
+        "sm_audit",
+        "sm_analytics"
       ],
       "scope": [
         "relations",
@@ -3964,13 +4073,23 @@
         "001_btree_on_text.sql",
         "safe_001_btree_on_int.sql"
       ],
-      "excluded_fixtures": []
+      "excluded_fixtures": [],
+      "fixture_transactional": {
+        "safe_001_btree_on_int.sql": false
+      }
     },
     {
       "rule_dir": "rule_68_index-blocks-hot-updates",
       "enabled": true,
       "schemas": [
-        "public"
+        "sm_core",
+        "public",
+        "sm_identity",
+        "sm_catalog",
+        "sm_billing",
+        "sm_fulfillment",
+        "sm_audit",
+        "sm_analytics"
       ],
       "scope": [
         "relations",
@@ -3980,13 +4099,23 @@
         "001_index_blocks_hot.sql",
         "safe_001_new_table_no_hot_warning.sql"
       ],
-      "excluded_fixtures": []
+      "excluded_fixtures": [],
+      "fixture_transactional": {
+        "001_index_blocks_hot.sql": false
+      }
     },
     {
       "rule_dir": "rule_69_redundant-index-prefix",
       "enabled": true,
       "schemas": [
-        "public"
+        "sm_core",
+        "public",
+        "sm_identity",
+        "sm_catalog",
+        "sm_billing",
+        "sm_fulfillment",
+        "sm_audit",
+        "sm_analytics"
       ],
       "scope": [
         "relations",
@@ -4002,7 +4131,14 @@
       "rule_dir": "rule_70_pgvector-hnsw-params",
       "enabled": true,
       "schemas": [
-        "public"
+        "sm_core",
+        "public",
+        "sm_identity",
+        "sm_catalog",
+        "sm_billing",
+        "sm_fulfillment",
+        "sm_audit",
+        "sm_analytics"
       ],
       "scope": [
         "relations",
@@ -4026,7 +4162,14 @@
       "rule_dir": "rule_71_require-btree-gist-extension",
       "enabled": true,
       "schemas": [
-        "public"
+        "sm_core",
+        "public",
+        "sm_identity",
+        "sm_catalog",
+        "sm_billing",
+        "sm_fulfillment",
+        "sm_audit",
+        "sm_analytics"
       ],
       "scope": [
         "relations",
@@ -4047,7 +4190,14 @@
       "rule_dir": "rule_72_require-explicit-fk-on-delete",
       "enabled": true,
       "schemas": [
-        "public"
+        "sm_core",
+        "public",
+        "sm_identity",
+        "sm_catalog",
+        "sm_billing",
+        "sm_fulfillment",
+        "sm_audit",
+        "sm_analytics"
       ],
       "scope": [
         "relations",
@@ -4063,7 +4213,14 @@
       "rule_dir": "rule_73_ban-deferrable-fk",
       "enabled": true,
       "schemas": [
-        "public"
+        "sm_core",
+        "public",
+        "sm_identity",
+        "sm_catalog",
+        "sm_billing",
+        "sm_fulfillment",
+        "sm_audit",
+        "sm_analytics"
       ],
       "scope": [
         "relations",
@@ -4079,7 +4236,14 @@
       "rule_dir": "rule_74_rls-default-deny",
       "enabled": true,
       "schemas": [
-        "public"
+        "sm_core",
+        "public",
+        "sm_identity",
+        "sm_catalog",
+        "sm_billing",
+        "sm_fulfillment",
+        "sm_audit",
+        "sm_analytics"
       ],
       "scope": [
         "relations"
@@ -4094,7 +4258,14 @@
       "rule_dir": "rule_75_ban-set-default",
       "enabled": true,
       "schemas": [
-        "public"
+        "sm_core",
+        "public",
+        "sm_identity",
+        "sm_catalog",
+        "sm_billing",
+        "sm_fulfillment",
+        "sm_audit",
+        "sm_analytics"
       ],
       "scope": [
         "relations"
@@ -4109,7 +4280,14 @@
       "rule_dir": "rule_76_ban-add-enum-value",
       "enabled": true,
       "schemas": [
-        "public"
+        "sm_core",
+        "public",
+        "sm_identity",
+        "sm_catalog",
+        "sm_billing",
+        "sm_fulfillment",
+        "sm_audit",
+        "sm_analytics"
       ],
       "scope": [
         "types"
@@ -4124,7 +4302,14 @@
       "rule_dir": "rule_77_create-materialized-view-with-data",
       "enabled": true,
       "schemas": [
-        "public"
+        "sm_core",
+        "public",
+        "sm_identity",
+        "sm_catalog",
+        "sm_billing",
+        "sm_fulfillment",
+        "sm_audit",
+        "sm_analytics"
       ],
       "scope": [
         "relations"
@@ -4139,8 +4324,14 @@
       "rule_dir": "rule_78_alter-view-security-invoker",
       "enabled": true,
       "schemas": [
+        "sm_core",
         "public",
-        "sm_core"
+        "sm_identity",
+        "sm_catalog",
+        "sm_billing",
+        "sm_fulfillment",
+        "sm_audit",
+        "sm_analytics"
       ],
       "scope": [
         "relations"
@@ -4149,13 +4340,24 @@
         "001_alter_view_security_invoker.sql",
         "safe_001_alter_new_view_security_invoker.sql"
       ],
-      "excluded_fixtures": []
+      "excluded_fixtures": [],
+      "fixture_min_pg_version": {
+        "001_alter_view_security_invoker.sql": 150000,
+        "safe_001_alter_new_view_security_invoker.sql": 150000
+      }
     },
     {
       "rule_dir": "rule_79_quadratic-offset-backfill",
       "enabled": true,
       "schemas": [
-        "public"
+        "sm_core",
+        "public",
+        "sm_identity",
+        "sm_catalog",
+        "sm_billing",
+        "sm_fulfillment",
+        "sm_audit",
+        "sm_analytics"
       ],
       "scope": [
         "relations"
@@ -4170,7 +4372,14 @@
       "rule_dir": "rule_80_create-trigger-on-hot-table",
       "enabled": true,
       "schemas": [
-        "public"
+        "sm_core",
+        "public",
+        "sm_identity",
+        "sm_catalog",
+        "sm_billing",
+        "sm_fulfillment",
+        "sm_audit",
+        "sm_analytics"
       ],
       "scope": [
         "relations",
@@ -4187,7 +4396,14 @@
       "rule_dir": "rule_81_require-primary-key",
       "enabled": true,
       "schemas": [
-        "public"
+        "sm_core",
+        "public",
+        "sm_identity",
+        "sm_catalog",
+        "sm_billing",
+        "sm_fulfillment",
+        "sm_audit",
+        "sm_analytics"
       ],
       "scope": [
         "relations"
@@ -4200,29 +4416,47 @@
     },
     {
       "rule_dir": "rule_82_failover-slot-wal-retention",
-      "enabled": true,
+      "enabled": false,
       "schemas": [
-        "public"
+        "sm_core",
+        "public",
+        "sm_identity",
+        "sm_catalog",
+        "sm_billing",
+        "sm_fulfillment",
+        "sm_audit",
+        "sm_analytics"
       ],
       "scope": [
         "relations",
         "subscriptions"
       ],
-      "fixtures": [
-        "001_subscription_failover_true.sql",
-        "safe_001_subscription_failover_false.sql"
-      ],
-      "excluded_fixtures": [],
-      "fixture_min_pg_version": {
-        "001_subscription_failover_true.sql": 170000,
-        "safe_001_subscription_failover_false.sql": 170000
-      }
+      "fixtures": [],
+      "excluded_fixtures": [
+        {
+          "fixture": "001_subscription_failover_true.sql",
+          "reason": "Disconnected subscription failover option is verified offline and in live_catalog_sync.",
+          "kind": "environment_dependency"
+        },
+        {
+          "fixture": "safe_001_subscription_failover_false.sql",
+          "reason": "Disconnected subscription failover option is verified offline and in live_catalog_sync.",
+          "kind": "environment_dependency"
+        }
+      ]
     },
     {
       "rule_dir": "rule_83_implicit-libc-collation",
       "enabled": true,
       "schemas": [
-        "public"
+        "sm_core",
+        "public",
+        "sm_identity",
+        "sm_catalog",
+        "sm_billing",
+        "sm_fulfillment",
+        "sm_audit",
+        "sm_analytics"
       ],
       "scope": [
         "relations"
@@ -4237,7 +4471,14 @@
       "rule_dir": "rule_84_dynamic-execute-concatenation",
       "enabled": true,
       "schemas": [
-        "public"
+        "sm_core",
+        "public",
+        "sm_identity",
+        "sm_catalog",
+        "sm_billing",
+        "sm_fulfillment",
+        "sm_audit",
+        "sm_analytics"
       ],
       "scope": [
         "relations"
@@ -4252,7 +4493,14 @@
       "rule_dir": "rule_85_ban-drop-extension",
       "enabled": true,
       "schemas": [
-        "public"
+        "sm_core",
+        "public",
+        "sm_identity",
+        "sm_catalog",
+        "sm_billing",
+        "sm_fulfillment",
+        "sm_audit",
+        "sm_analytics"
       ],
       "scope": [
         "extensions"
@@ -4267,7 +4515,14 @@
       "rule_dir": "rule_86_ban-alter-extension",
       "enabled": true,
       "schemas": [
-        "public"
+        "sm_core",
+        "public",
+        "sm_identity",
+        "sm_catalog",
+        "sm_billing",
+        "sm_fulfillment",
+        "sm_audit",
+        "sm_analytics"
       ],
       "scope": [
         "extensions"

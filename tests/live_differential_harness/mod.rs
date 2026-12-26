@@ -59,6 +59,8 @@ struct RuleManifest {
     #[serde(default)]
     fixture_min_pg_version: BTreeMap<String, u32>,
     #[serde(default)]
+    fixture_max_pg_version: BTreeMap<String, u32>,
+    #[serde(default)]
     fixture_requires_extensions: BTreeMap<String, Vec<String>>,
     #[serde(default)]
     excluded_fixtures: Vec<FixtureExclusion>,
@@ -696,6 +698,10 @@ fn live_postgres_differential_harness() {
                             .fixture_min_pg_version
                             .get(*fixture)
                             .is_none_or(|minimum| server_version_num >= *minimum)
+                        && rule
+                            .fixture_max_pg_version
+                            .get(*fixture)
+                            .is_none_or(|maximum| server_version_num <= *maximum)
                 })
                 .count()
         })
@@ -720,6 +726,22 @@ fn live_postgres_differential_harness() {
         std::collections::HashMap::new();
 
     for rule in selected_rules() {
+        let dir_rule_id = rule
+            .rule_dir
+            .splitn(3, '_')
+            .nth(2)
+            .unwrap_or(&rule.rule_dir);
+        let opt_in_engine = crate::_internal::rules::registry::find_primary_rule(dir_rule_id)
+            .filter(|desc| !desc.default_enabled)
+            .map(|desc| {
+                let mut cfg = Config::default();
+                cfg.rules.insert(
+                    desc.id.to_string(),
+                    crate::api::config::RuleConfig::new().disabled(false),
+                );
+                SafeMigrateEngine::new(cfg)
+            });
+        let rule_engine = opt_in_engine.as_ref().unwrap_or(&engine);
         verbose(
             verbosity,
             1,
@@ -760,6 +782,10 @@ fn live_postgres_differential_harness() {
                     .fixture_min_pg_version
                     .get(*fixture)
                     .is_none_or(|minimum| server_version_num >= *minimum)
+                && rule
+                    .fixture_max_pg_version
+                    .get(*fixture)
+                    .is_none_or(|maximum| server_version_num <= *maximum)
         }) {
             let transactional = rule
                 .fixture_transactional
@@ -953,7 +979,7 @@ fn live_postgres_differential_harness() {
             ));
 
             let mut simulator_state = AnalysisState::new(baseline_cache);
-            let simulator_violations = match engine.analyze(&sql, &mut simulator_state) {
+            let simulator_violations = match rule_engine.analyze(&sql, &mut simulator_state) {
                 Ok(violations) => violations,
                 Err(parse_errors) => {
                     mismatches.push(Mismatch {
@@ -1692,6 +1718,14 @@ fn validate_manifest(manifest: &DifferentialManifest, path: &Path) {
                 fixture
             );
         }
+        for fixture in rule.fixture_max_pg_version.keys() {
+            assert!(
+                included.contains(fixture),
+                "fixture maximum version references a non-included fixture: {}/{}",
+                rule.rule_dir,
+                fixture
+            );
+        }
 
         for (fixture, setup) in &rule.pending_detach_setup {
             assert!(
@@ -1830,6 +1864,7 @@ fn expected_live_error_must_reference_an_included_fixture() {
         fixture_transactional: BTreeMap::new(),
         fixture_autocommit: BTreeSet::new(),
         fixture_min_pg_version: BTreeMap::new(),
+        fixture_max_pg_version: BTreeMap::new(),
         fixture_requires_extensions: BTreeMap::new(),
         excluded_fixtures: Vec::new(),
         schemas: Vec::new(),
@@ -1861,6 +1896,7 @@ fn expected_live_error_must_reference_a_known_simulator_rule() {
         fixture_transactional: BTreeMap::new(),
         fixture_autocommit: BTreeSet::new(),
         fixture_min_pg_version: BTreeMap::new(),
+        fixture_max_pg_version: BTreeMap::new(),
         fixture_requires_extensions: BTreeMap::new(),
         excluded_fixtures: Vec::new(),
         schemas: Vec::new(),

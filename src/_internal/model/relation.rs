@@ -1075,6 +1075,64 @@ impl RelationState {
     }
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum ColumnAction {
+    Add {
+        name: String,
+        data_type: Option<String>,
+        not_null: bool,
+        default: Option<crate::_internal::analysis::expr_ir::ExprIr>,
+    },
+    Drop {
+        name: String,
+    },
+    Rename {
+        from: String,
+        to: String,
+    },
+    SetNotNull {
+        name: String,
+    },
+    DropNotNull {
+        name: String,
+    },
+    SetType {
+        name: String,
+        data_type: String,
+    },
+    SetDefault {
+        name: String,
+        default: Option<crate::_internal::analysis::expr_ir::ExprIr>,
+    },
+    SetStorage {
+        name: String,
+        mode: String,
+    },
+    SetCompression {
+        name: String,
+        method: Option<String>,
+    },
+    SetStatistics {
+        name: String,
+        target: Option<i32>,
+    },
+    SetOptions {
+        name: String,
+        options: std::collections::BTreeMap<String, String>,
+    },
+    ResetOptions {
+        name: String,
+        names: Vec<String>,
+    },
+}
+
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum RelationOverlay {
+    Present(RelationState),
+    Dropped,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1178,62 +1236,4 @@ mod tests {
 
         assert!(!matrix.targeted_grant_option_revoke_provenance_is_known(&role, &select));
     }
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) enum ColumnAction {
-    Add {
-        name: String,
-        data_type: Option<String>,
-        not_null: bool,
-        default: Option<crate::_internal::analysis::expr_ir::ExprIr>,
-    },
-    Drop {
-        name: String,
-    },
-    Rename {
-        from: String,
-        to: String,
-    },
-    SetNotNull {
-        name: String,
-    },
-    DropNotNull {
-        name: String,
-    },
-    SetType {
-        name: String,
-        data_type: String,
-    },
-    SetDefault {
-        name: String,
-        default: Option<crate::_internal::analysis::expr_ir::ExprIr>,
-    },
-    SetStorage {
-        name: String,
-        mode: String,
-    },
-    SetCompression {
-        name: String,
-        method: Option<String>,
-    },
-    SetStatistics {
-        name: String,
-        target: Option<i32>,
-    },
-    SetOptions {
-        name: String,
-        options: std::collections::BTreeMap<String, String>,
-    },
-    ResetOptions {
-        name: String,
-        names: Vec<String>,
-    },
-}
-
-#[allow(clippy::large_enum_variant)]
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) enum RelationOverlay {
-    Present(RelationState),
-    Dropped,
 }

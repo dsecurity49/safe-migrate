@@ -55,28 +55,6 @@ impl QualifiedName {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::Ident;
-
-    #[test]
-    fn identifiers_follow_postgresql_byte_truncation() {
-        let ascii = "A".repeat(70);
-        assert_eq!(Ident::new(ascii, false).resolve(), "a".repeat(63));
-
-        let quoted = format!("{}suffix", "é".repeat(32));
-        let resolved = Ident::new(quoted, true).resolve();
-        assert_eq!(resolved.len(), 62);
-        assert_eq!(resolved, "é".repeat(31));
-    }
-
-    #[test]
-    fn object_id_requires_explicit_inference_marker_when_deserialized() {
-        let payload = serde_json::json!({"schema": "public", "name": "items"});
-        assert!(serde_json::from_value::<super::ObjectId>(payload).is_err());
-    }
-}
-
 /// ObjectId represents a fully resolved, state-machine tracked database object.
 /// Its schema and name must already use their resolved lookup spelling.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -174,5 +152,27 @@ impl std::fmt::Display for ObjectId {
         } else {
             write!(f, "{}.{}", self.schema, name_display)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Ident;
+
+    #[test]
+    fn identifiers_follow_postgresql_byte_truncation() {
+        let ascii = "A".repeat(70);
+        assert_eq!(Ident::new(ascii, false).resolve(), "a".repeat(63));
+
+        let quoted = format!("{}suffix", "é".repeat(32));
+        let resolved = Ident::new(quoted, true).resolve();
+        assert_eq!(resolved.len(), 62);
+        assert_eq!(resolved, "é".repeat(31));
+    }
+
+    #[test]
+    fn object_id_requires_explicit_inference_marker_when_deserialized() {
+        let payload = serde_json::json!({"schema": "public", "name": "items"});
+        assert!(serde_json::from_value::<super::ObjectId>(payload).is_err());
     }
 }
