@@ -25,6 +25,8 @@ pub(crate) enum ExtractedDoKind {
     Commit { and_chain: bool },
     /// PL/pgSQL `ROLLBACK [AND [NO] CHAIN]`.
     Rollback { and_chain: bool },
+    /// Dynamic `EXECUTE` using unquoted `||` concatenation or `format('%s', ...)`.
+    UnsafeDynamicExecute { detail: String },
 }
 
 pub(crate) struct ExtractedDoItem {
@@ -285,6 +287,15 @@ fn visit_stmt(
                     return;
                 }
             }
+            if let Some(query) = dyn_exec.query()
+                && let Some(detail) = detect_unsafe_dynamic_execute(&query)
+            {
+                out.items.push(ExtractedDoItem {
+                    kind: ExtractedDoKind::UnsafeDynamicExecute { detail },
+                    is_conditional,
+                    source_range: map_range(trimmed_range(dyn_exec.syntax())),
+                });
+            }
             out.has_opaque_plpgsql = true;
         }
         ast::PlpgsqlStmt::PlpgsqlIfStmt(if_stmt) => {
@@ -432,6 +443,133 @@ fn static_string_literal(expr: &ast::PlpgsqlExpr) -> Option<DecodedText> {
         return None;
     }
     lit.decoded_value()
+}
+
+fn format_string_has_percent_s(fmt: &str) -> bool {
+    let bytes = fmt.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            i += 1;
+            if i >= bytes.len() {
+                break;
+            }
+            if bytes[i] == b'%' {
+                i += 1;
+                continue;
+            }
+            while i < bytes.len()
+                && (bytes[i].is_ascii_digit() || matches!(bytes[i], b'$' | b'-' | b'*'))
+            {
+                i += 1;
+            }
+            if i < bytes.len() && bytes[i] == b's' {
+                return true;
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
+fn call_expr_fn_name(call: &ast::CallExpr) -> Option<String> {
+    let lhs = call.expr()?;
+    let raw = lhs.syntax().text().to_string();
+    let trimmed = raw.trim();
+    let base = trimmed.rsplit('.').next().unwrap_or(trimmed).trim();
+    let unquoted = base.trim_matches('"');
+    if unquoted.is_empty() {
+        None
+    } else {
+        Some(unquoted.to_ascii_lowercase())
+    }
+}
+
+fn is_concat_bin_expr(bin: &ast::BinExpr) -> bool {
+    matches!(
+        bin.op(),
+        Some(ast::BinOp::CustomOp(op)) if op.operator_text() == "||"
+    )
+}
+
+fn detect_unsafe_format_call(call: &ast::CallExpr) -> Option<String> {
+    if call_expr_fn_name(call).as_deref() != Some("format") {
+        return None;
+    }
+    let first_arg = call.arg_list()?.args().next()?.expr()?;
+    let ast::Expr::Literal(lit) = first_arg else {
+        return None;
+    };
+    let decoded = lit.decoded_value()?;
+    if format_string_has_percent_s(decoded.text()) {
+        Some(
+            "Dynamic EXECUTE uses format() with unquoted `%s` specifier instead of `%I` or `%L`"
+                .to_string(),
+        )
+    } else {
+        None
+    }
+}
+
+fn expr_is_safe_concat_operand(expr: &ast::Expr) -> bool {
+    match expr {
+        ast::Expr::Literal(_) => true,
+        ast::Expr::ParenExpr(p) => p.expr().is_some_and(|e| expr_is_safe_concat_operand(&e)),
+        ast::Expr::CastExpr(c) => c.expr().is_some_and(|e| expr_is_safe_concat_operand(&e)),
+        ast::Expr::CallExpr(call) => {
+            let Some(name) = call_expr_fn_name(call) else {
+                return false;
+            };
+            match name.as_str() {
+                "quote_ident" | "quote_literal" | "quote_nullable" => true,
+                "format" => detect_unsafe_format_call(call).is_none(),
+                _ => false,
+            }
+        }
+        ast::Expr::BinExpr(bin) if is_concat_bin_expr(bin) => {
+            bin.lhs().is_some_and(|e| expr_is_safe_concat_operand(&e))
+                && bin.rhs().is_some_and(|e| expr_is_safe_concat_operand(&e))
+        }
+        _ => false,
+    }
+}
+
+fn detect_unsafe_expr(expr: &ast::Expr) -> Option<String> {
+    match expr {
+        ast::Expr::ParenExpr(p) => p.expr().and_then(|e| detect_unsafe_expr(&e)),
+        ast::Expr::CastExpr(c) => c.expr().and_then(|e| detect_unsafe_expr(&e)),
+        ast::Expr::BinExpr(bin) if is_concat_bin_expr(bin) => {
+            if !expr_is_safe_concat_operand(expr) {
+                return Some(
+                    "Dynamic EXECUTE builds SQL via `||` string concatenation without quote_ident/quote_literal"
+                        .to_string(),
+                );
+            }
+            None
+        }
+        ast::Expr::CallExpr(call) => {
+            if let Some(detail) = detect_unsafe_format_call(call) {
+                return Some(detail);
+            }
+            if let Some(args) = call.arg_list() {
+                for arg in args.args() {
+                    if let Some(e) = arg.expr()
+                        && let Some(detail) = detect_unsafe_expr(&e)
+                    {
+                        return Some(detail);
+                    }
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+fn detect_unsafe_dynamic_execute(expr: &ast::PlpgsqlExpr) -> Option<String> {
+    let target = expr.target_list()?.targets().next()?;
+    let root = target.expr()?;
+    detect_unsafe_expr(&root)
 }
 
 fn trimmed_range(node: &SyntaxNode) -> TextRange {

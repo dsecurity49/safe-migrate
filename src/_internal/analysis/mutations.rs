@@ -1307,6 +1307,10 @@ pub(crate) enum OpaqueMutation {
     /// routed through `AnalysisState::apply` so transaction abort and savepoint
     /// recovery behave identically to state conflicts.
     SyntaxConflict(String),
+    /// Dynamic PL/pgSQL `EXECUTE` statement using unquoted `||` concatenation or `format('%s', ...)`.
+    DynamicExecuteConcatenation {
+        detail: String,
+    },
 }
 
 /// A single resolved target partition in `ALTER TABLE ... SPLIT PARTITION ... INTO (...)`.

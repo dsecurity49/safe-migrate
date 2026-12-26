@@ -32,7 +32,9 @@ impl Rule for OpaqueDynamicSqlRule {
         if matches!(
             context.mutation(),
             Mutation::Opaque(
-                OpaqueMutation::UnresolvedReference { .. } | OpaqueMutation::SyntaxConflict(_)
+                OpaqueMutation::UnresolvedReference { .. }
+                    | OpaqueMutation::SyntaxConflict(_)
+                    | OpaqueMutation::DynamicExecuteConcatenation { .. }
             )
         ) {
             return Vec::new();
@@ -52,7 +54,9 @@ impl Rule for OpaqueDynamicSqlRule {
             OpaqueMutation::PrepareTransaction => ("PREPARE TRANSACTION", self.recipe()),
             OpaqueMutation::SetTransaction => ("SET TRANSACTION", self.recipe()),
             OpaqueMutation::SetConstraints => ("SET CONSTRAINTS", self.recipe()),
-            OpaqueMutation::UnresolvedReference { .. } | OpaqueMutation::SyntaxConflict(_) => {
+            OpaqueMutation::UnresolvedReference { .. }
+            | OpaqueMutation::SyntaxConflict(_)
+            | OpaqueMutation::DynamicExecuteConcatenation { .. } => {
                 return Vec::new();
             }
         };
@@ -68,6 +72,52 @@ impl Rule for OpaqueDynamicSqlRule {
             tier: self.default_tier(),
             reason: format!("Encountered opaque {}", block_type),
             recipe,
+            dedup_key: None,
+            sql: None,
+        }]
+    }
+}
+
+pub(crate) struct DynamicExecuteConcatenationRule;
+
+impl Rule for DynamicExecuteConcatenationRule {
+    fn id(&self) -> &'static str {
+        "dynamic-execute-concatenation"
+    }
+
+    fn default_tier(&self) -> ViolationTier {
+        ViolationTier::Tier2
+    }
+
+    fn recipe(&self) -> &'static str {
+        "Build dynamic SQL in PL/pgSQL EXECUTE with format('%I' / '%L', ...), quote_ident()/quote_literal(), or parameterized EXECUTE ... USING $1 instead of raw `||` concatenation or `%s`."
+    }
+
+    fn evaluates_when_unresolved(&self, _transition: &TransitionRecord<'_>) -> bool {
+        true
+    }
+
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        matches!(
+            mutation,
+            Mutation::Opaque(OpaqueMutation::DynamicExecuteConcatenation { .. })
+        )
+    }
+
+    fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
+        let Mutation::Opaque(OpaqueMutation::DynamicExecuteConcatenation { detail }) =
+            context.mutation()
+        else {
+            return Vec::new();
+        };
+        vec![Violation {
+            source_range: None,
+            rule_id: self.id(),
+            object_kind: ObjectKind::Opaque,
+            object_name: "EXECUTE".to_string(),
+            tier: self.default_tier(),
+            reason: detail.clone(),
+            recipe: self.recipe(),
             dedup_key: None,
             sql: None,
         }]

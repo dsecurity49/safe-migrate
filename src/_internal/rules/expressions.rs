@@ -364,3 +364,191 @@ impl Rule for BanSetDefaultRule {
         Vec::new()
     }
 }
+
+pub(crate) struct ImplicitLibcCollationRule;
+
+impl ImplicitLibcCollationRule {
+    fn is_safe_non_libc_collation(collation: &str) -> bool {
+        let norm = collation
+            .trim()
+            .rsplit('.')
+            .next()
+            .unwrap_or(collation)
+            .trim()
+            .trim_matches('"')
+            .to_ascii_lowercase();
+        matches!(
+            norm.as_str(),
+            "c" | "posix" | "ucs_basic" | "pg_c_utf8" | "c.utf-8" | "c.utf8"
+        ) || norm.ends_with("-x-icu")
+            || norm.contains("icu")
+    }
+
+    fn is_text_or_char_type(ty: &str) -> bool {
+        let base = ty
+            .trim()
+            .split('(')
+            .next()
+            .unwrap_or(ty)
+            .trim()
+            .rsplit('.')
+            .next()
+            .unwrap_or(ty)
+            .trim()
+            .trim_matches('"')
+            .to_ascii_lowercase();
+        matches!(
+            base.as_str(),
+            "text"
+                | "varchar"
+                | "character varying"
+                | "char"
+                | "bpchar"
+                | "character"
+                | "citext"
+                | "name"
+        )
+    }
+
+    fn partition_by_has_safe_collation(partition_by: &str) -> bool {
+        let lower = partition_by.to_ascii_lowercase();
+        let Some(idx) = lower.find("collate") else {
+            return false;
+        };
+        let rest = partition_by[idx + "collate".len()..].trim_start();
+        let token = rest
+            .split(|c: char| c.is_whitespace() || c == ',' || c == ')')
+            .next()
+            .unwrap_or("");
+        !token.is_empty() && Self::is_safe_non_libc_collation(token)
+    }
+}
+
+impl Rule for ImplicitLibcCollationRule {
+    fn id(&self) -> &'static str {
+        "implicit-libc-collation"
+    }
+
+    fn default_tier(&self) -> ViolationTier {
+        ViolationTier::Tier2
+    }
+
+    fn recipe(&self) -> &'static str {
+        "Specify LOCALE_PROVIDER = icu (or builtin on PostgreSQL 17+) on CREATE DATABASE, and use an explicit ICU or C/POSIX collation on text range-partition keys to avoid silent index and partition corruption across OS glibc upgrades."
+    }
+
+    fn evaluates_when_unresolved(
+        &self,
+        _transition: &crate::_internal::rules::TransitionRecord<'_>,
+    ) -> bool {
+        true
+    }
+
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        match mutation {
+            Mutation::CreateDatabase(_) => true,
+            Mutation::CreateTable(ct) => {
+                ct.persistence
+                    != crate::_internal::analysis::mutations::PersistenceMutation::Temporary
+                    && ct
+                        .partition_strategy
+                        .as_deref()
+                        .is_some_and(|s| s.eq_ignore_ascii_case("RANGE"))
+            }
+            _ => false,
+        }
+    }
+
+    fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
+        if context.result().is_conflict() || context.result().is_noop() {
+            return Vec::new();
+        }
+        match context.mutation() {
+            Mutation::CreateDatabase(cd) => {
+                let provider = cd.options.iter().rev().find_map(|opt| match opt {
+                    crate::_internal::analysis::facts::DatabaseOptionFact::Named(k, val)
+                        if k.eq_ignore_ascii_case("locale_provider") =>
+                    {
+                        Some(val)
+                    }
+                    _ => None,
+                });
+                let uses_non_libc = matches!(
+                    provider,
+                    Some(crate::_internal::analysis::facts::DatabaseOptionValue::Literal(Some(v)))
+                        if !v.trim().eq_ignore_ascii_case("libc")
+                );
+                if uses_non_libc {
+                    return Vec::new();
+                }
+                vec![Violation {
+                    source_range: None,
+                    rule_id: self.id(),
+                    object_kind: ObjectKind::Database,
+                    object_name: cd.name.clone(),
+                    tier: self.default_tier(),
+                    reason: format!(
+                        "CREATE DATABASE {} uses the OS libc locale provider (default or explicit), which risks B-tree index corruption across OS/glibc upgrades",
+                        cd.name
+                    ),
+                    recipe: self.recipe(),
+                    dedup_key: Some(format!("{}_db_{}", self.id(), cd.name)),
+                    sql: None,
+                }]
+            }
+            Mutation::CreateTable(ct) => {
+                if ct.persistence
+                    == crate::_internal::analysis::mutations::PersistenceMutation::Temporary
+                    || !ct
+                        .partition_strategy
+                        .as_deref()
+                        .is_some_and(|s| s.eq_ignore_ascii_case("RANGE"))
+                {
+                    return Vec::new();
+                }
+                if ct
+                    .partition_by
+                    .as_deref()
+                    .is_some_and(Self::partition_by_has_safe_collation)
+                {
+                    return Vec::new();
+                }
+                let mut violations = Vec::new();
+                for (key_col, _) in &ct.partition_keys {
+                    let Some(col) = ct.columns.iter().find(|c| &c.name == key_col) else {
+                        continue;
+                    };
+                    let Some(ty) = col.ty.as_deref() else {
+                        continue;
+                    };
+                    if !Self::is_text_or_char_type(ty) {
+                        continue;
+                    }
+                    if col
+                        .collation
+                        .as_deref()
+                        .is_some_and(Self::is_safe_non_libc_collation)
+                    {
+                        continue;
+                    }
+                    violations.push(Violation {
+                        source_range: None,
+                        rule_id: self.id(),
+                        object_kind: ObjectKind::Table,
+                        object_name: format!("{}.{}", ct.id, col.name),
+                        tier: self.default_tier(),
+                        reason: format!(
+                            "CREATE TABLE {} partitions by RANGE on text column '{}' without an explicit non-libc collation (ICU or C/POSIX), risking partition boundary corruption across OS/glibc upgrades",
+                            ct.id, col.name
+                        ),
+                        recipe: self.recipe(),
+                        dedup_key: Some(format!("{}_part_{}_{}", self.id(), ct.id, col.name)),
+                        sql: None,
+                    });
+                }
+                violations
+            }
+            _ => Vec::new(),
+        }
+    }
+}

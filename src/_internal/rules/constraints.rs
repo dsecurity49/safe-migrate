@@ -1750,3 +1750,104 @@ impl Rule for BanDeferrableFkRule {
         }
     }
 }
+
+pub(crate) struct RequirePrimaryKeyRule;
+
+impl Rule for RequirePrimaryKeyRule {
+    fn id(&self) -> &'static str {
+        "require-primary-key"
+    }
+
+    fn default_tier(&self) -> ViolationTier {
+        ViolationTier::Tier2
+    }
+
+    fn recipe(&self) -> &'static str {
+        "Add a PRIMARY KEY constraint to every permanent table so logical replication, row-level updates, and foreign-key references have a stable row identity."
+    }
+
+    fn evaluates_when_unresolved(
+        &self,
+        _transition: &crate::_internal::rules::TransitionRecord<'_>,
+    ) -> bool {
+        true
+    }
+
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        matches!(
+            mutation,
+            Mutation::CreateTable(ct)
+                if ct.persistence
+                    != crate::_internal::analysis::mutations::PersistenceMutation::Temporary
+                    && !ct.as_select
+        )
+    }
+
+    fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
+        if context.result().is_conflict() || context.result().is_noop() {
+            return Vec::new();
+        }
+        let Mutation::CreateTable(ct) = context.mutation() else {
+            return Vec::new();
+        };
+        if ct.persistence == crate::_internal::analysis::mutations::PersistenceMutation::Temporary
+            || ct.as_select
+        {
+            return Vec::new();
+        }
+        let has_inline_pk = ct.columns.iter().any(|c| c.is_primary_key)
+            || ct.table_constraints.iter().any(|c| {
+                matches!(
+                    c,
+                    crate::_internal::analysis::facts::TableConstraintFact::PrimaryKey { .. }
+                )
+            });
+        if has_inline_pk {
+            return Vec::new();
+        }
+        let state = context.state();
+        let has_model_pk = state.local.constraints.iter().any(|((tid, _), c)| {
+            tid == &ct.id
+                && c.kind == crate::_internal::model::constraint::ConstraintKind::PrimaryKey
+        });
+        if has_model_pk {
+            return Vec::new();
+        }
+        if let Some(parent_id) = &ct.partition_of {
+            let parent_known = match state.local.relations.get(parent_id) {
+                Some(crate::_internal::model::relation::RelationOverlay::Present(_)) => true,
+                Some(crate::_internal::model::relation::RelationOverlay::Dropped) => false,
+                None => context.pre_state().relations.contains_key(parent_id),
+            };
+            let parent_has_pk =
+                state.local.constraints.iter().any(|((tid, _), c)| {
+                    tid == parent_id
+                        && c.kind == crate::_internal::model::constraint::ConstraintKind::PrimaryKey
+                }) || context.pre_state().constraints.iter().any(|((tid, _), c)| {
+                    tid == parent_id
+                        && c.kind == crate::_internal::model::constraint::ConstraintKind::PrimaryKey
+                });
+            if !parent_known || parent_has_pk {
+                return Vec::new();
+            }
+        }
+        if ct
+            .like_sources
+            .iter()
+            .any(|ls| ls.properties.constraints || ls.properties.indexes)
+        {
+            return Vec::new();
+        }
+        vec![Violation {
+            source_range: None,
+            rule_id: self.id(),
+            object_kind: ObjectKind::Table,
+            object_name: ct.id.to_string(),
+            tier: self.default_tier(),
+            reason: format!("CREATE TABLE {} does not define a PRIMARY KEY", ct.id),
+            recipe: self.recipe(),
+            dedup_key: Some(format!("{}_{}", self.id(), ct.id)),
+            sql: None,
+        }]
+    }
+}

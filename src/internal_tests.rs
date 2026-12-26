@@ -104,3 +104,6 @@ mod test_isolation;
 mod timeout_settings;
 #[path = "../tests/transaction_lifecycle.rs"]
 mod transaction_lifecycle;
+
+#[path = "../tests/pk_txn_collation_dynamic_extension_rules.rs"]
+mod pk_txn_collation_dynamic_extension_rules;

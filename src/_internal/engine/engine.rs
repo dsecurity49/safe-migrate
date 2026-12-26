@@ -1037,6 +1037,13 @@ impl SafeMigrateEngine {
                                     stmt_muts.push(m);
                                 }
                             }
+                            super::do_block::ExtractedDoKind::UnsafeDynamicExecute { detail } => {
+                                stmt_muts.push(Mutation::Opaque(
+                                    crate::_internal::analysis::mutations::OpaqueMutation::DynamicExecuteConcatenation {
+                                        detail,
+                                    },
+                                ));
+                            }
                             super::do_block::ExtractedDoKind::Stmt(inner_stmt) => {
                                 // In PL/pgSQL, `SELECT ... INTO var` assigns to a local variable
                                 // rather than creating a table; only inspect it for pg_sleep calls.

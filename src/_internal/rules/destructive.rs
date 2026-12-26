@@ -2413,3 +2413,106 @@ impl Rule for DropGeneratedExpressionRule {
         }]
     }
 }
+
+pub(crate) struct BanDropExtensionRule;
+
+impl Rule for BanDropExtensionRule {
+    fn id(&self) -> &'static str {
+        "ban-drop-extension"
+    }
+
+    fn default_tier(&self) -> ViolationTier {
+        ViolationTier::Tier2
+    }
+
+    fn recipe(&self) -> &'static str {
+        "Coordinate DROP EXTENSION outside routine migrations; removing an extension drops all extension-owned types, operators, and functions and can break dependent objects."
+    }
+
+    fn evaluates_when_unresolved(
+        &self,
+        _transition: &crate::_internal::rules::TransitionRecord<'_>,
+    ) -> bool {
+        true
+    }
+
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        matches!(mutation, Mutation::DropExtension(_))
+    }
+
+    fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
+        if context.result().is_conflict() || context.result().is_noop() {
+            return Vec::new();
+        }
+        let Mutation::DropExtension(d) = context.mutation() else {
+            return Vec::new();
+        };
+        d.names
+            .iter()
+            .map(|name| Violation {
+                source_range: None,
+                rule_id: self.id(),
+                object_kind: ObjectKind::Extension,
+                object_name: name.clone(),
+                tier: self.default_tier(),
+                reason: format!(
+                    "DROP EXTENSION {} removes all extension-owned objects and can break dependent queries or applications",
+                    name
+                ),
+                recipe: self.recipe(),
+                dedup_key: Some(format!("{}_{}", self.id(), name)),
+                sql: None,
+            })
+            .collect()
+    }
+}
+
+pub(crate) struct BanAlterExtensionRule;
+
+impl Rule for BanAlterExtensionRule {
+    fn id(&self) -> &'static str {
+        "ban-alter-extension"
+    }
+
+    fn default_tier(&self) -> ViolationTier {
+        ViolationTier::Tier2
+    }
+
+    fn recipe(&self) -> &'static str {
+        "Coordinate ALTER EXTENSION (UPDATE, SET SCHEMA, ADD/DROP member) with DBA/ops review so shared database-wide extension upgrades do not surprise running applications."
+    }
+
+    fn evaluates_when_unresolved(
+        &self,
+        _transition: &crate::_internal::rules::TransitionRecord<'_>,
+    ) -> bool {
+        true
+    }
+
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        matches!(mutation, Mutation::AlterExtension(_))
+    }
+
+    fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
+        if context.result().is_conflict() {
+            return Vec::new();
+        }
+        let Mutation::AlterExtension(a) = context.mutation() else {
+            return Vec::new();
+        };
+        vec![Violation {
+            source_range: None,
+            rule_id: self.id(),
+            object_kind: ObjectKind::Extension,
+            object_name: a.name.clone(),
+            tier: self.default_tier(),
+            reason: format!(
+                "ALTER EXTENSION {} modifies a shared database extension and should be coordinated across deployments",
+                a.name
+            ),
+            recipe: self.recipe(),
+            dedup_key: Some(format!("{}_{}", self.id(), a.name)),
+            sql: None,
+        }]
+    }
+}

@@ -4182,6 +4182,101 @@
         "safe_001_create_trigger_on_new_table.sql"
       ],
       "excluded_fixtures": []
+    },
+    {
+      "rule_dir": "rule_81_require-primary-key",
+      "enabled": true,
+      "schemas": [
+        "public"
+      ],
+      "scope": [
+        "relations"
+      ],
+      "fixtures": [
+        "001_table_without_pk.sql",
+        "safe_001_table_with_pk.sql"
+      ],
+      "excluded_fixtures": []
+    },
+    {
+      "rule_dir": "rule_82_failover-slot-wal-retention",
+      "enabled": true,
+      "schemas": [
+        "public"
+      ],
+      "scope": [
+        "relations",
+        "subscriptions"
+      ],
+      "fixtures": [
+        "001_subscription_failover_true.sql",
+        "safe_001_subscription_failover_false.sql"
+      ],
+      "excluded_fixtures": [],
+      "fixture_min_pg_version": {
+        "001_subscription_failover_true.sql": 170000,
+        "safe_001_subscription_failover_false.sql": 170000
+      }
+    },
+    {
+      "rule_dir": "rule_83_implicit-libc-collation",
+      "enabled": true,
+      "schemas": [
+        "public"
+      ],
+      "scope": [
+        "relations"
+      ],
+      "fixtures": [
+        "001_range_partition_text_implicit_collation.sql",
+        "safe_001_range_partition_text_c_collation.sql"
+      ],
+      "excluded_fixtures": []
+    },
+    {
+      "rule_dir": "rule_84_dynamic-execute-concatenation",
+      "enabled": true,
+      "schemas": [
+        "public"
+      ],
+      "scope": [
+        "relations"
+      ],
+      "fixtures": [
+        "001_dynamic_execute_concat.sql",
+        "safe_001_dynamic_execute_format_ident.sql"
+      ],
+      "excluded_fixtures": []
+    },
+    {
+      "rule_dir": "rule_85_ban-drop-extension",
+      "enabled": true,
+      "schemas": [
+        "public"
+      ],
+      "scope": [
+        "extensions"
+      ],
+      "fixtures": [
+        "001_drop_extension.sql",
+        "safe_001_create_extension_only.sql"
+      ],
+      "excluded_fixtures": []
+    },
+    {
+      "rule_dir": "rule_86_ban-alter-extension",
+      "enabled": true,
+      "schemas": [
+        "public"
+      ],
+      "scope": [
+        "extensions"
+      ],
+      "fixtures": [
+        "001_alter_extension.sql",
+        "safe_001_create_extension_only.sql"
+      ],
+      "excluded_fixtures": []
     }
   ]
 }

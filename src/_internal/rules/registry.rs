@@ -5,12 +5,12 @@ use crate::_internal::rules::Rule;
 use crate::_internal::rules::conflict::ConflictRule;
 use crate::_internal::rules::constraints::{
     BanDeferrableFkRule, BlockingConstraintRule, FkRestrictSqlstateChangeRule, MissingFkIndexRule,
-    NullsNotDistinctNullableRule, RequireExplicitFkOnDeleteRule,
+    NullsNotDistinctNullableRule, RequireExplicitFkOnDeleteRule, RequirePrimaryKeyRule,
 };
 use crate::_internal::rules::destructive::{
-    CascadingDropRule, CreateTableAsSelectRule, DropDatabaseRule, DropGeneratedExpressionRule,
-    DropSchemaCascadeRule, GeneralCascadeRule, ReversibilityRule, SizeAwareAddColumnRule,
-    TypeChangeRewriteRule,
+    BanAlterExtensionRule, BanDropExtensionRule, CascadingDropRule, CreateTableAsSelectRule,
+    DropDatabaseRule, DropGeneratedExpressionRule, DropSchemaCascadeRule, GeneralCascadeRule,
+    ReversibilityRule, SizeAwareAddColumnRule, TypeChangeRewriteRule,
 };
 use crate::_internal::rules::dml::{
     CascadingDeleteBlastRadiusRule, DmlAfterAccessExclusiveLockRule, QuadraticOffsetBackfillRule,
@@ -18,7 +18,7 @@ use crate::_internal::rules::dml::{
 };
 use crate::_internal::rules::drift::DriftDetectionRule;
 use crate::_internal::rules::expressions::{
-    BanSetDefaultRule, VolatileCheckConstraintRule, VolatileDefaultRule,
+    BanSetDefaultRule, ImplicitLibcCollationRule, VolatileCheckConstraintRule, VolatileDefaultRule,
 };
 use crate::_internal::rules::functions::{BrokenComputeRule, FunctionVolatilityRule};
 use crate::_internal::rules::idempotency::IdempotencyRule;
@@ -31,15 +31,15 @@ use crate::_internal::rules::indexes::{
 use crate::_internal::rules::locks::{
     CompoundAlterMixedLocksRule, LockRiskRule, UnmergedTableRewriteRule,
 };
-use crate::_internal::rules::opaque::OpaqueDynamicSqlRule;
+use crate::_internal::rules::opaque::{DynamicExecuteConcatenationRule, OpaqueDynamicSqlRule};
 use crate::_internal::rules::partitions::{PartitionLockRule, PartitionStrategyMismatchRule};
 use crate::_internal::rules::policies::{RestrictivePolicyRule, RlsDefaultDenyRule};
 use crate::_internal::rules::replication::{
     BanReplicaIdentityDowngradeRule, ConcurrentSubscriptionInTransactionRule,
-    PublicationMissingReplicaIdentityRule, PublicationRowFilterEvictionRule,
-    ReplicaIdentityColumnMismatchRule, ReplicatedTableBreakingDdlRule,
-    SubscriptionUncoordinatedTeardownRule, UnboundedReplicaIdentityFullRule,
-    UnreplicatedSequenceWarningRule,
+    FailoverSlotWalRetentionRule, PublicationMissingReplicaIdentityRule,
+    PublicationRowFilterEvictionRule, ReplicaIdentityColumnMismatchRule,
+    ReplicatedTableBreakingDdlRule, SubscriptionUncoordinatedTeardownRule,
+    UnboundedReplicaIdentityFullRule, UnreplicatedSequenceWarningRule,
 };
 use crate::_internal::rules::security::{OverbroadGrantRule, SecurityDefinerWithoutSearchPathRule};
 use crate::_internal::rules::timeouts::{
@@ -669,6 +669,48 @@ pub(crate) static PRIMARY_RULES: &[RuleDescriptor] = &[
         "availability",
         CreateTriggerOnHotTableRule,
         WITH_ROW_THRESHOLDS
+    ),
+    opt_in_descriptor!(
+        "require-primary-key",
+        "Require PRIMARY KEY on permanent tables",
+        "Flags CREATE TABLE statements without an explicit or inherited PRIMARY KEY.",
+        "schema design",
+        RequirePrimaryKeyRule
+    ),
+    opt_in_descriptor!(
+        "failover-slot-wal-retention",
+        "Failover slot WAL retention risk",
+        "Flags enabling failover = true on logical replication subscriptions that retain primary WAL for lagging standbys.",
+        "replication",
+        FailoverSlotWalRetentionRule
+    ),
+    opt_in_descriptor!(
+        "implicit-libc-collation",
+        "Implicit OS libc collation risk",
+        "Flags CREATE DATABASE using libc locale provider and RANGE partitioning on text columns without explicit ICU or C/POSIX collation.",
+        "compatibility",
+        ImplicitLibcCollationRule
+    ),
+    opt_in_descriptor!(
+        "dynamic-execute-concatenation",
+        "Unsafe dynamic EXECUTE SQL concatenation",
+        "Flags PL/pgSQL EXECUTE statements using unquoted || concatenation or format('%s', ...).",
+        "security",
+        DynamicExecuteConcatenationRule
+    ),
+    opt_in_descriptor!(
+        "ban-drop-extension",
+        "Ban DROP EXTENSION",
+        "Flags DROP EXTENSION statements that remove shared database-wide extension objects.",
+        "compatibility",
+        BanDropExtensionRule
+    ),
+    opt_in_descriptor!(
+        "ban-alter-extension",
+        "Ban ALTER EXTENSION",
+        "Flags ALTER EXTENSION statements that modify shared database-wide extension objects.",
+        "compatibility",
+        BanAlterExtensionRule
     ),
     descriptor!(
         "chain-conflict",

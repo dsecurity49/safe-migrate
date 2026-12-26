@@ -39,9 +39,28 @@ impl Rule for ConcurrentInsideTransactionRule {
             Mutation::Reindex {
                 concurrently: true, ..
             }
+            | Mutation::Reindex {
+                target:
+                    Some(
+                        ReindexTargetMutation::Database(_)
+                        | ReindexTargetMutation::Schema(_)
+                        | ReindexTargetMutation::System(_),
+                    ),
+                ..
+            }
             | Mutation::Repack {
                 concurrently: true, ..
-            } => true,
+            }
+            | Mutation::CreateDatabase(_)
+            | Mutation::DropDatabase(_)
+            | Mutation::CreateTablespace(_)
+            | Mutation::DropTablespace(_)
+            | Mutation::AlterSystem(_)
+            | Mutation::Vacuum { .. } => true,
+            Mutation::AlterDatabase(ad) => matches!(
+                ad.action,
+                crate::_internal::analysis::facts::AlterDatabaseAction::TablespaceChange { .. }
+            ),
             Mutation::AlterTable(alter) => matches!(
                 alter.action,
                 crate::_internal::analysis::mutations::AlterTableActionMutation::DetachPartition {
@@ -173,6 +192,155 @@ impl Rule for ConcurrentInsideTransactionRule {
                             sql: None,
                         });
                     }
+                }
+                Mutation::Reindex {
+                    target:
+                        Some(
+                            target_ref @ (ReindexTargetMutation::Database(_)
+                            | ReindexTargetMutation::Schema(_)
+                            | ReindexTargetMutation::System(_)),
+                        ),
+                    concurrently: false,
+                } => {
+                    let target_name = target_ref.object_name();
+                    let (form, object_kind) = match target_ref {
+                        ReindexTargetMutation::Database(_) => ("REINDEX DATABASE", ObjectKind::Database),
+                        ReindexTargetMutation::Schema(_) => ("REINDEX SCHEMA", ObjectKind::Schema),
+                        ReindexTargetMutation::System(_) => ("REINDEX SYSTEM", ObjectKind::Database),
+                        _ => unreachable!(),
+                    };
+                    violations.push(Violation {
+                        source_range: None,
+                        rule_id: self.id(),
+                        object_kind,
+                        object_name: target_name.clone(),
+                        tier: self.default_tier(),
+                        reason: format!(
+                            "{form} on {target_name} cannot run inside a transaction block (SQLSTATE 25001)"
+                        ),
+                        recipe: "Move REINDEX DATABASE, REINDEX SCHEMA, and REINDEX SYSTEM outside of explicit transaction blocks.",
+                        dedup_key: Some(format!("{}_{}_{}", self.id(), form, target_name)),
+                        sql: None,
+                    });
+                }
+                Mutation::CreateDatabase(cd) => {
+                    violations.push(Violation {
+                        source_range: None,
+                        rule_id: self.id(),
+                        object_kind: ObjectKind::Database,
+                        object_name: cd.name.clone(),
+                        tier: self.default_tier(),
+                        reason: format!(
+                            "CREATE DATABASE {} cannot run inside a transaction block (SQLSTATE 25001)",
+                            cd.name
+                        ),
+                        recipe: "Move CREATE DATABASE outside of explicit transaction blocks.",
+                        dedup_key: Some(format!("{}_create_db_{}", self.id(), cd.name)),
+                        sql: None,
+                    });
+                }
+                Mutation::DropDatabase(dd) => {
+                    violations.push(Violation {
+                        source_range: None,
+                        rule_id: self.id(),
+                        object_kind: ObjectKind::Database,
+                        object_name: dd.id.name.clone(),
+                        tier: self.default_tier(),
+                        reason: format!(
+                            "DROP DATABASE {} cannot run inside a transaction block (SQLSTATE 25001)",
+                            dd.id.name
+                        ),
+                        recipe: "Move DROP DATABASE outside of explicit transaction blocks.",
+                        dedup_key: Some(format!("{}_drop_db_{}", self.id(), dd.id.name)),
+                        sql: None,
+                    });
+                }
+                Mutation::AlterDatabase(ad)
+                    if matches!(
+                        ad.action,
+                        crate::_internal::analysis::facts::AlterDatabaseAction::TablespaceChange { .. }
+                    ) =>
+                {
+                    violations.push(Violation {
+                        source_range: None,
+                        rule_id: self.id(),
+                        object_kind: ObjectKind::Database,
+                        object_name: ad.id.name.clone(),
+                        tier: self.default_tier(),
+                        reason: format!(
+                            "ALTER DATABASE {} SET TABLESPACE cannot run inside a transaction block (SQLSTATE 25001)",
+                            ad.id.name
+                        ),
+                        recipe: "Move ALTER DATABASE ... SET TABLESPACE outside of explicit transaction blocks.",
+                        dedup_key: Some(format!("{}_alter_db_ts_{}", self.id(), ad.id.name)),
+                        sql: None,
+                    });
+                }
+                Mutation::CreateTablespace(ct) => {
+                    violations.push(Violation {
+                        source_range: None,
+                        rule_id: self.id(),
+                        object_kind: ObjectKind::Database,
+                        object_name: ct.name.clone(),
+                        tier: self.default_tier(),
+                        reason: format!(
+                            "CREATE TABLESPACE {} cannot run inside a transaction block (SQLSTATE 25001)",
+                            ct.name
+                        ),
+                        recipe: "Move CREATE TABLESPACE outside of explicit transaction blocks.",
+                        dedup_key: Some(format!("{}_create_ts_{}", self.id(), ct.name)),
+                        sql: None,
+                    });
+                }
+                Mutation::DropTablespace(dt) => {
+                    violations.push(Violation {
+                        source_range: None,
+                        rule_id: self.id(),
+                        object_kind: ObjectKind::Database,
+                        object_name: dt.name.clone(),
+                        tier: self.default_tier(),
+                        reason: format!(
+                            "DROP TABLESPACE {} cannot run inside a transaction block (SQLSTATE 25001)",
+                            dt.name
+                        ),
+                        recipe: "Move DROP TABLESPACE outside of explicit transaction blocks.",
+                        dedup_key: Some(format!("{}_drop_ts_{}", self.id(), dt.name)),
+                        sql: None,
+                    });
+                }
+                Mutation::AlterSystem(_) => {
+                    violations.push(Violation {
+                        source_range: None,
+                        rule_id: self.id(),
+                        object_kind: ObjectKind::Database,
+                        object_name: "postgresql.auto.conf".to_string(),
+                        tier: self.default_tier(),
+                        reason: "ALTER SYSTEM cannot run inside a transaction block (SQLSTATE 25001)"
+                            .to_string(),
+                        recipe: "Move ALTER SYSTEM outside of explicit transaction blocks.",
+                        dedup_key: Some(format!("{}_alter_system", self.id())),
+                        sql: None,
+                    });
+                }
+                Mutation::Vacuum { table_id, is_full, .. } => {
+                    let obj = table_id
+                        .as_ref()
+                        .map(|id| id.to_string())
+                        .unwrap_or_else(|| "<all tables>".to_string());
+                    let label = if *is_full { "VACUUM FULL" } else { "VACUUM" };
+                    violations.push(Violation {
+                        source_range: None,
+                        rule_id: self.id(),
+                        object_kind: ObjectKind::Table,
+                        object_name: obj.clone(),
+                        tier: self.default_tier(),
+                        reason: format!(
+                            "{label} on {obj} cannot run inside a transaction block (SQLSTATE 25001)"
+                        ),
+                        recipe: "Move VACUUM outside of explicit transaction blocks.",
+                        dedup_key: Some(format!("{}_vacuum_{}", self.id(), obj)),
+                        sql: None,
+                    });
                 }
                 _ => {}
             }

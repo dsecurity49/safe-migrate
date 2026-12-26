@@ -673,19 +673,41 @@ fn e2e_unreplicated_sequence_warning_pg17_vs_pg19() {
             "{v17:?}"
         );
 
-    let mut pg19_cache = cache;
-    pg19_cache.pg_version_num = Some(190_000);
-    let mut s_pg19 = AnalysisState::new(pg19_cache);
-    let v19 = engine
+    let mut pg19_no_seq_cache = cache.clone();
+    pg19_no_seq_cache.pg_version_num = Some(190_000);
+    let mut s_pg19_no_seq = AnalysisState::new(pg19_no_seq_cache);
+    let v19_no_seq = engine
         .analyze(
             "ALTER TABLE public.invoices ADD COLUMN seq_no bigserial;",
-            &mut s_pg19,
+            &mut s_pg19_no_seq,
         )
         .unwrap();
     assert!(
-        !v19.iter()
+        v19_no_seq
+            .iter()
             .any(|v| v.rule_id == "unreplicated-sequence-warning"),
-        "PG 19+ replicates sequences, should not warn: {v19:?}"
+        "PG 19+ publication without FOR ALL SEQUENCES must still warn: {v19_no_seq:?}"
+    );
+
+    let mut pg19_all_seq_cache = cache;
+    pg19_all_seq_cache.pg_version_num = Some(190_000);
+    pg19_all_seq_cache
+        .publications
+        .get_mut("pub_inv")
+        .unwrap()
+        .all_sequences = true;
+    let mut s_pg19_all_seq = AnalysisState::new(pg19_all_seq_cache);
+    let v19_all_seq = engine
+        .analyze(
+            "ALTER TABLE public.invoices ADD COLUMN seq_no bigserial;",
+            &mut s_pg19_all_seq,
+        )
+        .unwrap();
+    assert!(
+        !v19_all_seq
+            .iter()
+            .any(|v| v.rule_id == "unreplicated-sequence-warning"),
+        "PG 19+ publication with FOR ALL SEQUENCES replicates sequences and should not warn: {v19_all_seq:?}"
     );
 }
 

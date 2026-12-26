@@ -350,6 +350,15 @@ impl AnalysisState {
     ) -> MutationResult {
         if matches!(
             alter_database.action,
+            crate::_internal::analysis::facts::AlterDatabaseAction::TablespaceChange { .. }
+        ) && self.in_transaction()
+        {
+            return MutationResult::conflict(
+                "ALTER DATABASE SET TABLESPACE cannot run inside a transaction block".to_string(),
+            );
+        }
+        if matches!(
+            alter_database.action,
             crate::_internal::analysis::facts::AlterDatabaseAction::RefreshCollationVersion
         ) && let Some(version) = self.pg_version().num()
             && version < 150_000
