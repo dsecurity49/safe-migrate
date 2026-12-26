@@ -409,27 +409,17 @@ impl PrivilegeMatrix {
                     self.grant_option_grantors.remove(&key);
                     if let Some(options) = self.grant_options.get_mut(role) {
                         options.remove(privilege);
+                        if options.is_empty() {
+                            self.grant_options.remove(role);
+                        }
                     }
                 }
             } else if let Some(options) = self.grant_options.get_mut(role) {
                 options.remove(privilege);
+                if options.is_empty() {
+                    self.grant_options.remove(role);
+                }
             }
-        }
-        // Grant-option provenance is part of the same invariant as the
-        // option set.  Clearing only `grant_options` leaves stale sources
-        // that targeted revoke/cascade logic could later mistake for a live
-        // delegation.
-        let keys: Vec<_> = self
-            .grant_option_grantors
-            .keys()
-            .filter(|(grantee, privilege)| {
-                grantee == role
-                    && (privileges.contains(&Privilege::All) || privileges.contains(privilege))
-            })
-            .cloned()
-            .collect();
-        for key in keys {
-            self.grant_option_grantors.remove(&key);
         }
     }
 }
@@ -1075,6 +1065,64 @@ impl RelationState {
     }
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum ColumnAction {
+    Add {
+        name: String,
+        data_type: Option<String>,
+        not_null: bool,
+        default: Option<crate::_internal::analysis::expr_ir::ExprIr>,
+    },
+    Drop {
+        name: String,
+    },
+    Rename {
+        from: String,
+        to: String,
+    },
+    SetNotNull {
+        name: String,
+    },
+    DropNotNull {
+        name: String,
+    },
+    SetType {
+        name: String,
+        data_type: String,
+    },
+    SetDefault {
+        name: String,
+        default: Option<crate::_internal::analysis::expr_ir::ExprIr>,
+    },
+    SetStorage {
+        name: String,
+        mode: String,
+    },
+    SetCompression {
+        name: String,
+        method: Option<String>,
+    },
+    SetStatistics {
+        name: String,
+        target: Option<i32>,
+    },
+    SetOptions {
+        name: String,
+        options: std::collections::BTreeMap<String, String>,
+    },
+    ResetOptions {
+        name: String,
+        names: Vec<String>,
+    },
+}
+
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum RelationOverlay {
+    Present(RelationState),
+    Dropped,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1178,62 +1226,31 @@ mod tests {
 
         assert!(!matrix.targeted_grant_option_revoke_provenance_is_known(&role, &select));
     }
-}
 
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) enum ColumnAction {
-    Add {
-        name: String,
-        data_type: Option<String>,
-        not_null: bool,
-        default: Option<crate::_internal::analysis::expr_ir::ExprIr>,
-    },
-    Drop {
-        name: String,
-    },
-    Rename {
-        from: String,
-        to: String,
-    },
-    SetNotNull {
-        name: String,
-    },
-    DropNotNull {
-        name: String,
-    },
-    SetType {
-        name: String,
-        data_type: String,
-    },
-    SetDefault {
-        name: String,
-        default: Option<crate::_internal::analysis::expr_ir::ExprIr>,
-    },
-    SetStorage {
-        name: String,
-        mode: String,
-    },
-    SetCompression {
-        name: String,
-        method: Option<String>,
-    },
-    SetStatistics {
-        name: String,
-        target: Option<i32>,
-    },
-    SetOptions {
-        name: String,
-        options: std::collections::BTreeMap<String, String>,
-    },
-    ResetOptions {
-        name: String,
-        names: Vec<String>,
-    },
-}
+    #[test]
+    fn targeted_grant_option_revoke_preserves_other_grantors() {
+        let role = ObjectId::new("", "reader");
+        let grantor_a = ObjectId::new("", "alice");
+        let grantor_b = ObjectId::new("", "bob");
+        let select: HashSet<_> = [Privilege::Select].into_iter().collect();
+        let mut matrix = PrivilegeMatrix::default();
+        matrix.grant_from(role.clone(), select.clone(), Some(grantor_a.clone()), true);
+        matrix.grant_from(role.clone(), select.clone(), Some(grantor_b.clone()), true);
 
-#[allow(clippy::large_enum_variant)]
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) enum RelationOverlay {
-    Present(RelationState),
-    Dropped,
+        matrix.revoke_grant_option_from(&role, &select, Some(&grantor_a));
+
+        assert!(matrix.has_grant_option(&role, Privilege::Select));
+        let remaining = matrix
+            .grant_option_grantors
+            .get(&(role.clone(), Privilege::Select))
+            .expect("second grantor provenance must survive");
+        assert!(!remaining.contains(&grantor_a));
+        assert!(remaining.contains(&grantor_b));
+
+        matrix.revoke_grant_option_from(&role, &select, Some(&grantor_b));
+
+        assert!(!matrix.has_grant_option(&role, Privilege::Select));
+        assert!(!matrix.grant_options.contains_key(&role));
+        assert!(matrix.grant_option_grantors.is_empty());
+    }
 }

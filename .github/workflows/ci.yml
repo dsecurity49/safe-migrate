@@ -48,8 +48,10 @@ jobs:
           set -eu
           for script in scripts/* scripts/lib/* live_tests/*.sh install.sh; do
             [ -f "$script" ] || continue
-            case "$script" in *.py) continue ;; esac
-            bash -n "$script"
+            case "$script" in
+              *.py) python3 -m py_compile "$script" ;;
+              *) bash -n "$script" ;;
+            esac
           done
 
       - name: Verify installer contract
@@ -60,6 +62,9 @@ jobs:
 
       - name: Verify distribution packaging
         run: bash scripts/test-dist-packaging
+
+      - name: Check core library without default features (locked)
+        run: cargo check --no-default-features --locked
 
       - name: Build (locked)
         run: cargo build --locked --verbose
@@ -88,7 +93,7 @@ jobs:
           cargo audit
 
   msrv:
-    name: Rust 1.99 MSRV
+    name: Rust 1.100 MSRV
     runs-on: ubuntu-latest
     timeout-minutes: 20
 
@@ -98,10 +103,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install Rust 1.99
+      - name: Install Rust 1.100
         uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable 2026-09-03
         with:
-          toolchain: 1.99.0
+          toolchain: 1.100.0
 
       - name: Cache dependencies
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -134,7 +139,7 @@ jobs:
         run: cargo build --locked
 
       - name: Exercise CLI runtime
-        run: cargo test --locked --lib internal_tests::cli_tests::test_cli_help -- --exact
+        run: cargo test --locked --lib internal_tests::cli_tests
 
   live-differential:
     name: PostgreSQL ${{ matrix.postgres }} differential harness
@@ -154,6 +159,8 @@ jobs:
             image: postgres:17@sha256:67f41722b7a8cbdb868a44a4995c846eddfdc2973bccb291ce937dce88ad5675
           - postgres: "18"
             image: postgres:18@sha256:4ef4dbc939d61acea57712655ddb4b4ab27419c913f94cca0cd57cb3ea3c2280
+          - postgres: "19"
+            image: postgres:19@sha256:a3b48114862b375a73475637947e96ac529f8833eb805f85e9b3c7257e5f03e8
     services:
       postgres:
         image: ${{ matrix.image }}
@@ -200,8 +207,10 @@ jobs:
 
       - name: Enable logical replication on publisher
         shell: bash
+        env:
+          PUBLISHER_ID: ${{ job.services.publisher.id }}
         run: |
-          publisher_id='${{ job.services.publisher.id }}'
+          publisher_id="$PUBLISHER_ID"
           docker exec "$publisher_id" psql -U safe_migrate -d safe_migrate \
             -v ON_ERROR_STOP=1 -c "ALTER SYSTEM SET wal_level = 'logical'"
           docker restart "$publisher_id"
@@ -293,9 +302,11 @@ jobs:
 
       - name: Compare simulator state with PostgreSQL
         shell: bash
+        env:
+          POSTGRES_VERSION: ${{ matrix.postgres }}
         run: |
           set -o pipefail
-          scripts/live-differential -vv 2>&1 | tee "live-differential-postgres-${{ matrix.postgres }}.log"
+          scripts/live-differential -vv 2>&1 | tee "live-differential-postgres-${POSTGRES_VERSION}.log"
 
       - name: Upload differential log
         if: always()
@@ -374,7 +385,7 @@ jobs:
         run: |
           test "$SYNC_STATUS" = "refreshed"
           test "$BASELINE_SOURCE" = "synced"
-          test "$CACHE_PATH" = "$HOME/.cache/safe-migrate-action/baselines/action-smoke/baseline-v14.cache"
+          test "$CACHE_PATH" = "$HOME/.cache/safe-migrate-action/baselines/action-smoke/baseline-v15.cache"
           test -z "$JSON_REPORT"
           rm -f -- "$CACHE_PATH"
 

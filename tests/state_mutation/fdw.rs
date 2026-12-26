@@ -426,6 +426,7 @@ fn fdw_transaction_and_savepoint_rollback_restores_state() {
             owner: Some("postgres".to_string()),
             handler: None,
             validator: None,
+            connection_handler: None,
         },
     );
     cache.foreign_servers.as_mut().unwrap().insert(
@@ -495,6 +496,7 @@ fn synced_fdw_handler_and_validator_drop_enforces_dependency() {
             owner: Some("postgres".to_string()),
             handler: Some(handler_id),
             validator: Some(validator_id),
+            connection_handler: None,
         },
     );
 

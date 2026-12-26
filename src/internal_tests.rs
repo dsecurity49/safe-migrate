@@ -62,16 +62,22 @@ mod live_lock_modes;
 mod live_parity_oracle;
 #[path = "../tests/lock_predictions.rs"]
 mod lock_predictions;
+#[path = "../tests/locks_rewrites_and_multi_table_ddl.rs"]
+mod locks_rewrites_and_multi_table_ddl;
 #[path = "../tests/metamorphic_invariants.rs"]
 mod metamorphic_invariants;
 #[cfg(feature = "cache-io")]
 #[path = "../tests/offline_fixture_runner.rs"]
 mod offline_fixture_runner;
+#[path = "../tests/opt_in_indexes_constraints_timeouts.rs"]
+mod opt_in_indexes_constraints_timeouts;
 #[cfg(feature = "cache-io")]
 #[path = "../tests/performance_scenarios.rs"]
 mod performance_scenarios_file;
 #[path = "../tests/pg18_constraints_and_replication.rs"]
 mod pg18_constraints_and_replication;
+#[path = "../tests/pg19_features.rs"]
+mod pg19_features;
 #[path = "../tests/replication_dml_and_transaction_rules.rs"]
 mod replication_dml_and_transaction_rules;
 #[path = "../tests/resolver_namespaces.rs"]
@@ -80,6 +86,8 @@ mod resolver_namespaces;
 mod reversibility;
 #[path = "../tests/rls_defaults_and_type_rewrite_rules.rs"]
 mod rls_defaults_and_type_rewrite_rules;
+#[path = "../tests/rls_schema_enum_view_dml_rules.rs"]
+mod rls_schema_enum_view_dml_rules;
 #[path = "../tests/rule_evaluation/mod.rs"]
 mod rule_evaluation;
 #[path = "../tests/schema_sequence_state.rs"]
@@ -96,3 +104,6 @@ mod test_isolation;
 mod timeout_settings;
 #[path = "../tests/transaction_lifecycle.rs"]
 mod transaction_lifecycle;
+
+#[path = "../tests/pk_txn_collation_dynamic_extension_rules.rs"]
+mod pk_txn_collation_dynamic_extension_rules;

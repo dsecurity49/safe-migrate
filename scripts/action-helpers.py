@@ -20,7 +20,7 @@ import zipfile
 SHA40_RE = re.compile(r"^[0-9a-f]{40}$")
 MAX_ARTIFACT_BYTES = 64 * 1024 * 1024  # 64 MiB uncompressed/download cap
 EXPECTED_REPO_ID = "1258583294"  # dsecurity49/safe-migrate
-EXPECTED_CACHE_FILENAME = "baseline-v14.cache"
+EXPECTED_CACHE_FILENAME = "baseline-v15.cache"
 GITHUB_API_VERSION = "2026-03-10"
 MAX_ARTIFACT_PAGES = 5
 LINK_NEXT_RE = re.compile(r'<([^>]+)>\s*;\s*rel="next"')
@@ -374,7 +374,7 @@ class _StripAuthRedirectHandler(urllib.request.HTTPRedirectHandler):
 
 
 def extract_bounded_baseline_zip(zip_bytes: bytes, dest_path: str) -> None:
-    """Validate and extract baseline-v14.cache from a GitHub Actions artifact zip."""
+    """Validate and extract baseline-v15.cache from a GitHub Actions artifact zip."""
     with zipfile.ZipFile(io.BytesIO(zip_bytes)) as archive:
         entries = archive.infolist()
         if len(entries) != 1:
@@ -506,8 +506,6 @@ def cmd_restore_artifact(argv: list) -> int:
                 continue
             candidates.append(artifact)
 
-        if candidates:
-            break
         match = LINK_NEXT_RE.search(link_header)
         if not match:
             break

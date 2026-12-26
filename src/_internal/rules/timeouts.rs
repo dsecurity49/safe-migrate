@@ -176,3 +176,142 @@ impl Rule for RequireStatementTimeoutRule {
         }]
     }
 }
+
+pub(crate) struct RequireIdleInTransactionTimeoutRule;
+
+impl RequireIdleInTransactionTimeoutRule {
+    fn subject(context: &RuleContext<'_>) -> (ObjectKind, String) {
+        match context.mutation() {
+            Mutation::CheckTimeouts {
+                subject: Some(subject),
+                ..
+            } => subject.clone(),
+            _ => (ObjectKind::Unknown, "unknown statement".to_string()),
+        }
+    }
+}
+
+impl Rule for RequireIdleInTransactionTimeoutRule {
+    fn id(&self) -> &'static str {
+        "require-idle-in-transaction-timeout"
+    }
+
+    fn default_tier(&self) -> ViolationTier {
+        ViolationTier::Tier2
+    }
+
+    fn recipe(&self) -> &'static str {
+        "Set a positive idle_in_transaction_session_timeout before running migrations so an abandoned transaction cannot hold DDL locks indefinitely."
+    }
+
+    fn evaluates_when_unresolved(
+        &self,
+        transition: &crate::_internal::rules::TransitionRecord<'_>,
+    ) -> bool {
+        self.is_relevant_to(transition.mutation())
+    }
+
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        matches!(mutation, Mutation::CheckTimeouts { .. })
+    }
+
+    fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
+        if !matches!(context.mutation(), Mutation::CheckTimeouts { .. })
+            || (context.result() != &MutationResult::Applied && !context.result().is_unresolved())
+        {
+            return Vec::new();
+        }
+        let reason = match context
+            .state()
+            .effective_idle_in_transaction_session_timeout()
+        {
+            None => "No idle_in_transaction_session_timeout is set in this migration.".to_string(),
+            Some(0) => "idle_in_transaction_session_timeout is disabled (0).".to_string(),
+            Some(_) => return Vec::new(),
+        };
+        let subject = Self::subject(context);
+        vec![Violation {
+            source_range: None,
+            rule_id: self.id(),
+            object_kind: subject.0,
+            object_name: subject.1,
+            tier: self.default_tier(),
+            reason,
+            recipe: self.recipe(),
+            dedup_key: Some(self.id().to_string()),
+            sql: None,
+        }]
+    }
+}
+
+pub(crate) struct RequireTransactionTimeoutRule;
+
+impl RequireTransactionTimeoutRule {
+    fn subject(context: &RuleContext<'_>) -> (ObjectKind, String) {
+        match context.mutation() {
+            Mutation::CheckTimeouts {
+                subject: Some(subject),
+                ..
+            } => subject.clone(),
+            _ => (ObjectKind::Unknown, "unknown statement".to_string()),
+        }
+    }
+}
+
+impl Rule for RequireTransactionTimeoutRule {
+    fn id(&self) -> &'static str {
+        "require-transaction-timeout"
+    }
+
+    fn default_tier(&self) -> ViolationTier {
+        ViolationTier::Tier2
+    }
+
+    fn recipe(&self) -> &'static str {
+        "On PostgreSQL 17+, set a positive transaction_timeout before running migrations to cap total transaction duration."
+    }
+
+    fn evaluates_when_unresolved(
+        &self,
+        transition: &crate::_internal::rules::TransitionRecord<'_>,
+    ) -> bool {
+        self.is_relevant_to(transition.mutation())
+    }
+
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        matches!(mutation, Mutation::CheckTimeouts { .. })
+    }
+
+    fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
+        if !matches!(context.mutation(), Mutation::CheckTimeouts { .. })
+            || (context.result() != &MutationResult::Applied && !context.result().is_unresolved())
+        {
+            return Vec::new();
+        }
+        if context
+            .state()
+            .pg_version()
+            .num()
+            .is_some_and(|v| v < 170_000)
+        {
+            return Vec::new();
+        }
+        let reason = match context.state().effective_transaction_timeout() {
+            None => "No transaction_timeout is set in this migration (PostgreSQL 17+).".to_string(),
+            Some(0) => "transaction_timeout is disabled (0).".to_string(),
+            Some(_) => return Vec::new(),
+        };
+        let subject = Self::subject(context);
+        vec![Violation {
+            source_range: None,
+            rule_id: self.id(),
+            object_kind: subject.0,
+            object_name: subject.1,
+            tier: self.default_tier(),
+            reason,
+            recipe: self.recipe(),
+            dedup_key: Some(self.id().to_string()),
+            sql: None,
+        }]
+    }
+}

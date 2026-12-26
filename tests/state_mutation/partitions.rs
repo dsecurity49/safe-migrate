@@ -1691,9 +1691,9 @@ fn attach_partition_adopts_an_equivalent_foreign_key_and_suffixes_collisions() {
 fn merge_partitions_validates_range_contiguity_list_union_hash_rejection_and_lifecycle() {
     let engine = setup_engine();
 
-    // PG 14-18 reject MERGE PARTITIONS with a syntax error (reverted from PG 17 before GA)
+    // PG 14-19 reject MERGE PARTITIONS with a syntax error (reverted before PG 19 GA)
     let mut pg18_cache = synced_cache();
-    pg18_cache.pg_version_num = Some(180_000);
+    pg18_cache.pg_version_num = Some(190_000);
     let mut pg18_state = AnalysisState::new(pg18_cache);
     engine
         .analyze(
@@ -1712,13 +1712,13 @@ fn merge_partitions_validates_range_contiguity_list_union_hash_rejection_and_lif
     assert!(
         err18
             .iter()
-            .any(|e| e.contains("not supported in PostgreSQL 14-18")),
+            .any(|e| e.contains("not supported in PostgreSQL 14-19")),
         "unexpected PG 18 error: {err18:#?}"
     );
 
     // PG 19+ RANGE contiguity, lifecycle, and ROLLBACK
     let mut cache = synced_cache();
-    cache.pg_version_num = Some(190_000);
+    cache.pg_version_num = Some(200_000);
     let mut state = AnalysisState::new(cache);
     engine
         .analyze(
@@ -1841,7 +1841,7 @@ fn merge_partitions_validates_range_contiguity_list_union_hash_rejection_and_lif
 fn split_partition_validates_bound_containment_non_overlap_and_lifecycle() {
     let engine = setup_engine();
     let mut cache = synced_cache();
-    cache.pg_version_num = Some(190_000);
+    cache.pg_version_num = Some(200_000);
     let mut state = AnalysisState::new(cache);
 
     engine
@@ -2055,7 +2055,7 @@ fn range_partition_text_key_with_c_collation_does_not_use_numeric_order() {
 fn merge_and_split_partition_inheritance_row_estimates_schema_and_namespace_checks() {
     let engine = setup_engine();
     let mut cache = synced_cache();
-    cache.pg_version_num = Some(190_000);
+    cache.pg_version_num = Some(200_000);
     let mut state = AnalysisState::new(cache);
     engine
         .analyze(
@@ -2205,7 +2205,7 @@ fn merge_and_split_partition_inheritance_row_estimates_schema_and_namespace_chec
 fn partition_bounds_qualified_numeric_unknown_adjacency_and_split_coverage() {
     let engine = setup_engine();
     let mut cache = synced_cache();
-    cache.pg_version_num = Some(190_000);
+    cache.pg_version_num = Some(200_000);
     let mut state = AnalysisState::new(cache);
 
     // pg_catalog.int4 uses numeric bound ordering

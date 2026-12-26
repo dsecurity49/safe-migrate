@@ -263,6 +263,31 @@ impl AstVisitor {
                                                 if matches!(ou.ref_action(), Some(ast::RefAction::Cascade(_)))
                                         )
                                     });
+                                    let has_explicit_on_delete =
+                                        rc.referential_actions().any(|a| {
+                                            matches!(a, ast::ReferentialAction::OnDeleteAction(_))
+                                        });
+                                    let on_delete_restrict = rc.referential_actions().any(|a| {
+                                        matches!(
+                                            a,
+                                            ast::ReferentialAction::OnDeleteAction(od)
+                                                if matches!(od.ref_action(), Some(ast::RefAction::Restrict(_)))
+                                        )
+                                    });
+                                    let on_update_restrict = rc.referential_actions().any(|a| {
+                                        matches!(
+                                            a,
+                                            ast::ReferentialAction::OnUpdateAction(ou)
+                                                if matches!(ou.ref_action(), Some(ast::RefAction::Restrict(_)))
+                                        )
+                                    });
+                                    let is_deferrable = rc.constraint_options().any(|option| {
+                                        matches!(
+                                            option,
+                                            ast::ConstraintOption::DeferrableConstraintOption(_)
+                                                | ast::ConstraintOption::InitiallyDeferredConstraintOption(_)
+                                        )
+                                    });
                                     inline_constraints.push(AlterTableActionFact::AddForeignKey {
                                         constraint_name,
                                         references,
@@ -273,6 +298,10 @@ impl AstVisitor {
                                         has_enforced_clause,
                                         on_delete_cascade,
                                         on_update_cascade,
+                                        has_explicit_on_delete,
+                                        on_delete_restrict,
+                                        on_update_restrict,
+                                        is_deferrable,
                                         unsupported_period_action: None,
                                     });
                                 }
@@ -311,14 +340,15 @@ impl AstVisitor {
                                         continue;
                                     };
                                     let definition = expr_node.syntax().text().to_string();
+                                    let expr =
+                                        crate::_internal::analysis::expr_visitor::ExprVisitor::convert(expr_node);
                                     let (columns, columns_complete) =
-                                        Self::expr_columns_with_completeness(
-                                            crate::_internal::analysis::expr_visitor::ExprVisitor::convert(expr_node),
-                                        );
+                                        Self::expr_columns_with_completeness(expr.clone());
                                     inline_constraints.push(
                                         AlterTableActionFact::AddCheckConstraint {
                                             constraint_name,
                                             definition,
+                                            expr: Some(expr),
                                             columns,
                                             columns_complete,
                                             not_valid,
@@ -703,17 +733,10 @@ impl AstVisitor {
                     }
                 }
                 AlterTableAction::OfType(of_type) => {
-                    let type_name = of_type.ty().and_then(|ty| match ty {
-                        ast::Type::PathType(path_type)
-                            if path_type.arg_list().is_none()
-                                && path_type.setof_token().is_none() =>
-                        {
-                            path_type
-                                .path_ref()
-                                .and_then(|path| Self::path_ref_to_qualified_name(&path))
-                        }
-                        _ => None,
-                    });
+                    let type_name = of_type
+                        .type_name_ref()
+                        .and_then(|name| name.path_ref())
+                        .and_then(|path| Self::path_ref_to_qualified_name(&path));
                     if let Some(type_name) = type_name {
                         actions.push(AlterTableActionFact::OfType { type_name });
                     } else {
@@ -1220,6 +1243,30 @@ impl AstVisitor {
                             if matches!(ou.ref_action(), Some(ast::RefAction::Cascade(_)))
                     )
                 });
+                let has_explicit_on_delete = fkc
+                    .referential_actions()
+                    .any(|a| matches!(a, ast::ReferentialAction::OnDeleteAction(_)));
+                let on_delete_restrict = fkc.referential_actions().any(|a| {
+                    matches!(
+                        a,
+                        ast::ReferentialAction::OnDeleteAction(od)
+                            if matches!(od.ref_action(), Some(ast::RefAction::Restrict(_)))
+                    )
+                });
+                let on_update_restrict = fkc.referential_actions().any(|a| {
+                    matches!(
+                        a,
+                        ast::ReferentialAction::OnUpdateAction(ou)
+                            if matches!(ou.ref_action(), Some(ast::RefAction::Restrict(_)))
+                    )
+                });
+                let is_deferrable = fkc.constraint_options().any(|option| {
+                    matches!(
+                        option,
+                        ast::ConstraintOption::DeferrableConstraintOption(_)
+                            | ast::ConstraintOption::InitiallyDeferredConstraintOption(_)
+                    )
+                });
                 let unsupported_period_action = Self::foreign_key_unsupported_period_action(&fkc);
                 Some(AlterTableActionFact::AddForeignKey {
                     constraint_name,
@@ -1231,6 +1278,10 @@ impl AstVisitor {
                     has_enforced_clause,
                     on_delete_cascade,
                     on_update_cascade,
+                    has_explicit_on_delete,
+                    on_delete_restrict,
+                    on_update_restrict,
+                    is_deferrable,
                     unsupported_period_action,
                 })
             }
@@ -1271,14 +1322,17 @@ impl AstVisitor {
                             .and_then(|cn| cn.ident_token())
                             .map(|t| Self::resolve_identifier_token(t.text()))
                     });
-                let (columns, columns_complete) = cc
+                let expr = cc
                     .expr()
-                    .map(crate::_internal::analysis::expr_visitor::ExprVisitor::convert)
+                    .map(crate::_internal::analysis::expr_visitor::ExprVisitor::convert);
+                let (columns, columns_complete) = expr
+                    .clone()
                     .map(Self::expr_columns_with_completeness)
                     .unwrap_or((Vec::new(), false));
                 Some(AlterTableActionFact::AddCheckConstraint {
                     constraint_name,
                     definition: cc.expr()?.syntax().text().to_string(),
+                    expr,
                     columns,
                     columns_complete,
                     not_valid,
@@ -1412,10 +1466,22 @@ impl AstVisitor {
                         columns_complete = false;
                         Vec::new()
                     });
+                let using_method = exclusion
+                    .syntax()
+                    .children()
+                    .find_map(ast::UsingMethod::cast)
+                    .and_then(|um| um.access_method_ref())
+                    .and_then(|nr| nr.ident_token())
+                    .map(|t| Self::resolve_identifier_token(t.text()));
+                let not_enforced = exclusion
+                    .constraint_options()
+                    .any(|option| matches!(option, ast::ConstraintOption::NotEnforced(_)));
                 Some(AlterTableActionFact::AddExcludeConstraint {
                     constraint_name,
+                    using_method,
                     columns,
                     columns_complete,
+                    not_enforced,
                 })
             }
             _ => None,

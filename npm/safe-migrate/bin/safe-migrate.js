@@ -61,7 +61,14 @@ function candidatePackages(platform, arch, libc) {
 function resolveBinaryPath() {
   const override = process.env.SAFE_MIGRATE_BINARY_PATH;
   if (override && override.trim().length > 0) {
-    return override.trim();
+    const resolved = override.trim();
+    if (!fs.existsSync(resolved)) {
+      process.stderr.write(
+        `safe-migrate: SAFE_MIGRATE_BINARY_PATH does not exist: ${resolved}\n`
+      );
+      process.exit(1);
+    }
+    return resolved;
   }
 
   const platform = process.platform;

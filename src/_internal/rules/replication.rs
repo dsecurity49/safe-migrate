@@ -3024,7 +3024,7 @@ pub(crate) struct UnreplicatedSequenceWarningRule;
 
 impl UnreplicatedSequenceWarningRule {
     const ID: &'static str = "unreplicated-sequence-warning";
-    const RECIPE: &'static str = "PostgreSQL (< 19) does not replicate sequence state over logical replication. Plan explicit `setval()` / sequence synchronization during cutover.";
+    const RECIPE: &'static str = "PostgreSQL logical replication does not synchronize sequence state unless PostgreSQL 19+ FOR ALL SEQUENCES is configured. Plan explicit `setval()` / sequence synchronization during cutover (or add FOR ALL SEQUENCES on PG 19+).";
 
     fn table_has_owned_sequence(pre: &PreState, table_id: &ObjectId) -> bool {
         let Some(rel) = pre.relations.get(table_id) else {
@@ -3094,6 +3094,17 @@ impl UnreplicatedSequenceWarningRule {
         tables.sort_by(|a, b| a.cmp_identity(b));
         tables.dedup();
         tables
+    }
+
+    fn has_unreplicated_seq_publication(
+        state: &AnalysisState,
+        pre: &PreState,
+        table_id: &ObjectId,
+    ) -> bool {
+        let is_pg19_plus = state.pg_version().conservative_num() >= 190_000;
+        table_publications(state, pre, table_id)
+            .into_iter()
+            .any(|pub_state| !(is_pg19_plus && pub_state.all_sequences))
     }
 
     fn emit_for_tables(pub_name: &str, pre: &PreState, tables: Vec<ObjectId>) -> Vec<Violation> {
@@ -3177,9 +3188,7 @@ impl Rule for UnreplicatedSequenceWarningRule {
             return Vec::new();
         }
         let state = context.state();
-        if state.pg_version().conservative_num() >= 190_000 {
-            return Vec::new();
-        }
+        let is_pg19_plus = state.pg_version().conservative_num() >= 190_000;
         let pre = context.pre_state();
         match context.mutation() {
             Mutation::CreateTable(ct) => {
@@ -3213,7 +3222,7 @@ impl Rule for UnreplicatedSequenceWarningRule {
                     return Vec::new();
                 }
                 let check_tid = ct.partition_of.as_ref().unwrap_or(&ct.id);
-                if table_publications(state, pre, check_tid).is_empty() {
+                if !Self::has_unreplicated_seq_publication(state, pre, check_tid) {
                     return Vec::new();
                 }
                 seq_cols
@@ -3238,7 +3247,7 @@ impl Rule for UnreplicatedSequenceWarningRule {
                 let Some((ref tid, ref col_name)) = cs.owned_by else {
                     return Vec::new();
                 };
-                if table_publications(state, pre, tid).is_empty() {
+                if !Self::has_unreplicated_seq_publication(state, pre, tid) {
                     return Vec::new();
                 }
                 vec![Violation {
@@ -3266,7 +3275,7 @@ impl Rule for UnreplicatedSequenceWarningRule {
                 let Some((tid, col_name)) = owned else {
                     return Vec::new();
                 };
-                if table_publications(state, pre, tid).is_empty() {
+                if !Self::has_unreplicated_seq_publication(state, pre, tid) {
                     return Vec::new();
                 }
                 vec![Violation {
@@ -3317,7 +3326,7 @@ impl Rule for UnreplicatedSequenceWarningRule {
                     AlterTableActionMutation::AddIdentity { column, .. } => column.as_str(),
                     _ => return Vec::new(),
                 };
-                if table_publications(state, pre, &alter.id).is_empty() {
+                if !Self::has_unreplicated_seq_publication(state, pre, &alter.id) {
                     return Vec::new();
                 }
                 vec![Violation {
@@ -3336,10 +3345,26 @@ impl Rule for UnreplicatedSequenceWarningRule {
                 }]
             }
             Mutation::CreatePublication(p) => {
+                if is_pg19_plus && p.all_sequences {
+                    return Vec::new();
+                }
                 let tables = Self::collect_scope_tables(state, pre, &p.scope);
                 Self::emit_for_tables(&p.name, pre, tables)
             }
             Mutation::AlterPublication(p) => {
+                let pub_replicates_sequences = is_pg19_plus
+                    && match state.local.publications.get(&p.name) {
+                        Some(
+                            crate::_internal::model::replication::PublicationOverlay::Present(ps),
+                        ) => ps.all_sequences,
+                        _ => pre
+                            .publications
+                            .get(&p.name)
+                            .is_some_and(|ps| ps.all_sequences),
+                    };
+                if pub_replicates_sequences {
+                    return Vec::new();
+                }
                 let tables = match &p.action {
                     AlterPublicationActionFact::AddObjects(objs) => Self::collect_scope_tables(
                         state,
@@ -3355,5 +3380,90 @@ impl Rule for UnreplicatedSequenceWarningRule {
             }
             _ => Vec::new(),
         }
+    }
+}
+
+// ============================================================================
+// 10. failover-slot-wal-retention (opt-in)
+// ============================================================================
+pub(crate) struct FailoverSlotWalRetentionRule;
+
+impl FailoverSlotWalRetentionRule {
+    fn enables_failover(params: &[crate::_internal::analysis::facts::AttributeFact]) -> bool {
+        params.iter().rev().find_map(|p| {
+            if !p.key().eq_ignore_ascii_case("failover") {
+                return None;
+            }
+            match p.value.as_deref() {
+                None => Some(true),
+                Some(v) => Some(matches!(
+                    v.trim().to_ascii_lowercase().as_str(),
+                    "true" | "t" | "1" | "on" | "yes"
+                )),
+            }
+        }) == Some(true)
+    }
+}
+
+impl Rule for FailoverSlotWalRetentionRule {
+    fn id(&self) -> &'static str {
+        "failover-slot-wal-retention"
+    }
+
+    fn default_tier(&self) -> ViolationTier {
+        ViolationTier::Tier2
+    }
+
+    fn recipe(&self) -> &'static str {
+        "Ensure max_slot_wal_keep_size and synchronized_standby_slots are configured before enabling failover = true on a logical replication subscription so lagging standbys cannot exhaust primary WAL disk."
+    }
+
+    fn evaluates_when_unresolved(&self, _transition: &TransitionRecord<'_>) -> bool {
+        true
+    }
+
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        matches!(
+            mutation,
+            Mutation::CreateSubscription(_) | Mutation::AlterSubscription(_)
+        )
+    }
+
+    fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
+        if context.result().is_conflict() || context.result().is_noop() {
+            return Vec::new();
+        }
+        let (sub_name, params) = match context.mutation() {
+            Mutation::CreateSubscription(cs) => {
+                let Some(params) = cs.params.as_deref() else {
+                    return Vec::new();
+                };
+                (cs.name.as_deref().unwrap_or("<subscription>"), params)
+            }
+            Mutation::AlterSubscription(asub) => {
+                let Some(params) = asub.action.params() else {
+                    return Vec::new();
+                };
+                (asub.name.as_str(), params)
+            }
+            _ => return Vec::new(),
+        };
+        if !Self::enables_failover(params) {
+            return Vec::new();
+        }
+        vec![Violation {
+            source_range: None,
+            rule_id: self.id(),
+            object_kind: ObjectKind::Subscription,
+            object_name: sub_name.to_string(),
+            tier: self.default_tier(),
+            reason: format!(
+                "Enabling failover = true on subscription '{}' retains primary WAL until synchronized standby failover slots advance, risking disk exhaustion if a standby falls behind",
+                sub_name
+            ),
+            recipe: self.recipe(),
+            dedup_key: Some(format!("{}_{}", self.id(), sub_name)),
+            sql: None,
+        }]
     }
 }

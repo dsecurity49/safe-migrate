@@ -3,7 +3,7 @@ name = "safe-migrate"
 version = "0.17.1"
 edition = "2024"
 autotests = false
-rust-version = "1.99"
+rust-version = "1.100"
 description = "Check PostgreSQL migrations against a synchronized database baseline"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/dsecurity49/safe-migrate"
@@ -36,10 +36,10 @@ sync = [
 cache-io = ["dep:zstd", "dep:chacha20poly1305"]
 
 [dependencies]
-squawk-syntax = "=2.72.0"
-squawk-lexer  = "=2.72.0"
-squawk-linter = "=2.72.0"
-squawk-rowan  = "=2.72.0"
+squawk-syntax = "=2.75.0"
+squawk-lexer  = "=2.75.0"
+squawk-linter = "=2.75.0"
+squawk-rowan  = "=2.75.0"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 toml = "1.2"

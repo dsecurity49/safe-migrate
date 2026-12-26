@@ -276,6 +276,17 @@ pub(crate) enum Mutation {
         only_database_stats: bool,
         invalid_option: Option<String>,
     },
+    Repack {
+        table_id: Option<ObjectId>,
+        concurrently: bool,
+        using_index: Option<ObjectId>,
+        invalid_option: Option<String>,
+    },
+    Wait,
+    ValidateGuc {
+        name: String,
+        value: Option<String>,
+    },
     Dml(DmlMutation),
     CreateLanguage(crate::_internal::analysis::facts::CreateLanguageFact),
     AlterLanguage(crate::_internal::analysis::facts::AlterLanguageFact),
@@ -860,6 +871,10 @@ pub(crate) struct FkMutation {
     pub to_columns: Vec<String>,
     pub on_delete_cascade: bool,
     pub on_update_cascade: bool,
+    pub has_explicit_on_delete: bool,
+    pub on_delete_restrict: bool,
+    pub on_update_restrict: bool,
+    pub is_deferrable: bool,
     pub unsupported_period_action: Option<String>,
     pub not_enforced: bool,
     pub has_enforced_clause: bool,
@@ -902,6 +917,7 @@ pub(crate) struct ViewColumn {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct CreateIndex {
     pub id: ObjectId,
+    pub explicit_name: bool,
     pub table: ObjectId,
     pub if_not_exists: bool,
     pub concurrently: bool,
@@ -1100,6 +1116,7 @@ pub(crate) struct DropRoutineMutation {
 pub(crate) struct CreatePublicationMutation {
     pub name: String,
     pub scope: crate::_internal::analysis::facts::PublicationScope,
+    pub all_sequences: bool,
     pub params: Vec<crate::_internal::analysis::facts::AttributeFact>,
 }
 
@@ -1290,6 +1307,10 @@ pub(crate) enum OpaqueMutation {
     /// routed through `AnalysisState::apply` so transaction abort and savepoint
     /// recovery behave identically to state conflicts.
     SyntaxConflict(String),
+    /// Dynamic PL/pgSQL `EXECUTE` statement using unquoted `||` concatenation or `format('%s', ...)`.
+    DynamicExecuteConcatenation {
+        detail: String,
+    },
 }
 
 /// A single resolved target partition in `ALTER TABLE ... SPLIT PARTITION ... INTO (...)`.
@@ -1333,6 +1354,10 @@ pub(crate) enum AlterTableActionMutation {
         has_enforced_clause: bool,
         on_delete_cascade: bool,
         on_update_cascade: bool,
+        has_explicit_on_delete: bool,
+        on_delete_restrict: bool,
+        on_update_restrict: bool,
+        is_deferrable: bool,
         unsupported_period_action: Option<String>,
         inline_with_add_column: bool,
     },
@@ -1353,6 +1378,7 @@ pub(crate) enum AlterTableActionMutation {
     AddCheckConstraint {
         constraint_name: Option<String>,
         definition: String,
+        expr: Option<ExprIr>,
         columns: Vec<String>,
         columns_complete: bool,
         not_valid: bool,
@@ -1379,8 +1405,10 @@ pub(crate) enum AlterTableActionMutation {
     },
     AddExcludeConstraint {
         constraint_name: Option<String>,
+        using_method: Option<String>,
         columns: Vec<String>,
         columns_complete: bool,
+        not_enforced: bool,
     },
     SetNotNull {
         column: String,
@@ -1664,6 +1692,7 @@ pub(crate) struct DmlMutation {
     pub referenced_columns: Vec<DmlReferencedColumnMutation>,
     pub has_returning: bool,
     pub has_merge_not_matched_by_source: bool,
+    pub has_nonzero_offset: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1674,8 +1703,12 @@ pub(crate) struct CopyMutation {
     pub has_where: bool,
     pub is_query: bool,
     pub freeze: bool,
+    pub format: Option<String>,
     pub on_error: Option<String>,
     pub reject_limit: Option<String>,
+    pub header: Option<String>,
+    pub force_array: bool,
+    pub where_system_columns: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1694,6 +1727,8 @@ pub(crate) struct ExplainMutation {
 pub(crate) struct PrepareMutation {
     pub name: String,
     pub body: Vec<Mutation>,
+    pub query_relations: Vec<ObjectId>,
+    pub query_columns: Vec<RoutineRelationDependency>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1756,9 +1791,10 @@ impl Mutation {
                 ReindexTargetMutation::Table(id) => (ObjectKind::Table, id.to_string()),
                 ReindexTargetMutation::Index(id) => (ObjectKind::Index, id.to_string()),
             }),
-            Mutation::Vacuum { table_id, .. } => table_id
+            Mutation::Vacuum { table_id, .. } | Mutation::Repack { table_id, .. } => table_id
                 .as_ref()
                 .map(|id| (ObjectKind::Table, id.to_string())),
+            Mutation::Wait | Mutation::ValidateGuc { .. } => None,
             Mutation::Cluster(c) => c
                 .table
                 .as_ref()

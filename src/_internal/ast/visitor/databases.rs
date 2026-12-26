@@ -8,55 +8,88 @@ impl AstVisitor {
     pub(super) fn extract_db_option(
         opt: squawk_syntax::ast::DatabaseOption,
     ) -> crate::_internal::analysis::facts::DatabaseOptionFact {
-        let value_for = |default: bool, literal: Option<ast::Literal>| {
+        let value_for = |default: bool, expr: Option<ast::Expr>, fallback: Option<String>| {
             if default {
                 crate::_internal::analysis::facts::DatabaseOptionValue::Default
             } else {
-                crate::_internal::analysis::facts::DatabaseOptionValue::Literal(literal.and_then(
-                    |literal| {
-                        if literal.is_string() {
+                let extracted = expr
+                    .and_then(|expr| match expr {
+                        ast::Expr::Literal(literal) if literal.is_string() => {
                             literal.decoded_value().map(|text| text.into_text())
-                        } else {
-                            Some(literal.syntax().text().to_string())
                         }
-                    },
-                ))
+                        other => Some(other.syntax().text().to_string()),
+                    })
+                    .or(fallback);
+                crate::_internal::analysis::facts::DatabaseOptionValue::Literal(extracted)
             }
         };
 
         match opt {
             ast::DatabaseOption::DatabaseOptionOwner(opt) => {
+                let fallback = opt
+                    .role_ref()
+                    .map(|role| Self::resolve_ast_identifier(&role));
                 crate::_internal::analysis::facts::DatabaseOptionFact::Owner(value_for(
                     opt.default_token().is_some(),
-                    opt.literal(),
+                    opt.expr(),
+                    fallback,
                 ))
             }
             ast::DatabaseOption::DatabaseOptionTemplate(opt) => {
+                let fallback = opt
+                    .database_ref()
+                    .map(|db| Self::resolve_ast_identifier(&db));
                 crate::_internal::analysis::facts::DatabaseOptionFact::Template(value_for(
                     opt.default_token().is_some(),
-                    opt.literal(),
+                    opt.expr(),
+                    fallback,
                 ))
             }
             ast::DatabaseOption::DatabaseOptionEncoding(opt) => {
+                let fallback = opt
+                    .config_value_name()
+                    .map(|v| Self::resolve_ast_identifier(&v));
                 crate::_internal::analysis::facts::DatabaseOptionFact::Encoding(value_for(
                     opt.default_token().is_some(),
-                    opt.literal(),
+                    opt.expr(),
+                    fallback,
                 ))
             }
             ast::DatabaseOption::DatabaseOptionTablespace(opt) => {
+                let fallback = opt
+                    .tablespace_ref()
+                    .map(|ts| Self::resolve_ast_identifier(&ts));
                 crate::_internal::analysis::facts::DatabaseOptionFact::Tablespace(value_for(
                     opt.default_token().is_some(),
-                    opt.literal(),
+                    opt.expr(),
+                    fallback,
                 ))
             }
             ast::DatabaseOption::DatabaseOptionConnectionLimit(opt) => {
+                let fallback = opt
+                    .config_value_name()
+                    .map(|v| Self::resolve_ast_identifier(&v));
                 crate::_internal::analysis::facts::DatabaseOptionFact::ConnectionLimit(value_for(
                     opt.default_token().is_some(),
-                    opt.literal(),
+                    opt.expr(),
+                    fallback,
                 ))
             }
+            ast::DatabaseOption::DatabaseOptionLocation(opt) => {
+                let fallback = opt
+                    .config_value_name()
+                    .map(|v| Self::resolve_ast_identifier(&v));
+                let value = value_for(opt.default_token().is_some(), opt.expr(), fallback);
+                crate::_internal::analysis::facts::DatabaseOptionFact::Named(
+                    "location".to_string(),
+                    value,
+                )
+            }
             ast::DatabaseOption::DatabaseOptionGeneric(opt) => {
-                let value = value_for(opt.default_token().is_some(), opt.literal());
+                let fallback = opt
+                    .config_value_name()
+                    .map(|v| Self::resolve_ast_identifier(&v));
+                let value = value_for(opt.default_token().is_some(), opt.expr(), fallback);
                 opt.ident_token()
                     .map(|ident| {
                         crate::_internal::analysis::facts::DatabaseOptionFact::Named(
@@ -136,14 +169,7 @@ impl AstVisitor {
             }
             AlterDatabaseAction::ResetConfigParam(rcp) => {
                 crate::_internal::analysis::facts::AlterDatabaseAction::ResetConfigParam {
-                    param: rcp
-                        .config_parameter_ref()
-                        .and_then(|cpr| cpr.path_ref())
-                        .and_then(|pr| Self::path_ref_to_qualified_name(&pr))
-                        .map(|qn| match qn.schema {
-                            Some(schema) => format!("{}.{}", schema.resolve(), qn.name.resolve()),
-                            None => qn.name.resolve(),
-                        }),
+                    param: rcp.reset_target().and_then(Self::extract_reset_target_name),
                 }
             }
             AlterDatabaseAction::RefreshCollationVersion(_) => {

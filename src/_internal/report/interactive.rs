@@ -50,17 +50,22 @@ pub(crate) fn run_interactive(
     not_evaluated: &[NotEvaluated],
 ) -> Result<()> {
     if findings.is_empty() {
-        println!("No findings found!");
+        let mut out = std::io::stdout().lock();
+        let _ = writeln!(out, "No findings found!");
         if !not_evaluated.is_empty() {
-            println!();
-            print!("{}", human_not_evaluated(not_evaluated));
+            let _ = writeln!(out);
+            let _ = write!(out, "{}", human_not_evaluated(not_evaluated));
         }
         return Ok(());
     }
 
     require_interactive_terminal(stdin().is_terminal(), stdout().is_terminal())?;
 
-    print!("{}", human_not_evaluated(not_evaluated));
+    let _ = write!(
+        std::io::stdout().lock(),
+        "{}",
+        human_not_evaluated(not_evaluated)
+    );
 
     enable_raw_mode()?;
     let _guard = TerminalGuard;
@@ -210,7 +215,7 @@ pub(crate) fn run_interactive(
     }
 
     drop(_guard);
-    println!("Exited interactive mode.");
+    let _ = writeln!(std::io::stdout().lock(), "Exited interactive mode.");
 
     Ok(())
 }

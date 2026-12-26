@@ -305,7 +305,10 @@ pub(super) fn populate_cache_from_client(
     cache.type_privileges = non_table_privs.types;
     cache.sequence_privileges = non_table_privs.sequences;
     cache.capability_bits |= crate::_internal::db::cache::CAPABILITY_NON_TABLE_PRIVILEGES;
-    cache.foreign_data_wrappers = Some(load_cluster_objects::load_foreign_data_wrappers(client)?);
+    cache.foreign_data_wrappers = Some(load_cluster_objects::load_foreign_data_wrappers(
+        client,
+        cache.pg_version_num.unwrap_or(0),
+    )?);
     cache.foreign_servers = Some(load_cluster_objects::load_foreign_servers(client)?);
     cache.user_mappings = load_cluster_objects::load_user_mappings(client)?;
     let foreign_table_servers =

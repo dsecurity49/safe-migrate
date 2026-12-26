@@ -103,6 +103,7 @@ fn for_all_tables_publication_does_not_hard_halt_routine_ddl() {
             scope: PublicationScope::AllTables { except: vec![] },
             params: vec![],
             generation: 0,
+            all_sequences: false,
         },
     );
 
@@ -278,6 +279,7 @@ fn publication_where_row_filter_set_type_and_rename() {
             }]),
             params: vec![],
             generation: 0,
+            all_sequences: false,
         },
     );
 

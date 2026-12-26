@@ -72,33 +72,24 @@ impl AstVisitor {
                 .collect();
             crate::_internal::analysis::facts::RetTypeFact::Table(cols)
         } else {
-            // `FuncType` wraps `Type`, and `SETOF` sits on the inner
-            // `PathType`, so the flag has to be read from the parse tree
-            // rather than recovered from the rendered text. The type is kept
-            // without the keyword, matching `pg_proc.prorettype`.
+            // `FuncType` wraps `Type`, and `SETOF` is represented by
+            // `Type::SetofType`, so the flag is read from the parse tree rather
+            // than recovered from the rendered text. The type is kept without
+            // the keyword, matching `pg_proc.prorettype`.
             match ret.func_type() {
-                Some(func_type) => {
-                    let setof_token = match &func_type {
-                        ast::FuncType::Type(ast::Type::PathType(path_type)) => {
-                            path_type.setof_token()
-                        }
-                        _ => None,
-                    };
-                    let text = func_type.syntax().text().to_string();
-                    let ty = match &setof_token {
-                        Some(token) => {
-                            let offset = usize::from(
-                                token.text_range().end() - func_type.syntax().text_range().start(),
-                            );
-                            text.get(offset..).unwrap_or("").trim_start().to_string()
-                        }
-                        None => text,
-                    };
-                    crate::_internal::analysis::facts::RetTypeFact::Scalar {
-                        ty,
-                        setof: setof_token.is_some(),
+                Some(func_type) => match &func_type {
+                    ast::FuncType::Type(ast::Type::SetofType(setof_type)) => {
+                        let ty = setof_type
+                            .ty()
+                            .map(|inner| inner.syntax().text().to_string())
+                            .unwrap_or_default();
+                        crate::_internal::analysis::facts::RetTypeFact::Scalar { ty, setof: true }
                     }
-                }
+                    _ => crate::_internal::analysis::facts::RetTypeFact::Scalar {
+                        ty: func_type.syntax().text().to_string(),
+                        setof: false,
+                    },
+                },
                 None => crate::_internal::analysis::facts::RetTypeFact::Scalar {
                     ty: "unknown".to_string(),
                     setof: false,
@@ -175,27 +166,15 @@ impl AstVisitor {
             }
             ast::FuncOption::CostFuncOption(f) => {
                 let value = f
-                    .literal()
-                    .map(|l| l.syntax().text().to_string())
-                    .or_else(|| {
-                        f.syntax()
-                            .children()
-                            .find_map(ast::PrefixExpr::cast)
-                            .map(|pe| pe.syntax().text().to_string())
-                    })
+                    .expr()
+                    .map(|e| e.syntax().text().to_string())
                     .and_then(|raw| Self::parse_sql_numeric_f64(&raw));
                 crate::_internal::analysis::facts::FuncOptionFact::Cost(value)
             }
             ast::FuncOption::RowsFuncOption(f) => {
                 let value = f
-                    .literal()
-                    .map(|l| l.syntax().text().to_string())
-                    .or_else(|| {
-                        f.syntax()
-                            .children()
-                            .find_map(ast::PrefixExpr::cast)
-                            .map(|pe| pe.syntax().text().to_string())
-                    })
+                    .expr()
+                    .map(|e| e.syntax().text().to_string())
                     .and_then(|raw| Self::parse_sql_numeric_f64(&raw));
                 crate::_internal::analysis::facts::FuncOptionFact::Rows(value)
             }
@@ -268,17 +247,10 @@ impl AstVisitor {
                 }
             }
             ast::FuncOption::ResetFuncOption(f) => {
-                let target = if f.all_token().is_some() {
-                    "all".to_string()
-                } else {
-                    f.config_parameter_ref()
-                        .and_then(|cpr| cpr.path_ref())
-                        .and_then(|pr| Self::path_ref_to_qualified_name(&pr))
-                        .map(|qn| match qn.schema {
-                            Some(schema) => format!("{}.{}", schema.resolve(), qn.name.resolve()),
-                            None => qn.name.resolve(),
-                        })
-                        .unwrap_or_default()
+                let target = match f.reset_target() {
+                    Some(ast::ResetTarget::All(_)) => "all".to_string(),
+                    Some(other) => Self::extract_reset_target_name(other).unwrap_or_default(),
+                    None => String::new(),
                 };
                 crate::_internal::analysis::facts::FuncOptionFact::Reset(target)
             }

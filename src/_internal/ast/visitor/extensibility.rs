@@ -178,7 +178,7 @@ impl AstVisitor {
     }
 
     pub(super) fn extract_drop_language(node: &ast::DropLanguage) -> Option<StatementFact> {
-        let name = Self::resolve_ast_identifier(&node.language_ref()?);
+        let name = Self::resolve_ast_identifier(&node.language_refs().next()?);
         Some(StatementFact::DropLanguage(DropLanguageFact {
             name,
             if_exists: node.if_exists().is_some(),
@@ -529,7 +529,7 @@ impl AstVisitor {
     }
 
     pub(super) fn extract_drop_conversion(node: &ast::DropConversion) -> Option<StatementFact> {
-        let name = Self::path_ref_to_qualified_name(&node.conversion_ref()?.path_ref()?)?;
+        let name = Self::path_ref_to_qualified_name(&node.conversion_refs().next()?.path_ref()?)?;
         Some(StatementFact::DropConversion(DropConversionFact {
             name,
             if_exists: node.if_exists().is_some(),
@@ -575,7 +575,8 @@ impl AstVisitor {
     pub(super) fn extract_drop_ts_parser(
         node: &ast::DropTextSearchParser,
     ) -> Option<StatementFact> {
-        let name = Self::path_ref_to_qualified_name(&node.text_search_parser_ref()?.path_ref()?)?;
+        let name =
+            Self::path_ref_to_qualified_name(&node.text_search_parser_refs().next()?.path_ref()?)?;
         Some(StatementFact::DropTextSearch(DropTextSearchFact {
             kind: TextSearchObjectKind::Parser,
             name,
@@ -620,7 +621,9 @@ impl AstVisitor {
     pub(super) fn extract_drop_ts_template(
         node: &ast::DropTextSearchTemplate,
     ) -> Option<StatementFact> {
-        let name = Self::path_ref_to_qualified_name(&node.text_search_template_ref()?.path_ref()?)?;
+        let name = Self::path_ref_to_qualified_name(
+            &node.text_search_template_refs().next()?.path_ref()?,
+        )?;
         Some(StatementFact::DropTextSearch(DropTextSearchFact {
             kind: TextSearchObjectKind::Template,
             name,
@@ -683,8 +686,9 @@ impl AstVisitor {
     pub(super) fn extract_drop_ts_dictionary(
         node: &ast::DropTextSearchDict,
     ) -> Option<StatementFact> {
-        let name =
-            Self::path_ref_to_qualified_name(&node.text_search_dictionary_ref()?.path_ref()?)?;
+        let name = Self::path_ref_to_qualified_name(
+            &node.text_search_dictionary_refs().next()?.path_ref()?,
+        )?;
         Some(StatementFact::DropTextSearch(DropTextSearchFact {
             kind: TextSearchObjectKind::Dictionary,
             name,
@@ -777,8 +781,9 @@ impl AstVisitor {
     pub(super) fn extract_drop_ts_configuration(
         node: &ast::DropTextSearchConfig,
     ) -> Option<StatementFact> {
-        let name =
-            Self::path_ref_to_qualified_name(&node.text_search_configuration_ref()?.path_ref()?)?;
+        let name = Self::path_ref_to_qualified_name(
+            &node.text_search_configuration_refs().next()?.path_ref()?,
+        )?;
         Some(StatementFact::DropTextSearch(DropTextSearchFact {
             kind: TextSearchObjectKind::Configuration,
             name,

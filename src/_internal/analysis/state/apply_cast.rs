@@ -185,7 +185,7 @@ impl AnalysisState {
             "smallint" | "int2" => Some((2, true, 's')),
             "integer" | "int4" | "real" | "float4" | "date" | "oid" | "xid" | "cid" | "regproc"
             | "regprocedure" | "regoper" | "regoperator" | "regclass" | "regtype" | "regrole"
-            | "regnamespace" | "regconfig" | "regdictionary" | "regcollation" => {
+            | "regnamespace" | "regconfig" | "regdictionary" | "regcollation" | "regdatabase" => {
                 Some((4, true, 'i'))
             }
             "bigint"
@@ -195,6 +195,7 @@ impl AnalysisState {
             | "money"
             | "pg_lsn"
             | "xid8"
+            | "oid8"
             | "time without time zone"
             | "time"
             | "timestamp without time zone"

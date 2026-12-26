@@ -117,6 +117,41 @@ impl AnalysisState {
             result,
             MutationResult::Applied | MutationResult::Unresolved(_)
         ) {
+            if self.in_transaction() {
+                match mutation {
+                    Mutation::AlterTable(alter) => match &alter.action {
+                        crate::_internal::analysis::mutations::AlterTableActionMutation::SetRowSecurity {
+                            enabled: true,
+                        } => {
+                            self.local.push_undo(
+                                crate::_internal::analysis::transaction::StateChange::TransactionRlsEnabled {
+                                    id: alter.id.clone(),
+                                    forced: false,
+                                },
+                            );
+                        }
+                        crate::_internal::analysis::mutations::AlterTableActionMutation::SetForceRowSecurity {
+                            enabled: true,
+                        } => {
+                            self.local.push_undo(
+                                crate::_internal::analysis::transaction::StateChange::TransactionRlsEnabled {
+                                    id: alter.id.clone(),
+                                    forced: true,
+                                },
+                            );
+                        }
+                        _ => {}
+                    },
+                    Mutation::CreatePolicy(policy) if policy.permissive => {
+                        self.local.push_undo(
+                            crate::_internal::analysis::transaction::StateChange::TransactionPermissivePolicy {
+                                table: policy.table.clone(),
+                            },
+                        );
+                    }
+                    _ => {}
+                }
+            }
             use crate::_internal::analysis::facts::LockModeFact;
             let mut recorded_locks: Vec<(
                 crate::_internal::ast::identifiers::ObjectId,
@@ -701,6 +736,21 @@ impl AnalysisState {
                 *only_database_stats,
                 invalid_option.as_deref(),
             ),
+            Mutation::Repack {
+                table_id,
+                concurrently,
+                using_index,
+                invalid_option,
+            } => self.apply_repack(
+                table_id.as_ref(),
+                *concurrently,
+                using_index.as_ref(),
+                invalid_option.as_deref(),
+            ),
+            Mutation::Wait => self.apply_wait(),
+            Mutation::ValidateGuc { name, value } => {
+                self.apply_validate_guc(name, value.as_deref())
+            }
             Mutation::Reindex {
                 target,
                 concurrently,
@@ -735,6 +785,9 @@ impl AnalysisState {
             | Mutation::Opaque(_)
             | Mutation::Analyze(_)
             | Mutation::Vacuum { .. }
+            | Mutation::Repack { .. }
+            | Mutation::Wait
+            | Mutation::ValidateGuc { .. }
             | Mutation::Explain(_)
             | Mutation::Prepare(_)
             | Mutation::Deallocate(_) => false,

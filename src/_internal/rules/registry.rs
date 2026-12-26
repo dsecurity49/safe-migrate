@@ -3,38 +3,57 @@
 use crate::_internal::report::violations::ViolationTier;
 use crate::_internal::rules::Rule;
 use crate::_internal::rules::conflict::ConflictRule;
-use crate::_internal::rules::constraints::BlockingConstraintRule;
+use crate::_internal::rules::constraints::{
+    BanDeferrableFkRule, BlockingConstraintRule, FkRestrictSqlstateChangeRule, MissingFkIndexRule,
+    NullsNotDistinctNullableRule, RequireExplicitFkOnDeleteRule, RequirePrimaryKeyRule,
+};
 use crate::_internal::rules::destructive::{
-    CascadingDropRule, CreateTableAsSelectRule, DropDatabaseRule, DropSchemaCascadeRule,
-    GeneralCascadeRule, ReversibilityRule, SizeAwareAddColumnRule, TypeChangeRewriteRule,
+    BanAlterExtensionRule, BanDropExtensionRule, CascadingDropRule, CreateTableAsSelectRule,
+    DropDatabaseRule, DropGeneratedExpressionRule, DropSchemaCascadeRule, GeneralCascadeRule,
+    ReversibilityRule, SizeAwareAddColumnRule, TypeChangeRewriteRule,
 };
 use crate::_internal::rules::dml::{
-    CascadingDeleteBlastRadiusRule, DmlAfterAccessExclusiveLockRule, SleepWhileHoldingLockRule,
-    UnboundedDmlRule, UnindexedDmlScanRule, UnindexedFkCascadeScanRule,
+    CascadingDeleteBlastRadiusRule, DmlAfterAccessExclusiveLockRule, QuadraticOffsetBackfillRule,
+    SleepWhileHoldingLockRule, UnboundedDmlRule, UnindexedDmlScanRule, UnindexedFkCascadeScanRule,
 };
 use crate::_internal::rules::drift::DriftDetectionRule;
-use crate::_internal::rules::expressions::VolatileDefaultRule;
+use crate::_internal::rules::expressions::{
+    BanSetDefaultRule, ImplicitLibcCollationRule, VolatileCheckConstraintRule, VolatileDefaultRule,
+};
 use crate::_internal::rules::functions::{BrokenComputeRule, FunctionVolatilityRule};
 use crate::_internal::rules::idempotency::IdempotencyRule;
-use crate::_internal::rules::indexes::{ConcurrentIndexRule, RequireConcurrentReindexRule};
-use crate::_internal::rules::locks::LockRiskRule;
-use crate::_internal::rules::opaque::OpaqueDynamicSqlRule;
+use crate::_internal::rules::indexes::{
+    BtreeIndexRowSizeRule, ConcurrentIndexRule, IndexBlocksHotUpdatesRule,
+    InvalidIndexIfNotExistsRule, PgvectorHnswParamsRule, PreferJsonbPathOpsRule,
+    RedundantIndexPrefixRule, RequireBtreeGistExtensionRule, RequireConcurrentReindexRule,
+    RequireExplicitIndexNameRule,
+};
+use crate::_internal::rules::locks::{
+    CompoundAlterMixedLocksRule, LockRiskRule, UnmergedTableRewriteRule,
+};
+use crate::_internal::rules::opaque::{DynamicExecuteConcatenationRule, OpaqueDynamicSqlRule};
 use crate::_internal::rules::partitions::{PartitionLockRule, PartitionStrategyMismatchRule};
-use crate::_internal::rules::policies::RestrictivePolicyRule;
+use crate::_internal::rules::policies::{RestrictivePolicyRule, RlsDefaultDenyRule};
 use crate::_internal::rules::replication::{
     BanReplicaIdentityDowngradeRule, ConcurrentSubscriptionInTransactionRule,
-    PublicationMissingReplicaIdentityRule, PublicationRowFilterEvictionRule,
-    ReplicaIdentityColumnMismatchRule, ReplicatedTableBreakingDdlRule,
-    SubscriptionUncoordinatedTeardownRule, UnboundedReplicaIdentityFullRule,
-    UnreplicatedSequenceWarningRule,
+    FailoverSlotWalRetentionRule, PublicationMissingReplicaIdentityRule,
+    PublicationRowFilterEvictionRule, ReplicaIdentityColumnMismatchRule,
+    ReplicatedTableBreakingDdlRule, SubscriptionUncoordinatedTeardownRule,
+    UnboundedReplicaIdentityFullRule, UnreplicatedSequenceWarningRule,
 };
 use crate::_internal::rules::security::{OverbroadGrantRule, SecurityDefinerWithoutSearchPathRule};
-use crate::_internal::rules::timeouts::{RequireLockTimeoutRule, RequireStatementTimeoutRule};
-use crate::_internal::rules::transactions::{
-    AlterTypeAddValueRule, ConcurrentInsideTransactionRule, LockTableRule, VacuumFullRule,
+use crate::_internal::rules::timeouts::{
+    RequireIdleInTransactionTimeoutRule, RequireLockTimeoutRule, RequireStatementTimeoutRule,
+    RequireTransactionTimeoutRule,
 };
-use crate::_internal::rules::triggers::DisableTriggerRule;
-use crate::_internal::rules::views::MaterializedViewRefreshRule;
+use crate::_internal::rules::transactions::{
+    AlterTypeAddValueRule, BanAddEnumValueRule, ConcurrentInsideTransactionRule, LockTableRule,
+    MultiTableDdlInTransactionRule, VacuumFullRule,
+};
+use crate::_internal::rules::triggers::{CreateTriggerOnHotTableRule, DisableTriggerRule};
+use crate::_internal::rules::views::{
+    AlterViewSecurityInvokerRule, CreateMaterializedViewWithDataRule, MaterializedViewRefreshRule,
+};
 
 /// Stable user-facing metadata and construction for one primary rule.
 ///
@@ -46,6 +65,7 @@ pub(crate) struct RuleDescriptor {
     pub title: &'static str,
     pub summary: &'static str,
     pub impact: &'static str,
+    pub default_enabled: bool,
     pub supported_configuration_fields: &'static [RuleConfigurationField],
     factory: fn() -> Box<dyn Rule>,
 }
@@ -96,6 +116,24 @@ macro_rules! descriptor {
             title: $title,
             summary: $summary,
             impact: $impact,
+            default_enabled: true,
+            supported_configuration_fields: $fields,
+            factory: || Box::new($rule),
+        }
+    };
+}
+
+macro_rules! opt_in_descriptor {
+    ($id:literal, $title:literal, $summary:literal, $impact:literal, $rule:expr) => {
+        opt_in_descriptor!($id, $title, $summary, $impact, $rule, DISABLED_ONLY)
+    };
+    ($id:literal, $title:literal, $summary:literal, $impact:literal, $rule:expr, $fields:expr) => {
+        RuleDescriptor {
+            id: $id,
+            title: $title,
+            summary: $summary,
+            impact: $impact,
+            default_enabled: false,
             supported_configuration_fields: $fields,
             factory: || Box::new($rule),
         }
@@ -223,6 +261,27 @@ pub(crate) static PRIMARY_RULES: &[RuleDescriptor] = &[
         "locking",
         PartitionLockRule,
         WITH_ROW_THRESHOLDS
+    ),
+    descriptor!(
+        "multi-table-ddl-in-transaction",
+        "Multi-table DDL in transaction",
+        "Flags transactions that acquire strong DDL locks on multiple existing tables, increasing deadlock risk.",
+        "availability",
+        MultiTableDdlInTransactionRule
+    ),
+    descriptor!(
+        "compound-alter-mixed-locks",
+        "Compound ALTER TABLE mixed lock escalation",
+        "Flags compound ALTER TABLE statements that combine ACCESS EXCLUSIVE subcommands with weaker-lock subcommands.",
+        "availability",
+        CompoundAlterMixedLocksRule
+    ),
+    descriptor!(
+        "unmerged-table-rewrite",
+        "Unmerged consecutive table rewrites",
+        "Flags separate ALTER TABLE statements that rewrite the same existing table multiple times in one migration.",
+        "availability",
+        UnmergedTableRewriteRule
     ),
     descriptor!(
         "lock-risk",
@@ -442,6 +501,218 @@ pub(crate) static PRIMARY_RULES: &[RuleDescriptor] = &[
         UnreplicatedSequenceWarningRule
     ),
     descriptor!(
+        "invalid-index-if-not-exists",
+        "Invalid index masked by IF NOT EXISTS",
+        "Flags CREATE INDEX IF NOT EXISTS targeting an existing INVALID index.",
+        "correctness",
+        InvalidIndexIfNotExistsRule
+    ),
+    descriptor!(
+        "missing-fk-index",
+        "Foreign key without covering index",
+        "Flags foreign key constraints whose child columns lack a matching leading-column index.",
+        "locking",
+        MissingFkIndexRule
+    ),
+    descriptor!(
+        "drop-generated-expression",
+        "Drop generated column expression",
+        "Flags ALTER COLUMN ... DROP EXPRESSION, which permanently converts a generated column to a regular column.",
+        "correctness",
+        DropGeneratedExpressionRule
+    ),
+    descriptor!(
+        "nulls-not-distinct-nullable",
+        "NULLS NOT DISTINCT on nullable column",
+        "Flags UNIQUE NULLS NOT DISTINCT indexes or constraints on nullable columns.",
+        "correctness",
+        NullsNotDistinctNullableRule
+    ),
+    descriptor!(
+        "volatile-check-constraint",
+        "Volatile function in CHECK constraint",
+        "Flags CHECK constraints calling volatile or time-dependent functions.",
+        "correctness",
+        VolatileCheckConstraintRule
+    ),
+    descriptor!(
+        "fk-restrict-sqlstate-change",
+        "Foreign key RESTRICT SQLSTATE change",
+        "Notes that PostgreSQL 18+ reports SQLSTATE 23001 instead of 23503 for RESTRICT foreign key violations.",
+        "compatibility",
+        FkRestrictSqlstateChangeRule
+    ),
+    opt_in_descriptor!(
+        "require-idle-in-transaction-timeout",
+        "Require idle-in-transaction timeout",
+        "Flags DDL statements executed without an effective idle_in_transaction_session_timeout.",
+        "operability",
+        RequireIdleInTransactionTimeoutRule
+    ),
+    opt_in_descriptor!(
+        "require-transaction-timeout",
+        "Require transaction timeout",
+        "Flags DDL statements executed without an effective transaction_timeout on PostgreSQL 17+.",
+        "operability",
+        RequireTransactionTimeoutRule
+    ),
+    opt_in_descriptor!(
+        "require-explicit-index-name",
+        "Require explicit index name",
+        "Flags CREATE INDEX statements that omit an explicit index name.",
+        "operability",
+        RequireExplicitIndexNameRule
+    ),
+    opt_in_descriptor!(
+        "prefer-jsonb-path-ops",
+        "Prefer jsonb_path_ops for JSONB GIN indexes",
+        "Suggests jsonb_path_ops on GIN indexes over jsonb columns when containment queries are primary.",
+        "performance",
+        PreferJsonbPathOpsRule
+    ),
+    opt_in_descriptor!(
+        "btree-index-row-size",
+        "B-tree index on wide column",
+        "Flags B-tree indexes on unbounded text, bytea, or jsonb columns that risk exceeding the tuple size limit.",
+        "correctness",
+        BtreeIndexRowSizeRule
+    ),
+    opt_in_descriptor!(
+        "index-blocks-hot-updates",
+        "Index prevents HOT updates",
+        "Notes that indexing a column prevents Heap-Only Tuple (HOT) updates whenever that column is modified.",
+        "performance",
+        IndexBlocksHotUpdatesRule
+    ),
+    opt_in_descriptor!(
+        "redundant-index-prefix",
+        "Redundant index prefix",
+        "Flags new B-tree indexes whose leading key columns are already covered by an existing index.",
+        "performance",
+        RedundantIndexPrefixRule
+    ),
+    opt_in_descriptor!(
+        "pgvector-hnsw-params",
+        "HNSW index without explicit parameters",
+        "Flags pgvector HNSW indexes created without explicit m and ef_construction parameters.",
+        "performance",
+        PgvectorHnswParamsRule
+    ),
+    opt_in_descriptor!(
+        "require-btree-gist-extension",
+        "EXCLUDE USING gist without btree_gist",
+        "Flags GiST exclusion constraints on scalar columns when btree_gist is not installed.",
+        "correctness",
+        RequireBtreeGistExtensionRule
+    ),
+    opt_in_descriptor!(
+        "require-explicit-fk-on-delete",
+        "Require explicit ON DELETE action",
+        "Flags foreign keys that omit an explicit ON DELETE action.",
+        "correctness",
+        RequireExplicitFkOnDeleteRule
+    ),
+    opt_in_descriptor!(
+        "ban-deferrable-fk",
+        "Ban deferrable foreign keys",
+        "Flags DEFERRABLE foreign key constraints that defer validation until commit.",
+        "performance",
+        BanDeferrableFkRule
+    ),
+    descriptor!(
+        "rls-default-deny",
+        "RLS default-deny lockout",
+        "Flags ENABLE or FORCE ROW LEVEL SECURITY committed without any permissive policies.",
+        "access control",
+        RlsDefaultDenyRule
+    ),
+    opt_in_descriptor!(
+        "ban-set-default",
+        "Ban SET DEFAULT on baseline columns",
+        "Flags ALTER TABLE ... SET DEFAULT changes on existing columns that alter omitted values for N-1 writers.",
+        "compatibility",
+        BanSetDefaultRule
+    ),
+    opt_in_descriptor!(
+        "ban-add-enum-value",
+        "Ban ALTER TYPE ... ADD VALUE",
+        "Flags enum value additions that cannot be removed and can break strict N-1 decoders.",
+        "compatibility",
+        BanAddEnumValueRule
+    ),
+    descriptor!(
+        "create-materialized-view-with-data",
+        "CREATE MATERIALIZED VIEW WITH DATA",
+        "Flags materialized views populated inline during a migration instead of WITH NO DATA.",
+        "availability",
+        CreateMaterializedViewWithDataRule,
+        WITH_ROW_THRESHOLDS
+    ),
+    descriptor!(
+        "alter-view-security-invoker",
+        "ALTER VIEW security_invoker change",
+        "Flags setting or resetting security_invoker on existing views.",
+        "access control",
+        AlterViewSecurityInvokerRule
+    ),
+    descriptor!(
+        "quadratic-offset-backfill",
+        "Quadratic LIMIT/OFFSET backfill",
+        "Flags DML statements using non-zero OFFSET clauses that degrade quadratically on large tables.",
+        "performance",
+        QuadraticOffsetBackfillRule
+    ),
+    descriptor!(
+        "create-trigger-on-hot-table",
+        "CREATE TRIGGER on baseline table",
+        "Flags adding triggers to existing tables that acquire SHARE ROW EXCLUSIVE and add per-row overhead.",
+        "availability",
+        CreateTriggerOnHotTableRule,
+        WITH_ROW_THRESHOLDS
+    ),
+    opt_in_descriptor!(
+        "require-primary-key",
+        "Require PRIMARY KEY on permanent tables",
+        "Flags CREATE TABLE statements without an explicit or inherited PRIMARY KEY.",
+        "schema design",
+        RequirePrimaryKeyRule
+    ),
+    opt_in_descriptor!(
+        "failover-slot-wal-retention",
+        "Failover slot WAL retention risk",
+        "Flags enabling failover = true on logical replication subscriptions that retain primary WAL for lagging standbys.",
+        "replication",
+        FailoverSlotWalRetentionRule
+    ),
+    opt_in_descriptor!(
+        "implicit-libc-collation",
+        "Implicit OS libc collation risk",
+        "Flags CREATE DATABASE using libc locale provider and RANGE partitioning on text columns without explicit ICU or C/POSIX collation.",
+        "compatibility",
+        ImplicitLibcCollationRule
+    ),
+    opt_in_descriptor!(
+        "dynamic-execute-concatenation",
+        "Unsafe dynamic EXECUTE SQL concatenation",
+        "Flags PL/pgSQL EXECUTE statements using unquoted || concatenation or format('%s', ...).",
+        "security",
+        DynamicExecuteConcatenationRule
+    ),
+    opt_in_descriptor!(
+        "ban-drop-extension",
+        "Ban DROP EXTENSION",
+        "Flags DROP EXTENSION statements that remove shared database-wide extension objects.",
+        "compatibility",
+        BanDropExtensionRule
+    ),
+    opt_in_descriptor!(
+        "ban-alter-extension",
+        "Ban ALTER EXTENSION",
+        "Flags ALTER EXTENSION statements that modify shared database-wide extension objects.",
+        "compatibility",
+        BanAlterExtensionRule
+    ),
+    descriptor!(
         "chain-conflict",
         "Migration chain conflict",
         "Flags statements that conflict with prior migration state.",
@@ -456,6 +727,32 @@ pub(crate) fn primary_rule_ids() -> impl Iterator<Item = &'static str> {
 
 pub(crate) fn find_primary_rule(id: &str) -> Option<&'static RuleDescriptor> {
     PRIMARY_RULES.iter().find(|rule| rule.id == id)
+}
+
+/// Returns whether a primary rule is enabled under `config`, honoring
+/// `descriptor.default_enabled` when the user has not explicitly configured it.
+pub(crate) fn is_rule_enabled(
+    config: &crate::api::config::Config,
+    descriptor: &RuleDescriptor,
+) -> bool {
+    if config.disabled_rules.contains(descriptor.id) {
+        return false;
+    }
+    match config
+        .rules
+        .get(descriptor.id)
+        .and_then(|rule| rule.disabled)
+    {
+        Some(disabled) => !disabled,
+        None => descriptor.default_enabled,
+    }
+}
+
+/// Returns whether the rule identified by `rule_id` is enabled under `config`.
+pub(crate) fn is_rule_enabled_by_id(config: &crate::api::config::Config, rule_id: &str) -> bool {
+    find_primary_rule(rule_id)
+        .map(|descriptor| is_rule_enabled(config, descriptor))
+        .unwrap_or_else(|| !config.is_rule_disabled(rule_id))
 }
 
 /// A finding a primary rule emits under its own id.
@@ -609,6 +906,8 @@ mod tests {
             "cascading-delete-blast-radius",
             "dml-after-access-exclusive-lock",
             "unbounded-replica-identity-full",
+            "create-materialized-view-with-data",
+            "create-trigger-on-hot-table",
         ]
         .into_iter()
         .collect();
@@ -647,6 +946,7 @@ mod tests {
             "type-change-rewrite",
             "blocking-constraint",
             "require-concurrent-index",
+            "invalid-index-if-not-exists",
             "blocking-mat-view-refresh",
             "blocking-partition-mutation",
             "partition-strategy-mismatch",
@@ -654,6 +954,7 @@ mod tests {
             "broken-compute",
             "concurrent-in-transaction",
             "alter-type-add-value-txn",
+            "multi-table-ddl-in-transaction",
             "schema-drift",
             "unbounded-dml",
             "unindexed-dml-scan",
@@ -661,6 +962,9 @@ mod tests {
             "cascading-delete-blast-radius",
             "dml-after-access-exclusive-lock",
             "sleep-while-holding-lock",
+            "rls-default-deny",
+            "create-materialized-view-with-data",
+            "create-trigger-on-hot-table",
         ]
         .into_iter()
         .collect();

@@ -328,7 +328,7 @@ impl Config {
 
     /// Set the PostgreSQL version assumed when no connected baseline provides one.
     ///
-    /// Use a PostgreSQL 14–18 server version number only when the deployment
+    /// Use a PostgreSQL 14–19 server version number only when the deployment
     /// target is known. [`Config::validate`] rejects unsupported values.
     pub fn with_assumed_postgres_version(mut self, version_num: u32) -> Self {
         self.assume_pg_version = Some(version_num);

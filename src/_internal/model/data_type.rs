@@ -386,6 +386,20 @@ impl ParsedDataType {
         self.builtin.as_ref().and_then(|b| b.fixed_bits)
     }
 
+    fn is_fixed_integer(&self) -> bool {
+        self.is_named("int2") || self.is_named("int4") || self.is_named("int8")
+    }
+
+    fn float_significand_bits(&self) -> Option<i32> {
+        if self.is_named("float4") {
+            Some(24)
+        } else if self.is_named("float8") {
+            Some(53)
+        } else {
+            None
+        }
+    }
+
     pub(crate) fn requires_text_cast_for_comparison(&self) -> bool {
         self.builtin
             .as_ref()
@@ -601,15 +615,30 @@ impl ParsedDataType {
             return true;
         }
 
-        // A numeric keeps a value only when the target holds every digit the
-        // source can hold: a smaller precision overflows, a smaller scale
-        // rounds. A larger scale only pads.
+        // A numeric keeps a value only when the target holds both as many
+        // integer digits (p - s) and as many fractional digits (s) as the
+        // source: fewer integer digits overflow, a smaller scale rounds.
         if self.is_exact_numeric() && new_type.is_exact_numeric() {
             return match (self.numeric_params(), new_type.numeric_params()) {
                 (_, None) => false,
                 (None, Some(_)) => true,
-                (Some((old_p, old_s)), Some((new_p, new_s))) => new_p < old_p || new_s < old_s,
+                (Some((old_p, old_s)), Some((new_p, new_s))) => {
+                    (new_p - new_s) < (old_p - old_s) || new_s < old_s
+                }
             };
+        }
+
+        // Integer-to-float loses precision whenever the integer width exceeds
+        // the IEEE-754 significand (24 bits for real, 53 for double precision);
+        // float-to-integer always risks truncation, overflow, or NaN/Inf.
+        if self.is_fixed_integer()
+            && let (Some(old_bits), Some(sig_bits)) =
+                (self.fixed_bits(), new_type.float_significand_bits())
+        {
+            return old_bits > sig_bits;
+        }
+        if self.float_significand_bits().is_some() && new_type.is_fixed_integer() {
+            return true;
         }
 
         // A narrower fixed-width representation cannot hold every value of a
@@ -630,9 +659,10 @@ impl ParsedDataType {
             };
         }
 
-        // String to a non-string family: lossy when the source had an explicit upper bound.
+        // Converting any string type (bounded or unbounded) to a non-string
+        // family is potentially lossy.
         if old_is_string {
-            return self.character_limit().is_some();
+            return true;
         }
 
         false
@@ -799,6 +829,55 @@ mod tests {
         assert!(!i.is_lossy_narrowing_to(&b));
         assert!(b.is_lossy_narrowing_to(&i));
         assert!(i.is_lossy_narrowing_to(&s));
+    }
+
+    #[test]
+    fn lossy_narrowing_numeric_integer_digits_and_scale() {
+        let n5_2 = ParsedDataType::parse("numeric(5, 2)", catalogue());
+        let n6_4 = ParsedDataType::parse("numeric(6, 4)", catalogue());
+        let n7_4 = ParsedDataType::parse("numeric(7, 4)", catalogue());
+        let n5_1 = ParsedDataType::parse("numeric(5, 1)", catalogue());
+        let n5_neg2 = ParsedDataType::parse("numeric(5, -2)", catalogue());
+        let n6_0 = ParsedDataType::parse("numeric(6, 0)", catalogue());
+        let n7_0 = ParsedDataType::parse("numeric(7, 0)", catalogue());
+        // numeric(5, 2) holds 3 integer digits; numeric(6, 4) holds only 2.
+        assert!(n5_2.is_lossy_narrowing_to(&n6_4));
+        assert!(!n5_2.is_lossy_narrowing_to(&n7_4));
+        assert!(n5_2.is_lossy_narrowing_to(&n5_1));
+        // Negative scale: numeric(5, -2) needs 7 integer digits before the decimal.
+        assert!(n5_neg2.is_lossy_narrowing_to(&n6_0));
+        assert!(!n5_neg2.is_lossy_narrowing_to(&n7_0));
+    }
+
+    #[test]
+    fn lossy_narrowing_integer_float_significand() {
+        let s = ParsedDataType::parse("smallint", catalogue());
+        let i = ParsedDataType::parse("integer", catalogue());
+        let b = ParsedDataType::parse("bigint", catalogue());
+        let f4 = ParsedDataType::parse("real", catalogue());
+        let f8 = ParsedDataType::parse("double precision", catalogue());
+        assert!(!s.is_lossy_narrowing_to(&f4));
+        assert!(!s.is_lossy_narrowing_to(&f8));
+        assert!(i.is_lossy_narrowing_to(&f4));
+        assert!(!i.is_lossy_narrowing_to(&f8));
+        assert!(b.is_lossy_narrowing_to(&f4));
+        assert!(b.is_lossy_narrowing_to(&f8));
+        assert!(!f4.is_lossy_narrowing_to(&f8));
+        assert!(f8.is_lossy_narrowing_to(&f4));
+        assert!(f4.is_lossy_narrowing_to(&b));
+        assert!(f8.is_lossy_narrowing_to(&b));
+    }
+
+    #[test]
+    fn lossy_narrowing_string_to_non_string() {
+        let text = ParsedDataType::parse("text", catalogue());
+        let vc = ParsedDataType::parse("varchar", catalogue());
+        let vc50 = ParsedDataType::parse("varchar(50)", catalogue());
+        let int = ParsedDataType::parse("integer", catalogue());
+        let uuid = ParsedDataType::parse("uuid", catalogue());
+        assert!(text.is_lossy_narrowing_to(&int));
+        assert!(vc.is_lossy_narrowing_to(&uuid));
+        assert!(vc50.is_lossy_narrowing_to(&int));
     }
 
     #[test]

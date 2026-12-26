@@ -865,7 +865,7 @@ impl Baseline {
         }
     }
 
-    /// Decode an uncompressed `SMCACHE14` baseline payload from in-memory bytes.
+    /// Decode an uncompressed `SMCACHE15` baseline payload from in-memory bytes.
     ///
     /// Intended for embedded and WebAssembly callers that supply a pre-synced
     /// baseline without filesystem access, zstd decompression, or disk encryption.
@@ -887,7 +887,7 @@ impl Baseline {
         })
     }
 
-    /// Encode this baseline as uncompressed `SMCACHE14` bytes suitable for
+    /// Encode this baseline as uncompressed `SMCACHE15` bytes suitable for
     /// [`Baseline::from_uncompressed_bytes`].
     ///
     /// # Errors
@@ -1109,7 +1109,7 @@ fn decode_cache_payload(
     Ok((cache, format_version, format_minor_version, encrypted))
 }
 
-/// Decode an uncompressed `SMCACHE14` stream, enforcing the magic header,
+/// Decode an uncompressed `SMCACHE15` stream, enforcing the magic header,
 /// format version, decoded-size limit, and absence of trailing data.
 fn decode_uncompressed_cache_reader<R: Read>(
     source_label: &str,
@@ -1621,7 +1621,7 @@ pub fn validate_config(config: &Config) -> Result<(), Error> {
         && !crate::_internal::db::cache::is_supported_postgres_version(assumed_version)
     {
         return Err(Error::configuration(
-            "assume_pg_version must be a PostgreSQL 14–18 version number",
+            "assume_pg_version must be a PostgreSQL 14–19 version number",
         ));
     }
     if let Some(target_database) = config.target_database()
@@ -1651,7 +1651,7 @@ fn materialize_rule(config: &Config, descriptor: &registry::RuleDescriptor) -> R
             .copied()
             .map(RuleConfigurationField::from)
             .collect(),
-        enabled: !config.is_rule_disabled(descriptor.id),
+        enabled: registry::is_rule_enabled(config, descriptor),
         tier1_threshold_rows: descriptor
             .supports(InternalRuleConfigurationField::Tier1ThresholdRows)
             .then(|| config.rule_tier1_threshold(descriptor.id)),

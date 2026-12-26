@@ -37,7 +37,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p artifacts
-          cargo test --locked --lib performance_scenarios -- --ignored --nocapture --test-threads=1 2>&1 | tee artifacts/benchmarks.log
+          cargo test --release --locked --lib performance_scenarios -- --ignored --nocapture --test-threads=1 2>&1 | tee artifacts/benchmarks.log
 
       - name: Summarize benchmark scenarios
         if: always()

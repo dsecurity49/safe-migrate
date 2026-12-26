@@ -13,17 +13,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "annotate-snippets"
-version = "0.12.16"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f211a51805bc641f3ad5b7664c77d2547af685cc33b4cd8d31964027a46f13f1"
-dependencies = [
- "anstyle",
- "memchr",
- "unicode-width",
-]
-
-[[package]]
 name = "anstream"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1271,15 +1260,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "serde_plain"
-version = "1.0.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9ce1fc6db65a611022b23a0dec6975d63fb80a302cb3388835ff02c097258d50"
-dependencies = [
- "serde",
-]
-
-[[package]]
 name = "serde_spanned"
 version = "1.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1386,18 +1366,18 @@ dependencies = [
 
 [[package]]
 name = "squawk-diagnostics"
-version = "2.72.0"
+version = "2.75.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "193fd7af07bc60499a849b50706f52b3a791631dd08d09c51d94cc06d3a3a4b4"
+checksum = "bbcf329ba8b893974d1b0ffe81246d930001319966777425e22b27b4ce8da942"
 dependencies = [
  "text-size",
 ]
 
 [[package]]
 name = "squawk-lexer"
-version = "2.72.0"
+version = "2.75.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "47cc4ed86706e5b3fa51733026f92f4bdba2b1c4edb18597cba81c80879c4ff5"
+checksum = "0e6c0cd9954fda9d14105d7f508f16b58138503d748b8039558ebab60e564471"
 dependencies = [
  "memchr",
 ]
@@ -1415,15 +1395,13 @@ dependencies = [
 
 [[package]]
 name = "squawk-linter"
-version = "2.72.0"
+version = "2.75.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dc7ee487863561818a5d01eae301292a4fcd4854f93ac3f8222b3c82c8d3548d"
+checksum = "7643e2c6e252d06b875a36bb80cbe4dd11d659a72790f7128fbecbf42379f77c"
 dependencies = [
- "annotate-snippets",
  "enum-iterator",
  "rustc-hash",
  "serde",
- "serde_plain",
  "smallvec",
  "squawk-diagnostics",
  "squawk-line-index",
@@ -1433,9 +1411,9 @@ dependencies = [
 
 [[package]]
 name = "squawk-parser"
-version = "2.72.0"
+version = "2.75.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8098f5ee0013dbc592c0850c9f386af6a414290f7f8aba6320b0059f746e3938"
+checksum = "83d054514523f31193a8b5afd7e8fb54445dae432a651880f2e904cfbedc233f"
 dependencies = [
  "drop_bomb",
  "squawk-lexer",
@@ -1443,18 +1421,18 @@ dependencies = [
 
 [[package]]
 name = "squawk-rowan"
-version = "2.72.0"
+version = "2.75.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e2f33a6839cabf6d11e8df5c34c01e31625272ceac5a5936bf86ac1c336cefcb"
+checksum = "f1b7257c846f2d0345bc61e2b875a44f8e422a75adcb32a039ef3ffc78cb8447"
 dependencies = [
  "text-size",
 ]
 
 [[package]]
 name = "squawk-syntax"
-version = "2.72.0"
+version = "2.75.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d3abdbf0b7d1896205f06539ab7c8eb1ac797bce589783c431c11a89c8667766"
+checksum = "0fa106439054c765cbdefc3aa3efe6e502f6ed0bd868a37aae1bf60024752107"
 dependencies = [
  "either",
  "num-bigint",

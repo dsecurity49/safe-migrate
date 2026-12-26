@@ -58,6 +58,19 @@ impl AnalysisState {
             }
         }
         let scope = self.normalize_publication_scope(&p.scope);
+        if p.all_sequences && self.pg_version().num().is_some_and(|v| v < 190_000) {
+            return MutationResult::conflict(
+                "publication FOR ALL SEQUENCES requires PostgreSQL 19 or later".to_string(),
+            );
+        }
+        if let crate::_internal::analysis::facts::PublicationScope::AllTables { except } = &scope
+            && !except.is_empty()
+            && self.pg_version().num().is_some_and(|v| v < 190_000)
+        {
+            return MutationResult::conflict(
+                "publication FOR ALL TABLES EXCEPT requires PostgreSQL 19 or later".to_string(),
+            );
+        }
         if let Some(version) = self.pg_version().num()
             && version < 150_000
             && let crate::_internal::analysis::facts::PublicationScope::Explicit(objects) = &scope
@@ -105,6 +118,7 @@ impl AnalysisState {
                     scope: scope.clone(),
                     params: self.effective_publication_params(&p.params),
                     generation,
+                    all_sequences: p.all_sequences,
                 },
             ),
         );
@@ -394,6 +408,32 @@ impl AnalysisState {
                 replacement_scope =
                     Some(crate::_internal::analysis::facts::PublicationScope::Explicit(objects));
             }
+            AlterPublicationActionFact::SetAll {
+                all_tables,
+                except,
+                all_sequences,
+            } => {
+                if (*all_sequences || !except.is_empty())
+                    && self.pg_version().num().is_some_and(|v| v < 190_000)
+                {
+                    return MutationResult::conflict(
+                        "ALTER PUBLICATION SET ALL SEQUENCES / EXCEPT requires PostgreSQL 19 or later".to_string(),
+                    );
+                }
+                self.snapshot_publication(&p.name);
+                if let Some(PublicationOverlay::Present(existing)) =
+                    self.local.publications.get_mut(&p.name)
+                {
+                    if *all_tables {
+                        existing.scope =
+                            crate::_internal::analysis::facts::PublicationScope::AllTables {
+                                except: except.clone(),
+                            };
+                    }
+                    existing.all_sequences = *all_sequences;
+                }
+                return MutationResult::Applied;
+            }
             AlterPublicationActionFact::SetObjects(scope) => {
                 if matches!(
                     current_scope,
@@ -666,6 +706,22 @@ impl AnalysisState {
             }
         }
 
+        if matches!(
+            &s.connection,
+            crate::_internal::analysis::facts::ConnectionTarget::Server(_)
+        ) && self.pg_version().num().is_some_and(|v| v < 190_000)
+        {
+            return MutationResult::conflict(
+                "CREATE SUBSCRIPTION ... SERVER requires PostgreSQL 19 or later".to_string(),
+            );
+        }
+        if let crate::_internal::analysis::facts::ConnectionTarget::Server(Some(server_name)) =
+            &s.connection
+            && self.local.foreign_servers_authoritative
+            && !self.local.foreign_servers.contains_key(server_name)
+        {
+            return MutationResult::conflict(format!("server \"{server_name}\" does not exist"));
+        }
         let params = s.params.as_deref();
         if let Err(result) = self.validate_subscription_options(params) {
             return result;
@@ -920,6 +976,19 @@ impl AnalysisState {
                 }
             }
             AlterSubscriptionActionFact::SetServer(server) => {
+                if self.pg_version().num().is_some_and(|v| v < 190_000) {
+                    return MutationResult::conflict(
+                        "ALTER SUBSCRIPTION ... SERVER requires PostgreSQL 19 or later".to_string(),
+                    );
+                }
+                if let Some(server_name) = server
+                    && self.local.foreign_servers_authoritative
+                    && !self.local.foreign_servers.contains_key(server_name)
+                {
+                    return MutationResult::conflict(format!(
+                        "server \"{server_name}\" does not exist"
+                    ));
+                }
                 if let Some(crate::_internal::model::replication::SubscriptionOverlay::Present(
                     subscription,
                 )) = self.local.subscriptions.get_mut(&s.name)
@@ -961,6 +1030,15 @@ impl AnalysisState {
                 }
             }
             AlterSubscriptionActionFact::RefreshPublication(_) => {
+                self.taint(EvidenceCode::UnmodeledState, EvidenceScope::Chain);
+            }
+            AlterSubscriptionActionFact::RefreshSequences => {
+                if self.pg_version().num().is_some_and(|v| v < 190_000) {
+                    return MutationResult::conflict(
+                        "ALTER SUBSCRIPTION ... REFRESH SEQUENCES requires PostgreSQL 19 or later"
+                            .to_string(),
+                    );
+                }
                 self.taint(EvidenceCode::UnmodeledState, EvidenceScope::Chain);
             }
             AlterSubscriptionActionFact::SetEnabled(enabled) => {

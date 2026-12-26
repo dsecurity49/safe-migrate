@@ -298,15 +298,15 @@ def make_zip(entries):
 
 # Valid encrypted SMENC001 artifact
 dest = os.path.join(tmp, "restored.cache")
-mod.extract_bounded_baseline_zip(make_zip([("baseline-v14.cache", b"SMENC001ciphertext", 0o100644)]), dest)
+mod.extract_bounded_baseline_zip(make_zip([("baseline-v15.cache", b"SMENC001ciphertext", 0o100644)]), dest)
 assert open(dest, "rb").read() == b"SMENC001ciphertext"
 
 # Plaintext artifact rejected
 for bad_entries in [
-    [("baseline-v14.cache", b"SMCACHE14plaintext", 0o100644)],
-    [("../baseline-v14.cache", b"SMENC001ciphertext", 0o100644)],
-    [("baseline-v14.cache", b"SMENC001a", 0o100644), ("extra.txt", b"b", 0o100644)],
-    [("baseline-v14.cache", b"SMENC001sym", 0o120777)],
+    [("baseline-v15.cache", b"SMCACHE15plaintext", 0o100644)],
+    [("../baseline-v15.cache", b"SMENC001ciphertext", 0o100644)],
+    [("baseline-v15.cache", b"SMENC001a", 0o100644), ("extra.txt", b"b", 0o100644)],
+    [("baseline-v15.cache", b"SMENC001sym", 0o120777)],
 ]:
     try:
         mod.extract_bounded_baseline_zip(make_zip(bad_entries), dest)
@@ -336,8 +336,8 @@ assert mod.cmd_verify_attestation(["action-helpers.py", sha, attest_ok, "9999999
 # and resolve empty default_branch via /repos/{repo}
 import http.server, threading
 
-valid_zip = make_zip([("baseline-v14.cache", b"SMENC001fromdefault", 0o100644)])
-fork_zip = make_zip([("baseline-v14.cache", b"SMENC001fromfork!!", 0o100644)])
+valid_zip = make_zip([("baseline-v15.cache", b"SMENC001fromdefault", 0o100644)])
+fork_zip = make_zip([("baseline-v15.cache", b"SMENC001fromfork!!", 0o100644)])
 
 class MockGitHub(http.server.BaseHTTPRequestHandler):
     def log_message(self, format, *args):
@@ -431,7 +431,7 @@ grep -A4 '^  encrypted-cache:$' "$manifest" | grep -F 'default: "true"' >/dev/nu
 grep -A4 '^  no-cache:$' "$manifest" | grep -F 'default: "false"' >/dev/null
 grep -A4 '^  changed-only:$' "$manifest" | grep -F 'default: "false"' >/dev/null
 grep -A4 '^  config-ref:$' "$manifest" | grep -F 'default: ""' >/dev/null
-grep -F 'Cache V14' "$manifest" >/dev/null
+grep -F 'Cache V15' "$manifest" >/dev/null
 grep -F 'cache_dir="$(mktemp -d "${cache_root}/invocation.XXXXXX")"' "$manifest" >/dev/null
 grep -F 'managed_root="${HOME}/.cache/safe-migrate-action"' "$manifest" >/dev/null
 grep -F 'baseline_root="${managed_root}/baselines"' "$manifest" >/dev/null

@@ -987,6 +987,8 @@ impl AnalysisState {
                 source_existing_schemas,
                 lock_timeout: ScopedSetting::new(source_lock_timeout),
                 statement_timeout: ScopedSetting::new(source_statement_timeout),
+                idle_in_transaction_session_timeout: ScopedSetting::new(None),
+                transaction_timeout: ScopedSetting::new(None),
                 check_function_bodies: ScopedSetting::new(true),
                 timezone_is_utc: ScopedSetting::new(
                     if baseline_available
@@ -1040,6 +1042,8 @@ impl AnalysisState {
                 sequence_privileges,
                 prepared_statements: HashSet::new(),
                 tx_added_enum_values: HashMap::new(),
+                committed_rls_checks: Vec::new(),
+                committed_rls_permissive_tables: HashSet::new(),
                 current_role,
                 current_role_known,
                 persistent_current_role,
@@ -1065,6 +1069,9 @@ impl AnalysisState {
                 script_locked_tables: Vec::new(),
                 script_dml_targets: Vec::new(),
                 compound_alter_access_exclusive_targets: HashSet::new(),
+                compound_alter_mixed_lock_targets: HashSet::new(),
+                table_rewrite_statements: HashMap::new(),
+                current_statement_seq: 0,
                 generation_counter: 0,
             },
         };

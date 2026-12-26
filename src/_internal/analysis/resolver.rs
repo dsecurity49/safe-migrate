@@ -675,6 +675,7 @@ impl Resolver {
             }
             StatementFact::CreateIndex {
                 name,
+                explicit_name,
                 relation,
                 if_not_exists,
                 concurrently,
@@ -695,6 +696,7 @@ impl Resolver {
             } => {
                 mutations.push(Self::resolve_create_index(
                     name,
+                    *explicit_name,
                     relation,
                     *if_not_exists,
                     *concurrently,
@@ -1044,6 +1046,42 @@ impl Resolver {
                     }
                 }
             }
+            StatementFact::Repack {
+                relations,
+                concurrently,
+                using_index,
+                invalid_option,
+            } => {
+                let resolved_idx = using_index
+                    .as_ref()
+                    .map(|idx| Self::resolve_relation_lookup_name(idx, state));
+                if relations.is_empty() {
+                    mutations.push(Mutation::Repack {
+                        table_id: None,
+                        concurrently: *concurrently,
+                        using_index: resolved_idx,
+                        invalid_option: invalid_option.clone(),
+                    });
+                } else {
+                    for rel in relations {
+                        mutations.push(Mutation::Repack {
+                            table_id: Some(Self::resolve_relation_lookup_name(rel, state)),
+                            concurrently: *concurrently,
+                            using_index: resolved_idx.clone(),
+                            invalid_option: invalid_option.clone(),
+                        });
+                    }
+                }
+            }
+            StatementFact::Wait => {
+                mutations.push(Mutation::Wait);
+            }
+            StatementFact::ValidateGuc { name, value } => {
+                mutations.push(Mutation::ValidateGuc {
+                    name: name.clone(),
+                    value: value.clone(),
+                });
+            }
             StatementFact::CreateFunction(f) => {
                 mutations.push(Self::resolve_create_function(f, state));
             }
@@ -1199,8 +1237,12 @@ impl Resolver {
                         has_where: copy.has_where,
                         is_query: copy.is_query,
                         freeze: copy.freeze,
+                        format: copy.format.clone(),
                         on_error: copy.on_error.clone(),
                         reject_limit: copy.reject_limit.clone(),
+                        header: copy.header.clone(),
+                        force_array: copy.force_array,
+                        where_system_columns: copy.where_system_columns.clone(),
                     },
                 ));
             }
@@ -1231,10 +1273,19 @@ impl Resolver {
                 for inner in &prep.stmt {
                     body.extend(Self::resolve(inner, state));
                 }
+                let query_relations = prep
+                    .query_relations
+                    .iter()
+                    .map(|rel| Self::resolve_relation_lookup_name(rel, state))
+                    .collect();
+                let query_columns =
+                    Self::resolve_view_column_dependencies(&prep.query_columns, state);
                 mutations.push(Mutation::Prepare(
                     crate::_internal::analysis::mutations::PrepareMutation {
                         name: prep.name.clone(),
                         body,
+                        query_relations,
+                        query_columns,
                     },
                 ));
             }
@@ -1487,6 +1538,7 @@ impl Resolver {
                             referenced_columns,
                             has_returning: single.has_returning,
                             has_merge_not_matched_by_source: single.has_merge_not_matched_by_source,
+                            has_nonzero_offset: single.has_nonzero_offset,
                         },
                     ));
                 }

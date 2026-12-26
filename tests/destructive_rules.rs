@@ -1862,7 +1862,7 @@ fn pg14_18_audit_false_positives_and_version_gates() {
         )
         .unwrap();
     assert!(
-        v.iter().any(|x| x.rule_id == "overbroad-grant"),
+        v.iter().any(|x| x.rule_id == "rls-default-deny"),
         "FN-H3: {v:?}"
     );
     assert!(

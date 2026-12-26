@@ -351,11 +351,15 @@ fn generate_cache_key() -> Result<Zeroizing<String>> {
 
 fn run_cache_key(store_github_secret: bool) -> Result<()> {
     let key = generate_cache_key()?;
+    let mut stdout = std::io::stdout().lock();
     if store_github_secret {
         set_github_secret("SAFE_MIGRATE_CACHE_KEY", Some(key.as_str()), None)?;
-        println!("Configured SAFE_MIGRATE_CACHE_KEY for the current GitHub repository.");
+        let _ = crate::ignore_broken_pipe(writeln!(
+            stdout,
+            "Configured SAFE_MIGRATE_CACHE_KEY for the current GitHub repository."
+        ))?;
     } else {
-        println!("{}", key.as_str());
+        let _ = crate::ignore_broken_pipe(writeln!(stdout, "{}", key.as_str()))?;
     }
     Ok(())
 }
@@ -450,20 +454,40 @@ fn install_github_actions(
         )
     })?;
 
-    println!("Created {}", display_path(&analysis_output));
-    println!("Created {}", display_path(&baseline_output));
+    {
+        let mut stdout = std::io::stdout().lock();
+        let _ = crate::ignore_broken_pipe(writeln!(
+            stdout,
+            "Created {}",
+            display_path(&analysis_output)
+        ))?;
+        let _ = crate::ignore_broken_pipe(writeln!(
+            stdout,
+            "Created {}",
+            display_path(&baseline_output)
+        ))?;
+    }
     if configure_secrets {
         configure_github_secrets()
             .context("Workflow files were created, but secret configuration is incomplete")?;
     } else {
-        println!(
+        let mut stdout = std::io::stdout().lock();
+        let _ = crate::ignore_broken_pipe(writeln!(
+            stdout,
             "Create the {BASELINE_ENVIRONMENT} environment, store SAFE_MIGRATE_DATABASE_URL in it, and store SAFE_MIGRATE_CACHE_KEY as a repository secret."
-        );
-        println!("Or rerun with --force --configure-secrets after creating the environment.");
+        ))?;
+        let _ = crate::ignore_broken_pipe(writeln!(
+            stdout,
+            "Or rerun with --force --configure-secrets after creating the environment."
+        ))?;
     }
-    println!(
-        "Give the baseline runner trusted localhost/Unix-socket access (or TLS remote access with sslmode=require|verify-ca|verify-full) to PostgreSQL, then run Refresh safe-migrate baseline once before enabling the PR check."
-    );
+    {
+        let mut stdout = std::io::stdout().lock();
+        let _ = crate::ignore_broken_pipe(writeln!(
+            stdout,
+            "Give the baseline runner trusted localhost/Unix-socket access (or TLS remote access with sslmode=require|verify-ca|verify-full) to PostgreSQL, then run Refresh safe-migrate baseline once before enabling the PR check."
+        ))?;
+    }
     Ok(())
 }
 
@@ -506,9 +530,13 @@ fn persist_workflow(temporary: tempfile::NamedTempFile, destination: &Path) -> R
 
 fn configure_github_secrets() -> Result<()> {
     warn_if_github_environment_is_unprotected(BASELINE_ENVIRONMENT);
-    println!(
-        "Enter SAFE_MIGRATE_DATABASE_URL for the {BASELINE_ENVIRONMENT} environment when GitHub CLI prompts for it."
-    );
+    {
+        let mut stdout = std::io::stdout().lock();
+        let _ = crate::ignore_broken_pipe(writeln!(
+            stdout,
+            "Enter SAFE_MIGRATE_DATABASE_URL for the {BASELINE_ENVIRONMENT} environment when GitHub CLI prompts for it."
+        ))?;
+    }
     set_github_secret(
         "SAFE_MIGRATE_DATABASE_URL",
         None,
@@ -521,9 +549,13 @@ fn configure_github_secrets() -> Result<()> {
     set_github_secret("SAFE_MIGRATE_CACHE_KEY", Some(key.as_str()), None).context(
         "SAFE_MIGRATE_DATABASE_URL was configured, but SAFE_MIGRATE_CACHE_KEY was not; run `safe-migrate init cache-key --set-github-secret`",
     )?;
-    println!(
-        "Configured the database URL as an environment secret and the generated cache key as a repository secret."
-    );
+    {
+        let mut stdout = std::io::stdout().lock();
+        let _ = crate::ignore_broken_pipe(writeln!(
+            stdout,
+            "Configured the database URL as an environment secret and the generated cache key as a repository secret."
+        ))?;
+    }
     Ok(())
 }
 

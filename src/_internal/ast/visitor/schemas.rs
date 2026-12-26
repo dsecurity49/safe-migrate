@@ -101,10 +101,85 @@ impl AstVisitor {
         }
         // PostgreSQL (`parse_utilcmd.c:transformCreateSchemaStmtElements`) creates
         // tables/sequences/types before views/routines, then indexes/triggers, then grants.
+        // Defer foreign keys referencing another table created inside the same CREATE SCHEMA
+        // so forward and mutual FK references resolve cleanly.
         embedded.sort_by_key(Self::schema_element_order_bucket);
-        let mut facts = Vec::with_capacity(1 + embedded.len());
+        let schema_table_names: std::collections::HashSet<String> = embedded
+            .iter()
+            .filter_map(|f| match f {
+                StatementFact::CreateTable { name, .. } => Some(name.name.resolve()),
+                _ => None,
+            })
+            .collect();
+        let mut deferred_fks = Vec::new();
+        let mut seen_tables = std::collections::HashSet::new();
+        for fact in &mut embedded {
+            if let StatementFact::CreateTable {
+                name, foreign_keys, ..
+            } = fact
+            {
+                let table_name = name.name.resolve();
+                let table_qname = name.clone();
+                let mut kept = Vec::with_capacity(foreign_keys.len());
+                for mut fk in std::mem::take(foreign_keys) {
+                    let target_name = fk.references.name.resolve();
+                    let targets_same_schema_table = schema_table_names.contains(&target_name)
+                        && fk
+                            .references
+                            .schema
+                            .as_ref()
+                            .is_none_or(|s| s.resolve() == schema_ident.resolve());
+                    if targets_same_schema_table && fk.references.schema.is_none() {
+                        fk.references.schema = Some(schema_ident.clone());
+                    }
+                    let is_forward_same_schema = targets_same_schema_table
+                        && target_name != table_name
+                        && !seen_tables.contains(&target_name);
+                    if is_forward_same_schema {
+                        deferred_fks.push(StatementFact::AlterTable {
+                            name: table_qname.clone(),
+                            if_exists: false,
+                            only: false,
+                            actions: vec![
+                                crate::_internal::analysis::facts::AlterTableActionFact::AddForeignKey {
+                                    constraint_name: fk.constraint_name,
+                                    references: fk.references,
+                                    from_columns: fk.from_columns,
+                                    to_columns: fk.to_columns,
+                                    not_valid: false,
+                                    not_enforced: fk.not_enforced,
+                                    has_enforced_clause: fk.has_enforced_clause,
+                                    on_delete_cascade: fk.on_delete_cascade,
+                                    on_update_cascade: fk.on_update_cascade,
+                                    has_explicit_on_delete: fk.has_explicit_on_delete,
+                                    on_delete_restrict: fk.on_delete_restrict,
+                                    on_update_restrict: fk.on_update_restrict,
+                                    is_deferrable: fk.is_deferrable,
+                                    unsupported_period_action: fk.unsupported_period_action,
+                                },
+                            ],
+                        });
+                    } else {
+                        kept.push(fk);
+                    }
+                }
+                *foreign_keys = kept;
+                seen_tables.insert(table_name);
+            }
+        }
+        let mut facts = Vec::with_capacity(1 + embedded.len() + deferred_fks.len());
         facts.push(schema_fact);
-        facts.extend(embedded);
+        if deferred_fks.is_empty() {
+            facts.extend(embedded);
+        } else {
+            let split_idx = embedded
+                .iter()
+                .position(|f| Self::schema_element_order_bucket(f) > 0)
+                .unwrap_or(embedded.len());
+            facts.extend(embedded.drain(..split_idx));
+            facts.extend(deferred_fks);
+            facts.extend(embedded);
+        }
         Ok(facts)
     }
 

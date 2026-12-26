@@ -38,7 +38,7 @@ fn reindex_target_database_name(target: &ReindexTargetMutation) -> Option<&str> 
 }
 
 impl AnalysisState {
-    fn index_lookup(&self, id: &ObjectId) -> IndexLookup {
+    pub(super) fn index_lookup(&self, id: &ObjectId) -> IndexLookup {
         if self.lookup_shadowed(id) {
             return IndexLookup::Unknown;
         }

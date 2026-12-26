@@ -78,7 +78,7 @@ safe-migrate init cache-key --set-github-secret
    the encrypted schema cache exists before making the PR check required.
 
 > **Upgrading across cache format versions (e.g. `v0.16.x` V13 → `v0.17.0` V14):**
-> `v0.17.0` bumps the cache format to V14 (`SMCACHE14`) and isolates cache keys
+> `v0.17.0` bumps the cache format to V14 (`SMCACHE15`) and isolates cache keys
 > with `enableCrossOsArchive: true`. Update and rebase PR workflows to the new
 > Action tag *before* running the refresh workflow (or set an explicit
 > versioned `baseline` input such as `baseline: prod-v14` on both workflows) so
@@ -277,7 +277,7 @@ schema cache above (`safe-migrate init github-actions --path migrations --config
   connecting as the migration role yields exact `SET ROLE` and ownership checks.
 - **What is cached**: schema objects, dependencies, statistics (`reltuples`),
   roles, privileges, version, search path, and timeouts, encrypted with
-  XChaCha20-Poly1305 (`SMENC001` wrapping `SMCACHE14`). Password hashes,
+  XChaCha20-Poly1305 (`SMENC001` wrapping `SMCACHE15`). Password hashes,
   `DATABASE_URL`, and `pg_subscription.subconninfo` are never queried or stored.
 - **Forks & Dependabot**: fork PRs do not receive repository secrets and fail
   preflight before downloading the cache. Do not use `pull_request_target` to

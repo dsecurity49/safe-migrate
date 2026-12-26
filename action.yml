@@ -12,7 +12,7 @@ inputs:
     required: false
     default: ""
   cache:
-    description: Explicit trusted Cache V14 path; disables managed GitHub cache restore and save.
+    description: Explicit trusted Cache V15 path; disables managed GitHub cache restore and save.
     required: false
     default: ""
   config:
@@ -128,7 +128,7 @@ runs:
           "$INPUT_CHANGED_ONLY" "$INPUT_CONFIG_REF" "$INPUT_BASELINE_RETENTION_DAYS")"
         printf '%s\n' "analysis-mode=${analysis_mode}" >> "$GITHUB_OUTPUT"
 
-        cache_format_version=14
+        cache_format_version=15
         cache_transport_path=""
         if [ -n "$INPUT_CACHE" ]; then
           cache_path="$INPUT_CACHE"
@@ -150,6 +150,10 @@ runs:
           fi
           mkdir -p -- "$baseline_root"
           cache_dir="${baseline_root}/${INPUT_BASELINE}"
+          if [ -L "$cache_dir" ]; then
+            echo "Managed baseline directory must not be a symlink: $cache_dir" >&2
+            exit 1
+          fi
           rm -rf -- "$cache_dir"
           mkdir -p -- "$cache_dir"
           cache_path="${cache_dir}/baseline-v${cache_format_version}.cache"
@@ -479,11 +483,21 @@ runs:
         mask_value=
 
         cd "$GITHUB_WORKSPACE"
+        if [ -L "$INPUT_OUTPUT_DIR" ]; then
+          echo "Output directory must not be a symlink: $INPUT_OUTPUT_DIR" >&2
+          exit 1
+        fi
         mkdir -p -- "$INPUT_OUTPUT_DIR"
         binary="$SAFE_MIGRATE_BINARY"
         json_report="${INPUT_OUTPUT_DIR}/safe-migrate-report.json"
         markdown_report="${INPUT_OUTPUT_DIR}/safe-migrate-report.md"
         diagnostic_log="${INPUT_OUTPUT_DIR}/safe-migrate-diagnostics.log"
+        for out_file in "$json_report" "$markdown_report" "$diagnostic_log"; do
+          if [ -L "$out_file" ]; then
+            echo "Refusing to write through symlink output file: $out_file" >&2
+            exit 1
+          fi
+        done
         : > "$diagnostic_log"
 
         artifact_diag="${RUNNER_TEMP}/safe-migrate-artifact-restore.log"
@@ -716,6 +730,7 @@ runs:
         # unset; sync is the main vector. Masking is literal and value-gated.
         if [ -f "$diagnostic_log" ] && [ -s "$diagnostic_log" ]; then
           redact_input="$diagnostic_log"
+          redact_values=()
           for secret_name in \
               DATABASE_URL \
               SAFE_MIGRATE_CACHE_KEY \
@@ -725,16 +740,39 @@ runs:
             secret_value="${!secret_name-}"
             [ -n "$secret_value" ] || continue
             [ "${#secret_value}" -ge 8 ] || continue
-            redaction_out="$(mktemp "${RUNNER_TEMP}/safe-migrate-redacted.XXXXXX")"
-            cleanup_files+=("$redaction_out")
-            while IFS= read -r -u 9 line || [ -n "$line" ]; do
-              case "$line" in
-                *"$secret_value"*) line="${line//"$secret_value"/***}" ;;
-              esac
-              printf '%s\n' "$line" >> "$redaction_out"
-            done 9< "$redact_input"
-            mv "$redaction_out" "$redact_input"
+            redact_values+=("$secret_value")
           done
+          # Also redact raw and URL-decoded password components embedded in DATABASE_URL.
+          if [ -n "${DATABASE_URL:-}" ] && command -v python3 >/dev/null 2>&1; then
+            while IFS= read -r uri_secret; do
+              [ -n "$uri_secret" ] && [ "${#uri_secret}" -ge 4 ] && redact_values+=("$uri_secret")
+            done < <(python3 -c '
+        import os, urllib.parse
+        url = os.environ.get("DATABASE_URL", "")
+        parsed = urllib.parse.urlsplit(url)
+        seen = set()
+        if parsed.password:
+            for candidate in (parsed.password, urllib.parse.unquote(parsed.password)):
+                if candidate and candidate not in seen:
+                    seen.add(candidate)
+                    print(candidate)
+        ' 2>/dev/null || true)
+          fi
+          if [ "${#redact_values[@]}" -gt 0 ]; then
+            for secret_value in "${redact_values[@]}"; do
+              redaction_out="$(mktemp "${RUNNER_TEMP}/safe-migrate-redacted.XXXXXX")"
+              cleanup_files+=("$redaction_out")
+              while IFS= read -r -u 9 line || [ -n "$line" ]; do
+                case "$line" in
+                  *"$secret_value"*) line="${line//"$secret_value"/***}" ;;
+                esac
+                printf '%s\n' "$line" >> "$redaction_out"
+              done 9< "$redact_input"
+              mv "$redaction_out" "$redact_input"
+            done
+          fi
+          redact_values=()
+          secret_value=
           redact_input=
         fi
 

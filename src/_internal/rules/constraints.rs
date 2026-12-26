@@ -70,10 +70,7 @@ impl Rule for BlockingConstraintRule {
                         using_index: None,
                         ..
                     }
-                    | AlterTableActionMutation::AddPrimaryKeyConstraint {
-                        using_index: None,
-                        ..
-                    }
+                    | AlterTableActionMutation::AddPrimaryKeyConstraint { .. }
                     | AlterTableActionMutation::AddExcludeConstraint { .. }
                     | AlterTableActionMutation::SetAccessMethod { .. }
                     | AlterTableActionMutation::SetTablespace { .. }
@@ -154,10 +151,7 @@ impl Rule for BlockingConstraintRule {
                         using_index: None,
                         ..
                     }
-                    | AlterTableActionMutation::AddPrimaryKeyConstraint {
-                        using_index: None,
-                        ..
-                    }
+                    | AlterTableActionMutation::AddPrimaryKeyConstraint { .. }
                     | AlterTableActionMutation::AddExcludeConstraint { .. }
                     | AlterTableActionMutation::SetAccessMethod { .. }
                     | AlterTableActionMutation::SetTablespace { .. }
@@ -361,8 +355,27 @@ impl Rule for BlockingConstraintRule {
                 false
             };
 
+            let is_fast_path_pk_using_index =
+                if let AlterTableActionMutation::AddPrimaryKeyConstraint {
+                    using_index: Some(idx_id),
+                    ..
+                } = &alter.action
+                {
+                    let index_cols = pk_using_index_columns(context, &alter.id, idx_id);
+                    !index_cols.is_empty()
+                        && index_cols
+                            .iter()
+                            .all(|column| column_has_not_null_fast_path(context, &alter.id, column))
+                } else {
+                    false
+                };
+
             // Emit staleness warning if required (and if it's not going to be completely silent)
-            if is_stale && tier != ViolationTier::Tier3 && !is_non_escalated_validate {
+            if is_stale
+                && tier != ViolationTier::Tier3
+                && !is_non_escalated_validate
+                && !is_fast_path_pk_using_index
+            {
                 let key = format!("{}_stale_{}", self.id(), alter.id);
                 violations.push(Violation {
                     source_range: None,
@@ -545,6 +558,37 @@ impl Rule for BlockingConstraintRule {
                                     sql: None,
 
                     });
+                }
+                AlterTableActionMutation::AddPrimaryKeyConstraint {
+                    using_index: Some(idx_id),
+                    ..
+                } => {
+                    let index_cols = pk_using_index_columns(context, &alter.id, idx_id);
+
+                    for column in &index_cols {
+                        if !column_has_not_null_fast_path(context, &alter.id, column) {
+                            let mut reason = format!(
+                                "ADD PRIMARY KEY USING INDEX {} promotes nullable column {}.{} to NOT NULL under ACCESS EXCLUSIVE, scanning the table",
+                                idx_id, alter.id, column
+                            );
+                            if is_stale {
+                                reason.push_str(" [WARNING: Based on offline/stale statistics]");
+                            } else if baseline_missing {
+                                reason.push_str(crate::_internal::rules::UNKNOWN_ROW_COUNT_SUFFIX);
+                            }
+                            violations.push(Violation {
+                                source_range: None,
+                                rule_id: self.id(),
+                                object_kind: ObjectKind::Table,
+                                object_name: alter.id.column_name(column),
+                                tier: tier.clone(),
+                                reason,
+                                recipe: "Add CHECK (col IS NOT NULL) NOT VALID, VALIDATE it, then SET NOT NULL before ADD PRIMARY KEY USING INDEX.",
+                                dedup_key: None,
+                                sql: None,
+                            });
+                        }
+                    }
                 }
                 AlterTableActionMutation::AddExcludeConstraint { .. } => {
                     let mut reason = format!(
@@ -1067,4 +1111,741 @@ fn parentheses_are_balanced(value: &str) -> bool {
         }
     }
     depth == 0
+}
+
+fn column_has_not_null_fast_path(
+    context: &RuleContext<'_>,
+    table_id: &crate::_internal::ast::identifiers::ObjectId,
+    column: &str,
+) -> bool {
+    let has_unvalidated_not_null =
+        context
+            .pre_state()
+            .constraints
+            .iter()
+            .any(|((tid, cname), constraint)| {
+                tid == table_id
+                    && constraint.kind == ConstraintKind::NotNull
+                    && !constraint.validated
+                    && context.state().local.graph.edges().iter().any(|edge| {
+                        context.state().local.graph.resolve_rename(&edge.dependent) == table_id
+                            && matches!(
+                                &edge.kind,
+                                crate::_internal::analysis::graph::DependencyKind::ConstraintOnRelation {
+                                    constraint_name,
+                                    columns,
+                                    ..
+                                } if constraint_name == cname
+                                    && columns.iter().any(|c| c == column)
+                            )
+                    })
+            });
+    (!has_unvalidated_not_null
+        && context
+            .pre_state()
+            .relations
+            .get(table_id)
+            .and_then(|r| r.get_column(column))
+            .is_some_and(|c| !c.is_nullable))
+        || context
+            .pre_state()
+            .constraints
+            .iter()
+            .any(|((tid, _), constraint)| {
+                tid == table_id
+                    && constraint.kind == ConstraintKind::Check
+                    && constraint.validated
+                    && constraint.definition.as_deref().is_some_and(|definition| {
+                        check_definition_proves_not_null(definition, column)
+                    })
+            })
+}
+
+fn table_has_covering_fk_index(
+    state: &crate::_internal::analysis::state::AnalysisState,
+    table_id: &crate::_internal::ast::identifiers::ObjectId,
+    from_columns: &[String],
+) -> bool {
+    if from_columns.is_empty() {
+        return true;
+    }
+    let mut target: Vec<&str> = from_columns.iter().map(String::as_str).collect();
+    target.sort_unstable();
+    for edge in state.local.graph.edges() {
+        if state.local.graph.resolve_rename(&edge.referenced) != table_id {
+            continue;
+        }
+        let crate::_internal::analysis::graph::DependencyKind::IndexOnRelation {
+            definition, ..
+        } = &edge.kind
+        else {
+            continue;
+        };
+        if !definition.valid
+            || definition.predicate != crate::_internal::model::index::IndexPredicate::None
+            || definition.keys.len() < target.len()
+        {
+            continue;
+        }
+        let mut leading: Vec<&str> = Vec::with_capacity(target.len());
+        let mut all_cols = true;
+        for key in definition.keys.iter().take(target.len()) {
+            match &key.kind {
+                crate::_internal::model::index::IndexKeyKind::Column(c) => leading.push(c.as_str()),
+                _ => {
+                    all_cols = false;
+                    break;
+                }
+            }
+        }
+        if !all_cols {
+            continue;
+        }
+        leading.sort_unstable();
+        if leading == target {
+            return true;
+        }
+    }
+    false
+}
+
+fn pk_using_index_columns(
+    context: &RuleContext<'_>,
+    table_id: &crate::_internal::ast::identifiers::ObjectId,
+    idx_id: &crate::_internal::ast::identifiers::ObjectId,
+) -> Vec<String> {
+    context
+        .pre_state()
+        .indexes
+        .iter()
+        .find_map(|edge| {
+            if edge.dependent != *idx_id || edge.referenced != *table_id {
+                return None;
+            }
+            match &edge.kind {
+                crate::_internal::analysis::graph::DependencyKind::IndexOnRelation {
+                    definition,
+                    ..
+                } => Some(
+                    definition
+                        .keys
+                        .iter()
+                        .filter_map(|k| match &k.kind {
+                            crate::_internal::model::index::IndexKeyKind::Column(c) => {
+                                Some(c.clone())
+                            }
+                            _ => None,
+                        })
+                        .collect(),
+                ),
+                _ => None,
+            }
+        })
+        .unwrap_or_default()
+}
+
+pub(crate) struct MissingFkIndexRule;
+
+impl Rule for MissingFkIndexRule {
+    fn id(&self) -> &'static str {
+        "missing-fk-index"
+    }
+
+    fn default_tier(&self) -> ViolationTier {
+        ViolationTier::Tier2
+    }
+
+    fn recipe(&self) -> &'static str {
+        "Create an index on the referencing child table's foreign-key column(s) so parent DELETE/UPDATE operations do not trigger full sequential scans on the child table."
+    }
+
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        match mutation {
+            Mutation::CreateTable(c) => c.foreign_keys.iter().any(|fk| !fk.not_enforced),
+            Mutation::AlterTable(alter) => matches!(
+                &alter.action,
+                AlterTableActionMutation::AddForeignKey {
+                    not_enforced: false,
+                    ..
+                }
+            ),
+            _ => false,
+        }
+    }
+
+    fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
+        if context.result().is_noop() || context.result().is_conflict() {
+            return Vec::new();
+        }
+        let mut violations = Vec::new();
+        match context.mutation() {
+            Mutation::CreateTable(create) => {
+                if create.persistence
+                    == crate::_internal::analysis::mutations::PersistenceMutation::Temporary
+                {
+                    return Vec::new();
+                }
+                for fk in &create.foreign_keys {
+                    if fk.not_enforced || fk.from_columns.is_empty() {
+                        continue;
+                    }
+                    if !table_has_covering_fk_index(context.state(), &create.id, &fk.from_columns) {
+                        violations.push(Violation {
+                            source_range: None,
+                            rule_id: self.id(),
+                            object_kind: ObjectKind::Table,
+                            object_name: create.id.to_string(),
+                            tier: self.default_tier(),
+                            reason: format!(
+                                "Foreign key on {}({}) referencing {} has no supporting index on the referencing column(s)",
+                                create.id,
+                                fk.from_columns.join(", "),
+                                fk.to_table
+                            ),
+                            recipe: self.recipe(),
+                            dedup_key: Some(format!(
+                                "{}:{}:{}",
+                                self.id(),
+                                create.id,
+                                fk.from_columns.join(",")
+                            )),
+                            sql: None,
+                        });
+                    }
+                }
+            }
+            Mutation::AlterTable(alter) => {
+                if let Some(rel) = context.pre_state().relations.get(&alter.id)
+                    && rel.persistence == Persistence::Temporary
+                {
+                    return Vec::new();
+                }
+                if let AlterTableActionMutation::AddForeignKey {
+                    to_table,
+                    from_columns,
+                    not_enforced: false,
+                    ..
+                } = &alter.action
+                    && !from_columns.is_empty()
+                    && !table_has_covering_fk_index(context.state(), &alter.id, from_columns)
+                {
+                    violations.push(Violation {
+                        source_range: None,
+                        rule_id: self.id(),
+                        object_kind: ObjectKind::Table,
+                        object_name: alter.id.to_string(),
+                        tier: self.default_tier(),
+                        reason: format!(
+                            "Foreign key on {}({}) referencing {} has no supporting index on the referencing column(s)",
+                            alter.id,
+                            from_columns.join(", "),
+                            to_table
+                        ),
+                        recipe: self.recipe(),
+                        dedup_key: Some(format!(
+                            "{}:{}:{}",
+                            self.id(),
+                            alter.id,
+                            from_columns.join(",")
+                        )),
+                        sql: None,
+                    });
+                }
+            }
+            _ => {}
+        }
+        violations
+    }
+}
+
+pub(crate) struct NullsNotDistinctNullableRule;
+
+impl Rule for NullsNotDistinctNullableRule {
+    fn id(&self) -> &'static str {
+        "nulls-not-distinct-nullable"
+    }
+
+    fn default_tier(&self) -> ViolationTier {
+        ViolationTier::Tier2
+    }
+
+    fn recipe(&self) -> &'static str {
+        "Verify no duplicate NULL values exist (or backfill/deduplicate NULLs first) before adding a UNIQUE NULLS NOT DISTINCT index or constraint."
+    }
+
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        match mutation {
+            Mutation::CreateIndex(c) => c.unique && c.nulls_not_distinct,
+            Mutation::AlterTable(alter) => matches!(
+                &alter.action,
+                AlterTableActionMutation::AddUniqueConstraint {
+                    nulls_not_distinct: true,
+                    using_index: None,
+                    ..
+                }
+            ),
+            _ => false,
+        }
+    }
+
+    fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
+        if context.result().is_noop() || context.result().is_conflict() {
+            return Vec::new();
+        }
+        let (table_id, obj_kind, obj_name, cols): (
+            &crate::_internal::ast::identifiers::ObjectId,
+            ObjectKind,
+            String,
+            &[String],
+        ) = match context.mutation() {
+            Mutation::CreateIndex(c) if c.unique && c.nulls_not_distinct => (
+                &c.table,
+                ObjectKind::Index,
+                c.id.to_string(),
+                &c.key_columns,
+            ),
+            Mutation::AlterTable(alter) => match &alter.action {
+                AlterTableActionMutation::AddUniqueConstraint {
+                    columns,
+                    nulls_not_distinct: true,
+                    using_index: None,
+                    ..
+                } => (&alter.id, ObjectKind::Table, alter.id.to_string(), columns),
+                _ => return Vec::new(),
+            },
+            _ => return Vec::new(),
+        };
+        let Some(rel) = context.pre_state().relations.get(table_id) else {
+            return Vec::new();
+        };
+        if rel.persistence == Persistence::Temporary
+            || rel.generation > 0
+            || context.state().effective_estimated_rows(table_id, rel) == Some(0)
+        {
+            return Vec::new();
+        }
+        let nullable_cols: Vec<&str> = cols
+            .iter()
+            .filter(|col| {
+                rel.get_column(col)
+                    .map(|c| c.is_nullable)
+                    .unwrap_or(!rel.columns_complete)
+            })
+            .map(String::as_str)
+            .collect();
+        if nullable_cols.is_empty() {
+            return Vec::new();
+        }
+        vec![Violation {
+            source_range: None,
+            rule_id: self.id(),
+            object_kind: obj_kind,
+            object_name: obj_name,
+            tier: self.default_tier(),
+            reason: format!(
+                "UNIQUE NULLS NOT DISTINCT on {}({}) treats NULL values as equal and will fail with SQLSTATE 23505 if existing rows contain multiple NULLs",
+                table_id,
+                nullable_cols.join(", ")
+            ),
+            recipe: self.recipe(),
+            dedup_key: None,
+            sql: None,
+        }]
+    }
+}
+
+pub(crate) struct FkRestrictSqlstateChangeRule;
+
+impl Rule for FkRestrictSqlstateChangeRule {
+    fn id(&self) -> &'static str {
+        "fk-restrict-sqlstate-change"
+    }
+
+    fn default_tier(&self) -> ViolationTier {
+        ViolationTier::Tier3
+    }
+
+    fn recipe(&self) -> &'static str {
+        "Ensure application error handlers check SQLSTATE 23001 (restrict_violation) as well as 23503 (foreign_key_violation) when using ON DELETE/UPDATE RESTRICT on PostgreSQL 18+."
+    }
+
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        match mutation {
+            Mutation::CreateTable(c) => c
+                .foreign_keys
+                .iter()
+                .any(|fk| fk.on_delete_restrict || fk.on_update_restrict),
+            Mutation::AlterTable(alter) => matches!(
+                &alter.action,
+                AlterTableActionMutation::AddForeignKey {
+                    on_delete_restrict: true,
+                    ..
+                } | AlterTableActionMutation::AddForeignKey {
+                    on_update_restrict: true,
+                    ..
+                }
+            ),
+            _ => false,
+        }
+    }
+
+    fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
+        if context.result().is_noop() || context.result().is_conflict() {
+            return Vec::new();
+        }
+        if context
+            .state()
+            .pg_version()
+            .num()
+            .is_none_or(|v| v < 180_000)
+        {
+            return Vec::new();
+        }
+        match context.mutation() {
+            Mutation::CreateTable(c) => c
+                .foreign_keys
+                .iter()
+                .filter(|fk| fk.on_delete_restrict || fk.on_update_restrict)
+                .map(|fk| Violation {
+                    source_range: None,
+                    rule_id: self.id(),
+                    object_kind: ObjectKind::Table,
+                    object_name: c.id.to_string(),
+                    tier: self.default_tier(),
+                    reason: format!(
+                        "Foreign key on {} referencing {} uses RESTRICT; PostgreSQL 18+ reports SQLSTATE 23001 (restrict_violation) instead of 23503 (foreign_key_violation)",
+                        c.id, fk.to_table
+                    ),
+                    recipe: self.recipe(),
+                    dedup_key: None,
+                    sql: None,
+                })
+                .collect(),
+            Mutation::AlterTable(alter) => {
+                if let AlterTableActionMutation::AddForeignKey {
+                    to_table,
+                    on_delete_restrict,
+                    on_update_restrict,
+                    ..
+                } = &alter.action
+                    && (*on_delete_restrict || *on_update_restrict)
+                {
+                    vec![Violation {
+                        source_range: None,
+                        rule_id: self.id(),
+                        object_kind: ObjectKind::Table,
+                        object_name: alter.id.to_string(),
+                        tier: self.default_tier(),
+                        reason: format!(
+                            "Foreign key on {} referencing {} uses RESTRICT; PostgreSQL 18+ reports SQLSTATE 23001 (restrict_violation) instead of 23503 (foreign_key_violation)",
+                            alter.id, to_table
+                        ),
+                        recipe: self.recipe(),
+                        dedup_key: None,
+                        sql: None,
+                    }]
+                } else {
+                    Vec::new()
+                }
+            }
+            _ => Vec::new(),
+        }
+    }
+}
+
+pub(crate) struct RequireExplicitFkOnDeleteRule;
+
+impl Rule for RequireExplicitFkOnDeleteRule {
+    fn id(&self) -> &'static str {
+        "require-explicit-fk-on-delete"
+    }
+
+    fn default_tier(&self) -> ViolationTier {
+        ViolationTier::Tier2
+    }
+
+    fn recipe(&self) -> &'static str {
+        "Specify an explicit ON DELETE action (RESTRICT, NO ACTION, CASCADE, SET NULL, or SET DEFAULT) on every foreign key."
+    }
+
+    fn evaluates_when_unresolved(
+        &self,
+        transition: &crate::_internal::rules::TransitionRecord<'_>,
+    ) -> bool {
+        self.is_relevant_to(transition.mutation())
+    }
+
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        match mutation {
+            Mutation::CreateTable(c) => c.foreign_keys.iter().any(|fk| !fk.has_explicit_on_delete),
+            Mutation::AlterTable(alter) => matches!(
+                &alter.action,
+                AlterTableActionMutation::AddForeignKey {
+                    has_explicit_on_delete: false,
+                    ..
+                }
+            ),
+            _ => false,
+        }
+    }
+
+    fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
+        if context.result().is_noop() || context.result().is_conflict() {
+            return Vec::new();
+        }
+        match context.mutation() {
+            Mutation::CreateTable(c) => c
+                .foreign_keys
+                .iter()
+                .filter(|fk| !fk.has_explicit_on_delete)
+                .map(|fk| Violation {
+                    source_range: None,
+                    rule_id: self.id(),
+                    object_kind: ObjectKind::Table,
+                    object_name: c.id.to_string(),
+                    tier: self.default_tier(),
+                    reason: format!(
+                        "Foreign key on {} referencing {} omits an explicit ON DELETE clause (defaults silently to NO ACTION)",
+                        c.id, fk.to_table
+                    ),
+                    recipe: self.recipe(),
+                    dedup_key: None,
+                    sql: None,
+                })
+                .collect(),
+            Mutation::AlterTable(alter) => {
+                if let AlterTableActionMutation::AddForeignKey {
+                    to_table,
+                    has_explicit_on_delete: false,
+                    ..
+                } = &alter.action
+                {
+                    vec![Violation {
+                        source_range: None,
+                        rule_id: self.id(),
+                        object_kind: ObjectKind::Table,
+                        object_name: alter.id.to_string(),
+                        tier: self.default_tier(),
+                        reason: format!(
+                            "Foreign key on {} referencing {} omits an explicit ON DELETE clause (defaults silently to NO ACTION)",
+                            alter.id, to_table
+                        ),
+                        recipe: self.recipe(),
+                        dedup_key: None,
+                        sql: None,
+                    }]
+                } else {
+                    Vec::new()
+                }
+            }
+            _ => Vec::new(),
+        }
+    }
+}
+
+pub(crate) struct BanDeferrableFkRule;
+
+impl Rule for BanDeferrableFkRule {
+    fn id(&self) -> &'static str {
+        "ban-deferrable-fk"
+    }
+
+    fn default_tier(&self) -> ViolationTier {
+        ViolationTier::Tier2
+    }
+
+    fn recipe(&self) -> &'static str {
+        "Prefer non-deferrable (NOT DEFERRABLE) foreign keys so referential integrity is enforced immediately and trigger queues do not grow across large transactions."
+    }
+
+    fn evaluates_when_unresolved(
+        &self,
+        transition: &crate::_internal::rules::TransitionRecord<'_>,
+    ) -> bool {
+        self.is_relevant_to(transition.mutation())
+    }
+
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        match mutation {
+            Mutation::CreateTable(c) => c.foreign_keys.iter().any(|fk| fk.is_deferrable),
+            Mutation::AlterTable(alter) => matches!(
+                &alter.action,
+                AlterTableActionMutation::AddForeignKey {
+                    is_deferrable: true,
+                    ..
+                } | AlterTableActionMutation::AlterConstraint {
+                    deferrable: true,
+                    ..
+                }
+            ),
+            _ => false,
+        }
+    }
+
+    fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
+        if context.result().is_noop() || context.result().is_conflict() {
+            return Vec::new();
+        }
+        match context.mutation() {
+            Mutation::CreateTable(c) => c
+                .foreign_keys
+                .iter()
+                .filter(|fk| fk.is_deferrable)
+                .map(|fk| Violation {
+                    source_range: None,
+                    rule_id: self.id(),
+                    object_kind: ObjectKind::Table,
+                    object_name: c.id.to_string(),
+                    tier: self.default_tier(),
+                    reason: format!(
+                        "Foreign key on {} referencing {} is DEFERRABLE, deferring constraint checks to COMMIT",
+                        c.id, fk.to_table
+                    ),
+                    recipe: self.recipe(),
+                    dedup_key: None,
+                    sql: None,
+                })
+                .collect(),
+            Mutation::AlterTable(alter) => match &alter.action {
+                AlterTableActionMutation::AddForeignKey {
+                    to_table,
+                    is_deferrable: true,
+                    ..
+                } => vec![Violation {
+                    source_range: None,
+                    rule_id: self.id(),
+                    object_kind: ObjectKind::Table,
+                    object_name: alter.id.to_string(),
+                    tier: self.default_tier(),
+                    reason: format!(
+                        "Foreign key on {} referencing {} is DEFERRABLE, deferring constraint checks to COMMIT",
+                        alter.id, to_table
+                    ),
+                    recipe: self.recipe(),
+                    dedup_key: None,
+                    sql: None,
+                }],
+                AlterTableActionMutation::AlterConstraint {
+                    name,
+                    deferrable: true,
+                    ..
+                } => vec![Violation {
+                    source_range: None,
+                    rule_id: self.id(),
+                    object_kind: ObjectKind::Table,
+                    object_name: alter.id.to_string(),
+                    tier: self.default_tier(),
+                    reason: format!(
+                        "Altering constraint {} on {} to DEFERRABLE defers referential integrity checks to COMMIT",
+                        name.as_deref().unwrap_or("<unnamed>"),
+                        alter.id
+                    ),
+                    recipe: self.recipe(),
+                    dedup_key: None,
+                    sql: None,
+                }],
+                _ => Vec::new(),
+            },
+            _ => Vec::new(),
+        }
+    }
+}
+
+pub(crate) struct RequirePrimaryKeyRule;
+
+impl Rule for RequirePrimaryKeyRule {
+    fn id(&self) -> &'static str {
+        "require-primary-key"
+    }
+
+    fn default_tier(&self) -> ViolationTier {
+        ViolationTier::Tier2
+    }
+
+    fn recipe(&self) -> &'static str {
+        "Add a PRIMARY KEY constraint to every permanent table so logical replication, row-level updates, and foreign-key references have a stable row identity."
+    }
+
+    fn evaluates_when_unresolved(
+        &self,
+        _transition: &crate::_internal::rules::TransitionRecord<'_>,
+    ) -> bool {
+        true
+    }
+
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        matches!(
+            mutation,
+            Mutation::CreateTable(ct)
+                if ct.persistence
+                    != crate::_internal::analysis::mutations::PersistenceMutation::Temporary
+                    && !ct.as_select
+        )
+    }
+
+    fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
+        if context.result().is_conflict() || context.result().is_noop() {
+            return Vec::new();
+        }
+        let Mutation::CreateTable(ct) = context.mutation() else {
+            return Vec::new();
+        };
+        if ct.persistence == crate::_internal::analysis::mutations::PersistenceMutation::Temporary
+            || ct.as_select
+        {
+            return Vec::new();
+        }
+        let has_inline_pk = ct.columns.iter().any(|c| c.is_primary_key)
+            || ct.table_constraints.iter().any(|c| {
+                matches!(
+                    c,
+                    crate::_internal::analysis::facts::TableConstraintFact::PrimaryKey { .. }
+                )
+            });
+        if has_inline_pk {
+            return Vec::new();
+        }
+        let state = context.state();
+        let has_model_pk = state.local.constraints.iter().any(|((tid, _), c)| {
+            tid == &ct.id
+                && c.kind == crate::_internal::model::constraint::ConstraintKind::PrimaryKey
+        });
+        if has_model_pk {
+            return Vec::new();
+        }
+        if let Some(parent_id) = &ct.partition_of {
+            let parent_known = match state.local.relations.get(parent_id) {
+                Some(crate::_internal::model::relation::RelationOverlay::Present(_)) => true,
+                Some(crate::_internal::model::relation::RelationOverlay::Dropped) => false,
+                None => context.pre_state().relations.contains_key(parent_id),
+            };
+            let parent_has_pk =
+                state.local.constraints.iter().any(|((tid, _), c)| {
+                    tid == parent_id
+                        && c.kind == crate::_internal::model::constraint::ConstraintKind::PrimaryKey
+                }) || context.pre_state().constraints.iter().any(|((tid, _), c)| {
+                    tid == parent_id
+                        && c.kind == crate::_internal::model::constraint::ConstraintKind::PrimaryKey
+                });
+            if !parent_known || parent_has_pk {
+                return Vec::new();
+            }
+        }
+        // Only INCLUDING INDEXES (or INCLUDING ALL, which sets indexes = true) copies PRIMARY KEYs;
+        // INCLUDING CONSTRAINTS copies CHECK constraints only.
+        if ct.like_sources.iter().any(|ls| ls.properties.indexes) {
+            return Vec::new();
+        }
+        vec![Violation {
+            source_range: None,
+            rule_id: self.id(),
+            object_kind: ObjectKind::Table,
+            object_name: ct.id.to_string(),
+            tier: self.default_tier(),
+            reason: format!("CREATE TABLE {} does not define a PRIMARY KEY", ct.id),
+            recipe: self.recipe(),
+            dedup_key: Some(format!("{}_{}", self.id(), ct.id)),
+            sql: None,
+        }]
+    }
 }

@@ -238,6 +238,8 @@ pub(crate) struct LocalState {
     pub source_existing_schemas: Option<HashSet<String>>,
     pub lock_timeout: ScopedSetting<Option<u64>>,
     pub statement_timeout: ScopedSetting<Option<u64>>,
+    pub idle_in_transaction_session_timeout: ScopedSetting<Option<u64>>,
+    pub transaction_timeout: ScopedSetting<Option<u64>>,
     pub check_function_bodies: ScopedSetting<bool>,
     pub timezone_is_utc: ScopedSetting<bool>,
     pub created_tablespaces: HashSet<String>,
@@ -286,6 +288,12 @@ pub(crate) struct LocalState {
     pub sequence_privileges: HashMap<ObjectId, crate::_internal::model::relation::PrivilegeMatrix>,
     pub prepared_statements: HashSet<String>,
     pub tx_added_enum_values: HashMap<ObjectId, HashSet<String>>,
+    /// Tables that enabled or forced RLS during the transaction that just committed,
+    /// consumed by `RlsDefaultDenyRule` on `CommitTransaction` / `CommitAndChain`.
+    pub committed_rls_checks: Vec<(ObjectId, bool)>,
+    /// Tables that received a permissive policy during the transaction that just committed
+    /// (covers unresolved tables without a synced baseline).
+    pub committed_rls_permissive_tables: HashSet<ObjectId>,
     /// Role currently active for this session context (updated by SET ROLE /
     /// SET SESSION AUTHORIZATION). Begins equal to `session_role`.
     pub current_role: String,
@@ -336,6 +344,9 @@ pub(crate) struct LocalState {
     /// Non-temporary baseline tables modified by prior DML statements outside an explicit `BEGIN;`.
     pub script_dml_targets: Vec<ObjectId>,
     pub compound_alter_access_exclusive_targets: HashSet<ObjectId>,
+    pub compound_alter_mixed_lock_targets: HashSet<ObjectId>,
+    pub table_rewrite_statements: HashMap<ObjectId, usize>,
+    pub current_statement_seq: usize,
     pub generation_counter: u64,
 }
 
@@ -357,6 +368,7 @@ pub(crate) struct PreState {
     pub constraints: HashMap<(ObjectId, String), ConstraintState>,
     pub baseline_foreign_keys: HashSet<(ObjectId, String)>,
     pub baseline_constraints: HashSet<(ObjectId, String)>,
+    pub foreign_key_targets: HashMap<(ObjectId, String), ObjectId>,
 }
 
 impl PreState {

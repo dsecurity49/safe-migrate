@@ -1012,6 +1012,10 @@ impl AnalysisState {
         self.local.lock_timeout.reset_effective_to_session();
         self.local.statement_timeout.reset_effective_to_session();
         self.local
+            .idle_in_transaction_session_timeout
+            .reset_effective_to_session();
+        self.local.transaction_timeout.reset_effective_to_session();
+        self.local
             .check_function_bodies
             .reset_effective_to_session();
         self.local.timezone_is_utc.reset_effective_to_session();

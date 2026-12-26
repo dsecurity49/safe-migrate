@@ -22,11 +22,98 @@ impl AnalysisState {
                     "COPY ON_ERROR cannot be used with COPY TO".to_string(),
                 );
             }
-            if !matches!(on_error.to_ascii_lowercase().as_str(), "stop" | "ignore") {
+            let lower = on_error.to_ascii_lowercase();
+            let set_null_allowed = self.pg_version().num().is_none_or(|v| v >= 190_000);
+            if !matches!(lower.as_str(), "stop" | "ignore")
+                && !(lower == "set_null" && set_null_allowed)
+            {
                 return MutationResult::conflict(format!(
                     "COPY ON_ERROR \"{on_error}\" not recognized"
                 ));
             }
+            if lower != "stop"
+                && copy
+                    .format
+                    .as_deref()
+                    .is_some_and(|fmt| fmt.eq_ignore_ascii_case("binary"))
+            {
+                return MutationResult::conflict(
+                    "only ON_ERROR STOP is allowed in BINARY mode".to_string(),
+                );
+            }
+        }
+        if copy
+            .format
+            .as_deref()
+            .is_some_and(|fmt| fmt.eq_ignore_ascii_case("json"))
+        {
+            if self.pg_version().num().is_some_and(|v| v < 190_000) {
+                return MutationResult::conflict(
+                    "COPY FORMAT json requires PostgreSQL 19 or later".to_string(),
+                );
+            }
+            if copy.is_from {
+                return MutationResult::conflict(
+                    "COPY FORMAT json is only supported with COPY TO".to_string(),
+                );
+            }
+        }
+        if copy.force_array {
+            if self.pg_version().num().is_some_and(|v| v < 190_000) {
+                return MutationResult::conflict(
+                    "COPY FORCE_ARRAY requires PostgreSQL 19 or later".to_string(),
+                );
+            }
+            if copy.is_from
+                || !copy
+                    .format
+                    .as_deref()
+                    .is_some_and(|fmt| fmt.eq_ignore_ascii_case("json"))
+            {
+                return MutationResult::conflict(
+                    "COPY FORCE_ARRAY is only allowed with COPY TO in JSON format".to_string(),
+                );
+            }
+        }
+        if let Some(header) = &copy.header {
+            let trimmed = header.trim().to_ascii_lowercase();
+            let is_bool_or_match = matches!(
+                trimmed.as_str(),
+                "true"
+                    | "false"
+                    | "on"
+                    | "off"
+                    | "yes"
+                    | "no"
+                    | "t"
+                    | "f"
+                    | "y"
+                    | "n"
+                    | "1"
+                    | "0"
+                    | "match"
+            );
+            if !is_bool_or_match && let Ok(n) = trimmed.parse::<i64>() {
+                if n < 0 {
+                    return MutationResult::conflict(format!(
+                        "HEADER requires a non-negative integer, got {header}"
+                    ));
+                }
+                if self.pg_version().num().is_some_and(|v| v < 190_000) {
+                    return MutationResult::conflict(
+                        "integer COPY HEADER requires PostgreSQL 19 or later".to_string(),
+                    );
+                }
+            }
+        }
+        if copy.is_from
+            && !copy.where_system_columns.is_empty()
+            && self.pg_version().num().is_some_and(|v| v >= 190_000)
+        {
+            return MutationResult::conflict(format!(
+                "system column \"{}\" is not supported in COPY FROM WHERE condition",
+                copy.where_system_columns[0]
+            ));
         }
         if let Some(reject_limit) = &copy.reject_limit {
             if !copy.is_from {
@@ -34,11 +121,12 @@ impl AnalysisState {
                     "COPY REJECT_LIMIT cannot be used with COPY TO".to_string(),
                 );
             }
-            let on_error_is_ignore = copy
-                .on_error
-                .as_deref()
-                .is_some_and(|v| v.eq_ignore_ascii_case("ignore"));
-            if !on_error_is_ignore {
+            let on_error_allows_limit = copy.on_error.as_deref().is_some_and(|v| {
+                v.eq_ignore_ascii_case("ignore")
+                    || (v.eq_ignore_ascii_case("set_null")
+                        && self.pg_version().num().is_none_or(|ver| ver >= 190_000))
+            });
+            if !on_error_allows_limit {
                 return MutationResult::conflict(
                     "COPY REJECT_LIMIT requires ON_ERROR to be set to IGNORE".to_string(),
                 );
@@ -137,7 +225,8 @@ impl AnalysisState {
             if rel.kind == RelationKind::View {
                 return MutationResult::conflict(format!("cannot copy from view \"{target_id}\""));
             }
-            if rel.partition_type.is_some() {
+            if rel.partition_type.is_some() && self.pg_version().num().is_some_and(|v| v < 190_000)
+            {
                 return MutationResult::conflict(format!(
                     "cannot copy from partitioned table \"{target_id}\""
                 ));
@@ -338,6 +427,45 @@ impl AnalysisState {
                 }
             }
         }
+        for rel_id in &prepare.query_relations {
+            if rel_id.schema == "information_schema" {
+                continue;
+            }
+            if (rel_id.schema == "pg_catalog" || rel_id.inferred_schema)
+                && crate::_internal::model::builtin_routine::is_pg_catalog_relation_name_for_version(
+                    &rel_id.name,
+                    self.pg_version().num(),
+                )
+            {
+                continue;
+            }
+            match self.relation_lookup(rel_id, |_| true) {
+                ObjectLookup::AuthoritativelyAbsent | ObjectLookup::Tombstone => {
+                    return MutationResult::conflict(format!(
+                        "relation '{}' does not exist",
+                        rel_id
+                    ));
+                }
+                ObjectLookup::Present | ObjectLookup::WrongKind | ObjectLookup::Unknown => {}
+            }
+        }
+        const PG_SYSTEM_COLUMNS: &[&str] = &["ctid", "xmin", "xmax", "cmin", "cmax", "tableoid"];
+        for col_dep in &prepare.query_columns {
+            if let Some(col_name) = &col_dep.column {
+                let target = self.local.graph.resolve_rename(&col_dep.relation);
+                if self.relation_columns_complete(target)
+                    && let Some(RelationOverlay::Present(rel)) = self.local.relations.get(target)
+                    && !rel.columns.is_empty()
+                    && !PG_SYSTEM_COLUMNS.contains(&col_name.as_str())
+                    && !rel.has_column(col_name)
+                {
+                    return MutationResult::conflict(format!(
+                        "column '{}.{}' does not exist",
+                        target, col_name
+                    ));
+                }
+            }
+        }
         // PostgreSQL prepared statements are session-scoped and survive transaction ROLLBACK.
         self.local.prepared_statements.insert(prepare.name.clone());
         MutationResult::Applied
@@ -359,5 +487,63 @@ impl AnalysisState {
                 }
             }
         }
+    }
+
+    pub(super) fn apply_repack(
+        &mut self,
+        table_id: Option<&ObjectId>,
+        concurrently: bool,
+        using_index: Option<&ObjectId>,
+        invalid_option: Option<&str>,
+    ) -> MutationResult {
+        if self.pg_version().num().is_some_and(|v| v < 190_000) {
+            return MutationResult::conflict("REPACK requires PostgreSQL 19 or later".to_string());
+        }
+        if let Some(opt) = invalid_option {
+            return MutationResult::conflict(format!("unrecognized REPACK option \"{opt}\""));
+        }
+        if concurrently && self.in_transaction() {
+            return MutationResult::Conflict(super::ConflictKind::ConcurrentInTransaction);
+        }
+        if let Some(id) = table_id {
+            match self.relation_lookup(id, |_| true) {
+                ObjectLookup::Present => {}
+                ObjectLookup::AuthoritativelyAbsent | ObjectLookup::Tombstone => {
+                    return MutationResult::conflict(format!("relation \"{id}\" does not exist"));
+                }
+                ObjectLookup::WrongKind => {
+                    return MutationResult::conflict(format!("cannot repack relation \"{id}\""));
+                }
+                ObjectLookup::Unknown => {
+                    return self.unresolved(EvidenceCode::UnknownObjectState);
+                }
+            }
+            if let Some(idx_id) = using_index {
+                let idx_target = if idx_id.schema == id.schema {
+                    idx_id.clone()
+                } else {
+                    ObjectId::new(&id.schema, &idx_id.name)
+                };
+                if matches!(
+                    self.index_lookup(&idx_target),
+                    ObjectLookup::AuthoritativelyAbsent | ObjectLookup::Tombstone
+                ) {
+                    return MutationResult::conflict(format!(
+                        "index \"{}\" for table \"{id}\" does not exist",
+                        idx_target.name
+                    ));
+                }
+            }
+        }
+        MutationResult::NoOp
+    }
+
+    pub(super) fn apply_wait(&mut self) -> MutationResult {
+        if self.pg_version().num().is_some_and(|v| v < 190_000) {
+            return MutationResult::conflict(
+                "WAIT FOR LSN requires PostgreSQL 19 or later".to_string(),
+            );
+        }
+        MutationResult::NoOp
     }
 }

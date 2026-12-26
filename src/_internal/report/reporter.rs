@@ -438,16 +438,22 @@ impl Reporter {
             format!("WARN: {}", tier2),
             format!("SAFE: {}", tier3),
         ]);
-        println!("{}", header_table);
+        use std::fmt::Write as _;
+        use std::io::Write as _;
+
+        let mut buf = String::new();
+        let _ = writeln!(buf, "{}", header_table);
 
         if violations.is_empty() {
-            println!("\n  No violations detected.\n");
-            print!("{}", human_not_evaluated(not_evaluated));
+            let _ = writeln!(buf, "\n  No violations detected.\n");
+            let _ = write!(buf, "{}", human_not_evaluated(not_evaluated));
             if not_evaluated.is_empty() {
+                let mut stdout = std::io::stdout().lock();
+                let _ = stdout.write_all(buf.as_bytes());
                 return false;
             }
         } else {
-            println!();
+            let _ = writeln!(buf);
 
             let sep_width = (width as f32 * 0.82) as usize;
 
@@ -483,7 +489,7 @@ impl Reporter {
                 let rule_label = descriptor
                     .map(|descriptor| format!("{} ({})", descriptor.title, v.rule_id))
                     .unwrap_or_else(|| v.rule_id.to_string());
-                println!(" [{}] {}", tier_str, rule_label);
+                let _ = writeln!(buf, " [{}] {}", tier_str, rule_label);
 
                 let display_name = match &v.object_kind {
                     crate::_internal::report::violations::ObjectKind::Database
@@ -503,16 +509,17 @@ impl Reporter {
                 };
 
                 if v.object_kind == crate::_internal::report::violations::ObjectKind::Unknown {
-                    println!("   object : {}", terminal_inline(&display_name));
+                    let _ = writeln!(buf, "   object : {}", terminal_inline(&display_name));
                 } else {
-                    println!(
+                    let _ = writeln!(
+                        buf,
                         "   object : {} {}",
                         v.object_kind,
                         terminal_inline(&display_name)
                     );
                 }
 
-                println!("   reason : {}", terminal_inline(&v.reason));
+                let _ = writeln!(buf, "   reason : {}", terminal_inline(&v.reason));
 
                 let clean_recipe = v
                     .recipe
@@ -521,18 +528,19 @@ impl Reporter {
                     .filter(|l| !l.is_empty())
                     .collect::<Vec<_>>()
                     .join(" ");
-                println!("   recipe : {}", terminal_inline(&clean_recipe));
+                let _ = writeln!(buf, "   recipe : {}", terminal_inline(&clean_recipe));
 
                 if let Some(sql) = &v.sql {
                     let sql_trimmed = sql.trim();
                     if !sql_trimmed.is_empty() {
-                        println!("   sql    : {}", terminal_block(sql_trimmed));
+                        let _ = writeln!(buf, "   sql    : {}", terminal_block(sql_trimmed));
                     }
                 }
 
                 for &sec_idx in secondary_idxs {
                     let sv = &violations[sec_idx];
-                    println!(
+                    let _ = writeln!(
+                        buf,
                         "   also   : [{}] {}",
                         tier_label_with_color(&sv.tier, color),
                         sv.rule_id
@@ -540,14 +548,14 @@ impl Reporter {
                 }
 
                 if gi < groups.len() - 1 {
-                    println!();
-                    println!(" {}", "─".repeat(sep_width));
-                    println!();
+                    let _ = writeln!(buf);
+                    let _ = writeln!(buf, " {}", "─".repeat(sep_width));
+                    let _ = writeln!(buf);
                 }
             }
 
-            println!();
-            print!("{}", human_not_evaluated(not_evaluated));
+            let _ = writeln!(buf);
+            let _ = write!(buf, "{}", human_not_evaluated(not_evaluated));
         }
 
         let mut summary_table = Table::new();
@@ -563,7 +571,10 @@ impl Reporter {
         summary_table.add_row(vec!["HALT (Tier 1)", &format!(": {}", tier1)]);
         summary_table.add_row(vec!["WARN (Tier 2)", &format!(": {}", tier2)]);
         summary_table.add_row(vec!["SAFE (Tier 3)", &format!(": {}", tier3)]);
-        println!("{}", summary_table);
+        let _ = writeln!(buf, "{}", summary_table);
+
+        let mut stdout = std::io::stdout().lock();
+        let _ = stdout.write_all(buf.as_bytes());
 
         Self::should_halt(violations)
     }
@@ -586,7 +597,10 @@ impl Reporter {
             no_color_flag,
         );
         if !outcome.evidence.is_empty() {
-            println!("Analysis evidence:");
+            use std::fmt::Write as _;
+            use std::io::Write as _;
+            let mut buf = String::new();
+            let _ = writeln!(buf, "Analysis evidence:");
             for evidence in &outcome.evidence {
                 let location = evidence
                     .location
@@ -598,9 +612,11 @@ impl Reporter {
                             location.statement_index
                         )
                     });
-                println!("  - {}{}", terminal_inline(evidence.summary), location);
+                let _ = writeln!(buf, "  - {}{}", terminal_inline(evidence.summary), location);
             }
-            println!();
+            let _ = writeln!(buf);
+            let mut stdout = std::io::stdout().lock();
+            let _ = stdout.write_all(buf.as_bytes());
         }
         should_halt
     }

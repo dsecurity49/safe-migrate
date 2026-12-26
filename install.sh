@@ -62,7 +62,7 @@ validate_version() {
 }
 
 fetch_latest_version() {
-  curl -fsSL "https://api.github.com/repos/${REPO}/releases/latest" \
+  curl --proto '=https' --tlsv1.2 -fsSL "https://api.github.com/repos/${REPO}/releases/latest" \
     | sed -n 's/.*"tag_name":[[:space:]]*"\([^"]*\)".*/\1/p' \
     | head -n 1
 }
@@ -77,6 +77,18 @@ detect_linux_flavor() {
   case "${PREFIX:-}" in
     /data/data/com.termux/*) printf '%s\n' musl; return ;;
   esac
+
+  if [ -f /etc/alpine-release ]; then
+    printf '%s\n' musl
+    return
+  fi
+
+  for musl_loader in /lib/ld-musl-*.so.1 /usr/lib/ld-musl-*.so.1; do
+    if [ -e "$musl_loader" ]; then
+      printf '%s\n' musl
+      return
+    fi
+  done
 
   if command -v ldd >/dev/null 2>&1 && ldd --version 2>&1 | grep -qi musl; then
     printf '%s\n' musl
@@ -184,10 +196,10 @@ download_asset() {
 
   set +e
   if [ "$VERBOSE" -eq 1 ]; then
-    curl -fL --progress-bar -o "$part" "$url" 2>"${TMP_DIR}/curl_stderr"
+    curl --proto '=https' --tlsv1.2 -fL --progress-bar -o "$part" "$url" 2>"${TMP_DIR}/curl_stderr"
     rc=$?
   else
-    curl -fsSL -o "$part" "$url" 2>"${TMP_DIR}/curl_stderr"
+    curl --proto '=https' --tlsv1.2 -fsSL -o "$part" "$url" 2>"${TMP_DIR}/curl_stderr"
     rc=$?
   fi
   set -e
@@ -210,7 +222,7 @@ download_asset() {
   esac
   sha_file="${part}.sha256"
   set +e
-  curl -fsSL -o "$sha_file" "$sha_url" 2>"${TMP_DIR}/checksum_stderr"
+  curl --proto '=https' --tlsv1.2 -fsSL -o "$sha_file" "$sha_url" 2>"${TMP_DIR}/checksum_stderr"
   sha_rc=$?
   set -e
   if [ "$sha_rc" -ne 0 ]; then
@@ -232,8 +244,9 @@ download_asset() {
     return 3
   fi
 
-  actual=$(sha256_digest "$part")
-  if [ "$actual" != "$expected" ]; then
+  expected_lc=$(printf '%s' "$expected" | tr '[:upper:]' '[:lower:]')
+  actual=$(sha256_digest "$part" | tr '[:upper:]' '[:lower:]')
+  if [ "$actual" != "$expected_lc" ]; then
     rm -f "$part" "$sha_file"
     printf '%s\n' "integrity-error:${target}:checksum mismatch" >&2
     return 3

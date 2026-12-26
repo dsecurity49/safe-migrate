@@ -1543,6 +1543,7 @@ impl AnalysisState {
                 constraint_name,
                 columns,
                 columns_complete,
+                ..
             } => {
                 let constraint_name = constraint_name.clone().unwrap_or_else(|| {
                     let name2 = (*columns_complete).then(|| columns.join("_"));
@@ -1663,20 +1664,21 @@ impl AnalysisState {
                                 && edge.dependent == *child
                                 && edge.referenced == alter.id)
                         });
-                        // PostgreSQL retains a CHECK duplicating the
-                        // partition predicate on concurrent detach
-                        // (DetachAddConstraintIfNeeded). Reproduce its
-                        // exact deparse; otherwise stay conservative.
-                        match self.retained_check_for_detached_partition(&alter.id, child) {
-                            RetainedCheckSynthesis::NoCheck => {}
-                            RetainedCheckSynthesis::CantResolve => {
-                                self.taint(
-                                    EvidenceCode::UnsupportedSemantics,
-                                    EvidenceScope::Chain,
-                                );
-                            }
-                            RetainedCheckSynthesis::Definition(definition) => {
-                                self.register_retained_partition_check(child, definition);
+                        // PostgreSQL 14-18 retains a CHECK duplicating the
+                        // partition predicate on concurrent detach; PG 19+ no
+                        // longer adds a retained CHECK to the detached table.
+                        if self.pg_version().num().is_none_or(|v| v < 190_000) {
+                            match self.retained_check_for_detached_partition(&alter.id, child) {
+                                RetainedCheckSynthesis::NoCheck => {}
+                                RetainedCheckSynthesis::CantResolve => {
+                                    self.taint(
+                                        EvidenceCode::UnsupportedSemantics,
+                                        EvidenceScope::Chain,
+                                    );
+                                }
+                                RetainedCheckSynthesis::Definition(definition) => {
+                                    self.register_retained_partition_check(child, definition);
+                                }
                             }
                         }
                     }

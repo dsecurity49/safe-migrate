@@ -1341,7 +1341,11 @@ impl AstVisitor {
     /// Extracts an `ALTER VIEW` statement.
     pub(super) fn extract_alter_view(node: &ast::AlterView) -> Option<StatementFact> {
         let path = node.view_ref()?.path_ref()?;
-        let action_node = node.action()?;
+        let mut actions = node.actions();
+        let action_node = actions.next()?;
+        if actions.next().is_some() {
+            return None;
+        }
         Some(StatementFact::AlterView {
             name: Self::path_ref_to_qualified_name(&path)?,
             action: Self::extract_alter_view_action(action_node)?,

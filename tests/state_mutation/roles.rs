@@ -111,6 +111,7 @@ fn table_drop_resolves_unqualified_publication_membership_through_search_path() 
             ]),
             params: Vec::new(),
             generation: 0,
+            all_sequences: false,
         },
     );
     let mut state = crate::_internal::analysis::state::AnalysisState::new(cache);
@@ -2078,4 +2079,54 @@ fn v14_default_acls_grant_option_upgrade_and_revoke_grant_option_for() {
         "base privilege must remain after REVOKE GRANT OPTION FOR"
     );
     assert!(!select_entries[0].is_grantable);
+}
+
+#[test]
+fn set_role_after_drop_role_conflicts_with_complete_role_catalog() {
+    let engine = setup_engine();
+    let mut cache = synced_cache();
+    let existing = object_id("", "existing_role");
+    cache.roles.insert(
+        existing.clone(),
+        RoleState {
+            id: existing,
+            can_login: false,
+            is_superuser: false,
+            inherits: true,
+            member_of: Vec::new(),
+            can_administer_membership: Vec::new(),
+            can_inherit_from: Vec::new(),
+            can_set_role_to: Vec::new(),
+        },
+    );
+    let mut state = AnalysisState::new(cache);
+
+    let v_local = engine
+        .analyze(
+            "CREATE ROLE ch_r2;
+             DROP ROLE ch_r2;
+             SET ROLE ch_r2;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        v_local
+            .iter()
+            .any(|v| v.rule_id == "chain-conflict" && v.reason.contains("ch_r2")),
+        "SET ROLE after DROP ROLE must emit chain-conflict even when roles_known is true: {v_local:#?}"
+    );
+
+    let v_cached = engine
+        .analyze(
+            "DROP ROLE existing_role;
+             SET ROLE existing_role;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        v_cached
+            .iter()
+            .any(|v| v.rule_id == "chain-conflict" && v.reason.contains("existing_role")),
+        "SET ROLE after dropping a baseline role must emit chain-conflict: {v_cached:#?}"
+    );
 }

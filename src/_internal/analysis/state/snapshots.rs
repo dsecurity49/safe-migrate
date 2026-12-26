@@ -10,6 +10,15 @@ impl LocalState {
         self.statement_undo_log.is_some() || !self.transactions.is_empty()
     }
 
+    pub(crate) fn record_table_rewrite_statement(&mut self, id: ObjectId) {
+        if let std::collections::hash_map::Entry::Vacant(entry) =
+            self.table_rewrite_statements.entry(id.clone())
+        {
+            entry.insert(self.current_statement_seq);
+            self.push_undo(StateChange::TableRewriteStatement { id });
+        }
+    }
+
     pub(super) fn push_undo(&mut self, change: StateChange) {
         // A statement journal takes precedence so a failing transaction-control
         // statement cannot rewrite an enclosing frame's undo history.
@@ -817,11 +826,16 @@ impl AnalysisState {
         }
         let lock_timeout = self.local.lock_timeout.clone();
         let statement_timeout = self.local.statement_timeout.clone();
+        let idle_in_transaction_session_timeout =
+            self.local.idle_in_transaction_session_timeout.clone();
+        let transaction_timeout = self.local.transaction_timeout.clone();
         let check_function_bodies = self.local.check_function_bodies.clone();
         let timezone_is_utc = self.local.timezone_is_utc.clone();
         self.local.push_undo(StateChange::TimeoutSettingsSnapshot {
             lock_timeout,
             statement_timeout,
+            idle_in_transaction_session_timeout,
+            transaction_timeout,
             check_function_bodies,
             timezone_is_utc,
         });

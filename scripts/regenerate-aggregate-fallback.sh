@@ -61,14 +61,18 @@ HEADER
       h) kind_name=AggregateKind::Hypothetical ;;
       *) echo "unknown aggkind '$kind' for $name" >&2; exit 1 ;;
     esac
+    esc_name="${name//\\/\\\\}"
+    esc_name="${esc_name//\"/\\\"}"
     if [ -z "$args" ]; then
-      printf '    ("%s", %s, %s, &[]),\n' "$name" "$kind_name" "$direct"
+      printf '    ("%s", %s, %s, &[]),\n' "$esc_name" "$kind_name" "$direct"
       continue
     fi
     IFS=',' read -ra parts <<<"$args"
-    printf '    ("%s", %s, %s, &[' "$name" "$kind_name" "$direct"
+    printf '    ("%s", %s, %s, &[' "$esc_name" "$kind_name" "$direct"
     for part in "${parts[@]}"; do
-      printf '"%s", ' "$part"
+      esc_part="${part//\\/\\\\}"
+      esc_part="${esc_part//\"/\\\"}"
+      printf '"%s", ' "$esc_part"
     done
     printf ']),\n'
   done <<<"$rows"

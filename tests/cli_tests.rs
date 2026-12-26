@@ -299,7 +299,7 @@ fn rules_command_lists_registry_descriptors_in_json() {
     // version 3 is what tells consumers `remediation` became `recipe`.
     assert_eq!(report["schema_version"], 3);
     let rules = report["rules"].as_array().expect("rules array");
-    assert_eq!(rules.len(), 47);
+    assert_eq!(rules.len(), 80);
     assert_eq!(rules[0]["id"], "irreversible-migration");
     assert_eq!(rules[0]["title"], "Irreversible migration");
     assert!(rules[0].get("recipe").is_some());
@@ -339,7 +339,7 @@ fn rules_command_separates_human_descriptors() {
             .lines()
             .filter(|line| line.len() >= 40 && line.bytes().all(|byte| byte == b'-'))
             .count(),
-        46
+        79
     );
 }
 
@@ -772,7 +772,7 @@ fn test_cache_inspect_outputs_a_redacted_json_summary() {
     let report = parse_json_stdout(assert.get_output());
 
     assert_eq!(report["path"], cache_path.display().to_string());
-    assert_eq!(report["format_version"], 14);
+    assert_eq!(report["format_version"], 15);
     assert_eq!(report["encrypted"], false);
     assert_eq!(report["coverage"]["schema_scope"], "all_non_system");
     assert!(report["coverage"]["families"].is_array());
@@ -1803,9 +1803,10 @@ fn test_cli_lint_chain_prisma_and_diesel_layouts() {
             .iter()
             .any(|v| {
                 v["rule_id"] == "concurrent-in-transaction"
-                    && v["location"]["file"]
-                        .as_str()
-                        .is_some_and(|f| f.ends_with("20250102000000_add_idx/migration.sql"))
+                    && v["location"]["file"].as_str().is_some_and(|f| {
+                        f.replace('\\', "/")
+                            .ends_with("20250102000000_add_idx/migration.sql")
+                    })
             })
     );
     let stderr_prisma = String::from_utf8_lossy(&assert_prisma.get_output().stderr);
@@ -2271,4 +2272,93 @@ fn test_cli_lint_chain_file_list_nul_orders_flyway_v2_before_v10() {
                 .is_some_and(|r| r.contains("does not exist"))),
         "expected no false 'does not exist' violation in --file-list-nul: {nul_json}"
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_handles_broken_pipe_without_panicking() {
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let sql = tmp.path().join("migration.sql");
+    fs::write(
+        &sql,
+        "CREATE TABLE public.orders (id bigint PRIMARY KEY, note text);\n\
+         ALTER TABLE public.orders ADD COLUMN extra text NOT NULL;\n",
+    )
+    .unwrap();
+    let cache_path = tmp.path().join(".safe-migrate.cache");
+    write_cache_file(&cache_path, build_demo_cache());
+
+    let _ = crate::common::safe_migrate_command();
+    let bin = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("target")
+        .join("debug")
+        .join(format!("safe-migrate{}", std::env::consts::EXE_SUFFIX));
+    let cases: &[Vec<String>] = &[
+        vec![
+            "lint".into(),
+            "--file".into(),
+            sql.display().to_string(),
+            "--cache".into(),
+            cache_path.display().to_string(),
+            "--json".into(),
+        ],
+        vec![
+            "lint".into(),
+            "--file".into(),
+            sql.display().to_string(),
+            "--cache".into(),
+            cache_path.display().to_string(),
+            "--markdown".into(),
+        ],
+        vec![
+            "lint".into(),
+            "--file".into(),
+            sql.display().to_string(),
+            "--cache".into(),
+            cache_path.display().to_string(),
+        ],
+        vec![
+            "cache".into(),
+            "inspect".into(),
+            "--cache".into(),
+            cache_path.display().to_string(),
+        ],
+        vec![
+            "cache".into(),
+            "inspect".into(),
+            "--cache".into(),
+            cache_path.display().to_string(),
+            "--json".into(),
+        ],
+    ];
+
+    for args in cases {
+        let mut child = Command::new(&bin)
+            .args(args)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // Close the read end of stdout immediately so the child hits EPIPE.
+        drop(child.stdout.take());
+        let mut stderr = String::new();
+        child
+            .stderr
+            .take()
+            .unwrap()
+            .read_to_string(&mut stderr)
+            .unwrap();
+        let status = child.wait().unwrap();
+        assert!(
+            !stderr.contains("panicked at") && !stderr.contains("Broken pipe"),
+            "args={args:?} panicked on broken pipe (status={status:?}): {stderr}"
+        );
+        assert!(
+            matches!(status.code(), Some(0) | Some(2)),
+            "args={args:?} expected clean exit (0 or 2) on broken pipe, got status={status:?}, stderr={stderr}"
+        );
+    }
 }

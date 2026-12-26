@@ -1452,9 +1452,54 @@ impl Rule for UnboundedDmlRule {
                 && !only_on_inheritance_parent
                 && rel.generation == 0
                 && rel.persistence != Persistence::Temporary
-                && let Some(rows) = rel.estimated_rows
+                && let Some(rows) = context
+                    .state()
+                    .effective_estimated_rows(&dml.target_id, rel)
                 && let Some(expr) = &dml.where_expr_ir
                 && let Some(sel) = estimate_predicate_selectivity(context.state(), expr, rel, rows)
+                    .or_else(|| {
+                        if rel.partition_type.is_none() || rows == 0 {
+                            return None;
+                        }
+                        let mut weighted_matched = 0.0_f64;
+                        let mut covered_rows = 0u64;
+                        for leaf_id in context
+                            .state()
+                            .local
+                            .graph
+                            .partition_descendants(&dml.target_id)
+                        {
+                            let Some(leaf_rel) = context.pre_state().relations.get(&leaf_id) else {
+                                continue;
+                            };
+                            if leaf_rel.partition_type.is_some()
+                                || leaf_rel.generation > 0
+                                || leaf_rel.persistence == Persistence::Temporary
+                            {
+                                continue;
+                            }
+                            let Some(leaf_rows) = leaf_rel.estimated_rows else {
+                                continue;
+                            };
+                            if leaf_rows == 0 {
+                                continue;
+                            }
+                            if let Some(leaf_sel) = estimate_predicate_selectivity(
+                                context.state(),
+                                expr,
+                                leaf_rel,
+                                leaf_rows,
+                            ) {
+                                weighted_matched += (leaf_rows as f64) * leaf_sel;
+                                covered_rows = covered_rows.saturating_add(leaf_rows);
+                            }
+                        }
+                        if covered_rows > 0 {
+                            Some((weighted_matched / (rows as f64)).clamp(0.0, 1.0))
+                        } else {
+                            None
+                        }
+                    })
             {
                 let estimated_affected = (rows as f64 * sel).round() as u64;
                 if estimated_affected >= tier2 {
@@ -3117,6 +3162,61 @@ impl Rule for SleepWhileHoldingLockRule {
             }];
         }
         Vec::new()
+    }
+}
+
+pub(crate) struct QuadraticOffsetBackfillRule;
+
+impl Rule for QuadraticOffsetBackfillRule {
+    fn id(&self) -> &'static str {
+        "quadratic-offset-backfill"
+    }
+
+    fn default_tier(&self) -> ViolationTier {
+        ViolationTier::Tier2
+    }
+
+    fn recipe(&self) -> &'static str {
+        "Replace LIMIT/OFFSET pagination in migration backfills with keyset cursor pagination (WHERE id > $last ORDER BY id LIMIT N) or ctid range batching to avoid O(N^2) table scans."
+    }
+
+    fn evaluates_when_unresolved(&self, transition: &TransitionRecord<'_>) -> bool {
+        self.is_relevant_to(transition.mutation())
+    }
+
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        matches!(mutation, Mutation::Dml(dml) if dml.has_nonzero_offset)
+    }
+
+    fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
+        if context.result().is_noop() || context.result().is_conflict() {
+            return Vec::new();
+        }
+        let Mutation::Dml(dml) = context.mutation() else {
+            return Vec::new();
+        };
+        if !dml.has_nonzero_offset {
+            return Vec::new();
+        }
+        if let Some(rel) = context.pre_state().relations.get(&dml.target_id)
+            && rel.persistence == Persistence::Temporary
+        {
+            return Vec::new();
+        }
+        vec![Violation {
+            source_range: None,
+            rule_id: self.id(),
+            object_kind: ObjectKind::Table,
+            object_name: dml.target_id.to_string(),
+            tier: self.default_tier(),
+            reason: format!(
+                "{:?} on {} uses a non-zero OFFSET clause, which degrades quadratically (O(N^2)) during batched backfills as PostgreSQL scans and discards prior rows",
+                dml.kind, dml.target_id
+            ),
+            recipe: self.recipe(),
+            dedup_key: None,
+            sql: None,
+        }]
     }
 }
 

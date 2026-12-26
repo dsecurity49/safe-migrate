@@ -1,0 +1,442 @@
+use crate::common::*;
+use safe_migrate::_internal::analysis::facts::PublicationScope;
+use safe_migrate::_internal::analysis::state::AnalysisState;
+use safe_migrate::_internal::ast::identifiers::ObjectId;
+use safe_migrate::_internal::db::cache::{
+    CACHE_FORMAT_VERSION, DbCache, DbCacheVersioned, ForeignDataWrapperCache,
+};
+use safe_migrate::_internal::model::column::Column;
+use safe_migrate::_internal::model::relation::{Persistence, RelationKind, RelationState};
+use safe_migrate::_internal::model::replication::PublicationState;
+use std::collections::BTreeMap;
+
+fn synced_pg_cache(pg_version_num: u32) -> DbCache {
+    let mut cache = synced_cache();
+    cache.pg_version_num = Some(pg_version_num);
+    cache
+}
+
+fn make_table(name: &str, cols: &[(&str, &str, bool)], rows: u64) -> RelationState {
+    let mut rel = RelationState::new(
+        ObjectId::new("public", name),
+        ObjectId::new("", "postgres"),
+        0,
+        Some(rows),
+        RelationKind::Table,
+        Persistence::Permanent,
+        0,
+    );
+    rel.columns = cols
+        .iter()
+        .map(|(n, ty, nullable)| {
+            Column::migration_created(n.to_string(), Some(ty.to_string()), *nullable, None)
+        })
+        .collect();
+    rel.columns_complete = true;
+    rel
+}
+
+#[test]
+fn repack_and_wait_for_lsn_gate_on_pg19_and_emit_lock_and_tx_rules() {
+    let engine = setup_engine();
+
+    // PG 18 rejects REPACK and WAIT FOR LSN
+    let mut cache18 = synced_pg_cache(180_000);
+    cache18.relations.insert(
+        ObjectId::new("public", "orders"),
+        make_table("orders", &[("id", "bigint", false)], 50_000),
+    );
+    let mut state18 = AnalysisState::new(cache18);
+    let v18_repack = engine
+        .analyze("REPACK public.orders;", &mut state18)
+        .unwrap();
+    assert!(
+        v18_repack.iter().any(|v| v.rule_id == "chain-conflict"),
+        "PG 18 must reject REPACK: {v18_repack:?}"
+    );
+    let v18_wait = engine
+        .analyze("WAIT FOR LSN '0/1234';", &mut state18)
+        .unwrap();
+    assert!(
+        v18_wait.iter().any(|v| v.rule_id == "chain-conflict"),
+        "PG 18 must reject WAIT FOR LSN: {v18_wait:?}"
+    );
+
+    // PG 19: blocking REPACK emits vacuum-full; REPACK (CONCURRENTLY) does not,
+    // unless inside an explicit transaction block.
+    let mut cache19 = synced_pg_cache(190_000);
+    cache19.relations.insert(
+        ObjectId::new("public", "orders"),
+        make_table("orders", &[("id", "bigint", false)], 50_000),
+    );
+    let mut state19 = AnalysisState::new(cache19);
+    let v19_repack = engine
+        .analyze("REPACK public.orders;", &mut state19)
+        .unwrap();
+    assert!(
+        !v19_repack.iter().any(|v| v.rule_id == "chain-conflict"),
+        "PG 19 must accept REPACK: {v19_repack:?}"
+    );
+    assert!(
+        v19_repack.iter().any(|v| v.rule_id == "vacuum-full"),
+        "blocking REPACK must trigger vacuum-full: {v19_repack:?}"
+    );
+
+    let v19_conc = engine
+        .analyze("REPACK (CONCURRENTLY) public.orders;", &mut state19)
+        .unwrap();
+    assert!(
+        !v19_conc
+            .iter()
+            .any(|v| v.rule_id == "vacuum-full" || v.rule_id == "chain-conflict"),
+        "standalone REPACK (CONCURRENTLY) must not trigger vacuum-full or conflict: {v19_conc:?}"
+    );
+
+    let v19_conc_tx = engine
+        .analyze(
+            "BEGIN; REPACK (CONCURRENTLY) public.orders; COMMIT;",
+            &mut state19,
+        )
+        .unwrap();
+    assert!(
+        v19_conc_tx
+            .iter()
+            .any(|v| v.rule_id == "concurrent-in-transaction"),
+        "REPACK (CONCURRENTLY) inside BEGIN must trigger concurrent-inside-transaction: {v19_conc_tx:?}"
+    );
+
+    let v19_missing = engine
+        .analyze("REPACK public.does_not_exist;", &mut state19)
+        .unwrap();
+    assert!(
+        v19_missing.iter().any(|v| v.rule_id == "chain-conflict"),
+        "REPACK on nonexistent table must conflict: {v19_missing:?}"
+    );
+
+    let v19_wait = engine
+        .analyze("WAIT FOR LSN '0/1234';", &mut state19)
+        .unwrap();
+    assert!(
+        !v19_wait.iter().any(|v| v.rule_id == "chain-conflict"),
+        "PG 19 must accept WAIT FOR LSN: {v19_wait:?}"
+    );
+}
+
+#[test]
+fn alter_check_constraint_enforced_and_virtual_set_expression_with_check_gate_pg19() {
+    let engine = setup_engine();
+
+    let setup_sql = "
+        CREATE TABLE public.items (
+            id int,
+            doubled int GENERATED ALWAYS AS (id * 2) VIRTUAL,
+            CONSTRAINT ck_pos CHECK (doubled > 0)
+        );
+    ";
+
+    let mut state18 = AnalysisState::new(synced_pg_cache(180_000));
+    engine.analyze(setup_sql, &mut state18).unwrap();
+    let v18_enf = engine
+        .analyze(
+            "ALTER TABLE public.items ALTER CONSTRAINT ck_pos NOT ENFORCED;",
+            &mut state18,
+        )
+        .unwrap();
+    assert!(
+        v18_enf.iter().any(|v| v.rule_id == "chain-conflict"),
+        "PG 18 must reject ALTER CONSTRAINT NOT ENFORCED on CHECK: {v18_enf:?}"
+    );
+    let v18_expr = engine
+        .analyze(
+            "ALTER TABLE public.items ALTER COLUMN doubled SET EXPRESSION AS (id * 3);",
+            &mut state18,
+        )
+        .unwrap();
+    assert!(
+        v18_expr.iter().any(|v| v.rule_id == "chain-conflict"),
+        "PG 18 must reject SET EXPRESSION on VIRTUAL column with CHECK: {v18_expr:?}"
+    );
+
+    let mut state19 = AnalysisState::new(synced_pg_cache(190_000));
+    engine.analyze(setup_sql, &mut state19).unwrap();
+    let v19_enf = engine
+        .analyze(
+            "ALTER TABLE public.items ALTER CONSTRAINT ck_pos NOT ENFORCED;
+             ALTER TABLE public.items ALTER CONSTRAINT ck_pos ENFORCED;",
+            &mut state19,
+        )
+        .unwrap();
+    assert!(
+        !v19_enf.iter().any(|v| v.rule_id == "chain-conflict"),
+        "PG 19 must accept ALTER CONSTRAINT [NOT] ENFORCED on CHECK: {v19_enf:?}"
+    );
+    let v19_expr = engine
+        .analyze(
+            "ALTER TABLE public.items ALTER COLUMN doubled SET EXPRESSION AS (id * 3);",
+            &mut state19,
+        )
+        .unwrap();
+    assert!(
+        !v19_expr.iter().any(|v| v.rule_id == "chain-conflict"),
+        "PG 19 must accept SET EXPRESSION on VIRTUAL column with CHECK: {v19_expr:?}"
+    );
+}
+
+#[test]
+fn copy_pg19_options_partitioned_copy_to_and_system_column_where() {
+    let engine = setup_engine();
+
+    let ddl = "
+        CREATE TABLE public.ev (id int, val text) PARTITION BY RANGE (id);
+        CREATE TABLE public.ev_p1 PARTITION OF public.ev FOR VALUES FROM (1) TO (100);
+        CREATE TABLE public.plain (id int, val text);
+    ";
+
+    let mut state18 = AnalysisState::new(synced_pg_cache(180_000));
+    engine.analyze(ddl, &mut state18).unwrap();
+    for sql in [
+        "COPY public.plain FROM STDIN (ON_ERROR set_null);",
+        "COPY public.plain TO STDOUT (FORMAT json, FORCE_ARRAY true);",
+        "COPY public.plain FROM STDIN (FORMAT csv, HEADER 2);",
+        "COPY public.ev TO STDOUT;",
+    ] {
+        let v = engine.analyze(sql, &mut state18).unwrap();
+        assert!(
+            v.iter().any(|x| x.rule_id == "chain-conflict"),
+            "PG 18 must reject `{sql}`: {v:?}"
+        );
+    }
+
+    let mut state19 = AnalysisState::new(synced_pg_cache(190_000));
+    engine.analyze(ddl, &mut state19).unwrap();
+    for sql in [
+        "COPY public.plain FROM STDIN (ON_ERROR set_null);",
+        "COPY public.plain TO STDOUT (FORMAT json, FORCE_ARRAY true);",
+        "COPY public.plain FROM STDIN (FORMAT csv, HEADER 2);",
+        "COPY public.ev TO STDOUT;",
+    ] {
+        let v = engine.analyze(sql, &mut state19).unwrap();
+        assert!(
+            !v.iter().any(|x| x.rule_id == "chain-conflict"),
+            "PG 19 must accept `{sql}`: {v:?}"
+        );
+    }
+
+    let v_sys = engine
+        .analyze(
+            "COPY public.plain FROM STDIN WHERE ctid = '(0,1)';",
+            &mut state19,
+        )
+        .unwrap();
+    assert!(
+        v_sys.iter().any(|x| x.rule_id == "chain-conflict"),
+        "PG 19 must reject system columns in COPY FROM WHERE: {v_sys:?}"
+    );
+}
+
+#[test]
+fn pg19_replication_sequences_except_server_and_params() {
+    let engine = setup_engine();
+
+    let mut state18 = AnalysisState::new(synced_pg_cache(180_000));
+    engine
+        .analyze("CREATE TABLE public.t1 (id int PRIMARY KEY);", &mut state18)
+        .unwrap();
+    for sql in [
+        "CREATE PUBLICATION p_seq FOR ALL SEQUENCES;",
+        "CREATE PUBLICATION p_exc FOR ALL TABLES EXCEPT (TABLE public.t1);",
+        "CREATE SUBSCRIPTION s_srv CONNECTION 'host=db' PUBLICATION p WITH (retain_dead_tuples = true);",
+    ] {
+        let v = engine.analyze(sql, &mut state18).unwrap();
+        assert!(
+            v.iter().any(|x| x.rule_id == "chain-conflict"),
+            "PG 18 must reject `{sql}`: {v:?}"
+        );
+    }
+
+    let mut cache19 = synced_pg_cache(190_000);
+    cache19.capability_bits |= safe_migrate::_internal::db::cache::CAPABILITY_FDW;
+    cache19.foreign_data_wrappers = Some(BTreeMap::new());
+    cache19.foreign_servers = Some(BTreeMap::new());
+    let mut state19 = AnalysisState::new(cache19);
+    engine
+        .analyze(
+            "CREATE TABLE public.t1 (id int PRIMARY KEY);
+             CREATE FOREIGN DATA WRAPPER pg_fdw;
+             CREATE SERVER pub_srv FOREIGN DATA WRAPPER pg_fdw;",
+            &mut state19,
+        )
+        .unwrap();
+    let v19 = engine
+        .analyze(
+            "CREATE PUBLICATION p_seq FOR ALL SEQUENCES;
+             CREATE PUBLICATION p_exc FOR ALL TABLES EXCEPT (TABLE public.t1);
+             CREATE SUBSCRIPTION s_srv SERVER pub_srv PUBLICATION p_seq
+               WITH (retain_dead_tuples = true, max_retention_duration = 1000, wal_receiver_timeout = '30s');
+             ALTER SUBSCRIPTION s_srv REFRESH SEQUENCES;",
+            &mut state19,
+        )
+        .unwrap();
+    assert!(
+        !v19.iter().any(|x| x.rule_id == "chain-conflict"),
+        "PG 19 must accept PG 19 replication features: {v19:?}"
+    );
+
+    let v19_bad_srv = engine
+        .analyze(
+            "CREATE SUBSCRIPTION s_bad SERVER missing_srv PUBLICATION p_seq;",
+            &mut state19,
+        )
+        .unwrap();
+    assert!(
+        v19_bad_srv.iter().any(|x| x.rule_id == "chain-conflict"),
+        "PG 19 must reject CREATE SUBSCRIPTION referencing nonexistent SERVER: {v19_bad_srv:?}"
+    );
+}
+
+#[test]
+fn pg19_gucs_types_casts_and_create_schema_forward_fk() {
+    let engine = setup_engine();
+
+    // GUCs: standard_conforming_strings = off, escape_string_warning, io_workers
+    let mut state18 = AnalysisState::new(synced_pg_cache(180_000));
+    let v18_guc = engine
+        .analyze(
+            "SET standard_conforming_strings = off; SET escape_string_warning = off;",
+            &mut state18,
+        )
+        .unwrap();
+    assert!(
+        !v18_guc.iter().any(|x| x.rule_id == "chain-conflict"),
+        "PG 18 still allows standard_conforming_strings=off and escape_string_warning: {v18_guc:?}"
+    );
+
+    let mut state19 = AnalysisState::new(synced_pg_cache(190_000));
+    for sql in [
+        "SET standard_conforming_strings = off;",
+        "SET escape_string_warning = off;",
+        "SET io_workers = 4;",
+    ] {
+        let v = engine.analyze(sql, &mut state19).unwrap();
+        assert!(
+            v.iter().any(|x| x.rule_id == "chain-conflict"),
+            "PG 19 must reject `{sql}`: {v:?}"
+        );
+    }
+
+    // Built-in types oid8, regdatabase and bytea <-> uuid cast
+    let v19_types = engine
+        .analyze(
+            "CREATE TABLE public.pg19_types (a oid8, b regdatabase, c bytea);
+             ALTER TABLE public.pg19_types ALTER COLUMN c TYPE uuid USING c::uuid;",
+            &mut state19,
+        )
+        .unwrap();
+    assert!(
+        !v19_types.iter().any(|x| x.rule_id == "chain-conflict"),
+        "PG 19 must accept oid8, regdatabase, and bytea->uuid cast: {v19_types:?}"
+    );
+
+    // CREATE SCHEMA forward & mutual FK references
+    let v19_schema = engine
+        .analyze(
+            "CREATE SCHEMA app
+               CREATE TABLE child (id int PRIMARY KEY, parent_id int REFERENCES parent(id))
+               CREATE TABLE parent (id int PRIMARY KEY, child_id int REFERENCES child(id));",
+            &mut state19,
+        )
+        .unwrap();
+    assert!(
+        !v19_schema.iter().any(|x| x.rule_id == "chain-conflict"),
+        "CREATE SCHEMA must resolve forward/mutual FK references cleanly: {v19_schema:?}"
+    );
+}
+
+#[test]
+fn smcache15_roundtrips_pg19_fdw_and_publication_fields() {
+    let mut cache = synced_pg_cache(190_000);
+    let mut fdws = BTreeMap::new();
+    fdws.insert(
+        "my_fdw".to_string(),
+        ForeignDataWrapperCache {
+            name: "my_fdw".to_string(),
+            owner: Some("postgres".to_string()),
+            handler: None,
+            validator: None,
+            connection_handler: Some(ObjectId::new("public", "my_conn_fn")),
+        },
+    );
+    cache.capability_bits |= safe_migrate::_internal::db::cache::CAPABILITY_FDW;
+    cache.foreign_data_wrappers = Some(fdws);
+    cache.publications.insert(
+        "pub_seq".to_string(),
+        PublicationState {
+            name: "pub_seq".to_string(),
+            owner: Some("postgres".to_string()),
+            scope: PublicationScope::AllTables {
+                except: vec!["public.excluded_tbl".to_string()],
+            },
+            all_sequences: true,
+            params: Vec::new(),
+            generation: 0,
+        },
+    );
+
+    assert_eq!(CACHE_FORMAT_VERSION, 15);
+    let versioned = DbCacheVersioned::current(cache);
+    let cfg = bincode::config::standard().with_variable_int_encoding();
+    let bytes = bincode::serde::encode_to_vec(&versioned, cfg).expect("serialize SMCACHE15");
+    let decoded: DbCacheVersioned = bincode::serde::decode_from_slice(&bytes, cfg)
+        .expect("deserialize SMCACHE15")
+        .0;
+    assert_eq!(decoded.format_version(), 15);
+    let inner = decoded.into_cache().expect("current V15");
+    assert_eq!(
+        inner
+            .foreign_data_wrappers
+            .as_ref()
+            .and_then(|m| m.get("my_fdw"))
+            .and_then(|f| f.connection_handler.as_ref()),
+        Some(&ObjectId::new("public", "my_conn_fn"))
+    );
+    let pub_state = inner.publications.get("pub_seq").expect("pub_seq present");
+    assert!(pub_state.all_sequences);
+}
+
+#[test]
+fn pg19_concurrent_detach_does_not_add_retained_check() {
+    let engine = setup_engine();
+    let sql = "CREATE TABLE public.ev (id int) PARTITION BY RANGE (id);
+               CREATE TABLE public.ev_1 PARTITION OF public.ev FOR VALUES FROM (1) TO (100);
+               ALTER TABLE public.ev DETACH PARTITION public.ev_1 CONCURRENTLY;";
+
+    let mut state18 = AnalysisState::new(synced_pg_cache(180_000));
+    let v18 = engine.analyze(sql, &mut state18).unwrap();
+    assert!(
+        !v18.iter().any(|x| x.rule_id == "chain-conflict"),
+        "PG 18 concurrent detach should succeed: {v18:?}"
+    );
+    assert!(
+        state18
+            .local
+            .constraints
+            .keys()
+            .any(|(rel, _)| *rel == ObjectId::new("public", "ev_1")),
+        "PG 18 concurrent detach should retain a CHECK constraint"
+    );
+
+    let mut state19 = AnalysisState::new(synced_pg_cache(190_000));
+    let v19 = engine.analyze(sql, &mut state19).unwrap();
+    assert!(
+        !v19.iter().any(|x| x.rule_id == "chain-conflict"),
+        "PG 19 concurrent detach should succeed: {v19:?}"
+    );
+    assert!(
+        !state19
+            .local
+            .constraints
+            .keys()
+            .any(|(rel, _)| *rel == ObjectId::new("public", "ev_1")),
+        "PG 19 concurrent detach must not add a retained CHECK constraint"
+    );
+}

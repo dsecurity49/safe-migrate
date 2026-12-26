@@ -107,6 +107,7 @@ fn e2e_publication_missing_replica_identity_and_partition_inheritance() {
                 value: Some("insert, update, delete".to_string()),
             }],
             generation: 1,
+            all_sequences: false,
         },
     );
 
@@ -143,6 +144,7 @@ fn e2e_publication_missing_replica_identity_and_partition_inheritance() {
                 value: Some("insert, update, delete".to_string()),
             }],
             generation: 1,
+            all_sequences: false,
         },
     );
     let mut state_full = AnalysisState::new(cache_full);
@@ -191,6 +193,7 @@ fn e2e_current_schema_shorthand_respects_search_path() {
                 value: Some("insert, update, delete".to_string()),
             }],
             generation: 1,
+            all_sequences: false,
         },
     );
     let engine = SafeMigrateEngine::new(Config::default());
@@ -235,6 +238,7 @@ fn e2e_ban_replica_identity_downgrade_and_drop_index_schema_isolation() {
                 value: Some("insert, update, delete".to_string()),
             }],
             generation: 1,
+            all_sequences: false,
         },
     );
 
@@ -303,6 +307,7 @@ fn e2e_replicated_table_breaking_ddl_and_virtual_generated_skip() {
                 value: Some("insert, update, delete".to_string()),
             }],
             generation: 1,
+            all_sequences: false,
         },
     );
     let engine = SafeMigrateEngine::new(Config::default());
@@ -372,6 +377,7 @@ fn e2e_publication_row_filter_eviction_and_v12_3_capability_degradation() {
             }]),
             params: vec![],
             generation: 1,
+            all_sequences: false,
         },
     );
     cache.publication_rel_columns.insert(
@@ -513,6 +519,7 @@ fn e2e_replica_identity_column_mismatch_create_pub_and_alter_table() {
                 value: Some("insert, update, delete".to_string()),
             }],
             generation: 1,
+            all_sequences: false,
         },
     );
     let mut s2 = AnalysisState::new(cache);
@@ -579,6 +586,7 @@ fn e2e_concurrent_subscription_in_transaction_and_uncoordinated_teardown() {
             scope: PublicationScope::AllTables { except: vec![] },
             params: vec![],
             generation: 0,
+            all_sequences: false,
         },
     );
     cache
@@ -647,6 +655,7 @@ fn e2e_unreplicated_sequence_warning_pg17_vs_pg19() {
             scope: PublicationScope::AllTables { except: vec![] },
             params: vec![],
             generation: 1,
+            all_sequences: false,
         },
     );
     let engine = SafeMigrateEngine::new(Config::default());
@@ -664,19 +673,41 @@ fn e2e_unreplicated_sequence_warning_pg17_vs_pg19() {
             "{v17:?}"
         );
 
-    let mut pg19_cache = cache;
-    pg19_cache.pg_version_num = Some(190_000);
-    let mut s_pg19 = AnalysisState::new(pg19_cache);
-    let v19 = engine
+    let mut pg19_no_seq_cache = cache.clone();
+    pg19_no_seq_cache.pg_version_num = Some(190_000);
+    let mut s_pg19_no_seq = AnalysisState::new(pg19_no_seq_cache);
+    let v19_no_seq = engine
         .analyze(
             "ALTER TABLE public.invoices ADD COLUMN seq_no bigserial;",
-            &mut s_pg19,
+            &mut s_pg19_no_seq,
         )
         .unwrap();
     assert!(
-        !v19.iter()
+        v19_no_seq
+            .iter()
             .any(|v| v.rule_id == "unreplicated-sequence-warning"),
-        "PG 19+ replicates sequences, should not warn: {v19:?}"
+        "PG 19+ publication without FOR ALL SEQUENCES must still warn: {v19_no_seq:?}"
+    );
+
+    let mut pg19_all_seq_cache = cache;
+    pg19_all_seq_cache.pg_version_num = Some(190_000);
+    pg19_all_seq_cache
+        .publications
+        .get_mut("pub_inv")
+        .unwrap()
+        .all_sequences = true;
+    let mut s_pg19_all_seq = AnalysisState::new(pg19_all_seq_cache);
+    let v19_all_seq = engine
+        .analyze(
+            "ALTER TABLE public.invoices ADD COLUMN seq_no bigserial;",
+            &mut s_pg19_all_seq,
+        )
+        .unwrap();
+    assert!(
+        !v19_all_seq
+            .iter()
+            .any(|v| v.rule_id == "unreplicated-sequence-warning"),
+        "PG 19+ publication with FOR ALL SEQUENCES replicates sequences and should not warn: {v19_all_seq:?}"
     );
 }
 
@@ -761,6 +792,7 @@ fn e2e_partitioned_parent_dml_missing_leaf_replica_identity() {
                 value: Some("insert, update, delete".to_string()),
             }],
             generation: 1,
+            all_sequences: false,
         },
     );
     let engine = SafeMigrateEngine::new(Config::default());
@@ -818,6 +850,7 @@ fn e2e_ban_downgrade_unique_constraint_backing_replica_identity() {
                 value: Some("insert, update, delete".to_string()),
             }],
             generation: 1,
+            all_sequences: false,
         },
     );
     let engine = SafeMigrateEngine::new(Config::default());
@@ -856,6 +889,7 @@ fn e2e_replicated_nullable_add_column_and_unlogged_skip() {
                 value: Some("insert, update, delete".to_string()),
             }],
             generation: 1,
+            all_sequences: false,
         },
     );
     let engine = SafeMigrateEngine::new(Config::default());
@@ -927,6 +961,7 @@ fn e2e_row_filter_eviction_uses_pre_state_pg14_gate_and_partition_cascade() {
             }]),
             params: vec![],
             generation: 1,
+            all_sequences: false,
         },
     );
     cache.publication_rel_columns.insert(
@@ -1020,6 +1055,7 @@ fn e2e_replica_identity_mismatch_on_alter_pub_set_options_and_drop_pk() {
                 value: Some("insert".to_string()),
             }],
             generation: 1,
+            all_sequences: false,
         },
     );
     let engine = SafeMigrateEngine::new(Config::default());
@@ -1199,6 +1235,7 @@ fn set_type_on_column_list_only_column_is_allowed_while_row_filter_column_halts(
             }]),
             params: vec![],
             generation: 0,
+            all_sequences: false,
         },
     );
     let mut rel_cols = std::collections::BTreeSet::new();
@@ -1249,6 +1286,7 @@ fn set_type_on_column_list_only_column_is_allowed_while_row_filter_column_halts(
             }]),
             params: vec![],
             generation: 0,
+            all_sequences: false,
         },
     );
     let mut only_cols = std::collections::BTreeSet::new();
@@ -1302,6 +1340,7 @@ fn alter_publication_set_table_clears_stale_row_filter_column_dependencies() {
             }]),
             params: vec![],
             generation: 0,
+            all_sequences: false,
         },
     );
     let mut rel_cols = std::collections::BTreeSet::new();
@@ -1339,6 +1378,7 @@ fn drop_publication_warns_for_inactive_persistent_pgoutput_slot() {
             scope: PublicationScope::AllTables { except: vec![] },
             params: vec![],
             generation: 0,
+            all_sequences: false,
         },
     );
     cache

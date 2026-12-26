@@ -1252,17 +1252,22 @@ impl AnalysisState {
         match &alter.action {
             AlterTableActionMutation::AddColumn {
                 name,
+                ty,
                 default,
                 generation,
                 generated_expr,
                 ..
             } if !relation.has_column(name)
-                && ((default.is_some()
-                    && matches!(
-                        generation,
-                        crate::_internal::analysis::facts::ColumnGeneration::GeneratedStored
-                            | crate::_internal::analysis::facts::ColumnGeneration::GeneratedVirtual
-                    ))
+                && ((matches!(
+                    generation,
+                    crate::_internal::analysis::facts::ColumnGeneration::GeneratedVirtual
+                ) && ty.as_deref().is_some_and(|raw| self.type_is_domain(raw)))
+                    || (default.is_some()
+                        && matches!(
+                            generation,
+                            crate::_internal::analysis::facts::ColumnGeneration::GeneratedStored
+                                | crate::_internal::analysis::facts::ColumnGeneration::GeneratedVirtual
+                        ))
                     || generated_expr.as_ref().is_some_and(|expr| {
                         self.expr_calls_non_immutable_function(expr)
                             || expr.referenced_columns().is_none_or(|refs| {
@@ -1274,6 +1279,15 @@ impl AnalysisState {
                             })
                     })) =>
             {
+                if matches!(
+                    generation,
+                    crate::_internal::analysis::facts::ColumnGeneration::GeneratedVirtual
+                ) && ty.as_deref().is_some_and(|raw| self.type_is_domain(raw))
+                {
+                    return Some(MutationResult::conflict(format!(
+                        "virtual generated column \"{name}\" cannot have a domain type"
+                    )));
+                }
                 if default.is_some()
                     && matches!(
                         generation,
@@ -1609,13 +1623,14 @@ impl AnalysisState {
                 };
                 if generated.kind == crate::_internal::model::relation::GeneratedColumnKind::Virtual
                 {
-                    if self
-                        .local
-                        .constraints
-                        .iter()
-                        .any(|((table_id, _), constraint)| {
-                            table_id == &alter.id && constraint.kind == ConstraintKind::Check
-                        })
+                    if self.pg_version().num().is_some_and(|v| v < 190_000)
+                        && self
+                            .local
+                            .constraints
+                            .iter()
+                            .any(|((table_id, _), constraint)| {
+                                table_id == &alter.id && constraint.kind == ConstraintKind::Check
+                            })
                     {
                         return Some(MutationResult::conflict(
                             "ALTER TABLE / SET EXPRESSION is not supported for virtual generated columns in tables with check constraints",
@@ -2084,7 +2099,14 @@ impl AnalysisState {
                 constraint_name,
                 columns,
                 columns_complete,
+                not_enforced,
+                ..
             } => {
+                if *not_enforced {
+                    return Some(MutationResult::conflict(
+                        "exclusion constraints cannot be marked NOT ENFORCED".to_string(),
+                    ));
+                }
                 if relation.partition_type.is_some()
                     && (self.baseline_relation_is_known(&alter.id)
                         || self.local.graph.partitions_of(&alter.id).is_empty())
@@ -2134,12 +2156,14 @@ impl AnalysisState {
                 constraint_name,
                 columns,
                 using_index,
+                without_overlaps,
                 ..
             }
             | AlterTableActionMutation::AddPrimaryKeyConstraint {
                 constraint_name,
                 columns,
                 using_index,
+                without_overlaps,
                 ..
             } => {
                 if using_index.is_none() {
@@ -2162,6 +2186,33 @@ impl AnalysisState {
                                 column, alter.id
                             )));
                         }
+                        if relation.generated_columns.get(column).is_some_and(|g| {
+                            g.kind
+                                == crate::_internal::model::relation::GeneratedColumnKind::Virtual
+                        }) {
+                            let kind_label = if matches!(
+                                &alter.action,
+                                AlterTableActionMutation::AddPrimaryKeyConstraint { .. }
+                            ) {
+                                "PRIMARY KEY"
+                            } else {
+                                "UNIQUE"
+                            };
+                            return Some(MutationResult::conflict(format!(
+                                "{kind_label} constraints on virtual generated columns are not supported (column \"{column}\")"
+                            )));
+                        }
+                    }
+                    if *without_overlaps
+                        && let Some(last_col) = columns.last()
+                        && let Some(ty) = relation
+                            .get_column(last_col)
+                            .and_then(|c| c.data_type.as_deref())
+                        && self.type_is_range_or_multirange(ty) == Some(false)
+                    {
+                        return Some(MutationResult::conflict(format!(
+                            "column \"{last_col}\" in WITHOUT OVERLAPS constraint must be a range or multirange type (got {ty})"
+                        )));
                     }
                 }
                 if relation.partition_type.is_some() {
@@ -2291,7 +2342,12 @@ impl AnalysisState {
                         name, alter.id
                     )));
                 };
-                if enforced.is_some() && existing.kind != ConstraintKind::ForeignKey {
+                let check_enforced_allowed = existing.kind == ConstraintKind::Check
+                    && self.pg_version().num().is_none_or(|v| v >= 190_000);
+                if enforced.is_some()
+                    && existing.kind != ConstraintKind::ForeignKey
+                    && !check_enforced_allowed
+                {
                     return Some(MutationResult::conflict(format!(
                         "cannot alter enforceability of constraint \"{}\" of relation \"{}\"",
                         name, alter.id
@@ -2718,9 +2774,9 @@ impl AnalysisState {
                 }
             }
             AlterTableActionMutation::MergePartitions { sources, target } => {
-                if self.pg_version().num().is_some_and(|v| v < 190_000) {
+                if self.pg_version().num().is_some_and(|v| v <= 199_999) {
                     return Some(MutationResult::conflict(
-                        "MERGE PARTITIONS requires PostgreSQL 19 or later".to_string(),
+                        "MERGE PARTITIONS is not supported in PostgreSQL 14-19".to_string(),
                     ));
                 }
                 if sources.len() < 2 {
@@ -2788,9 +2844,9 @@ impl AnalysisState {
                 }
             }
             AlterTableActionMutation::SplitPartition { source, targets } => {
-                if self.pg_version().num().is_some_and(|v| v < 190_000) {
+                if self.pg_version().num().is_some_and(|v| v <= 199_999) {
                     return Some(MutationResult::conflict(
-                        "SPLIT PARTITION requires PostgreSQL 19 or later".to_string(),
+                        "SPLIT PARTITION is not supported in PostgreSQL 14-19".to_string(),
                     ));
                 }
                 if targets.len() < 2 {

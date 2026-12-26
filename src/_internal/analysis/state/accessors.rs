@@ -673,6 +673,14 @@ impl AnalysisState {
         self.local.statement_timeout.effective
     }
 
+    pub(crate) fn effective_idle_in_transaction_session_timeout(&self) -> Option<u64> {
+        self.local.idle_in_transaction_session_timeout.effective
+    }
+
+    pub(crate) fn effective_transaction_timeout(&self) -> Option<u64> {
+        self.local.transaction_timeout.effective
+    }
+
     /// Returns the effective estimated row count for `table`, aggregating
     /// non-partitioned leaf descendants when `rel` is a partitioned parent
     /// (whose own `pg_class.reltuples` is reported as `0` by PostgreSQL).

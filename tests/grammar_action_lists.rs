@@ -22,12 +22,17 @@ enum Handling {
 const CLASSIFIED: &[(&str, Handling)] = &[
     // Statement-level ALTER lists. Each must either apply all of its
     // elements or be left unmodelled.
+    ("AlterDefaultPrivileges", Handling::AllActionsApplied),
+    ("AlterIndex", Handling::AllActionsApplied),
     ("AlterTable", Handling::AllActionsApplied),
+    ("AlterView", Handling::AllActionsApplied),
     ("AlterForeignTable", Handling::AllActionsApplied),
     ("AlterMaterializedView", Handling::AllActionsApplied),
-    ("AlterSequence", Handling::AllActionsApplied),
     ("AlterServer", Handling::Unmodelled),
     ("AlterTypeAttributeActionList", Handling::AllActionsApplied),
+    ("CreateExtension", Handling::AllActionsApplied),
+    ("Declare", Handling::Unmodelled),
+    ("Truncate", Handling::AllActionsApplied),
     // PL/pgSQL bodies are opaque, so their internal statements are never read.
     ("PlpgsqlExpr", Handling::Unmodelled),
     ("PlpgsqlForCursorStmt", Handling::Unmodelled),
@@ -55,7 +60,7 @@ const CLASSIFIED: &[(&str, Handling)] = &[
 /// The `squawk-syntax` version this build is locked to. The census describes
 /// the grammar that this build actually compiles, so the resolved package —
 /// not a copy found on disk — is the source of truth.
-const PINNED_SQUAWK_VERSION: &str = "2.72.0";
+const PINNED_SQUAWK_VERSION: &str = "2.75.0";
 
 /// The direct Squawk crates that share a release version. `squawk-rowan` is
 /// the syntax tree layer; a split here mixes incompatible node and range types.
