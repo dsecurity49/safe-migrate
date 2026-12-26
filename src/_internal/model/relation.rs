@@ -409,27 +409,17 @@ impl PrivilegeMatrix {
                     self.grant_option_grantors.remove(&key);
                     if let Some(options) = self.grant_options.get_mut(role) {
                         options.remove(privilege);
+                        if options.is_empty() {
+                            self.grant_options.remove(role);
+                        }
                     }
                 }
             } else if let Some(options) = self.grant_options.get_mut(role) {
                 options.remove(privilege);
+                if options.is_empty() {
+                    self.grant_options.remove(role);
+                }
             }
-        }
-        // Grant-option provenance is part of the same invariant as the
-        // option set.  Clearing only `grant_options` leaves stale sources
-        // that targeted revoke/cascade logic could later mistake for a live
-        // delegation.
-        let keys: Vec<_> = self
-            .grant_option_grantors
-            .keys()
-            .filter(|(grantee, privilege)| {
-                grantee == role
-                    && (privileges.contains(&Privilege::All) || privileges.contains(privilege))
-            })
-            .cloned()
-            .collect();
-        for key in keys {
-            self.grant_option_grantors.remove(&key);
         }
     }
 }
@@ -1235,5 +1225,32 @@ mod tests {
         matrix.grant_with_option(role.clone(), select.clone());
 
         assert!(!matrix.targeted_grant_option_revoke_provenance_is_known(&role, &select));
+    }
+
+    #[test]
+    fn targeted_grant_option_revoke_preserves_other_grantors() {
+        let role = ObjectId::new("", "reader");
+        let grantor_a = ObjectId::new("", "alice");
+        let grantor_b = ObjectId::new("", "bob");
+        let select: HashSet<_> = [Privilege::Select].into_iter().collect();
+        let mut matrix = PrivilegeMatrix::default();
+        matrix.grant_from(role.clone(), select.clone(), Some(grantor_a.clone()), true);
+        matrix.grant_from(role.clone(), select.clone(), Some(grantor_b.clone()), true);
+
+        matrix.revoke_grant_option_from(&role, &select, Some(&grantor_a));
+
+        assert!(matrix.has_grant_option(&role, Privilege::Select));
+        let remaining = matrix
+            .grant_option_grantors
+            .get(&(role.clone(), Privilege::Select))
+            .expect("second grantor provenance must survive");
+        assert!(!remaining.contains(&grantor_a));
+        assert!(remaining.contains(&grantor_b));
+
+        matrix.revoke_grant_option_from(&role, &select, Some(&grantor_b));
+
+        assert!(!matrix.has_grant_option(&role, Privilege::Select));
+        assert!(!matrix.grant_options.contains_key(&role));
+        assert!(matrix.grant_option_grantors.is_empty());
     }
 }
