@@ -60,7 +60,7 @@ jobs:
       - name: Verify release tag matches Cargo package version
         shell: bash
         run: |
-          package_version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
+          package_version="$(awk '/^\[package\]/{in_pkg=1; next} /^\[/{in_pkg=0} in_pkg && /^version = "/{gsub(/^version = "|"$/, ""); print; exit}' Cargo.toml)"
           test -n "$package_version"
           test "$GITHUB_REF_NAME" = "v$package_version"
 
@@ -91,9 +91,12 @@ jobs:
 
       - name: Verify packaged release assets
         shell: bash
+        env:
+          ARCHIVE: ${{ steps.package.outputs.tar || steps.package.outputs.zip }}
+          CHECKSUM: ${{ steps.package.outputs.sha256 }}
         run: |
-          archive="${{ steps.package.outputs.tar || steps.package.outputs.zip }}"
-          checksum="${{ steps.package.outputs.sha256 }}"
+          archive="$ARCHIVE"
+          checksum="$CHECKSUM"
           test -n "$archive"
           test -n "$checksum"
           test -f "$archive"
@@ -188,10 +191,11 @@ jobs:
             bin_digest="$(sha256sum "$bin_path" | awk '{print $1}')"
             printf '%s  %s/%s\n' "$bin_digest" "${base%.*}" "$(basename "$bin_path")" >> "$checksums_file"
           done
+          eof_delim="EOF_$(date +%s)_$$"
           {
-            echo 'checksums<<EOF'
+            printf 'checksums<<%s\n' "$eof_delim"
             cat "$checksums_file"
-            echo 'EOF'
+            printf '%s\n' "$eof_delim"
           } >> "$GITHUB_OUTPUT"
 
       - name: Refuse to alter a published release
@@ -264,7 +268,7 @@ jobs:
       - name: Verify release tag matches Cargo package version
         shell: bash
         run: |
-          package_version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
+          package_version="$(awk '/^\[package\]/{in_pkg=1; next} /^\[/{in_pkg=0} in_pkg && /^version = "/{gsub(/^version = "|"$/, ""); print; exit}' Cargo.toml)"
           test -n "$package_version"
           test "$GITHUB_REF_NAME" = "v$package_version"
 
@@ -306,7 +310,7 @@ jobs:
         id: version
         shell: bash
         run: |
-          package_version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
+          package_version="$(awk '/^\[package\]/{in_pkg=1; next} /^\[/{in_pkg=0} in_pkg && /^version = "/{gsub(/^version = "|"$/, ""); print; exit}' Cargo.toml)"
           test -n "$package_version"
           test "$GITHUB_REF_NAME" = "v$package_version"
           echo "value=${package_version}" >> "$GITHUB_OUTPUT"
@@ -328,11 +332,13 @@ jobs:
 
       - name: Stage and dry-run npm packages
         shell: bash
+        env:
+          RELEASE_VERSION: ${{ steps.version.outputs.value }}
         run: |
           set -euo pipefail
           stage_dir="${RUNNER_TEMP}/npm-stage"
           scripts/stage-npm-packages \
-            --version "${{ steps.version.outputs.value }}" \
+            --version "$RELEASE_VERSION" \
             --assets-dir release-assets \
             --out-dir "$stage_dir"
           for pkg_dir in "$stage_dir"/platforms/* "$stage_dir/safe-migrate"; do
@@ -378,7 +384,7 @@ jobs:
         id: version
         shell: bash
         run: |
-          package_version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
+          package_version="$(awk '/^\[package\]/{in_pkg=1; next} /^\[/{in_pkg=0} in_pkg && /^version = "/{gsub(/^version = "|"$/, ""); print; exit}' Cargo.toml)"
           test -n "$package_version"
           test "$GITHUB_REF_NAME" = "v$package_version"
           echo "value=${package_version}" >> "$GITHUB_OUTPUT"
@@ -400,11 +406,13 @@ jobs:
 
       - name: Render and validate Homebrew formula
         shell: bash
+        env:
+          RELEASE_VERSION: ${{ steps.version.outputs.value }}
         run: |
           set -euo pipefail
           formula_out="${RUNNER_TEMP}/homebrew/safe-migrate.rb"
           scripts/render-homebrew-formula \
-            --version "${{ steps.version.outputs.value }}" \
+            --version "$RELEASE_VERSION" \
             --assets-dir release-assets \
             --output "$formula_out"
           if command -v ruby >/dev/null 2>&1; then

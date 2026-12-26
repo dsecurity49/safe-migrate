@@ -48,8 +48,10 @@ jobs:
           set -eu
           for script in scripts/* scripts/lib/* live_tests/*.sh install.sh; do
             [ -f "$script" ] || continue
-            case "$script" in *.py) continue ;; esac
-            bash -n "$script"
+            case "$script" in
+              *.py) python3 -m py_compile "$script" ;;
+              *) bash -n "$script" ;;
+            esac
           done
 
       - name: Verify installer contract
@@ -60,6 +62,9 @@ jobs:
 
       - name: Verify distribution packaging
         run: bash scripts/test-dist-packaging
+
+      - name: Check core library without default features (locked)
+        run: cargo check --no-default-features --locked
 
       - name: Build (locked)
         run: cargo build --locked --verbose
@@ -134,7 +139,7 @@ jobs:
         run: cargo build --locked
 
       - name: Exercise CLI runtime
-        run: cargo test --locked --lib internal_tests::cli_tests::test_cli_help -- --exact
+        run: cargo test --locked --lib internal_tests::cli_tests
 
   live-differential:
     name: PostgreSQL ${{ matrix.postgres }} differential harness
@@ -202,8 +207,10 @@ jobs:
 
       - name: Enable logical replication on publisher
         shell: bash
+        env:
+          PUBLISHER_ID: ${{ job.services.publisher.id }}
         run: |
-          publisher_id='${{ job.services.publisher.id }}'
+          publisher_id="$PUBLISHER_ID"
           docker exec "$publisher_id" psql -U safe_migrate -d safe_migrate \
             -v ON_ERROR_STOP=1 -c "ALTER SYSTEM SET wal_level = 'logical'"
           docker restart "$publisher_id"
@@ -295,9 +302,11 @@ jobs:
 
       - name: Compare simulator state with PostgreSQL
         shell: bash
+        env:
+          POSTGRES_VERSION: ${{ matrix.postgres }}
         run: |
           set -o pipefail
-          scripts/live-differential -vv 2>&1 | tee "live-differential-postgres-${{ matrix.postgres }}.log"
+          scripts/live-differential -vv 2>&1 | tee "live-differential-postgres-${POSTGRES_VERSION}.log"
 
       - name: Upload differential log
         if: always()

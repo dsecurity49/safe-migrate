@@ -506,8 +506,6 @@ def cmd_restore_artifact(argv: list) -> int:
                 continue
             candidates.append(artifact)
 
-        if candidates:
-            break
         match = LINK_NEXT_RE.search(link_header)
         if not match:
             break

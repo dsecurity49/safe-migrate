@@ -431,7 +431,7 @@ grep -A4 '^  encrypted-cache:$' "$manifest" | grep -F 'default: "true"' >/dev/nu
 grep -A4 '^  no-cache:$' "$manifest" | grep -F 'default: "false"' >/dev/null
 grep -A4 '^  changed-only:$' "$manifest" | grep -F 'default: "false"' >/dev/null
 grep -A4 '^  config-ref:$' "$manifest" | grep -F 'default: ""' >/dev/null
-grep -F 'Cache V14' "$manifest" >/dev/null
+grep -F 'Cache V15' "$manifest" >/dev/null
 grep -F 'cache_dir="$(mktemp -d "${cache_root}/invocation.XXXXXX")"' "$manifest" >/dev/null
 grep -F 'managed_root="${HOME}/.cache/safe-migrate-action"' "$manifest" >/dev/null
 grep -F 'baseline_root="${managed_root}/baselines"' "$manifest" >/dev/null
