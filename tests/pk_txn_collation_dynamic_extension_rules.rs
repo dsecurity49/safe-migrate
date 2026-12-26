@@ -283,7 +283,25 @@ fn failover_slot_wal_retention_opt_in_checks_create_and_alter_subscription() {
 #[test]
 fn implicit_libc_collation_opt_in_checks_database_and_range_partitions() {
     let mut cache = synced_cache();
-    cache.pg_version_num = Some(170_000);
+    cache.pg_version_num = Some(180_000);
+    cache.collations = Some(
+        crate::_internal::model::collation::CollationCatalogue::from_entries(
+            [
+                "C.UTF-8",
+                "en-x-icu",
+                "und-x-icu",
+                "pg_c_utf8",
+                "pg_unicode_fast",
+                "en_US.utf8",
+            ]
+            .into_iter()
+            .map(|name| crate::_internal::model::index::ResolvedName {
+                schema: "pg_catalog".to_string(),
+                name: name.to_string(),
+            })
+            .collect(),
+        ),
+    );
     let engine = SafeMigrateEngine::new(config_with_opt_in(&["implicit-libc-collation"]));
 
     for bad_sql in [
@@ -293,6 +311,8 @@ fn implicit_libc_collation_opt_in_checks_database_and_range_partitions() {
         "CREATE TABLE public.logs_by_code (code varchar(16), id bigint) PARTITION BY RANGE (code);",
         "CREATE TABLE public.logs_multi_mixed (a text, b text) PARTITION BY RANGE (a COLLATE \"C\", b);",
         "CREATE TABLE public.logs_collate_ident (collate_key text) PARTITION BY RANGE (collate_key);",
+        "CREATE TABLE public.logs_libc_explicit (region text COLLATE \"default\") PARTITION BY RANGE (region);",
+        "CREATE TABLE public.logs_libc_en_us (region text COLLATE \"en_US.utf8\") PARTITION BY RANGE (region);",
     ] {
         let mut st = AnalysisState::new(cache.clone());
         let v = engine.analyze(bad_sql, &mut st).unwrap();
@@ -309,6 +329,9 @@ fn implicit_libc_collation_opt_in_checks_database_and_range_partitions() {
         "CREATE TABLE public.logs_c (region text COLLATE \"C\", id bigint) PARTITION BY RANGE (region);",
         "CREATE TABLE public.logs_part_c (region text, id bigint) PARTITION BY RANGE (region COLLATE \"C\");",
         "CREATE TABLE public.logs_multi_safe (a text, b text) PARTITION BY RANGE (a COLLATE \"C\", b COLLATE \"und-x-icu\");",
+        "CREATE TABLE public.logs_c_utf8 (region text COLLATE \"C.UTF-8\") PARTITION BY RANGE (region);",
+        "CREATE TABLE public.logs_pg_cat_c_utf8 (region text) PARTITION BY RANGE (region COLLATE pg_catalog.\"C.UTF-8\");",
+        "CREATE TABLE public.logs_unicode_fast (region text COLLATE pg_unicode_fast) PARTITION BY RANGE (region);",
         "CREATE TABLE public.logs_icu (region text COLLATE \"en-x-icu\", id bigint) PARTITION BY RANGE (region);",
         "CREATE TABLE public.logs_int (id bigint, body text) PARTITION BY RANGE (id);",
         "CREATE TEMP TABLE tmp_logs (region text, id bigint) PARTITION BY RANGE (region);",
@@ -316,8 +339,9 @@ fn implicit_libc_collation_opt_in_checks_database_and_range_partitions() {
         let mut st = AnalysisState::new(cache.clone());
         let v = engine.analyze(safe_sql, &mut st).unwrap();
         assert!(
-            !v.iter().any(|x| x.rule_id == "implicit-libc-collation"),
-            "must not fire implicit-libc-collation for `{safe_sql}`: {v:#?}"
+            !v.iter()
+                .any(|x| x.rule_id == "implicit-libc-collation" || x.rule_id == "chain-conflict"),
+            "must not fire implicit-libc-collation or chain-conflict for `{safe_sql}`: {v:#?}"
         );
     }
 }

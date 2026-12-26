@@ -368,19 +368,57 @@ impl Rule for BanSetDefaultRule {
 pub(crate) struct ImplicitLibcCollationRule;
 
 impl ImplicitLibcCollationRule {
-    fn is_safe_non_libc_collation(collation: &str) -> bool {
-        let norm = collation
-            .trim()
-            .rsplit('.')
-            .next()
-            .unwrap_or(collation)
-            .trim()
-            .trim_matches('"')
-            .to_ascii_lowercase();
+    fn strip_schema_qualifier(ident: &str) -> &str {
+        let mut in_quotes = false;
+        let mut last_unquoted_dot = None;
+        let bytes = ident.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] == b'"' {
+                if in_quotes && i + 1 < bytes.len() && bytes[i + 1] == b'"' {
+                    i += 2;
+                    continue;
+                }
+                in_quotes = !in_quotes;
+            } else if bytes[i] == b'.' && !in_quotes {
+                last_unquoted_dot = Some(i);
+            }
+            i += 1;
+        }
+        match last_unquoted_dot {
+            Some(pos) => &ident[pos + 1..],
+            None => ident,
+        }
+    }
+
+    fn is_safe_collation_name(name: &str) -> bool {
+        let norm = Self::normalize_pg_ident(name).to_ascii_lowercase();
         matches!(
             norm.as_str(),
-            "c" | "posix" | "ucs_basic" | "pg_c_utf8" | "c.utf-8" | "c.utf8" | "unicode"
+            "c" | "posix"
+                | "ucs_basic"
+                | "pg_c_utf8"
+                | "pg_unicode_fast"
+                | "c.utf-8"
+                | "c.utf8"
+                | "unicode"
         ) || norm.ends_with("-x-icu")
+    }
+
+    fn is_safe_non_libc_collation(collation: &str) -> bool {
+        let trimmed = collation.trim();
+        if Self::is_safe_collation_name(trimmed) {
+            return true;
+        }
+        let local = Self::strip_schema_qualifier(trimmed);
+        if local != trimmed && Self::is_safe_collation_name(local) {
+            return true;
+        }
+        // Handle pre-unquoted schema-qualified names whose collation itself contains a dot (e.g. `pg_catalog.C.UTF-8`).
+        if let Some((_, rest)) = trimmed.split_once('.') {
+            return Self::is_safe_collation_name(rest);
+        }
+        false
     }
 
     fn is_text_or_char_type(ty: &str) -> bool {
