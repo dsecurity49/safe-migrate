@@ -670,3 +670,67 @@ fn create_trigger_on_hot_table_scales_by_size_and_skips_new_tables() {
         "CREATE TRIGGER on newly created table must be silent: {v_new:#?}"
     );
 }
+
+#[test]
+fn rls_default_deny_fires_when_policy_created_and_dropped_in_same_transaction() {
+    let mut cache = synced_cache();
+    cache.insert_baseline(
+        ObjectId::new("public", "accounts"),
+        make_relation(
+            "accounts",
+            "postgres",
+            RelationKind::Table,
+            &[("id", "bigint", false)],
+            5_000,
+        ),
+    );
+    let engine = setup_engine();
+    let mut state = AnalysisState::new(cache);
+    let violations = engine
+        .analyze(
+            "BEGIN;
+             ALTER TABLE public.accounts ENABLE ROW LEVEL SECURITY;
+             CREATE POLICY temp_read ON public.accounts FOR SELECT USING (true);
+             DROP POLICY temp_read ON public.accounts;
+             COMMIT;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        violations
+            .iter()
+            .any(|v| v.rule_id == "rls-default-deny" && v.tier == ViolationTier::Tier1),
+        "dropping the only permissive policy before COMMIT must still trigger rls-default-deny: {violations:#?}"
+    );
+}
+
+#[test]
+fn alter_extension_set_schema_skips_newly_created_extension() {
+    let mut cache = synced_cache();
+    cache.insert_baseline(
+        ObjectId::new("public", "placeholder"),
+        make_relation(
+            "placeholder",
+            "postgres",
+            RelationKind::Table,
+            &[("id", "bigint", false)],
+            10,
+        ),
+    );
+    let engine = setup_engine();
+    let mut state = AnalysisState::new(cache);
+    let violations = engine
+        .analyze(
+            "CREATE SCHEMA ext_schema;
+             CREATE EXTENSION citext SCHEMA public;
+             ALTER EXTENSION citext SET SCHEMA ext_schema;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        !violations
+            .iter()
+            .any(|v| v.rule_id == "backwards-incompatible-rename"),
+        "moving a newly created extension must not trigger backwards-incompatible-rename: {violations:#?}"
+    );
+}

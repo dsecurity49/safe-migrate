@@ -111,11 +111,10 @@ impl RlsDefaultDenyRule {
             if forced && rel.force_row_security != Some(true) {
                 return None;
             }
-            let has_permissive = committed_permissive
-                || rel
-                    .policies
-                    .iter()
-                    .any(|p| rel.policy_permissive.get(p) != Some(&false));
+            let has_permissive = rel
+                .policies
+                .iter()
+                .any(|p| rel.policy_permissive.get(p) != Some(&false));
             if has_permissive {
                 return None;
             }

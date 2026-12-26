@@ -1656,7 +1656,10 @@ impl Rule for ReversibilityRule {
                         let is_preexisting = pre_state
                             .extensions
                             .get(&a.name)
-                            .map(|ext| ext.schema.as_deref() != Some(new_schema.as_str()))
+                            .map(|ext| {
+                                ext.generation == 0
+                                    && ext.schema.as_deref() != Some(new_schema.as_str())
+                            })
                             .unwrap_or(!state.baseline_is_available());
                         if is_preexisting {
                             violations.push(Violation {
