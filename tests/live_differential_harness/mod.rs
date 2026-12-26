@@ -1379,7 +1379,9 @@ fn live_interrupted_partition_detach_finalize() {
                 .filter(|check| check.table_id == child && check.kind == ConstraintKind::Check)
                 .cloned()
                 .collect();
-            assert_eq!(checks_before.len(), 1);
+            // PostgreSQL 14-18 retains a CHECK on concurrent detach; PG 19+ does not.
+            let expected_checks = usize::from(state.pg_version().num().is_none_or(|v| v < 190_000));
+            assert_eq!(checks_before.len(), expected_checks);
             let finalize = format!(
                 "ALTER TABLE {qualified_parent} DETACH PARTITION {qualified_child} FINALIZE;"
             );

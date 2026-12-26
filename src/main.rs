@@ -615,25 +615,37 @@ fn validate_chain_file_path(path: &Path, confine_to_cwd: bool) -> Result<()> {
             display_path(path)
         );
     }
-    let mut check_ancestors = Vec::new();
-    for ancestor in path.ancestors() {
-        if ancestor.as_os_str().is_empty() || ancestor == Path::new(".") {
-            continue;
+    // Walk relative ancestors so workspace-relative paths cannot traverse a
+    // symlinked subdirectory; skip OS root ancestors for explicit absolute
+    // paths (e.g. macOS `/var -> /private/var`, `/tmp -> /private/tmp`).
+    if !path.is_absolute() {
+        let mut check_ancestors = Vec::new();
+        for ancestor in path.ancestors() {
+            if ancestor.as_os_str().is_empty() || ancestor == Path::new(".") {
+                continue;
+            }
+            check_ancestors.push(ancestor);
         }
-        check_ancestors.push(ancestor);
-    }
-    for ancestor in check_ancestors.into_iter().rev() {
-        let ameta = fs::symlink_metadata(ancestor)
-            .with_context(|| format!("Failed to inspect migration path: {}", ancestor.display()))?;
-        if ameta.file_type().is_symlink() {
-            anyhow::bail!(
-                "Refusing to analyze symlink migration path: {}",
-                display_path(ancestor)
-            );
+        for ancestor in check_ancestors.into_iter().rev() {
+            let ameta = fs::symlink_metadata(ancestor).with_context(|| {
+                format!("Failed to inspect migration path: {}", ancestor.display())
+            })?;
+            if ameta.file_type().is_symlink() {
+                anyhow::bail!(
+                    "Refusing to analyze symlink migration path: {}",
+                    display_path(ancestor)
+                );
+            }
         }
     }
     let meta = fs::symlink_metadata(path)
         .with_context(|| format!("Failed to inspect migration file: {}", path.display()))?;
+    if meta.file_type().is_symlink() {
+        anyhow::bail!(
+            "Refusing to analyze symlink migration path: {}",
+            display_path(path)
+        );
+    }
     if !meta.file_type().is_file() {
         anyhow::bail!(
             "Migration path is not a regular file: {}",
@@ -1346,8 +1358,24 @@ mod tests {
         {
             let link_sql = temp_root.join("link.sql");
             std::os::unix::fs::symlink(&real_sql, &link_sql).expect("symlink");
-            let err = resolve_chain_files(None, MigrationLayout::Auto, None, &[link_sql], None)
-                .expect_err("symlink must be rejected");
+            let err = resolve_chain_files(
+                None,
+                MigrationLayout::Auto,
+                None,
+                std::slice::from_ref(&link_sql),
+                None,
+            )
+            .expect_err("symlink must be rejected");
+            assert!(err.to_string().contains("symlink"));
+
+            // Absolute paths under an OS-level symlinked ancestor (like macOS
+            // `/var -> /private/var`) must still work for regular files.
+            let dir_link = temp_root.join("alias_dir");
+            std::os::unix::fs::symlink(&temp_root, &dir_link).expect("dir symlink");
+            super::validate_chain_file_path(&dir_link.join("001.sql"), false)
+                .expect("regular file under absolute symlinked ancestor must be accepted");
+            let err = super::validate_chain_file_path(&dir_link.join("link.sql"), false)
+                .expect_err("symlinked file under absolute ancestor must still be rejected");
             assert!(err.to_string().contains("symlink"));
         }
 
