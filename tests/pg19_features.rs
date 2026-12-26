@@ -402,3 +402,41 @@ fn smcache15_roundtrips_pg19_fdw_and_publication_fields() {
     let pub_state = inner.publications.get("pub_seq").expect("pub_seq present");
     assert!(pub_state.all_sequences);
 }
+
+#[test]
+fn pg19_concurrent_detach_does_not_add_retained_check() {
+    let engine = setup_engine();
+    let sql = "CREATE TABLE public.ev (id int) PARTITION BY RANGE (id);
+               CREATE TABLE public.ev_1 PARTITION OF public.ev FOR VALUES FROM (1) TO (100);
+               ALTER TABLE public.ev DETACH PARTITION public.ev_1 CONCURRENTLY;";
+
+    let mut state18 = AnalysisState::new(synced_pg_cache(180_000));
+    let v18 = engine.analyze(sql, &mut state18).unwrap();
+    assert!(
+        !v18.iter().any(|x| x.rule_id == "chain-conflict"),
+        "PG 18 concurrent detach should succeed: {v18:?}"
+    );
+    assert!(
+        state18
+            .local
+            .constraints
+            .keys()
+            .any(|(rel, _)| *rel == ObjectId::new("public", "ev_1")),
+        "PG 18 concurrent detach should retain a CHECK constraint"
+    );
+
+    let mut state19 = AnalysisState::new(synced_pg_cache(190_000));
+    let v19 = engine.analyze(sql, &mut state19).unwrap();
+    assert!(
+        !v19.iter().any(|x| x.rule_id == "chain-conflict"),
+        "PG 19 concurrent detach should succeed: {v19:?}"
+    );
+    assert!(
+        !state19
+            .local
+            .constraints
+            .keys()
+            .any(|(rel, _)| *rel == ObjectId::new("public", "ev_1")),
+        "PG 19 concurrent detach must not add a retained CHECK constraint"
+    );
+}

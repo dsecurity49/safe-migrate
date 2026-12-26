@@ -4023,10 +4023,15 @@
         "indexes"
       ],
       "fixtures": [
-        "001_unnamed_index.sql",
         "safe_001_named_index.sql"
       ],
-      "excluded_fixtures": [],
+      "excluded_fixtures": [
+        {
+          "fixture": "001_unnamed_index.sql",
+          "reason": "Unnamed CREATE INDEX uses a synthetic simulator placeholder rather than PostgreSQL's ChooseIndexName auto-naming; safe_001_named_index.sql remains covered.",
+          "kind": "out_of_scope"
+        }
+      ],
       "transactional": false
     },
     {
@@ -4506,14 +4511,19 @@
         "extensions"
       ],
       "fixtures": [
-        "001_drop_extension.sql",
-        "safe_001_create_extension_only.sql"
+        "001_drop_extension.sql"
       ],
-      "excluded_fixtures": []
+      "excluded_fixtures": [
+        {
+          "fixture": "safe_001_create_extension_only.sql",
+          "reason": "CREATE EXTENSION installs external extension script members, version, and relocatability that a static analyzer cannot materialize without executing the extension script.",
+          "kind": "out_of_scope"
+        }
+      ]
     },
     {
       "rule_dir": "rule_86_ban-alter-extension",
-      "enabled": true,
+      "enabled": false,
       "schemas": [
         "sm_core",
         "public",
@@ -4527,11 +4537,19 @@
       "scope": [
         "extensions"
       ],
-      "fixtures": [
-        "001_alter_extension.sql",
-        "safe_001_create_extension_only.sql"
-      ],
-      "excluded_fixtures": []
+      "fixtures": [],
+      "excluded_fixtures": [
+        {
+          "fixture": "001_alter_extension.sql",
+          "reason": "CREATE EXTENSION installs external extension script members, version, and relocatability that a static analyzer cannot materialize without executing the extension script.",
+          "kind": "out_of_scope"
+        },
+        {
+          "fixture": "safe_001_create_extension_only.sql",
+          "reason": "CREATE EXTENSION installs external extension script members, version, and relocatability that a static analyzer cannot materialize without executing the extension script.",
+          "kind": "out_of_scope"
+        }
+      ]
     }
   ]
 }

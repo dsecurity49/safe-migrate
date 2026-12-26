@@ -1803,9 +1803,10 @@ fn test_cli_lint_chain_prisma_and_diesel_layouts() {
             .iter()
             .any(|v| {
                 v["rule_id"] == "concurrent-in-transaction"
-                    && v["location"]["file"]
-                        .as_str()
-                        .is_some_and(|f| f.ends_with("20250102000000_add_idx/migration.sql"))
+                    && v["location"]["file"].as_str().is_some_and(|f| {
+                        f.replace('\\', "/")
+                            .ends_with("20250102000000_add_idx/migration.sql")
+                    })
             })
     );
     let stderr_prisma = String::from_utf8_lossy(&assert_prisma.get_output().stderr);
