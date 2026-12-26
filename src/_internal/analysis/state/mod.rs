@@ -288,6 +288,12 @@ pub(crate) struct LocalState {
     pub sequence_privileges: HashMap<ObjectId, crate::_internal::model::relation::PrivilegeMatrix>,
     pub prepared_statements: HashSet<String>,
     pub tx_added_enum_values: HashMap<ObjectId, HashSet<String>>,
+    /// Tables that enabled or forced RLS during the transaction that just committed,
+    /// consumed by `RlsDefaultDenyRule` on `CommitTransaction` / `CommitAndChain`.
+    pub committed_rls_checks: Vec<(ObjectId, bool)>,
+    /// Tables that received a permissive policy during the transaction that just committed
+    /// (covers unresolved tables without a synced baseline).
+    pub committed_rls_permissive_tables: HashSet<ObjectId>,
     /// Role currently active for this session context (updated by SET ROLE /
     /// SET SESSION AUTHORIZATION). Begins equal to `session_role`.
     pub current_role: String,

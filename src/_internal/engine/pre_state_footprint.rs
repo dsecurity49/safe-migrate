@@ -464,6 +464,17 @@ pub(crate) fn for_mutation(
         Mutation::ChangeRelationOwner { id, .. } | Mutation::SetColumnDefault { id, .. } => {
             reads.relations.insert(id.clone());
         }
+        Mutation::CreateMaterializedView(mv) => {
+            for dep in &mv.depends_on {
+                reads.relations.insert(dep.clone());
+            }
+        }
+        Mutation::DropOwned(_) => {
+            reads.relations.require_all();
+        }
+        Mutation::SetReloptions { id, .. } | Mutation::ResetReloptions { id, .. } => {
+            reads.relations.insert(id.clone());
+        }
         Mutation::AlterViewFamily(alter) => {
             reads.relations.insert(alter.id.clone());
             for action in &alter.actions {
@@ -488,18 +499,14 @@ pub(crate) fn for_mutation(
         | Mutation::AlterSchema(_)
         | Mutation::DropSchema(_)
         | Mutation::CreateView(_)
-        | Mutation::CreateMaterializedView(_)
         | Mutation::AlterDefaultPrivileges(_)
         | Mutation::ReassignOwned(_)
-        | Mutation::DropOwned(_)
         | Mutation::CreateExtension(_)
         | Mutation::CreateDomain(_)
         | Mutation::CreateType(_)
         | Mutation::RenameType(_)
         | Mutation::RenameDomain(_)
         | Mutation::AlterIndexAllInTablespace(_)
-        | Mutation::SetReloptions { .. }
-        | Mutation::ResetReloptions { .. }
         | Mutation::CommentOnRelation { .. }
         | Mutation::CommentOnColumn { .. }
         | Mutation::CommentOnSchema { .. }

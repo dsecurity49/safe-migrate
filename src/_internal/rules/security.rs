@@ -35,7 +35,9 @@ impl Rule for OverbroadGrantRule {
             Mutation::AlterTable(alter)
                 if matches!(
                     alter.action,
-                    crate::_internal::analysis::mutations::AlterTableActionMutation::SetRowSecurity { .. }
+                    crate::_internal::analysis::mutations::AlterTableActionMutation::SetRowSecurity {
+                        enabled: false
+                    }
                 ) =>
             {
                 !pre_state.relations.contains_key(&alter.id)
@@ -75,7 +77,9 @@ impl Rule for OverbroadGrantRule {
             Mutation::AlterTable(alter)
                 if matches!(
                     alter.action,
-                    crate::_internal::analysis::mutations::AlterTableActionMutation::SetRowSecurity { .. }
+                    crate::_internal::analysis::mutations::AlterTableActionMutation::SetRowSecurity {
+                        enabled: false
+                    }
                 )
         )
     }
@@ -257,10 +261,11 @@ impl Rule for OverbroadGrantRule {
                     }
                 }
             }
-            Mutation::AlterTable(alter) => match &alter.action {
-                crate::_internal::analysis::mutations::AlterTableActionMutation::SetRowSecurity {
+            Mutation::AlterTable(alter) => {
+                if let crate::_internal::analysis::mutations::AlterTableActionMutation::SetRowSecurity {
                     enabled: false,
-                } => {
+                } = &alter.action
+                {
                     let should_flag = match context.pre_state().relations.get(&alter.id) {
                         Some(rel) => rel.row_security == Some(true),
                         None => !context.state().baseline_is_available(),
@@ -282,58 +287,7 @@ impl Rule for OverbroadGrantRule {
                         });
                     }
                 }
-                crate::_internal::analysis::mutations::AlterTableActionMutation::SetRowSecurity {
-                    enabled: true,
-                } => {
-                    if let Some(rel) = context.pre_state().relations.get(&alter.id) {
-                        if rel.policies.is_empty()
-                            || rel
-                                .policies
-                                .iter()
-                                .all(|p| rel.policy_permissive.get(p) == Some(&false))
-                        {
-                            let reason = if rel.policies.is_empty() {
-                                format!(
-                                    "Enabling ROW LEVEL SECURITY on {} with no policies blocks all rows for non-owner roles",
-                                    alter.id
-                                )
-                            } else {
-                                format!(
-                                    "Enabling ROW LEVEL SECURITY on {} with only RESTRICTIVE policies blocks all rows for non-owner roles",
-                                    alter.id
-                                )
-                            };
-                            violations.push(Violation {
-                                source_range: None,
-                                rule_id: self.id(),
-                                object_kind: ObjectKind::Table,
-                                object_name: alter.id.to_string(),
-                                tier: ViolationTier::Tier1,
-                                reason,
-                                recipe: "Create at least one PERMISSIVE RLS policy before or in the same transaction as ENABLE ROW LEVEL SECURITY.",
-                                dedup_key: None,
-                                sql: None,
-                            });
-                        }
-                    } else if !context.state().baseline_is_available() {
-                        violations.push(Violation {
-                            source_range: None,
-                            rule_id: self.id(),
-                            object_kind: ObjectKind::Table,
-                            object_name: alter.id.to_string(),
-                            tier: ViolationTier::Tier2,
-                            reason: format!(
-                                "Enabling ROW LEVEL SECURITY on {} without a synced baseline: cannot verify existing policies; ensure at least one PERMISSIVE policy exists or all non-owner queries will be denied",
-                                alter.id
-                            ),
-                            recipe: "Create at least one PERMISSIVE RLS policy before or in the same transaction as ENABLE ROW LEVEL SECURITY (or run safe-migrate sync to verify existing policies).",
-                            dedup_key: None,
-                            sql: None,
-                        });
-                    }
-                }
-                _ => {}
-            },
+            }
             _ => {}
         }
 

@@ -117,6 +117,41 @@ impl AnalysisState {
             result,
             MutationResult::Applied | MutationResult::Unresolved(_)
         ) {
+            if self.in_transaction() {
+                match mutation {
+                    Mutation::AlterTable(alter) => match &alter.action {
+                        crate::_internal::analysis::mutations::AlterTableActionMutation::SetRowSecurity {
+                            enabled: true,
+                        } => {
+                            self.local.push_undo(
+                                crate::_internal::analysis::transaction::StateChange::TransactionRlsEnabled {
+                                    id: alter.id.clone(),
+                                    forced: false,
+                                },
+                            );
+                        }
+                        crate::_internal::analysis::mutations::AlterTableActionMutation::SetForceRowSecurity {
+                            enabled: true,
+                        } => {
+                            self.local.push_undo(
+                                crate::_internal::analysis::transaction::StateChange::TransactionRlsEnabled {
+                                    id: alter.id.clone(),
+                                    forced: true,
+                                },
+                            );
+                        }
+                        _ => {}
+                    },
+                    Mutation::CreatePolicy(policy) if policy.permissive => {
+                        self.local.push_undo(
+                            crate::_internal::analysis::transaction::StateChange::TransactionPermissivePolicy {
+                                table: policy.table.clone(),
+                            },
+                        );
+                    }
+                    _ => {}
+                }
+            }
             use crate::_internal::analysis::facts::LockModeFact;
             let mut recorded_locks: Vec<(
                 crate::_internal::ast::identifiers::ObjectId,

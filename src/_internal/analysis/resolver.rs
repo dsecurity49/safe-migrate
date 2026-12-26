@@ -1538,6 +1538,7 @@ impl Resolver {
                             referenced_columns,
                             has_returning: single.has_returning,
                             has_merge_not_matched_by_source: single.has_merge_not_matched_by_source,
+                            has_nonzero_offset: single.has_nonzero_offset,
                         },
                     ));
                 }

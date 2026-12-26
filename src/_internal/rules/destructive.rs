@@ -656,16 +656,32 @@ impl Rule for ReversibilityRule {
             | Mutation::DropView(_)
             | Mutation::DropMaterializedView(_)
             | Mutation::DropDatabase(_)
+            | Mutation::DropOwned(_)
             | Mutation::Rename(_)
             | Mutation::RenameType(_)
             | Mutation::RenameDomain(_)
             | Mutation::SetReloptions { .. } => true,
+            Mutation::AlterViewFamily(avf) => avf.actions.iter().any(|action| {
+                matches!(
+                    action,
+                    Mutation::Rename(_) | Mutation::SetReloptions { .. }
+                )
+            }),
+            Mutation::AlterSequence(a) => matches!(
+                a.action,
+                Some(crate::_internal::analysis::mutations::AlterSequenceActionMutation::SetSchema(_))
+            ),
+            Mutation::AlterExtension(a) => matches!(
+                a.action,
+                crate::_internal::analysis::mutations::AlterExtensionActionMutation::SetSchema { .. }
+            ),
             Mutation::AlterSchema(
                 crate::_internal::analysis::mutations::AlterSchemaMutation::Rename { .. },
             ) => true,
             Mutation::AlterFunction(a) => matches!(
                 a.action,
                 crate::_internal::analysis::facts::AlterFunctionAction::Rename { .. }
+                    | crate::_internal::analysis::facts::AlterFunctionAction::SchemaChange { .. }
             ),
             Mutation::AlterRole(a) => a.rename_to.is_some(),
             Mutation::AlterType(a) => matches!(
@@ -679,6 +695,7 @@ impl Rule for ReversibilityRule {
                     | AlterTableActionMutation::RenameColumn { .. }
                     | AlterTableActionMutation::SetTableOptions { .. }
                     | AlterTableActionMutation::SetStatistics { .. }
+                    | AlterTableActionMutation::SetDefault { default: None, .. }
             ),
             _ => false,
         }
@@ -725,6 +742,7 @@ impl Rule for ReversibilityRule {
                 | Mutation::DropView(_)
                 | Mutation::DropMaterializedView(_)
                 | Mutation::DropDatabase(_)
+                | Mutation::DropOwned(_)
                 | Mutation::DropFunction(_)
                 | Mutation::DropProcedure(_)
                 | Mutation::DropRoutine(_)
@@ -738,6 +756,9 @@ impl Rule for ReversibilityRule {
                 | Mutation::AlterRole(_)
                 | Mutation::AlterType(_)
                 | Mutation::AlterTable(_)
+                | Mutation::AlterViewFamily(_)
+                | Mutation::AlterSequence(_)
+                | Mutation::AlterExtension(_)
                 | Mutation::SetReloptions { .. }
         )
     }
@@ -953,7 +974,7 @@ impl Rule for ReversibilityRule {
 
         if *result == MutationResult::Applied || result.is_unresolved() {
             match mutation {
-                Mutation::Rename(r) => {
+                Mutation::Rename(r) if r.old_id != r.new_id => {
                     let known_rel = pre_state.relations.get(&r.old_id);
                     let is_preexisting = known_rel
                         .map(|rel| rel.generation == 0)
@@ -968,16 +989,26 @@ impl Rule for ReversibilityRule {
                             ) => ObjectKind::MaterializedView,
                             _ => ObjectKind::Table,
                         };
+                        let is_schema_move =
+                            r.old_id.schema != r.new_id.schema && r.old_id.name == r.new_id.name;
+                        let reason = if is_schema_move {
+                            format!(
+                                "Moving baseline relation {} to schema {} (SET SCHEMA) breaks schema-qualified and search_path-dependent application queries",
+                                r.old_id, r.new_id.schema
+                            )
+                        } else {
+                            format!(
+                                "Renaming baseline relation {} to {} breaks running application queries during rolling deployments",
+                                r.old_id, r.new_id
+                            )
+                        };
                         violations.push(Violation {
                             source_range: None,
                             rule_id: "backwards-incompatible-rename",
                             object_kind,
                             object_name: r.old_id.to_string(),
                             tier: ViolationTier::Tier2,
-                            reason: format!(
-                                "Renaming baseline relation {} to {} breaks running application queries during rolling deployments",
-                                r.old_id, r.new_id
-                            ),
+                            reason,
                             recipe: "Use an expand-contract migration: create the new object or view alias first, migrate application readers and writers, and drop the old name in a subsequent deployment.",
                             dedup_key: None,
                             sql: None,
@@ -1097,20 +1128,37 @@ impl Rule for ReversibilityRule {
                                 })
                         });
                         if disables_autovacuum {
-                            violations.push(Violation {
-                                source_range: None,
-                                rule_id: "destructive-object-drop",
-                                object_kind: ObjectKind::Table,
-                                object_name: a.id.to_string(),
-                                tier: ViolationTier::Tier3,
-                                reason: format!(
-                                    "Disabling autovacuum (autovacuum_enabled = false) on {} risks severe table bloat and transaction ID wraparound outage",
-                                    a.id
-                                ),
-                                recipe: "Keep autovacuum enabled and tune per-table scale_factor/cost_limit instead of disabling autovacuum.",
-                                dedup_key: None,
-                                sql: None,
+                            let known_rel = pre_state.relations.get(&a.id);
+                            let is_temp = known_rel.is_some_and(|r| {
+                                r.persistence
+                                    == crate::_internal::model::relation::Persistence::Temporary
                             });
+                            if !is_temp {
+                                let rows = known_rel
+                                    .and_then(|r| state.effective_estimated_rows(&a.id, r))
+                                    .unwrap_or(config.default_rows);
+                                let tier = if known_rel.is_some()
+                                    && rows >= config.rule_tier1_threshold(self.id())
+                                {
+                                    ViolationTier::Tier1
+                                } else {
+                                    ViolationTier::Tier2
+                                };
+                                violations.push(Violation {
+                                    source_range: None,
+                                    rule_id: "destructive-object-drop",
+                                    object_kind: ObjectKind::Table,
+                                    object_name: a.id.to_string(),
+                                    tier,
+                                    reason: format!(
+                                        "Disabling autovacuum (autovacuum_enabled = false) on {} risks severe table bloat and transaction ID wraparound outage",
+                                        a.id
+                                    ),
+                                    recipe: "Keep autovacuum enabled and tune per-table scale_factor/cost_limit instead of disabling autovacuum.",
+                                    dedup_key: None,
+                                    sql: None,
+                                });
+                            }
                         }
                     }
                     AlterTableActionMutation::SetStatistics { column, target }
@@ -1153,6 +1201,35 @@ impl Rule for ReversibilityRule {
                             });
                         }
                     }
+                    AlterTableActionMutation::SetDefault {
+                        column,
+                        default: None,
+                    } => {
+                        if let Some(rel) = pre_state.relations.get(&a.id)
+                            && rel.persistence
+                                != crate::_internal::model::relation::Persistence::Temporary
+                            && rel.generation == 0
+                            && !rel.migration_added_columns.contains(column)
+                            && rel.get_column(column).is_some_and(|c| {
+                                !c.is_nullable && c.generated != Some(true)
+                            })
+                        {
+                            violations.push(Violation {
+                                source_range: None,
+                                rule_id: "destructive-object-drop",
+                                object_kind: ObjectKind::Table,
+                                object_name: a.id.column_name(column),
+                                tier: ViolationTier::Tier2,
+                                reason: format!(
+                                    "Dropping DEFAULT from baseline NOT NULL column {}.{} causes N-1 INSERT statements omitting this column to fail with SQLSTATE 23502",
+                                    a.id, column
+                                ),
+                                recipe: "Update all application writers to supply explicit values for this column before dropping its DEFAULT.",
+                                dedup_key: None,
+                                sql: None,
+                            });
+                        }
+                    }
                     _ => {}
                 },
                 Mutation::AlterSchema(
@@ -1176,12 +1253,10 @@ impl Rule for ReversibilityRule {
                         sql: None,
                     });
                 }
-                Mutation::AlterFunction(a) => {
-                    if let crate::_internal::analysis::facts::AlterFunctionAction::Rename {
-                        to,
-                        ..
-                    } = &a.action
-                    {
+                Mutation::AlterFunction(a) => match &a.action {
+                    crate::_internal::analysis::facts::AlterFunctionAction::Rename {
+                        to, ..
+                    } => {
                         violations.push(Violation {
                             source_range: None,
                             rule_id: "backwards-incompatible-rename",
@@ -1197,7 +1272,35 @@ impl Rule for ReversibilityRule {
                             sql: None,
                         });
                     }
-                }
+                    crate::_internal::analysis::facts::AlterFunctionAction::SchemaChange {
+                        new_schema,
+                    } if a.id.schema != *new_schema => {
+                        let moved_id = crate::_internal::ast::identifiers::ObjectId::new(
+                            new_schema, &a.id.name,
+                        );
+                        let is_preexisting = state.baseline_functions.contains(&a.id)
+                            || state.baseline_functions.contains(&moved_id)
+                            || (!state.baseline_is_available()
+                                && !pre_state.functions.contains_key(&a.id));
+                        if is_preexisting {
+                            violations.push(Violation {
+                                source_range: None,
+                                rule_id: "backwards-incompatible-rename",
+                                object_kind: ObjectKind::Function,
+                                object_name: a.id.to_string(),
+                                tier: ViolationTier::Tier2,
+                                reason: format!(
+                                    "Moving baseline routine {} to schema {} (SET SCHEMA) breaks schema-qualified and search_path-dependent callers",
+                                    a.id, new_schema
+                                ),
+                                recipe: "Create a compatibility wrapper in the original schema, migrate callers, and drop the old routine later.",
+                                dedup_key: None,
+                                sql: None,
+                            });
+                        }
+                    }
+                    _ => {}
+                },
                 Mutation::RenameType(r) => {
                     violations.push(Violation {
                         source_range: None,
@@ -1393,21 +1496,245 @@ impl Rule for ReversibilityRule {
                             })
                     });
                     if disables_autovacuum {
-                        violations.push(Violation {
-                            source_range: None,
-                            rule_id: "destructive-object-drop",
-                            object_kind: ObjectKind::MaterializedView,
-                            object_name: id.to_string(),
-                            tier: ViolationTier::Tier3,
-                            reason: format!(
-                                "Disabling autovacuum (autovacuum_enabled = false) on {} risks severe table bloat and transaction ID wraparound outage",
-                                id
-                            ),
-                            recipe: "Keep autovacuum enabled and tune per-table scale_factor/cost_limit instead of disabling autovacuum.",
-                            dedup_key: None,
-                            sql: None,
+                        let known_rel = pre_state.relations.get(id);
+                        let is_temp = known_rel.is_some_and(|r| {
+                            r.persistence
+                                == crate::_internal::model::relation::Persistence::Temporary
                         });
+                        if !is_temp {
+                            let rows = known_rel
+                                .and_then(|r| state.effective_estimated_rows(id, r))
+                                .unwrap_or(config.default_rows);
+                            let tier = if known_rel.is_some()
+                                && rows >= config.rule_tier1_threshold(self.id())
+                            {
+                                ViolationTier::Tier1
+                            } else {
+                                ViolationTier::Tier2
+                            };
+                            violations.push(Violation {
+                                source_range: None,
+                                rule_id: "destructive-object-drop",
+                                object_kind: ObjectKind::MaterializedView,
+                                object_name: id.to_string(),
+                                tier,
+                                reason: format!(
+                                    "Disabling autovacuum (autovacuum_enabled = false) on {} risks severe table bloat and transaction ID wraparound outage",
+                                    id
+                                ),
+                                recipe: "Keep autovacuum enabled and tune per-table scale_factor/cost_limit instead of disabling autovacuum.",
+                                dedup_key: None,
+                                sql: None,
+                            });
+                        }
                     }
+                }
+                Mutation::AlterViewFamily(avf) => {
+                    for action in &avf.actions {
+                        match action {
+                            Mutation::Rename(r) if r.old_id != r.new_id => {
+                                let known_rel = pre_state.relations.get(&r.old_id);
+                                let is_preexisting = known_rel
+                                    .map(|rel| rel.generation == 0)
+                                    .unwrap_or(!state.baseline_is_available());
+                                if is_preexisting {
+                                    let object_kind = match avf.kind {
+                                        crate::_internal::model::relation::RelationKind::MaterializedView => {
+                                            ObjectKind::MaterializedView
+                                        }
+                                        _ => ObjectKind::View,
+                                    };
+                                    let is_schema_move = r.old_id.schema != r.new_id.schema
+                                        && r.old_id.name == r.new_id.name;
+                                    let reason = if is_schema_move {
+                                        format!(
+                                            "Moving baseline view {} to schema {} (SET SCHEMA) breaks schema-qualified and search_path-dependent application queries",
+                                            r.old_id, r.new_id.schema
+                                        )
+                                    } else {
+                                        format!(
+                                            "Renaming baseline view {} to {} breaks running application queries during rolling deployments",
+                                            r.old_id, r.new_id
+                                        )
+                                    };
+                                    violations.push(Violation {
+                                        source_range: None,
+                                        rule_id: "backwards-incompatible-rename",
+                                        object_kind,
+                                        object_name: r.old_id.to_string(),
+                                        tier: ViolationTier::Tier2,
+                                        reason,
+                                        recipe: "Create a compatibility view in the original schema/name, migrate callers, and drop the old view in a subsequent deployment.",
+                                        dedup_key: None,
+                                        sql: None,
+                                    });
+                                }
+                            }
+                            Mutation::SetReloptions { id, attributes, .. } => {
+                                let disables_autovacuum = attributes.iter().any(|opt| {
+                                    opt.name.eq_ignore_ascii_case("autovacuum_enabled")
+                                        && opt.value.as_deref().is_some_and(|v| {
+                                            crate::_internal::analysis::settings::parse_guc_boolean(
+                                                v.trim(),
+                                            ) == Some(false)
+                                        })
+                                });
+                                if disables_autovacuum {
+                                    let known_rel = pre_state.relations.get(id);
+                                    let is_temp = known_rel.is_some_and(|r| {
+                                        r.persistence
+                                            == crate::_internal::model::relation::Persistence::Temporary
+                                    });
+                                    if !is_temp {
+                                        let rows = known_rel
+                                            .and_then(|r| state.effective_estimated_rows(id, r))
+                                            .unwrap_or(config.default_rows);
+                                        let tier = if known_rel.is_some()
+                                            && rows >= config.rule_tier1_threshold(self.id())
+                                        {
+                                            ViolationTier::Tier1
+                                        } else {
+                                            ViolationTier::Tier2
+                                        };
+                                        violations.push(Violation {
+                                            source_range: None,
+                                            rule_id: "destructive-object-drop",
+                                            object_kind: ObjectKind::MaterializedView,
+                                            object_name: id.to_string(),
+                                            tier,
+                                            reason: format!(
+                                                "Disabling autovacuum (autovacuum_enabled = false) on {} risks severe table bloat and transaction ID wraparound outage",
+                                                id
+                                            ),
+                                            recipe: "Keep autovacuum enabled and tune per-table scale_factor/cost_limit instead of disabling autovacuum.",
+                                            dedup_key: None,
+                                            sql: None,
+                                        });
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                Mutation::AlterSequence(a) => {
+                    if let Some(
+                        crate::_internal::analysis::mutations::AlterSequenceActionMutation::SetSchema(
+                            new_id,
+                        ),
+                    ) = &a.action
+                        && a.id.schema != new_id.schema
+                    {
+                        let is_preexisting = pre_state
+                            .sequences
+                            .get(&a.id)
+                            .map(|seq| seq.generation == 0)
+                            .unwrap_or(!state.baseline_is_available());
+                        if is_preexisting {
+                            violations.push(Violation {
+                                source_range: None,
+                                rule_id: "backwards-incompatible-rename",
+                                object_kind: ObjectKind::Sequence,
+                                object_name: a.id.to_string(),
+                                tier: ViolationTier::Tier2,
+                                reason: format!(
+                                    "Moving baseline sequence {} to schema {} (SET SCHEMA) breaks schema-qualified nextval/currval references",
+                                    a.id, new_id.schema
+                                ),
+                                recipe: "Coordinate sequence schema moves with application queries and column default expressions.",
+                                dedup_key: None,
+                                sql: None,
+                            });
+                        }
+                    }
+                }
+                Mutation::AlterExtension(a) => {
+                    if let crate::_internal::analysis::mutations::AlterExtensionActionMutation::SetSchema {
+                        new_schema,
+                    } = &a.action
+                    {
+                        let is_preexisting = pre_state
+                            .extensions
+                            .get(&a.name)
+                            .map(|ext| ext.schema.as_deref() != Some(new_schema.as_str()))
+                            .unwrap_or(!state.baseline_is_available());
+                        if is_preexisting {
+                            violations.push(Violation {
+                                source_range: None,
+                                rule_id: "backwards-incompatible-rename",
+                                object_kind: ObjectKind::Extension,
+                                object_name: a.name.clone(),
+                                tier: ViolationTier::Tier2,
+                                reason: format!(
+                                    "Moving extension {} to schema {} (SET SCHEMA) breaks callers referencing extension types, operators, or functions by schema",
+                                    a.name, new_schema
+                                ),
+                                recipe: "Update search_path and schema-qualified extension references before relocating an installed extension.",
+                                dedup_key: None,
+                                sql: None,
+                            });
+                        }
+                    }
+                }
+                Mutation::DropOwned(drop_owned) => {
+                    let role_names: Vec<String> = drop_owned
+                        .roles
+                        .iter()
+                        .map(|r| match r {
+                            crate::_internal::analysis::facts::RoleFact::Named { name, .. } => {
+                                name.clone()
+                            }
+                            crate::_internal::analysis::facts::RoleFact::CurrentUser => {
+                                state.local.current_role.clone()
+                            }
+                            crate::_internal::analysis::facts::RoleFact::SessionUser => {
+                                state.local.session_role.clone()
+                            }
+                            crate::_internal::analysis::facts::RoleFact::CurrentRole => {
+                                state.local.current_role.clone()
+                            }
+                            crate::_internal::analysis::facts::RoleFact::Unknown => {
+                                "unknown".to_string()
+                            }
+                        })
+                        .collect();
+                    let owns_known_objects = pre_state
+                        .relations
+                        .values()
+                        .any(|rel| role_names.iter().any(|r| r == &rel.owner.name));
+                    let tier = if drop_owned.cascade || owns_known_objects {
+                        ViolationTier::Tier1
+                    } else {
+                        ViolationTier::Tier2
+                    };
+                    let roles_label = role_names.join(", ");
+                    let reason = if drop_owned.cascade {
+                        format!(
+                            "DROP OWNED BY {} CASCADE irreversibly drops every object owned by those roles and all dependent objects",
+                            roles_label
+                        )
+                    } else if owns_known_objects {
+                        format!(
+                            "DROP OWNED BY {} irreversibly drops tables/objects owned by those roles in the current database",
+                            roles_label
+                        )
+                    } else {
+                        format!(
+                            "DROP OWNED BY {} drops all objects and privileges owned by those roles in the current database",
+                            roles_label
+                        )
+                    };
+                    violations.push(Violation {
+                        source_range: None,
+                        rule_id: "destructive-object-drop",
+                        object_kind: ObjectKind::Role,
+                        object_name: roles_label,
+                        tier,
+                        reason,
+                        recipe: "Run REASSIGN OWNED BY <role> TO <new_owner> before DROP OWNED BY so tables and other objects are not silently destroyed.",
+                        dedup_key: None,
+                        sql: None,
+                    });
                 }
                 _ => {}
             }

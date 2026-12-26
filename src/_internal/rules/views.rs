@@ -170,3 +170,222 @@ impl Rule for MaterializedViewRefreshRule {
         violations
     }
 }
+
+pub(crate) struct CreateMaterializedViewWithDataRule;
+
+impl Rule for CreateMaterializedViewWithDataRule {
+    fn id(&self) -> &'static str {
+        "create-materialized-view-with-data"
+    }
+
+    fn default_tier(&self) -> ViolationTier {
+        ViolationTier::Tier2
+    }
+
+    fn recipe(&self) -> &'static str {
+        "Create the materialized view WITH NO DATA, add a unique index, and populate it out-of-band via REFRESH MATERIALIZED VIEW."
+    }
+
+    fn required_capabilities(&self) -> &'static [RuleCapability] {
+        BASELINE_STATS_CAPABILITIES
+    }
+
+    fn evaluates_when_unresolved(
+        &self,
+        transition: &crate::_internal::rules::TransitionRecord<'_>,
+    ) -> bool {
+        self.is_relevant_to(transition.mutation())
+    }
+
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        matches!(mutation, Mutation::CreateMaterializedView(mv) if !mv.with_no_data)
+    }
+
+    fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
+        if context.result().is_noop() || context.result().is_conflict() {
+            return Vec::new();
+        }
+        let Mutation::CreateMaterializedView(mv) = context.mutation() else {
+            return Vec::new();
+        };
+        if mv.with_no_data {
+            return Vec::new();
+        }
+
+        let baseline_available = context.state().baseline_is_available();
+        let mut max_rows: u64 = 0;
+        let mut any_unknown = false;
+        let mut any_baseline_source = false;
+
+        for dep in &mv.depends_on {
+            match context.pre_state().relations.get(dep) {
+                Some(rel) => {
+                    if rel.persistence == Persistence::Temporary {
+                        continue;
+                    }
+                    if rel.generation == 0 {
+                        any_baseline_source = true;
+                    }
+                    let rows = context
+                        .state()
+                        .effective_estimated_rows(dep, rel)
+                        .unwrap_or_else(|| {
+                            any_unknown = true;
+                            context.config().default_rows
+                        });
+                    max_rows = max_rows.max(rows);
+                }
+                None => {
+                    any_unknown = true;
+                    max_rows = max_rows.max(context.config().default_rows);
+                }
+            }
+        }
+
+        if mv.depends_on.is_empty() {
+            return Vec::new();
+        }
+        if !any_baseline_source && !any_unknown {
+            return Vec::new();
+        }
+
+        let tier1_threshold = context.config().rule_tier1_threshold(self.id());
+        let tier2_threshold = context.config().rule_tier2_threshold(self.id());
+        let tier = if max_rows >= tier1_threshold && !any_unknown {
+            ViolationTier::Tier1
+        } else if max_rows >= tier2_threshold || any_unknown {
+            ViolationTier::Tier2
+        } else {
+            return Vec::new();
+        };
+
+        let mut reason = format!(
+            "CREATE MATERIALIZED VIEW {} WITH DATA executes the backing query inline during the migration (source relation ~{} rows)",
+            mv.id, max_rows
+        );
+        if any_unknown && !baseline_available {
+            reason.push_str(crate::_internal::rules::UNKNOWN_ROW_COUNT_SUFFIX);
+        }
+
+        vec![Violation {
+            source_range: None,
+            rule_id: self.id(),
+            object_kind: ObjectKind::MaterializedView,
+            object_name: mv.id.to_string(),
+            tier,
+            reason,
+            recipe: self.recipe(),
+            dedup_key: None,
+            sql: None,
+        }]
+    }
+}
+
+pub(crate) struct AlterViewSecurityInvokerRule;
+
+impl AlterViewSecurityInvokerRule {
+    fn has_security_invoker_change(mutation: &Mutation) -> Option<&'static str> {
+        match mutation {
+            Mutation::SetReloptions {
+                kind: crate::_internal::analysis::mutations::ReloptionTarget::View,
+                attributes,
+                ..
+            } if attributes
+                .iter()
+                .any(|a| a.name.eq_ignore_ascii_case("security_invoker")) =>
+            {
+                Some("Setting")
+            }
+            Mutation::ResetReloptions {
+                kind: crate::_internal::analysis::mutations::ReloptionTarget::View,
+                attributes,
+                ..
+            } if attributes
+                .iter()
+                .any(|a| a.name.eq_ignore_ascii_case("security_invoker")) =>
+            {
+                Some("Resetting")
+            }
+            _ => None,
+        }
+    }
+}
+
+impl Rule for AlterViewSecurityInvokerRule {
+    fn id(&self) -> &'static str {
+        "alter-view-security-invoker"
+    }
+
+    fn default_tier(&self) -> ViolationTier {
+        ViolationTier::Tier2
+    }
+
+    fn recipe(&self) -> &'static str {
+        "Verify caller role privileges and underlying table RLS policies before toggling security_invoker on an existing view."
+    }
+
+    fn evaluates_when_unresolved(
+        &self,
+        transition: &crate::_internal::rules::TransitionRecord<'_>,
+    ) -> bool {
+        self.is_relevant_to(transition.mutation())
+    }
+
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        match mutation {
+            Mutation::AlterViewFamily(avf) => avf
+                .actions
+                .iter()
+                .any(|a| Self::has_security_invoker_change(a).is_some()),
+            other => Self::has_security_invoker_change(other).is_some(),
+        }
+    }
+
+    fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
+        if context.result().is_noop() || context.result().is_conflict() {
+            return Vec::new();
+        }
+        let (view_id, verb) = match context.mutation() {
+            Mutation::AlterViewFamily(avf) => {
+                let Some(v) = avf
+                    .actions
+                    .iter()
+                    .find_map(Self::has_security_invoker_change)
+                else {
+                    return Vec::new();
+                };
+                (&avf.id, v)
+            }
+            Mutation::SetReloptions { id, .. } | Mutation::ResetReloptions { id, .. } => {
+                let Some(v) = Self::has_security_invoker_change(context.mutation()) else {
+                    return Vec::new();
+                };
+                (id, v)
+            }
+            _ => return Vec::new(),
+        };
+
+        let is_preexisting = match context.pre_state().relations.get(view_id) {
+            Some(rel) => rel.persistence != Persistence::Temporary && rel.generation == 0,
+            None => !context.state().baseline_is_available(),
+        };
+        if !is_preexisting {
+            return Vec::new();
+        }
+
+        vec![Violation {
+            source_range: None,
+            rule_id: self.id(),
+            object_kind: ObjectKind::View,
+            object_name: view_id.to_string(),
+            tier: self.default_tier(),
+            reason: format!(
+                "{verb} security_invoker on baseline view {} changes whether queries check privileges and RLS policies as the caller or the view owner",
+                view_id
+            ),
+            recipe: self.recipe(),
+            dedup_key: None,
+            sql: None,
+        }]
+    }
+}

@@ -628,7 +628,7 @@ fn step2_group_a_security_rls_and_data_loss_evaluate_without_baseline() {
         ),
         (
             "ALTER TABLE users ENABLE ROW LEVEL SECURITY;",
-            "overbroad-grant",
+            "rls-default-deny",
         ),
         (
             "CREATE POLICY p_open ON users FOR SELECT USING (true);",

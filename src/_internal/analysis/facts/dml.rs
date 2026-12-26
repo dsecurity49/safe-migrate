@@ -129,6 +129,7 @@ pub(crate) struct DmlFact {
     pub multi_table_scope: bool,
     pub has_returning: bool,
     pub has_merge_not_matched_by_source: bool,
+    pub has_nonzero_offset: bool,
     pub cte_dml_facts: Vec<DmlFact>,
 }
 

@@ -1688,6 +1688,7 @@ pub(crate) struct DmlMutation {
     pub referenced_columns: Vec<DmlReferencedColumnMutation>,
     pub has_returning: bool,
     pub has_merge_not_matched_by_source: bool,
+    pub has_nonzero_offset: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

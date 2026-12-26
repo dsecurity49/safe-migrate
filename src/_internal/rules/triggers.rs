@@ -78,3 +78,100 @@ impl Rule for DisableTriggerRule {
         violations
     }
 }
+
+pub(crate) struct CreateTriggerOnHotTableRule;
+
+impl Rule for CreateTriggerOnHotTableRule {
+    fn id(&self) -> &'static str {
+        "create-trigger-on-hot-table"
+    }
+
+    fn default_tier(&self) -> ViolationTier {
+        ViolationTier::Tier2
+    }
+
+    fn recipe(&self) -> &'static str {
+        "Set lock_timeout before CREATE TRIGGER (it acquires SHARE ROW EXCLUSIVE, blocking concurrent writes) and benchmark per-row trigger overhead on high-write tables."
+    }
+
+    fn required_capabilities(&self) -> &'static [crate::_internal::rules::RuleCapability] {
+        crate::_internal::rules::BASELINE_STATS_CAPABILITIES
+    }
+
+    fn evaluates_when_unresolved(
+        &self,
+        transition: &crate::_internal::rules::TransitionRecord<'_>,
+    ) -> bool {
+        self.is_relevant_to(transition.mutation())
+    }
+
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        matches!(mutation, Mutation::CreateTrigger(_))
+    }
+
+    fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
+        if context.result().is_noop() || context.result().is_conflict() {
+            return Vec::new();
+        }
+        let Mutation::CreateTrigger(ct) = context.mutation() else {
+            return Vec::new();
+        };
+
+        let baseline_available = context.state().baseline_is_available();
+        let (rows, baseline_missing) = match context.pre_state().relations.get(&ct.table) {
+            Some(rel) => {
+                if rel.persistence == crate::_internal::model::relation::Persistence::Temporary
+                    || rel.generation > 0
+                {
+                    return Vec::new();
+                }
+                let r = context
+                    .state()
+                    .effective_estimated_rows(&ct.table, rel)
+                    .unwrap_or(context.config().default_rows);
+                (r, false)
+            }
+            None => {
+                if baseline_available {
+                    return Vec::new();
+                }
+                (context.config().default_rows, true)
+            }
+        };
+
+        let tier1_threshold = context.config().rule_tier1_threshold(self.id());
+        let tier2_threshold = context.config().rule_tier2_threshold(self.id());
+        let tier = if rows >= tier1_threshold && !baseline_missing {
+            ViolationTier::Tier1
+        } else if rows >= tier2_threshold || baseline_missing {
+            ViolationTier::Tier2
+        } else {
+            return Vec::new();
+        };
+
+        let granularity = if ct.row_level {
+            "FOR EACH ROW"
+        } else {
+            "FOR EACH STATEMENT"
+        };
+        let mut reason = format!(
+            "CREATE TRIGGER {} ({}) on baseline table {} acquires SHARE ROW EXCLUSIVE (blocking concurrent writes) and adds write-path execution overhead",
+            ct.name, granularity, ct.table
+        );
+        if baseline_missing {
+            reason.push_str(crate::_internal::rules::UNKNOWN_ROW_COUNT_SUFFIX);
+        }
+
+        vec![Violation {
+            source_range: None,
+            rule_id: self.id(),
+            object_kind: ObjectKind::Trigger,
+            object_name: format!("{} on {}", ct.name, ct.table),
+            tier,
+            reason,
+            recipe: self.recipe(),
+            dedup_key: None,
+            sql: None,
+        }]
+    }
+}

@@ -4074,6 +4074,114 @@
         "safe_001_non_deferrable_fk.sql"
       ],
       "excluded_fixtures": []
+    },
+    {
+      "rule_dir": "rule_74_rls-default-deny",
+      "enabled": true,
+      "schemas": [
+        "public"
+      ],
+      "scope": [
+        "relations"
+      ],
+      "fixtures": [
+        "001_enable_rls_without_policy.sql",
+        "safe_001_enable_rls_with_policy_in_tx.sql"
+      ],
+      "excluded_fixtures": []
+    },
+    {
+      "rule_dir": "rule_75_ban-set-default",
+      "enabled": true,
+      "schemas": [
+        "public"
+      ],
+      "scope": [
+        "relations"
+      ],
+      "fixtures": [
+        "001_set_default_on_baseline.sql",
+        "safe_001_set_default_on_new_table.sql"
+      ],
+      "excluded_fixtures": []
+    },
+    {
+      "rule_dir": "rule_76_ban-add-enum-value",
+      "enabled": true,
+      "schemas": [
+        "public"
+      ],
+      "scope": [
+        "types"
+      ],
+      "fixtures": [
+        "001_add_enum_value.sql",
+        "safe_001_create_enum_only.sql"
+      ],
+      "excluded_fixtures": []
+    },
+    {
+      "rule_dir": "rule_77_create-materialized-view-with-data",
+      "enabled": true,
+      "schemas": [
+        "public"
+      ],
+      "scope": [
+        "relations"
+      ],
+      "fixtures": [
+        "001_create_matview_with_data.sql",
+        "safe_001_create_matview_with_no_data.sql"
+      ],
+      "excluded_fixtures": []
+    },
+    {
+      "rule_dir": "rule_78_alter-view-security-invoker",
+      "enabled": true,
+      "schemas": [
+        "public",
+        "sm_core"
+      ],
+      "scope": [
+        "relations"
+      ],
+      "fixtures": [
+        "001_alter_view_security_invoker.sql",
+        "safe_001_alter_new_view_security_invoker.sql"
+      ],
+      "excluded_fixtures": []
+    },
+    {
+      "rule_dir": "rule_79_quadratic-offset-backfill",
+      "enabled": true,
+      "schemas": [
+        "public"
+      ],
+      "scope": [
+        "relations"
+      ],
+      "fixtures": [
+        "001_offset_backfill.sql",
+        "safe_001_keyset_backfill.sql"
+      ],
+      "excluded_fixtures": []
+    },
+    {
+      "rule_dir": "rule_80_create-trigger-on-hot-table",
+      "enabled": true,
+      "schemas": [
+        "public"
+      ],
+      "scope": [
+        "relations",
+        "functions",
+        "triggers"
+      ],
+      "fixtures": [
+        "001_create_trigger_on_baseline.sql",
+        "safe_001_create_trigger_on_new_table.sql"
+      ],
+      "excluded_fixtures": []
     }
   ]
 }

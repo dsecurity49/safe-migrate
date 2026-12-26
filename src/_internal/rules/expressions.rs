@@ -289,3 +289,78 @@ impl Rule for VolatileCheckConstraintRule {
         violations
     }
 }
+
+pub(crate) struct BanSetDefaultRule;
+
+impl Rule for BanSetDefaultRule {
+    fn id(&self) -> &'static str {
+        "ban-set-default"
+    }
+
+    fn default_tier(&self) -> ViolationTier {
+        ViolationTier::Tier3
+    }
+
+    fn recipe(&self) -> &'static str {
+        "Changing a column default silently alters omitted values written by N-1 application instances. Have writers specify the value explicitly before changing the column default."
+    }
+
+    fn evaluates_when_unresolved(
+        &self,
+        transition: &crate::_internal::rules::TransitionRecord<'_>,
+    ) -> bool {
+        self.is_relevant_to(transition.mutation())
+    }
+
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        matches!(
+            mutation,
+            Mutation::AlterTable(alter)
+                if matches!(
+                    alter.action,
+                    crate::_internal::analysis::mutations::AlterTableActionMutation::SetDefault {
+                        default: Some(_),
+                        ..
+                    }
+                )
+        )
+    }
+
+    fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
+        if context.result().is_noop() || context.result().is_conflict() {
+            return Vec::new();
+        }
+        if let Mutation::AlterTable(alter) = context.mutation()
+            && let crate::_internal::analysis::mutations::AlterTableActionMutation::SetDefault {
+                column,
+                default: Some(_),
+            } = &alter.action
+        {
+            let is_baseline_column = match context.pre_state().relations.get(&alter.id) {
+                Some(rel) => {
+                    rel.persistence != crate::_internal::model::relation::Persistence::Temporary
+                        && rel.generation == 0
+                        && !rel.migration_added_columns.contains(column)
+                }
+                None => !context.state().baseline_is_available(),
+            };
+            if is_baseline_column {
+                return vec![Violation {
+                    source_range: None,
+                    rule_id: self.id(),
+                    object_kind: ObjectKind::Table,
+                    object_name: alter.id.column_name(column),
+                    tier: self.default_tier(),
+                    reason: format!(
+                        "Changing DEFAULT on baseline column {}.{} alters omitted values written by N-1 application instances",
+                        alter.id, column
+                    ),
+                    recipe: self.recipe(),
+                    dedup_key: None,
+                    sql: None,
+                }];
+            }
+        }
+        Vec::new()
+    }
+}

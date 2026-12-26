@@ -13,11 +13,13 @@ use crate::_internal::rules::destructive::{
     TypeChangeRewriteRule,
 };
 use crate::_internal::rules::dml::{
-    CascadingDeleteBlastRadiusRule, DmlAfterAccessExclusiveLockRule, SleepWhileHoldingLockRule,
-    UnboundedDmlRule, UnindexedDmlScanRule, UnindexedFkCascadeScanRule,
+    CascadingDeleteBlastRadiusRule, DmlAfterAccessExclusiveLockRule, QuadraticOffsetBackfillRule,
+    SleepWhileHoldingLockRule, UnboundedDmlRule, UnindexedDmlScanRule, UnindexedFkCascadeScanRule,
 };
 use crate::_internal::rules::drift::DriftDetectionRule;
-use crate::_internal::rules::expressions::{VolatileCheckConstraintRule, VolatileDefaultRule};
+use crate::_internal::rules::expressions::{
+    BanSetDefaultRule, VolatileCheckConstraintRule, VolatileDefaultRule,
+};
 use crate::_internal::rules::functions::{BrokenComputeRule, FunctionVolatilityRule};
 use crate::_internal::rules::idempotency::IdempotencyRule;
 use crate::_internal::rules::indexes::{
@@ -31,7 +33,7 @@ use crate::_internal::rules::locks::{
 };
 use crate::_internal::rules::opaque::OpaqueDynamicSqlRule;
 use crate::_internal::rules::partitions::{PartitionLockRule, PartitionStrategyMismatchRule};
-use crate::_internal::rules::policies::RestrictivePolicyRule;
+use crate::_internal::rules::policies::{RestrictivePolicyRule, RlsDefaultDenyRule};
 use crate::_internal::rules::replication::{
     BanReplicaIdentityDowngradeRule, ConcurrentSubscriptionInTransactionRule,
     PublicationMissingReplicaIdentityRule, PublicationRowFilterEvictionRule,
@@ -45,11 +47,13 @@ use crate::_internal::rules::timeouts::{
     RequireTransactionTimeoutRule,
 };
 use crate::_internal::rules::transactions::{
-    AlterTypeAddValueRule, ConcurrentInsideTransactionRule, LockTableRule,
+    AlterTypeAddValueRule, BanAddEnumValueRule, ConcurrentInsideTransactionRule, LockTableRule,
     MultiTableDdlInTransactionRule, VacuumFullRule,
 };
-use crate::_internal::rules::triggers::DisableTriggerRule;
-use crate::_internal::rules::views::MaterializedViewRefreshRule;
+use crate::_internal::rules::triggers::{CreateTriggerOnHotTableRule, DisableTriggerRule};
+use crate::_internal::rules::views::{
+    AlterViewSecurityInvokerRule, CreateMaterializedViewWithDataRule, MaterializedViewRefreshRule,
+};
 
 /// Stable user-facing metadata and construction for one primary rule.
 ///
@@ -616,6 +620,57 @@ pub(crate) static PRIMARY_RULES: &[RuleDescriptor] = &[
         BanDeferrableFkRule
     ),
     descriptor!(
+        "rls-default-deny",
+        "RLS default-deny lockout",
+        "Flags ENABLE or FORCE ROW LEVEL SECURITY committed without any permissive policies.",
+        "access control",
+        RlsDefaultDenyRule
+    ),
+    opt_in_descriptor!(
+        "ban-set-default",
+        "Ban SET DEFAULT on baseline columns",
+        "Flags ALTER TABLE ... SET DEFAULT changes on existing columns that alter omitted values for N-1 writers.",
+        "compatibility",
+        BanSetDefaultRule
+    ),
+    opt_in_descriptor!(
+        "ban-add-enum-value",
+        "Ban ALTER TYPE ... ADD VALUE",
+        "Flags enum value additions that cannot be removed and can break strict N-1 decoders.",
+        "compatibility",
+        BanAddEnumValueRule
+    ),
+    descriptor!(
+        "create-materialized-view-with-data",
+        "CREATE MATERIALIZED VIEW WITH DATA",
+        "Flags materialized views populated inline during a migration instead of WITH NO DATA.",
+        "availability",
+        CreateMaterializedViewWithDataRule,
+        WITH_ROW_THRESHOLDS
+    ),
+    descriptor!(
+        "alter-view-security-invoker",
+        "ALTER VIEW security_invoker change",
+        "Flags setting or resetting security_invoker on existing views.",
+        "access control",
+        AlterViewSecurityInvokerRule
+    ),
+    descriptor!(
+        "quadratic-offset-backfill",
+        "Quadratic LIMIT/OFFSET backfill",
+        "Flags DML statements using non-zero OFFSET clauses that degrade quadratically on large tables.",
+        "performance",
+        QuadraticOffsetBackfillRule
+    ),
+    descriptor!(
+        "create-trigger-on-hot-table",
+        "CREATE TRIGGER on baseline table",
+        "Flags adding triggers to existing tables that acquire SHARE ROW EXCLUSIVE and add per-row overhead.",
+        "availability",
+        CreateTriggerOnHotTableRule,
+        WITH_ROW_THRESHOLDS
+    ),
+    descriptor!(
         "chain-conflict",
         "Migration chain conflict",
         "Flags statements that conflict with prior migration state.",
@@ -809,6 +864,8 @@ mod tests {
             "cascading-delete-blast-radius",
             "dml-after-access-exclusive-lock",
             "unbounded-replica-identity-full",
+            "create-materialized-view-with-data",
+            "create-trigger-on-hot-table",
         ]
         .into_iter()
         .collect();
@@ -863,6 +920,9 @@ mod tests {
             "cascading-delete-blast-radius",
             "dml-after-access-exclusive-lock",
             "sleep-while-holding-lock",
+            "rls-default-deny",
+            "create-materialized-view-with-data",
+            "create-trigger-on-hot-table",
         ]
         .into_iter()
         .collect();

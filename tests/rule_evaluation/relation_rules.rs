@@ -2604,12 +2604,16 @@ fn detach_partition_concurrently_does_not_fire_blocking_partition_mutation() {
 }
 
 #[test]
-fn autovacuum_enabled_false_is_advisory_tier3() {
+fn autovacuum_enabled_false_escalates_by_table_size() {
     let engine = setup_engine();
     let mut cache = synced_cache();
     cache.insert_baseline(
         object_id("public", "archive_events"),
         large_table_with_cols("archive_events", 500_000, &[("id", "bigint", false)]),
+    );
+    cache.insert_baseline(
+        object_id("public", "tiny_events"),
+        large_table_with_cols("tiny_events", 10, &[("id", "bigint", false)]),
     );
     let mut state = AnalysisState::new(cache);
     engine
@@ -2619,17 +2623,30 @@ fn autovacuum_enabled_false_is_advisory_tier3() {
         )
         .unwrap();
 
-    let violations = engine
+    let large_violations = engine
         .analyze(
             "ALTER TABLE archive_events SET (autovacuum_enabled = false);",
             &mut state,
         )
         .unwrap();
     assert!(
-        !violations
+        large_violations
             .iter()
-            .any(|v| v.tier == ViolationTier::Tier1 || v.tier == ViolationTier::Tier2),
-        "autovacuum_enabled = false must not be HALT or WARN: {violations:#?}"
+            .any(|v| v.rule_id == "destructive-object-drop" && v.tier == ViolationTier::Tier1),
+        "autovacuum_enabled = false on large table must be Tier1: {large_violations:#?}"
+    );
+
+    let small_violations = engine
+        .analyze(
+            "ALTER TABLE tiny_events SET (autovacuum_enabled = false);",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        small_violations
+            .iter()
+            .any(|v| v.rule_id == "destructive-object-drop" && v.tier == ViolationTier::Tier2),
+        "autovacuum_enabled = false on small table must be Tier2: {small_violations:#?}"
     );
 }
 

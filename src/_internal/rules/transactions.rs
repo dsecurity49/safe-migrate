@@ -215,10 +215,22 @@ impl Rule for AlterTypeAddValueRule {
     }
 
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
+        if context.result().is_noop() {
+            return vec![];
+        }
         if context.state().in_transaction()
             && let Mutation::AlterType(alter) = context.mutation()
-            && matches!(alter.action, AlterTypeActionMutation::AddValue { .. })
+            && let AlterTypeActionMutation::AddValue {
+                new_value,
+                neighbor,
+                ..
+            } = &alter.action
         {
+            let order_note = if neighbor.is_none() {
+                " (omitting BEFORE/AFTER appends to the end of the enum ordering)"
+            } else {
+                ""
+            };
             return vec![Violation {
                 source_range: None,
                 rule_id: self.id(),
@@ -227,8 +239,73 @@ impl Rule for AlterTypeAddValueRule {
                 object_name: alter.id.to_string(),
                 tier: self.default_tier(),
                 reason: format!(
-                    "ALTER TYPE {} ADD VALUE is inside a transaction; PostgreSQL does not allow the new value to be used until commit",
-                    alter.id
+                    "ALTER TYPE {} ADD VALUE '{}' is inside a transaction; PostgreSQL does not allow the new value to be used until commit (SQLSTATE 55P04){}",
+                    alter.id, new_value, order_note
+                ),
+                recipe: self.recipe(),
+                dedup_key: None,
+                sql: None,
+            }];
+        }
+        vec![]
+    }
+}
+
+pub(crate) struct BanAddEnumValueRule;
+
+impl Rule for BanAddEnumValueRule {
+    fn id(&self) -> &'static str {
+        "ban-add-enum-value"
+    }
+
+    fn default_tier(&self) -> ViolationTier {
+        ViolationTier::Tier2
+    }
+
+    fn recipe(&self) -> &'static str {
+        "Prefer lookup tables or TEXT with CHECK constraints over PostgreSQL enums; if an enum must be extended, deploy decoders that handle the new value first and specify BEFORE/AFTER explicitly."
+    }
+
+    fn evaluates_when_unresolved(
+        &self,
+        transition: &crate::_internal::rules::TransitionRecord<'_>,
+    ) -> bool {
+        self.is_relevant_to(transition.mutation())
+    }
+
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        matches!(
+            mutation,
+            Mutation::AlterType(alter)
+                if matches!(alter.action, AlterTypeActionMutation::AddValue { .. })
+        )
+    }
+
+    fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
+        if context.result().is_noop() || context.result().is_conflict() {
+            return vec![];
+        }
+        if let Mutation::AlterType(alter) = context.mutation()
+            && let AlterTypeActionMutation::AddValue {
+                new_value,
+                neighbor,
+                ..
+            } = &alter.action
+        {
+            let order_note = if neighbor.is_none() {
+                " without explicit BEFORE/AFTER positioning"
+            } else {
+                ""
+            };
+            return vec![Violation {
+                source_range: None,
+                rule_id: self.id(),
+                object_kind: ObjectKind::Type,
+                object_name: alter.id.to_string(),
+                tier: self.default_tier(),
+                reason: format!(
+                    "ALTER TYPE {} ADD VALUE '{}'{} extends a PostgreSQL enum irreversibly and can break strict N-1 application decoders",
+                    alter.id, new_value, order_note
                 ),
                 recipe: self.recipe(),
                 dedup_key: None,

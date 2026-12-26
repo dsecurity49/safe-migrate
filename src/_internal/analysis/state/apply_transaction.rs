@@ -31,6 +31,8 @@ impl AnalysisState {
     pub(super) fn apply_commit_transaction(&mut self, chain: bool) -> MutationResult {
         self.local.script_locked_tables.clear();
         self.local.script_dml_targets.clear();
+        self.local.committed_rls_checks.clear();
+        self.local.committed_rls_permissive_tables.clear();
         if chain && self.local.transactions.is_empty() {
             self.taint(EvidenceCode::TransactionStateUnknown, EvidenceScope::Chain);
             return MutationResult::conflict(
@@ -43,6 +45,55 @@ impl AnalysisState {
                 self.rollback_frame(frame);
             }
         } else {
+            let mut renamed_to_current: std::collections::HashMap<
+                crate::_internal::ast::identifiers::ObjectId,
+                crate::_internal::ast::identifiers::ObjectId,
+            > = std::collections::HashMap::new();
+            let mut rls_entries: Vec<(crate::_internal::ast::identifiers::ObjectId, bool)> =
+                Vec::new();
+            let mut permissive_tables: std::collections::HashSet<
+                crate::_internal::ast::identifiers::ObjectId,
+            > = std::collections::HashSet::new();
+            for frame in self.local.transactions.iter().rev() {
+                for change in frame.undo_log.iter().rev() {
+                    match change {
+                        crate::_internal::analysis::transaction::StateChange::RelationRename {
+                            old_id,
+                            new_id,
+                            ..
+                        } => {
+                            let resolved = renamed_to_current
+                                .get(new_id)
+                                .cloned()
+                                .unwrap_or_else(|| new_id.clone());
+                            renamed_to_current.insert(old_id.clone(), resolved);
+                        }
+                        crate::_internal::analysis::transaction::StateChange::TransactionRlsEnabled {
+                            id,
+                            forced,
+                        } => {
+                            let current_id = renamed_to_current
+                                .get(id)
+                                .cloned()
+                                .unwrap_or_else(|| id.clone());
+                            rls_entries.push((current_id, *forced));
+                        }
+                        crate::_internal::analysis::transaction::StateChange::TransactionPermissivePolicy {
+                            table,
+                        } => {
+                            let current_id = renamed_to_current
+                                .get(table)
+                                .cloned()
+                                .unwrap_or_else(|| table.clone());
+                            permissive_tables.insert(current_id);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            rls_entries.reverse();
+            self.local.committed_rls_checks = rls_entries;
+            self.local.committed_rls_permissive_tables = permissive_tables;
             while self.local.transactions.pop().is_some() {}
             self.restore_persistent_role_context();
             self.apply_on_commit_actions();
@@ -116,6 +167,8 @@ impl AnalysisState {
     pub(super) fn apply_rollback_transaction(&mut self, chain: bool) -> MutationResult {
         self.local.script_locked_tables.clear();
         self.local.script_dml_targets.clear();
+        self.local.committed_rls_checks.clear();
+        self.local.committed_rls_permissive_tables.clear();
         if chain && self.local.transactions.is_empty() {
             self.taint(EvidenceCode::TransactionStateUnknown, EvidenceScope::Chain);
             return MutationResult::conflict(

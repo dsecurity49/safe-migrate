@@ -3165,6 +3165,61 @@ impl Rule for SleepWhileHoldingLockRule {
     }
 }
 
+pub(crate) struct QuadraticOffsetBackfillRule;
+
+impl Rule for QuadraticOffsetBackfillRule {
+    fn id(&self) -> &'static str {
+        "quadratic-offset-backfill"
+    }
+
+    fn default_tier(&self) -> ViolationTier {
+        ViolationTier::Tier2
+    }
+
+    fn recipe(&self) -> &'static str {
+        "Replace LIMIT/OFFSET pagination in migration backfills with keyset cursor pagination (WHERE id > $last ORDER BY id LIMIT N) or ctid range batching to avoid O(N^2) table scans."
+    }
+
+    fn evaluates_when_unresolved(&self, transition: &TransitionRecord<'_>) -> bool {
+        self.is_relevant_to(transition.mutation())
+    }
+
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        matches!(mutation, Mutation::Dml(dml) if dml.has_nonzero_offset)
+    }
+
+    fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
+        if context.result().is_noop() || context.result().is_conflict() {
+            return Vec::new();
+        }
+        let Mutation::Dml(dml) = context.mutation() else {
+            return Vec::new();
+        };
+        if !dml.has_nonzero_offset {
+            return Vec::new();
+        }
+        if let Some(rel) = context.pre_state().relations.get(&dml.target_id)
+            && rel.persistence == Persistence::Temporary
+        {
+            return Vec::new();
+        }
+        vec![Violation {
+            source_range: None,
+            rule_id: self.id(),
+            object_kind: ObjectKind::Table,
+            object_name: dml.target_id.to_string(),
+            tier: self.default_tier(),
+            reason: format!(
+                "{:?} on {} uses a non-zero OFFSET clause, which degrades quadratically (O(N^2)) during batched backfills as PostgreSQL scans and discards prior rows",
+                dml.kind, dml.target_id
+            ),
+            recipe: self.recipe(),
+            dedup_key: None,
+            sql: None,
+        }]
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

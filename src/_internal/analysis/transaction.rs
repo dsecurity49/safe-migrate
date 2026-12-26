@@ -302,6 +302,13 @@ pub(crate) enum StateChange {
     TableRewriteStatement {
         id: ObjectId,
     },
+    TransactionRlsEnabled {
+        id: ObjectId,
+        forced: bool,
+    },
+    TransactionPermissivePolicy {
+        table: ObjectId,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

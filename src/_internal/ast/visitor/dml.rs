@@ -301,22 +301,32 @@ impl AstVisitor {
         false
     }
 
+    /// Returns true when an `OFFSET` clause's expression is not literal `0`.
+    fn offset_clause_is_nonzero(oc: &ast::OffsetClause) -> bool {
+        oc.syntax()
+            .children()
+            .find_map(ast::Expr::cast)
+            .is_none_or(|e| Self::parse_constant_u64_expr(&e) != Some(0))
+    }
+
     /// Returns true when a `SELECT` query has an `OFFSET` clause whose expression is not literal `0`.
     fn select_has_nonzero_offset(sel: &ast::Select) -> bool {
-        let check_offset = |oc: ast::OffsetClause| -> bool {
-            oc.syntax()
-                .children()
-                .find_map(ast::Expr::cast)
-                .is_none_or(|e| Self::parse_constant_u64_expr(&e) != Some(0))
-        };
         for tail in sel.tail_clauses() {
             if let ast::SelectTailClause::OffsetClause(oc) = tail
-                && check_offset(oc)
+                && Self::offset_clause_is_nonzero(&oc)
             {
                 return true;
             }
         }
         false
+    }
+
+    /// Returns true when any `OFFSET` clause inside a DML statement (CTEs, `INSERT ... SELECT`,
+    /// `FROM`/`USING`, or `WHERE` subqueries) has a non-zero offset.
+    fn syntax_has_nonzero_offset(node: &squawk_syntax::SyntaxNode) -> bool {
+        node.descendants()
+            .filter_map(ast::OffsetClause::cast)
+            .any(|oc| Self::offset_clause_is_nonzero(&oc))
     }
 
     /// Returns true when a `SELECT` can still emit a summary row on empty input (such as
@@ -1238,6 +1248,7 @@ impl AstVisitor {
             multi_table_scope: false,
             has_returning: insert.returning_clause().is_some(),
             has_merge_not_matched_by_source: false,
+            has_nonzero_offset: Self::syntax_has_nonzero_offset(insert.syntax()),
             cte_dml_facts,
         }))
     }
@@ -1353,6 +1364,7 @@ impl AstVisitor {
             multi_table_scope,
             has_returning: update.returning_clause().is_some(),
             has_merge_not_matched_by_source: false,
+            has_nonzero_offset: Self::syntax_has_nonzero_offset(update.syntax()),
             cte_dml_facts,
         }))
     }
@@ -1467,6 +1479,7 @@ impl AstVisitor {
             multi_table_scope,
             has_returning: delete.returning_clause().is_some(),
             has_merge_not_matched_by_source: false,
+            has_nonzero_offset: Self::syntax_has_nonzero_offset(delete.syntax()),
             cte_dml_facts,
         }))
     }
@@ -1688,6 +1701,7 @@ impl AstVisitor {
             multi_table_scope: true,
             has_returning: merge.returning_clause().is_some(),
             has_merge_not_matched_by_source,
+            has_nonzero_offset: Self::syntax_has_nonzero_offset(merge.syntax()),
             cte_dml_facts,
         }))
     }

@@ -1795,7 +1795,36 @@ impl SafeMigrateEngine {
         }
 
         if opened_implicit_tx && state.in_transaction() {
-            let _ = state.apply(&Mutation::CommitTransaction, None);
+            let commit_mutation = Mutation::CommitTransaction;
+            let pre_commit_state = PreState::default();
+            let commit_result = state.apply(&commit_mutation, None);
+            let transition =
+                TransitionRecord::new(&commit_mutation, &commit_result, &pre_commit_state, None);
+            let context = RuleContext::from_transition(transition, state, &self.config);
+            for rule in &self.rules {
+                if !crate::_internal::rules::registry::is_rule_enabled_by_id(
+                    &self.config,
+                    rule.id(),
+                ) || !rule.is_relevant_to(&commit_mutation)
+                {
+                    continue;
+                }
+                for mut v in rule.evaluate(&context) {
+                    if let Some(key) = &v.dedup_key
+                        && !warned_keys.insert(key.clone())
+                    {
+                        continue;
+                    }
+                    if file_ignores.contains_key(v.rule_id) && self.config.allow_inline_suppressions
+                    {
+                        continue;
+                    }
+                    if v.sql.is_none() {
+                        v.sql = Some("COMMIT".to_string());
+                    }
+                    all_violations.push(v);
+                }
+            }
         }
         state.reset_implicit_tx_read_only();
 

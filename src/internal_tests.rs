@@ -86,6 +86,8 @@ mod resolver_namespaces;
 mod reversibility;
 #[path = "../tests/rls_defaults_and_type_rewrite_rules.rs"]
 mod rls_defaults_and_type_rewrite_rules;
+#[path = "../tests/rls_schema_enum_view_dml_rules.rs"]
+mod rls_schema_enum_view_dml_rules;
 #[path = "../tests/rule_evaluation/mod.rs"]
 mod rule_evaluation;
 #[path = "../tests/schema_sequence_state.rs"]

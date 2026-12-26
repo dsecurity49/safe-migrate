@@ -445,7 +445,9 @@ impl AnalysisState {
                 StateChange::CastsSnapshot { previous } => {
                     self.local.casts = previous;
                 }
-                StateChange::TransactionTableActivity { .. } => {}
+                StateChange::TransactionTableActivity { .. }
+                | StateChange::TransactionRlsEnabled { .. }
+                | StateChange::TransactionPermissivePolicy { .. } => {}
                 StateChange::ScriptActivityTruncate {
                     locked_len,
                     dml_len,

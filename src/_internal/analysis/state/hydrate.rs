@@ -1042,6 +1042,8 @@ impl AnalysisState {
                 sequence_privileges,
                 prepared_statements: HashSet::new(),
                 tx_added_enum_values: HashMap::new(),
+                committed_rls_checks: Vec::new(),
+                committed_rls_permissive_tables: HashSet::new(),
                 current_role,
                 current_role_known,
                 persistent_current_role,
