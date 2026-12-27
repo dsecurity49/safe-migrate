@@ -1404,3 +1404,62 @@ fn drop_publication_warns_for_inactive_persistent_pgoutput_slot() {
         "inactive persistent pgoutput slot must trigger subscription-uncoordinated-teardown: {violations:#?}"
     );
 }
+
+#[test]
+fn truncate_on_leaf_partition_with_publish_via_partition_root_emits_tier1() {
+    let engine = SafeMigrateEngine::new(Config::default());
+    let mut state = AnalysisState::new(base_v12_4_cache());
+    engine
+        .analyze(
+            "CREATE TABLE public.events (id bigint, created_at timestamptz) PARTITION BY RANGE (created_at);
+             CREATE TABLE public.events_2025 PARTITION OF public.events FOR VALUES FROM ('2025-01-01') TO ('2026-01-01');
+             CREATE PUBLICATION events_pub FOR TABLE public.events WITH (publish = 'insert, update, delete, truncate', publish_via_partition_root = true);",
+            &mut state,
+        )
+        .unwrap();
+    for name in ["events", "events_2025"] {
+        if let Some(safe_migrate::_internal::model::relation::RelationOverlay::Present(rel)) = state
+            .local
+            .relations
+            .get_mut(&crate::_internal::ast::identifiers::ObjectId::new(
+                "public", name,
+            ))
+        {
+            rel.generation = 0;
+        }
+    }
+    let v = engine
+        .analyze("TRUNCATE public.events_2025;", &mut state)
+        .unwrap();
+    assert!(
+        v.iter()
+            .any(|x| x.rule_id == "replicated-table-breaking-ddl"
+                && x.tier == ViolationTier::Tier1
+                && x.reason.contains("publish_via_partition_root")),
+        "TRUNCATE on leaf partition under publish_via_partition_root must emit Tier1 warning: {v:#?}"
+    );
+}
+
+#[test]
+fn row_filter_eviction_skips_unrelated_column_set_type() {
+    let engine = SafeMigrateEngine::new(Config::default());
+    let mut state = AnalysisState::new(base_v12_4_cache());
+    engine
+        .analyze(
+            "CREATE TABLE public.orders (id bigint PRIMARY KEY, tenant_id integer NOT NULL, notes varchar(50));
+             CREATE PUBLICATION orders_pub FOR TABLE public.orders WHERE (tenant_id = 42);",
+            &mut state,
+        )
+        .unwrap();
+    let v = engine
+        .analyze(
+            "ALTER TABLE public.orders ALTER COLUMN notes TYPE text;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        !v.iter()
+            .any(|x| x.rule_id == "publication-row-filter-eviction"),
+        "ALTER COLUMN TYPE on column not referenced in row filter must not emit publication-row-filter-eviction: {v:#?}"
+    );
+}

@@ -125,6 +125,9 @@ fn parse_pg_temporal_inner(
                     .unwrap_or(0);
                 val = val * 10 + d;
             }
+            if digits.as_bytes().get(6).is_some_and(|b| *b >= b'5') {
+                val += 1;
+            }
             frac_micros = val;
         }
         after_sec = &dot_rest[digits_end..];
@@ -261,4 +264,23 @@ pub(crate) fn parse_pg_interval_micros(raw: &str) -> Option<i64> {
         i += 2;
     }
     i64::try_from(total_micros).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_pg_timestamp_rounds_seventh_fractional_digit_like_postgres() {
+        let base = parse_pg_naive_timestamp_micros("'2025-01-01 00:00:00.000001'").unwrap();
+        let rounded_up = parse_pg_naive_timestamp_micros("'2025-01-01 00:00:00.0000005'").unwrap();
+        let rounded_down =
+            parse_pg_naive_timestamp_micros("'2025-01-01 00:00:00.0000004'").unwrap();
+        assert_eq!(rounded_up, base);
+        assert_eq!(rounded_down, base - 1);
+
+        let midnight = parse_pg_naive_timestamp_micros("'2025-01-02 00:00:00'").unwrap();
+        let carry = parse_pg_naive_timestamp_micros("'2025-01-01 23:59:59.9999995'").unwrap();
+        assert_eq!(carry, midnight);
+    }
 }

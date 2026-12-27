@@ -741,16 +741,29 @@ fn predict_locks(
             } else {
                 LockWork::IndexBuild
             };
+            let mut targets = vec![LockTarget {
+                relation: create.table.clone(),
+                mode: LockModeFact::Share,
+                role: LockTargetRole::Subject,
+            }];
+            if !create.only {
+                let mut seen = HashSet::from([create.table.clone()]);
+                for descendant in state.local.graph.partition_descendants(&create.table) {
+                    if seen.insert(descendant.clone()) {
+                        targets.push(LockTarget {
+                            relation: descendant,
+                            mode: LockModeFact::Share,
+                            role: LockTargetRole::Child,
+                        });
+                    }
+                }
+            }
             vec![LockPrediction {
                 object_kind: ObjectKind::Index,
                 object_name: create.id.to_string(),
                 operation: "Creating an index without CONCURRENTLY",
                 work,
-                targets: vec![LockTarget {
-                    relation: create.table.clone(),
-                    mode: LockModeFact::Share,
-                    role: LockTargetRole::Subject,
-                }],
+                targets,
             }]
         }
         Mutation::DropIndex(drop) if !drop.concurrently => drop
@@ -854,6 +867,17 @@ fn predict_locks(
                     mode: LockModeFact::AccessExclusive,
                     role: LockTargetRole::Subject,
                 }];
+                if !target.only {
+                    let mut seen_parts = HashSet::from([target.id.clone()]);
+                    for descendant in state.local.graph.partition_descendants(&target.id) {
+                        push_partition_target(
+                            &mut targets,
+                            &mut seen_parts,
+                            descendant,
+                            LockTargetRole::Child,
+                        );
+                    }
+                }
                 if truncate.cascade {
                     let mut worklist = std::collections::VecDeque::new();
                     let mut visited = std::collections::HashSet::new();
@@ -957,23 +981,44 @@ fn predict_alter_table(
             } else {
                 ("Adding a valid FOREIGN KEY constraint", LockWork::TableScan)
             };
+            let child_mode = if *inline_with_add_column {
+                LockModeFact::AccessExclusive
+            } else {
+                LockModeFact::ShareRowExclusive
+            };
+            let mut targets = vec![
+                subject_target(child_mode),
+                LockTarget {
+                    relation: to_table.clone(),
+                    mode: LockModeFact::ShareRowExclusive,
+                    role: LockTargetRole::Referenced,
+                },
+            ];
+            let mut seen = HashSet::from([subject.clone(), to_table.clone()]);
+            for descendant in state.local.graph.partition_descendants(subject) {
+                if seen.insert(descendant.clone()) {
+                    targets.push(LockTarget {
+                        relation: descendant,
+                        mode: child_mode,
+                        role: LockTargetRole::Child,
+                    });
+                }
+            }
+            for descendant in state.local.graph.partition_descendants(to_table) {
+                if seen.insert(descendant.clone()) {
+                    targets.push(LockTarget {
+                        relation: descendant,
+                        mode: LockModeFact::ShareRowExclusive,
+                        role: LockTargetRole::Referenced,
+                    });
+                }
+            }
             vec![LockPrediction {
                 object_kind: ObjectKind::Table,
                 object_name: subject.to_string(),
                 operation,
                 work,
-                targets: vec![
-                    subject_target(if *inline_with_add_column {
-                        LockModeFact::AccessExclusive
-                    } else {
-                        LockModeFact::ShareRowExclusive
-                    }),
-                    LockTarget {
-                        relation: to_table.clone(),
-                        mode: LockModeFact::ShareRowExclusive,
-                        role: LockTargetRole::Referenced,
-                    },
-                ],
+                targets,
             }]
         }
         AlterTableActionMutation::AddNotNullConstraint { not_valid, .. } => vec![LockPrediction {
@@ -1242,11 +1287,21 @@ fn predict_alter_table(
                     });
                 }
             }
+            let has_scan_target = targets.iter().any(|t| {
+                matches!(
+                    t.role,
+                    LockTargetRole::DefaultPartition | LockTargetRole::Referencing
+                )
+            });
             vec![LockPrediction {
                 object_kind: ObjectKind::Table,
                 object_name: subject.to_string(),
                 operation: "Detaching a partition",
-                work: LockWork::MetadataOnly,
+                work: if has_scan_target {
+                    LockWork::TableScan
+                } else {
+                    LockWork::MetadataOnly
+                },
                 targets,
             }]
         }

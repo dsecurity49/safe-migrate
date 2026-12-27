@@ -66,6 +66,11 @@ impl Rule for ConcurrentIndexRule {
                     return violations;
                 }
                 let baseline_available = context.state().baseline_is_available();
+                let is_partitioned = context
+                    .pre_state()
+                    .relations
+                    .get(&create.table)
+                    .is_some_and(|r| r.partition_type.is_some());
                 let (is_temp, is_stale, baseline_missing, rows, tx_depth, confirmed_empty) =
                     match context.pre_state().relations.get(&create.table) {
                         Some(rel) => {
@@ -135,6 +140,11 @@ impl Rule for ConcurrentIndexRule {
                     reason.push_str(crate::_internal::rules::UNKNOWN_ROW_COUNT_SUFFIX);
                 }
 
+                let recipe = if is_partitioned {
+                    "PostgreSQL forbids CREATE INDEX CONCURRENTLY on partitioned tables. Create the parent index with CREATE INDEX ... ON ONLY <parent>, build each partition index with CREATE INDEX CONCURRENTLY, then run ALTER INDEX <parent_idx> ATTACH PARTITION <child_idx>."
+                } else {
+                    self.recipe()
+                };
                 violations.push(Violation {
                     source_range: None,
                     rule_id: self.id(),
@@ -143,7 +153,7 @@ impl Rule for ConcurrentIndexRule {
                     object_name: create.id.to_string(),
                     tier,
                     reason,
-                    recipe: self.recipe(),
+                    recipe,
                     dedup_key: None,
                     sql: None,
                 });
@@ -526,8 +536,6 @@ fn is_scalar_btree_gist_type(raw: &str) -> bool {
             | "money"
             | "macaddr"
             | "macaddr8"
-            | "inet"
-            | "cidr"
             | "oid"
     )
 }

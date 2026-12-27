@@ -38,13 +38,13 @@ impl Rule for FunctionVolatilityRule {
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
         let mut violations = Vec::new();
 
-        let (target_id, new_opts) = match context.mutation() {
+        let (target_id, new_opts, is_create_or_replace) = match context.mutation() {
             Mutation::AlterFunction(alter) => {
                 if let crate::_internal::analysis::facts::AlterFunctionAction::OptionsChange(
                     new_opts,
                 ) = &alter.action
                 {
-                    (&alter.id, new_opts)
+                    (&alter.id, new_opts, false)
                 } else {
                     return violations;
                 }
@@ -54,33 +54,41 @@ impl Rule for FunctionVolatilityRule {
                     new_opts,
                 ) = &alter.action
                 {
-                    (&alter.id, new_opts)
+                    (&alter.id, new_opts, false)
                 } else {
                     return violations;
                 }
             }
-            Mutation::CreateFunction(create) if create.or_replace => (&create.id, &create.options),
+            Mutation::CreateFunction(create) if create.or_replace => {
+                (&create.id, &create.options, true)
+            }
             _ => return violations,
         };
 
         if let Some(old_func) = context.pre_state().functions.get(target_id)
-            && let Some(nv) = new_opts.iter().find_map(|opt| {
-                if let crate::_internal::analysis::facts::FuncOptionFact::Volatility(v) = opt {
-                    match v {
-                        crate::_internal::analysis::facts::VolatilityKind::Volatile => {
-                            Some(crate::_internal::model::function::Volatility::Volatile)
+            && let Some(nv) = new_opts
+                .iter()
+                .find_map(|opt| {
+                    if let crate::_internal::analysis::facts::FuncOptionFact::Volatility(v) = opt {
+                        match v {
+                            crate::_internal::analysis::facts::VolatilityKind::Volatile => {
+                                Some(crate::_internal::model::function::Volatility::Volatile)
+                            }
+                            crate::_internal::analysis::facts::VolatilityKind::Stable => {
+                                Some(crate::_internal::model::function::Volatility::Stable)
+                            }
+                            crate::_internal::analysis::facts::VolatilityKind::Immutable => {
+                                Some(crate::_internal::model::function::Volatility::Immutable)
+                            }
                         }
-                        crate::_internal::analysis::facts::VolatilityKind::Stable => {
-                            Some(crate::_internal::model::function::Volatility::Stable)
-                        }
-                        crate::_internal::analysis::facts::VolatilityKind::Immutable => {
-                            Some(crate::_internal::model::function::Volatility::Immutable)
-                        }
+                    } else {
+                        None
                     }
-                } else {
-                    None
-                }
-            })
+                })
+                .or_else(|| {
+                    is_create_or_replace
+                        .then_some(crate::_internal::model::function::Volatility::Volatile)
+                })
         {
             let ov = old_func.volatility.clone();
             if ov != nv {
@@ -158,6 +166,7 @@ impl Rule for BrokenComputeRule {
             Mutation::DropRoutine(drop) if !drop.cascade => Some(&drop.signatures),
             _ => None,
         };
+        let mut violations = Vec::new();
         if let Some(signatures) = signatures {
             for sig in signatures {
                 let sig_str = format!("{}({})", sig.name.name.resolve(), sig.params.join(","));
@@ -177,7 +186,7 @@ impl Rule for BrokenComputeRule {
                         .map(|t| format!("trigger {} on table {}", t.dependent, t.referenced))
                         .collect();
 
-                    return vec![Violation {
+                    violations.push(Violation {
                         source_range: None,
                         rule_id: self.id(),
 
@@ -191,10 +200,10 @@ impl Rule for BrokenComputeRule {
                         recipe: self.recipe(),
                         dedup_key: None,
                         sql: None,
-                    }];
+                    });
                 }
             }
         }
-        vec![]
+        violations
     }
 }

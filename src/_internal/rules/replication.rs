@@ -1311,17 +1311,41 @@ impl Rule for ReplicatedTableBreakingDdlRule {
                             continue;
                         }
                         let pubs = table_publications(state, pre, &tid);
-                        if pubs.iter().any(|p| publication_publishes_op(p, "truncate")) {
+                        let trunc_pubs: Vec<_> = pubs
+                            .into_iter()
+                            .filter(|p| publication_publishes_op(p, "truncate"))
+                            .collect();
+                        if !trunc_pubs.is_empty() {
+                            let is_direct_leaf =
+                                tid == target.id && !partition_ancestors(state, &tid).is_empty();
+                            let via_root = is_direct_leaf
+                                && trunc_pubs
+                                    .iter()
+                                    .any(|p| publication_publishes_via_partition_root(p));
+                            let (tier, reason) = if via_root {
+                                (
+                                    ViolationTier::Tier1,
+                                    format!(
+                                        "TRUNCATE on leaf partition '{}' replicates as TRUNCATE on the root partitioned table because publication has publish_via_partition_root = true, wiping all partitions on subscribers.",
+                                        tid
+                                    ),
+                                )
+                            } else {
+                                (
+                                    ViolationTier::Tier2,
+                                    format!(
+                                        "TRUNCATE on published table '{}' replicates TRUNCATE to logical replication subscribers (which fails if subscribers have un-truncated FK dependents).",
+                                        tid
+                                    ),
+                                )
+                            };
                             out.push(Violation {
                                 source_range: None,
                                 rule_id: Self::ID,
                                 object_kind: ObjectKind::Table,
                                 object_name: tid.to_string(),
-                                tier: ViolationTier::Tier2,
-                                reason: format!(
-                                    "TRUNCATE on published table '{}' replicates TRUNCATE to logical replication subscribers (which fails if subscribers have un-truncated FK dependents).",
-                                    tid
-                                ),
+                                tier,
+                                reason,
                                 recipe: Self::RECIPE,
                                 dedup_key: Some(format!("{}_truncate_{}", Self::ID, tid)),
                                 sql: None,
@@ -2109,7 +2133,10 @@ impl Rule for PublicationRowFilterEvictionRule {
                                     let resolved_obj = state.local.graph.resolve_rename(&obj_tid);
                                     if resolved_obj == state.local.graph.resolve_rename(tid) {
                                         found_obj = true;
-                                        if row_filter.is_some() {
+                                        if row_filter.as_ref().is_some_and(|rf| {
+                                            row_filter_columns(rf, &resolved_obj.name)
+                                                .contains(name)
+                                        }) {
                                             has_row_filter = true;
                                         }
                                     }
@@ -3060,10 +3087,9 @@ impl UnreplicatedSequenceWarningRule {
         match scope {
             PublicationScope::AllTables { except } => {
                 for (tid, rel) in &pre.relations {
+                    let ancestors = partition_ancestors(state, tid);
                     if is_replicated_table_candidate(rel)
-                        && !except
-                            .iter()
-                            .any(|e| except_entry_matches_table(e, tid, current_schema))
+                        && !except_matches_table(except, tid, &ancestors, current_schema)
                     {
                         tables.push(tid.clone());
                     }

@@ -2991,3 +2991,380 @@ fn require_concurrent_reindex_scales_tier_on_synced_empty_and_tiny_tables() {
         .expect("should report require-concurrent-reindex on large table");
     assert_eq!(reidx_big.tier, ViolationTier::Tier1);
 }
+
+#[test]
+fn inet_and_cidr_gist_indexes_do_not_require_btree_gist() {
+    let engine = setup_engine();
+    let mut cache = synced_cache();
+    cache.insert_baseline(
+        object_id("public", "net_logs"),
+        large_table_with_cols(
+            "net_logs",
+            250_000,
+            &[("ip", "inet", false), ("net", "cidr", false)],
+        ),
+    );
+    let mut state = AnalysisState::new(cache);
+    let v = engine
+        .analyze(
+            "CREATE INDEX CONCURRENTLY idx_net_ip ON public.net_logs USING gist (ip);
+             CREATE INDEX CONCURRENTLY idx_net_cidr ON public.net_logs USING gist (net);",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        !v.iter()
+            .any(|x| x.rule_id == "gist-index-without-btree-gist"),
+        "inet and cidr have built-in inet_ops and must not trigger gist-index-without-btree-gist: {v:#?}"
+    );
+}
+
+#[test]
+fn partitioned_create_index_recipe_and_leaf_locks() {
+    let engine = setup_engine();
+    let mut state = AnalysisState::new(synced_cache());
+    engine
+        .analyze(
+            "CREATE TABLE public.events (id bigint, created_at timestamptz) PARTITION BY RANGE (created_at);
+             CREATE TABLE public.events_2025 PARTITION OF public.events FOR VALUES FROM ('2025-01-01') TO ('2026-01-01');",
+            &mut state,
+        )
+        .unwrap();
+    if let Some(safe_migrate::_internal::model::relation::RelationOverlay::Present(rel)) = state
+        .local
+        .relations
+        .get_mut(&object_id("public", "events_2025"))
+    {
+        rel.estimated_rows = Some(250_000);
+    }
+    state
+        .baseline_relations
+        .insert(object_id("public", "events"));
+    state
+        .baseline_relations
+        .insert(object_id("public", "events_2025"));
+    let v = engine
+        .analyze(
+            "CREATE INDEX idx_events_created ON public.events (created_at);",
+            &mut state,
+        )
+        .unwrap();
+    let concurrent = v
+        .iter()
+        .find(|x| x.rule_id == "require-concurrent-index")
+        .expect("partitioned CREATE INDEX must fire require-concurrent-index");
+    assert!(
+        concurrent.recipe.contains("ON ONLY") && concurrent.recipe.contains("ATTACH PARTITION"),
+        "partitioned CREATE INDEX recipe must recommend ON ONLY + ATTACH PARTITION workflow: {}",
+        concurrent.recipe
+    );
+    let lock = v
+        .iter()
+        .find(|x| x.rule_id == "lock-risk")
+        .expect("partitioned CREATE INDEX must fire lock-risk");
+    assert!(
+        lock.reason.contains("events_2025"),
+        "partitioned CREATE INDEX lock-risk must include leaf partition lock target: {}",
+        lock.reason
+    );
+}
+
+#[test]
+fn citext_transition_and_expression_index_collation_trigger_rewrite() {
+    let engine = setup_engine();
+    let mut cache = synced_cache();
+    cache.insert_baseline(
+        object_id("public", "accounts"),
+        large_table_with_cols(
+            "accounts",
+            250_000,
+            &[("email", "citext", false), ("code", "text", false)],
+        ),
+    );
+    let mut state1 = AnalysisState::new(cache.clone());
+    engine
+        .analyze(
+            "CREATE INDEX CONCURRENTLY idx_accounts_email ON public.accounts (email);",
+            &mut state1,
+        )
+        .unwrap();
+    let v1 = engine
+        .analyze(
+            "ALTER TABLE public.accounts ALTER COLUMN email TYPE text;",
+            &mut state1,
+        )
+        .unwrap();
+    assert!(
+        v1.iter().any(|x| x.rule_id == "indexed-collation-rebuild"),
+        "citext -> text on indexed column must trigger indexed-collation-rebuild: {v1:#?}"
+    );
+
+    let mut state2 = AnalysisState::new(cache);
+    engine
+        .analyze(
+            "CREATE INDEX CONCURRENTLY idx_accounts_lower_code ON public.accounts (lower(code));",
+            &mut state2,
+        )
+        .unwrap();
+    let v2 = engine
+        .analyze(
+            "ALTER TABLE public.accounts ALTER COLUMN code TYPE text COLLATE \"C\";",
+            &mut state2,
+        )
+        .unwrap();
+    assert!(
+        v2.iter().any(|x| x.rule_id == "indexed-collation-rebuild"),
+        "collation change on expression-indexed column must trigger indexed-collation-rebuild: {v2:#?}"
+    );
+}
+
+#[test]
+fn fk_index_rejects_brin_and_unknown_pk_using_index_warns() {
+    let mut config = Config::default();
+    config
+        .rules
+        .entry("missing-fk-index".into())
+        .or_default()
+        .disabled = Some(false);
+    let engine = safe_migrate::_internal::engine::engine::SafeMigrateEngine::new(config);
+    let mut cache = synced_cache();
+    cache.insert_baseline(
+        object_id("public", "parents"),
+        large_table_with_cols("parents", 10_000, &[("id", "bigint", false)]),
+    );
+    cache.insert_baseline(
+        object_id("public", "children"),
+        large_table_with_cols(
+            "children",
+            250_000,
+            &[("id", "bigint", false), ("parent_id", "bigint", false)],
+        ),
+    );
+    let mut state = AnalysisState::new(cache.clone());
+    engine
+        .analyze(
+            "ALTER TABLE public.parents ADD CONSTRAINT parents_pkey PRIMARY KEY (id);
+             CREATE INDEX CONCURRENTLY idx_children_parent_brin ON public.children USING brin (parent_id);",
+            &mut state,
+        )
+        .unwrap();
+    let v = engine
+        .analyze(
+            "ALTER TABLE public.children ADD CONSTRAINT fk_parent FOREIGN KEY (parent_id) REFERENCES public.parents (id) NOT VALID;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        v.iter().any(|x| x.rule_id == "missing-fk-index"),
+        "BRIN index must not satisfy missing-fk-index: {v:#?}"
+    );
+
+    let mut state2 = AnalysisState::new(DbCache::new());
+    let v2 = engine
+        .analyze(
+            "ALTER TABLE public.children ADD PRIMARY KEY USING INDEX idx_untracked_pk;",
+            &mut state2,
+        )
+        .unwrap();
+    assert!(
+        v2.iter().any(|x| x.rule_id == "blocking-constraint"),
+        "ADD PRIMARY KEY USING INDEX with unknown index columns must emit conservative blocking-constraint warning: {v2:#?}"
+    );
+}
+
+#[test]
+fn partition_detach_concurrently_with_default_and_numeric_bound_and_default_strategy() {
+    let engine = setup_engine();
+    let mut state1 = AnalysisState::new(synced_cache());
+    engine
+        .analyze(
+            "CREATE TABLE public.metrics (id bigint) PARTITION BY RANGE (id);
+             CREATE TABLE public.metrics_0 PARTITION OF public.metrics FOR VALUES FROM (0) TO (100);
+             CREATE TABLE public.metrics_default PARTITION OF public.metrics DEFAULT;",
+            &mut state1,
+        )
+        .unwrap();
+    for name in ["metrics_0", "metrics_default"] {
+        if let Some(safe_migrate::_internal::model::relation::RelationOverlay::Present(rel)) =
+            state1.local.relations.get_mut(&object_id("public", name))
+        {
+            rel.estimated_rows = Some(250_000);
+        }
+    }
+    for name in ["metrics", "metrics_0", "metrics_default"] {
+        state1.baseline_relations.insert(object_id("public", name));
+    }
+    let v_detach = engine
+        .analyze(
+            "ALTER TABLE public.metrics DETACH PARTITION public.metrics_0 CONCURRENTLY;",
+            &mut state1,
+        )
+        .unwrap();
+    assert!(
+        v_detach
+            .iter()
+            .any(|x| x.rule_id == "blocking-partition-mutation" && x.tier == ViolationTier::Tier1),
+        "DETACH PARTITION CONCURRENTLY when DEFAULT partition exists must emit Tier1 blocking-partition-mutation: {v_detach:#?}"
+    );
+
+    let mut state2 = AnalysisState::new(synced_cache());
+    engine
+        .analyze(
+            "CREATE TABLE public.metrics (id bigint) PARTITION BY RANGE (id);
+             CREATE TABLE public.metrics_100 (id bigint NOT NULL);
+             ALTER TABLE public.metrics_100 ADD CONSTRAINT chk_m100 CHECK (metrics_100.id >= 110 AND metrics_100.id < 190);",
+            &mut state2,
+        )
+        .unwrap();
+    if let Some(safe_migrate::_internal::model::relation::RelationOverlay::Present(rel)) = state2
+        .local
+        .relations
+        .get_mut(&object_id("public", "metrics_100"))
+    {
+        rel.estimated_rows = Some(250_000);
+    }
+    for name in ["metrics", "metrics_100"] {
+        state2.baseline_relations.insert(object_id("public", name));
+    }
+    let v_attach = engine
+        .analyze(
+            "ALTER TABLE public.metrics ATTACH PARTITION public.metrics_100 FOR VALUES FROM (100) TO (200);",
+            &mut state2,
+        )
+        .unwrap();
+    assert!(
+        !v_attach
+            .iter()
+            .any(|x| x.rule_id == "blocking-partition-mutation" && x.tier == ViolationTier::Tier1),
+        "validated table-qualified numeric CHECK implying partition bound must skip Tier1 scan: {v_attach:#?}"
+    );
+
+    let mut state3 = AnalysisState::new(synced_cache());
+    engine
+        .analyze(
+            "CREATE TABLE public.metrics (id bigint) PARTITION BY RANGE (id);
+             CREATE TABLE public.metrics_def (id bigint);",
+            &mut state3,
+        )
+        .unwrap();
+    let v_def = engine
+        .analyze(
+            "ALTER TABLE public.metrics ATTACH PARTITION public.metrics_def DEFAULT;",
+            &mut state3,
+        )
+        .unwrap();
+    assert!(
+        !v_def
+            .iter()
+            .any(|x| x.rule_id == "partition-strategy-mismatch"),
+        "DEFAULT partition attachment must not trigger partition-strategy-mismatch: {v_def:#?}"
+    );
+
+    // High-precision numeric CHECK that is 1e-17 looser than the partition bound must NOT skip Tier1 scan.
+    let mut state4 = AnalysisState::new(synced_cache());
+    engine
+        .analyze(
+            "CREATE TABLE public.prices (amount numeric) PARTITION BY RANGE (amount);
+             CREATE TABLE public.prices_100 (amount numeric NOT NULL);
+             ALTER TABLE public.prices_100 ADD CONSTRAINT chk_p100 CHECK (amount >= 100.00000000000000000 AND amount < 200.00000000000000000);",
+            &mut state4,
+        )
+        .unwrap();
+    if let Some(safe_migrate::_internal::model::relation::RelationOverlay::Present(rel)) = state4
+        .local
+        .relations
+        .get_mut(&object_id("public", "prices_100"))
+    {
+        rel.estimated_rows = Some(250_000);
+    }
+    for name in ["prices", "prices_100"] {
+        state4.baseline_relations.insert(object_id("public", name));
+    }
+    let v_prec = engine
+        .analyze(
+            "ALTER TABLE public.prices ATTACH PARTITION public.prices_100 FOR VALUES FROM (100.00000000000000001) TO (200.00000000000000000);",
+            &mut state4,
+        )
+        .unwrap();
+    assert!(
+        v_prec
+            .iter()
+            .any(|x| x.rule_id == "blocking-partition-mutation" && x.tier == ViolationTier::Tier1),
+        "high-precision numeric CHECK looser by 1e-17 must NOT suppress Tier1 partition scan: {v_prec:#?}"
+    );
+}
+
+#[test]
+fn vacuum_full_sums_partition_rows_and_qualifies_repack_recipe() {
+    let engine = setup_engine();
+    let mut cache = synced_cache();
+    cache.pg_version_num = Some(190_000);
+    let mut state = AnalysisState::new(cache);
+    engine
+        .analyze(
+            "CREATE TABLE public.logs (id bigint) PARTITION BY RANGE (id);
+             CREATE TABLE public.logs_p1 PARTITION OF public.logs FOR VALUES FROM (0) TO (100);
+             CREATE TABLE public.logs_p2 PARTITION OF public.logs FOR VALUES FROM (100) TO (200);",
+            &mut state,
+        )
+        .unwrap();
+    for name in ["logs_p1", "logs_p2"] {
+        if let Some(safe_migrate::_internal::model::relation::RelationOverlay::Present(rel)) =
+            state.local.relations.get_mut(&object_id("public", name))
+        {
+            rel.estimated_rows = Some(60_000);
+        }
+    }
+    let v = engine
+        .analyze("VACUUM FULL public.logs;", &mut state)
+        .unwrap();
+    let vf = v
+        .iter()
+        .find(|x| x.rule_id == "vacuum-full")
+        .expect("VACUUM FULL on partitioned table must emit vacuum-full");
+    assert_eq!(
+        vf.tier,
+        ViolationTier::Tier1,
+        "summed leaf rows (120k) must cross Tier1 threshold: {vf:#?}"
+    );
+    let v_repack = engine.analyze("REPACK public.logs;", &mut state).unwrap();
+    let rp = v_repack
+        .iter()
+        .find(|x| x.rule_id == "vacuum-full")
+        .expect("REPACK on partitioned table must emit vacuum-full");
+    assert_eq!(rp.tier, ViolationTier::Tier1);
+    assert!(
+        rp.recipe.contains("forbids REPACK (CONCURRENTLY)") && rp.recipe.contains("leaf table"),
+        "PG 19 partitioned REPACK recipe must note per-leaf REPACK (CONCURRENTLY): {}",
+        rp.recipe
+    );
+}
+
+#[test]
+fn refresh_matview_concurrently_on_unpopulated_view_emits_tier1() {
+    let engine = setup_engine();
+    let mut cache = synced_cache();
+    let mut mv = RelationState::new(
+        object_id("public", "mv_summary"),
+        object_id("public", "postgres"),
+        0,
+        Some(0),
+        RelationKind::MaterializedView,
+        Persistence::Permanent,
+        0,
+    );
+    mv.is_populated = Some(false);
+    cache.insert_baseline(object_id("public", "mv_summary"), mv);
+    let mut state = AnalysisState::new(cache);
+    let v = engine
+        .analyze(
+            "REFRESH MATERIALIZED VIEW CONCURRENTLY public.mv_summary;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        v.iter()
+            .any(|x| x.rule_id == "blocking-mat-view-refresh" && x.tier == ViolationTier::Tier1),
+        "REFRESH MATERIALIZED VIEW CONCURRENTLY on unpopulated view must emit Tier1: {v:#?}"
+    );
+}

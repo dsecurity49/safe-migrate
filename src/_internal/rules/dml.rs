@@ -1279,9 +1279,7 @@ impl Rule for UnboundedDmlRule {
             let Some((src_id, src_rel, src_rows)) = best_src else {
                 return Vec::new();
             };
-            let base_rows = if *has_grouping_or_distinct {
-                return Vec::new();
-            } else if !has_where {
+            let base_rows = if !has_where {
                 src_rows
             } else if dml.insert_source_relations.len() == 1
                 && let Some(expr) = where_expr_ir
@@ -1373,9 +1371,7 @@ impl Rule for UnboundedDmlRule {
             let Some((src_id, src_rel, src_rows)) = best_src else {
                 return Vec::new();
             };
-            let base_src_rows = if *has_grouping_or_distinct {
-                return Vec::new();
-            } else if !has_where {
+            let base_src_rows = if !has_where {
                 src_rows
             } else if dml.insert_source_relations.len() == 1
                 && let Some(expr) = where_expr_ir
@@ -2081,7 +2077,7 @@ impl Rule for UnindexedDmlScanRule {
                 }
             });
             if pg_version >= 180_000
-                && definition.keys.len() == 2
+                && definition.keys.len() >= 2
                 && leading_allows_skip_scan
                 && definition
                     .method
@@ -2158,9 +2154,57 @@ impl Rule for UnindexedDmlScanRule {
                         supported_index_cols.insert(c.clone());
                     }
                 }
-            } else if is_non_btree || (definition.has_expression_keys() && where_calls_fn) {
-                for c in dependency_columns {
+            } else if is_non_btree {
+                for c in definition.key_column_names() {
                     if pred_set.contains(c.as_str()) {
+                        supported_index_cols.insert(c);
+                    }
+                }
+            } else if definition.has_expression_keys() && where_calls_fn {
+                // Only mark a column covered by an expression index when the WHERE clause
+                // passes that column to a function call and the index key is an expression.
+                fn collect_fn_arg_cols(
+                    e: &crate::_internal::analysis::expr_ir::ExprIr,
+                    in_fn: bool,
+                    out: &mut HashSet<String>,
+                ) {
+                    match e {
+                        crate::_internal::analysis::expr_ir::ExprIr::FunctionCall {
+                            args, ..
+                        } => {
+                            for arg in args {
+                                collect_fn_arg_cols(arg, true, out);
+                            }
+                        }
+                        crate::_internal::analysis::expr_ir::ExprIr::ColumnRef(c) if in_fn => {
+                            out.insert(column_ref_tail(c).to_string());
+                        }
+                        crate::_internal::analysis::expr_ir::ExprIr::BinaryOp {
+                            left,
+                            right,
+                            ..
+                        } => {
+                            collect_fn_arg_cols(left, in_fn, out);
+                            collect_fn_arg_cols(right, in_fn, out);
+                        }
+                        crate::_internal::analysis::expr_ir::ExprIr::UnaryOp { expr, .. }
+                        | crate::_internal::analysis::expr_ir::ExprIr::Cast { expr, .. } => {
+                            collect_fn_arg_cols(expr, in_fn, out);
+                        }
+                        _ => {}
+                    }
+                }
+                let mut where_fn_cols = HashSet::new();
+                if let Some(expr) = dml.where_expr_ir.as_ref() {
+                    collect_fn_arg_cols(expr, false, &mut where_fn_cols);
+                }
+                let plain_key_cols: HashSet<String> =
+                    definition.key_column_names().into_iter().collect();
+                for c in dependency_columns {
+                    if pred_set.contains(c.as_str())
+                        && where_fn_cols.contains(c.as_str())
+                        && !plain_key_cols.contains(c.as_str())
+                    {
                         supported_index_cols.insert(c.clone());
                     }
                 }
@@ -2427,7 +2471,14 @@ impl Rule for UnindexedFkCascadeScanRule {
                     let DependencyKind::IndexOnRelation { definition, .. } = &idx_edge.kind else {
                         return false;
                     };
+                    let method_supports_fk = match definition.method.as_deref() {
+                        None => true,
+                        Some(m) if m.eq_ignore_ascii_case("btree") => true,
+                        Some(m) if m.eq_ignore_ascii_case("hash") => fk_col_set.len() == 1,
+                        Some(_) => false,
+                    };
                     if (!definition.is_usable() && !definition.unestablished)
+                        || !method_supports_fk
                         || definition.has_predicate()
                     {
                         return false;

@@ -149,6 +149,28 @@ impl Rule for MaterializedViewRefreshRule {
                     });
                 }
             } else {
+                // CONCURRENTLY refresh requires the materialized view to already be populated
+                if context
+                    .pre_state()
+                    .relations
+                    .get(&refresh.id)
+                    .is_some_and(|rel| rel.is_populated == Some(false))
+                {
+                    violations.push(Violation {
+                        source_range: None,
+                        rule_id: self.id(),
+                        object_kind: ObjectKind::MaterializedView,
+                        object_name: refresh.id.to_string(),
+                        tier: ViolationTier::Tier1,
+                        reason: format!(
+                            "REFRESH MATERIALIZED VIEW CONCURRENTLY on {} fails because the view is unpopulated (created WITH NO DATA)",
+                            refresh.id
+                        ),
+                        recipe: "Run an initial non-concurrent REFRESH MATERIALIZED VIEW to populate it before using CONCURRENTLY.",
+                        dedup_key: None,
+                        sql: None,
+                    });
+                }
                 // CONCURRENTLY refresh requires at least one unique index
                 let has_unique_index = context.state().has_usable_unique_index(&refresh.id);
 

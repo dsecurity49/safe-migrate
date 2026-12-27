@@ -748,3 +748,69 @@ fn partitioned_parent_wide_dml_uses_effective_rows_and_leaf_selectivity() {
         );
     }
 }
+
+#[test]
+fn insert_select_distinct_with_limit_is_evaluated_and_3col_skip_scan_works() {
+    let engine = setup_engine();
+    let mut cache = synced_cache();
+    cache.pg_version_num = Some(180_000);
+    let mut src = RelationState::new(
+        object_id("public", "src_events"),
+        object_id("public", "postgres"),
+        0,
+        Some(500_000),
+        RelationKind::Table,
+        Persistence::Permanent,
+        0,
+    );
+    for col in ["tenant_id", "user_id", "created_at"] {
+        src.columns.push(Column::migration_created(
+            col.into(),
+            Some("bigint".into()),
+            false,
+            None,
+        ));
+    }
+    src.column_stats.insert(
+        "tenant_id".into(),
+        ColumnStatsCache {
+            n_distinct: Some(10.0),
+            ..Default::default()
+        },
+    );
+    let mut dst = RelationState::new(
+        object_id("public", "dst_events"),
+        object_id("public", "postgres"),
+        0,
+        Some(0),
+        RelationKind::Table,
+        Persistence::Permanent,
+        0,
+    );
+    dst.columns.push(Column::migration_created(
+        "user_id".into(),
+        Some("bigint".into()),
+        false,
+        None,
+    ));
+    cache.insert_baseline(object_id("public", "src_events"), src);
+    cache.insert_baseline(object_id("public", "dst_events"), dst);
+
+    let mut state = AnalysisState::new(cache);
+    let v = engine
+        .analyze(
+            "INSERT INTO public.dst_events (user_id) SELECT DISTINCT user_id FROM public.src_events LIMIT 200000;
+             CREATE INDEX CONCURRENTLY idx_src_3col ON public.src_events (tenant_id, user_id, created_at);
+             UPDATE public.src_events SET created_at = 1 WHERE user_id = 42;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        v.iter().any(|x| x.rule_id == "unbounded-dml"),
+        "INSERT ... SELECT DISTINCT ... LIMIT 200000 must still be evaluated by unbounded-dml: {v:#?}"
+    );
+    assert!(
+        !v.iter().any(|x| x.rule_id == "unindexed-dml-scan"),
+        "PG 18+ 3-column btree with low-cardinality leading column must support skip scan on 2nd column: {v:#?}"
+    );
+}

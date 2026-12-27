@@ -2153,7 +2153,25 @@ impl Rule for TypeChangeRewriteRule {
                     }
                     let col_info = rel.columns.iter().find(|c| c.name == *column);
                     let old_ty = col_info.and_then(|col| col.data_type.as_ref());
-                    let collation_rebuilds_index = *has_collation
+                    let is_citext_transition = old_ty.is_some_and(|o| {
+                        let strip = |raw: &str| {
+                            let low = raw.trim().to_ascii_lowercase();
+                            let tail = low
+                                .rsplit('.')
+                                .next()
+                                .unwrap_or(&low)
+                                .trim()
+                                .trim_matches('"');
+                            tail.split('(').next().unwrap_or(tail).trim().to_string()
+                        };
+                        let ob = strip(o);
+                        let nb = strip(ty);
+                        (ob == "citext"
+                            && matches!(nb.as_str(), "text" | "varchar" | "character varying"))
+                            || (nb == "citext"
+                                && matches!(ob.as_str(), "text" | "varchar" | "character varying"))
+                    });
+                    let collation_rebuilds_index = (*has_collation || is_citext_transition)
                             && state.local.graph.edges().iter().any(|edge| {
                                 state.dependency_edge_is_current(edge)
                                     && state.local.graph.resolve_rename(&edge.referenced)
@@ -2162,9 +2180,27 @@ impl Rule for TypeChangeRewriteRule {
                                         &edge.kind,
                                         crate::_internal::rules::DependencyKind::IndexOnRelation {
                                             definition,
+                                            dependency_columns,
+                                            dependency_columns_known,
                                             ..
                                         } if definition.key_column_names().iter().any(|k| k == column)
+                                            || dependency_columns.iter().any(|k| k == column)
                                             || definition.included.iter().any(|k| matches!(&k.kind, crate::_internal::model::index::IndexKeyKind::Column(c) if c == column))
+                                            || (!dependency_columns_known && (
+                                                definition.keys.iter().any(|k| {
+                                                    matches!(
+                                                        &k.kind,
+                                                        crate::_internal::model::index::IndexKeyKind::Expression(Some(ir))
+                                                            if ir.referenced_columns().is_some_and(|cols| cols.contains(column))
+                                                    )
+                                                })
+                                                || matches!(
+                                                    &definition.predicate,
+                                                    crate::_internal::model::index::IndexPredicate::Parsed(ir)
+                                                        | crate::_internal::model::index::IndexPredicate::Catalog(ir)
+                                                        if ir.referenced_columns().is_some_and(|cols| cols.contains(column))
+                                                )
+                                            ))
                                     )
                             });
 

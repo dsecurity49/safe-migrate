@@ -609,11 +609,25 @@ impl Rule for VacuumFullRule {
                 concurrently: false,
                 table_id,
                 ..
-            } => Some((
-                table_id,
-                "REPACK rewrites the entire table under an ACCESS EXCLUSIVE lock",
-                "REPACK without CONCURRENTLY rewrites the entire table while holding an ACCESS EXCLUSIVE lock. Use REPACK (CONCURRENTLY) outside a transaction block on PostgreSQL 19+ (note: final swap still takes a brief ACCESS EXCLUSIVE lock).",
-            )),
+            } => {
+                let is_partitioned = table_id.as_ref().is_some_and(|id| {
+                    context
+                        .pre_state()
+                        .relations
+                        .get(id)
+                        .is_some_and(|r| r.partition_type.is_some())
+                });
+                let recipe = if table_id.is_none() || is_partitioned {
+                    "REPACK without CONCURRENTLY rewrites tables under an ACCESS EXCLUSIVE lock, and PostgreSQL 19+ forbids REPACK (CONCURRENTLY) on partitioned tables or without a table target. Run REPACK (CONCURRENTLY) individually on each concrete leaf table outside a transaction block."
+                } else {
+                    "REPACK without CONCURRENTLY rewrites the entire table while holding an ACCESS EXCLUSIVE lock. Use REPACK (CONCURRENTLY) outside a transaction block on PostgreSQL 19+ (note: final swap still takes a brief ACCESS EXCLUSIVE lock)."
+                };
+                Some((
+                    table_id,
+                    "REPACK rewrites the entire table under an ACCESS EXCLUSIVE lock",
+                    recipe,
+                ))
+            }
             _ => None,
         };
         if let Some((table_id, reason_str, recipe_str)) = rewrite_target {
@@ -633,17 +647,22 @@ impl Rule for VacuumFullRule {
                         if descendants.is_empty() {
                             None
                         } else {
-                            let mut max_rows: Option<u64> = rel.estimated_rows;
-                            let mut all_known = rel.estimated_rows.is_some();
+                            let mut total_rows: u64 = 0;
+                            let mut all_known = true;
+                            let mut saw_leaf = false;
                             for child in &descendants {
-                                match context
-                                    .pre_state()
-                                    .relations
-                                    .get(child)
-                                    .and_then(|r| r.estimated_rows)
-                                {
+                                let Some(child_rel) = context.pre_state().relations.get(child)
+                                else {
+                                    all_known = false;
+                                    break;
+                                };
+                                if child_rel.partition_type.is_some() {
+                                    continue;
+                                }
+                                saw_leaf = true;
+                                match child_rel.estimated_rows {
                                     Some(r) => {
-                                        max_rows = Some(max_rows.map_or(r, |m| m.max(r)));
+                                        total_rows = total_rows.saturating_add(r);
                                     }
                                     None => {
                                         all_known = false;
@@ -651,7 +670,11 @@ impl Rule for VacuumFullRule {
                                     }
                                 }
                             }
-                            if all_known { max_rows } else { None }
+                            if all_known && saw_leaf {
+                                Some(total_rows)
+                            } else {
+                                None
+                            }
                         }
                     } else {
                         rel.estimated_rows

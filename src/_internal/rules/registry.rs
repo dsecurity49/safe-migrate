@@ -230,7 +230,8 @@ pub(crate) static PRIMARY_RULES: &[RuleDescriptor] = &[
         "Require concurrent reindex",
         "Flags reindex operations that should use CONCURRENTLY.",
         "locking",
-        RequireConcurrentReindexRule
+        RequireConcurrentReindexRule,
+        WITH_ROW_THRESHOLDS
     ),
     descriptor!(
         "require-lock-timeout",
@@ -897,6 +898,7 @@ mod tests {
             "type-change-rewrite",
             "blocking-constraint",
             "require-concurrent-index",
+            "require-concurrent-reindex",
             "blocking-mat-view-refresh",
             "blocking-partition-mutation",
             "vacuum-full",

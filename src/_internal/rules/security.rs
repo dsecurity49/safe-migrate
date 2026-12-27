@@ -209,7 +209,13 @@ impl Rule for OverbroadGrantRule {
                             sql: None,
                         });
                     }
-                    if *using_always_true || *check_always_true {
+                    let is_known_restrictive = context
+                        .pre_state()
+                        .relations
+                        .get(&alter_pol.table)
+                        .and_then(|rel| rel.policy_permissive.get(&alter_pol.name))
+                        == Some(&false);
+                    if !is_known_restrictive && (*using_always_true || *check_always_true) {
                         let clause = if *using_always_true {
                             "USING (true)"
                         } else {
@@ -420,6 +426,10 @@ impl Rule for OverbroadGrantRule {
                     "pg_read_server_files",
                     "pg_read_all_data",
                     "pg_write_all_data",
+                    "pg_maintain",
+                    "pg_create_subscription",
+                    "pg_signal_backend",
+                    "pg_checkpoint",
                 ];
                 for role_id in roles {
                     if DANGEROUS_PREDEFINED_ROLES
@@ -513,7 +523,7 @@ impl Rule for OverbroadGrantRule {
 
             let is_public = grant.grantees.iter().any(|g| {
                 if let crate::_internal::analysis::facts::RoleFact::Named { name, .. } = g {
-                    name == "public"
+                    name.eq_ignore_ascii_case("public")
                 } else {
                     false
                 }
@@ -635,18 +645,34 @@ impl SecurityDefinerWithoutSearchPathRule {
         if trimmed.is_empty() || trimmed == r#""""# {
             return true;
         }
-        for entry in trimmed.split(',') {
-            let schema = entry
-                .trim()
-                .trim_matches('"')
-                .trim_matches('\'')
-                .trim()
-                .to_ascii_lowercase();
+        let entries: Vec<String> = trimmed
+            .split(',')
+            .map(|entry| {
+                entry
+                    .trim()
+                    .trim_matches('"')
+                    .trim_matches('\'')
+                    .trim()
+                    .to_ascii_lowercase()
+            })
+            .filter(|s| !s.is_empty())
+            .collect();
+        if entries.is_empty() {
+            return true;
+        }
+        for (idx, schema) in entries.iter().enumerate() {
             if schema == "public" || schema == "$user" {
                 return false;
             }
+            // pg_temp is only safe as the final entry; placing it earlier allows
+            // session-local temporary objects to shadow trusted schemas.
+            if schema == "pg_temp" && idx + 1 != entries.len() {
+                return false;
+            }
         }
-        true
+        // Without an explicit trailing pg_temp, PostgreSQL implicitly searches
+        // pg_temp first, enabling search_path hijacking in SECURITY DEFINER routines.
+        entries.last().is_some_and(|last| last == "pg_temp")
     }
 
     fn sets_safe_search_path(

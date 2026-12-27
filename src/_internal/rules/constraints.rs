@@ -564,6 +564,28 @@ impl Rule for BlockingConstraintRule {
                     ..
                 } => {
                     let index_cols = pk_using_index_columns(context, &alter.id, idx_id);
+                    if index_cols.is_empty() {
+                        let mut reason = format!(
+                            "ADD PRIMARY KEY USING INDEX {} on {} may promote nullable index columns to NOT NULL under ACCESS EXCLUSIVE (index columns could not be verified)",
+                            idx_id, alter.id
+                        );
+                        if is_stale {
+                            reason.push_str(" [WARNING: Based on offline/stale statistics]");
+                        } else if baseline_missing {
+                            reason.push_str(crate::_internal::rules::UNKNOWN_ROW_COUNT_SUFFIX);
+                        }
+                        violations.push(Violation {
+                            source_range: None,
+                            rule_id: self.id(),
+                            object_kind: ObjectKind::Table,
+                            object_name: alter.id.to_string(),
+                            tier: tier.clone(),
+                            reason,
+                            recipe: "Ensure every indexed column is already NOT NULL (or backed by a validated CHECK (col IS NOT NULL)) before ADD PRIMARY KEY USING INDEX.",
+                            dedup_key: None,
+                            sql: None,
+                        });
+                    }
 
                     for column in &index_cols {
                         if !column_has_not_null_fast_path(context, &alter.id, column) {
@@ -1181,7 +1203,14 @@ fn table_has_covering_fk_index(
         else {
             continue;
         };
+        let method_supports_fk_lookup = match definition.method.as_deref() {
+            None => true,
+            Some(m) if m.eq_ignore_ascii_case("btree") => true,
+            Some(m) if m.eq_ignore_ascii_case("hash") => target.len() == 1,
+            Some(_) => false,
+        };
         if !definition.valid
+            || !method_supports_fk_lookup
             || definition.predicate != crate::_internal::model::index::IndexPredicate::None
             || definition.keys.len() < target.len()
         {

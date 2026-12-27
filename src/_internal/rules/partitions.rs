@@ -55,7 +55,8 @@ impl Rule for PartitionLockRule {
                         alter.action,
                         AlterTableActionMutation::AttachPartition { .. }
                             | AlterTableActionMutation::DetachPartition {
-                                mode: crate::_internal::analysis::facts::DetachPartitionMode::Immediate,
+                                mode: crate::_internal::analysis::facts::DetachPartitionMode::Immediate
+                                    | crate::_internal::analysis::facts::DetachPartitionMode::Concurrently,
                                 ..
                             }
                             | AlterTableActionMutation::MergePartitions { .. }
@@ -78,12 +79,33 @@ impl Rule for PartitionLockRule {
             AlterTableActionMutation::AttachPartition { child, .. } => {
                 self.evaluate_attach(context, alter, child)
             }
-            AlterTableActionMutation::DetachPartition { mode, .. } => {
-                if matches!(
-                    mode,
-                    crate::_internal::analysis::facts::DetachPartitionMode::Concurrently
-                        | crate::_internal::analysis::facts::DetachPartitionMode::Finalize
-                ) {
+            AlterTableActionMutation::DetachPartition { child, mode } => {
+                if *mode == crate::_internal::analysis::facts::DetachPartitionMode::Concurrently {
+                    let has_default = context
+                        .state()
+                        .default_partitions_of(&alter.id)
+                        .iter()
+                        .any(|d| d != child);
+                    if has_default {
+                        vec![Violation {
+                            source_range: None,
+                            rule_id: self.id(),
+                            object_kind: ObjectKind::Table,
+                            object_name: alter.id.to_string(),
+                            tier: ViolationTier::Tier1,
+                            reason: format!(
+                                "DETACH PARTITION {} CONCURRENTLY on {} fails in PostgreSQL while a DEFAULT partition exists",
+                                child, alter.id
+                            ),
+                            recipe: "Drop or detach the DEFAULT partition first, or use immediate DETACH PARTITION (with a lock_timeout).",
+                            dedup_key: None,
+                            sql: None,
+                        }]
+                    } else {
+                        Vec::new()
+                    }
+                } else if *mode == crate::_internal::analysis::facts::DetachPartitionMode::Finalize
+                {
                     Vec::new()
                 } else {
                     self.evaluate_detach(context, alter)
@@ -464,9 +486,12 @@ impl PartitionLockRule {
             }
             if let Some(def) = &constraint.definition
                 && let Some(ir) =
-                    crate::_internal::analysis::expr_visitor::ExprVisitor::parse_expression(def)
+                    crate::_internal::analysis::expr_visitor::ExprVisitor::parse_expression_preserving_partials(def)
             {
-                Self::collect_normalized_conjuncts(&ir, &mut proven_conjuncts);
+                let ir = ir.normalize_target_qualifier(&child_rel.id.name);
+                if !ir.contains_opaque() {
+                    Self::collect_normalized_conjuncts(&ir, &mut proven_conjuncts);
+                }
             }
         }
         required_clauses.iter().all(|req| {
@@ -590,6 +615,49 @@ impl PartitionLockRule {
         None
     }
 
+    /// Exact arbitrary-precision decimal comparison (no floating-point rounding).
+    /// Returns `None` for non-decimal literals (e.g. scientific notation, NaN, Infinity).
+    fn compare_exact_decimal(a: &str, b: &str) -> Option<std::cmp::Ordering> {
+        fn parse_parts(raw: &str) -> Option<(bool, &str, &str)> {
+            let s = raw.trim();
+            let (neg, rest) = if let Some(r) = s.strip_prefix('-') {
+                (true, r)
+            } else if let Some(r) = s.strip_prefix('+') {
+                (false, r)
+            } else {
+                (false, s)
+            };
+            let (int_raw, frac_raw) = match rest.split_once('.') {
+                Some((i, f)) => (i, f),
+                None => (rest, ""),
+            };
+            if (int_raw.is_empty() && frac_raw.is_empty())
+                || !int_raw.bytes().all(|c| c.is_ascii_digit())
+                || !frac_raw.bytes().all(|c| c.is_ascii_digit())
+            {
+                return None;
+            }
+            let int_norm = int_raw.trim_start_matches('0');
+            let frac_norm = frac_raw.trim_end_matches('0');
+            let is_zero = int_norm.is_empty() && frac_norm.is_empty();
+            Some((neg && !is_zero, int_norm, frac_norm))
+        }
+        let (a_neg, a_int, a_frac) = parse_parts(a)?;
+        let (b_neg, b_int, b_frac) = parse_parts(b)?;
+        match (a_neg, b_neg) {
+            (true, false) => Some(std::cmp::Ordering::Less),
+            (false, true) => Some(std::cmp::Ordering::Greater),
+            (neg, _) => {
+                let mag = a_int
+                    .len()
+                    .cmp(&b_int.len())
+                    .then_with(|| a_int.cmp(b_int))
+                    .then_with(|| a_frac.cmp(b_frac));
+                Some(if neg { mag.reverse() } else { mag })
+            }
+        }
+    }
+
     fn expr_ir_implies_bound(
         state: &crate::_internal::analysis::state::AnalysisState,
         child_rel: &crate::_internal::model::relation::RelationState,
@@ -612,8 +680,9 @@ impl PartitionLockRule {
             // timestamp semantics are respected.
             let col_type_low =
                 if let crate::_internal::analysis::expr_ir::ExprIr::ColumnRef(col) = p_lhs {
+                    let bare_col = col.rsplit('.').next().unwrap_or(col);
                     child_rel
-                        .get_column(col)
+                        .get_column(bare_col)
                         .and_then(|c| c.data_type.as_deref())
                         .map(|dt| dt.trim().to_ascii_lowercase())
                 } else {
@@ -649,6 +718,23 @@ impl PartitionLockRule {
                     (Some(pt), Some(rt)) => Some(pt.cmp(&rt)),
                     _ => None,
                 }
+            } else if col_type_low.as_deref().is_some_and(|dt| {
+                matches!(
+                    dt.split('(').next().unwrap_or(dt).trim(),
+                    "smallint"
+                        | "int2"
+                        | "integer"
+                        | "int"
+                        | "int4"
+                        | "bigint"
+                        | "int8"
+                        | "numeric"
+                        | "decimal"
+                )
+            }) {
+                let p_clean = p_lit.trim().trim_matches('\'');
+                let r_clean = r_lit.trim().trim_matches('\'');
+                Self::compare_exact_decimal(p_clean, r_clean)
             } else {
                 None
             };
@@ -901,7 +987,8 @@ impl Rule for PartitionStrategyMismatchRule {
                 };
                 let parent_kind = normalized(&parent_type);
                 let bound_kind = strategy.as_deref().map(normalized);
-                let mismatch_kind = bound_kind.filter(|kind| kind != &parent_kind);
+                let mismatch_kind =
+                    bound_kind.filter(|kind| kind != "DEFAULT" && kind != &parent_kind);
 
                 if let Some(part_type) = mismatch_kind {
                     violations.push(Violation {

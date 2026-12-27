@@ -1232,3 +1232,94 @@ fn drop_unused_baseline_function_is_advisory_tier3() {
         Some(FunctionOverlay::Dropped)
     ));
 }
+
+#[test]
+fn security_definer_requires_trailing_pg_temp_and_case_insensitive_public_grant_and_predefined_roles()
+ {
+    let engine = setup_engine();
+    let mut cache = synced_cache();
+    cache.pg_version_num = Some(170_000);
+    cache.insert_baseline(
+        object_id("public", "docs"),
+        RelationState::new(
+            object_id("public", "docs"),
+            object_id("public", "postgres"),
+            0,
+            Some(100),
+            RelationKind::Table,
+            Persistence::Permanent,
+            0,
+        ),
+    );
+    let mut state = AnalysisState::new(cache);
+    let v = engine
+        .analyze(
+            "CREATE ROLE app_user;
+             CREATE FUNCTION public.unsafe_fn_leading() RETURNS void LANGUAGE sql SECURITY DEFINER SET search_path = pg_temp, app AS $$ SELECT 1; $$;
+             CREATE FUNCTION public.unsafe_fn_missing() RETURNS void LANGUAGE sql SECURITY DEFINER SET search_path = app AS $$ SELECT 1; $$;
+             CREATE FUNCTION public.safe_fn_trailing() RETURNS void LANGUAGE sql SECURITY DEFINER SET search_path = app, pg_temp AS $$ SELECT 1; $$;
+             GRANT ALL ON TABLE public.docs TO \"PUBLIC\";
+             GRANT pg_maintain TO app_user;",
+            &mut state,
+        )
+        .unwrap();
+    let sd_names: Vec<&str> = v
+        .iter()
+        .filter(|x| x.rule_id == "security-definer-without-search-path")
+        .map(|x| x.object_name.as_str())
+        .collect();
+    assert_eq!(
+        sd_names.len(),
+        2,
+        "leading pg_temp and missing pg_temp must fire, trailing pg_temp must pass: {sd_names:?}"
+    );
+    assert!(
+        v.iter()
+            .any(|x| x.rule_id == "overbroad-grant" && x.reason.contains("pg_maintain")),
+        "GRANT pg_maintain must trigger overbroad-grant: {v:#?}"
+    );
+    assert!(
+        v.iter().filter(|x| x.rule_id == "overbroad-grant").count() >= 2,
+        "GRANT ALL TO \"PUBLIC\" and pg_maintain must both trigger overbroad-grant: {v:#?}"
+    );
+}
+
+#[test]
+fn create_or_replace_function_omitted_volatility_and_restrictive_alter_policy() {
+    let engine = setup_engine();
+    let mut cache = synced_cache();
+    let fn_id = object_id("public", "calc(integer)");
+    let mut fn_state =
+        FunctionState::with_inputs(fn_id.clone(), RoutineKind::Function, vec!["integer".into()]);
+    fn_state.volatility = safe_migrate::_internal::model::function::Volatility::Immutable;
+    cache.functions.insert(fn_id, fn_state);
+    let mut rel = RelationState::new(
+        object_id("public", "items"),
+        object_id("public", "postgres"),
+        0,
+        Some(100),
+        RelationKind::Table,
+        Persistence::Permanent,
+        0,
+    );
+    rel.policies.insert("restrict_items".into());
+    rel.policy_permissive.insert("restrict_items".into(), false);
+    cache.insert_baseline(object_id("public", "items"), rel);
+
+    let mut state = AnalysisState::new(cache);
+    let v = engine
+        .analyze(
+            "CREATE OR REPLACE FUNCTION public.calc(integer) RETURNS integer LANGUAGE sql AS $$ SELECT $1 + 1; $$;
+             ALTER POLICY restrict_items ON public.items USING (true);",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        v.iter().any(|x| x.rule_id == "function-volatility-change"),
+        "CREATE OR REPLACE FUNCTION omitting volatility resets IMMUTABLE to VOLATILE and must fire function-volatility-change: {v:#?}"
+    );
+    assert!(
+        !v.iter().any(|x| x.rule_id == "permissive-rls-policy"),
+        "ALTER POLICY USING (true) on a RESTRICTIVE policy must not fire permissive-rls-policy: {v:#?}"
+    );
+}
