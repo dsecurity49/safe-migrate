@@ -181,15 +181,20 @@ pub(super) fn load_publications(
         let publication = publications
             .get_mut(name)
             .with_context(|| format!("publication '{name}' disappeared during assembly"))?;
-        let is_except: bool = row.try_get("prexcept").unwrap_or(false);
+        let is_except: bool = row
+            .try_get("prexcept")
+            .context("publication relation except flag")?;
         if is_except {
             if let crate::_internal::analysis::facts::PublicationScope::AllTables { except } =
                 &mut publication.scope
             {
+                let schema_name: String = row
+                    .try_get("schema_name")
+                    .context("publication excluded relation schema")?;
                 let rel_name: String = row
                     .try_get("relation_name")
                     .context("publication excluded relation name")?;
-                except.push(rel_name);
+                except.push(format_qualified_relation(&schema_name, &rel_name));
             }
             continue;
         }
@@ -198,7 +203,9 @@ pub(super) fn load_publications(
         else {
             continue;
         };
-        let relkind: String = row.try_get("relkind").unwrap_or_else(|_| "r".to_string());
+        let relkind: String = row
+            .try_get("relkind")
+            .context("publication relation kind")?;
         let is_partitioned = relkind == "p";
         objects.push(
             crate::_internal::analysis::facts::PublicationObjectFact::Table {
@@ -725,4 +732,12 @@ pub(super) fn load_subscription_relations(
             });
     }
     Ok(Some(map))
+}
+
+pub(super) fn format_qualified_relation(schema: &str, relation: &str) -> String {
+    format!(
+        "{}.{}",
+        load_namespaces::quote_ident(schema),
+        load_namespaces::quote_ident(relation)
+    )
 }

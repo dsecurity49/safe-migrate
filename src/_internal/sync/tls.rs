@@ -19,6 +19,7 @@ use zeroize::Zeroizing;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RequestedSslMode {
     Disable,
+    Allow,
     Prefer,
     Require,
     VerifyCa,
@@ -29,12 +30,13 @@ impl RequestedSslMode {
     fn parse(raw: &str) -> Result<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "disable" => Ok(Self::Disable),
+            "allow" => Ok(Self::Allow),
             "prefer" => Ok(Self::Prefer),
             "require" => Ok(Self::Require),
             "verify-ca" => Ok(Self::VerifyCa),
             "verify-full" => Ok(Self::VerifyFull),
             other => anyhow::bail!(
-                "Unsupported sslmode '{other}'. Supported values: disable, prefer, require, verify-ca, verify-full."
+                "Unsupported sslmode '{other}'. Supported values: disable, allow, prefer, require, verify-ca, verify-full."
             ),
         }
     }
@@ -89,7 +91,7 @@ fn extract_uri_tls_options(uri: &str) -> Result<(Zeroizing<String>, ParsedTlsOpt
                 let mode = RequestedSslMode::parse(&val)?;
                 options.sslmode = Some(mode);
                 let compat = match mode {
-                    RequestedSslMode::Disable => "disable",
+                    RequestedSslMode::Disable | RequestedSslMode::Allow => "disable",
                     RequestedSslMode::Prefer => "prefer",
                     RequestedSslMode::Require
                     | RequestedSslMode::VerifyCa
@@ -182,7 +184,7 @@ fn extract_kv_tls_options(kv: &str) -> Result<(Zeroizing<String>, ParsedTlsOptio
                 let mode = RequestedSslMode::parse(&val)?;
                 options.sslmode = Some(mode);
                 let compat = match mode {
-                    RequestedSslMode::Disable => "disable",
+                    RequestedSslMode::Disable | RequestedSslMode::Allow => "disable",
                     RequestedSslMode::Prefer => "prefer",
                     RequestedSslMode::Require
                     | RequestedSslMode::VerifyCa
@@ -398,7 +400,7 @@ pub(crate) fn build_rustls_connector(
                 .with_custom_certificate_verifier(Arc::new(VerifyCaOnlyVerifier { inner }))
                 .with_no_client_auth()
         }
-        RequestedSslMode::Require => {
+        RequestedSslMode::Require | RequestedSslMode::Prefer | RequestedSslMode::Allow => {
             if sslrootcert.is_some() {
                 let root_store = Arc::new(load_root_store(sslrootcert)?);
                 let inner = WebPkiServerVerifier::builder_with_provider(root_store, provider)
@@ -418,8 +420,8 @@ pub(crate) fn build_rustls_connector(
                     .with_no_client_auth()
             }
         }
-        RequestedSslMode::Disable | RequestedSslMode::Prefer => {
-            unreachable!("build_rustls_connector is only called when TLS is required")
+        RequestedSslMode::Disable => {
+            unreachable!("build_rustls_connector is never called for sslmode=disable")
         }
     };
 

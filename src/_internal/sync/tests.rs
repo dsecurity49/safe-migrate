@@ -214,18 +214,18 @@ fn remote_database_tls_policy_matrix() {
 }
 
 #[test]
-fn test_sync_requires_postgresql_14_through_18() {
+fn test_sync_requires_postgresql_14_through_19() {
     let low_error = ensure_supported_postgres_version(130_012).unwrap_err();
     assert!(
         low_error
             .to_string()
-            .contains("requires PostgreSQL 14 through 18")
+            .contains("requires PostgreSQL 14 through 19")
     );
     let high_error = ensure_supported_postgres_version(200_000).unwrap_err();
     assert!(
         high_error
             .to_string()
-            .contains("requires PostgreSQL 14 through 18")
+            .contains("requires PostgreSQL 14 through 19")
     );
     assert!(ensure_supported_postgres_version(140_000).is_ok());
     assert!(ensure_supported_postgres_version(180_006).is_ok());
@@ -773,4 +773,89 @@ fn parse_pg_array_text_respects_custom_type_delimiter() {
     let raw = "{(2,2),(1,1);(4,4),(3,3)}";
     let elems = super::load_relations::parse_pg_array_text_with_delim(raw, ';');
     assert_eq!(elems, vec!["(2,2),(1,1)", "(4,4),(3,3)"]);
+}
+
+#[test]
+fn pg19_except_relation_preserves_schema_qualification() {
+    let qualified = super::load_replication::format_qualified_relation("app", "audit_log");
+    assert_eq!(qualified, r#""app"."audit_log""#);
+    assert_eq!(
+        crate::_internal::analysis::expr_ir::ExprIr::split_qualified_ident(&qualified),
+        (
+            Some(("app".to_string(), true)),
+            ("audit_log".to_string(), true)
+        )
+    );
+
+    let mixed = super::load_replication::format_qualified_relation("MySchema", r#"My"Table"#);
+    assert_eq!(mixed, r#""MySchema"."My""Table""#);
+    assert_eq!(
+        crate::_internal::analysis::expr_ir::ExprIr::split_qualified_ident(&mixed),
+        (
+            Some(("MySchema".to_string(), true)),
+            (r#"My"Table"#.to_string(), true)
+        )
+    );
+}
+
+#[test]
+fn constraint_definition_sql_captures_temporal_and_delete_set_columns() {
+    let pg14 = super::load_constraints::build_constraint_definition_sql(140_000);
+    assert!(!pg14.contains("conperiod"));
+    assert!(!pg14.contains("confdelsetcols"));
+
+    let pg15 = super::load_constraints::build_constraint_definition_sql(150_000);
+    assert!(!pg15.contains("conperiod"));
+    assert!(pg15.contains("confdelsetcols"));
+
+    let pg18 = super::load_constraints::build_constraint_definition_sql(180_000);
+    assert!(pg18.contains("conperiod"));
+    assert!(pg18.contains("confdelsetcols"));
+}
+
+#[test]
+fn sequence_runtime_queries_support_pg19_and_chunk_legacy_versions() {
+    // PG 19 adds a 3rd output column (`page_lsn`) to `pg_get_sequence_data`, so
+    // the query must not hardcode a 2-column alias list.
+    assert!(super::load_namespaces::PG18_SEQUENCE_RUNTIME_QUERY.contains("AS d"));
+    assert!(!super::load_namespaces::PG18_SEQUENCE_RUNTIME_QUERY.contains("AS d("));
+
+    let ids: Vec<ObjectId> = (0..250)
+        .map(|i| ObjectId::new("public", format!("seq_{i}")))
+        .collect();
+    let chunks = super::load_namespaces::build_legacy_sequence_runtime_queries(&ids);
+    assert_eq!(chunks.len(), 3);
+    assert_eq!(chunks[0].0, 0);
+    assert_eq!(chunks[1].0, 100);
+    assert_eq!(chunks[2].0, 200);
+    assert!(chunks[0].1.contains("SELECT 1::bigint AS ord"));
+    assert!(chunks[0].1.contains("SELECT 100::bigint AS ord"));
+    assert!(chunks[1].1.contains("SELECT 101::bigint AS ord"));
+    assert!(chunks[2].1.contains("SELECT 250::bigint AS ord"));
+}
+
+#[test]
+fn sslmode_allow_and_prefer_follow_local_and_remote_tls_policy() {
+    use super::parse_database_config;
+    use super::tls::{RequestedSslMode, build_rustls_connector, extract_tls_options};
+
+    let (_norm, uri_allow) =
+        extract_tls_options("postgres://localhost/app?sslmode=allow").expect("URI allow");
+    assert_eq!(uri_allow.sslmode, Some(RequestedSslMode::Allow));
+
+    let (_norm, kv_allow) =
+        extract_tls_options("host=127.0.0.1 dbname=app sslmode=allow").expect("KV allow");
+    assert_eq!(kv_allow.sslmode, Some(RequestedSslMode::Allow));
+
+    // Loopback accepts both `allow` and `prefer`.
+    assert!(parse_database_config("postgres://localhost/app?sslmode=allow").is_ok());
+    assert!(parse_database_config("postgres://127.0.0.1/app?sslmode=prefer").is_ok());
+
+    // Remote hosts still require strict TLS modes (`require`, `verify-ca`, `verify-full`).
+    assert!(parse_database_config("postgres://db.example.com/app?sslmode=allow").is_err());
+    assert!(parse_database_config("postgres://db.example.com/app?sslmode=prefer").is_err());
+
+    // Rustls connector builds cleanly for local `prefer` and `allow` fallback.
+    assert!(build_rustls_connector(RequestedSslMode::Prefer, None).is_ok());
+    assert!(build_rustls_connector(RequestedSslMode::Allow, None).is_ok());
 }

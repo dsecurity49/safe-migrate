@@ -281,7 +281,13 @@ pub(super) fn load_scoped_external_dependencies(
             SELECT n.nspname, t.typname
             FROM pg_type t
             JOIN pg_namespace n ON n.oid = t.typnamespace
-            WHERE d.classid = 'pg_type'::regclass AND t.oid = d.objid
+            WHERE t.oid = COALESCE(
+                CASE d.classid WHEN 'pg_type'::regclass THEN d.objid END,
+                CASE d.classid
+                    WHEN 'pg_constraint'::regclass
+                        THEN (SELECT NULLIF(contypid, 0::oid) FROM pg_constraint WHERE oid = d.objid)
+                END
+            )
         ) dep_side ON TRUE
         WHERE (
             dep_side.schema IS NULL

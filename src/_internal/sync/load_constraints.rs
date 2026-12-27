@@ -16,6 +16,7 @@ pub(super) fn load_constraints(
     } else {
         "TRUE"
     };
+    let definition_expr = build_constraint_definition_sql(pg_version_num);
     let query = format!(
         "
         SELECT
@@ -25,12 +26,7 @@ pub(super) fn load_constraints(
             con.contype::text AS constraint_type,
             con.convalidated AS validated,
             {enforced_col} AS enforced,
-            CASE WHEN con.contype = 'c'
-                 THEN pg_get_expr(con.conbin, con.conrelid, false)
-                 WHEN con.contype = 'x'
-                 THEN pg_get_constraintdef(con.oid)
-                 ELSE NULL
-            END AS definition,
+            {definition_expr} AS definition,
             NULLIF(backing_n.nspname, '') AS backing_index_schema,
             NULLIF(backing.relname, '') AS backing_index_name
         FROM pg_constraint con
@@ -554,4 +550,14 @@ pub(super) fn load_index_attachments(
             })
         })
         .collect()
+}
+
+pub(super) fn build_constraint_definition_sql(pg_version_num: u32) -> &'static str {
+    if pg_version_num >= 180_000 {
+        "CASE WHEN con.contype = 'c'               THEN pg_get_expr(con.conbin, con.conrelid, false)               WHEN con.contype = 'x'                    OR con.conperiod                    OR (con.contype = 'f' AND con.confdelsetcols IS NOT NULL)               THEN pg_get_constraintdef(con.oid)               ELSE NULL          END"
+    } else if pg_version_num >= 150_000 {
+        "CASE WHEN con.contype = 'c'               THEN pg_get_expr(con.conbin, con.conrelid, false)               WHEN con.contype = 'x'                    OR (con.contype = 'f' AND con.confdelsetcols IS NOT NULL)               THEN pg_get_constraintdef(con.oid)               ELSE NULL          END"
+    } else {
+        "CASE WHEN con.contype = 'c'               THEN pg_get_expr(con.conbin, con.conrelid, false)               WHEN con.contype = 'x'               THEN pg_get_constraintdef(con.oid)               ELSE NULL          END"
+    }
 }

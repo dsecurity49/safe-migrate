@@ -41,6 +41,11 @@ pub(super) fn populate_cache_from_client(
     let mut cache = DbCache::new();
     let schema_values = normalized_schemas.clone();
     let provenance = load_provenance(client, schemas)?;
+    // Apply bounded transaction-local timeouts after reading server/role
+    // provenance so sync queries cannot hang behind locks or slow catalog scans.
+    client
+        .batch_execute("SET LOCAL lock_timeout = '5s'; SET LOCAL statement_timeout = '30s';")
+        .context("Failed to apply sync session timeouts")?;
     cache.pg_version_num = Some(provenance.pg_version_num);
     cache.metadata = provenance.metadata;
     cache.database_default_tablespace = provenance.database_default_tablespace;
@@ -121,7 +126,21 @@ pub(super) fn populate_cache_from_client(
 
     cache.relations =
         load_relations_and_columns(client, schemas, &schema_values, schema_filter_with_fk)?;
-    cache.capability_bits |= crate::_internal::db::cache::CAPABILITY_COLUMN_STATS;
+    // `pg_stats` silently filters out rows when the sync role lacks SELECT
+    // privilege or is blocked by RLS. Only advertise column-stats coverage when
+    // stats were actually observable or no populated tables exist.
+    let has_populated_table = cache.relations.values().any(|relation| {
+        relation.kind.is_table_like()
+            && relation.estimated_rows.is_some_and(|rows| rows > 0)
+            && !relation.columns.is_empty()
+    });
+    let has_any_column_stats = cache
+        .relations
+        .values()
+        .any(|relation| !relation.column_stats.is_empty());
+    if !has_populated_table || has_any_column_stats {
+        cache.capability_bits |= crate::_internal::db::cache::CAPABILITY_COLUMN_STATS;
+    }
     coverage.record(CatalogFamily::Relations);
 
     let (relation_decorations, relation_grants) =

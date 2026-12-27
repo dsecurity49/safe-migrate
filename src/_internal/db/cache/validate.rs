@@ -41,23 +41,23 @@ impl DbCache {
 
     /// A partition child inherits the parent's identity property but not the
     /// sequence ownership, which stays on the ancestor that owns the sequence.
-    fn identity_is_inherited_from_partition_ancestor(
-        &self,
-        relation: &RelationState,
+    fn identity_is_inherited_from_partition_ancestor<'a>(
+        &'a self,
+        relation: &'a RelationState,
         column: &str,
+        partition_parents: &HashMap<&'a ObjectId, Vec<&'a ObjectId>>,
+        identity_sequence_counts: &HashMap<(&'a ObjectId, &'a str), usize>,
     ) -> bool {
-        let mut pending: Vec<ObjectId> = self
-            .inheritances
-            .iter()
-            .filter(|inheritance| inheritance.is_partition && inheritance.child == relation.id)
-            .map(|inheritance| inheritance.parent.clone())
-            .collect();
+        let mut pending: Vec<&'a ObjectId> = partition_parents
+            .get(&relation.id)
+            .cloned()
+            .unwrap_or_default();
         let mut visited = HashSet::new();
         while let Some(parent_id) = pending.pop() {
-            if !visited.insert(parent_id.clone()) {
+            if !visited.insert(parent_id) {
                 continue;
             }
-            let Some(parent) = self.relations.get(&parent_id) else {
+            let Some(parent) = self.relations.get(parent_id) else {
                 let omitted_schema = self.metadata.schemas.as_ref().is_some_and(|schemas| {
                     !schemas.iter().any(|schema| schema == &parent_id.schema)
                 });
@@ -67,22 +67,17 @@ impl DbCache {
                 continue;
             };
             if parent.identity_columns.contains_key(column)
-                && self.sequences.values().any(|sequence| {
-                    matches!(sequence.kind, SequenceKind::Identity)
-                        && sequence.owned_by.as_ref()
-                            == Some(&(parent_id.clone(), column.to_string()))
-                })
+                && identity_sequence_counts
+                    .get(&(parent_id, column))
+                    .copied()
+                    .unwrap_or(0)
+                    > 0
             {
                 return true;
             }
-            pending.extend(
-                self.inheritances
-                    .iter()
-                    .filter(|inheritance| {
-                        inheritance.is_partition && inheritance.child == parent_id
-                    })
-                    .map(|inheritance| inheritance.parent.clone()),
-            );
+            if let Some(grandparents) = partition_parents.get(parent_id) {
+                pending.extend(grandparents.iter().copied());
+            }
         }
         false
     }
@@ -156,12 +151,13 @@ impl DbCache {
                         key, entry.name
                     ));
                 }
-                if entry.event.is_empty() || entry.function_id.name.is_empty() {
+                if entry.event.is_empty() {
                     return Err(format!(
                         "event_triggers entry '{}' has empty event or handler identity",
                         key
                     ));
                 }
+                validate_id("event trigger handler identity", &entry.function_id, true)?;
                 if !matches!(entry.enabled, 'O' | 'D' | 'R' | 'A') {
                     return Err(format!(
                         "event_triggers entry '{}' has invalid enabled mode '{}'",
@@ -205,12 +201,17 @@ impl DbCache {
                     .to_string(),
             );
         }
-        if self.schema_privileges.keys().any(String::is_empty)
-            || self.function_privileges.keys().any(|id| id.name.is_empty())
-            || self.type_privileges.keys().any(|id| id.name.is_empty())
-            || self.sequence_privileges.keys().any(|id| id.name.is_empty())
-        {
+        if self.schema_privileges.keys().any(String::is_empty) {
             return Err("non-table privileges contain an empty object key".to_string());
+        }
+        for id in self.function_privileges.keys() {
+            validate_id("function privilege key", id, true)?;
+        }
+        for id in self.type_privileges.keys() {
+            validate_id("type privilege key", id, true)?;
+        }
+        for id in self.sequence_privileges.keys() {
+            validate_id("sequence privilege key", id, true)?;
         }
         if (self.foreign_data_wrappers.is_some()
             || self.foreign_servers.is_some()
@@ -248,11 +249,8 @@ impl DbCache {
         }
         if let Some(transforms) = &self.transforms {
             for ((type_id, lang), entry) in transforms {
-                if type_id.name.is_empty()
-                    || lang.is_empty()
-                    || entry.type_id != *type_id
-                    || entry.language != *lang
-                {
+                validate_id("transform type identity", type_id, true)?;
+                if lang.is_empty() || entry.type_id != *type_id || entry.language != *lang {
                     return Err(format!(
                         "transforms entry ({}, {}) is malformed",
                         type_id, lang
@@ -302,44 +300,32 @@ impl DbCache {
         }
         if let Some(convs) = &self.conversions {
             for (id, entry) in convs {
-                if id.schema.is_empty()
-                    || id.name.is_empty()
-                    || entry.schema != id.schema
-                    || entry.name != id.name
-                {
+                validate_id("conversion identity", id, true)?;
+                if entry.schema != id.schema || entry.name != id.name {
                     return Err(format!("conversions entry '{}' is malformed", id));
                 }
             }
         }
         if let Some(parsers) = &self.ts_parsers {
             for (id, entry) in parsers {
-                if id.schema.is_empty()
-                    || id.name.is_empty()
-                    || entry.schema != id.schema
-                    || entry.name != id.name
-                {
+                validate_id("text search parser identity", id, true)?;
+                if entry.schema != id.schema || entry.name != id.name {
                     return Err(format!("ts_parsers entry '{}' is malformed", id));
                 }
             }
         }
         if let Some(tmpls) = &self.ts_templates {
             for (id, entry) in tmpls {
-                if id.schema.is_empty()
-                    || id.name.is_empty()
-                    || entry.schema != id.schema
-                    || entry.name != id.name
-                {
+                validate_id("text search template identity", id, true)?;
+                if entry.schema != id.schema || entry.name != id.name {
                     return Err(format!("ts_templates entry '{}' is malformed", id));
                 }
             }
         }
         if let Some(dicts) = &self.ts_dicts {
             for (id, entry) in dicts {
-                if id.schema.is_empty()
-                    || id.name.is_empty()
-                    || entry.name != id.name
-                    || entry.schema != id.schema
-                {
+                validate_id("text search dictionary identity", id, true)?;
+                if entry.name != id.name || entry.schema != id.schema {
                     return Err(format!("ts_dicts entry '{}' is malformed", id));
                 }
                 if let Some(tmpls) = &self.ts_templates
@@ -354,11 +340,8 @@ impl DbCache {
         }
         if let Some(cfgs) = &self.ts_configs {
             for (id, entry) in cfgs {
-                if id.schema.is_empty()
-                    || id.name.is_empty()
-                    || entry.name != id.name
-                    || entry.schema != id.schema
-                {
+                validate_id("text search configuration identity", id, true)?;
+                if entry.name != id.name || entry.schema != id.schema {
                     return Err(format!("ts_configs entry '{}' is malformed", id));
                 }
                 if let Some(parsers) = &self.ts_parsers
@@ -383,12 +366,7 @@ impl DbCache {
         }
         if let Some(view_ops) = &self.view_operator_deps {
             for (view_id, ops) in view_ops {
-                if view_id.schema.is_empty() || view_id.name.is_empty() {
-                    return Err(format!(
-                        "view_operator_deps entry '{}' is malformed",
-                        view_id
-                    ));
-                }
+                validate_id("view operator dependency view identity", view_id, true)?;
                 if let Some(operators) = &self.operators {
                     for op_key in ops {
                         if !operators.contains_key(op_key) {
@@ -409,16 +387,18 @@ impl DbCache {
                         key, entry.name
                     ));
                 }
-                if entry.handler.as_ref().is_some_and(|id| id.name.is_empty())
-                    || entry
-                        .validator
-                        .as_ref()
-                        .is_some_and(|id| id.name.is_empty())
-                {
-                    return Err(format!(
-                        "foreign_data_wrappers entry '{}' has empty handler or validator identity",
-                        key
-                    ));
+                if let Some(handler) = &entry.handler {
+                    validate_id("foreign-data wrapper handler identity", handler, true)?;
+                }
+                if let Some(validator) = &entry.validator {
+                    validate_id("foreign-data wrapper validator identity", validator, true)?;
+                }
+                if let Some(connection_handler) = &entry.connection_handler {
+                    validate_id(
+                        "foreign-data wrapper connection handler identity",
+                        connection_handler,
+                        true,
+                    )?;
                 }
             }
         }
@@ -490,7 +470,7 @@ impl DbCache {
         if self.pg_version_num.is_some_and(|version| {
             !crate::_internal::db::cache::is_supported_postgres_version(version)
         }) {
-            return Err("This cache was synchronized from an unsupported PostgreSQL version; PostgreSQL 14 through 18 is required".to_string());
+            return Err("This cache was synchronized from an unsupported PostgreSQL version; PostgreSQL 14 through 19 is required".to_string());
         }
 
         if let Some(schemas) = &self.metadata.schemas {
@@ -1615,20 +1595,39 @@ impl DbCache {
                 }
             }
         }
+        let mut identity_sequence_counts: HashMap<(&ObjectId, &str), usize> = HashMap::new();
+        for sequence in self.sequences.values() {
+            if matches!(sequence.kind, SequenceKind::Identity)
+                && let Some((table_id, column_name)) = &sequence.owned_by
+            {
+                *identity_sequence_counts
+                    .entry((table_id, column_name.as_str()))
+                    .or_insert(0) += 1;
+            }
+        }
+        let mut partition_parents: HashMap<&ObjectId, Vec<&ObjectId>> = HashMap::new();
+        for inheritance in &self.inheritances {
+            if inheritance.is_partition {
+                partition_parents
+                    .entry(&inheritance.child)
+                    .or_default()
+                    .push(&inheritance.parent);
+            }
+        }
         for relation in self.relations.values() {
             for column in relation.identity_columns.keys() {
-                let owners = self
-                    .sequences
-                    .values()
-                    .filter(|sequence| {
-                        matches!(sequence.kind, SequenceKind::Identity)
-                            && sequence.owned_by.as_ref()
-                                == Some(&(relation.id.clone(), column.clone()))
-                    })
-                    .count();
+                let owners = identity_sequence_counts
+                    .get(&(&relation.id, column.as_str()))
+                    .copied()
+                    .unwrap_or(0);
                 if owners > 1
                     || (owners == 0
-                        && !self.identity_is_inherited_from_partition_ancestor(relation, column))
+                        && !self.identity_is_inherited_from_partition_ancestor(
+                            relation,
+                            column,
+                            &partition_parents,
+                            &identity_sequence_counts,
+                        ))
                 {
                     return Err(format!(
                         "identity column '{}.{}' must have exactly one owned identity sequence",
@@ -1719,6 +1718,7 @@ impl DbCache {
             }
         }
         let mut membership_grantors = HashSet::new();
+        let mut membership_edges: HashSet<(&ObjectId, &ObjectId)> = HashSet::new();
         for provenance in &self.role_membership_grantors {
             validate_id("role membership grantee", &provenance.member, false)?;
             validate_id("role membership role", &provenance.role, false)?;
@@ -1759,14 +1759,12 @@ impl DbCache {
                     provenance.member, provenance.role, provenance.grantor
                 ));
             }
+            membership_edges.insert((&provenance.member, &provenance.role));
         }
         if self.role_membership_grantors_complete {
             for (member_id, role) in &self.roles {
                 for role_id in &role.member_of {
-                    if !membership_grantors
-                        .iter()
-                        .any(|(m, r, _)| m == member_id && r == role_id)
-                    {
+                    if !membership_edges.contains(&(member_id, role_id)) {
                         return Err(format!(
                             "complete role membership provenance is missing for '{}' -> '{}'",
                             member_id, role_id
@@ -1781,6 +1779,12 @@ impl DbCache {
     /// Validates table constraints, constraint key columns, indexes, and cluster/replica-identity indexes.
     fn validate_constraints_and_indexes(&self) -> Result<(), String> {
         let mut constraint_ids = HashSet::new();
+        let mut key_or_not_null_constraints: HashSet<(&ObjectId, &str)> = HashSet::new();
+        let index_by_table_and_id: HashMap<(&ObjectId, &ObjectId), &IndexCache> = self
+            .indexes
+            .iter()
+            .map(|index| ((&index.table_id, &index.index_id), index))
+            .collect();
         // 7. Validate table constraints, key-column sets, and indexes against their owning relations.
         for constraint in &self.constraints {
             validate_id("constraint table identity", &constraint.table_id, true)?;
@@ -1814,6 +1818,13 @@ impl DbCache {
                     constraint.table_id, constraint.name
                 ));
             }
+            if matches!(
+                constraint.kind,
+                ConstraintKind::PrimaryKey | ConstraintKind::Unique | ConstraintKind::NotNull
+            ) {
+                key_or_not_null_constraints
+                    .insert((&constraint.table_id, constraint.name.as_str()));
+            }
             if matches!(constraint.kind, ConstraintKind::Check)
                 && constraint
                     .definition
@@ -1836,9 +1847,10 @@ impl DbCache {
                     ));
                 }
                 validate_id("constraint backing index identity", backing_index, true)?;
-                let Some(index) = self.indexes.iter().find(|index| {
-                    index.index_id == *backing_index && index.table_id == constraint.table_id
-                }) else {
+                let Some(index) = index_by_table_and_id
+                    .get(&(&constraint.table_id, backing_index))
+                    .copied()
+                else {
                     return Err(format!(
                         "constraint '{}.{}' references missing or unrelated backing index '{}'",
                         constraint.table_id, constraint.name, backing_index
@@ -1886,13 +1898,8 @@ impl DbCache {
                     key.table_id, key.constraint_name
                 ));
             }
-            let valid_target_kind = self.constraints.iter().any(|constraint| {
-                constraint.table_id == key.table_id
-                    && constraint.name == key.constraint_name
-                    && (constraint.kind == ConstraintKind::PrimaryKey
-                        || constraint.kind == ConstraintKind::Unique
-                        || constraint.kind == ConstraintKind::NotNull)
-            });
+            let valid_target_kind = key_or_not_null_constraints
+                .contains(&(&key.table_id, key.constraint_name.as_str()));
             if !valid_target_kind {
                 return Err(format!(
                     "constraint key '{}.{}' has no matching primary, unique, or not-null constraint",
@@ -2009,11 +2016,7 @@ impl DbCache {
         for relation in self.relations.values() {
             if let Some(cluster_index) = &relation.cluster_index {
                 let index_id = ObjectId::new(&relation.id.schema, cluster_index);
-                if !self
-                    .indexes
-                    .iter()
-                    .any(|index| index.index_id == index_id && index.table_id == relation.id)
-                {
+                if !index_by_table_and_id.contains_key(&(&relation.id, &index_id)) {
                     return Err(format!(
                         "relation '{}' clusters on index '{}' that does not belong to it",
                         relation.id, cluster_index
@@ -2042,10 +2045,9 @@ impl DbCache {
                 ));
             }
             let index_id = ObjectId::new(&relation.id.schema, index_name);
-            let Some(index) = self
-                .indexes
-                .iter()
-                .find(|index| index.index_id == index_id && index.table_id == relation.id)
+            let Some(index) = index_by_table_and_id
+                .get(&(&relation.id, &index_id))
+                .copied()
             else {
                 return Err(format!(
                     "relation '{}' uses missing replica identity index '{}'",
@@ -2140,6 +2142,17 @@ impl DbCache {
                 }
             }
         }
+        let fk_constraints: HashSet<(&ObjectId, &str)> = self
+            .constraints
+            .iter()
+            .filter(|constraint| {
+                matches!(
+                    constraint.kind,
+                    crate::_internal::model::constraint::ConstraintKind::ForeignKey
+                )
+            })
+            .map(|constraint| (&constraint.table_id, constraint.name.as_str()))
+            .collect();
         let mut foreign_key_ids = HashSet::new();
         for foreign_key in &self.foreign_keys {
             validate_id("foreign-key source identity", &foreign_key.from_table, true)?;
@@ -2253,14 +2266,10 @@ impl DbCache {
                     foreign_key.from_table, foreign_key.constraint_name
                 ));
             }
-            if !self.constraints.iter().any(|constraint| {
-                constraint.table_id == foreign_key.from_table
-                    && constraint.name == foreign_key.constraint_name
-                    && matches!(
-                        constraint.kind,
-                        crate::_internal::model::constraint::ConstraintKind::ForeignKey
-                    )
-            }) {
+            if !fk_constraints.contains(&(
+                &foreign_key.from_table,
+                foreign_key.constraint_name.as_str(),
+            )) {
                 return Err(format!(
                     "foreign key '{}.{}' has no matching constraint",
                     foreign_key.from_table, foreign_key.constraint_name
@@ -2334,6 +2343,18 @@ impl DbCache {
 
     /// Validates constraint/generated-column/default-sequence/view/routine dependency graphs and custom casts.
     fn validate_catalog_dependency_graphs(&self) -> Result<(), String> {
+        let check_or_exclusion_constraints: HashSet<(&ObjectId, &str)> = self
+            .constraints
+            .iter()
+            .filter(|constraint| {
+                matches!(
+                    constraint.kind,
+                    crate::_internal::model::constraint::ConstraintKind::Check
+                        | crate::_internal::model::constraint::ConstraintKind::Exclusion
+                )
+            })
+            .map(|constraint| (&constraint.table_id, constraint.name.as_str()))
+            .collect();
         let mut constraint_dependency_ids = HashSet::new();
         for dependency in &self.constraint_dependencies {
             validate_id(
@@ -2362,15 +2383,9 @@ impl DbCache {
                     dependency.constraint_name, dependency.table_id
                 ));
             };
-            if !self.constraints.iter().any(|constraint| {
-                constraint.table_id == dependency.table_id
-                    && constraint.name == dependency.constraint_name
-                    && matches!(
-                        constraint.kind,
-                        crate::_internal::model::constraint::ConstraintKind::Check
-                            | crate::_internal::model::constraint::ConstraintKind::Exclusion
-                    )
-            }) {
+            if !check_or_exclusion_constraints
+                .contains(&(&dependency.table_id, dependency.constraint_name.as_str()))
+            {
                 return Err(format!(
                     "constraint dependency '{}.{}' has no matching CHECK or EXCLUDE constraint",
                     dependency.table_id, dependency.constraint_name

@@ -1092,10 +1092,9 @@ fn decode_cache(
 #[cfg(feature = "cache-io")]
 fn decode_cache_payload(
     path: &Path,
-    decrypted: Vec<u8>,
+    decrypted: Zeroizing<Vec<u8>>,
     encrypted: bool,
 ) -> Result<(InternalDbCache, u32, u32, bool), Error> {
-    let decrypted = Zeroizing::new(decrypted);
     let decoder = zstd::stream::Decoder::new(std::io::Cursor::new(decrypted)).map_err(|error| {
         Error::with_source(
             ErrorKind::Cache,
@@ -2026,8 +2025,12 @@ mod tests {
         {
             let payload = zstd::stream::encode_all(std::io::Cursor::new(raw), 1)
                 .expect("zstd encode should succeed");
-            let err = decode_cache_payload(Path::new("future_minor.cache"), payload, false)
-                .expect_err("unknown DbCacheVersioned variant should fail closed");
+            let err = decode_cache_payload(
+                Path::new("future_minor.cache"),
+                Zeroizing::new(payload),
+                false,
+            )
+            .expect_err("unknown DbCacheVersioned variant should fail closed");
             assert!(
                 err.to_string()
                     .contains("uses an unsupported cache format; run `safe-migrate sync`"),
