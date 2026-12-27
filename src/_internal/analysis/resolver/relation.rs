@@ -434,11 +434,15 @@ impl Resolver {
                 AlterTableActionFact::AlterConstraint {
                     name,
                     deferrable,
+                    initially_deferred,
                     enforced,
+                    inherit,
                 } => AlterTableActionMutation::AlterConstraint {
                     name: name.clone(),
                     deferrable: *deferrable,
+                    initially_deferred: *initially_deferred,
                     enforced: *enforced,
+                    inherit: *inherit,
                 },
                 AlterTableActionFact::RenameConstraint { old_name, new_name } => {
                     AlterTableActionMutation::RenameConstraint {
@@ -584,12 +588,15 @@ impl Resolver {
                         if_exists: *if_exists,
                     }
                 }
-                AlterTableActionFact::SetIdentityGeneration { column, generation } => {
-                    AlterTableActionMutation::SetIdentityGeneration {
-                        column: column.clone(),
-                        generation: *generation,
-                    }
-                }
+                AlterTableActionFact::SetIdentityGeneration {
+                    column,
+                    generation,
+                    sequence_options,
+                } => AlterTableActionMutation::SetIdentityGeneration {
+                    column: column.clone(),
+                    generation: *generation,
+                    sequence_options: Self::resolve_sequence_options(sequence_options, state),
+                },
                 AlterTableActionFact::ValidateConstraint { constraint_name } => {
                     AlterTableActionMutation::ValidateConstraint {
                         constraint_name: constraint_name.clone(),

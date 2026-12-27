@@ -1739,3 +1739,95 @@ fn pg17_18_copy_binary_ignore_exclude_not_enforced_without_overlaps_and_virtual_
         );
     }
 }
+
+#[test]
+fn alter_constraint_validates_deferrable_initially_deferred_and_not_null_inherit() {
+    let engine = setup_engine();
+
+    // Non-FK constraint rejects NOT DEFERRABLE / INITIALLY DEFERRED.
+    let mut s_chk = AnalysisState::new(synced_pg_cache(180_000));
+    let v_chk = engine
+        .analyze(
+            "CREATE TABLE public.t (id int, CONSTRAINT t_pos CHECK (id > 0));
+             ALTER TABLE public.t ALTER CONSTRAINT t_pos NOT DEFERRABLE INITIALLY IMMEDIATE;",
+            &mut s_chk,
+        )
+        .unwrap();
+    assert!(
+        v_chk.iter().any(|v| v.rule_id == "chain-conflict"),
+        "ALTER CONSTRAINT NOT DEFERRABLE on CHECK must fail: {v_chk:?}"
+    );
+
+    // PG 17 rejects ALTER CONSTRAINT ... NO INHERIT on NOT NULL.
+    let mut s_pg17 = AnalysisState::new(synced_pg_cache(170_000));
+    let v_pg17 = engine
+        .analyze(
+            "CREATE TABLE public.t (id int, CONSTRAINT t_id_nn NOT NULL id);
+             ALTER TABLE public.t ALTER CONSTRAINT t_id_nn NO INHERIT;",
+            &mut s_pg17,
+        )
+        .unwrap();
+    assert!(
+        v_pg17.iter().any(|v| v.rule_id == "chain-conflict"),
+        "PG 17 must reject ALTER CONSTRAINT NO INHERIT: {v_pg17:?}"
+    );
+
+    // PG 18 accepts ALTER CONSTRAINT ... NO INHERIT on NOT NULL, rejects on CHECK.
+    let mut s_pg18 = AnalysisState::new(synced_pg_cache(180_000));
+    let v_pg18_ok = engine
+        .analyze(
+            "CREATE TABLE public.t (id int, CONSTRAINT t_id_nn NOT NULL id);
+             ALTER TABLE public.t ALTER CONSTRAINT t_id_nn NO INHERIT;",
+            &mut s_pg18,
+        )
+        .unwrap();
+    assert!(
+        !v_pg18_ok.iter().any(|v| v.rule_id == "chain-conflict"),
+        "PG 18 must accept ALTER CONSTRAINT NO INHERIT on NOT NULL: {v_pg18_ok:?}"
+    );
+
+    let mut s_pg18_bad = AnalysisState::new(synced_pg_cache(180_000));
+    let v_pg18_bad = engine
+        .analyze(
+            "CREATE TABLE public.t (id int, CONSTRAINT t_pos CHECK (id > 0));
+             ALTER TABLE public.t ALTER CONSTRAINT t_pos NO INHERIT;",
+            &mut s_pg18_bad,
+        )
+        .unwrap();
+    assert!(
+        v_pg18_bad.iter().any(|v| v.rule_id == "chain-conflict"),
+        "PG 18 must reject ALTER CONSTRAINT NO INHERIT on CHECK: {v_pg18_bad:?}"
+    );
+}
+
+#[test]
+fn dml_returning_with_old_new_aliases_resolve_target_columns() {
+    let engine = setup_engine();
+    let mut state = AnalysisState::new(synced_pg_cache(180_000));
+    let ok = engine
+        .analyze(
+            "CREATE TABLE public.items (id int PRIMARY KEY, price int);
+             UPDATE public.items SET price = price + 1
+             RETURNING WITH (OLD AS prev, NEW AS curr) prev.price, curr.price;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        !ok.iter().any(|v| v.rule_id == "chain-conflict"),
+        "Valid RETURNING WITH (OLD/NEW) alias column refs should succeed: {ok:?}"
+    );
+
+    let mut state_bad = AnalysisState::new(synced_pg_cache(180_000));
+    let bad = engine
+        .analyze(
+            "CREATE TABLE public.items (id int PRIMARY KEY, price int);
+             UPDATE public.items SET price = price + 1
+             RETURNING WITH (OLD AS prev, NEW AS curr) prev.nonexistent_col;",
+            &mut state_bad,
+        )
+        .unwrap();
+    assert!(
+        bad.iter().any(|v| v.rule_id == "chain-conflict"),
+        "Missing column via RETURNING OLD alias must trigger chain-conflict: {bad:?}"
+    );
+}

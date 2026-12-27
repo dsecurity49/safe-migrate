@@ -440,3 +440,99 @@ fn pg19_concurrent_detach_does_not_add_retained_check() {
         "PG 19 concurrent detach must not add a retained CHECK constraint"
     );
 }
+
+#[test]
+fn repack_handles_comment_in_option_value_and_quoted_index_name() {
+    use crate::_internal::analysis::facts::StatementFact;
+    use crate::_internal::ast::visitor::AstVisitor;
+    use squawk_syntax::ast::SourceFile;
+
+    let parse = SourceFile::parse(
+        r#"REPACK (CONCURRENTLY /* explicit false */ false) public.items USING INDEX "ItemsIdx";"#,
+    );
+    let stmt = parse.tree().stmts().next().unwrap();
+    let Some(StatementFact::Repack {
+        concurrently,
+        using_index,
+        invalid_option,
+        ..
+    }) = AstVisitor::extract(&stmt)
+    else {
+        panic!("expected StatementFact::Repack");
+    };
+    assert!(
+        !concurrently,
+        "commented false must parse as concurrently=false"
+    );
+    assert!(invalid_option.is_none());
+    let idx = using_index.expect("using_index must be extracted");
+    assert_eq!(idx.name.resolve(), "ItemsIdx");
+    assert!(
+        idx.name.quoted,
+        "quoted index identifier must preserve quoted=true"
+    );
+
+    let bad_parse = SourceFile::parse("REPACK (CONCURRENTLY 'maybe') public.items;");
+    let bad_stmt = bad_parse.tree().stmts().next().unwrap();
+    let Some(StatementFact::Repack { invalid_option, .. }) = AstVisitor::extract(&bad_stmt) else {
+        panic!("expected StatementFact::Repack");
+    };
+    assert!(
+        invalid_option.is_some(),
+        "invalid boolean value for CONCURRENTLY must set invalid_option"
+    );
+
+    let engine = setup_engine();
+    let mut state = AnalysisState::new(synced_pg_cache(190_000));
+    let sql = r#"
+        CREATE TABLE public.items (id int PRIMARY KEY);
+        CREATE INDEX "ItemsIdx" ON public.items (id);
+        REPACK (CONCURRENTLY /* explicit false */ false) public.items USING INDEX "ItemsIdx";
+    "#;
+    let violations = engine.analyze(sql, &mut state).unwrap();
+    assert!(
+        !violations.iter().any(|v| v.rule_id == "chain-conflict"),
+        "REPACK with quoted index and commented boolean option should succeed: {violations:?}"
+    );
+}
+
+#[test]
+fn publication_all_tables_except_preserves_explicit_schema() {
+    use crate::_internal::analysis::facts::PublicationScope;
+    use crate::_internal::model::replication::PublicationOverlay;
+
+    let engine = setup_engine();
+    let mut state = AnalysisState::new(synced_pg_cache(190_000));
+    let sql = "CREATE SCHEMA audit;
+               CREATE TABLE audit.events (id int PRIMARY KEY);
+               CREATE TABLE public.events (id int PRIMARY KEY);
+               CREATE PUBLICATION pub_all FOR ALL TABLES EXCEPT (TABLE audit.events);";
+    let violations = engine.analyze(sql, &mut state).unwrap();
+    assert!(
+        !violations.iter().any(|v| v.rule_id == "chain-conflict"),
+        "CREATE PUBLICATION FOR ALL TABLES EXCEPT with explicit schema should succeed: {violations:?}"
+    );
+    let Some(PublicationOverlay::Present(pub_state)) = state.local.publications.get("pub_all")
+    else {
+        panic!("pub_all should exist");
+    };
+    let PublicationScope::AllTables { except, .. } = &pub_state.scope else {
+        panic!("expected AllTables scope, got {:?}", pub_state.scope);
+    };
+    assert!(
+        except.iter().any(|t| t == "audit.events"),
+        "except should preserve audit schema: {except:?}"
+    );
+    assert!(
+        !except.iter().any(|t| t == "public.events"),
+        "except must not conflate audit.events with public.events"
+    );
+    assert!(
+        crate::_internal::rules::replication::except_entry_matches_table(
+            "\"my.audit\".\"ev.1\"",
+            &ObjectId::new("my.audit", "ev.1"),
+            "public",
+        ),
+        "dotted quoted schema.table must match via quote-aware splitting"
+    );
+}

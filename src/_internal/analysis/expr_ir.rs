@@ -34,6 +34,39 @@ pub(crate) enum ExprIr {
 }
 
 impl ExprIr {
+    /// Splits an optionally schema-qualified identifier while respecting double quotes and `""` escapes.
+    pub(crate) fn split_qualified_ident(raw: &str) -> (Option<(String, bool)>, (String, bool)) {
+        let trimmed = raw.trim();
+        let mut in_quotes = false;
+        let mut dot_pos = None;
+        let bytes = trimmed.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] == b'"' {
+                if in_quotes && i + 1 < bytes.len() && bytes[i + 1] == b'"' {
+                    i += 2;
+                    continue;
+                }
+                in_quotes = !in_quotes;
+            } else if bytes[i] == b'.' && !in_quotes {
+                dot_pos = Some(i);
+            }
+            i += 1;
+        }
+        let unquote = |part: &str| -> (String, bool) {
+            let t = part.trim();
+            if let Some(inner) = t.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
+                (inner.replace("\"\"", "\""), true)
+            } else {
+                (t.to_string(), false)
+            }
+        };
+        match dot_pos {
+            Some(pos) => (Some(unquote(&trimmed[..pos])), unquote(&trimmed[pos + 1..])),
+            None => (None, unquote(trimmed)),
+        }
+    }
+
     /// Extracts routine references from all `FunctionCall` nodes in this expression.
     pub(crate) fn extract_routine_refs(
         &self,
@@ -45,30 +78,22 @@ impl ExprIr {
             match expr {
                 ExprIr::FunctionCall { name, args } => {
                     let trimmed = name.trim();
-                    if !trimmed.is_empty() {
-                        let qname = if let Some((schema, bare)) = trimmed.split_once('.') {
-                            crate::_internal::ast::identifiers::QualifiedName {
-                                schema: Some(crate::_internal::ast::identifiers::Ident::new(
-                                    schema.trim_matches('"'),
-                                    schema.starts_with('"'),
-                                )),
-                                name: crate::_internal::ast::identifiers::Ident::new(
-                                    bare.trim_matches('"'),
-                                    bare.starts_with('"'),
-                                ),
-                            }
-                        } else {
-                            crate::_internal::ast::identifiers::QualifiedName {
-                                schema: None,
-                                name: crate::_internal::ast::identifiers::Ident::new(
-                                    trimmed.trim_matches('"'),
-                                    trimmed.starts_with('"'),
-                                ),
-                            }
+                    let is_synthetic = trimmed.starts_with('<') && trimmed.ends_with('>');
+                    if !trimmed.is_empty() && !is_synthetic {
+                        let (schema_part, (bare_text, bare_quoted)) =
+                            ExprIr::split_qualified_ident(trimmed);
+                        let qname = crate::_internal::ast::identifiers::QualifiedName {
+                            schema: schema_part
+                                .map(|(s, q)| crate::_internal::ast::identifiers::Ident::new(s, q)),
+                            name: crate::_internal::ast::identifiers::Ident::new(
+                                bare_text,
+                                bare_quoted,
+                            ),
                         };
                         out.push(crate::_internal::analysis::facts::RoutineReferenceFact {
                             name: qname,
                             argument_types: args.is_empty().then(Vec::new),
+                            arg_count: Some(args.len()),
                             aggregate_only_clause: None,
                         });
                     }
@@ -108,8 +133,18 @@ impl ExprIr {
         let bare = bare_name.to_ascii_lowercase();
         match self {
             ExprIr::FunctionCall { name, args } => {
-                let low = name.to_ascii_lowercase();
-                if (low == bare || low == qual)
+                let (schema_part, (bare_part, _)) = Self::split_qualified_ident(name);
+                let matches_name = match schema_part {
+                    Some((s, _)) => {
+                        format!(
+                            "{}.{}",
+                            s.to_ascii_lowercase(),
+                            bare_part.to_ascii_lowercase()
+                        ) == qual
+                    }
+                    None => bare_part.to_ascii_lowercase() == bare,
+                };
+                if matches_name
                     && arity_range.is_none_or(|(min_a, max_a)| {
                         args.len() >= min_a && max_a.is_none_or(|m| args.len() <= m)
                     })
@@ -146,15 +181,35 @@ impl ExprIr {
                 ExprIr::ColumnRef(column) => {
                     columns.insert(column.clone());
                 }
-                ExprIr::FunctionCall { name, args } if name == "<field>" => {
-                    if let [ExprIr::ColumnRef(tbl), ExprIr::Literal(col)] = args.as_slice()
-                        && table_name.is_none_or(|t| t == tbl)
-                    {
-                        columns.insert(col.clone());
-                    } else if let Some(first) = args.first() {
-                        collect_known(first, table_name, columns);
+                ExprIr::FunctionCall { name, args } if name == "<field>" => match args.as_slice() {
+                    [ExprIr::ColumnRef(tbl), ExprIr::Literal(col)] => {
+                        if table_name.is_none_or(|t| t == tbl) {
+                            columns.insert(col.clone());
+                        }
                     }
-                }
+                    [
+                        ExprIr::FunctionCall {
+                            name: inner_name,
+                            args: inner_args,
+                        },
+                        ExprIr::Literal(col),
+                    ] if inner_name == "<field>" => {
+                        if let [ExprIr::ColumnRef(_schema), ExprIr::Literal(tbl)] =
+                            inner_args.as_slice()
+                        {
+                            if table_name.is_none_or(|t| t == tbl) {
+                                columns.insert(col.clone());
+                            }
+                        } else if let Some(first) = args.first() {
+                            collect_known(first, table_name, columns);
+                        }
+                    }
+                    _ => {
+                        if let Some(first) = args.first() {
+                            collect_known(first, table_name, columns);
+                        }
+                    }
+                },
                 ExprIr::FunctionCall { args, .. } => {
                     for argument in args {
                         collect_known(argument, table_name, columns);
@@ -255,6 +310,7 @@ impl ExprIr {
             "<prefix>",
             "<rhs>",
             "<slice>",
+            "<tuple>",
             "<type>",
         ];
         let is_sentinel = |value: &str| {
@@ -336,7 +392,19 @@ impl ExprIr {
     }
 
     /// Renames every occurrence of column `from` to `to` in place, returning `true` if any node changed.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn rename_column(&mut self, from: &str, to: &str) -> bool {
+        self.rename_column_for_table(None, from, to)
+    }
+
+    /// Renames column `from` to `to` in place, restricting qualified `<field>` rewrites to `table`
+    /// when a target table qualifier is provided.
+    pub(crate) fn rename_column_for_table(
+        &mut self,
+        table: Option<&str>,
+        from: &str,
+        to: &str,
+    ) -> bool {
         match self {
             Self::ColumnRef(name) => {
                 if name == from {
@@ -347,7 +415,20 @@ impl ExprIr {
                 }
             }
             Self::FunctionCall { name, args } if name == "<field>" && args.len() == 2 => {
-                if let Self::Literal(field_name) = &mut args[1]
+                let qualifier_matches = match &args[0] {
+                    Self::ColumnRef(tbl) => table.is_none_or(|t| t == tbl),
+                    Self::FunctionCall {
+                        name: inner_name,
+                        args: inner_args,
+                    } if inner_name == "<field>" => matches!(
+                        inner_args.as_slice(),
+                        [Self::ColumnRef(_schema), Self::Literal(tbl)]
+                            if table.is_none_or(|t| t == tbl)
+                    ),
+                    _ => false,
+                };
+                if qualifier_matches
+                    && let Self::Literal(field_name) = &mut args[1]
                     && field_name == from
                 {
                     *field_name = to.to_string();
@@ -357,21 +438,23 @@ impl ExprIr {
                 }
             }
             Self::FunctionCall { name, args } if name == "<composite_field>" && args.len() == 2 => {
-                args[0].rename_column(from, to)
+                args[0].rename_column_for_table(table, from, to)
             }
             Self::FunctionCall { args, .. } => {
                 let mut changed = false;
                 for arg in args {
-                    changed |= arg.rename_column(from, to);
+                    changed |= arg.rename_column_for_table(table, from, to);
                 }
                 changed
             }
             Self::BinaryOp { left, right, .. } => {
-                let l = left.rename_column(from, to);
-                let r = right.rename_column(from, to);
+                let l = left.rename_column_for_table(table, from, to);
+                let r = right.rename_column_for_table(table, from, to);
                 l || r
             }
-            Self::Cast { expr, .. } | Self::UnaryOp { expr, .. } => expr.rename_column(from, to),
+            Self::Cast { expr, .. } | Self::UnaryOp { expr, .. } => {
+                expr.rename_column_for_table(table, from, to)
+            }
             Self::Literal(_) | Self::Sentinel(_) | Self::Omitted => false,
         }
     }
@@ -405,8 +488,19 @@ impl ExprIr {
                     "pg_sleep",
                     "pg_sleep_for",
                     "pg_sleep_until",
+                    "pg_current_xact_id",
                     "pg_try_advisory_lock",
+                    "pg_try_advisory_lock_shared",
                     "pg_advisory_lock",
+                    "pg_advisory_lock_shared",
+                    "pg_advisory_xact_lock",
+                    "pg_advisory_xact_lock_shared",
+                    "pg_try_advisory_xact_lock",
+                    "pg_try_advisory_xact_lock_shared",
+                    "pg_advisory_unlock",
+                    "pg_advisory_unlock_shared",
+                    "pg_advisory_unlock_all",
+                    "gen_random_bytes",
                     "drandom",
                     "normal_rand",
                     "nextval",
@@ -493,11 +587,12 @@ impl ExprIr {
                             | "inet_server_addr"
                             | "inet_server_port"
                             | "version"
+                            | "pg_current_xact_id_if_assigned"
                             | "to_char"
                             | "to_date"
-                            | "to_timestamp"
                             | "to_number"
-                    ) || (unquoted_bare.eq_ignore_ascii_case("age") && args.len() == 1));
+                    ) || (unquoted_bare.eq_ignore_ascii_case("age") && args.len() == 1)
+                        || (unquoted_bare.eq_ignore_ascii_case("to_timestamp") && args.len() != 1));
                 (is_sql_value_fn || is_pg_catalog_stable)
                     || args.iter().any(Self::calls_non_immutable_builtin)
             }
@@ -526,5 +621,100 @@ mod field_rename_tests {
                 ],
             }
         );
+    }
+
+    #[test]
+    fn extract_routine_refs_handles_quoted_dots_and_skips_sentinels() {
+        let expr = ExprIr::FunctionCall {
+            name: "<tuple>".into(),
+            args: vec![
+                ExprIr::FunctionCall {
+                    name: "\"my.schema\".\"my.fn\"".into(),
+                    args: vec![ExprIr::Literal("1".into())],
+                },
+                ExprIr::FunctionCall {
+                    name: "\"weird\"\"fn\"".into(),
+                    args: vec![],
+                },
+            ],
+        };
+        assert!(expr.contains_opaque());
+        let refs = expr.extract_routine_refs();
+        assert_eq!(refs.len(), 2);
+        assert_eq!(
+            refs[0].name.schema.as_ref().map(|i| i.text.as_str()),
+            Some("my.schema")
+        );
+        assert_eq!(refs[0].name.name.text.as_str(), "my.fn");
+        assert_eq!(refs[1].name.schema, None);
+        assert_eq!(refs[1].name.name.text.as_str(), "weird\"fn");
+        assert!(expr.calls_function_with_arity("my.schema", "my.fn", Some((1, Some(1))),));
+    }
+
+    #[test]
+    fn known_referenced_columns_extracts_three_part_field_and_respects_table_qualifier() {
+        let mut expr = ExprIr::FunctionCall {
+            name: "<field>".into(),
+            args: vec![
+                ExprIr::FunctionCall {
+                    name: "<field>".into(),
+                    args: vec![
+                        ExprIr::ColumnRef("public".into()),
+                        ExprIr::Literal("orders".into()),
+                    ],
+                },
+                ExprIr::Literal("amount".into()),
+            ],
+        };
+        assert_eq!(
+            expr.known_referenced_columns_for_table(Some("orders")),
+            std::collections::BTreeSet::from(["amount".to_string()])
+        );
+        assert!(
+            expr.known_referenced_columns_for_table(Some("users"))
+                .is_empty()
+        );
+
+        // Table-qualified rename skips mismatched table and renames matching table.
+        assert!(!expr.rename_column_for_table(Some("users"), "amount", "total"));
+        assert!(expr.rename_column_for_table(Some("orders"), "amount", "total"));
+        assert_eq!(
+            expr.known_referenced_columns_for_table(Some("orders")),
+            std::collections::BTreeSet::from(["total".to_string()])
+        );
+    }
+
+    #[test]
+    fn builtin_volatility_distinguishes_to_timestamp_arity_and_pg_xact_ids() {
+        let one_arg_ts = ExprIr::FunctionCall {
+            name: "to_timestamp".into(),
+            args: vec![ExprIr::Literal("1700000000".into())],
+        };
+        assert!(!one_arg_ts.calls_non_immutable_builtin());
+
+        let two_arg_ts = ExprIr::FunctionCall {
+            name: "to_timestamp".into(),
+            args: vec![
+                ExprIr::Literal("2026-01-01".into()),
+                ExprIr::Literal("YYYY-MM-DD".into()),
+            ],
+        };
+        assert!(two_arg_ts.calls_non_immutable_builtin());
+
+        for name in [
+            "pg_current_xact_id",
+            "pg_current_xact_id_if_assigned",
+            "pg_advisory_xact_lock",
+            "gen_random_bytes",
+        ] {
+            let call = ExprIr::FunctionCall {
+                name: name.into(),
+                args: vec![],
+            };
+            assert!(
+                call.calls_non_immutable_builtin(),
+                "{name} must be non-immutable"
+            );
+        }
     }
 }

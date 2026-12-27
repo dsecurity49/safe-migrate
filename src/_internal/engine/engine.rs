@@ -376,7 +376,8 @@ impl SafeMigrateEngine {
             findings,
             state.confidence().clone(),
             state.evidence().to_vec(),
-        ))
+        )
+        .with_file_order(files.iter().map(|(f, _)| f.clone()).collect()))
     }
 
     /// Returns `true` when `stmt` cannot run inside a PostgreSQL transaction block,

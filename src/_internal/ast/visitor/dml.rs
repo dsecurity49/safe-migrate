@@ -845,6 +845,46 @@ impl AstVisitor {
                 if !relations.contains(&rel_fact) {
                     relations.push(rel_fact);
                 }
+            } else if matches!(field.base(), Some(ast::Expr::NameRef(_)))
+                && let Some(ret_clause) = field
+                    .syntax()
+                    .ancestors()
+                    .find_map(ast::ReturningClause::cast)
+            {
+                let mut old_alias = "old".to_string();
+                let mut new_alias = "new".to_string();
+                if let Some(opt_list) = ret_clause.returning_option_list() {
+                    for opt in opt_list.returning_options() {
+                        match opt {
+                            ast::ReturningOption::ReturningOld(ro) => {
+                                if let Some(tok) = ro.name().and_then(|n| n.syntax().first_token())
+                                {
+                                    old_alias = Self::resolve_identifier_token(tok.text());
+                                }
+                            }
+                            ast::ReturningOption::ReturningNew(rn) => {
+                                if let Some(tok) = rn.name().and_then(|n| n.syntax().first_token())
+                                {
+                                    new_alias = Self::resolve_identifier_token(tok.text());
+                                }
+                            }
+                        }
+                    }
+                }
+                if (qualifier == old_alias || qualifier == new_alias)
+                    && let Some(col_name) = field
+                        .field()
+                        .and_then(|f| f.syntax().first_token())
+                        .map(|t| Self::resolve_identifier_token(t.text()))
+                {
+                    let rel_fact = RoutineRelationReferenceFact {
+                        relation: rel_qname.clone(),
+                        column: Some(col_name),
+                    };
+                    if !relations.contains(&rel_fact) {
+                        relations.push(rel_fact);
+                    }
+                }
             }
         }
         if !scope.bindings.is_empty() {

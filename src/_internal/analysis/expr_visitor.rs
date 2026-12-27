@@ -92,14 +92,26 @@ impl ExprVisitor {
             if let Some(parent) = name.syntax().parent()
                 && let Some(field) = FieldExpr::cast(parent)
             {
-                let qualified_table = field.base().is_some_and(|base| {
-                    matches!(
-                        base,
-                        Expr::NameRef(base)
-                            if crate::_internal::ast::visitor::AstVisitor::resolve_name_ref(&base)
-                                == table
-                    )
-                });
+                let is_outer_field_base = field
+                    .syntax()
+                    .parent()
+                    .and_then(FieldExpr::cast)
+                    .is_some_and(|outer| {
+                        outer.base().is_some_and(|b| b.syntax() == field.syntax())
+                    });
+                if is_outer_field_base {
+                    // `name` is the schema or table segment inside `schema.table.col`.
+                    continue;
+                }
+                let qualified_table = match field.base() {
+                    Some(Expr::NameRef(base)) => {
+                        crate::_internal::ast::visitor::AstVisitor::resolve_name_ref(&base) == table
+                    }
+                    Some(Expr::FieldExpr(inner)) => inner.field().is_some_and(|tbl| {
+                        crate::_internal::ast::visitor::AstVisitor::resolve_name_ref(&tbl) == table
+                    }),
+                    _ => false,
+                };
                 let is_field = field
                     .field()
                     .is_some_and(|field| field.syntax() == name.syntax());
@@ -332,19 +344,18 @@ impl ExprVisitor {
             })
             .unwrap_or_else(|| "<fn>".into());
 
-        let has_named_arg = ce
-            .arg_list()
-            .is_some_and(|al| al.args().any(|arg| arg.expr().is_none()));
-        if has_named_arg {
-            return ExprIr::Sentinel("<named_arg>".into());
-        }
-
         let args = ce
             .arg_list()
             .map(|al| {
                 al.args()
-                    .filter_map(|arg| arg.expr())
-                    .map(Self::convert)
+                    .map(|arg| match arg.func_arg_expr() {
+                        Some(squawk_syntax::ast::FuncArgExpr::Expr(e)) => Self::convert(e),
+                        Some(squawk_syntax::ast::FuncArgExpr::NamedArg(na)) => na
+                            .expr()
+                            .map(Self::convert)
+                            .unwrap_or_else(|| ExprIr::Sentinel("<named_arg>".into())),
+                        None => ExprIr::Sentinel("<named_arg>".into()),
+                    })
                     .collect()
             })
             .unwrap_or_default();
@@ -364,44 +375,50 @@ impl ExprVisitor {
             .unwrap_or(ExprIr::Sentinel("<rhs>".into()));
 
         use squawk_syntax::ast::BinOp;
+        let norm_kw = |raw: &str| -> String {
+            raw.split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .to_ascii_uppercase()
+        };
         let op = be
             .op()
             .map(|o| match o {
-                BinOp::And(t) => t.text().to_string(),
+                BinOp::And(t) => t.text().to_ascii_uppercase(),
                 BinOp::Caret(t) => t.text().to_string(),
                 BinOp::ColonEq(t) => t.text().to_string(),
                 BinOp::Eq(t) => t.text().to_string(),
                 BinOp::FatArrow(t) => t.text().to_string(),
                 BinOp::Gteq(t) => t.text().to_string(),
-                BinOp::Ilike(t) => t.text().to_string(),
-                BinOp::In(t) => t.text().to_string(),
-                BinOp::Is(t) => t.text().to_string(),
+                BinOp::Ilike(t) => t.text().to_ascii_uppercase(),
+                BinOp::In(t) => t.text().to_ascii_uppercase(),
+                BinOp::Is(t) => t.text().to_ascii_uppercase(),
                 BinOp::LAngle(t) => t.text().to_string(),
-                BinOp::Like(t) => t.text().to_string(),
+                BinOp::Like(t) => t.text().to_ascii_uppercase(),
                 BinOp::Lteq(t) => t.text().to_string(),
                 BinOp::Minus(t) => t.text().to_string(),
                 BinOp::Neq(t) => t.text().to_string(),
                 BinOp::Neqb(t) => t.text().to_string(),
-                BinOp::Or(t) => t.text().to_string(),
-                BinOp::Overlaps(t) => t.text().to_string(),
+                BinOp::Or(t) => t.text().to_ascii_uppercase(),
+                BinOp::Overlaps(t) => t.text().to_ascii_uppercase(),
                 BinOp::Percent(t) => t.text().to_string(),
                 BinOp::Plus(t) => t.text().to_string(),
                 BinOp::RAngle(t) => t.text().to_string(),
                 BinOp::Slash(t) => t.text().to_string(),
                 BinOp::Star(t) => t.text().to_string(),
-                BinOp::AtTimeZone(n) => n.syntax().text().to_string(),
+                BinOp::AtTimeZone(n) => norm_kw(&n.syntax().text().to_string()),
                 BinOp::ColonColon(n) => n.syntax().text().to_string(),
                 BinOp::CustomOp(n) => n.operator_text().into_owned(),
-                BinOp::IsDistinctFrom(n) => n.syntax().text().to_string(),
-                BinOp::IsNot(n) => n.syntax().text().to_string(),
-                BinOp::IsNotDistinctFrom(n) => n.syntax().text().to_string(),
-                BinOp::NotIlike(n) => n.syntax().text().to_string(),
-                BinOp::NotIn(n) => n.syntax().text().to_string(),
-                BinOp::NotLike(n) => n.syntax().text().to_string(),
-                BinOp::NotSimilarTo(n) => n.syntax().text().to_string(),
+                BinOp::IsDistinctFrom(n) => norm_kw(&n.syntax().text().to_string()),
+                BinOp::IsNot(n) => norm_kw(&n.syntax().text().to_string()),
+                BinOp::IsNotDistinctFrom(n) => norm_kw(&n.syntax().text().to_string()),
+                BinOp::NotIlike(n) => norm_kw(&n.syntax().text().to_string()),
+                BinOp::NotIn(n) => norm_kw(&n.syntax().text().to_string()),
+                BinOp::NotLike(n) => norm_kw(&n.syntax().text().to_string()),
+                BinOp::NotSimilarTo(n) => norm_kw(&n.syntax().text().to_string()),
                 BinOp::OperatorCall(n) => n.syntax().text().to_string(),
-                BinOp::SimilarTo(n) => n.syntax().text().to_string(),
-                BinOp::Escape(t) => t.text().to_string(),
+                BinOp::SimilarTo(n) => norm_kw(&n.syntax().text().to_string()),
+                BinOp::Escape(t) => t.text().to_ascii_uppercase(),
             })
             .unwrap_or_else(|| "<op>".into());
 

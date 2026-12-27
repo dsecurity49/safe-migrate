@@ -148,6 +148,7 @@ pub(crate) struct CompositeFieldFact {
 pub(crate) struct RoutineReferenceFact {
     pub name: QualifiedName,
     pub argument_types: Option<Vec<String>>,
+    pub arg_count: Option<usize>,
     pub aggregate_only_clause: Option<AggregateOnlyClauseFact>,
 }
 
@@ -1368,8 +1369,10 @@ pub(crate) enum AlterTableActionFact {
     },
     AlterConstraint {
         name: Option<String>,
-        deferrable: bool,
+        deferrable: Option<bool>,
+        initially_deferred: Option<bool>,
         enforced: Option<bool>,
+        inherit: Option<bool>,
     },
     RenameConstraint {
         old_name: String,
@@ -1450,6 +1453,7 @@ pub(crate) enum AlterTableActionFact {
     SetIdentityGeneration {
         column: String,
         generation: Option<ColumnGeneration>,
+        sequence_options: Vec<SequenceOptionFact>,
     },
     SetExpression {
         column: String,

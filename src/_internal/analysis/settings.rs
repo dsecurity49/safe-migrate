@@ -48,6 +48,7 @@ pub(crate) fn parse_guc_boolean(raw: &str) -> Option<bool> {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) enum GucEnumCheck {
     Valid,
     Invalid,
@@ -57,7 +58,17 @@ pub(crate) enum GucEnumCheck {
 /// Validates an enum-valued GUC setting attached to a function or procedure (`SET key = value`),
 /// including `DateStyle` comma lists and POSIX/IANA `TimeZone` specifications.
 pub(crate) fn validate_routine_enum_guc(key: &str, raw: &str) -> GucEnumCheck {
-    let raw_val = raw.trim().trim_matches('\'').trim_matches('"').trim();
+    let trimmed_raw = raw.trim();
+    let raw_val = trimmed_raw
+        .strip_prefix('\'')
+        .and_then(|s| s.strip_suffix('\''))
+        .or_else(|| {
+            trimmed_raw
+                .strip_prefix('"')
+                .and_then(|s| s.strip_suffix('"'))
+        })
+        .unwrap_or(trimmed_raw)
+        .trim();
     let lower_val = raw_val.to_ascii_lowercase();
     let ok = match key {
         "default_transaction_isolation" => matches!(
@@ -190,8 +201,13 @@ pub(crate) fn validate_routine_enum_guc(key: &str, raw: &str) -> GucEnumCheck {
                 if h > 167 {
                     return false;
                 }
+                let mut extra_parts = 0usize;
                 for part in parts {
-                    if part.len() != 2 || !part.parse::<u32>().is_ok_and(|m| m < 60) {
+                    extra_parts += 1;
+                    if extra_parts > 2
+                        || part.len() != 2
+                        || !part.parse::<u32>().is_ok_and(|m| m < 60)
+                    {
                         return false;
                     }
                 }
@@ -585,5 +601,25 @@ mod tests {
         assert!(parse_timeout_ms("09ms").is_err());
         assert!(parse_timeout_ms("08.0ms").is_err());
         assert!(parse_timeout_ms("2147483648ms").is_err());
+    }
+
+    #[test]
+    fn validate_routine_enum_guc_strips_matched_quotes_and_caps_iso_offset_parts() {
+        assert_eq!(
+            validate_routine_enum_guc("timezone", "'UTC'"),
+            GucEnumCheck::Valid
+        );
+        assert_eq!(
+            validate_routine_enum_guc("timezone", "'+05:30:00'"),
+            GucEnumCheck::Valid
+        );
+        assert_eq!(
+            validate_routine_enum_guc("timezone", "'+05:30:00:00'"),
+            GucEnumCheck::Invalid
+        );
+        assert_eq!(
+            validate_routine_enum_guc("default_transaction_isolation", "'read committed\""),
+            GucEnumCheck::Invalid
+        );
     }
 }

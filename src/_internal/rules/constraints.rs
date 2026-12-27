@@ -1674,7 +1674,7 @@ impl Rule for BanDeferrableFkRule {
                     is_deferrable: true,
                     ..
                 } | AlterTableActionMutation::AlterConstraint {
-                    deferrable: true,
+                    deferrable: Some(true),
                     ..
                 }
             ),
@@ -1727,7 +1727,7 @@ impl Rule for BanDeferrableFkRule {
                 }],
                 AlterTableActionMutation::AlterConstraint {
                     name,
-                    deferrable: true,
+                    deferrable: Some(true),
                     ..
                 } => vec![Violation {
                     source_range: None,

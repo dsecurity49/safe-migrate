@@ -95,14 +95,39 @@ impl AstVisitor {
                 continue;
             }
             if let Some(ac) = AlterConstraint::cast(action.syntax().clone()) {
-                let deferrable = ac.constraint_options().any(|option| {
-                    matches!(option, ast::ConstraintOption::DeferrableConstraintOption(_))
-                });
-                let enforced = ac.constraint_options().find_map(|option| match option {
-                    ast::ConstraintOption::Enforced(_) => Some(true),
-                    ast::ConstraintOption::NotEnforced(_) => Some(false),
-                    _ => None,
-                });
+                let mut deferrable = None;
+                let mut initially_deferred = None;
+                let mut enforced = None;
+                let mut inherit = None;
+                for option in ac.constraint_options() {
+                    match option {
+                        ast::ConstraintOption::DeferrableConstraintOption(_) => {
+                            deferrable = Some(true);
+                        }
+                        ast::ConstraintOption::NotDeferrableConstraintOption(_) => {
+                            deferrable = Some(false);
+                        }
+                        ast::ConstraintOption::InitiallyDeferredConstraintOption(_) => {
+                            initially_deferred = Some(true);
+                        }
+                        ast::ConstraintOption::InitiallyImmediateConstraintOption(_) => {
+                            initially_deferred = Some(false);
+                        }
+                        ast::ConstraintOption::Enforced(_) => {
+                            enforced = Some(true);
+                        }
+                        ast::ConstraintOption::NotEnforced(_) => {
+                            enforced = Some(false);
+                        }
+                        ast::ConstraintOption::Inherit(_) => {
+                            inherit = Some(true);
+                        }
+                        ast::ConstraintOption::NoInherit(_) => {
+                            inherit = Some(false);
+                        }
+                        _ => {}
+                    }
+                }
                 let name = ac
                     .constraint_name_ref()
                     .and_then(|name| name.path_ref())
@@ -111,7 +136,9 @@ impl AstVisitor {
                 actions.push(AlterTableActionFact::AlterConstraint {
                     name,
                     deferrable,
+                    initially_deferred,
                     enforced,
+                    inherit,
                 });
                 continue;
             }
@@ -1078,31 +1105,70 @@ impl AstVisitor {
                 Some(AlterTableActionFact::SetIdentityGeneration {
                     column: col_name,
                     generation: Some(generation),
+                    sequence_options: Vec::new(),
                 })
             }
             AlterColumnOption::SetGeneratedOptions(opts) => {
                 let mut generation = None;
+                let mut sequence_options = Vec::new();
                 for item in opts.set_generated_options() {
-                    if let ast::SetGeneratedOption::SetGenerated(set_generated) = item {
-                        generation = Some(match set_generated.generated_when()? {
-                            ast::GeneratedWhen::GeneratedAlways(_) => {
-                                crate::_internal::analysis::facts::ColumnGeneration::IdentityAlways
+                    match item {
+                        ast::SetGeneratedOption::SetGenerated(set_generated) => {
+                            generation = Some(match set_generated.generated_when()? {
+                                ast::GeneratedWhen::GeneratedAlways(_) => {
+                                    crate::_internal::analysis::facts::ColumnGeneration::IdentityAlways
+                                }
+                                ast::GeneratedWhen::GeneratedByDefault(_) => {
+                                    crate::_internal::analysis::facts::ColumnGeneration::IdentityByDefault
+                                }
+                            });
+                        }
+                        ast::SetGeneratedOption::Restart(restart) => {
+                            let val = match restart.expr() {
+                                Some(expr) => Some(Self::resolve_i64_expr(&expr)?),
+                                None => None,
+                            };
+                            sequence_options.push(
+                                crate::_internal::analysis::facts::SequenceOptionFact::Restart(val),
+                            );
+                        }
+                        ast::SetGeneratedOption::SetSequenceOption(seq_opt) => {
+                            if let Some(opt) = seq_opt
+                                .sequence_option()
+                                .and_then(Self::extract_alter_sequence_option)
+                            {
+                                sequence_options.push(opt);
                             }
-                            ast::GeneratedWhen::GeneratedByDefault(_) => {
-                                crate::_internal::analysis::facts::ColumnGeneration::IdentityByDefault
-                            }
-                        });
+                        }
                     }
                 }
                 Some(AlterTableActionFact::SetIdentityGeneration {
                     column: col_name,
                     generation,
+                    sequence_options,
                 })
             }
-            AlterColumnOption::Restart(_) | AlterColumnOption::SetSequenceOption(_) => {
+            AlterColumnOption::Restart(restart) => {
+                let val = match restart.expr() {
+                    Some(expr) => Some(Self::resolve_i64_expr(&expr)?),
+                    None => None,
+                };
                 Some(AlterTableActionFact::SetIdentityGeneration {
                     column: col_name,
                     generation: None,
+                    sequence_options: vec![
+                        crate::_internal::analysis::facts::SequenceOptionFact::Restart(val),
+                    ],
+                })
+            }
+            AlterColumnOption::SetSequenceOption(seq_opt) => {
+                let opt = seq_opt
+                    .sequence_option()
+                    .and_then(Self::extract_alter_sequence_option)?;
+                Some(AlterTableActionFact::SetIdentityGeneration {
+                    column: col_name,
+                    generation: None,
+                    sequence_options: vec![opt],
                 })
             }
             AlterColumnOption::SetExpression(se) => Some(AlterTableActionFact::SetExpression {

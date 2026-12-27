@@ -797,10 +797,15 @@ impl AnalysisState {
             if !publishes_op {
                 continue;
             }
+            let current_schema = self.creation_schema().unwrap_or("public");
             let covers_table = match &pub_state.scope {
-                PublicationScope::AllTables { except } => !except
-                    .iter()
-                    .any(|e| e == &table_id.name || e == &table_id.to_string()),
+                PublicationScope::AllTables { except } => !except.iter().any(|e| {
+                    crate::_internal::rules::replication::except_entry_matches_table(
+                        e,
+                        table_id,
+                        current_schema,
+                    )
+                }),
                 PublicationScope::Explicit(objects) => objects.iter().any(|obj| match obj {
                     PublicationObjectFact::Table { name, .. } => {
                         &self.resolve_relation_id(name) == table_id

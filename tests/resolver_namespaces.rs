@@ -495,4 +495,130 @@ mod resolver_namespace_tests {
 
         assert!(state.relation_is_present(&object_id("myschema", "mytable")));
     }
+
+    #[test]
+    fn view_qualified_field_projection_and_same_name_table_column_updatability() {
+        let engine = setup_engine();
+        let mut state = setup_state();
+        let v = engine
+            .analyze(
+                "CREATE TABLE public.t (t int, name text);
+                 CREATE VIEW public.v AS SELECT t.t, public.t.name FROM public.t;
+                 INSERT INTO public.v (t, name) VALUES (1, 'a');",
+                &mut state,
+            )
+            .unwrap();
+        assert!(
+            !v.iter().any(|x| x.rule_id == "chain-conflict"),
+            "View with qualified FieldExpr projections and t.t column must be updatable: {v:?}"
+        );
+        // Composite field accesses like (comp).f or t.comp.f must not be treated as updatable base columns.
+        let v_comp = engine
+            .analyze(
+                "CREATE VIEW public.v_comp AS SELECT (name).f AS f, t.name.f AS f2 FROM public.t;
+                 INSERT INTO public.v_comp (f) VALUES ('a');",
+                &mut state,
+            )
+            .unwrap();
+        assert!(
+            v_comp.iter().any(|x| x.rule_id == "chain-conflict"),
+            "Composite field accesses must not make a view auto-updatable: {v_comp:?}"
+        );
+    }
+
+    #[test]
+    fn alter_column_identity_restart_and_sequence_options_update_owned_sequence() {
+        let engine = setup_engine();
+        let mut state = setup_state();
+        let v = engine
+            .analyze(
+                "CREATE TABLE public.seq_tbl (id int GENERATED ALWAYS AS IDENTITY);
+                 ALTER TABLE public.seq_tbl
+                     ALTER COLUMN id SET INCREMENT BY 5,
+                     ALTER COLUMN id RESTART WITH 100;",
+                &mut state,
+            )
+            .unwrap();
+        assert!(
+            !v.iter().any(|x| x.rule_id == "chain-conflict"),
+            "ALTER COLUMN identity sequence options should succeed: {v:?}"
+        );
+        let Some(crate::_internal::model::sequence::SequenceOverlay::Present(seq)) = state
+            .local
+            .sequences
+            .get(&object_id("public", "seq_tbl_id_seq"))
+        else {
+            panic!("owned identity sequence should exist");
+        };
+        assert_eq!(seq.parameters.increment, 5);
+        assert_eq!(seq.runtime.last_value, Some(100));
+        assert_eq!(seq.runtime.is_called, Some(false));
+    }
+
+    #[test]
+    fn routine_search_path_from_current_and_view_single_overload_arity_check() {
+        let engine = setup_engine();
+        let mut state = setup_state();
+        let v = engine
+            .analyze(
+                "CREATE SCHEMA app;
+                 SET search_path TO app, public;
+                 CREATE FUNCTION app.calc(a int, b int DEFAULT 1) RETURNS int
+                     LANGUAGE sql SET search_path FROM CURRENT AS $$ SELECT a + b $$;
+                 CREATE VIEW app.v_ok AS SELECT calc(a => 10) AS x;",
+                &mut state,
+            )
+            .unwrap();
+        assert!(
+            !v.iter().any(|x| x.rule_id == "chain-conflict"),
+            "Routine with SET search_path FROM CURRENT and named arg call should succeed: {v:?}"
+        );
+        // Single-overload fallback must not bind an arity-incompatible call (3 args for 2-param fn).
+        let view_id = object_id("app", "v_bad");
+        let _ = engine
+            .analyze(
+                "CREATE VIEW app.v_bad AS SELECT calc(1, 2, 3) AS x;",
+                &mut state,
+            )
+            .unwrap();
+        let resolved_calc_deps: Vec<_> = state
+            .local
+            .graph
+            .edges()
+            .iter()
+            .filter(|e| {
+                e.dependent == view_id
+                    && matches!(
+                        e.kind,
+                        crate::_internal::analysis::graph::DependencyKind::ViewUsesRoutine {
+                            unresolved_name: None,
+                        }
+                    )
+            })
+            .collect();
+        assert!(
+            resolved_calc_deps.is_empty(),
+            "Arity-incompatible single-overload call must not resolve to app.calc(integer,integer): {resolved_calc_deps:?}"
+        );
+        let unresolved_calc_deps: Vec<_> = state
+            .local
+            .graph
+            .edges()
+            .iter()
+            .filter(|e| {
+                e.dependent == view_id
+                    && matches!(
+                        e.kind,
+                        crate::_internal::analysis::graph::DependencyKind::ViewUsesRoutine {
+                            unresolved_name: Some(_),
+                        }
+                    )
+            })
+            .collect();
+        assert_eq!(
+            unresolved_calc_deps.len(),
+            1,
+            "Arity-incompatible call should emit an unresolved routine dependency edge: {unresolved_calc_deps:?}"
+        );
+    }
 }

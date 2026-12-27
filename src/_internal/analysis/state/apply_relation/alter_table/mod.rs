@@ -2326,7 +2326,9 @@ impl AnalysisState {
             AlterTableActionMutation::AlterConstraint {
                 name,
                 deferrable,
+                initially_deferred,
                 enforced,
+                inherit,
             } => {
                 let Some(name) = name else {
                     self.taint(EvidenceCode::UnsupportedSemantics, EvidenceScope::Chain);
@@ -2353,78 +2355,91 @@ impl AnalysisState {
                         name, alter.id
                     )));
                 }
-                if *deferrable && existing.kind != ConstraintKind::ForeignKey {
+                if (deferrable.is_some() || initially_deferred.is_some())
+                    && existing.kind != ConstraintKind::ForeignKey
+                {
                     return Some(MutationResult::conflict(format!(
                         "constraint \"{}\" of relation \"{}\" is not a foreign key constraint",
                         name, alter.id
                     )));
                 }
+                if inherit.is_some()
+                    && (self.pg_version().num().is_some_and(|v| v < 180_000)
+                        || existing.kind != ConstraintKind::NotNull)
+                {
+                    return Some(MutationResult::conflict(format!(
+                        "cannot alter inheritability of constraint \"{}\" of relation \"{}\"",
+                        name, alter.id
+                    )));
+                }
+                let has_unmodeled_attrs =
+                    deferrable.is_some() || initially_deferred.is_some() || inherit.is_some();
                 if let Some(target_enforced) = *enforced {
                     let key = (alter.id.clone(), name.clone());
-                    let is_not_enforced = !existing.enforced;
-                    if target_enforced && !is_not_enforced {
+                    let enforced_changed = target_enforced != existing.enforced;
+                    if !enforced_changed && !has_unmodeled_attrs {
                         return Some(MutationResult::NoOp);
                     }
-                    if !target_enforced && is_not_enforced {
-                        return Some(MutationResult::NoOp);
-                    }
-                    self.snapshot_constraint(&alter.id, name);
-                    if let Some(c) = self.local.constraints.get_mut(&key) {
-                        c.enforced = target_enforced;
-                        // Switching NOT ENFORCED -> ENFORCED validates the FK in PG 18;
-                        // switching ENFORCED -> NOT ENFORCED marks it unvalidated.
-                        c.validated = target_enforced;
-                    }
-                    let parent_fk_sig = self.local.graph.edges().iter().find_map(|edge| {
-                        if edge.dependent != alter.id {
-                            return None;
+                    if enforced_changed {
+                        self.snapshot_constraint(&alter.id, name);
+                        if let Some(c) = self.local.constraints.get_mut(&key) {
+                            c.enforced = target_enforced;
+                            // Switching NOT ENFORCED -> ENFORCED validates the FK in PG 18;
+                            // switching ENFORCED -> NOT ENFORCED marks it unvalidated.
+                            c.validated = target_enforced;
                         }
-                        if let DependencyKind::ForeignKey {
-                            constraint_name: Some(cname),
-                            from_columns,
-                            to_columns,
-                            ..
-                        } = &edge.kind
-                            && cname == name
-                        {
-                            Some((
-                                edge.referenced.clone(),
-                                from_columns.clone(),
-                                to_columns.clone(),
-                            ))
-                        } else {
-                            None
-                        }
-                    });
-                    if let Some((ref_table, from_cols, to_cols)) = parent_fk_sig {
-                        let descendants = self.local.graph.partition_descendants(&alter.id);
-                        let mut child_targets: Vec<(ObjectId, String)> = Vec::new();
-                        for pid in descendants {
-                            for edge in self.local.graph.edges() {
-                                if edge.dependent == pid
-                                    && edge.referenced == ref_table
-                                    && let DependencyKind::ForeignKey {
-                                        constraint_name: Some(cname),
-                                        from_columns,
-                                        to_columns,
-                                        ..
-                                    } = &edge.kind
-                                    && *from_columns == from_cols
-                                    && *to_columns == to_cols
+                        let parent_fk_sig = self.local.graph.edges().iter().find_map(|edge| {
+                            if edge.dependent != alter.id {
+                                return None;
+                            }
+                            if let DependencyKind::ForeignKey {
+                                constraint_name: Some(cname),
+                                from_columns,
+                                to_columns,
+                                ..
+                            } = &edge.kind
+                                && cname == name
+                            {
+                                Some((
+                                    edge.referenced.clone(),
+                                    from_columns.clone(),
+                                    to_columns.clone(),
+                                ))
+                            } else {
+                                None
+                            }
+                        });
+                        if let Some((ref_table, from_cols, to_cols)) = parent_fk_sig {
+                            let descendants = self.local.graph.partition_descendants(&alter.id);
+                            let mut child_targets: Vec<(ObjectId, String)> = Vec::new();
+                            for pid in descendants {
+                                for edge in self.local.graph.edges() {
+                                    if edge.dependent == pid
+                                        && edge.referenced == ref_table
+                                        && let DependencyKind::ForeignKey {
+                                            constraint_name: Some(cname),
+                                            from_columns,
+                                            to_columns,
+                                            ..
+                                        } = &edge.kind
+                                        && *from_columns == from_cols
+                                        && *to_columns == to_cols
+                                    {
+                                        child_targets.push((pid.clone(), cname.clone()));
+                                    }
+                                }
+                            }
+                            for (pid, child_name) in child_targets {
+                                self.snapshot_constraint(&pid, &child_name);
+                                if let Some(c) = self.local.constraints.get_mut(&(pid, child_name))
                                 {
-                                    child_targets.push((pid.clone(), cname.clone()));
+                                    c.enforced = target_enforced;
+                                    c.validated = target_enforced;
                                 }
                             }
                         }
-                        for (pid, child_name) in child_targets {
-                            self.snapshot_constraint(&pid, &child_name);
-                            if let Some(c) = self.local.constraints.get_mut(&(pid, child_name)) {
-                                c.enforced = target_enforced;
-                                c.validated = target_enforced;
-                            }
-                        }
                     }
-                    if !target_enforced {
+                    if !target_enforced || has_unmodeled_attrs {
                         self.taint(EvidenceCode::UnsupportedSemantics, EvidenceScope::Chain);
                     }
                 } else {

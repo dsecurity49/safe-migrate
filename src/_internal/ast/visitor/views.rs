@@ -61,6 +61,34 @@ impl AstVisitor {
                             },
                         )
                     }
+                    ast::Expr::FieldExpr(fe) => {
+                        let is_relation_qualified = match fe.base() {
+                            Some(ast::Expr::NameRef(_)) => true,
+                            Some(ast::Expr::FieldExpr(inner)) => {
+                                matches!(inner.base(), Some(ast::Expr::NameRef(_)))
+                                    && inner.field().is_some()
+                            }
+                            _ => false,
+                        };
+                        if !is_relation_qualified {
+                            return None;
+                        }
+                        if fe.star_token().is_some() {
+                            return Some(
+                                crate::_internal::analysis::facts::SelectOutputFact::AllColumns,
+                            );
+                        }
+                        let source_name = Self::resolve_identifier_token(
+                            fe.field()?.syntax().first_token()?.text(),
+                        );
+                        let output_name = explicit_alias.unwrap_or_else(|| source_name.clone());
+                        Some(
+                            crate::_internal::analysis::facts::SelectOutputFact::Column {
+                                source_name,
+                                output_name,
+                            },
+                        )
+                    }
                     ast::Expr::CastExpr(cast) => {
                         let declared_type = cast.ty().map(|t| t.syntax().text().to_string());
                         let mut inner = cast.expr();
@@ -362,22 +390,45 @@ impl AstVisitor {
         let Some(expr) = target.expr() else {
             return false;
         };
-        let name = match expr.unparen() {
-            ast::Expr::NameRef(name) => name.syntax().first_token(),
-            // `t.a` and `t.*` address the base relation's columns; PostgreSQL
-            // spells a qualified reference this way.
+        let (name, is_qualified) = match expr.unparen() {
+            ast::Expr::NameRef(name) => (name.syntax().first_token(), false),
+            // `t.a`, `s.t.a`, and `t.*` address the base relation's columns even when
+            // the column shares the table's own name (`t.t`); reject composite field
+            // accesses like `(col).field` or `t.comp.field`.
             ast::Expr::FieldExpr(field) => {
+                let base_matches_relation = match field.base() {
+                    Some(ast::Expr::NameRef(base)) => base
+                        .syntax()
+                        .first_token()
+                        .is_some_and(|t| Self::resolve_identifier_token(t.text()) == whole_row),
+                    Some(ast::Expr::FieldExpr(inner)) => {
+                        matches!(inner.base(), Some(ast::Expr::NameRef(_)))
+                            && inner
+                                .field()
+                                .and_then(|f| f.syntax().first_token())
+                                .is_some_and(|t| {
+                                    Self::resolve_identifier_token(t.text()) == whole_row
+                                })
+                    }
+                    _ => false,
+                };
+                if !base_matches_relation {
+                    return false;
+                }
                 if field.star_token().is_some() {
                     return true;
                 }
-                field.field().and_then(|field| field.syntax().first_token())
+                (
+                    field.field().and_then(|field| field.syntax().first_token()),
+                    true,
+                )
             }
             _ => return false,
         };
         match name {
             Some(token) => {
                 let name = Self::resolve_identifier_token(token.text());
-                !Self::is_system_column(&name) && name != whole_row
+                !Self::is_system_column(&name) && (is_qualified || name != whole_row)
             }
             None => false,
         }
@@ -1284,9 +1335,22 @@ impl AstVisitor {
             } else {
                 None
             };
+            let arg_count = if call.within_clause().is_some() {
+                None
+            } else {
+                args_ref.as_ref().and_then(|args| {
+                    let mut count = 0usize;
+                    for arg in args.args() {
+                        arg.expr()?;
+                        count += 1;
+                    }
+                    Some(count)
+                })
+            };
             let reference = crate::_internal::analysis::facts::RoutineReferenceFact {
                 name: qualified,
                 argument_types,
+                arg_count,
                 aggregate_only_clause,
             };
             if !references.contains(&reference) {

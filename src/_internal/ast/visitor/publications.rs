@@ -136,6 +136,25 @@ impl AstVisitor {
         }
     }
 
+    fn quote_except_ident(ident: &str) -> String {
+        if ident.contains('.') || ident.contains('"') {
+            format!("\"{}\"", ident.replace("\"", "\"\""))
+        } else {
+            ident.to_string()
+        }
+    }
+
+    fn format_except_table_name(name: &QualifiedName) -> String {
+        match &name.schema {
+            Some(schema) => format!(
+                "{}.{}",
+                Self::quote_except_ident(&schema.resolve()),
+                Self::quote_except_ident(&name.name.resolve())
+            ),
+            None => Self::quote_except_ident(&name.name.resolve()),
+        }
+    }
+
     /// Extracts a `CREATE PUBLICATION` statement.
     pub(super) fn extract_create_publication(
         node: &squawk_syntax::ast::CreatePublication,
@@ -161,7 +180,7 @@ impl AstVisitor {
                                         .filter_map(|name| name.table_name_ref())
                                         .filter_map(|name| name.path_ref())
                                         .filter_map(|path| Self::path_ref_to_qualified_name(&path))
-                                        .map(|name| name.name.resolve()),
+                                        .map(|name| Self::format_except_table_name(&name)),
                                 );
                             }
                         }
@@ -247,7 +266,7 @@ impl AstVisitor {
                                         .filter_map(|name| name.table_name_ref())
                                         .filter_map(|name| name.path_ref())
                                         .filter_map(|path| Self::path_ref_to_qualified_name(&path))
-                                        .map(|name| name.name.resolve()),
+                                        .map(|name| Self::format_except_table_name(&name)),
                                 );
                             }
                         }

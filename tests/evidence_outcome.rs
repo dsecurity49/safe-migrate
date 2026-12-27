@@ -108,3 +108,74 @@ fn unavailable_rule_capability_is_recorded_before_rule_evaluation() {
         outcome.evidence
     );
 }
+
+#[test]
+fn chain_scope_evidence_taints_subsequent_files_in_multi_file_chain() {
+    use crate::_internal::analysis::evidence::{EvidenceLocation, EvidenceRecord, EvidenceScope};
+    use crate::_internal::analysis::outcome::AnalysisOutcome;
+    use crate::_internal::analysis::state::Confidence;
+    use crate::_internal::report::violations::{
+        ObjectKind, ReportFinding, SourceLocation, Violation, ViolationTier,
+    };
+    use crate::api::Certainty;
+
+    let make_finding = |file: &str, stmt_idx: usize, tier: ViolationTier| ReportFinding {
+        violation: Violation {
+            source_range: None,
+            rule_id: "test-rule",
+            object_kind: ObjectKind::Table,
+            object_name: "public.t".into(),
+            tier,
+            reason: "finding".into(),
+            recipe: "",
+            dedup_key: None,
+            sql: None,
+        },
+        location: Some(SourceLocation {
+            file: file.into(),
+            line: 1,
+            column: 1,
+        }),
+        statement_index: Some(stmt_idx),
+        certainty: Certainty::Exact,
+    };
+
+    // Place later-file Tier1 before 001.sql and earlier-file Tier3 after 001.sql
+    // to verify chain tainting follows migration file order, not sorted findings order.
+    let outcome = AnalysisOutcome::new(
+        vec![
+            make_finding("migrations/002.sql", 1, ViolationTier::Tier1),
+            make_finding("migrations/001.sql", 1, ViolationTier::Tier2),
+            make_finding("migrations/000.sql", 1, ViolationTier::Tier3),
+        ],
+        Confidence::Exact,
+        vec![],
+    )
+    .with_file_order(vec![
+        "migrations/000.sql".into(),
+        "migrations/001.sql".into(),
+        "migrations/002.sql".into(),
+    ])
+    .with_evidence(EvidenceRecord {
+        code: EvidenceCode::UnknownObjectState,
+        scope: EvidenceScope::Chain,
+        summary: "chain-wide ambiguity",
+        location: Some(EvidenceLocation {
+            file: "migrations/001.sql".into(),
+            statement_index: 1,
+        }),
+    });
+
+    assert_eq!(outcome.confidence, Confidence::Tainted);
+    assert_eq!(
+        outcome.findings[0].certainty,
+        Certainty::Tainted,
+        "Later file sorted before tainting file must still be tainted"
+    );
+    assert_eq!(outcome.findings[1].certainty, Certainty::Exact);
+    assert_eq!(
+        outcome.findings[2].certainty,
+        Certainty::Exact,
+        "Earlier file sorted after tainting file must not be tainted"
+    );
+}

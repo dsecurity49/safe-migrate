@@ -23,6 +23,48 @@ impl AstVisitor {
         })
     }
 
+    pub(super) fn extract_alter_sequence_option(
+        option: ast::SequenceOption,
+    ) -> Option<crate::_internal::analysis::facts::SequenceOptionFact> {
+        use crate::_internal::analysis::facts::SequenceOptionFact as OptionFact;
+        let integer = |expr: ast::Expr| Self::resolve_i64_expr(&expr);
+        match option {
+            ast::SequenceOption::OptionAsType(o) => {
+                Some(OptionFact::As(o.ty()?.syntax().text().to_string()))
+            }
+            ast::SequenceOption::OptionCache(o) => Some(OptionFact::Cache(integer(o.expr()?)?)),
+            ast::SequenceOption::OptionCycle(_) => Some(OptionFact::Cycle(true)),
+            ast::SequenceOption::OptionNoCycle(_) => Some(OptionFact::Cycle(false)),
+            ast::SequenceOption::OptionIncrement(o) => {
+                Some(OptionFact::Increment(integer(o.expr()?)?))
+            }
+            ast::SequenceOption::OptionMaxValue(o) => {
+                Some(OptionFact::MaxValue(Some(integer(o.expr()?)?)))
+            }
+            ast::SequenceOption::OptionNoMaxValue(_) => Some(OptionFact::MaxValue(None)),
+            ast::SequenceOption::OptionMinValue(o) => {
+                Some(OptionFact::MinValue(Some(integer(o.expr()?)?)))
+            }
+            ast::SequenceOption::OptionNoMinValue(_) => Some(OptionFact::MinValue(None)),
+            ast::SequenceOption::OptionStart(o) => Some(OptionFact::Start(integer(o.expr()?)?)),
+            ast::SequenceOption::OptionRestart(o) => Some(OptionFact::Restart(match o.expr() {
+                Some(expr) => Some(integer(expr)?),
+                None => None,
+            })),
+            ast::SequenceOption::OptionOwnedBy(o) => {
+                Some(OptionFact::OwnedBy(Self::extract_owned_by(&o)))
+            }
+            ast::SequenceOption::OptionSequenceName(o) => {
+                let path = o.sequence()?.path()?;
+                Some(OptionFact::SequenceName(
+                    Self::path_to_qualified_name(&path)?.name.resolve(),
+                ))
+            }
+            ast::SequenceOption::OptionLogged(_) => Some(OptionFact::Logged(true)),
+            ast::SequenceOption::OptionUnlogged(_) => Some(OptionFact::Logged(false)),
+        }
+    }
+
     /// Extract sequence options and the single identity action.
     pub(super) fn extract_alter_sequence(node: &AlterSequence) -> Option<StatementFact> {
         let path = node.sequence_ref()?.path_ref()?;

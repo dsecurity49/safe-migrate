@@ -414,6 +414,7 @@ impl AnalysisState {
             AlterTableActionMutation::SetIdentityGeneration {
                 column,
                 generation: Some(generation),
+                ..
             } => {
                 rel.identity_columns.insert(
                     column.clone(),
@@ -2057,7 +2058,7 @@ impl AnalysisState {
                                         }
                                     }
                                     crate::_internal::analysis::facts::PublicationRowFilter::Parsed(ir) => {
-                                        let _ = ir.rename_column(from, to);
+                                        let _ = ir.rename_column_for_table(Some(&alter.id.name), from, to);
                                     }
                                 }
                             }
@@ -2131,6 +2132,42 @@ impl AnalysisState {
                     column: column_name,
                 },
             ));
+        }
+        if let AlterTableActionMutation::SetIdentityGeneration {
+            column,
+            sequence_options,
+            ..
+        } = &alter.action
+            && !sequence_options.is_empty()
+        {
+            let owned_seq = self.local.graph.edges().iter().find_map(|edge| {
+                if self.dependency_edge_is_current(edge)
+                    && self.local.graph.resolve_rename(&edge.referenced) == &alter.id
+                    && matches!(
+                        &edge.kind,
+                        DependencyKind::SequenceOwnedBy { column: c } if c == column
+                    )
+                {
+                    Some(self.local.graph.resolve_rename(&edge.dependent).clone())
+                } else {
+                    None
+                }
+            });
+            if let Some(seq_id) = owned_seq {
+                let res = self.apply_alter_sequence(
+                    &crate::_internal::analysis::mutations::AlterSequenceMutation {
+                        id: seq_id,
+                        if_exists: false,
+                        options: sequence_options.clone(),
+                        action: None,
+                    },
+                );
+                if res.is_conflict() {
+                    return Some(res);
+                }
+            } else {
+                self.taint(EvidenceCode::UnresolvedReference, EvidenceScope::Chain);
+            }
         }
         None
     }

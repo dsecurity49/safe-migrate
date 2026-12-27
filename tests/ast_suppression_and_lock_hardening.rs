@@ -152,6 +152,7 @@ fn alter_column_restart_without_set_generated_is_extracted() {
         AlterTableActionFact::SetIdentityGeneration {
             column,
             generation: None,
+            ..
         } if column == "id"
     )));
 }

@@ -1363,8 +1363,10 @@ pub(crate) enum AlterTableActionMutation {
     },
     AlterConstraint {
         name: Option<String>,
-        deferrable: bool,
+        deferrable: Option<bool>,
+        initially_deferred: Option<bool>,
         enforced: Option<bool>,
+        inherit: Option<bool>,
     },
     RenameConstraint {
         old_name: String,
@@ -1445,6 +1447,7 @@ pub(crate) enum AlterTableActionMutation {
     SetIdentityGeneration {
         column: String,
         generation: Option<crate::_internal::analysis::facts::ColumnGeneration>,
+        sequence_options: Vec<SequenceOptionMutation>,
     },
     SetGeneratedExpression {
         column: String,

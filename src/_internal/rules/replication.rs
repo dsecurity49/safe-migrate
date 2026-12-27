@@ -125,21 +125,30 @@ fn partition_ancestors(state: &AnalysisState, table_id: &ObjectId) -> Vec<Object
     ancestors
 }
 
+pub(crate) fn except_entry_matches_table(
+    entry: &str,
+    tid: &ObjectId,
+    current_schema: &str,
+) -> bool {
+    let (schema_part, (tbl, _)) =
+        crate::_internal::analysis::expr_ir::ExprIr::split_qualified_ident(entry);
+    match schema_part {
+        Some((sch, _)) => tid.schema == sch && tid.name == tbl,
+        None => tid.schema == current_schema && tid.name == tbl,
+    }
+}
+
 fn except_matches_table(
     except: &[String],
     resolved: &ObjectId,
     ancestors: &[ObjectId],
     current_schema: &str,
 ) -> bool {
-    let matches_one = |tid: &ObjectId, entry: &str| -> bool {
-        if let Some((sch, tbl)) = entry.split_once('.') {
-            tid.schema == sch.trim_matches('"') && tid.name == tbl.trim_matches('"')
-        } else {
-            tid.schema == current_schema && tid.name == entry.trim_matches('"')
-        }
-    };
     except.iter().any(|entry| {
-        matches_one(resolved, entry) || ancestors.iter().any(|anc| matches_one(anc, entry))
+        except_entry_matches_table(entry, resolved, current_schema)
+            || ancestors
+                .iter()
+                .any(|anc| except_entry_matches_table(entry, anc, current_schema))
     })
 }
 
@@ -3054,7 +3063,7 @@ impl UnreplicatedSequenceWarningRule {
                     if is_replicated_table_candidate(rel)
                         && !except
                             .iter()
-                            .any(|e| e == &tid.name || e == &tid.to_string())
+                            .any(|e| except_entry_matches_table(e, tid, current_schema))
                     {
                         tables.push(tid.clone());
                     }

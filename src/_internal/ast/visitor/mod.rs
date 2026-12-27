@@ -537,12 +537,20 @@ impl AstVisitor {
                 let mut invalid_option: Option<String> = None;
                 if let Some(opt_list) = node.option_item_list() {
                     for opt in opt_list.option_items() {
-                        let raw = opt.syntax().text().to_string();
-                        let mut parts = raw.split_whitespace();
-                        let Some(first) = parts.next() else {
+                        let opt_name = opt
+                            .option_item_key()
+                            .and_then(|k| k.ident_token())
+                            .map(|t| Self::resolve_identifier_token(t.text()))
+                            .or_else(|| {
+                                opt.syntax()
+                                    .descendants_with_tokens()
+                                    .filter_map(|e| e.into_token())
+                                    .find(|t| !t.kind().is_trivia())
+                                    .map(|t| Self::resolve_identifier_token(t.text()))
+                            });
+                        let Some(opt_name) = opt_name else {
                             continue;
                         };
-                        let opt_name = Self::resolve_identifier_token(first);
                         let low = opt_name.to_ascii_lowercase();
                         let known = matches!(
                             low.as_str(),
@@ -551,21 +559,43 @@ impl AstVisitor {
                         if !known && invalid_option.is_none() {
                             invalid_option = Some(opt_name);
                         } else if low == "concurrently" {
-                            let is_false = parts.next().is_some_and(|val| {
-                                let trimmed = val.trim().trim_matches('\'').to_ascii_lowercase();
-                                matches!(trimmed.as_str(), "false" | "off" | "0" | "no" | "f" | "n")
+                            let val_text = opt.option_item_value().and_then(|v| {
+                                v.syntax()
+                                    .descendants_with_tokens()
+                                    .filter_map(|e| e.into_token())
+                                    .find(|t| !t.kind().is_trivia())
+                                    .map(|t| t.text().to_string())
                             });
-                            if !is_false {
-                                concurrently = true;
+                            match val_text {
+                                None => concurrently = true,
+                                Some(val) => {
+                                    match crate::_internal::analysis::settings::parse_guc_boolean(
+                                        &val,
+                                    ) {
+                                        Some(b) => concurrently = b,
+                                        None => {
+                                            if invalid_option.is_none() {
+                                                invalid_option =
+                                                    Some(format!("concurrently {val}"));
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
                 }
                 let using_index = node.using_index().and_then(|u| {
                     u.index_ref().map(|n| {
+                        let quoted = n.syntax().first_token().is_some_and(|t| {
+                            let text = t.text();
+                            text.starts_with('"')
+                                || text.starts_with("U&\"")
+                                || text.starts_with("u&\"")
+                        });
                         QualifiedName::new(
                             None,
-                            Ident::new(Self::resolve_ast_identifier(&n), false),
+                            Ident::new(Self::resolve_ast_identifier(&n), quoted),
                         )
                     })
                 });

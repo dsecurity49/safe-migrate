@@ -43,23 +43,51 @@ impl Resolver {
                     name,
                     value,
                     from_current_or_default,
-                    ..
+                    is_default,
                 } if name.eq_ignore_ascii_case("search_path") => {
                     let st = modified.get_or_insert_with(|| state.clone());
                     if *from_current_or_default {
-                        if value.is_none() {
+                        if *is_default {
                             st.local.search_path_template =
                                 st.local.default_search_path_template.clone();
+                        } else {
+                            // `SET search_path FROM CURRENT` freezes the caller's active search_path.
+                            st.local.search_path_template =
+                                state.local.search_path_template.clone();
                         }
                     } else if let Some(raw) = value {
-                        let schemas: Vec<String> = raw
-                            .split(',')
+                        let mut parts = Vec::new();
+                        let mut start = 0usize;
+                        let mut in_quotes = false;
+                        let bytes = raw.as_bytes();
+                        let mut i = 0usize;
+                        while i < bytes.len() {
+                            if bytes[i] == b'"' {
+                                if in_quotes && i + 1 < bytes.len() && bytes[i + 1] == b'"' {
+                                    i += 2;
+                                    continue;
+                                }
+                                in_quotes = !in_quotes;
+                            } else if bytes[i] == b',' && !in_quotes {
+                                parts.push(&raw[start..i]);
+                                start = i + 1;
+                            }
+                            i += 1;
+                        }
+                        parts.push(&raw[start..]);
+                        let schemas: Vec<String> = parts
+                            .into_iter()
                             .map(|part| {
                                 let t = part.trim();
                                 t.strip_prefix('"')
                                     .and_then(|s| s.strip_suffix('"'))
                                     .map(|s| s.replace("\"\"", "\""))
-                                    .unwrap_or_else(|| t.trim_matches('\'').to_ascii_lowercase())
+                                    .unwrap_or_else(|| {
+                                        t.strip_prefix('\'')
+                                            .and_then(|s| s.strip_suffix('\''))
+                                            .unwrap_or(t)
+                                            .to_ascii_lowercase()
+                                    })
                             })
                             .filter(|s| !s.is_empty())
                             .collect();

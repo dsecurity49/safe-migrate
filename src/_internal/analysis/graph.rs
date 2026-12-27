@@ -868,6 +868,8 @@ impl DependencyGraph {
 
     /// Transitive partitions below `id`, including nested sub-partitions.
     pub(crate) fn partition_descendants(&self, id: &ObjectId) -> Vec<ObjectId> {
+        let mut visited = HashSet::new();
+        visited.insert(self.resolve_rename(id).clone());
         let mut descendants = Vec::new();
         let mut queue = self
             .partitions_of(id)
@@ -875,7 +877,7 @@ impl DependencyGraph {
             .cloned()
             .collect::<Vec<_>>();
         while let Some(child) = queue.pop() {
-            if descendants.contains(&child) {
+            if !visited.insert(child.clone()) {
                 continue;
             }
             queue.extend(self.partitions_of(&child).into_iter().cloned());
@@ -1059,6 +1061,10 @@ impl DependencyGraph {
                 }
                 | DependencyKind::RoutineUsesRoutine {
                     unresolved_name: Some(name),
+                }
+                | DependencyKind::ColumnDefaultOnRoutine {
+                    unresolved_name: Some(name),
+                    ..
                 } => {
                     remap(&mut edge.dependent);
                     remap(&mut edge.referenced);
