@@ -120,14 +120,22 @@ impl AnalysisState {
                 "cannot create temporary relation in non-temporary schema".to_string(),
             ));
         }
-        if matches!(create.persistence, PersistenceMutation::Temporary)
-            && let Some(parent_id) = &create.partition_of
+        if let Some(parent_id) = &create.partition_of
             && let Some(RelationOverlay::Present(parent_rel)) = self.local.relations.get(parent_id)
-            && parent_rel.persistence != crate::_internal::model::relation::Persistence::Temporary
         {
-            return Err(MutationResult::conflict(format!(
-                "cannot create a temporary relation as partition of permanent relation \"{parent_id}\""
-            )));
+            let child_temp = matches!(create.persistence, PersistenceMutation::Temporary);
+            let parent_temp =
+                parent_rel.persistence == crate::_internal::model::relation::Persistence::Temporary;
+            if child_temp && !parent_temp {
+                return Err(MutationResult::conflict(format!(
+                    "cannot create a temporary relation as partition of permanent relation \"{parent_id}\""
+                )));
+            }
+            if !child_temp && parent_temp {
+                return Err(MutationResult::conflict(format!(
+                    "cannot create a permanent relation as partition of temporary relation \"{parent_id}\""
+                )));
+            }
         }
         if matches!(create.persistence, PersistenceMutation::Unlogged)
             && create.partition_by.is_some()
@@ -1668,40 +1676,10 @@ impl AnalysisState {
                         }
                     });
             if type_mismatch {
-                let family_of = |ty: &str| -> &'static str {
-                    let canon = crate::_internal::analysis::resolver::Resolver::normalize_function_arg_type(
-                        ty,
-                        self.builtin_types(),
-                    )
-                    .render();
-                    let base = self.unwrap_domain_to_base(canon);
-                    let short = base
-                        .strip_prefix("pg_catalog.")
-                        .unwrap_or(&base)
-                        .split('(')
-                        .next()
-                        .unwrap_or(&base)
-                        .trim();
-                    match short {
-                        "int2" | "int4" | "int8" | "smallint" | "integer" | "bigint"
-                        | "numeric" | "decimal" | "float4" | "float8" | "real"
-                        | "double precision" => "numeric",
-                        "text" | "varchar" | "bpchar" | "character varying" | "character"
-                        | "char" | "name" => "string",
-                        "bool" | "boolean" => "boolean",
-                        "uuid" => "uuid",
-                        "date" | "timestamp" | "timestamptz" => "datetime",
-                        "time" | "timetz" => "time",
-                        "bytea" => "bytea",
-                        "json" | "jsonb" => "json",
-                        "inet" | "cidr" => "net",
-                        _ => "",
-                    }
-                };
                 let incompatible = source_types.iter().zip(&target_types).any(|(s, t)| {
                     if let (Some((_, Some(st))), Some((_, Some(tt)))) = (s, t) {
-                        let sf = family_of(st);
-                        let tf = family_of(tt);
+                        let sf = self.fk_comparable_type_family(st);
+                        let tf = self.fk_comparable_type_family(tt);
                         !sf.is_empty() && !tf.is_empty() && sf != tf
                     } else {
                         false
@@ -2094,6 +2072,24 @@ impl AnalysisState {
 
         let mut like_index_plans = Vec::new();
         for (index_kind, constraint) in like_indexes {
+            if create.partition_by.is_some()
+                && let DependencyKind::IndexOnRelation { definition, .. } = &index_kind
+                && definition.unique
+            {
+                let constraint_label = match &constraint {
+                    Some((ConstraintKind::PrimaryKey, _)) => "PRIMARY KEY",
+                    _ => "UNIQUE",
+                };
+                if let Some(conflict) = Self::validate_partitioned_unique_key(
+                    &create.id,
+                    create.partition_by.as_deref(),
+                    &create.partition_keys,
+                    &definition.key_column_names(),
+                    constraint_label,
+                ) {
+                    return Err(conflict);
+                }
+            }
             let (name2, label) = match &constraint {
                 Some((ConstraintKind::PrimaryKey, _)) => (None, "pkey"),
                 Some((ConstraintKind::Unique, columns)) => (Some(columns.join("_")), "key"),

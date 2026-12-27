@@ -3425,40 +3425,10 @@ impl AnalysisState {
                         }
                     });
             if type_mismatch {
-                let family_of = |ty: &str| -> &'static str {
-                    let canon = crate::_internal::analysis::resolver::Resolver::normalize_function_arg_type(
-                        ty,
-                        self.builtin_types(),
-                    )
-                    .render();
-                    let base = self.unwrap_domain_to_base(canon);
-                    let short = base
-                        .strip_prefix("pg_catalog.")
-                        .unwrap_or(&base)
-                        .split('(')
-                        .next()
-                        .unwrap_or(&base)
-                        .trim();
-                    match short {
-                        "int2" | "int4" | "int8" | "smallint" | "integer" | "bigint"
-                        | "numeric" | "decimal" | "float4" | "float8" | "real"
-                        | "double precision" => "numeric",
-                        "text" | "varchar" | "bpchar" | "character varying" | "character"
-                        | "char" | "name" => "string",
-                        "bool" | "boolean" => "boolean",
-                        "uuid" => "uuid",
-                        "date" | "timestamp" | "timestamptz" => "datetime",
-                        "time" | "timetz" => "time",
-                        "bytea" => "bytea",
-                        "json" | "jsonb" => "json",
-                        "inet" | "cidr" => "net",
-                        _ => "",
-                    }
-                };
                 let incompatible = source_types.iter().zip(&target_types).any(|(s, t)| {
                     if let (Some((_, Some(st))), Some((_, Some(tt)))) = (s, t) {
-                        let sf = family_of(st);
-                        let tf = family_of(tt);
+                        let sf = self.fk_comparable_type_family(st);
+                        let tf = self.fk_comparable_type_family(tt);
                         !sf.is_empty() && !tf.is_empty() && sf != tf
                     } else {
                         false

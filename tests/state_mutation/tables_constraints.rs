@@ -2230,3 +2230,109 @@ fn quoted_immutable_system_user_function_allowed_in_generated_column() {
         "quoted \"now\"() and \"random\"() must still conflict in GENERATED STORED, got: {v_qb:#?}"
     );
 }
+
+#[test]
+fn drop_column_cascade_cleans_descendant_policies_relation_triggers_and_generated_not_null() {
+    let engine = setup_engine();
+    let mut state = setup_state();
+    let setup = "
+        CREATE FUNCTION noop_trig() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$;
+        CREATE TABLE parent_c (
+            id int,
+            val int,
+            gen_val int GENERATED ALWAYS AS (val + 1) STORED NOT NULL
+        ) PARTITION BY RANGE (id);
+        CREATE TABLE child_c PARTITION OF parent_c FOR VALUES FROM (0) TO (100);
+        CREATE POLICY child_pol ON child_c FOR SELECT USING (val > 0);
+        CREATE TRIGGER trg_val BEFORE UPDATE OF val ON parent_c FOR EACH ROW EXECUTE FUNCTION noop_trig();
+    ";
+    let v_setup = engine.analyze(setup, &mut state).unwrap();
+    assert!(
+        !v_setup.iter().any(|x| x.rule_id == "chain-conflict"),
+        "setup should succeed: {v_setup:#?}"
+    );
+
+    let v_drop = engine
+        .analyze("ALTER TABLE parent_c DROP COLUMN val CASCADE;", &mut state)
+        .unwrap();
+    assert!(
+        !v_drop.iter().any(|x| x.rule_id == "chain-conflict"),
+        "DROP COLUMN CASCADE should succeed: {v_drop:#?}"
+    );
+
+    // Descendant policy referencing val must be cleaned up.
+    let Some(RelationOverlay::Present(child_rel)) =
+        state.local.relations.get(&object_id("public", "child_c"))
+    else {
+        panic!("child_c must remain present");
+    };
+    assert!(
+        !child_rel.policies.contains("child_pol"),
+        "descendant policy referencing dropped column must be removed on CASCADE"
+    );
+
+    // Relation trigger list must not retain the cascaded trigger name.
+    let Some(RelationOverlay::Present(parent_rel)) =
+        state.local.relations.get(&object_id("public", "parent_c"))
+    else {
+        panic!("parent_c must remain present");
+    };
+    assert!(
+        !parent_rel.triggers.contains("trg_val"),
+        "cascaded trigger name must be removed from parent_rel.triggers"
+    );
+
+    // NotNull constraint on the cascaded generated column must be removed.
+    let parent_id = object_id("public", "parent_c");
+    assert!(
+        !state.local.constraints.iter().any(|((tid, cname), c)| {
+            *tid == parent_id && c.kind == ConstraintKind::NotNull && cname.contains("gen_val")
+        }),
+        "NotNull constraint for cascaded generated column must be removed: {:?}",
+        state.local.constraints
+    );
+}
+
+#[test]
+fn foreign_key_type_compatibility_is_consistent_across_create_alter_and_set_type() {
+    let engine = setup_engine();
+
+    // time vs timetz are distinct families in PostgreSQL and must be rejected on CREATE TABLE FK.
+    let mut bad_state = setup_state();
+    let v_bad = engine
+        .analyze(
+            "CREATE TABLE p_fk (id int PRIMARY KEY, t time UNIQUE);
+             CREATE TABLE c_fk (ts timetz REFERENCES p_fk(t));",
+            &mut bad_state,
+        )
+        .unwrap();
+    assert!(
+        v_bad.iter().any(|x| x.rule_id == "chain-conflict"),
+        "timetz referencing time must conflict: {v_bad:#?}"
+    );
+
+    // int -> numeric is allowed under unified numeric family, whereas int -> text conflicts.
+    let mut set_type_state = setup_state();
+    let v_num = engine
+        .analyze(
+            "CREATE TABLE p_fk (id int PRIMARY KEY);
+             CREATE TABLE c_fk (pid int REFERENCES p_fk(id));
+             ALTER TABLE c_fk ALTER COLUMN pid TYPE numeric;",
+            &mut set_type_state,
+        )
+        .unwrap();
+    assert!(
+        !v_num.iter().any(|x| x.rule_id == "chain-conflict"),
+        "ALTER COLUMN TYPE int -> numeric on FK column should be compatible: {v_num:#?}"
+    );
+    let v_txt = engine
+        .analyze(
+            "ALTER TABLE c_fk ALTER COLUMN pid TYPE text USING pid::text;",
+            &mut set_type_state,
+        )
+        .unwrap();
+    assert!(
+        v_txt.iter().any(|x| x.rule_id == "chain-conflict"),
+        "ALTER COLUMN TYPE numeric -> text on FK column must conflict: {v_txt:#?}"
+    );
+}

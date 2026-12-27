@@ -105,7 +105,9 @@ impl AnalysisState {
                             ));
                         }
                     }
-                    DependencyKind::InheritanceOf | DependencyKind::PartitionOf
+                    DependencyKind::InheritanceOf
+                    | DependencyKind::PartitionOf
+                    | DependencyKind::PartitionDetachPending
                         if self.local.graph.resolve_rename(&edge.referenced)
                             == &resolved_current =>
                     {

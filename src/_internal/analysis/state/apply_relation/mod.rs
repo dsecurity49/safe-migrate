@@ -114,6 +114,29 @@ fn split_top_level(input: &str, separator: char) -> Vec<&str> {
     parts
 }
 
+/// Splits a SQL literal at the first `::` cast operator outside single quotes.
+fn split_sql_cast(raw: &str) -> (&str, Option<&str>) {
+    let bytes = raw.as_bytes();
+    let mut in_quote = false;
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\'' {
+            if in_quote && i + 1 < bytes.len() && bytes[i + 1] == b'\'' {
+                i += 2;
+                continue;
+            }
+            in_quote = !in_quote;
+            i += 1;
+            continue;
+        }
+        if !in_quote && bytes[i] == b':' && i + 1 < bytes.len() && bytes[i + 1] == b':' {
+            return (&raw[..i], Some(&raw[i + 2..]));
+        }
+        i += 1;
+    }
+    (raw, None)
+}
+
 /// Return the SQL string value of a bound/constraint literal token, unwrapping
 /// a leading `'...'` (doubled quotes) and any `::type` suffix. Bare tokens
 /// (numbers, booleans, identifiers) pass through unchanged.
@@ -122,7 +145,7 @@ fn decode_sql_literal(raw: &str) -> Option<String> {
     if raw.is_empty() {
         return None;
     }
-    let raw = raw.split("::").next().unwrap_or(raw).trim();
+    let raw = split_sql_cast(raw).0.trim();
     if let Some(inner) = raw.strip_prefix('\'') {
         let mut value = String::new();
         let mut chars = inner.char_indices().peekable();
@@ -151,14 +174,13 @@ fn decode_sql_literal(raw: &str) -> Option<String> {
 /// elements carry homogeneous `::type` casts that cast is used; otherwise the
 /// key column type applies. Mixed casts conservatively fail (`None`).
 fn array_element_type(elements: &[&str], fallback: &str) -> Option<String> {
-    let first_cast = elements
-        .first()?
-        .split("::")
-        .nth(1)
-        .map(str::trim)
-        .map(str::to_owned);
+    let first_cast = split_sql_cast(elements.first()?)
+        .1
+        .map(|s| split_sql_cast(s).0.trim().to_owned());
     for element in elements.iter().skip(1) {
-        let cast = element.split("::").nth(1).map(str::trim).map(str::to_owned);
+        let cast = split_sql_cast(element)
+            .1
+            .map(|s| split_sql_cast(s).0.trim().to_owned());
         if cast != first_cast {
             return None;
         }
@@ -648,6 +670,252 @@ fn compare_bound_datum(a: &BoundDatum, b: &BoundDatum) -> Option<std::cmp::Order
     compare_bound_datum_typed(a, b, None)
 }
 
+fn parse_uuid_bound(raw: &str) -> Option<u128> {
+    let trimmed = raw.trim();
+    let trimmed = match (trimmed.starts_with('{'), trimmed.ends_with('}')) {
+        (true, true) => &trimmed[1..trimmed.len() - 1],
+        (false, false) => trimmed,
+        _ => return None,
+    };
+    let mut hex = String::with_capacity(32);
+    for ch in trimmed.chars() {
+        if ch == '-' {
+            continue;
+        }
+        if !ch.is_ascii_hexdigit() {
+            return None;
+        }
+        hex.push(ch);
+    }
+    if hex.len() != 32 {
+        return None;
+    }
+    u128::from_str_radix(&hex, 16).ok()
+}
+
+fn parse_inet_bound(raw: &str) -> Option<(u8, u128, u8, u128)> {
+    let trimmed = raw.trim();
+    let (addr_str, prefix_opt) = match trimmed.split_once('/') {
+        Some((a, p)) => (a.trim(), Some(p.trim().parse::<u8>().ok()?)),
+        None => (trimmed, None),
+    };
+    let ip: std::net::IpAddr = addr_str.parse().ok()?;
+    match ip {
+        std::net::IpAddr::V4(v4) => {
+            let bits = u32::from(v4);
+            let prefix = prefix_opt.unwrap_or(32);
+            if prefix > 32 {
+                return None;
+            }
+            let mask = if prefix == 0 {
+                0
+            } else {
+                u32::MAX << (32 - prefix)
+            };
+            Some((0, u128::from(bits & mask), prefix, u128::from(bits)))
+        }
+        std::net::IpAddr::V6(v6) => {
+            let bits = u128::from(v6);
+            let prefix = prefix_opt.unwrap_or(128);
+            if prefix > 128 {
+                return None;
+            }
+            let mask = if prefix == 0 {
+                0
+            } else {
+                u128::MAX << (128 - prefix)
+            };
+            Some((1, bits & mask, prefix, bits))
+        }
+    }
+}
+
+fn days_from_civil(year: i64, month: u8, day: u8) -> Option<i64> {
+    // PostgreSQL's date range is 4713 BC .. 5874897 AD; bounding year also prevents i64 overflow.
+    if !(-4713..=5_874_897).contains(&year)
+        || !(1..=12).contains(&month)
+        || !(1..=31).contains(&day)
+    {
+        return None;
+    }
+    let is_leap = (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0);
+    let max_day = match month {
+        2 => {
+            if is_leap {
+                29
+            } else {
+                28
+            }
+        }
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    };
+    if day > max_day {
+        return None;
+    }
+    let y = year - if month <= 2 { 1 } else { 0 };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = (y - era * 400) as u64;
+    let m = month as u64;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + (day as u64) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    Some(era * 146_097 + doe as i64 - 719_468)
+}
+
+fn parse_iso_date_bound(raw: &str) -> Option<i64> {
+    let trimmed = raw.trim();
+    let mut parts = trimmed.split('-');
+    let year: i64 = parts.next()?.parse().ok()?;
+    let month: u8 = parts.next()?.parse().ok()?;
+    let day: u8 = parts.next()?.parse().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    days_from_civil(year, month, day)
+}
+
+fn parse_time_micros(raw: &str) -> Option<i64> {
+    let trimmed = raw.trim();
+    let (hms, frac) = match trimmed.split_once('.') {
+        Some((l, r)) => (l, Some(r)),
+        None => (trimmed, None),
+    };
+    let mut parts = hms.split(':');
+    let h: i64 = parts.next()?.parse().ok()?;
+    let m: i64 = parts.next()?.parse().ok()?;
+    let s: i64 = match parts.next() {
+        Some(sec) => sec.parse().ok()?,
+        None => 0,
+    };
+    if parts.next().is_some()
+        || !(0..=24).contains(&h)
+        || !(0..=59).contains(&m)
+        || !(0..=59).contains(&s)
+    {
+        return None;
+    }
+    if h == 24 && (m != 0 || s != 0) {
+        return None;
+    }
+    let micros: i64 = match frac {
+        None => 0,
+        Some(f) if !f.is_empty() && f.bytes().all(|b| b.is_ascii_digit()) => {
+            let mut scaled = String::with_capacity(6);
+            for ch in f.chars().take(6) {
+                scaled.push(ch);
+            }
+            while scaled.len() < 6 {
+                scaled.push('0');
+            }
+            scaled.parse().ok()?
+        }
+        Some(_) => return None,
+    };
+    if h == 24 && micros != 0 {
+        return None;
+    }
+    Some(((h * 3600 + m * 60 + s) * 1_000_000) + micros)
+}
+
+/// Parses an ISO timestamp literal into `(micros_since_epoch, has_explicit_tz)`.
+fn parse_iso_timestamp_bound(raw: &str) -> Option<(i128, bool)> {
+    let trimmed = raw.trim();
+    let sep = trimmed.find(['T', 't', ' ']);
+    let (date_str, rest) = match sep {
+        Some(idx) => (&trimmed[..idx], trimmed[idx + 1..].trim()),
+        None => (trimmed, ""),
+    };
+    let days = parse_iso_date_bound(date_str)?;
+    if rest.is_empty() {
+        return Some((i128::from(days) * 86_400_000_000, false));
+    }
+    let (time_str, tz_offset_secs, has_tz) = if let Some(t) = rest.strip_suffix(['Z', 'z']) {
+        (t, 0i64, true)
+    } else if let Some(t) = rest
+        .strip_suffix("UTC")
+        .or_else(|| rest.strip_suffix("utc"))
+    {
+        (t.trim_end(), 0i64, true)
+    } else if let Some(pos) = rest.rfind(['+', '-']) {
+        let sign = if rest.as_bytes()[pos] == b'+' {
+            1i64
+        } else {
+            -1i64
+        };
+        let tz_part = &rest[pos + 1..];
+        let mut tz_chunks = tz_part.split(':');
+        let tz_h: i64 = tz_chunks.next()?.parse().ok()?;
+        let tz_m: i64 = match tz_chunks.next() {
+            Some(m) => m.parse().ok()?,
+            None => 0,
+        };
+        let tz_s: i64 = match tz_chunks.next() {
+            Some(s) => s.parse().ok()?,
+            None => 0,
+        };
+        if tz_chunks.next().is_some()
+            || !(0..=15).contains(&tz_h)
+            || !(0..=59).contains(&tz_m)
+            || !(0..=59).contains(&tz_s)
+        {
+            return None;
+        }
+        (&rest[..pos], sign * (tz_h * 3600 + tz_m * 60 + tz_s), true)
+    } else {
+        (rest, 0i64, false)
+    };
+    let time_us = parse_time_micros(time_str)?;
+    let total_us = i128::from(days) * 86_400_000_000 + i128::from(time_us)
+        - i128::from(tz_offset_secs) * 1_000_000;
+    Some((total_us, has_tz))
+}
+
+fn compare_non_numeric_bound_values(
+    key_type: Option<&str>,
+    sa: &str,
+    sb: &str,
+) -> Option<std::cmp::Ordering> {
+    let norm = key_type
+        .map(|raw| {
+            let lower = raw.trim().to_ascii_lowercase();
+            let stripped = lower.strip_prefix("pg_catalog.").unwrap_or(&lower);
+            stripped
+                .split('(')
+                .next()
+                .unwrap_or(stripped)
+                .trim()
+                .to_string()
+        })
+        .unwrap_or_default();
+    match norm.as_str() {
+        "uuid" => Some(parse_uuid_bound(sa)?.cmp(&parse_uuid_bound(sb)?)),
+        "inet" | "cidr" => Some(parse_inet_bound(sa)?.cmp(&parse_inet_bound(sb)?)),
+        "date" => Some(parse_iso_date_bound(sa)?.cmp(&parse_iso_date_bound(sb)?)),
+        "timestamp" | "timestamp without time zone" => {
+            let (ta, has_tz_a) = parse_iso_timestamp_bound(sa)?;
+            let (tb, has_tz_b) = parse_iso_timestamp_bound(sb)?;
+            if has_tz_a || has_tz_b {
+                return None;
+            }
+            Some(ta.cmp(&tb))
+        }
+        "timestamptz" | "timestamp with time zone" => {
+            let (ta, has_tz_a) = parse_iso_timestamp_bound(sa)?;
+            let (tb, has_tz_b) = parse_iso_timestamp_bound(sb)?;
+            // Without an explicit offset on only one side, ordering depends on session TimeZone.
+            if has_tz_a != has_tz_b {
+                return None;
+            }
+            Some(ta.cmp(&tb))
+        }
+        "time" | "time without time zone" => {
+            Some(parse_time_micros(sa)?.cmp(&parse_time_micros(sb)?))
+        }
+        "timetz" | "time with time zone" => None,
+        _ => Some(sa.cmp(sb)),
+    }
+}
+
 fn compare_bound_datum_typed(
     a: &BoundDatum,
     b: &BoundDatum,
@@ -766,7 +1034,7 @@ fn compare_bound_datum_typed(
                                     } else if let Ok(f) = t.parse::<f64>()
                                         && f.is_finite()
                                     {
-                                        Some(DecodedBound::Int(f.round() as i128))
+                                        Some(DecodedBound::Int(f.round_ties_even() as i128))
                                     } else {
                                         None
                                     }
@@ -820,10 +1088,7 @@ fn compare_bound_datum_typed(
                             None
                         }
                     }
-                    Some(false) => {
-                        // Non-numeric keys (text, date, timestamp, etc.) must never use numeric ordering.
-                        Some(sa.cmp(&sb))
-                    }
+                    Some(false) => compare_non_numeric_bound_values(key_type, &sa, &sb),
                     None => {
                         let lex_ord = sa.cmp(&sb);
                         let num_ord = if let (Ok(na), Ok(nb)) =
@@ -902,6 +1167,45 @@ fn gcd_i64(mut a: i64, mut b: i64) -> i64 {
 }
 
 impl AnalysisState {
+    /// Classifies a column type into its PostgreSQL foreign-key equality-comparable
+    /// family after canonicalizing aliases and unwrapping domains.
+    pub(super) fn fk_comparable_type_family(&self, ty: &str) -> &'static str {
+        let canon = crate::_internal::analysis::resolver::Resolver::normalize_function_arg_type(
+            ty,
+            self.builtin_types(),
+        )
+        .render();
+        let base = self.unwrap_domain_to_base(canon);
+        let short = base
+            .strip_prefix("pg_catalog.")
+            .unwrap_or(&base)
+            .split('(')
+            .next()
+            .unwrap_or(&base)
+            .trim();
+        match short {
+            "int2" | "int4" | "int8" | "smallint" | "integer" | "bigint" | "numeric"
+            | "decimal" | "float4" | "float8" | "real" | "double precision" => "numeric",
+            "text" | "varchar" | "bpchar" | "character varying" | "character" | "char" | "name" => {
+                "string"
+            }
+            "bool" | "boolean" => "boolean",
+            "uuid" => "uuid",
+            "date"
+            | "timestamp"
+            | "timestamp without time zone"
+            | "timestamptz"
+            | "timestamp with time zone" => "datetime",
+            "time" | "time without time zone" => "time",
+            "timetz" | "time with time zone" => "timetz",
+            "bytea" => "bytea",
+            "json" => "json",
+            "jsonb" => "jsonb",
+            "inet" | "cidr" => "net",
+            _ => "",
+        }
+    }
+
     /// Resolves declared column data types for each partition key position on `parent_id`,
     /// returning an empty vec when keys are expression-based, collated, or unknown.
     fn partition_key_types(&self, parent_id: &ObjectId) -> Vec<Option<String>> {
@@ -1260,7 +1564,10 @@ impl AnalysisState {
             .iter()
             .filter(|e| {
                 self.dependency_edge_is_current(e)
-                    && matches!(e.kind, DependencyKind::PartitionOf)
+                    && matches!(
+                        e.kind,
+                        DependencyKind::PartitionOf | DependencyKind::PartitionDetachPending
+                    )
                     && e.referenced == *parent_id
                     && e.dependent != *source_id
             })
@@ -1536,7 +1843,10 @@ impl AnalysisState {
             .iter()
             .filter(|e| {
                 self.dependency_edge_is_current(e)
-                    && matches!(e.kind, DependencyKind::PartitionOf)
+                    && matches!(
+                        e.kind,
+                        DependencyKind::PartitionOf | DependencyKind::PartitionDetachPending
+                    )
                     && e.referenced == *parent_id
                     && e.dependent != *child_id
             })

@@ -2309,3 +2309,202 @@ fn partition_bounds_qualified_numeric_unknown_adjacency_and_split_coverage() {
         "LIST SPLIT dropping value 2 without DEFAULT must conflict: {v_l_gap:#?}"
     );
 }
+
+#[test]
+fn pending_detach_partition_blocks_overlapping_sibling_and_joins_parent_cascade_drop() {
+    let engine = setup_engine();
+    let mut state = setup_state();
+    engine
+        .analyze(
+            "CREATE TABLE parent (id integer) PARTITION BY RANGE (id);
+             CREATE TABLE p1 PARTITION OF parent FOR VALUES FROM (0) TO (10);",
+            &mut state,
+        )
+        .unwrap();
+
+    let parent = object_id("public", "parent");
+    let p1 = object_id("public", "p1");
+    state.local.graph.retain_edges(|edge| {
+        !(edge.dependent == p1
+            && edge.referenced == parent
+            && matches!(edge.kind, DependencyKind::PartitionOf))
+    });
+    state.local.graph.add_edge(DependencyEdge::new(
+        p1.clone(),
+        parent.clone(),
+        DependencyKind::PartitionDetachPending,
+    ));
+
+    // A pending-detach sibling still occupies [0, 10) until FINALIZE completes.
+    let mut overlap_state = state.clone();
+    let overlap = engine
+        .analyze(
+            "CREATE TABLE p2 PARTITION OF parent FOR VALUES FROM (5) TO (15);",
+            &mut overlap_state,
+        )
+        .unwrap();
+    assert!(
+        overlap
+            .iter()
+            .any(|v| v.rule_id == "chain-conflict" && v.reason.contains("overlap")),
+        "pending-detach sibling must block overlapping partition bound: {overlap:#?}"
+    );
+
+    // Dropping the parent with CASCADE must also drop the pending-detach child.
+    let drop_v = engine
+        .analyze("DROP TABLE parent CASCADE;", &mut state)
+        .unwrap();
+    assert!(
+        !drop_v.iter().any(|v| v.rule_id == "chain-conflict"),
+        "DROP TABLE parent CASCADE should succeed: {drop_v:#?}"
+    );
+    assert!(
+        !state.relation_is_present(&p1),
+        "DROP TABLE parent CASCADE must cascade to PartitionDetachPending child"
+    );
+}
+
+#[test]
+fn partition_bound_comparison_handles_timestamptz_inet_uuid_and_quoted_casts() {
+    let engine = setup_engine();
+
+    // timestamptz: +02 is 2 hours earlier in UTC than +00, so [00:00+02, 00:00+00) is valid.
+    let mut ts_state = setup_state();
+    let ts_v = engine
+        .analyze(
+            "CREATE TABLE events_ts (ts timestamptz) PARTITION BY RANGE (ts);
+             CREATE TABLE events_ts_p1 PARTITION OF events_ts
+                 FOR VALUES FROM ('2026-01-01 00:00:00+02') TO ('2026-01-01 00:00:00+00');",
+            &mut ts_state,
+        )
+        .unwrap();
+    assert!(
+        !ts_v.iter().any(|v| v.rule_id == "chain-conflict"),
+        "timestamptz range from +02 to +00 is strictly ascending in UTC: {ts_v:#?}"
+    );
+
+    // inet: 10.0.0.2 < 10.0.0.10 numerically (lexicographical would reject as inverted).
+    let mut inet_state = setup_state();
+    let inet_v = engine
+        .analyze(
+            "CREATE TABLE hosts (ip inet) PARTITION BY RANGE (ip);
+             CREATE TABLE hosts_p1 PARTITION OF hosts
+                 FOR VALUES FROM ('10.0.0.2') TO ('10.0.0.10');",
+            &mut inet_state,
+        )
+        .unwrap();
+    assert!(
+        !inet_v.iter().any(|v| v.rule_id == "chain-conflict"),
+        "inet range from 10.0.0.2 to 10.0.0.10 is strictly ascending: {inet_v:#?}"
+    );
+
+    // uuid: case-insensitive UUID equality must detect overlap.
+    let mut uuid_state = setup_state();
+    let uuid_v = engine
+        .analyze(
+            "CREATE TABLE items_u (u uuid) PARTITION BY RANGE (u);
+             CREATE TABLE items_u_p1 PARTITION OF items_u
+                 FOR VALUES FROM ('a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11') TO ('a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a20');
+             CREATE TABLE items_u_p2 PARTITION OF items_u
+                 FOR VALUES FROM ('A0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A11') TO ('A0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A30');",
+            &mut uuid_state,
+        )
+        .unwrap();
+    assert!(
+        uuid_v
+            .iter()
+            .any(|v| v.rule_id == "chain-conflict" && v.reason.contains("overlap")),
+        "case-insensitively equal UUID bounds must conflict as overlapping: {uuid_v:#?}"
+    );
+
+    // Quote-aware cast splitting: 'a::b'::text in a LIST partition must preserve inner '::'.
+    let mut list_state = setup_state();
+    let list_v = engine
+        .analyze(
+            "CREATE TABLE kv (k text) PARTITION BY LIST (k);
+             CREATE TABLE kv_p1 PARTITION OF kv FOR VALUES IN ('a::b'::text);
+             ALTER TABLE kv DETACH PARTITION kv_p1 CONCURRENTLY;",
+            &mut list_state,
+        )
+        .unwrap();
+    assert!(
+        !list_v.iter().any(|v| v.rule_id == "chain-conflict"),
+        "quoted literal containing :: should detach cleanly: {list_v:#?}"
+    );
+    let retained = list_state
+        .local
+        .constraints
+        .iter()
+        .find(|((tid, _), c)| {
+            *tid == object_id("public", "kv_p1") && c.kind == ConstraintKind::Check
+        })
+        .and_then(|(_, c)| c.definition.as_deref());
+    assert!(
+        retained.is_some_and(|def| def.contains("a::b")),
+        "retained CHECK must preserve 'a::b' literal: {retained:?}"
+    );
+
+    // IEEE-754 round-half-to-even: '2.5'::int rounds to 2, not 3, so FROM ('2.5'::int) TO (3) is valid.
+    let mut round_state = setup_state();
+    let round_v = engine
+        .analyze(
+            "CREATE TABLE nums (n int) PARTITION BY RANGE (n);
+             CREATE TABLE nums_p1 PARTITION OF nums FOR VALUES FROM ('2.5'::int) TO (3);",
+            &mut round_state,
+        )
+        .unwrap();
+    assert!(
+        !round_v.iter().any(|v| v.rule_id == "chain-conflict"),
+        "PG IEEE-754 round-half-to-even rounds 2.5 to 2 so [2, 3) is non-empty: {round_v:#?}"
+    );
+
+    // Out-of-range date year literals must fail closed without integer overflow or panic.
+    let mut extreme_date_state = setup_state();
+    let _ = engine
+        .analyze(
+            "CREATE TABLE events_date (d date) PARTITION BY RANGE (d);
+             CREATE TABLE events_date_p1 PARTITION OF events_date
+                 FOR VALUES FROM ('2025-01-01') TO ('999999999999999999-01-01');",
+            &mut extreme_date_state,
+        )
+        .unwrap();
+}
+
+#[test]
+fn permanent_partition_of_temporary_parent_and_like_including_indexes_on_partitioned_table_conflict()
+ {
+    let engine = setup_engine();
+
+    let mut temp_state = setup_state();
+    let temp_v = engine
+        .analyze(
+            "CREATE TEMP TABLE tmp_parent (id int) PARTITION BY RANGE (id);
+             CREATE TABLE public.perm_child PARTITION OF tmp_parent FOR VALUES FROM (0) TO (10);",
+            &mut temp_state,
+        )
+        .unwrap();
+    assert!(
+        temp_v.iter().any(|v| {
+            v.rule_id == "chain-conflict"
+                && v.reason
+                    .contains("permanent relation as partition of temporary relation")
+        }),
+        "permanent partition of temporary parent must conflict: {temp_v:#?}"
+    );
+
+    let mut like_state = setup_state();
+    let like_v = engine
+        .analyze(
+            "CREATE TABLE src_tbl (id int PRIMARY KEY, tenant_id int);
+             CREATE TABLE dst_tbl (LIKE src_tbl INCLUDING INDEXES) PARTITION BY RANGE (tenant_id);",
+            &mut like_state,
+        )
+        .unwrap();
+    assert!(
+        like_v.iter().any(|v| {
+            v.rule_id == "chain-conflict"
+                && v.reason.contains("must include all partitioning columns")
+        }),
+        "LIKE INCLUDING INDEXES on partitioned table must enforce partition key inclusion: {like_v:#?}"
+    );
+}

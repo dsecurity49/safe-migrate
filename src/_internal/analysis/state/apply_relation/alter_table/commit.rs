@@ -338,6 +338,7 @@ impl AnalysisState {
                         rel.apply_column_action(&ColumnAction::Drop {
                             name: generated_column.clone(),
                         });
+                        deferred_not_null.push((generated_column.clone(), false));
                     }
                 }
             }
@@ -2028,6 +2029,7 @@ impl AnalysisState {
                     }
                 }
             }
+            let mut taint_row_filter_rename = false;
             for (publication_name, object_indexes) in publication_updates {
                 self.snapshot_publication(&publication_name);
                 if let Some(crate::_internal::model::replication::PublicationOverlay::Present(
@@ -2064,6 +2066,8 @@ impl AnalysisState {
                                             to,
                                         ) {
                                             *sql = rewritten;
+                                        } else {
+                                            taint_row_filter_rename = true;
                                         }
                                     }
                                     crate::_internal::analysis::facts::PublicationRowFilter::Parsed(ir) => {
@@ -2074,6 +2078,9 @@ impl AnalysisState {
                         }
                     }
                 }
+            }
+            if taint_row_filter_rename {
+                self.taint(EvidenceCode::UnmodeledState, EvidenceScope::Chain);
             }
         }
         // Phase 6: Materialize the backing sequence for newly added `SERIAL` or `GENERATED ... AS IDENTITY` columns.
@@ -2356,7 +2363,44 @@ impl AnalysisState {
                     if !alter.only {
                         evicted_targets.extend(self.inherited_descendants(&resolved_table));
                     }
-                    let cascaded_triggers: Vec<ObjectId> = self
+                    // Drop RLS policies referencing dropped columns on descendant tables too.
+                    let descendant_targets: Vec<ObjectId> = evicted_targets
+                        .iter()
+                        .filter(|tid| *tid != &resolved_table)
+                        .cloned()
+                        .collect();
+                    for desc_tid in descendant_targets {
+                        let desc_dropped_policies: Vec<String> =
+                            match self.local.relations.get(&desc_tid) {
+                                Some(RelationOverlay::Present(rel)) => rel
+                                    .policy_columns
+                                    .iter()
+                                    .filter(|(_, cols)| {
+                                        cols.contains(name)
+                                            || cascade_generated_columns
+                                                .iter()
+                                                .any(|gen_col| cols.contains(gen_col))
+                                    })
+                                    .map(|(pol, _)| pol.clone())
+                                    .collect(),
+                                _ => Vec::new(),
+                            };
+                        if !desc_dropped_policies.is_empty() {
+                            self.snapshot_relation(&desc_tid);
+                            if let Some(RelationOverlay::Present(rel)) =
+                                self.local.relations.get_mut(&desc_tid)
+                            {
+                                for pol in desc_dropped_policies {
+                                    rel.policies.remove(&pol);
+                                    rel.policy_commands.remove(&pol);
+                                    rel.policy_permissive.remove(&pol);
+                                    rel.policy_columns.remove(&pol);
+                                    rel.policy_clause_columns.remove(&pol);
+                                }
+                            }
+                        }
+                    }
+                    let cascaded_triggers: Vec<(ObjectId, ObjectId, String)> = self
                         .local
                         .triggers
                         .iter()
@@ -2373,19 +2417,32 @@ impl AnalysisState {
                             }) || trig.when_columns.iter().any(|c| {
                                 c == name || cascade_generated_columns.iter().any(|g| g == c)
                             });
-                            (evicted_targets.contains(resolved_trig_table) && refs_col)
-                                .then(|| trig_id.clone())
+                            (evicted_targets.contains(resolved_trig_table) && refs_col).then(|| {
+                                (
+                                    trig_id.clone(),
+                                    resolved_trig_table.clone(),
+                                    trig.name.clone(),
+                                )
+                            })
                         })
                         .collect();
                     if !cascaded_triggers.is_empty() {
-                        let dropped_trig_set: HashSet<ObjectId> =
-                            cascaded_triggers.iter().cloned().collect();
-                        for trig_id in &cascaded_triggers {
+                        let dropped_trig_set: HashSet<ObjectId> = cascaded_triggers
+                            .iter()
+                            .map(|(trig_id, _, _)| trig_id.clone())
+                            .collect();
+                        for (trig_id, trig_table, trig_name) in &cascaded_triggers {
                             self.snapshot_trigger(trig_id);
                             self.local.triggers.insert(
                                 trig_id.clone(),
                                 crate::_internal::model::trigger::TriggerOverlay::Dropped,
                             );
+                            self.snapshot_relation(trig_table);
+                            if let Some(RelationOverlay::Present(rel)) =
+                                self.local.relations.get_mut(trig_table)
+                            {
+                                rel.triggers.remove(trig_name);
+                            }
                         }
                         self.snapshot_graph_full();
                         self.local.graph.retain_edges(|edge| {
@@ -2488,12 +2545,11 @@ impl AnalysisState {
                     self.snapshot_relation(&descendant);
                     if let Some(RelationOverlay::Present(child)) =
                         self.local.relations.get_mut(&descendant)
+                        && child.identity_columns.remove(column).is_some()
+                        && let Some(c) = child.columns.iter_mut().find(|c| c.name == *column)
                     {
-                        child.identity_columns.remove(column);
-                        if let Some(c) = child.columns.iter_mut().find(|c| c.name == *column) {
-                            c.default = None;
-                            c.default_expr_text = None;
-                        }
+                        c.default = None;
+                        c.default_expr_text = None;
                     }
                 }
                 for sequence_id in owned_sequences_for_column {

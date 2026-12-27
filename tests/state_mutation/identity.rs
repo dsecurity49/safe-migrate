@@ -514,3 +514,46 @@ fn publication_column_list_rejects_stored_generated_columns() {
         "publication column list containing a stored generated column must conflict: {v:?}"
     );
 }
+
+#[test]
+fn drop_identity_on_parent_preserves_child_explicit_local_default() {
+    let engine = setup_engine();
+    let mut state = setup_state();
+    engine
+        .analyze(
+            "CREATE TABLE p (id int GENERATED ALWAYS AS IDENTITY, part int) PARTITION BY RANGE (part);
+             CREATE TABLE c (id int NOT NULL DEFAULT 42, part int);
+             ALTER TABLE p ATTACH PARTITION c FOR VALUES FROM (0) TO (10);",
+            &mut state,
+        )
+        .unwrap();
+
+    // Ensure the child partition carries an explicit local default rather than an inherited identity.
+    if let Some(RelationOverlay::Present(child)) =
+        state.local.relations.get_mut(&object_id("public", "c"))
+    {
+        child.identity_columns.remove("id");
+        if let Some(col) = child.columns.iter_mut().find(|c| c.name == "id") {
+            col.default_expr_text = Some("42".to_string());
+        }
+    }
+
+    let v = engine
+        .analyze("ALTER TABLE p ALTER COLUMN id DROP IDENTITY;", &mut state)
+        .unwrap();
+    assert!(
+        !v.iter().any(|x| x.rule_id == "chain-conflict"),
+        "DROP IDENTITY on parent should succeed: {v:#?}"
+    );
+    let Some(RelationOverlay::Present(child)) =
+        state.local.relations.get(&object_id("public", "c"))
+    else {
+        panic!("child partition must remain present");
+    };
+    let col = child.get_column("id").expect("id column");
+    assert_eq!(
+        col.default_expr_text.as_deref(),
+        Some("42"),
+        "DROP IDENTITY on parent must not wipe child's explicit local default"
+    );
+}
