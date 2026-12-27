@@ -454,6 +454,7 @@ fn rule_descriptor_json(rule: &Rule) -> serde_json::Value {
         "default_tier": format!("{:?}", rule.default_tier),
         "recipe": rule.recipe,
         "supported_configuration_fields": rule.supported_configuration_fields,
+        "default_enabled": rule.default_enabled,
         "effective": effective,
     })
 }
@@ -514,6 +515,7 @@ fn run_rules(rule_id: Option<&str>, json: bool, config_path: Option<&Path>) -> R
             || ignore_broken_pipe(writeln!(out, "  Summary: {}", rule.summary))?
             || ignore_broken_pipe(writeln!(out, "  Impact: {}", rule.impact))?
             || ignore_broken_pipe(writeln!(out, "  Default tier: {:?}", rule.default_tier))?
+            || ignore_broken_pipe(writeln!(out, "  Default enabled: {}", rule.default_enabled))?
             || ignore_broken_pipe(writeln!(out, "  Recipe: {}", rule.recipe))?
         {
             return Ok(());
@@ -562,8 +564,7 @@ fn run_lint(
     no_color: bool,
 ) -> Result<()> {
     validate_chain_file_path(file, false)?;
-    let sql = fs::read_to_string(file)
-        .with_context(|| format!("Failed to read migration file: {}", file.display()))?;
+    let sql = read_migration_sql(file)?;
     let mut config = load_config(config_path)?;
     if encrypted_cache {
         config = config.with_cache_encryption(true);
@@ -587,6 +588,7 @@ fn run_lint(
     if let Some(database) = target_database {
         config = config.with_target_database(database);
     }
+    api::validate_config(&config).map_err(anyhow::Error::new)?;
     let PreparedCache {
         baseline,
         auto_sync,
@@ -598,6 +600,12 @@ fn run_lint(
         .map_err(anyhow::Error::new)?;
 
     finish_analysis(outcome, auto_sync, output_mode, no_color)
+}
+
+fn read_migration_sql(path: &Path) -> Result<String> {
+    let raw = fs::read_to_string(path)
+        .with_context(|| format!("Failed to read migration file: {}", path.display()))?;
+    Ok(cli_layout::extract_up_migration_sql(&raw))
 }
 
 /// Validates a migration file path for `lint-chain --file` / `--file-list-nul`,
@@ -726,6 +734,12 @@ fn resolve_chain_files(
             anyhow::bail!("No migration files listed in {}", display_path(list_path));
         }
         let paths = cli_layout::order_file_list(paths)?;
+        if paths.is_empty() {
+            anyhow::bail!(
+                "No forward migration files listed in {}",
+                display_path(list_path)
+            );
+        }
         let label = format!("({} file(s) from {})", paths.len(), display_path(list_path));
         return Ok((paths, label));
     }
@@ -764,17 +778,6 @@ fn run_lint_chain(
     if let Some(framework) = framework {
         config = config.with_framework(framework);
     }
-
-    let (paths, label) =
-        resolve_chain_files(dir, layout, config.framework(), files, file_list_nul)?;
-
-    let mut migrations = Vec::with_capacity(paths.len());
-    for path in paths {
-        let filename = path.display().to_string();
-        let sql = fs::read_to_string(&path)
-            .with_context(|| format!("Failed to read migration file: {}", path.display()))?;
-        migrations.push((filename, sql));
-    }
     if assume_in_transaction {
         config = config.with_assume_in_transaction(true);
     } else if no_assume_in_transaction {
@@ -790,6 +793,17 @@ fn run_lint_chain(
     }
     if let Some(database) = target_database {
         config = config.with_target_database(database);
+    }
+    api::validate_config(&config).map_err(anyhow::Error::new)?;
+
+    let (paths, label) =
+        resolve_chain_files(dir, layout, config.framework(), files, file_list_nul)?;
+
+    let mut migrations = Vec::with_capacity(paths.len());
+    for path in paths {
+        let filename = path.display().to_string();
+        let sql = read_migration_sql(&path)?;
+        migrations.push((filename, sql));
     }
     let PreparedCache {
         baseline,

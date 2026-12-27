@@ -579,9 +579,13 @@ pub struct Migration {
 impl Migration {
     /// Create one named SQL migration for [`analyze_chain`].
     pub fn new(filename: impl Into<String>, sql: impl Into<String>) -> Self {
+        let mut sql = sql.into();
+        if let Some(stripped) = sql.strip_prefix('\u{feff}') {
+            sql = stripped.to_owned();
+        }
         Self {
             filename: filename.into(),
-            sql: sql.into(),
+            sql,
         }
     }
 
@@ -1567,6 +1571,8 @@ pub struct Rule {
     pub recipe: String,
     /// Configuration fields accepted by this rule.
     pub supported_configuration_fields: Vec<RuleConfigurationField>,
+    /// Whether the rule is enabled by default without explicit opt-in.
+    pub default_enabled: bool,
     /// Whether the rule is enabled by the supplied configuration.
     pub enabled: bool,
     /// Effective Tier 1 row threshold when supported.
@@ -1650,6 +1656,7 @@ fn materialize_rule(config: &Config, descriptor: &registry::RuleDescriptor) -> R
             .copied()
             .map(RuleConfigurationField::from)
             .collect(),
+        default_enabled: descriptor.default_enabled,
         enabled: registry::is_rule_enabled(config, descriptor),
         tier1_threshold_rows: descriptor
             .supports(InternalRuleConfigurationField::Tier1ThresholdRows)

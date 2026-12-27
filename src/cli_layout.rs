@@ -29,6 +29,8 @@ pub enum MigrationLayout {
     Supabase,
     /// Flyway (recursive `V<ver>__<desc>.sql` by version, then `R__<desc>.sql` by description; excludes `U*__*.sql`).
     Flyway,
+    /// golang-migrate (`<version>_<name>.up.sql`, excluding `*.down.sql`).
+    GolangMigrate,
 }
 
 impl MigrationLayout {
@@ -42,6 +44,7 @@ impl MigrationLayout {
             Self::Drizzle => "drizzle",
             Self::Supabase => "supabase",
             Self::Flyway => "flyway",
+            Self::GolangMigrate => "golang-migrate",
         }
     }
 
@@ -53,6 +56,7 @@ impl MigrationLayout {
             FrameworkPreset::Drizzle => Some(Self::Drizzle),
             FrameworkPreset::Supabase => Some(Self::Supabase),
             FrameworkPreset::Flyway => Some(Self::Flyway),
+            FrameworkPreset::GolangMigrate => Some(Self::GolangMigrate),
             _ => None,
         }
     }
@@ -106,6 +110,7 @@ where
         MigrationLayout::Diesel => collect_named_subdir_file(dir, "up.sql")?,
         MigrationLayout::Drizzle => collect_drizzle(dir)?,
         MigrationLayout::Flyway => collect_flyway(dir)?,
+        MigrationLayout::GolangMigrate => collect_golang_migrate(dir)?,
         MigrationLayout::Auto => unreachable!("detect_layout never returns Auto"),
     };
 
@@ -138,6 +143,9 @@ fn empty_dir_message(dir: &Path, layout: MigrationLayout) -> String {
         MigrationLayout::Flyway => {
             format!("No Flyway forward migration files (V*__*.sql or R__*.sql) found in {display}")
         }
+        MigrationLayout::GolangMigrate => {
+            format!("No golang-migrate forward migration files (*.up.sql) found in {display}")
+        }
         MigrationLayout::Supabase => {
             format!("No Supabase .sql migration files found in {display}")
         }
@@ -148,7 +156,34 @@ fn empty_dir_message(dir: &Path, layout: MigrationLayout) -> String {
 }
 
 fn is_hidden_name(name: &std::ffi::OsStr) -> bool {
-    name.to_str().is_some_and(|s| s.starts_with('.'))
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        name.as_bytes().starts_with(b".")
+    }
+    #[cfg(not(unix))]
+    {
+        name.to_string_lossy().starts_with('.')
+    }
+}
+
+fn has_case_insensitive_suffix(path: &Path, suffix: &str) -> bool {
+    debug_assert!(suffix.is_ascii());
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| {
+            let bytes = name.as_bytes();
+            bytes.len() >= suffix.len()
+                && bytes[bytes.len() - suffix.len()..].eq_ignore_ascii_case(suffix.as_bytes())
+        })
+}
+
+fn is_golang_migrate_up_sql(path: &Path) -> bool {
+    has_case_insensitive_suffix(path, ".up.sql")
+}
+
+fn is_golang_migrate_down_sql(path: &Path) -> bool {
+    has_case_insensitive_suffix(path, ".down.sql")
 }
 
 fn has_sql_extension(path: &Path) -> bool {
@@ -181,7 +216,9 @@ fn read_dir_entries(dir: &Path) -> Result<Vec<fs::DirEntry>> {
 /// Returns `true` when a `meta/` directory looks like Drizzle Kit metadata
 /// (contains `_journal.json` or any `*_snapshot.json` file).
 fn is_drizzle_meta_dir(meta_dir: &Path) -> bool {
-    if fs::symlink_metadata(meta_dir.join("_journal.json")).is_ok() {
+    if fs::symlink_metadata(meta_dir.join("_journal.json"))
+        .is_ok_and(|meta| meta.file_type().is_file())
+    {
         return true;
     }
     let Ok(entries) = fs::read_dir(meta_dir) else {
@@ -209,6 +246,7 @@ fn detect_layout(dir: &Path, framework_hint: Option<FrameworkPreset>) -> Result<
     let mut has_migration_lock = false;
     let mut has_drizzle_meta = false;
     let mut has_top_level_sql = false;
+    let mut has_top_level_up_sql = false;
     let mut has_subdir_migration_sql = false;
     let mut has_subdir_snapshot_json = false;
     let mut has_subdir_up_sql = false;
@@ -232,19 +270,26 @@ fn detect_layout(dir: &Path, framework_hint: Option<FrameworkPreset>) -> Result<
             }
             if has_sql_extension(&path) {
                 has_top_level_sql = true;
+                if is_golang_migrate_up_sql(&path) {
+                    has_top_level_up_sql = true;
+                }
             }
         } else if meta.file_type().is_dir() {
             if name == "meta" && is_drizzle_meta_dir(&path) {
                 has_drizzle_meta = true;
                 continue;
             }
-            if fs::symlink_metadata(path.join("migration.sql")).is_ok() {
+            if fs::symlink_metadata(path.join("migration.sql"))
+                .is_ok_and(|m| m.file_type().is_file())
+            {
                 has_subdir_migration_sql = true;
-                if fs::symlink_metadata(path.join("snapshot.json")).is_ok() {
+                if fs::symlink_metadata(path.join("snapshot.json"))
+                    .is_ok_and(|m| m.file_type().is_file())
+                {
                     has_subdir_snapshot_json = true;
                 }
             }
-            if fs::symlink_metadata(path.join("up.sql")).is_ok() {
+            if fs::symlink_metadata(path.join("up.sql")).is_ok_and(|m| m.file_type().is_file()) {
                 has_subdir_up_sql = true;
             }
         }
@@ -266,6 +311,9 @@ fn detect_layout(dir: &Path, framework_hint: Option<FrameworkPreset>) -> Result<
     }
     if has_subdir_up_sql {
         candidates.push(MigrationLayout::Diesel);
+    }
+    if has_top_level_up_sql {
+        candidates.push(MigrationLayout::GolangMigrate);
     }
 
     let hint_layout = framework_hint.and_then(MigrationLayout::from_framework);
@@ -369,6 +417,88 @@ fn collect_flat_sql(dir: &Path) -> Result<Vec<PathBuf>> {
     }
     entries.sort_by(|(a, _), (b, _)| a.cmp(b));
     Ok(entries.into_iter().map(|(_, path)| path).collect())
+}
+
+/// Collects top-level non-hidden golang-migrate `*.up.sql` files sorted
+/// lexicographically by filename, skipping `*.down.sql` rollback scripts.
+fn collect_golang_migrate(dir: &Path) -> Result<Vec<PathBuf>> {
+    let mut entries: Vec<(OsString, PathBuf)> = Vec::new();
+    for entry in read_dir_entries(dir)? {
+        let name = entry.file_name();
+        if is_hidden_name(&name) {
+            continue;
+        }
+        let path = entry.path();
+        if !is_golang_migrate_up_sql(&path) {
+            continue;
+        }
+        let meta = fs::symlink_metadata(&path)
+            .with_context(|| format!("Failed to inspect entry: {}", crate::display_path(&path)))?;
+        if meta.file_type().is_dir() {
+            continue;
+        }
+        entries.push((name, path));
+    }
+    entries.sort_by(|(a, _), (b, _)| a.cmp(b));
+    Ok(entries.into_iter().map(|(_, path)| path).collect())
+}
+
+fn is_section_directive(trimmed: &str, directive: &str) -> bool {
+    debug_assert!(directive.is_ascii());
+    let bytes = trimmed.as_bytes();
+    if bytes.len() < directive.len()
+        || !bytes[..directive.len()].eq_ignore_ascii_case(directive.as_bytes())
+    {
+        return false;
+    }
+    trimmed[directive.len()..]
+        .chars()
+        .next()
+        .is_none_or(char::is_whitespace)
+}
+
+/// Strips a leading UTF-8 BOM and omits Goose (`-- +goose Down`) or dbmate
+/// (`-- migrate:down`) rollback sections while preserving line numbers of the
+/// forward (`Up`) migration.
+pub fn extract_up_migration_sql(sql: &str) -> String {
+    let sql = sql.strip_prefix('\u{feff}').unwrap_or(sql);
+    let has_down_marker = sql.lines().any(|line| {
+        let trimmed = line.trim_start();
+        is_section_directive(trimmed, "-- +goose down")
+            || is_section_directive(trimmed, "-- migrate:down")
+    });
+    if !has_down_marker {
+        return sql.to_owned();
+    }
+
+    let mut out = String::with_capacity(sql.len());
+    let mut in_down = false;
+    for segment in sql.split_inclusive('\n') {
+        let (line_body, line_ending) = if let Some(stripped) = segment.strip_suffix("\r\n") {
+            (stripped, "\r\n")
+        } else if let Some(stripped) = segment.strip_suffix('\n') {
+            (stripped, "\n")
+        } else {
+            (segment, "")
+        };
+        let trimmed = line_body.trim_start();
+        if is_section_directive(trimmed, "-- +goose down")
+            || is_section_directive(trimmed, "-- migrate:down")
+        {
+            in_down = true;
+            out.push_str(line_ending);
+        } else if is_section_directive(trimmed, "-- +goose up")
+            || is_section_directive(trimmed, "-- migrate:up")
+        {
+            in_down = false;
+            out.push_str(segment);
+        } else if in_down {
+            out.push_str(line_ending);
+        } else {
+            out.push_str(segment);
+        }
+    }
+    out
 }
 
 /// Collects `<subdir>/<target_file>` from immediate non-hidden subdirectories,
@@ -611,15 +741,32 @@ fn sort_flyway_repeatable(repeatable: &mut [FlywayRepeatableEntry]) {
 /// Reuses Flyway version-aware ordering (`V<ver>__<desc>.sql` by numeric version,
 /// followed by `R__<desc>.sql` by description) whenever Flyway-named files are
 /// present, and sorts any remaining non-Flyway paths lexicographically.
+fn dedup_path_key(path: &Path) -> PathBuf {
+    if let Ok(canonical) = fs::canonicalize(path) {
+        return canonical;
+    }
+    let mut normalized = PathBuf::new();
+    for component in path.components() {
+        if !matches!(component, std::path::Component::CurDir) {
+            normalized.push(component.as_os_str());
+        }
+    }
+    normalized
+}
+
 pub fn order_file_list(mut paths: Vec<PathBuf>) -> Result<Vec<PathBuf>> {
     paths.sort();
-    paths.dedup();
+    let mut seen_keys = std::collections::HashSet::with_capacity(paths.len());
+    paths.retain(|path| seen_keys.insert(dedup_path_key(path)));
 
     let mut versioned = Vec::new();
     let mut repeatable = Vec::new();
     let mut other = Vec::new();
 
     for path in paths {
+        if is_golang_migrate_down_sql(&path) {
+            continue;
+        }
         let flyway_kind = path
             .file_name()
             .and_then(|name| name.to_str())
@@ -638,7 +785,8 @@ pub fn order_file_list(mut paths: Vec<PathBuf>) -> Result<Vec<PathBuf>> {
             Some(FlywayKind::Repeatable { description }) => {
                 repeatable.push(FlywayRepeatableEntry { description, path });
             }
-            Some(FlywayKind::Undo | FlywayKind::Baseline) | None => other.push(path),
+            Some(FlywayKind::Undo | FlywayKind::Baseline) => {}
+            None => other.push(path),
         }
     }
 
@@ -1232,5 +1380,91 @@ mod tests {
                 PathBuf::from("migrations/002_second.sql"),
             ]
         );
+    }
+
+    #[test]
+    fn golang_migrate_auto_and_explicit_collect_only_up_sql_and_skip_down_sql() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path();
+        write_file(
+            &root.join("000001_init.up.sql"),
+            "CREATE TABLE users (id BIGINT PRIMARY KEY);",
+        );
+        write_file(&root.join("000001_init.down.sql"), "DROP TABLE users;");
+        write_file(
+            &root.join("000002_add_email.up.sql"),
+            "ALTER TABLE users ADD COLUMN email TEXT;",
+        );
+        write_file(
+            &root.join("000002_add_email.down.sql"),
+            "ALTER TABLE users DROP COLUMN email;",
+        );
+
+        let auto = discover_dir_migrations(root, MigrationLayout::Auto, None, no_op_validate)
+            .expect("auto golang-migrate");
+        assert_eq!(auto.effective_layout, MigrationLayout::GolangMigrate);
+        assert_eq!(
+            auto.paths,
+            vec![
+                root.join("000001_init.up.sql"),
+                root.join("000002_add_email.up.sql"),
+            ]
+        );
+
+        let explicit =
+            discover_dir_migrations(root, MigrationLayout::GolangMigrate, None, no_op_validate)
+                .expect("explicit golang-migrate");
+        assert_eq!(explicit.paths, auto.paths);
+    }
+
+    #[test]
+    fn order_file_list_excludes_undo_baseline_down_and_deduplicates_normalized_paths() {
+        let input = vec![
+            PathBuf::from("./migrations/V2__add_col.sql"),
+            PathBuf::from("migrations/V2__add_col.sql"),
+            PathBuf::from("migrations/V1__init.sql"),
+            PathBuf::from("migrations/U1__init.sql"),
+            PathBuf::from("migrations/B1__baseline.sql"),
+            PathBuf::from("migrations/001_init.down.sql"),
+        ];
+        let ordered = order_file_list(input).expect("file list should order cleanly");
+        assert_eq!(
+            ordered,
+            vec![
+                PathBuf::from("migrations/V1__init.sql"),
+                PathBuf::from("./migrations/V2__add_col.sql"),
+            ]
+        );
+    }
+
+    #[test]
+    fn extract_up_migration_sql_strips_bom_and_down_sections_preserving_lines() {
+        let goose =
+            "\u{feff}-- +goose Up\nCREATE TABLE a (id INT);\n-- +goose Down\nDROP TABLE a;\n";
+        let goose_up = extract_up_migration_sql(goose);
+        assert_eq!(goose_up, "-- +goose Up\nCREATE TABLE a (id INT);\n\n\n");
+
+        let dbmate = "-- migrate:up\nCREATE TABLE b (id INT);\n-- migrate:down\nDROP TABLE b;";
+        let dbmate_up = extract_up_migration_sql(dbmate);
+        assert_eq!(dbmate_up, "-- migrate:up\nCREATE TABLE b (id INT);\n\n");
+
+        // Multi-byte UTF-8 characters straddling directive/suffix byte offsets must not panic.
+        assert!(!is_golang_migrate_up_sql(Path::new("éé.sql")));
+        assert!(!is_golang_migrate_down_sql(Path::new("éé.sql")));
+        let multibyte = "-- +goose dowé\nCREATE TABLE c (id INT);\n";
+        assert_eq!(extract_up_migration_sql(multibyte), multibyte);
+    }
+
+    #[test]
+    fn detect_layout_ignores_directory_named_migration_sql() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path();
+        fs::create_dir_all(root.join("001_dir/migration.sql")).expect("create dir");
+        write_file(&root.join("001_flat.sql"), "SELECT 1;");
+
+        let auto = discover_dir_migrations(root, MigrationLayout::Auto, None, no_op_validate)
+            .expect("flat fallback");
+        assert_eq!(auto.effective_layout, MigrationLayout::Flat);
+        assert_eq!(auto.paths, vec![root.join("001_flat.sql")]);
     }
 }

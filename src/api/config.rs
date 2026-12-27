@@ -515,7 +515,8 @@ impl Config {
         Ok(config)
     }
 
-    /// Return whether a rule is disabled by either configuration form.
+    /// Return whether a rule is disabled under this configuration, including
+    /// opt-in rules that have not been explicitly enabled.
     pub fn is_rule_disabled(&self, rule_id: &str) -> bool {
         // Either form disables the rule; an explicit `enabled` cannot re-enable
         // something the legacy list still names.
@@ -523,7 +524,12 @@ impl Config {
             return true;
         }
 
-        self.rules.get(rule_id).and_then(|rule| rule.disabled) == Some(true)
+        if let Some(disabled) = self.rules.get(rule_id).and_then(|rule| rule.disabled) {
+            return disabled;
+        }
+
+        crate::_internal::rules::registry::find_primary_rule(rule_id)
+            .is_some_and(|descriptor| !descriptor.default_enabled)
     }
 
     /// Return a rule's effective Tier 1 threshold.
@@ -794,5 +800,17 @@ mod tests {
             .expect("strict_lock_timeout must deserialize from TOML");
         assert!(cfg.strict_lock_timeout());
         assert!(!cfg.with_strict_lock_timeout(false).strict_lock_timeout());
+    }
+
+    #[test]
+    fn is_rule_disabled_reflects_opt_in_default_and_explicit_enable() {
+        let default_config = Config::default();
+        assert!(default_config.is_rule_disabled("require-primary-key"));
+        assert!(!default_config.is_rule_disabled("blocking-constraint"));
+
+        let enabled = default_config
+            .clone()
+            .with_rule("require-primary-key", RuleConfig::new().disabled(false));
+        assert!(!enabled.is_rule_disabled("require-primary-key"));
     }
 }

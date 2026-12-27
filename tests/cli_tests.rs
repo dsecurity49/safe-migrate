@@ -2362,3 +2362,44 @@ fn cli_handles_broken_pipe_without_panicking() {
         );
     }
 }
+
+#[test]
+fn cli_rules_json_exposes_default_enabled_and_lint_validates_overrides_before_cache() {
+    let rules_out = crate::common::safe_migrate_command()
+        .args(["rules", "--rule", "require-primary-key", "--json"])
+        .assert()
+        .success()
+        .get_output()
+        .clone();
+    let rules_json = parse_json_stdout(&rules_out);
+    assert_eq!(rules_json["rules"][0]["id"], "require-primary-key");
+    assert_eq!(rules_json["rules"][0]["default_enabled"], false);
+    assert_eq!(rules_json["rules"][0]["effective"]["enabled"], false);
+
+    let tmp = tempfile::tempdir().unwrap();
+    let sql = tmp.path().join("001_init.sql");
+    fs::write(&sql, "CREATE TABLE t (id INT);").unwrap();
+    let bad_cache = tmp.path().join("corrupt.cache");
+    fs::write(&bad_cache, b"not-a-valid-cache").unwrap();
+
+    // Invalid --assume-pg-version must fail config validation before loading corrupt.cache.
+    let err_out = crate::common::safe_migrate_command()
+        .args([
+            "lint",
+            "--file",
+            sql.to_str().unwrap(),
+            "--cache",
+            bad_cache.to_str().unwrap(),
+            "--assume-pg-version",
+            "130000",
+        ])
+        .assert()
+        .failure()
+        .get_output()
+        .clone();
+    let stderr = String::from_utf8_lossy(&err_out.stderr);
+    assert!(
+        stderr.contains("assume_pg_version"),
+        "expected config validation error before cache load, got: {stderr}"
+    );
+}

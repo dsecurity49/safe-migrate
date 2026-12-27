@@ -111,9 +111,52 @@ pub(crate) fn color_enabled(no_color_env: bool, stdout_is_terminal: bool) -> boo
 
 fn no_color(no_color_flag: bool) -> bool {
     !color_enabled(
-        no_color_flag || std::env::var_os("NO_COLOR").is_some(),
+        no_color_flag || std::env::var_os("NO_COLOR").is_some_and(|value| !value.is_empty()),
         std::io::stdout().is_terminal(),
     )
+}
+
+fn violation_tier_rank(tier: &ViolationTier) -> u8 {
+    match tier {
+        ViolationTier::Tier1 => 0,
+        ViolationTier::Tier2 => 1,
+        ViolationTier::Tier3 => 2,
+    }
+}
+
+/// Groups violations sharing `(sql, object_name)` with the highest-severity
+/// finding (`Tier1` > `Tier2` > `Tier3`) promoted to primary, then orders
+/// groups stably by primary severity.
+pub(super) fn group_violations_by_severity(violations: &[Violation]) -> Vec<(usize, Vec<usize>)> {
+    let mut raw_groups: Vec<Vec<usize>> = Vec::new();
+    let mut sql_to_group_idx: std::collections::HashMap<(&str, &str), usize> =
+        std::collections::HashMap::new();
+
+    for (i, v) in violations.iter().enumerate() {
+        if let Some(sql) = &v.sql {
+            let key = (sql.as_str(), v.object_name.as_str());
+            if let Some(&gi) = sql_to_group_idx.get(&key) {
+                raw_groups[gi].push(i);
+                continue;
+            }
+            let new_gi = raw_groups.len();
+            raw_groups.push(vec![i]);
+            sql_to_group_idx.insert(key, new_gi);
+        } else {
+            raw_groups.push(vec![i]);
+        }
+    }
+
+    let mut groups: Vec<(usize, Vec<usize>)> = raw_groups
+        .into_iter()
+        .map(|mut members| {
+            members.sort_by_key(|&idx| (violation_tier_rank(&violations[idx].tier), idx));
+            let primary = members.remove(0);
+            (primary, members)
+        })
+        .collect();
+    groups.sort_by_key(|(primary, _)| violation_tier_rank(&violations[*primary].tier));
+    groups
 }
 
 pub(super) fn tier_label_with_color(tier: &ViolationTier, color: bool) -> String {
@@ -201,8 +244,14 @@ impl Reporter {
                 "tier3": tier3,
             },
             "evidence": [],
-            "rules": rules_catalogue(violations.iter().map(|violation| violation.rule_id)),
+            "rules": rules_catalogue(
+                violations
+                    .iter()
+                    .map(|violation| violation.rule_id)
+                    .chain(not_evaluated.iter().map(|entry| entry.rule_id)),
+            ),
             "violations": violations,
+            "not_evaluated": not_evaluated,
         })
     }
 
@@ -296,6 +345,9 @@ impl Reporter {
 
         if findings.is_empty() {
             output.push_str("\nNo findings detected.\n");
+            output.push_str(&Self::markdown_rules_catalogue(
+                not_evaluated.iter().map(|entry| entry.rule_id),
+            ));
             append_markdown_not_evaluated(&mut output, not_evaluated);
             return output;
         }
@@ -348,7 +400,10 @@ impl Reporter {
             }
         }
         output.push_str(&Self::markdown_rules_catalogue(
-            findings.iter().map(|finding| finding.violation.rule_id),
+            findings
+                .iter()
+                .map(|finding| finding.violation.rule_id)
+                .chain(not_evaluated.iter().map(|entry| entry.rule_id)),
         ));
         append_markdown_not_evaluated(&mut output, not_evaluated);
         output
@@ -457,25 +512,7 @@ impl Reporter {
 
             let sep_width = (width as f32 * 0.82) as usize;
 
-            let mut groups: Vec<(usize, Vec<usize>)> = Vec::new();
-            let mut sql_to_group_idx: std::collections::HashMap<(&str, &str), usize> =
-                std::collections::HashMap::new();
-
-            for (i, v) in violations.iter().enumerate() {
-                if let Some(sql) = &v.sql {
-                    let key = (sql.as_str(), v.object_name.as_str());
-                    if let Some(&gi) = sql_to_group_idx.get(&key) {
-                        groups[gi].1.push(i);
-                        continue;
-                    }
-
-                    let new_gi = groups.len();
-                    groups.push((i, Vec::new()));
-                    sql_to_group_idx.insert(key, new_gi);
-                } else {
-                    groups.push((i, Vec::new()));
-                }
-            }
+            let groups = group_violations_by_severity(violations);
 
             // Resolve styling once; asking the terminal per finding would repeat the
             // syscall for every row.
@@ -773,7 +810,7 @@ fn append_markdown_evidence(output: &mut String, evidence: &[EvidenceRecord]) {
         output.push_str(&format!(
             "\n- `{}`: {}",
             record.code.as_str(),
-            record.summary
+            markdown_escape(record.summary)
         ));
         if let Some(location) = &record.location {
             output.push_str(&format!(

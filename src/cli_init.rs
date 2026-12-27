@@ -1,7 +1,7 @@
 //! Interactive and non-interactive project setup (`safe-migrate init`).
 //!
-//! Generates `safe-migrate.toml`, encryption keys (`SAFE_MIGRATE_CACHE_KEY`), `.gitignore` entries,
-//! and GitHub Actions CI workflows (`safe-migrate.yml` and `safe-migrate-baseline.yml`).
+//! Generates cache-encryption keys (`SAFE_MIGRATE_CACHE_KEY`) and GitHub Actions CI workflows
+//! (`safe-migrate.yml` and `safe-migrate-baseline.yml`).
 
 use super::display_path;
 use anyhow::{Context, Result, anyhow};
@@ -380,7 +380,20 @@ fn run_github_actions(
             "Migration path must be a relative repository path without dot or parent segments"
         ));
     }
-    if !migration_path.is_dir() {
+    reject_symlink_components(migration_path)?;
+    let migration_meta = fs::symlink_metadata(migration_path).with_context(|| {
+        format!(
+            "Migration path is not a directory: {}",
+            migration_path.display()
+        )
+    })?;
+    if migration_meta.is_symlink() {
+        return Err(anyhow!(
+            "Refusing to configure workflows for a symbolic link migration path: {}",
+            migration_path.display()
+        ));
+    }
+    if !migration_meta.is_dir() {
         return Err(anyhow!(
             "Migration path is not a directory: {}",
             migration_path.display()
@@ -487,6 +500,12 @@ fn install_github_actions(
             stdout,
             "Give the baseline runner trusted localhost/Unix-socket access (or TLS remote access with sslmode=require|verify-ca|verify-full) to PostgreSQL, then run Refresh safe-migrate baseline once before enabling the PR check."
         ))?;
+        if Path::new("safe-migrate.toml").is_file() {
+            let _ = crate::ignore_broken_pipe(writeln!(
+                stdout,
+                "Detected safe-migrate.toml; set `config: 'safe-migrate.toml'` (and `config-ref` if needed) in the generated workflows to apply repository settings in CI."
+            ))?;
+        }
     }
     Ok(())
 }
@@ -830,5 +849,18 @@ exit 1
             display_path(Path::new("workflow\u{1b}[2J_日本")),
             "workflow\\u{1b}[2J_日本"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_github_actions_rejects_symlink_migration_path() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let real_dir = temp.path().join("real_migrations");
+        let link_dir = temp.path().join("linked_migrations");
+        fs::create_dir_all(&real_dir).expect("create real dir");
+        std::os::unix::fs::symlink(&real_dir, &link_dir).expect("create symlink");
+
+        let err = reject_symlink_components(&link_dir).expect_err("symlink must be rejected");
+        assert!(err.to_string().contains("symbolic link"), "{err}");
     }
 }
