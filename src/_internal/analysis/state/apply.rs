@@ -395,7 +395,10 @@ impl AnalysisState {
                 _ => MutationResult::Applied,
             },
             Mutation::CommentOnType { ty } => {
-                if self.database_default_tablespace.is_some() && !self.declared_type_resolves(ty) {
+                if self.baseline_is_available()
+                    && self.baseline_has_coverage(crate::_internal::db::cache::CatalogFamily::Types)
+                    && !self.declared_type_resolves(ty)
+                {
                     return MutationResult::conflict(format!("type \"{ty}\" does not exist"));
                 }
                 MutationResult::Applied

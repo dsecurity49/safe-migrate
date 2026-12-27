@@ -110,6 +110,15 @@ impl AnalysisState {
                 return early;
             }
         }
+        if let AlterTableActionMutation::RenameColumn { from, to } = &alter.action {
+            self.local.push_undo(
+                crate::_internal::analysis::transaction::StateChange::ColumnRename {
+                    table_id: alter.id.clone(),
+                    old_name: from.clone(),
+                    new_name: to.clone(),
+                },
+            );
+        }
         for (column, register) in deferred_not_null {
             if register {
                 self.register_not_null_constraint(&alter.id, &column);

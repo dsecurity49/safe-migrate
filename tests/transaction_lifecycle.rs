@@ -1496,4 +1496,243 @@ SELECT FROM;",
             "SET ROLE targeting a locally dropped role must emit chain-conflict: {violations:#?}"
         );
     }
+
+    #[test]
+    fn do_block_exception_handler_evaluates_hazards_after_body_conflict() {
+        let engine = setup_engine();
+
+        // Standalone DO block: body fails, EXCEPTION handler runs DROP TABLE users CASCADE.
+        let mut cache = cache_with_table("public", "users", Some(500_000));
+        cache
+            .relations
+            .get_mut(&object_id("public", "users"))
+            .unwrap()
+            .columns
+            .push(
+                safe_migrate::_internal::model::column::Column::migration_created(
+                    "id".to_string(),
+                    Some("bigint".to_string()),
+                    false,
+                    None,
+                ),
+            );
+        let mut state = AnalysisState::new(cache.clone());
+        let violations = engine
+            .analyze(
+                "DO $$
+                 BEGIN
+                     ALTER TABLE missing_tbl ADD COLUMN x int;
+                 EXCEPTION WHEN OTHERS THEN
+                     DROP TABLE users CASCADE;
+                 END $$;",
+                &mut state,
+            )
+            .unwrap();
+        assert!(
+            violations
+                .iter()
+                .any(|v| v.rule_id == "irreversible-migration"
+                    && v.sql.as_deref() == Some("DROP TABLE users CASCADE;")),
+            "EXCEPTION handler DROP TABLE hazard must be evaluated after body conflict: {violations:#?}"
+        );
+        assert!(!state.in_transaction());
+        assert!(!state.local.transaction_aborted);
+
+        // Inside an explicit BEGIN block: caught error must not abort outer transaction.
+        let mut outer_state = AnalysisState::new(cache);
+        let outer_violations = engine
+            .analyze(
+                "BEGIN;
+                 DO $$
+                 BEGIN
+                     ALTER TABLE missing_tbl ADD COLUMN x int;
+                 EXCEPTION WHEN OTHERS THEN
+                     DROP TABLE users CASCADE;
+                 END $$;
+                 CREATE TABLE after_do (id int);
+                 COMMIT;",
+                &mut outer_state,
+            )
+            .unwrap();
+        assert!(
+            outer_violations
+                .iter()
+                .any(|v| v.rule_id == "irreversible-migration"
+                    && v.sql.as_deref() == Some("DROP TABLE users CASCADE;")),
+            "EXCEPTION handler DROP TABLE hazard inside BEGIN must be evaluated: {outer_violations:#?}"
+        );
+        assert!(
+            !outer_violations
+                .iter()
+                .any(|v| v.rule_id == "aborted-transaction"),
+            "caught DO exception must not abort outer transaction: {outer_violations:#?}"
+        );
+        assert!(
+            outer_state.relation_is_present(&object_id("public", "after_do")),
+            "statement after caught DO exception must execute in outer transaction"
+        );
+    }
+
+    #[test]
+    fn conditional_do_branch_aborted_compound_statement_discards_earlier_findings() {
+        let engine = setup_engine();
+        let mut cache = cache_with_table("public", "users", Some(500_000));
+        cache
+            .relations
+            .get_mut(&object_id("public", "users"))
+            .unwrap()
+            .columns
+            .push(
+                safe_migrate::_internal::model::column::Column::migration_created(
+                    "id".to_string(),
+                    Some("bigint".to_string()),
+                    false,
+                    None,
+                ),
+            );
+        let mut state = AnalysisState::new(cache);
+        let violations = engine
+            .analyze(
+                "DO $$
+                 BEGIN
+                     IF true THEN
+                         ALTER TABLE public.users
+                             ADD COLUMN a double precision DEFAULT random(),
+                             ADD COLUMN b nonexistent_type_xyz;
+                     END IF;
+                 END $$;",
+                &mut state,
+            )
+            .unwrap();
+        assert!(
+            !violations.iter().any(|v| v.rule_id == "volatile-default"),
+            "aborted compound statement inside conditional DO branch must discard earlier volatile-default finding: {violations:#?}"
+        );
+    }
+
+    #[test]
+    fn commit_and_rollback_and_chain_preserve_read_only_transaction_mode() {
+        let engine = setup_engine();
+
+        // COMMIT AND CHAIN preserves READ ONLY mode from the preceding transaction.
+        let mut commit_state = setup_state();
+        let commit_violations = engine
+            .analyze(
+                "BEGIN READ ONLY;
+                 COMMIT AND CHAIN;
+                 CREATE TABLE after_commit_chain (id int);
+                 COMMIT;",
+                &mut commit_state,
+            )
+            .unwrap();
+        assert!(
+            commit_violations.iter().any(|v| {
+                v.rule_id == "chain-conflict" && v.reason.to_ascii_lowercase().contains("read-only")
+            }),
+            "COMMIT AND CHAIN must preserve tx_read_only: {commit_violations:#?}"
+        );
+
+        // ROLLBACK AND CHAIN preserves READ ONLY mode from the preceding transaction.
+        let mut rollback_state = setup_state();
+        let rollback_violations = engine
+            .analyze(
+                "BEGIN;
+                 SET TRANSACTION READ ONLY;
+                 ROLLBACK AND CHAIN;
+                 CREATE TABLE after_rollback_chain (id int);
+                 ROLLBACK;",
+                &mut rollback_state,
+            )
+            .unwrap();
+        assert!(
+            rollback_violations.iter().any(|v| {
+                v.rule_id == "chain-conflict" && v.reason.to_ascii_lowercase().contains("read-only")
+            }),
+            "ROLLBACK AND CHAIN must preserve tx_read_only: {rollback_violations:#?}"
+        );
+
+        // Plain COMMIT clears READ ONLY mode.
+        let mut plain_state = setup_state();
+        let plain_violations = engine
+            .analyze(
+                "BEGIN READ ONLY;
+                 COMMIT;
+                 CREATE TABLE after_plain_commit (id int);",
+                &mut plain_state,
+            )
+            .unwrap();
+        assert!(
+            !plain_violations
+                .iter()
+                .any(|v| v.rule_id == "chain-conflict"),
+            "plain COMMIT must clear tx_read_only: {plain_violations:#?}"
+        );
+    }
+
+    #[test]
+    fn drop_and_add_column_at_same_position_is_not_treated_as_rename() {
+        let engine = setup_engine();
+        let mut cache = cache_with_table("public", "users", Some(500_000));
+        let rel = cache
+            .relations
+            .get_mut(&object_id("public", "users"))
+            .unwrap();
+        rel.columns.push(
+            safe_migrate::_internal::model::column::Column::migration_created(
+                "id".to_string(),
+                Some("bigint".to_string()),
+                false,
+                None,
+            ),
+        );
+        rel.columns.push(
+            safe_migrate::_internal::model::column::Column::migration_created(
+                "email".to_string(),
+                Some("text".to_string()),
+                true,
+                None,
+            ),
+        );
+
+        // Dropping the last baseline column and adding a new column at the same slot:
+        // subsequently dropping the newly added column must not be flagged as Tier1 data loss.
+        let mut state_drop_add = AnalysisState::new(cache.clone());
+        let v_drop_add = engine
+            .analyze(
+                "BEGIN;
+                 ALTER TABLE users DROP COLUMN email, ADD COLUMN handle text;
+                 ALTER TABLE users DROP COLUMN handle;
+                 COMMIT;",
+                &mut state_drop_add,
+            )
+            .unwrap();
+        let handle_drop = v_drop_add.iter().find(|v| {
+            v.rule_id == "irreversible-migration"
+                && v.sql.as_deref() == Some("ALTER TABLE users DROP COLUMN handle;")
+        });
+        assert!(
+            handle_drop.is_none_or(|v| v.tier != ViolationTier::Tier1),
+            "column added in-transaction at same slot as dropped baseline column must not be Tier1: {v_drop_add:#?}"
+        );
+
+        // Explicit RENAME COLUMN followed by DROP COLUMN must preserve baseline provenance (Tier1).
+        let mut state_rename = AnalysisState::new(cache);
+        let v_rename = engine
+            .analyze(
+                "BEGIN;
+                 ALTER TABLE users RENAME COLUMN email TO handle;
+                 ALTER TABLE users DROP COLUMN handle;
+                 COMMIT;",
+                &mut state_rename,
+            )
+            .unwrap();
+        assert!(
+            v_rename.iter().any(|v| {
+                v.rule_id == "irreversible-migration"
+                    && v.sql.as_deref() == Some("ALTER TABLE users DROP COLUMN handle;")
+                    && v.tier == ViolationTier::Tier1
+            }),
+            "explicitly renamed baseline column dropped in same transaction must remain Tier1: {v_rename:#?}"
+        );
+    }
 }

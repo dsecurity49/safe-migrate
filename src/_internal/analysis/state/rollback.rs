@@ -94,6 +94,7 @@ impl AnalysisState {
                         self.local.relations.remove(&id);
                     }
                 }
+                StateChange::ColumnRename { .. } => {}
                 StateChange::RelationRename {
                     old_id,
                     new_id,

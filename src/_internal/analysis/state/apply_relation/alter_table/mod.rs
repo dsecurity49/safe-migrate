@@ -464,7 +464,8 @@ impl AnalysisState {
         if let AlterTableActionMutation::AddColumn {
             ty: Some(ty_raw), ..
         } = &alter.action
-            && self.database_default_tablespace.is_some()
+            && self.baseline_is_available()
+            && self.baseline_has_coverage(crate::_internal::db::cache::CatalogFamily::Types)
         {
             let trimmed = ty_raw.trim();
             let bare = trimmed.trim_end_matches("[]").trim();
@@ -2546,7 +2547,7 @@ impl AnalysisState {
                         .baseline_coverage
                         .has(crate::_internal::db::cache::CatalogFamily::Routines),
                 };
-                if self.database_default_tablespace.is_some()
+                if self.baseline_is_available()
                     && schema_routines_authoritative
                     && !bare.starts_with('<')
                 {

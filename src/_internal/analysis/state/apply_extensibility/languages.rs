@@ -186,9 +186,8 @@ impl AnalysisState {
                 fact.language
             ));
         }
-        if (self.database_default_tablespace.is_some()
-            || (self.baseline_is_available()
-                && self.baseline_has_coverage(crate::_internal::db::cache::CatalogFamily::Types)))
+        if self.baseline_is_available()
+            && self.baseline_has_coverage(crate::_internal::db::cache::CatalogFamily::Types)
             && !self.declared_type_resolves(&fact.type_name)
         {
             return MutationResult::conflict(format!("type \"{}\" does not exist", fact.type_name));

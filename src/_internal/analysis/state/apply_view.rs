@@ -984,7 +984,7 @@ impl AnalysisState {
                 return result;
             }
             if !self.local.access_methods_authoritative
-                && self.database_default_tablespace.is_some()
+                && self.baseline_is_available()
                 && !self
                     .local
                     .access_methods
@@ -994,8 +994,7 @@ impl AnalysisState {
             }
         }
         if let Some(ts) = &create.tablespace
-            && let Err(result) =
-                self.validate_tablespace(ts, self.database_default_tablespace.is_none())
+            && let Err(result) = self.validate_tablespace(ts, false)
         {
             return result;
         }

@@ -1831,3 +1831,69 @@ fn dml_returning_with_old_new_aliases_resolve_target_columns() {
         "Missing column via RETURNING OLD alias must trigger chain-conflict: {bad:?}"
     );
 }
+
+#[test]
+fn add_not_null_constraint_uses_validated_check_fast_path_under_selective_pre_state() {
+    let engine = setup_engine();
+    let mut cache = crate::common::cache_with_table("public", "events", Some(500_000));
+    cache.pg_version_num = Some(180_000);
+    let tid = ObjectId::new("public", "events");
+    let rel = cache.relations.get_mut(&tid).expect("events relation");
+    rel.columns.push(
+        safe_migrate::_internal::model::column::Column::migration_created(
+            "id".to_string(),
+            Some("bigint".to_string()),
+            false,
+            None,
+        ),
+    );
+    rel.columns.push(
+        safe_migrate::_internal::model::column::Column::migration_created(
+            "payload".to_string(),
+            Some("text".to_string()),
+            true,
+            None,
+        ),
+    );
+
+    // With a pre-existing validated CHECK (payload IS NOT NULL), PG 18 ADD CONSTRAINT NOT NULL
+    // takes the fast path without emitting a full-table scan violation.
+    let mut state_with_check = AnalysisState::new(cache.clone());
+    engine
+        .analyze(
+            "ALTER TABLE public.events ADD CONSTRAINT events_payload_chk CHECK (payload IS NOT NULL);",
+            &mut state_with_check,
+        )
+        .unwrap();
+    let v_fast = engine
+        .analyze(
+            "ALTER TABLE public.events ADD CONSTRAINT events_payload_nn NOT NULL payload;",
+            &mut state_with_check,
+        )
+        .unwrap();
+    assert!(
+        !v_fast.iter().any(|v| v.rule_id == "chain-conflict"),
+        "PG 18 ADD NOT NULL constraint should succeed: {v_fast:?}"
+    );
+    assert!(
+        !v_fast.iter().any(|v| {
+            v.rule_id == "blocking-constraint" && v.reason.contains("Synchronous SET NOT NULL")
+        }),
+        "validated CHECK (payload IS NOT NULL) must trigger PG 18 NOT NULL fast path: {v_fast:?}"
+    );
+
+    // Without the validated CHECK constraint, ADD CONSTRAINT ... NOT NULL must flag the scan.
+    let mut state_no_check = AnalysisState::new(cache);
+    let v_slow = engine
+        .analyze(
+            "ALTER TABLE public.events ADD CONSTRAINT events_payload_nn NOT NULL payload;",
+            &mut state_no_check,
+        )
+        .unwrap();
+    assert!(
+        v_slow.iter().any(|v| {
+            v.rule_id == "blocking-constraint" && v.reason.contains("Synchronous SET NOT NULL")
+        }),
+        "without validated CHECK, ADD CONSTRAINT NOT NULL must flag full table scan: {v_slow:?}"
+    );
+}

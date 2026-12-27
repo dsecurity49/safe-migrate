@@ -90,6 +90,13 @@ pub(crate) enum StateChange {
         new_id: ObjectId,
         previous_new: Box<Option<RelationOverlay>>,
     },
+    /// Provenance marker for an explicit column rename so transaction column
+    /// tracking never guesses renames from positional snapshot diffs.
+    ColumnRename {
+        table_id: ObjectId,
+        old_name: String,
+        new_name: String,
+    },
     TypeSnapshot {
         id: ObjectId,
         previous: Option<TypeOverlay>,

@@ -88,8 +88,7 @@ impl AnalysisState {
             return result;
         }
         if let Some(ts) = &create.tablespace
-            && let Err(result) =
-                self.validate_tablespace(ts, self.database_default_tablespace.is_none())
+            && let Err(result) = self.validate_tablespace(ts, false)
         {
             return result;
         }
@@ -99,7 +98,7 @@ impl AnalysisState {
         {
             return result;
         }
-        if self.database_default_tablespace.is_some() {
+        if self.local.collations_authoritative {
             for coll in create.key_collations.iter().flatten() {
                 if !matches!(coll.name.as_str(), "default" | "C" | "POSIX" | "ucs_basic")
                     && self
@@ -813,9 +812,7 @@ impl AnalysisState {
                 AlterIndexActionMutation::SetTablespace {
                     tablespace_name: tablespace,
                 } => {
-                    if let Err(result) = self
-                        .validate_tablespace(tablespace, self.database_default_tablespace.is_none())
-                    {
+                    if let Err(result) = self.validate_tablespace(tablespace, false) {
                         return result;
                     }
                 }

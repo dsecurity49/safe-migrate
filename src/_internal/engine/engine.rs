@@ -843,6 +843,8 @@ impl SafeMigrateEngine {
                 is_conditional: bool,
                 conditional_group_start: bool,
                 conditional_group_end: bool,
+                is_exception_handler: bool,
+                is_synthetic_outer_commit: bool,
                 inner_stmt_start: bool,
                 is_inner_tx_commit: bool,
                 source_range: Option<squawk_rowan::TextRange>,
@@ -855,6 +857,8 @@ impl SafeMigrateEngine {
                         is_conditional: false,
                         conditional_group_start: false,
                         conditional_group_end: false,
+                        is_exception_handler: false,
+                        is_synthetic_outer_commit: false,
                         inner_stmt_start: false,
                         is_inner_tx_commit: false,
                         source_range: None,
@@ -1136,6 +1140,8 @@ impl SafeMigrateEngine {
                                     is_conditional: is_cond,
                                     conditional_group_start: is_cond && idx == 0,
                                     conditional_group_end: is_cond && idx + 1 == len,
+                                    is_exception_handler: item.is_exception_handler,
+                                    is_synthetic_outer_commit: false,
                                     inner_stmt_start: idx == 0,
                                     is_inner_tx_commit: is_inner_commit,
                                     source_range: item_range,
@@ -1163,7 +1169,9 @@ impl SafeMigrateEngine {
                                 do_mutation_meta.push(meta);
                             }
                             ms.push(Mutation::CommitTransaction);
-                            do_mutation_meta.push(DoMutationMeta::plain());
+                            let mut commit_meta = DoMutationMeta::plain();
+                            commit_meta.is_synthetic_outer_commit = true;
+                            do_mutation_meta.push(commit_meta);
                         } else {
                             for (m, meta) in inner_mutations {
                                 ms.push(m);
@@ -1233,6 +1241,9 @@ impl SafeMigrateEngine {
             let mut embedded_ctx_active = false;
             let mut conditional_checkpoint: Option<StatementCheckpoint> = None;
             let mut skip_conditional_group = false;
+            let mut skip_until_exception_handler = false;
+            let mut cond_group_violations_len: usize = 0;
+            let mut cond_group_warned_keys: HashSet<String> = HashSet::new();
             let mut stmt_acquires_access_exclusive = false;
             for (mutation_idx, mut mutation) in mutations.into_iter().enumerate() {
                 let meta_is_cond = do_mutation_meta
@@ -1244,12 +1255,25 @@ impl SafeMigrateEngine {
                 let meta_cond_end = do_mutation_meta
                     .get(mutation_idx)
                     .is_some_and(|m| m.conditional_group_end);
+                let meta_is_exception_handler = do_mutation_meta
+                    .get(mutation_idx)
+                    .is_some_and(|m| m.is_exception_handler);
+                let meta_is_synthetic_outer_commit = do_mutation_meta
+                    .get(mutation_idx)
+                    .is_some_and(|m| m.is_synthetic_outer_commit);
                 let meta_is_inner_commit = do_mutation_meta
                     .get(mutation_idx)
                     .is_some_and(|m| m.is_inner_tx_commit);
                 let meta_source_range = do_mutation_meta
                     .get(mutation_idx)
                     .and_then(|m| m.source_range);
+                if skip_until_exception_handler {
+                    if meta_is_exception_handler {
+                        skip_until_exception_handler = false;
+                    } else if !meta_is_synthetic_outer_commit {
+                        continue;
+                    }
+                }
                 if let Some(meta) = do_mutation_meta.get(mutation_idx) {
                     state.local.compound_alter_access_exclusive_targets =
                         meta.compound_alter_targets.clone();
@@ -1264,6 +1288,8 @@ impl SafeMigrateEngine {
                 if meta_cond_start {
                     skip_conditional_group = false;
                     stmt_acquires_access_exclusive = false;
+                    cond_group_violations_len = statement_violations.len();
+                    cond_group_warned_keys = statement_warned_keys.clone();
                     conditional_checkpoint =
                         Some(StatementCheckpoint::capture(state, &[], true, true));
                 }
@@ -1348,6 +1374,12 @@ impl SafeMigrateEngine {
                                 "failed to restore conditional DO branch state: {error}"
                             )]);
                         }
+                        // Discard earlier risk findings emitted by the aborted compound
+                        // statement inside this speculative DO branch and clear any
+                        // subtransaction abort set by the speculative failure.
+                        state.local.transaction_aborted = false;
+                        statement_violations.truncate(cond_group_violations_len);
+                        statement_warned_keys = cond_group_warned_keys.clone();
                         statement_failed = false;
                         skip_conditional_group = !meta_cond_end;
                         continue;
@@ -1359,10 +1391,9 @@ impl SafeMigrateEngine {
                         )]);
                     }
                     state.local.current_statement_seq = prev_statement_seq;
-                    if transaction_aborted
-                        && state.in_transaction()
-                        && !do_block_has_exception_handler
-                    {
+                    if do_block_has_exception_handler {
+                        state.local.transaction_aborted = false;
+                    } else if transaction_aborted && state.in_transaction() {
                         state.mark_transaction_aborted();
                     }
                     if matches!(&stmt, squawk_syntax::ast::Stmt::Do(_)) {
@@ -1616,7 +1647,17 @@ impl SafeMigrateEngine {
                 }
 
                 if statement_failed {
-                    break;
+                    if do_block_has_exception_handler && !meta_is_exception_handler {
+                        // A caught error in a DO block transfers control to the EXCEPTION
+                        // handler rather than terminating evaluation before handler statements.
+                        skip_until_exception_handler = true;
+                        statement_failed = false;
+                        if !started_in_transaction && !state.in_transaction() {
+                            let _ = state.apply(&Mutation::BeginTransaction, None);
+                        }
+                    } else {
+                        break;
+                    }
                 }
                 if !result.is_conflict()
                     && !result.is_noop()

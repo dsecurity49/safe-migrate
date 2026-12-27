@@ -91,9 +91,22 @@ impl AnalysisState {
             to: to.to_string(),
         };
         for table in tables {
+            let needs_rename = matches!(
+                self.local.relations.get(table),
+                Some(RelationOverlay::Present(relation)) if relation.has_column(from)
+            );
             self.snapshot_relation(table);
             if let Some(RelationOverlay::Present(relation)) = self.local.relations.get_mut(table) {
                 relation.apply_column_action(&action);
+            }
+            if needs_rename {
+                self.local.push_undo(
+                    crate::_internal::analysis::transaction::StateChange::ColumnRename {
+                        table_id: table.clone(),
+                        old_name: from.to_string(),
+                        new_name: to.to_string(),
+                    },
+                );
             }
         }
 

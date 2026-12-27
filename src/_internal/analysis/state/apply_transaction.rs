@@ -40,6 +40,7 @@ impl AnalysisState {
             );
         }
 
+        let chained_read_only = chain && self.local.tx_read_only;
         if self.local.transaction_aborted {
             while let Some(frame) = self.local.transactions.pop() {
                 self.rollback_frame(frame);
@@ -106,7 +107,7 @@ impl AnalysisState {
             }
         }
         self.local.tx_added_enum_values.clear();
-        self.local.tx_read_only = false;
+        self.local.tx_read_only = chained_read_only;
         self.local.transaction_aborted = false;
         if chain {
             self.local.transactions.push(TransactionFrame::root());
@@ -175,11 +176,12 @@ impl AnalysisState {
                 "ROLLBACK AND CHAIN can only be used in transaction blocks".to_string(),
             );
         }
+        let chained_read_only = chain && self.local.tx_read_only;
         while let Some(frame) = self.local.transactions.pop() {
             self.rollback_frame(frame);
         }
         self.local.tx_added_enum_values.clear();
-        self.local.tx_read_only = false;
+        self.local.tx_read_only = chained_read_only;
         self.local.transaction_aborted = false;
         if chain {
             self.local.transactions.push(TransactionFrame::root());

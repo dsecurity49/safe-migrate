@@ -204,7 +204,10 @@ pub(crate) fn for_mutation(
                         reads.relations.insert(t.id.clone());
                     }
                 }
-                AlterTableActionMutation::SetNotNull { .. } => {
+                AlterTableActionMutation::SetNotNull { .. }
+                | AlterTableActionMutation::AddNotNullConstraint {
+                    not_valid: false, ..
+                } => {
                     for (table_id, name) in state.local.constraints.keys() {
                         if table_id == &alter.id {
                             reads.constraints.insert((table_id.clone(), name.clone()));

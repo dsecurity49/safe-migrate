@@ -1747,3 +1747,25 @@ fn domain_default_coercibility_is_only_assumed_when_provable() {
         .unwrap();
     assert_eq!(state.local.confidence, Confidence::Tainted);
 }
+
+#[test]
+fn unknown_type_validation_works_without_database_default_tablespace() {
+    let engine = setup_engine();
+    let mut cache = crate::common::synced_cache();
+    cache.database_default_tablespace = None;
+
+    for sql in [
+        "CREATE TABLE t (id int); ALTER TABLE t ADD COLUMN bad no_such_type_xyz;",
+        "COMMENT ON TYPE no_such_type_xyz IS 'missing';",
+        "CREATE FUNCTION f(x no_such_type_xyz) RETURNS int LANGUAGE sql AS 'SELECT 1';",
+    ] {
+        let mut state = AnalysisState::new(cache.clone());
+        let violations = engine.analyze(sql, &mut state).unwrap();
+        assert!(
+            violations
+                .iter()
+                .any(|v| { v.rule_id == "chain-conflict" && v.reason.contains("does not exist") }),
+            "expected unknown-type chain-conflict even when database_default_tablespace is None for `{sql}`, got: {violations:#?}"
+        );
+    }
+}

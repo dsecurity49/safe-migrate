@@ -818,7 +818,9 @@ impl AnalysisState {
         if let Some(conflict) = self.validate_variadic_parameters(&function.params) {
             return conflict;
         }
-        if self.database_default_tablespace.is_some() {
+        if self.baseline_is_available()
+            && self.baseline_has_coverage(crate::_internal::db::cache::CatalogFamily::Types)
+        {
             for param in &function.params {
                 let raw = param.ty.trim();
                 let bare = raw.trim_end_matches("[]").trim();
