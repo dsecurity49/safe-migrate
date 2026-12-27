@@ -951,6 +951,7 @@ impl AnalysisState {
                     generation,
                     update_of_columns: parent_trigger.update_of_columns.clone(),
                     when_columns: parent_trigger.when_columns.clone(),
+                    is_constraint: parent_trigger.is_constraint,
                 }),
             );
             self.snapshot_relation(child);

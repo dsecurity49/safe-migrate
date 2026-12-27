@@ -919,3 +919,88 @@ fn v14_create_table_persists_tablespace_and_access_method_for_drop_checks() {
         "DROP ACCESS METHOD must conflict while placed_tbl uses it: {drop_am:?}"
     );
 }
+
+#[test]
+fn trigger_or_replace_version_gate_constraint_guard_and_foreign_table_rules() {
+    let engine = setup_engine();
+
+    // PG 13 rejects CREATE OR REPLACE TRIGGER
+    let mut pg13_cache = synced_cache();
+    pg13_cache.pg_version_num = Some(130_005);
+    let mut pg13_state = AnalysisState::new(pg13_cache);
+    let pg13_res = engine
+        .analyze(
+            "CREATE TABLE t13 (id int);
+             CREATE FUNCTION tf13() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END; $$;
+             CREATE OR REPLACE TRIGGER tr13 BEFORE INSERT ON t13 FOR EACH ROW EXECUTE FUNCTION tf13();",
+            &mut pg13_state,
+        )
+        .unwrap();
+    assert!(
+        pg13_res
+            .iter()
+            .any(|v| v.rule_id == "chain-conflict" && v.reason.contains("PostgreSQL 14")),
+        "CREATE OR REPLACE TRIGGER must conflict on PG < 14: {pg13_res:?}"
+    );
+
+    // Replacing a constraint trigger is forbidden
+    let mut state = setup_state();
+    let replace_ct = engine
+        .analyze(
+            "CREATE TABLE tc (id int);
+             CREATE FUNCTION tfc() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END; $$;
+             CREATE CONSTRAINT TRIGGER ctr AFTER INSERT ON tc FOR EACH ROW EXECUTE FUNCTION tfc();
+             CREATE OR REPLACE TRIGGER ctr AFTER INSERT ON tc FOR EACH ROW EXECUTE FUNCTION tfc();",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        replace_ct
+            .iter()
+            .any(|v| v.rule_id == "chain-conflict" && v.reason.contains("constraint trigger")),
+        "CREATE OR REPLACE TRIGGER cannot replace an existing constraint trigger: {replace_ct:?}"
+    );
+
+    // Foreign tables accept BEFORE/AFTER row triggers but reject TRUNCATE and CONSTRAINT triggers
+    let mut ft_state = setup_state();
+    let ft_ok = engine
+        .analyze(
+            "CREATE FOREIGN DATA WRAPPER ft_fdw;
+             CREATE SERVER ft_srv FOREIGN DATA WRAPPER ft_fdw;
+             CREATE FOREIGN TABLE ft (id int) SERVER ft_srv;
+             CREATE FUNCTION tff() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END; $$;
+             CREATE TRIGGER ft_ins BEFORE INSERT ON ft FOR EACH ROW EXECUTE FUNCTION tff();",
+            &mut ft_state,
+        )
+        .unwrap();
+    assert!(
+        !ft_ok.iter().any(|v| v.rule_id == "chain-conflict"),
+        "BEFORE INSERT trigger on foreign table must be allowed: {ft_ok:?}"
+    );
+
+    let ft_trunc = engine
+        .analyze(
+            "CREATE TRIGGER ft_tr BEFORE TRUNCATE ON ft FOR EACH STATEMENT EXECUTE FUNCTION tff();",
+            &mut ft_state,
+        )
+        .unwrap();
+    assert!(
+        ft_trunc
+            .iter()
+            .any(|v| v.rule_id == "chain-conflict" && v.reason.contains("TRUNCATE")),
+        "TRUNCATE trigger on foreign table must conflict: {ft_trunc:?}"
+    );
+
+    let ft_constraint = engine
+        .analyze(
+            "CREATE CONSTRAINT TRIGGER ft_ct AFTER INSERT ON ft FOR EACH ROW EXECUTE FUNCTION tff();",
+            &mut ft_state,
+        )
+        .unwrap();
+    assert!(
+        ft_constraint
+            .iter()
+            .any(|v| v.rule_id == "chain-conflict" && v.reason.contains("CONSTRAINT")),
+        "CONSTRAINT trigger on foreign table must conflict: {ft_constraint:?}"
+    );
+}

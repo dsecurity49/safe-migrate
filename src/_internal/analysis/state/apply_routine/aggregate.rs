@@ -970,7 +970,17 @@ impl AnalysisState {
                             .current_role_known
                             .then(|| ObjectId::new("", &self.local.current_role))
                     }),
-                dependent_extensions: std::collections::BTreeSet::new(),
+                dependent_extensions: self
+                    .local
+                    .functions
+                    .get(&aggregate.id)
+                    .and_then(|overlay| match overlay {
+                        FunctionOverlay::Present(existing) => {
+                            Some(existing.dependent_extensions.clone())
+                        }
+                        FunctionOverlay::Dropped => None,
+                    })
+                    .unwrap_or_default(),
                 support_function: None,
                 config: Vec::new(),
             }),
@@ -2058,6 +2068,12 @@ impl AnalysisState {
                             id, dependent_col_defaults[0].1, dependent_col_defaults[0].0
                         ));
                     }
+                    if !routine.cascade
+                        && let Some(conflict) =
+                            self.check_routine_extensibility_dependents(&id, "routine")
+                    {
+                        return conflict;
+                    }
                     if !targets.iter().any(|(existing, _, _)| existing == &id) {
                         targets.push((id, dependent_triggers, dependent_views));
                     }
@@ -2088,6 +2104,7 @@ impl AnalysisState {
         let mut surviving_reference = false;
         for (id, dependent_triggers, dependent_views) in &targets {
             if routine.cascade {
+                self.cascade_drop_routine_extensibility_dependents(id);
                 if self.apply_routine_cascade_drop(
                     id,
                     dependent_triggers,

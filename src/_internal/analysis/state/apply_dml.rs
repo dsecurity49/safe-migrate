@@ -589,7 +589,7 @@ impl AnalysisState {
     /// Validates an `INSERT ... ON CONFLICT` clause: rejects views and tables with `INSTEAD` rules,
     /// verifies `ON CONSTRAINT` names or unique index inference targets, and checks `DO UPDATE` assignments.
     fn validate_on_conflict_against_relation(
-        &self,
+        &mut self,
         target_id: &ObjectId,
         rel: &RelationState,
         on_conflict: &crate::_internal::analysis::facts::DmlOnConflictFact,
@@ -673,8 +673,7 @@ impl AnalysisState {
                         }
                     }
                 }
-                if !has_expression_items && !columns.is_empty() && rel.columns_complete {
-                    let target_set: HashSet<&str> = columns.iter().map(String::as_str).collect();
+                if rel.columns_complete && (*has_expression_items || !columns.is_empty()) {
                     let mut candidate_tables = vec![target_id.clone()];
                     let mut curr = target_id.clone();
                     let mut seen_ancestors = HashSet::from([curr.clone()]);
@@ -695,63 +694,113 @@ impl AnalysisState {
                         curr = parent;
                     }
 
-                    let mut has_unestablished = false;
-                    let mut matching_indexes = Vec::new();
-                    for edge in self.local.graph.edges() {
-                        if !candidate_tables.contains(&edge.referenced) {
-                            continue;
-                        }
-                        if let DependencyKind::IndexOnRelation {
-                            definition,
-                            is_immediate,
-                            ..
-                        } = &edge.kind
-                        {
-                            if definition.unestablished {
-                                has_unestablished = true;
+                    if *has_expression_items {
+                        let mut has_unestablished = false;
+                        let mut has_matching_expr_index = false;
+                        for edge in self.local.graph.edges() {
+                            if !candidate_tables.contains(&edge.referenced) {
                                 continue;
                             }
-                            if !definition.is_usable()
-                                || !definition.unique
-                                || definition.has_expression_keys()
-                                || definition
-                                    .method
-                                    .as_deref()
-                                    .is_some_and(|m| !m.eq_ignore_ascii_case("btree"))
+                            if let DependencyKind::IndexOnRelation { definition, .. } = &edge.kind {
+                                if definition.unestablished {
+                                    has_unestablished = true;
+                                    continue;
+                                }
+                                if definition.is_usable()
+                                    && definition.unique
+                                    && definition.has_expression_keys()
+                                    && !definition
+                                        .method
+                                        .as_deref()
+                                        .is_some_and(|m| !m.eq_ignore_ascii_case("btree"))
+                                    && (!definition.has_predicate() || *has_where_predicate)
+                                {
+                                    has_matching_expr_index = true;
+                                }
+                            }
+                        }
+                        if !has_unestablished && !has_matching_expr_index {
+                            return Some(MutationResult::conflict(
+                                "there is no unique or exclusion constraint matching the ON CONFLICT specification"
+                                    .to_string(),
+                            ));
+                        }
+                        self.taint(
+                            EvidenceCode::UnmodeledState,
+                            super::EvidenceScope::Statement,
+                        );
+                    } else {
+                        let target_set: HashSet<&str> =
+                            columns.iter().map(String::as_str).collect();
+                        let mut has_unestablished = false;
+                        let mut matching_indexes = Vec::new();
+                        for edge in self.local.graph.edges() {
+                            if !candidate_tables.contains(&edge.referenced) {
+                                continue;
+                            }
+                            if let DependencyKind::IndexOnRelation {
+                                definition,
+                                is_immediate,
+                                ..
+                            } = &edge.kind
                             {
-                                continue;
+                                if definition.unestablished {
+                                    has_unestablished = true;
+                                    continue;
+                                }
+                                if !definition.is_usable()
+                                    || !definition.unique
+                                    || definition.has_expression_keys()
+                                    || definition
+                                        .method
+                                        .as_deref()
+                                        .is_some_and(|m| !m.eq_ignore_ascii_case("btree"))
+                                {
+                                    continue;
+                                }
+                                let key_names = definition.key_column_names();
+                                let key_set: HashSet<&str> =
+                                    key_names.iter().map(String::as_str).collect();
+                                if key_set == target_set {
+                                    matching_indexes
+                                        .push((definition.has_predicate(), *is_immediate));
+                                }
                             }
-                            let key_names = definition.key_column_names();
-                            let key_set: HashSet<&str> =
-                                key_names.iter().map(String::as_str).collect();
-                            if key_set == target_set {
-                                matching_indexes.push((definition.has_predicate(), *is_immediate));
+                        }
+                        if !has_unestablished {
+                            if matching_indexes.is_empty() {
+                                return Some(MutationResult::conflict(
+                                    "there is no unique or exclusion constraint matching the ON CONFLICT specification"
+                                        .to_string(),
+                                ));
                             }
-                        }
-                    }
-                    if !has_unestablished {
-                        if matching_indexes.is_empty() {
-                            return Some(MutationResult::conflict(
-                                "there is no unique or exclusion constraint matching the ON CONFLICT specification"
-                                    .to_string(),
-                            ));
-                        }
-                        let predicate_compatible: Vec<bool> = matching_indexes
-                            .into_iter()
-                            .filter(|(is_partial, _)| !*is_partial || *has_where_predicate)
-                            .map(|(_, is_immediate)| is_immediate)
-                            .collect();
-                        if predicate_compatible.is_empty() {
-                            return Some(MutationResult::conflict(
-                                "there is no unique or exclusion constraint matching the ON CONFLICT specification"
-                                    .to_string(),
-                            ));
-                        }
-                        if predicate_compatible.iter().all(|imm| !*imm) {
-                            return Some(MutationResult::conflict(
-                                "ON CONFLICT does not support deferrable unique constraints/exclusion constraints as arbiters"
-                                    .to_string(),
-                            ));
+                            let predicate_compatible: Vec<(bool, bool)> = matching_indexes
+                                .into_iter()
+                                .filter(|(is_partial, _)| !*is_partial || *has_where_predicate)
+                                .collect();
+                            if predicate_compatible.is_empty() {
+                                return Some(MutationResult::conflict(
+                                    "there is no unique or exclusion constraint matching the ON CONFLICT specification"
+                                        .to_string(),
+                                ));
+                            }
+                            if predicate_compatible.iter().all(|(_, imm)| !*imm) {
+                                return Some(MutationResult::conflict(
+                                    "ON CONFLICT does not support deferrable unique constraints/exclusion constraints as arbiters"
+                                        .to_string(),
+                                ));
+                            }
+                            // Partial index predicate implication is not proved statically.
+                            if *has_where_predicate
+                                && predicate_compatible
+                                    .iter()
+                                    .all(|(is_partial, _)| *is_partial)
+                            {
+                                self.taint(
+                                    EvidenceCode::UnmodeledState,
+                                    super::EvidenceScope::Statement,
+                                );
+                            }
                         }
                     }
                 }

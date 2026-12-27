@@ -536,3 +536,100 @@ fn publication_all_tables_except_preserves_explicit_schema() {
         "dotted quoted schema.table must match via quote-aware splitting"
     );
 }
+
+#[test]
+fn publication_column_list_allows_stored_generated_on_pg18_and_set_all_clears_edges() {
+    let engine = setup_engine();
+
+    // PG 18 allows STORED generated columns in publication column lists, rejects VIRTUAL
+    let mut pg18_cache = synced_cache();
+    pg18_cache.pg_version_num = Some(180_000);
+    let mut pg18_state = AnalysisState::new(pg18_cache);
+    let stored_ok = engine
+        .analyze(
+            "CREATE TABLE pub_gen18 (
+                 id int PRIMARY KEY,
+                 s int GENERATED ALWAYS AS (id + 1) STORED,
+                 v int GENERATED ALWAYS AS (id + 2) VIRTUAL
+             );
+             CREATE PUBLICATION p_stored FOR TABLE pub_gen18 (id, s);",
+            &mut pg18_state,
+        )
+        .unwrap();
+    assert!(
+        !stored_ok.iter().any(|v| v.rule_id == "chain-conflict"),
+        "PG 18+ must allow STORED generated column in publication column list: {stored_ok:?}"
+    );
+
+    let virtual_err = engine
+        .analyze(
+            "CREATE PUBLICATION p_virtual FOR TABLE pub_gen18 (id, v);",
+            &mut pg18_state,
+        )
+        .unwrap();
+    assert!(
+        virtual_err
+            .iter()
+            .any(|v| v.rule_id == "chain-conflict" && v.reason.contains("generated column")),
+        "PG 18+ must still reject VIRTUAL generated column in publication column list: {virtual_err:?}"
+    );
+
+    // PG 19 ALTER PUBLICATION ... SET ALL TABLES clears PublicationIncludes & rel columns & bumps generation
+    let mut pg19_cache = synced_cache();
+    pg19_cache.pg_version_num = Some(190_000);
+    let mut pg19_state = AnalysisState::new(pg19_cache);
+    engine
+        .analyze(
+            "CREATE TABLE pub_t1 (id int PRIMARY KEY, name text);
+             CREATE PUBLICATION p_all FOR TABLE pub_t1 (id, name);",
+            &mut pg19_state,
+        )
+        .unwrap();
+    let gen_before = match pg19_state.local.publications.get("p_all") {
+        Some(safe_migrate::_internal::model::replication::PublicationOverlay::Present(p)) => {
+            p.generation
+        }
+        other => panic!("expected present publication, got {other:?}"),
+    };
+    assert!(
+        pg19_state
+            .local
+            .publication_rel_columns
+            .contains_key(&("p_all".to_string(), object_id("public", "pub_t1"))),
+        "expected explicit publication column list before SET ALL TABLES"
+    );
+
+    let set_all_res = engine
+        .analyze("ALTER PUBLICATION p_all SET ALL TABLES;", &mut pg19_state)
+        .unwrap();
+    assert!(
+        !set_all_res.iter().any(|v| v.rule_id == "chain-conflict"),
+        "ALTER PUBLICATION SET ALL TABLES should succeed on PG 19: {set_all_res:?}"
+    );
+    assert!(
+        !pg19_state
+            .local
+            .publication_rel_columns
+            .keys()
+            .any(|(name, _)| name == "p_all"),
+        "SET ALL TABLES must clear stale publication_rel_columns"
+    );
+    assert!(
+        !pg19_state.local.graph.edges().iter().any(|edge| matches!(
+            &edge.kind,
+            safe_migrate::_internal::analysis::graph::DependencyKind::PublicationIncludes { publication_name }
+                if publication_name == "p_all"
+        )),
+        "SET ALL TABLES must clear stale PublicationIncludes edges"
+    );
+    let gen_after = match pg19_state.local.publications.get("p_all") {
+        Some(safe_migrate::_internal::model::replication::PublicationOverlay::Present(p)) => {
+            p.generation
+        }
+        other => panic!("expected present publication, got {other:?}"),
+    };
+    assert!(
+        gen_after > gen_before,
+        "SET ALL TABLES must bump publication generation ({gen_before} -> {gen_after})"
+    );
+}

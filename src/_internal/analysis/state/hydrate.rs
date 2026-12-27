@@ -624,6 +624,7 @@ impl AnalysisState {
                     generation: 0,
                     update_of_columns: t.update_of_columns.clone(),
                     when_columns: t.when_columns.clone(),
+                    is_constraint: false,
                 }),
             );
             graph.add_edge(DependencyEdge::new(

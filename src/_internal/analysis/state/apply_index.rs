@@ -936,17 +936,29 @@ impl AnalysisState {
         if *value > SET_STATISTICS_MAX {
             // Accepted and stored as 10000, so it does not match what was written.
             self.taint(EvidenceCode::UnmodeledState, EvidenceScope::Statement);
-        } else if self.index_has_expression_keys(index) == Some(false) {
-            return MutationResult::conflict(format!(
-                "cannot alter statistics on non-expression column \"{column}\" of index \"{index}\""
-            ));
+        }
+        match self.index_column_expression_status(index, column) {
+            Some(Ok(false)) => {
+                return MutationResult::conflict(format!(
+                    "cannot alter statistics on non-expression column \"{column}\" of index \"{index}\""
+                ));
+            }
+            Some(Err(msg)) => return MutationResult::conflict(msg),
+            Some(Ok(true)) | None => {}
         }
         MutationResult::Applied
     }
 
-    /// Whether the index is known to have expression keys, or `None` when that
-    /// is not established.
-    fn index_has_expression_keys(&self, index: &ObjectId) -> Option<bool> {
+    /// Classifies the target column of `ALTER INDEX ... ALTER COLUMN ... SET STATISTICS`:
+    /// `Some(Ok(true))` for an expression key, `Some(Ok(false))` for a non-expression column,
+    /// `Some(Err(msg))` for an out-of-range column number, or `None` when unestablished.
+    fn index_column_expression_status(
+        &self,
+        index: &ObjectId,
+        column: &IndexStatisticsColumn,
+    ) -> Option<Result<bool, String>> {
+        use crate::_internal::model::index::IndexKeyKind;
+
         self.local
             .graph
             .edges()
@@ -957,13 +969,39 @@ impl AnalysisState {
             })
             .and_then(|edge| match &edge.kind {
                 DependencyKind::IndexOnRelation { definition, .. } => {
-                    // A constraint-backed placeholder records its constraint
-                    // columns but not its expression keys, so its shape cannot
-                    // establish the answer.
                     if definition.unestablished {
                         return None;
                     }
-                    Some(definition.has_expression_keys())
+                    match column {
+                        IndexStatisticsColumn::Number(col_num) => {
+                            let pos = usize::try_from(*col_num - 1).ok()?;
+                            let total = definition.keys.len() + definition.included.len();
+                            if pos >= total {
+                                return Some(Err(format!(
+                                    "column number {col_num} of index \"{index}\" does not exist"
+                                )));
+                            }
+                            let is_expr = definition
+                                .keys
+                                .get(pos)
+                                .is_some_and(|k| matches!(k.kind, IndexKeyKind::Expression(_)));
+                            Some(Ok(is_expr))
+                        }
+                        IndexStatisticsColumn::Name(col_name) => {
+                            let is_plain_col = definition
+                                .keys
+                                .iter()
+                                .chain(definition.included.iter())
+                                .any(|k| {
+                                    matches!(&k.kind, IndexKeyKind::Column(name) if name == col_name)
+                                });
+                            if is_plain_col || !definition.has_expression_keys() {
+                                Some(Ok(false))
+                            } else {
+                                None
+                            }
+                        }
+                    }
                 }
                 _ => unreachable!("index lookup matched an IndexOnRelation edge"),
             })

@@ -626,3 +626,48 @@ fn unqualified_extensibility_alter_and_drop_follow_search_path() {
     assert!(!state.local.opclasses.has("s2", "oc2", "btree"));
     assert!(state.local.opfamilies.is_empty());
 }
+
+#[test]
+fn drop_language_cascade_drops_dependent_functions_and_their_triggers() {
+    let engine = setup_engine();
+    let mut state = setup_state();
+    let setup = engine
+        .analyze(
+            "CREATE LANGUAGE custom_lang;
+             CREATE TABLE lang_tbl (id int);
+             CREATE FUNCTION lang_trig_fn() RETURNS trigger LANGUAGE custom_lang AS $$ BEGIN RETURN NEW; END; $$;
+             CREATE TRIGGER lang_tr BEFORE INSERT ON lang_tbl FOR EACH ROW EXECUTE FUNCTION lang_trig_fn();",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        !setup.iter().any(|v| v.rule_id == "chain-conflict"),
+        "setup should succeed: {setup:?}"
+    );
+
+    let drop_res = engine
+        .analyze("DROP LANGUAGE custom_lang CASCADE;", &mut state)
+        .unwrap();
+    assert!(
+        !drop_res.iter().any(|v| v.rule_id == "chain-conflict"),
+        "DROP LANGUAGE CASCADE should succeed: {drop_res:?}"
+    );
+    assert!(
+        matches!(
+            state
+                .local
+                .functions
+                .get(&object_id("public", "lang_trig_fn()")),
+            Some(FunctionOverlay::Dropped)
+        ),
+        "dependent function must be dropped by DROP LANGUAGE CASCADE"
+    );
+    let rel = match state.local.relations.get(&object_id("public", "lang_tbl")) {
+        Some(RelationOverlay::Present(r)) => r,
+        other => panic!("expected lang_tbl, got {other:?}"),
+    };
+    assert!(
+        !rel.triggers.contains("lang_tr"),
+        "trigger depending on dropped language function must also be cascade-dropped"
+    );
+}

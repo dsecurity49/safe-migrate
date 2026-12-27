@@ -388,12 +388,17 @@ impl AnalysisState {
                     Ok(layout) => layout,
                     Err(result) => return result,
                 };
-                if let (Some(src), Some(dst)) = (src_layout, dst_layout)
-                    && src != dst
-                {
-                    return MutationResult::conflict(
-                        "source and target data types are not physically compatible".to_string(),
-                    );
+                match (src_layout, dst_layout) {
+                    (Some(src), Some(dst)) if src != dst => {
+                        return MutationResult::conflict(
+                            "source and target data types are not physically compatible"
+                                .to_string(),
+                        );
+                    }
+                    (Some(_), Some(_)) => {}
+                    _ => {
+                        self.taint(EvidenceCode::UnmodeledState, EvidenceScope::Statement);
+                    }
                 }
                 crate::_internal::model::cast::CastEntryMethod::WithoutFunction
             }

@@ -1010,6 +1010,7 @@ fn stale_trigger_generation_does_not_block_schema_restrict() {
             generation: 0,
             update_of_columns: Vec::new(),
             when_columns: Vec::new(),
+            is_constraint: false,
         }),
     );
     state.local.graph.add_edge(DependencyEdge::new(

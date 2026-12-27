@@ -1024,13 +1024,6 @@ impl AnalysisState {
                 _ => None,
             })
             .collect();
-        if !owned_rels.is_empty() {
-            let res = self.apply_drop_relation_family(&owned_rels, drop_owned.cascade, "table");
-            if !matches!(res, MutationResult::Applied | MutationResult::NoOp) {
-                return res;
-            }
-        }
-
         let owned_seqs: Vec<ObjectId> = self
             .local
             .sequences
@@ -1042,11 +1035,6 @@ impl AnalysisState {
                 _ => None,
             })
             .collect();
-        for id in owned_seqs {
-            self.snapshot_sequence(&id);
-            self.local.sequences.insert(id, SequenceOverlay::Dropped);
-        }
-
         let owned_funcs: Vec<ObjectId> = self
             .local
             .functions
@@ -1060,11 +1048,6 @@ impl AnalysisState {
                 _ => None,
             })
             .collect();
-        for id in owned_funcs {
-            self.snapshot_function(&id);
-            self.local.functions.insert(id, FunctionOverlay::Dropped);
-        }
-
         let owned_types: Vec<ObjectId> = self
             .local
             .types
@@ -1074,9 +1057,59 @@ impl AnalysisState {
                 _ => None,
             })
             .collect();
-        for id in owned_types {
-            self.snapshot_type(&id);
-            self.local.types.insert(id, TypeOverlay::Dropped);
+
+        // Mark all owned objects as co-dropped so intra-role dependencies do not
+        // falsely block RESTRICT while external dependents still conflict.
+        let saved_co_dropped = self.co_dropped_objects.clone();
+        self.co_dropped_objects.extend(owned_rels.iter().cloned());
+        self.co_dropped_objects.extend(owned_seqs.iter().cloned());
+        self.co_dropped_objects.extend(owned_funcs.iter().cloned());
+        self.co_dropped_objects.extend(owned_types.iter().cloned());
+
+        let drop_result = (|| -> MutationResult {
+            if !owned_rels.is_empty() {
+                let res = self.apply_drop_relation_family(&owned_rels, drop_owned.cascade, "table");
+                if !matches!(res, MutationResult::Applied | MutationResult::NoOp) {
+                    return res;
+                }
+            }
+            if !owned_funcs.is_empty() {
+                let res = self.drop_routine_ids(&owned_funcs, drop_owned.cascade);
+                if !matches!(res, MutationResult::Applied | MutationResult::NoOp) {
+                    return res;
+                }
+            }
+            let remaining_seqs: Vec<ObjectId> = owned_seqs
+                .into_iter()
+                .filter(|id| self.sequence_is_present(id))
+                .collect();
+            if !remaining_seqs.is_empty() {
+                let res = self.apply_drop_sequence(
+                    &crate::_internal::analysis::mutations::DropSequenceMutation {
+                        ids: remaining_seqs,
+                        if_exists: true,
+                        cascade: drop_owned.cascade,
+                    },
+                );
+                if !matches!(res, MutationResult::Applied | MutationResult::NoOp) {
+                    return res;
+                }
+            }
+            let remaining_types: Vec<ObjectId> = owned_types
+                .into_iter()
+                .filter(|id| self.type_is_present(id))
+                .collect();
+            if !remaining_types.is_empty() {
+                let res = self.finish_type_drop(&remaining_types, drop_owned.cascade, "type");
+                if !matches!(res, MutationResult::Applied | MutationResult::NoOp) {
+                    return res;
+                }
+            }
+            MutationResult::Applied
+        })();
+        self.co_dropped_objects = saved_co_dropped;
+        if !matches!(drop_result, MutationResult::Applied | MutationResult::NoOp) {
+            return drop_result;
         }
 
         let mut unknown_pub_owner = false;

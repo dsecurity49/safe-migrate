@@ -1000,7 +1000,7 @@ impl AnalysisState {
                 _ => None,
             })
             .unwrap_or_else(|| "sql".to_string());
-        if !matches!(
+        let is_known_language = matches!(
             language.to_ascii_lowercase().as_str(),
             "sql"
                 | "plpgsql"
@@ -1014,7 +1014,12 @@ impl AnalysisState {
                 | "pltclu"
                 | "plv8"
                 | "plrust"
-        ) {
+        ) || self
+            .local
+            .languages
+            .keys()
+            .any(|lang| lang.eq_ignore_ascii_case(&language));
+        if !is_known_language {
             return MutationResult::conflict(format!("language '{}' does not exist", language));
         }
 
@@ -1024,23 +1029,25 @@ impl AnalysisState {
 
         // Ownership by a type is a property of the routine's identity, so a
         // replacement keeps it rather than dropping the fact.
-        let (internal_type_owner, existing_owner) = match self.local.functions.get(&function.id) {
-            Some(FunctionOverlay::Present(existing)) => (
-                existing.internal_type_owner.clone(),
-                Some(existing.owner.clone()),
-            ),
-            _ => {
-                if self.baseline_functions.contains(&function.id) {
-                    self.snapshot_baseline_set_rename(
-                        crate::_internal::analysis::transaction::BaselineSet::Functions,
-                        &function.id,
-                        &function.id,
-                    );
-                    self.baseline_functions.remove(&function.id);
+        let (internal_type_owner, existing_owner, existing_dependent_extensions) =
+            match self.local.functions.get(&function.id) {
+                Some(FunctionOverlay::Present(existing)) => (
+                    existing.internal_type_owner.clone(),
+                    Some(existing.owner.clone()),
+                    existing.dependent_extensions.clone(),
+                ),
+                _ => {
+                    if self.baseline_functions.contains(&function.id) {
+                        self.snapshot_baseline_set_rename(
+                            crate::_internal::analysis::transaction::BaselineSet::Functions,
+                            &function.id,
+                            &function.id,
+                        );
+                        self.baseline_functions.remove(&function.id);
+                    }
+                    (None, None, std::collections::BTreeSet::new())
                 }
-                (None, None)
-            }
-        };
+            };
         let parameters = Self::routine_parameters(&function.params, function.return_type.as_ref());
         let session_search_path = self.local.search_path_template.join(", ");
         let mut func_state = FunctionState {
@@ -1079,7 +1086,7 @@ impl AnalysisState {
                     .current_role_known
                     .then(|| ObjectId::new("", &self.local.current_role))
             }),
-            dependent_extensions: std::collections::BTreeSet::new(),
+            dependent_extensions: existing_dependent_extensions,
             support_function: support_functions.last().cloned(),
             config: Vec::new(),
         };
@@ -1098,6 +1105,176 @@ impl AnalysisState {
             ));
         }
         MutationResult::Applied
+    }
+
+    /// Checks whether any event trigger, access method, foreign-data wrapper, or operator
+    /// depends on `id`, returning a `RESTRICT` conflict if so.
+    pub(super) fn check_routine_extensibility_dependents(
+        &self,
+        id: &ObjectId,
+        kind_label: &str,
+    ) -> Option<MutationResult> {
+        if let Some(et) = self
+            .local
+            .event_triggers
+            .values()
+            .find(|et| et.function_id == *id)
+        {
+            return Some(MutationResult::conflict(format!(
+                "cannot drop {kind_label} {id} because event trigger {} depends on it; use CASCADE",
+                et.name
+            )));
+        }
+        if let Some(am) = self
+            .local
+            .access_methods
+            .values()
+            .find(|am| am.handler.as_ref() == Some(id))
+        {
+            return Some(MutationResult::conflict(format!(
+                "cannot drop {kind_label} {id} because access method {} depends on it; use CASCADE",
+                am.name
+            )));
+        }
+        if let Some(fdw) = self.local.foreign_data_wrappers.values().find(|fdw| {
+            fdw.handler.as_ref() == Some(id)
+                || fdw.validator.as_ref() == Some(id)
+                || fdw.connection_handler.as_ref() == Some(id)
+        }) {
+            return Some(MutationResult::conflict(format!(
+                "cannot drop {kind_label} {id} because foreign-data wrapper {} depends on it; use CASCADE",
+                fdw.name
+            )));
+        }
+        if let Some(op) = self.local.operators.values().find(|op| {
+            op.procedure
+                .as_ref()
+                .is_some_and(|proc_id| Self::operator_procedure_matches(proc_id, id))
+        }) {
+            return Some(MutationResult::conflict(format!(
+                "cannot drop {kind_label} {id} because operator {}.{} depends on it; use CASCADE",
+                op.schema, op.name
+            )));
+        }
+        None
+    }
+
+    /// Cascade-drops event triggers, access methods, foreign-data wrappers, and operators
+    /// that depend on routine `id`.
+    pub(super) fn cascade_drop_routine_extensibility_dependents(&mut self, id: &ObjectId) {
+        let et_names: Vec<String> = self
+            .local
+            .event_triggers
+            .iter()
+            .filter(|(_, et)| &et.function_id == id)
+            .map(|(k, _)| k.clone())
+            .collect();
+        if !et_names.is_empty() {
+            self.snapshot_event_triggers();
+            for name in et_names {
+                self.local.event_triggers.remove(&name);
+            }
+        }
+        let am_names: Vec<String> = self
+            .local
+            .access_methods
+            .iter()
+            .filter(|(_, am)| am.handler.as_ref() == Some(id))
+            .map(|(k, _)| k.clone())
+            .collect();
+        for name in am_names {
+            self.cascade_drop_access_method(&name);
+        }
+        let fdw_names: Vec<String> = self
+            .local
+            .foreign_data_wrappers
+            .iter()
+            .filter(|(_, fdw)| {
+                fdw.handler.as_ref() == Some(id)
+                    || fdw.validator.as_ref() == Some(id)
+                    || fdw.connection_handler.as_ref() == Some(id)
+            })
+            .map(|(k, _)| k.clone())
+            .collect();
+        for name in fdw_names {
+            self.cascade_drop_foreign_data_wrapper(&name);
+        }
+        let op_keys: Vec<(String, String, Option<String>, Option<String>)> = self
+            .local
+            .operators
+            .iter()
+            .filter(|(_, op)| {
+                op.procedure
+                    .as_ref()
+                    .is_some_and(|proc_id| Self::operator_procedure_matches(proc_id, id))
+            })
+            .map(|(k, _)| k.clone())
+            .collect();
+        if !op_keys.is_empty() {
+            for key in op_keys {
+                let dep_views: Vec<ObjectId> = self
+                    .local
+                    .view_operator_deps
+                    .iter()
+                    .filter(|(_, ops)| ops.contains(&key))
+                    .map(|(view_id, _)| view_id.clone())
+                    .collect();
+                for view_id in dep_views {
+                    self.cascade_drop_relation_and_dependents(&view_id);
+                }
+                self.snapshot_view_operator_deps();
+                for ops in self.local.view_operator_deps.values_mut() {
+                    ops.retain(|op| op != &key);
+                }
+                self.local
+                    .view_operator_deps
+                    .retain(|_, ops| !ops.is_empty());
+                self.snapshot_operators();
+                self.local.operators.remove(&key);
+            }
+        }
+    }
+
+    /// Drops a pre-resolved list of routine `ObjectId`s (used by `DROP OWNED` and `DROP LANGUAGE CASCADE`),
+    /// enforcing dependent checks under `RESTRICT` and full cascades under `CASCADE`.
+    pub(super) fn drop_routine_ids(&mut self, ids: &[ObjectId], cascade: bool) -> MutationResult {
+        use crate::_internal::analysis::facts::FunctionSigFact;
+        use crate::_internal::analysis::mutations::DropRoutineMutation;
+        use crate::_internal::ast::identifiers::{Ident, QualifiedName};
+
+        let mut signatures = Vec::new();
+        for id in ids {
+            if !matches!(
+                self.local.functions.get(id),
+                Some(FunctionOverlay::Present(_))
+            ) {
+                continue;
+            }
+            let Some((raw_name, rest)) = id.name.split_once('(') else {
+                continue;
+            };
+            let params_str = rest.strip_suffix(')').unwrap_or(rest);
+            let params = if params_str.is_empty() {
+                Vec::new()
+            } else {
+                params_str.split(',').map(str::to_string).collect()
+            };
+            signatures.push(FunctionSigFact {
+                name: QualifiedName::new(
+                    Some(Ident::new(&id.schema, true)),
+                    Ident::new(raw_name, true),
+                ),
+                params,
+            });
+        }
+        if signatures.is_empty() {
+            return MutationResult::NoOp;
+        }
+        self.apply_drop_routine(&DropRoutineMutation {
+            signatures,
+            if_exists: true,
+            cascade,
+        })
     }
 
     /// Apply ALTER FUNCTION changes while keeping the routine's identity.
@@ -1685,63 +1862,11 @@ impl AnalysisState {
                             id, dependent_col_defaults[0].1, dependent_col_defaults[0].0
                         ));
                     }
-                    let dependent_event_triggers: Vec<String> = self
-                        .local
-                        .event_triggers
-                        .values()
-                        .filter(|et| et.function_id == id)
-                        .map(|et| et.name.clone())
-                        .collect();
-                    if !dependent_event_triggers.is_empty() && !function.cascade {
-                        return MutationResult::conflict(format!(
-                            "cannot drop function {} because event trigger {} depends on it; use CASCADE",
-                            id, dependent_event_triggers[0]
-                        ));
-                    }
-                    let dependent_access_methods: Vec<String> = self
-                        .local
-                        .access_methods
-                        .values()
-                        .filter(|am| am.handler.as_ref() == Some(&id))
-                        .map(|am| am.name.clone())
-                        .collect();
-                    if !dependent_access_methods.is_empty() && !function.cascade {
-                        return MutationResult::conflict(format!(
-                            "cannot drop function {} because access method {} depends on it; use CASCADE",
-                            id, dependent_access_methods[0]
-                        ));
-                    }
-                    let dependent_fdws: Vec<String> = self
-                        .local
-                        .foreign_data_wrappers
-                        .values()
-                        .filter(|fdw| {
-                            fdw.handler.as_ref() == Some(&id) || fdw.validator.as_ref() == Some(&id)
-                        })
-                        .map(|fdw| fdw.name.clone())
-                        .collect();
-                    if !dependent_fdws.is_empty() && !function.cascade {
-                        return MutationResult::conflict(format!(
-                            "cannot drop function {} because foreign-data wrapper {} depends on it; use CASCADE",
-                            id, dependent_fdws[0]
-                        ));
-                    }
-                    let dependent_operators: Vec<(String, String)> = self
-                        .local
-                        .operators
-                        .values()
-                        .filter(|op| {
-                            op.procedure.as_ref().is_some_and(|proc_id| {
-                                Self::operator_procedure_matches(proc_id, &id)
-                            })
-                        })
-                        .map(|op| (op.schema.clone(), op.name.clone()))
-                        .collect();
-                    if !dependent_operators.is_empty() && !function.cascade {
-                        return MutationResult::conflict(format!(
-                            "cannot drop function {} because operator {}.{} depends on it; use CASCADE",
-                            id, dependent_operators[0].0, dependent_operators[0].1
-                        ));
+                    if !function.cascade
+                        && let Some(conflict) =
+                            self.check_routine_extensibility_dependents(&id, "function")
+                    {
+                        return conflict;
                     }
                     if !targets.iter().any(|(existing, _, _)| existing == &id) {
                         targets.push((id, dependent_triggers, dependent_views));
@@ -1779,75 +1904,7 @@ impl AnalysisState {
         let mut surviving_reference = false;
         for (id, dependent_triggers, dependent_views) in &targets {
             if function.cascade {
-                let et_names: Vec<String> = self
-                    .local
-                    .event_triggers
-                    .iter()
-                    .filter(|(_, et)| &et.function_id == id)
-                    .map(|(k, _)| k.clone())
-                    .collect();
-                if !et_names.is_empty() {
-                    self.snapshot_event_triggers();
-                    for name in et_names {
-                        self.local.event_triggers.remove(&name);
-                    }
-                }
-                let am_names: Vec<String> = self
-                    .local
-                    .access_methods
-                    .iter()
-                    .filter(|(_, am)| am.handler.as_ref() == Some(id))
-                    .map(|(k, _)| k.clone())
-                    .collect();
-                for name in am_names {
-                    self.cascade_drop_access_method(&name);
-                }
-                let fdw_names: Vec<String> = self
-                    .local
-                    .foreign_data_wrappers
-                    .iter()
-                    .filter(|(_, fdw)| {
-                        fdw.handler.as_ref() == Some(id) || fdw.validator.as_ref() == Some(id)
-                    })
-                    .map(|(k, _)| k.clone())
-                    .collect();
-                for name in fdw_names {
-                    self.cascade_drop_foreign_data_wrapper(&name);
-                }
-                let op_keys: Vec<(String, String, Option<String>, Option<String>)> = self
-                    .local
-                    .operators
-                    .iter()
-                    .filter(|(_, op)| {
-                        op.procedure
-                            .as_ref()
-                            .is_some_and(|proc_id| Self::operator_procedure_matches(proc_id, id))
-                    })
-                    .map(|(k, _)| k.clone())
-                    .collect();
-                if !op_keys.is_empty() {
-                    for key in op_keys {
-                        let dep_views: Vec<ObjectId> = self
-                            .local
-                            .view_operator_deps
-                            .iter()
-                            .filter(|(_, ops)| ops.contains(&key))
-                            .map(|(view_id, _)| view_id.clone())
-                            .collect();
-                        for view_id in dep_views {
-                            self.cascade_drop_relation_and_dependents(&view_id);
-                        }
-                        self.snapshot_view_operator_deps();
-                        for ops in self.local.view_operator_deps.values_mut() {
-                            ops.retain(|op| op != &key);
-                        }
-                        self.local
-                            .view_operator_deps
-                            .retain(|_, ops| !ops.is_empty());
-                        self.snapshot_operators();
-                        self.local.operators.remove(&key);
-                    }
-                }
+                self.cascade_drop_routine_extensibility_dependents(id);
                 if self.apply_routine_cascade_drop(
                     id,
                     dependent_triggers,
@@ -2097,7 +2154,17 @@ impl AnalysisState {
                         .current_role_known
                         .then(|| ObjectId::new("", &self.local.current_role))
                 }),
-            dependent_extensions: std::collections::BTreeSet::new(),
+            dependent_extensions: self
+                .local
+                .functions
+                .get(&procedure.id)
+                .and_then(|overlay| match overlay {
+                    FunctionOverlay::Present(existing) => {
+                        Some(existing.dependent_extensions.clone())
+                    }
+                    FunctionOverlay::Dropped => None,
+                })
+                .unwrap_or_default(),
             support_function: None,
             config: Vec::new(),
         };

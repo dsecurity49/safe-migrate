@@ -420,19 +420,19 @@ impl AnalysisState {
                         "ALTER PUBLICATION SET ALL SEQUENCES / EXCEPT requires PostgreSQL 19 or later".to_string(),
                     );
                 }
-                self.snapshot_publication(&p.name);
+                if *all_tables {
+                    is_set_objects = true;
+                    replacement_scope = Some(
+                        crate::_internal::analysis::facts::PublicationScope::AllTables {
+                            except: except.clone(),
+                        },
+                    );
+                }
                 if let Some(PublicationOverlay::Present(existing)) =
                     self.local.publications.get_mut(&p.name)
                 {
-                    if *all_tables {
-                        existing.scope =
-                            crate::_internal::analysis::facts::PublicationScope::AllTables {
-                                except: except.clone(),
-                            };
-                    }
                     existing.all_sequences = *all_sequences;
                 }
-                return MutationResult::Applied;
             }
             AlterPublicationActionFact::SetObjects(scope) => {
                 if matches!(
@@ -1479,10 +1479,21 @@ impl AnalysisState {
                                             id, column
                                         ));
                                     }
-                                    if relation.generated_columns.contains_key(column)
-                                        || relation
-                                            .get_column(column)
-                                            .is_some_and(|c| c.generated == Some(true))
+                                    let allows_stored_generated =
+                                        self.pg_version().num().is_some_and(|v| v >= 180_000);
+                                    if let Some(gen_col) = relation.generated_columns.get(column) {
+                                        if !(allows_stored_generated
+                                            && gen_col.kind
+                                                == crate::_internal::model::relation::GeneratedColumnKind::Stored)
+                                        {
+                                            return Err(format!(
+                                                "cannot use generated column \"{column}\" in publication column list for \"{id}\""
+                                            ));
+                                        }
+                                    } else if relation
+                                        .get_column(column)
+                                        .is_some_and(|c| c.generated == Some(true))
+                                        && !allows_stored_generated
                                     {
                                         return Err(format!(
                                             "cannot use generated column \"{column}\" in publication column list for \"{id}\""
