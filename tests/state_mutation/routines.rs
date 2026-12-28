@@ -2689,3 +2689,35 @@ fn drop_routine_enforces_extensibility_dependents_and_create_or_replace_preserve
         "binary cast with unknown type layout must taint UnmodeledState"
     );
 }
+
+#[test]
+fn routine_signature_and_search_path_handle_numeric_typmods_and_unsearched_schemas() {
+    let engine = setup_engine();
+    let mut state = setup_state();
+    let v = engine
+        .analyze(
+            "CREATE FUNCTION public.scale_amount(val numeric(10,2), factor int) RETURNS numeric LANGUAGE sql IMMUTABLE AS $$ SELECT val * factor $$;
+             DROP FUNCTION public.scale_amount(numeric(10,2), int);",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        !v.iter().any(|x| x.rule_id == "chain-conflict"),
+        "DROP FUNCTION with numeric(10,2) argument must resolve cleanly without splitting inner comma: {v:#?}"
+    );
+
+    let mut sp_state = setup_state();
+    let sp_v = engine
+        .analyze(
+            "CREATE SCHEMA hidden_s;
+             CREATE FUNCTION hidden_s.vol_fn() RETURNS int LANGUAGE sql VOLATILE AS $$ SELECT 1 $$;
+             CREATE FUNCTION public.vol_fn() RETURNS int LANGUAGE sql IMMUTABLE AS $$ SELECT 1 $$;
+             CREATE TABLE t_expr (id int, c int GENERATED ALWAYS AS (vol_fn()) STORED);",
+            &mut sp_state,
+        )
+        .unwrap();
+    assert!(
+        !sp_v.iter().any(|x| x.rule_id == "chain-conflict"),
+        "unqualified vol_fn() should resolve against search_path (public.vol_fn IMMUTABLE) rather than unsearched hidden_s.vol_fn VOLATILE: {sp_v:#?}"
+    );
+}

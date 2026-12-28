@@ -1051,3 +1051,37 @@ fn renaming_parent_table_remaps_child_partition_trigger_parent_id() {
         "child partition trigger parent_trigger_id must be remapped to the renamed parent trigger"
     );
 }
+
+#[test]
+fn create_event_trigger_gates_login_on_pg17_and_rejects_parameterized_handler() {
+    let engine = setup_engine();
+
+    let mut cache16 = synced_cache();
+    cache16.pg_version_num = Some(160_000);
+    let mut state16 = AnalysisState::new(cache16);
+    let v16 = engine
+        .analyze(
+            "CREATE FUNCTION on_login_fn() RETURNS event_trigger LANGUAGE plpgsql AS $$ BEGIN END; $$;
+             CREATE EVENT TRIGGER trg_login ON login EXECUTE FUNCTION on_login_fn();",
+            &mut state16,
+        )
+        .unwrap();
+    assert!(
+        v16.iter()
+            .any(|v| v.rule_id == "chain-conflict" && v.reason.contains("PostgreSQL 17")),
+        "ON login event trigger must conflict on PG 16: {v16:#?}"
+    );
+
+    let mut state17 = setup_state();
+    let v_arg = engine
+        .analyze(
+            "CREATE FUNCTION bad_et_fn(x int DEFAULT 1) RETURNS event_trigger LANGUAGE plpgsql AS $$ BEGIN END; $$;
+             CREATE EVENT TRIGGER trg_bad ON ddl_command_start EXECUTE FUNCTION bad_et_fn();",
+            &mut state17,
+        )
+        .unwrap();
+    assert!(
+        v_arg.iter().any(|v| v.rule_id == "chain-conflict"),
+        "event trigger handler taking arguments must conflict: {v_arg:#?}"
+    );
+}

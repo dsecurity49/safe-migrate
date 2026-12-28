@@ -457,6 +457,30 @@ impl AnalysisState {
                     .retain(|k, _| !drop_keys.contains(k));
             }
 
+            let stats_rels: Vec<ObjectId> =
+                self.local
+                    .relations
+                    .iter()
+                    .filter_map(|(id, overlay)| match overlay {
+                        RelationOverlay::Present(rel)
+                            if !all_dropped_relations.contains(id)
+                                && rel.extended_statistics.keys().any(|stat_id| {
+                                    dropped_schema_names.contains(&stat_id.schema)
+                                }) =>
+                        {
+                            Some(id.clone())
+                        }
+                        _ => None,
+                    })
+                    .collect();
+            for rel_id in stats_rels {
+                self.snapshot_relation(&rel_id);
+                if let Some(RelationOverlay::Present(rel)) = self.local.relations.get_mut(&rel_id) {
+                    rel.extended_statistics
+                        .retain(|stat_id, _| !dropped_schema_names.contains(&stat_id.schema));
+                }
+            }
+
             self.snapshot_graph_full();
             let resolution_graph = self.local.graph.clone();
             self.local.graph.retain_edges(|edge| {
@@ -520,11 +544,16 @@ impl AnalysisState {
                 drop_schema.names.contains(&id.schema)
                     && !matches!(overlay, TriggerOverlay::Dropped)
             });
+            let has_extended_stats = self.local.relations.values().any(|overlay| {
+                matches!(overlay, RelationOverlay::Present(rel)
+                    if rel.extended_statistics.keys().any(|stat_id| drop_schema.names.contains(&stat_id.schema)))
+            });
             if has_relation
                 || has_type
                 || has_sequence
                 || has_function
                 || has_trigger
+                || has_extended_stats
                 || self.schema_has_extensibility_objects(&drop_schema.names)
             {
                 return MutationResult::conflict(format!(

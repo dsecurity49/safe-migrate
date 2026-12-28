@@ -82,7 +82,7 @@ enum RetainedCheckSynthesis {
 
 /// Split `input` on `separator` at the top nesting level of `()`, `[]`, `{}`
 /// and single-quoted SQL string literals (with doubled-quote handling).
-fn split_top_level(input: &str, separator: char) -> Vec<&str> {
+pub(crate) fn split_top_level(input: &str, separator: char) -> Vec<&str> {
     let mut parts = Vec::new();
     let mut start = 0usize;
     let mut depth: i32 = 0;

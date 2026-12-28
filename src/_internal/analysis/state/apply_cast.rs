@@ -496,7 +496,10 @@ impl AnalysisState {
                                 let args: Vec<&str> = if inner.is_empty() {
                                     Vec::new()
                                 } else {
-                                    inner.split(',').map(str::trim).collect()
+                                    super::apply_relation::split_top_level(inner, ',')
+                                        .into_iter()
+                                        .map(str::trim)
+                                        .collect()
                                 };
                                 (b, args)
                             }

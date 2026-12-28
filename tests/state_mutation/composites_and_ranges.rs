@@ -1833,3 +1833,40 @@ fn create_and_drop_cast_update_implicit_coercion_catalogue_and_rollback() {
         "ROLLBACK must restore implicit cast in CastCatalogue"
     );
 }
+
+#[test]
+fn alter_type_drop_attribute_conflict_preserves_composite_field() {
+    let engine = setup_engine();
+    let mut state = setup_state();
+    let setup_v = engine
+        .analyze(
+            "CREATE TYPE comp_item AS (a int, b text);
+             CREATE TABLE typed_items OF comp_item;
+             CREATE VIEW v_typed AS SELECT b FROM typed_items;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        !setup_v.iter().any(|v| v.rule_id == "chain-conflict"),
+        "setup should succeed: {setup_v:#?}"
+    );
+
+    let v = engine
+        .analyze("ALTER TYPE comp_item DROP ATTRIBUTE b;", &mut state)
+        .unwrap();
+    assert!(
+        v.iter().any(|x| x.rule_id == "chain-conflict"),
+        "DROP ATTRIBUTE without CASCADE must conflict when view depends on typed table column: {v:#?}"
+    );
+    let Some(TypeOverlay::Present(ty)) = state.local.types.get(&object_id("public", "comp_item"))
+    else {
+        panic!("comp_item must remain present");
+    };
+    let TypeKind::Composite { fields } = &ty.kind else {
+        panic!("comp_item must remain composite");
+    };
+    assert!(
+        fields.iter().any(|f| f.name == "b"),
+        "conflicting DROP ATTRIBUTE must not remove composite field 'b'"
+    );
+}

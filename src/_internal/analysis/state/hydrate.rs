@@ -1138,7 +1138,10 @@ impl AnalysisState {
                         }
                     } else if let Some((_, raw_args)) = func_id.name.split_once('(')
                         && let Some(inner) = raw_args.strip_suffix(')')
-                        && let Some(first_arg) = inner.split(',').next().map(str::trim)
+                        && let Some(first_arg) = super::apply_relation::split_top_level(inner, ',')
+                            .into_iter()
+                            .next()
+                            .map(str::trim)
                         && !first_arg.is_empty()
                         && let Some(in_dep) =
                             self.resolve_binary_coercible_cast_dependency(&entry.source, first_arg)

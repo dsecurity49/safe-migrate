@@ -1126,3 +1126,31 @@ fn drop_table_checks_external_column_default_on_owned_sequence() {
         "DROP TABLE CASCADE must clear external column default referencing dropped owned sequence"
     );
 }
+
+#[test]
+fn alter_sequence_conflict_does_not_partially_mutate_parameters() {
+    let engine = setup_engine();
+    let mut state = setup_state();
+    let setup_v = engine
+        .analyze("CREATE SEQUENCE atom_seq INCREMENT BY 1;", &mut state)
+        .unwrap();
+    assert!(!setup_v.iter().any(|v| v.rule_id == "chain-conflict"));
+
+    let v = engine
+        .analyze(
+            "ALTER SEQUENCE atom_seq INCREMENT BY 5 OWNED BY missing_tbl.id;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        v.iter().any(|x| x.rule_id == "chain-conflict"),
+        "ALTER SEQUENCE with missing OWNED BY table must conflict: {v:#?}"
+    );
+    assert_eq!(
+        present_sequence(&state, &object_id("public", "atom_seq"))
+            .parameters
+            .increment,
+        1,
+        "conflicting ALTER SEQUENCE must not partially mutate increment"
+    );
+}

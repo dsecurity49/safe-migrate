@@ -82,7 +82,10 @@ impl AnalysisState {
                         let parsed_args: Vec<&str> = if inner.is_empty() {
                             Vec::new()
                         } else {
-                            inner.split(',').map(str::trim).collect()
+                            super::apply_relation::split_top_level(inner, ',')
+                                .into_iter()
+                                .map(str::trim)
+                                .collect()
                         };
                         let count = parsed_args.len();
                         (b, Some(count), Some(parsed_args))
@@ -1257,7 +1260,10 @@ impl AnalysisState {
             let params = if params_str.is_empty() {
                 Vec::new()
             } else {
-                params_str.split(',').map(str::to_string).collect()
+                super::apply_relation::split_top_level(params_str, ',')
+                    .into_iter()
+                    .map(str::to_string)
+                    .collect()
             };
             signatures.push(FunctionSigFact {
                 name: QualifiedName::new(

@@ -671,3 +671,99 @@ fn drop_language_cascade_drops_dependent_functions_and_their_triggers() {
         "trigger depending on dropped language function must also be cascade-dropped"
     );
 }
+
+#[test]
+fn collation_drop_checks_dependents_and_rename_remaps_column_collations() {
+    let engine = setup_engine();
+    let mut state = setup_state();
+    let setup_v = engine
+        .analyze(
+            r#"CREATE COLLATION custom_coll (provider = libc, locale = 'C');
+               CREATE TABLE coll_users (name text COLLATE custom_coll);"#,
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        !setup_v.iter().any(|v| v.rule_id == "chain-conflict"),
+        "setup should succeed: {setup_v:#?}"
+    );
+
+    let mut drop_state = state.clone();
+    let drop_v = engine
+        .analyze("DROP COLLATION custom_coll;", &mut drop_state)
+        .unwrap();
+    assert!(
+        drop_v.iter().any(|v| v.rule_id == "chain-conflict"),
+        "DROP COLLATION RESTRICT must conflict when a column uses the collation: {drop_v:#?}"
+    );
+
+    let rename_v = engine
+        .analyze(
+            "ALTER COLLATION custom_coll RENAME TO custom_coll_v2;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        !rename_v.iter().any(|v| v.rule_id == "chain-conflict"),
+        "ALTER COLLATION RENAME should succeed: {rename_v:#?}"
+    );
+    let Some(RelationOverlay::Present(rel)) = state
+        .local
+        .relations
+        .get(&object_id("public", "coll_users"))
+    else {
+        panic!("coll_users must remain present");
+    };
+    assert_eq!(
+        rel.column_collations.get("name").map(String::as_str),
+        Some("custom_coll_v2"),
+        "renaming a collation must remap column_collations"
+    );
+
+    let mut schema_state = setup_state();
+    let schema_setup = engine
+        .analyze(
+            r#"CREATE SCHEMA s1;
+               CREATE SCHEMA s2;
+               CREATE COLLATION s2.my_coll (provider = libc, locale = 'C');
+               SET search_path TO s1, s2;
+               CREATE TABLE s2.coll_items (label text COLLATE my_coll);
+               ALTER COLLATION s2.my_coll SET SCHEMA s1;"#,
+            &mut schema_state,
+        )
+        .unwrap();
+    assert!(
+        !schema_setup.iter().any(|v| v.rule_id == "chain-conflict"),
+        "moving collation to an earlier search_path schema should succeed: {schema_setup:#?}"
+    );
+    let Some(RelationOverlay::Present(moved_rel)) = schema_state
+        .local
+        .relations
+        .get(&object_id("s2", "coll_items"))
+    else {
+        panic!("s2.coll_items must remain present");
+    };
+    assert_eq!(
+        moved_rel.column_collations.get("label").map(String::as_str),
+        Some("s1.my_coll"),
+        "SET SCHEMA must remap unqualified column_collations before updating the collation catalogue"
+    );
+}
+
+#[test]
+fn create_index_unknown_access_method_respects_authoritative_flag() {
+    let engine = setup_engine();
+    let mut state = AnalysisState::new(synced_cache());
+    state.local.access_methods_authoritative = false;
+    let v = engine
+        .analyze(
+            "CREATE TABLE docs (body text);
+             CREATE INDEX docs_bm25 ON docs USING custom_am (body);",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        !v.iter().any(|x| x.rule_id == "chain-conflict"),
+        "unknown access method must not conflict when access_methods_authoritative is false: {v:#?}"
+    );
+}

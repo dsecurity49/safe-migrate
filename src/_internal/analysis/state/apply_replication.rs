@@ -96,6 +96,9 @@ impl AnalysisState {
         if let Err(reason) = self.validate_publication_scope(&scope) {
             return MutationResult::conflict(reason);
         }
+        if let Err(conflict) = self.validate_publication_params(&p.params) {
+            return conflict;
+        }
         self.taint_inheritance_sensitive_publication_scope(&scope);
         self.snapshot_publication(&p.name);
         self.snapshot_generation_counter();
@@ -106,9 +109,6 @@ impl AnalysisState {
             .local
             .current_role_known
             .then(|| self.local.current_role.clone());
-        if let Err(conflict) = self.validate_publication_params(&p.params) {
-            return conflict;
-        }
         self.local.publications.insert(
             p.name.clone(),
             crate::_internal::model::replication::PublicationOverlay::Present(
@@ -331,10 +331,6 @@ impl AnalysisState {
         {
             return MutationResult::conflict(format!("role '{}' does not exist", owner));
         }
-        self.snapshot_publication(&p.name);
-        self.snapshot_generation_counter();
-        self.local.generation_counter += 1;
-        let new_gen = self.local.generation_counter;
         use crate::_internal::analysis::facts::AlterPublicationActionFact;
 
         let current_scope = match self.local.publications.get(&p.name) {
@@ -428,6 +424,7 @@ impl AnalysisState {
                         },
                     );
                 }
+                self.snapshot_publication(&p.name);
                 if let Some(PublicationOverlay::Present(existing)) =
                     self.local.publications.get_mut(&p.name)
                 {
@@ -519,6 +516,7 @@ impl AnalysisState {
                     explicit.push(option.clone());
                 }
                 let effective = self.effective_publication_params(&explicit);
+                self.snapshot_publication(&p.name);
                 if let Some(crate::_internal::model::replication::PublicationOverlay::Present(
                     publication,
                 )) = self.local.publications.get_mut(&p.name)
@@ -527,6 +525,7 @@ impl AnalysisState {
                 }
             }
             AlterPublicationActionFact::OwnerChange(role) => {
+                self.snapshot_publication(&p.name);
                 if let Some((owner, known)) = self.role_fact_identity(role) {
                     if known {
                         if !self.local.roles_known {
@@ -571,6 +570,10 @@ impl AnalysisState {
             }
         }
 
+        self.snapshot_publication(&p.name);
+        self.snapshot_generation_counter();
+        self.local.generation_counter += 1;
+        let new_gen = self.local.generation_counter;
         if let Some(scope) = replacement_scope {
             let scope = self.normalize_publication_scope(&scope);
             if let Some(crate::_internal::model::replication::PublicationOverlay::Present(
@@ -756,14 +759,6 @@ impl AnalysisState {
         if !self.local.transactions.is_empty() && connects_to_publisher && creates_slot {
             return MutationResult::Conflict(ConflictKind::ConcurrentInTransaction);
         }
-        self.snapshot_subscription(&name);
-        self.snapshot_generation_counter();
-        self.local.generation_counter += 1;
-        let generation = self.local.generation_counter;
-
-        if connects_to_publisher {
-            self.taint(EvidenceCode::UnmodeledState, EvidenceScope::Chain);
-        }
         let mut unique_publications = HashSet::new();
         if !s
             .publications
@@ -774,6 +769,14 @@ impl AnalysisState {
                 "subscription '{}' lists the same publication more than once",
                 name
             ));
+        }
+        self.snapshot_subscription(&name);
+        self.snapshot_generation_counter();
+        self.local.generation_counter += 1;
+        let generation = self.local.generation_counter;
+
+        if connects_to_publisher {
+            self.taint(EvidenceCode::UnmodeledState, EvidenceScope::Chain);
         }
 
         let owner = self
@@ -958,23 +961,10 @@ impl AnalysisState {
             }
             _ => {}
         }
-        self.snapshot_subscription(&s.name);
-        self.snapshot_generation_counter();
-        self.local.generation_counter += 1;
-        let new_gen = self.local.generation_counter;
         use crate::_internal::analysis::facts::{
             AlterSubscriptionActionFact, SubscriptionPublicationMode,
         };
-        let mut rename_to = None;
         match &s.action {
-            AlterSubscriptionActionFact::SetConnection(connection) => {
-                if let Some(crate::_internal::model::replication::SubscriptionOverlay::Present(
-                    subscription,
-                )) = self.local.subscriptions.get_mut(&s.name)
-                {
-                    subscription.connection = connection.clone();
-                }
-            }
             AlterSubscriptionActionFact::SetServer(server) => {
                 if self.pg_version().num().is_some_and(|v| v < 190_000) {
                     return MutationResult::conflict(
@@ -989,6 +979,32 @@ impl AnalysisState {
                         "server \"{server_name}\" does not exist"
                     ));
                 }
+            }
+            AlterSubscriptionActionFact::RefreshSequences
+                if self.pg_version().num().is_some_and(|v| v < 190_000) =>
+            {
+                return MutationResult::conflict(
+                    "ALTER SUBSCRIPTION ... REFRESH SEQUENCES requires PostgreSQL 19 or later"
+                        .to_string(),
+                );
+            }
+            _ => {}
+        }
+        self.snapshot_subscription(&s.name);
+        self.snapshot_generation_counter();
+        self.local.generation_counter += 1;
+        let new_gen = self.local.generation_counter;
+        let mut rename_to = None;
+        match &s.action {
+            AlterSubscriptionActionFact::SetConnection(connection) => {
+                if let Some(crate::_internal::model::replication::SubscriptionOverlay::Present(
+                    subscription,
+                )) = self.local.subscriptions.get_mut(&s.name)
+                {
+                    subscription.connection = connection.clone();
+                }
+            }
+            AlterSubscriptionActionFact::SetServer(server) => {
                 if let Some(crate::_internal::model::replication::SubscriptionOverlay::Present(
                     subscription,
                 )) = self.local.subscriptions.get_mut(&s.name)
@@ -1216,17 +1232,31 @@ impl AnalysisState {
             else {
                 return false;
             };
-            let crate::_internal::analysis::facts::PublicationScope::Explicit(objects) =
-                &pub_state.scope
-            else {
-                return false;
-            };
-            objects.iter().any(|obj| match obj {
-                crate::_internal::analysis::facts::PublicationObjectFact::Table {
-                    name, ..
-                } => &self.resolve_relation_id(name) == resolved_target,
-                _ => false,
-            })
+            match &pub_state.scope {
+                crate::_internal::analysis::facts::PublicationScope::AllTables { except } => {
+                    !except.iter().any(|ex| {
+                        crate::_internal::rules::replication::except_entry_matches_table(
+                            ex,
+                            resolved_target,
+                            self.creation_schema().unwrap_or("public"),
+                        )
+                    })
+                }
+                crate::_internal::analysis::facts::PublicationScope::Explicit(objects) => {
+                    objects.iter().any(|obj| {
+                        match obj {
+                        crate::_internal::analysis::facts::PublicationObjectFact::Table {
+                            name,
+                            ..
+                        } => self.resolve_relation_id(name) == *resolved_target,
+                        crate::_internal::analysis::facts::PublicationObjectFact::SchemaTables {
+                            schema, ..
+                        } => resolved_target.schema == *schema,
+                        _ => false,
+                    }
+                    })
+                }
+            }
         })
     }
 
@@ -1558,7 +1588,7 @@ impl AnalysisState {
                                         ov,
                                         crate::_internal::model::function::FunctionOverlay::Present(
                                             f
-                                        ) if f.id.name == routine_name
+                                        ) if f.bare_name().eq_ignore_ascii_case(&routine_name)
                                             && !f.id.schema.eq_ignore_ascii_case("pg_catalog")
                                     )
                                 });

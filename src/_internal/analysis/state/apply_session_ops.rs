@@ -121,11 +121,11 @@ impl AnalysisState {
                     "COPY REJECT_LIMIT cannot be used with COPY TO".to_string(),
                 );
             }
-            let on_error_allows_limit = copy.on_error.as_deref().is_some_and(|v| {
-                v.eq_ignore_ascii_case("ignore")
-                    || (v.eq_ignore_ascii_case("set_null")
-                        && self.pg_version().num().is_none_or(|ver| ver >= 190_000))
-            });
+            // PostgreSQL 19 COPY documents REJECT_LIMIT strictly with ON_ERROR = ignore.
+            let on_error_allows_limit = copy
+                .on_error
+                .as_deref()
+                .is_some_and(|v| v.eq_ignore_ascii_case("ignore"));
             if !on_error_allows_limit {
                 return MutationResult::conflict(
                     "COPY REJECT_LIMIT requires ON_ERROR to be set to IGNORE".to_string(),
@@ -505,8 +505,23 @@ impl AnalysisState {
         if concurrently && self.in_transaction() {
             return MutationResult::Conflict(super::ConflictKind::ConcurrentInTransaction);
         }
+        if table_id.is_none() {
+            if concurrently {
+                return MutationResult::conflict(
+                    "REPACK (CONCURRENTLY) requires a table name".to_string(),
+                );
+            }
+            if self.in_transaction() {
+                return MutationResult::conflict(
+                    "REPACK without a table name cannot run inside a transaction block".to_string(),
+                );
+            }
+        }
         if let Some(id) = table_id {
-            match self.relation_lookup(id, |_| true) {
+            use crate::_internal::model::relation::{Persistence, RelationKind};
+            match self.relation_lookup(id, |kind| {
+                matches!(kind, RelationKind::Table | RelationKind::MaterializedView)
+            }) {
                 ObjectLookup::Present => {}
                 ObjectLookup::AuthoritativelyAbsent | ObjectLookup::Tombstone => {
                     return MutationResult::conflict(format!("relation \"{id}\" does not exist"));
@@ -516,6 +531,31 @@ impl AnalysisState {
                 }
                 ObjectLookup::Unknown => {
                     return self.unresolved(EvidenceCode::UnknownObjectState);
+                }
+            }
+            if let Some(RelationOverlay::Present(rel)) = self.local.relations.get(id) {
+                let is_partitioned = rel.partition_type.is_some();
+                if is_partitioned && self.in_transaction() {
+                    return MutationResult::conflict(format!(
+                        "REPACK on partitioned table \"{id}\" cannot run inside a transaction block"
+                    ));
+                }
+                if concurrently {
+                    if rel.kind == RelationKind::MaterializedView {
+                        return MutationResult::conflict(format!(
+                            "REPACK (CONCURRENTLY) cannot be used on materialized view \"{id}\""
+                        ));
+                    }
+                    if is_partitioned {
+                        return MutationResult::conflict(format!(
+                            "REPACK (CONCURRENTLY) cannot be used on partitioned table \"{id}\""
+                        ));
+                    }
+                    if rel.persistence == Persistence::Unlogged {
+                        return MutationResult::conflict(format!(
+                            "REPACK (CONCURRENTLY) cannot be used on unlogged table \"{id}\""
+                        ));
+                    }
                 }
             }
             if let Some(idx_id) = using_index {

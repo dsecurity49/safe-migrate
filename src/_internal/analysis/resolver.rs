@@ -406,8 +406,8 @@ impl Resolver {
         sig: &str,
         state: &AnalysisState,
     ) -> ObjectId {
-        let normalized_sig = sig
-            .split(',')
+        let normalized_sig = crate::_internal::analysis::state::split_top_level(sig, ',')
+            .into_iter()
             .map(|raw| Self::routine_arg_identity(raw, state))
             .collect::<Vec<_>>()
             .join(",");

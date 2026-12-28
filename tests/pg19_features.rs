@@ -633,3 +633,160 @@ fn publication_column_list_allows_stored_generated_on_pg18_and_set_all_clears_ed
         "SET ALL TABLES must bump publication generation ({gen_before} -> {gen_after})"
     );
 }
+
+#[test]
+fn copy_reject_limit_rejects_on_error_set_null_even_on_pg19() {
+    let engine = setup_engine();
+    let mut cache = synced_cache();
+    cache.pg_version_num = Some(190_000);
+    let mut state = AnalysisState::new(cache);
+    let v = engine
+        .analyze(
+            "CREATE TABLE copy_t (a int);
+             COPY copy_t FROM STDIN WITH (ON_ERROR set_null, REJECT_LIMIT 5);",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        v.iter()
+            .any(|x| x.rule_id == "chain-conflict" && x.reason.contains("REJECT_LIMIT")),
+        "PG 19 COPY REJECT_LIMIT must conflict with ON_ERROR set_null: {v:#?}"
+    );
+}
+
+#[test]
+fn repack_validates_target_kinds_transaction_blocks_and_concurrently_rules() {
+    let engine = setup_engine();
+    let mut cache = synced_cache();
+    cache.pg_version_num = Some(190_000);
+    let mut state = AnalysisState::new(cache);
+    let setup_v = engine
+        .analyze(
+            "CREATE TABLE rp_base (id int PRIMARY KEY);
+             CREATE VIEW rp_view AS SELECT id FROM rp_base;
+             CREATE MATERIALIZED VIEW rp_mv AS SELECT id FROM rp_base;
+             CREATE UNLOGGED TABLE rp_unlogged (id int PRIMARY KEY);
+             CREATE TABLE rp_part (id int) PARTITION BY RANGE (id);",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        !setup_v.iter().any(|v| v.rule_id == "chain-conflict"),
+        "setup should succeed: {setup_v:#?}"
+    );
+
+    for (label, sql) in [
+        ("REPACK on view", "REPACK public.rp_view;"),
+        (
+            "REPACK (CONCURRENTLY) without table",
+            "REPACK (CONCURRENTLY);",
+        ),
+        ("REPACK without table in txn", "BEGIN; REPACK; COMMIT;"),
+        (
+            "REPACK partitioned table in txn",
+            "BEGIN; REPACK public.rp_part; COMMIT;",
+        ),
+        (
+            "REPACK (CONCURRENTLY) on matview",
+            "REPACK (CONCURRENTLY) public.rp_mv;",
+        ),
+        (
+            "REPACK (CONCURRENTLY) on partitioned",
+            "REPACK (CONCURRENTLY) public.rp_part;",
+        ),
+        (
+            "REPACK (CONCURRENTLY) on unlogged",
+            "REPACK (CONCURRENTLY) public.rp_unlogged;",
+        ),
+    ] {
+        let mut s = state.clone();
+        let v = engine.analyze(sql, &mut s).unwrap();
+        assert!(
+            v.iter().any(|x| x.rule_id == "chain-conflict"),
+            "{label} must conflict, got: {v:#?}"
+        );
+    }
+}
+
+#[test]
+fn publication_scope_and_row_filter_udf_checks_and_conflict_atomicity() {
+    let engine = setup_engine();
+    let mut cache = synced_cache();
+    cache.pg_version_num = Some(190_000);
+    let mut state = AnalysisState::new(cache);
+    let setup_v = engine
+        .analyze(
+            "CREATE TABLE pub_t (id int PRIMARY KEY, x int);
+             CREATE FUNCTION my_filter(v int) RETURNS boolean LANGUAGE sql IMMUTABLE AS $$ SELECT v > 0 $$;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(!setup_v.iter().any(|v| v.rule_id == "chain-conflict"));
+
+    // Parameterized UDF in publication WHERE row filter must be rejected
+    let mut udf_state = state.clone();
+    let v_udf = engine
+        .analyze(
+            "CREATE PUBLICATION p_udf FOR TABLE pub_t WHERE (my_filter(x));",
+            &mut udf_state,
+        )
+        .unwrap();
+    assert!(
+        v_udf
+            .iter()
+            .any(|v| v.rule_id == "chain-conflict" && v.reason.contains("user-defined function")),
+        "parameterized UDF in publication row filter must conflict: {v_udf:#?}"
+    );
+
+    // Failed CREATE SUBSCRIPTION with duplicate publication must not advance generation_counter
+    let gen_before = state.local.generation_counter;
+    let v_sub = engine
+        .analyze(
+            "CREATE SUBSCRIPTION sub_dup CONNECTION 'dbname=x' PUBLICATION p1, p1 WITH (connect = false);",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        v_sub.iter().any(|v| v.rule_id == "chain-conflict"),
+        "duplicate publication in CREATE SUBSCRIPTION must conflict: {v_sub:#?}"
+    );
+    assert_eq!(
+        state.local.generation_counter, gen_before,
+        "conflicting CREATE SUBSCRIPTION must not bump generation_counter"
+    );
+
+    // ALTER PUBLICATION SET (...) and OWNER TO must restore pre-mutation state on ROLLBACK.
+    let mut rb_state = state.clone();
+    let v_rb = engine
+        .analyze(
+            "CREATE ROLE r_pub_new;
+             CREATE PUBLICATION p_rb FOR ALL TABLES;
+             BEGIN;
+             ALTER PUBLICATION p_rb SET (publish = 'insert');
+             ALTER PUBLICATION p_rb OWNER TO r_pub_new;
+             ROLLBACK;",
+            &mut rb_state,
+        )
+        .unwrap();
+    assert!(
+        !v_rb.iter().any(|v| v.rule_id == "chain-conflict"),
+        "unexpected conflict during publication rollback test: {v_rb:#?}"
+    );
+    let Some(safe_migrate::_internal::model::replication::PublicationOverlay::Present(restored)) =
+        rb_state.local.publications.get("p_rb")
+    else {
+        panic!("p_rb should still exist after rollback");
+    };
+    assert_ne!(
+        restored.owner.as_deref(),
+        Some("r_pub_new"),
+        "ROLLBACK must restore publication owner"
+    );
+    assert!(
+        !restored
+            .params
+            .iter()
+            .any(|opt| opt.name == "publish" && opt.value.as_deref() == Some("insert")),
+        "ROLLBACK must restore publication params"
+    );
+}

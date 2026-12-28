@@ -44,6 +44,7 @@ mod apply_fdw;
 mod apply_index;
 mod apply_policy_trigger;
 mod apply_relation;
+pub(crate) use apply_relation::split_top_level;
 mod apply_replication;
 mod apply_role;
 mod apply_routine;

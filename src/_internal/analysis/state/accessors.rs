@@ -76,8 +76,8 @@ impl AnalysisState {
         let schema = self
             .local
             .search_path
-            .first()
-            .and_then(SearchPathEntry::name)
+            .iter()
+            .find_map(SearchPathEntry::searched_schema)
             .unwrap_or_default();
         let mut id = ObjectId::new(schema, resolved_name);
         id.inferred_schema = true;
@@ -181,9 +181,21 @@ impl AnalysisState {
                     else {
                         return false;
                     };
-                    if !func.bare_name().eq_ignore_ascii_case(bare)
-                        || !schema_hint.is_none_or(|s| func.id.schema.eq_ignore_ascii_case(s))
-                    {
+                    if !func.bare_name().eq_ignore_ascii_case(bare) {
+                        return false;
+                    }
+                    let schema_matches = match schema_hint {
+                        Some(s) => func.id.schema.eq_ignore_ascii_case(s),
+                        None => {
+                            func.id.schema.eq_ignore_ascii_case("pg_catalog")
+                                || self.local.search_path.iter().any(|entry| {
+                                    entry
+                                        .searched_schema()
+                                        .is_some_and(|s| func.id.schema.eq_ignore_ascii_case(s))
+                                })
+                        }
+                    };
+                    if !schema_matches {
                         return false;
                     }
                     let has_variadic = func.parameters.iter().any(|p| {
@@ -225,7 +237,7 @@ impl AnalysisState {
                 .local
                 .search_path
                 .iter()
-                .filter_map(|e| e.name().map(|s| ObjectId::new(s, name_part)))
+                .filter_map(|e| e.searched_schema().map(|s| ObjectId::new(s, name_part)))
                 .collect(),
         };
         for cand in candidates {
@@ -500,6 +512,8 @@ impl AnalysisState {
     /// overload open, and the caller keeps the bare name.
     pub(crate) fn unique_routine_named(&self, name: &ObjectId) -> Option<ObjectId> {
         let wanted = bare_routine_name(&name.name);
+        let explicit_schema =
+            (!name.inferred_schema && !name.schema.is_empty()).then_some(name.schema.as_str());
         let mut found: Option<ObjectId> = None;
         for (id, overlay) in &self.local.functions {
             let FunctionOverlay::Present(function) = overlay else {
@@ -511,6 +525,20 @@ impl AnalysisState {
                     | crate::_internal::model::function::RoutineKind::Window
             ) || bare_routine_name(&id.name) != wanted
             {
+                continue;
+            }
+            let schema_ok = match explicit_schema {
+                Some(s) => id.schema == s,
+                None => {
+                    id.schema == "pg_catalog"
+                        || self
+                            .local
+                            .search_path
+                            .iter()
+                            .any(|e| e.searched_schema() == Some(id.schema.as_str()))
+                }
+            };
+            if !schema_ok {
                 continue;
             }
             if found.is_some() {

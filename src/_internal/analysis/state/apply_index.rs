@@ -165,7 +165,7 @@ impl AnalysisState {
             );
             if !builtin_am
                 && !self.local.access_methods.contains_key(method_raw)
-                && self.baseline_is_available()
+                && self.local.access_methods_authoritative
             {
                 return MutationResult::conflict(format!(
                     "access method \"{method_raw}\" does not exist"

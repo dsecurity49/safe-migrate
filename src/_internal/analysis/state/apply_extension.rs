@@ -1344,7 +1344,10 @@ impl AnalysisState {
         let params = if arguments.is_empty() {
             Vec::new()
         } else {
-            arguments.split(',').map(str::to_string).collect()
+            super::apply_relation::split_top_level(arguments, ',')
+                .into_iter()
+                .map(str::to_string)
+                .collect()
         };
         Some(FunctionSigFact {
             name: QualifiedName::new(

@@ -2340,3 +2340,53 @@ fn drop_owned_restrict_blocks_external_dependents_and_cascade_removes_them() {
         "owned type should be dropped after DROP OWNED CASCADE"
     );
 }
+
+#[test]
+fn grant_granted_by_permits_inherited_role_and_rejects_uninherited_role() {
+    let engine = setup_engine();
+    let mut state = setup_state();
+    let setup_v = engine
+        .analyze(
+            "CREATE ROLE team_owner;
+             CREATE ROLE member_role;
+             CREATE ROLE outsider_role;
+             CREATE ROLE grantee_role;
+             GRANT team_owner TO member_role;
+             CREATE TABLE public.docs (id int);
+             ALTER TABLE public.docs OWNER TO team_owner;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        !setup_v.iter().any(|v| v.rule_id == "chain-conflict"),
+        "setup should succeed: {setup_v:#?}"
+    );
+
+    let mut ok_state = state.clone();
+    ok_state.local.current_role = "member_role".to_string();
+    ok_state.local.current_role_known = true;
+    let v_ok = engine
+        .analyze(
+            "GRANT SELECT ON TABLE public.docs TO grantee_role GRANTED BY team_owner;",
+            &mut ok_state,
+        )
+        .unwrap();
+    assert!(
+        !v_ok.iter().any(|v| v.rule_id == "chain-conflict"),
+        "member_role inherits team_owner so GRANTED BY team_owner must succeed: {v_ok:#?}"
+    );
+
+    let mut bad_state = state.clone();
+    bad_state.local.current_role = "outsider_role".to_string();
+    bad_state.local.current_role_known = true;
+    let v_bad = engine
+        .analyze(
+            "GRANT SELECT ON TABLE public.docs TO grantee_role GRANTED BY team_owner;",
+            &mut bad_state,
+        )
+        .unwrap();
+    assert!(
+        v_bad.iter().any(|v| v.rule_id == "chain-conflict"),
+        "outsider_role does not inherit team_owner so GRANTED BY team_owner must conflict: {v_bad:#?}"
+    );
+}

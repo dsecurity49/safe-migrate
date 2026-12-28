@@ -437,6 +437,15 @@ impl AnalysisState {
             }
             return self.unresolved(EvidenceCode::UnknownObjectState);
         }
+        if let Some(result) = self.extension_member_drop_conflict(
+            crate::_internal::model::extension::ExtensionMemberKind::Unmodeled(
+                "operator family".to_string(),
+            ),
+            &id,
+            "operator family",
+        ) {
+            return result;
+        }
         let has_classes = self
             .local
             .opclasses
@@ -599,6 +608,15 @@ impl AnalysisState {
                 ));
             }
             return self.unresolved(EvidenceCode::UnknownObjectState);
+        }
+        if let Some(result) = self.extension_member_drop_conflict(
+            crate::_internal::model::extension::ExtensionMemberKind::Unmodeled(
+                "operator class".to_string(),
+            ),
+            &id,
+            "operator class",
+        ) {
+            return result;
         }
         let updated = self
             .local

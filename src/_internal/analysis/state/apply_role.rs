@@ -486,10 +486,12 @@ impl AnalysisState {
             return Ok(());
         }
         match (grantor, self.local.current_role_known) {
-            (Some(grantor), true) if grantor.name != self.local.current_role => {
+            (Some(grantor), true)
+                if !self.role_inherits_privileges_of(&self.local.current_role, &grantor.name) =>
+            {
                 Err(MutationResult::conflict(format!(
-                    "object privilege GRANTED BY '{}' must name current role '{}'",
-                    grantor.name, self.local.current_role
+                    "role '{}' cannot grant privileges as '{}'",
+                    self.local.current_role, grantor.name
                 )))
             }
             (Some(_), false) | (None, _) => {
@@ -501,6 +503,35 @@ impl AnalysisState {
             }
             (Some(_), true) => Ok(()),
         }
+    }
+
+    fn role_inherits_privileges_of(&self, member_name: &str, target_name: &str) -> bool {
+        if member_name == target_name {
+            return true;
+        }
+        if self
+            .present_role(member_name)
+            .is_some_and(|r| r.is_superuser)
+        {
+            return true;
+        }
+        let mut queue = std::collections::VecDeque::from([member_name.to_string()]);
+        let mut visited = HashSet::new();
+        while let Some(curr) = queue.pop_front() {
+            if !visited.insert(curr.clone()) {
+                continue;
+            }
+            let Some(role) = self.present_role(&curr) else {
+                continue;
+            };
+            for parent in &role.can_inherit_from {
+                if parent.name == target_name {
+                    return true;
+                }
+                queue.push_back(parent.name.clone());
+            }
+        }
+        false
     }
 
     /// Remove memberships delegated by roles whose ADMIN authority was

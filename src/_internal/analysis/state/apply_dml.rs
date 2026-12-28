@@ -595,6 +595,29 @@ impl AnalysisState {
         on_conflict: &crate::_internal::analysis::facts::DmlOnConflictFact,
         has_row_trigger: bool,
     ) -> Option<MutationResult> {
+        let has_enabled_rule = rel
+            .rules
+            .values()
+            .any(|mode| matches!(mode, RuleEnableMode::Origin | RuleEnableMode::Always));
+        if has_enabled_rule {
+            return Some(MutationResult::conflict(format!(
+                "INSERT with ON CONFLICT clause cannot be used with relation \"{target_id}\" that has rules"
+            )));
+        }
+        if rel.kind == RelationKind::View {
+            if has_row_trigger || matches!(rel.view_updatability, ViewUpdatability::NotUpdatable(_))
+            {
+                return Some(MutationResult::conflict(format!(
+                    "INSERT with ON CONFLICT clause is not supported on view \"{target_id}\""
+                )));
+            }
+            // Auto-updatable views rewrite ON CONFLICT against their underlying base table.
+            self.taint(
+                EvidenceCode::UnmodeledState,
+                crate::_internal::analysis::state::EvidenceScope::Statement,
+            );
+            return None;
+        }
         match &on_conflict.target {
             DmlConflictTargetFact::None => {
                 if matches!(on_conflict.action, DmlConflictActionFact::DoUpdate { .. }) {
@@ -1316,12 +1339,20 @@ impl AnalysisState {
                 return conflict;
             }
             if let Some(DmlInsertSourceFact::Select {
+                source_relations,
                 where_expr_ir: Some(where_ir),
                 ..
             }) = &dml.insert_source
-                && let Some(conflict) = self.check_tx_added_enum_in_expr(&rel, where_ir)
             {
-                return conflict;
+                for src_name in source_relations {
+                    let src_id = self.resolve_relation_id(src_name);
+                    if let Some(RelationOverlay::Present(src_rel)) =
+                        self.local.relations.get(&src_id)
+                        && let Some(conflict) = self.check_tx_added_enum_in_expr(src_rel, where_ir)
+                    {
+                        return conflict;
+                    }
+                }
             }
         }
 
