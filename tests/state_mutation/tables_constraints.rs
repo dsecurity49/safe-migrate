@@ -1425,6 +1425,59 @@ fn create_table_generated_exclusion_name_uses_columns() {
 }
 
 #[test]
+fn drop_column_cascades_exclusion_constraint_referenced_in_where_and_include() {
+    let engine = setup_engine();
+
+    // Inline CREATE TABLE EXCLUDE constraint
+    let mut create_state = setup_state();
+    engine
+        .analyze(
+            "CREATE TABLE reservations_inline (
+                period int4range,
+                extra text,
+                active boolean,
+                EXCLUDE USING gist (period WITH &&) INCLUDE (extra) WHERE (active)
+             );
+             ALTER TABLE reservations_inline DROP COLUMN active CASCADE;",
+            &mut create_state,
+        )
+        .unwrap();
+    let inline_table = object_id("public", "reservations_inline");
+    assert!(
+        !create_state
+            .local
+            .constraints
+            .contains_key(&(inline_table, "reservations_inline_period_excl".to_string())),
+        "dropping a WHERE-referenced column with CASCADE should remove the inline EXCLUDE constraint"
+    );
+
+    // ALTER TABLE ADD CONSTRAINT EXCLUDE
+    let mut alter_state = setup_state();
+    engine
+        .analyze(
+            "CREATE TABLE reservations_alter (
+                period int4range,
+                extra text,
+                active boolean
+             );
+             ALTER TABLE reservations_alter
+                ADD CONSTRAINT reservations_alter_excl
+                EXCLUDE USING gist (period WITH &&) INCLUDE (extra) WHERE (active);
+             ALTER TABLE reservations_alter DROP COLUMN extra CASCADE;",
+            &mut alter_state,
+        )
+        .unwrap();
+    let alter_table = object_id("public", "reservations_alter");
+    assert!(
+        !alter_state
+            .local
+            .constraints
+            .contains_key(&(alter_table, "reservations_alter_excl".to_string())),
+        "dropping an INCLUDE-referenced column with CASCADE should remove the altered EXCLUDE constraint"
+    );
+}
+
+#[test]
 fn create_table_records_inline_foreign_key_check_and_exclusion_constraints() {
     let engine = setup_engine();
     let mut state = setup_state();

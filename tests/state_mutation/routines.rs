@@ -1025,7 +1025,7 @@ fn test_topology_procedure() {
 
     engine
         .analyze(
-            "CREATE PROCEDURE p(int) AS '...' LANGUAGE plpgsql;",
+            "CREATE PROCEDURE p(int) AS 'BEGIN NULL; END;' LANGUAGE plpgsql;",
             &mut state,
         )
         .unwrap();

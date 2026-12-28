@@ -2099,6 +2099,7 @@ impl AnalysisState {
             AlterTableActionMutation::AddExcludeConstraint {
                 constraint_name,
                 columns,
+                referenced_columns,
                 columns_complete,
                 not_enforced,
                 ..
@@ -2124,6 +2125,7 @@ impl AnalysisState {
                     && *columns_complete
                     && let Some(missing) = columns
                         .iter()
+                        .chain(referenced_columns.iter())
                         .find(|c| *c != &alter.id.name && !relation.has_column(c))
                 {
                     return Some(MutationResult::conflict(format!(

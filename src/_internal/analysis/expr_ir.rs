@@ -289,18 +289,14 @@ impl ExprIr {
     /// represent yet; callers that need dependency proof must not treat an
     /// empty column list from such an expression as a proven constant.
     pub(crate) fn contains_opaque(&self) -> bool {
+        // Lossless structured IR constructors (`<field>`, `<composite_field>`, `<case>`,
+        // `<between*>` / `<not_between*>`, `<isnull>`, `<notnull>`) preserve all child
+        // expressions and are excluded from this opaque-sentinel list.
         const SENTINELS: &[&str] = &[
             "<array>",
-            "<between>",
-            "<between_symmetric>",
-            "<not_between>",
-            "<not_between_symmetric>",
-            "<case>",
             "<cast_inner>",
             "<collation>",
             "<complex>",
-            "<composite_field>",
-            "<field>",
             "<fn>",
             "<index>",
             "<lhs>",
@@ -313,15 +309,21 @@ impl ExprIr {
             "<tuple>",
             "<type>",
         ];
-        let is_sentinel = |value: &str| {
-            SENTINELS.contains(&value)
-                || value == "<isnull>"
-                || value == "<notnull>"
-                || value.starts_with("<postfix:")
-        };
+        let is_sentinel =
+            |value: &str| SENTINELS.contains(&value) || value.starts_with("<postfix:");
         match self {
             Self::Sentinel(_) => true,
             Self::Literal(_) | Self::ColumnRef(_) => false,
+            Self::FunctionCall { name, args } if name == "<case>" && args.len() >= 2 => {
+                let last = args.len() - 1;
+                args.iter().enumerate().any(|(idx, arg)| {
+                    if (idx == 0 || idx == last) && matches!(arg, Self::Omitted) {
+                        false
+                    } else {
+                        arg.contains_opaque()
+                    }
+                })
+            }
             Self::FunctionCall { name, args } => {
                 is_sentinel(name) || args.iter().any(Self::contains_opaque)
             }
@@ -459,73 +461,134 @@ impl ExprIr {
         }
     }
 
+    fn is_volatile_fn_name(name: &str) -> bool {
+        const VOLATILE: &[&str] = &[
+            "clock_timestamp",
+            "timeofday",
+            "random",
+            "setseed",
+            "txid_current",
+            "txid_current_if_assigned",
+            "txid_current_snapshot",
+            "txid_snapshot_xip",
+            "txid_snapshot_xmax",
+            "txid_snapshot_xmin",
+            "pg_current_snapshot",
+            "pg_conf_load_time",
+            "pg_postmaster_start_time",
+            "pg_notification_queue_usage",
+            "pg_trigger_depth",
+            "pg_my_temp_schema",
+            "pg_is_other_temp_schema",
+            "pg_listening_channels",
+            "pg_export_snapshot",
+            "pg_sleep",
+            "pg_sleep_for",
+            "pg_sleep_until",
+            "pg_current_xact_id",
+            "pg_try_advisory_lock",
+            "pg_try_advisory_lock_shared",
+            "pg_advisory_lock",
+            "pg_advisory_lock_shared",
+            "pg_advisory_xact_lock",
+            "pg_advisory_xact_lock_shared",
+            "pg_try_advisory_xact_lock",
+            "pg_try_advisory_xact_lock_shared",
+            "pg_advisory_unlock",
+            "pg_advisory_unlock_shared",
+            "pg_advisory_unlock_all",
+            "gen_random_bytes",
+            "drandom",
+            "normal_rand",
+            "nextval",
+            "currval",
+            "lastval",
+            "setval",
+            "gen_random_uuid",
+            "uuidv4",
+            "uuidv7",
+            "uuid_generate_v1",
+            "uuid_generate_v1mc",
+            "uuid_generate_v4",
+        ];
+
+        let (schema_opt, (bare, bare_quoted)) = Self::split_qualified_ident(name);
+        let is_builtin_scope = schema_opt.as_ref().is_none_or(|(s, q)| {
+            if *q {
+                s == "pg_catalog"
+            } else {
+                s.eq_ignore_ascii_case("pg_catalog")
+            }
+        });
+        let canonical = if bare_quoted {
+            bare
+        } else {
+            bare.to_ascii_lowercase()
+        };
+        is_builtin_scope && VOLATILE.contains(&canonical.as_str())
+    }
+
+    fn is_stable_builtin_fn(name: &str, arg_count: usize) -> bool {
+        let (schema_opt, (bare, bare_quoted)) = Self::split_qualified_ident(name);
+        let is_builtin_scope = schema_opt.as_ref().is_none_or(|(s, q)| {
+            if *q {
+                s == "pg_catalog"
+            } else {
+                s.eq_ignore_ascii_case("pg_catalog")
+            }
+        });
+        let normalized = if bare_quoted {
+            bare
+        } else {
+            bare.to_ascii_lowercase()
+        };
+        let is_sql_value_fn = schema_opt.is_none()
+            && !bare_quoted
+            && matches!(
+                normalized.as_str(),
+                "current_timestamp"
+                    | "current_date"
+                    | "current_time"
+                    | "localtime"
+                    | "localtimestamp"
+                    | "current_user"
+                    | "current_role"
+                    | "session_user"
+                    | "system_user"
+                    | "user"
+                    | "current_catalog"
+            );
+        let is_pg_catalog_stable = is_builtin_scope
+            && (matches!(
+                normalized.as_str(),
+                "now"
+                    | "statement_timestamp"
+                    | "transaction_timestamp"
+                    | "current_setting"
+                    | "current_schema"
+                    | "current_schemas"
+                    | "current_database"
+                    | "inet_client_addr"
+                    | "inet_client_port"
+                    | "inet_server_addr"
+                    | "inet_server_port"
+                    | "version"
+                    | "pg_current_xact_id_if_assigned"
+                    | "to_char"
+                    | "to_date"
+                    | "to_number"
+            ) || (normalized == "age" && arg_count == 1)
+                || (normalized == "to_timestamp" && arg_count != 1));
+        is_sql_value_fn || is_pg_catalog_stable
+    }
+
     /// Returns `true` when the expression calls a known PostgreSQL `VOLATILE` function (such as
     /// `random()`, `clock_timestamp()`, `nextval()`, or `gen_random_uuid()`) that forces a table rewrite
     /// when used as an `ADD COLUMN ... DEFAULT`.
     pub(crate) fn is_volatile(&self) -> bool {
         match self {
             ExprIr::FunctionCall { name, args } => {
-                const VOLATILE: &[&str] = &[
-                    "clock_timestamp",
-                    "timeofday",
-                    "random",
-                    "setseed",
-                    "txid_current",
-                    "txid_current_if_assigned",
-                    "txid_current_snapshot",
-                    "txid_snapshot_xip",
-                    "txid_snapshot_xmax",
-                    "txid_snapshot_xmin",
-                    "pg_current_snapshot",
-                    "pg_conf_load_time",
-                    "pg_postmaster_start_time",
-                    "pg_notification_queue_usage",
-                    "pg_trigger_depth",
-                    "pg_my_temp_schema",
-                    "pg_is_other_temp_schema",
-                    "pg_listening_channels",
-                    "pg_export_snapshot",
-                    "pg_sleep",
-                    "pg_sleep_for",
-                    "pg_sleep_until",
-                    "pg_current_xact_id",
-                    "pg_try_advisory_lock",
-                    "pg_try_advisory_lock_shared",
-                    "pg_advisory_lock",
-                    "pg_advisory_lock_shared",
-                    "pg_advisory_xact_lock",
-                    "pg_advisory_xact_lock_shared",
-                    "pg_try_advisory_xact_lock",
-                    "pg_try_advisory_xact_lock_shared",
-                    "pg_advisory_unlock",
-                    "pg_advisory_unlock_shared",
-                    "pg_advisory_unlock_all",
-                    "gen_random_bytes",
-                    "drandom",
-                    "normal_rand",
-                    "nextval",
-                    "currval",
-                    "lastval",
-                    "setval",
-                    "gen_random_uuid",
-                    "uuidv4",
-                    "uuidv7",
-                    "uuid_generate_v1",
-                    "uuid_generate_v1mc",
-                    "uuid_generate_v4",
-                ];
-
-                // The lookup contains only VOLATILE functions; nested calls
-                // are classified recursively below.
-                let (schema_opt, bare) = match name.rsplit_once('.') {
-                    Some((s, b)) => (Some(s.trim().trim_matches('"')), b.trim().trim_matches('"')),
-                    None => (None, name.trim().trim_matches('"')),
-                };
-                let is_builtin_scope =
-                    schema_opt.is_none_or(|s| s.eq_ignore_ascii_case("pg_catalog"));
-                let normalized = bare.to_ascii_lowercase();
-                let known_volatile = is_builtin_scope && VOLATILE.contains(&normalized.as_str());
-                known_volatile || args.iter().any(ExprIr::is_volatile)
+                Self::is_volatile_fn_name(name) || args.iter().any(ExprIr::is_volatile)
             }
             ExprIr::BinaryOp { left, right, .. } => left.is_volatile() || right.is_volatile(),
             ExprIr::Cast { expr, .. } | ExprIr::UnaryOp { expr, .. } => expr.is_volatile(),
@@ -538,9 +601,6 @@ impl ExprIr {
     /// Returns `true` when this expression calls a built-in `VOLATILE` or `STABLE` function
     /// (which PostgreSQL forbids in index expressions, partial-index predicates, and generated columns).
     pub(crate) fn calls_non_immutable_builtin(&self) -> bool {
-        if self.is_volatile() {
-            return true;
-        }
         match self {
             Self::ColumnRef(_) | Self::Literal(_) | Self::Sentinel(_) | Self::Omitted => false,
             Self::Cast { expr, .. } | Self::UnaryOp { expr, .. } => {
@@ -550,50 +610,8 @@ impl ExprIr {
                 left.calls_non_immutable_builtin() || right.calls_non_immutable_builtin()
             }
             Self::FunctionCall { name, args } => {
-                let (schema_opt, raw_bare) = match name.rsplit_once('.') {
-                    Some((s, b)) => (Some(s.trim().trim_matches('"')), b.trim()),
-                    None => (None, name.trim()),
-                };
-                let unquoted_bare = raw_bare.trim_matches('"');
-                let is_builtin_scope =
-                    schema_opt.is_none_or(|s| s.eq_ignore_ascii_case("pg_catalog"));
-                let is_sql_value_fn = schema_opt.is_none()
-                    && matches!(
-                        raw_bare.to_ascii_lowercase().as_str(),
-                        "current_timestamp"
-                            | "current_date"
-                            | "current_time"
-                            | "localtime"
-                            | "localtimestamp"
-                            | "current_user"
-                            | "current_role"
-                            | "session_user"
-                            | "system_user"
-                            | "user"
-                            | "current_catalog"
-                    );
-                let is_pg_catalog_stable = is_builtin_scope
-                    && (matches!(
-                        unquoted_bare.to_ascii_lowercase().as_str(),
-                        "now"
-                            | "statement_timestamp"
-                            | "transaction_timestamp"
-                            | "current_setting"
-                            | "current_schema"
-                            | "current_schemas"
-                            | "current_database"
-                            | "inet_client_addr"
-                            | "inet_client_port"
-                            | "inet_server_addr"
-                            | "inet_server_port"
-                            | "version"
-                            | "pg_current_xact_id_if_assigned"
-                            | "to_char"
-                            | "to_date"
-                            | "to_number"
-                    ) || (unquoted_bare.eq_ignore_ascii_case("age") && args.len() == 1)
-                        || (unquoted_bare.eq_ignore_ascii_case("to_timestamp") && args.len() != 1));
-                (is_sql_value_fn || is_pg_catalog_stable)
+                Self::is_volatile_fn_name(name)
+                    || Self::is_stable_builtin_fn(name, args.len())
                     || args.iter().any(Self::calls_non_immutable_builtin)
             }
         }
@@ -715,6 +733,87 @@ mod field_rename_tests {
                 call.calls_non_immutable_builtin(),
                 "{name} must be non-immutable"
             );
+        }
+    }
+
+    #[test]
+    fn quoted_dot_function_names_preserve_volatility_and_immutability_boundaries() {
+        let quoted_dot = ExprIr::FunctionCall {
+            name: r#""pg_catalog.random""#.into(),
+            args: vec![],
+        };
+        assert!(!quoted_dot.is_volatile());
+        assert!(!quoted_dot.calls_non_immutable_builtin());
+
+        let qualified_quoted = ExprIr::FunctionCall {
+            name: r#""pg_catalog"."random""#.into(),
+            args: vec![],
+        };
+        assert!(qualified_quoted.is_volatile());
+        assert!(qualified_quoted.calls_non_immutable_builtin());
+
+        let quoted_sql_value = ExprIr::FunctionCall {
+            name: r#""current_user""#.into(),
+            args: vec![],
+        };
+        assert!(!quoted_sql_value.calls_non_immutable_builtin());
+
+        let unquoted_sql_value = ExprIr::FunctionCall {
+            name: "current_user".into(),
+            args: vec![],
+        };
+        assert!(unquoted_sql_value.calls_non_immutable_builtin());
+    }
+
+    #[test]
+    fn contains_opaque_treats_lossless_structured_nodes_as_non_opaque() {
+        let field = ExprIr::FunctionCall {
+            name: "<field>".into(),
+            args: vec![ExprIr::ColumnRef("t".into()), ExprIr::Literal("col".into())],
+        };
+        assert!(!field.contains_opaque());
+
+        let composite = ExprIr::FunctionCall {
+            name: "<composite_field>".into(),
+            args: vec![ExprIr::ColumnRef("c".into()), ExprIr::Literal("sub".into())],
+        };
+        assert!(!composite.contains_opaque());
+
+        let searched_case = ExprIr::FunctionCall {
+            name: "<case>".into(),
+            args: vec![
+                ExprIr::Omitted,
+                ExprIr::ColumnRef("flag".into()),
+                ExprIr::Literal("1".into()),
+                ExprIr::Omitted,
+            ],
+        };
+        assert!(!searched_case.contains_opaque());
+
+        let opaque_case = ExprIr::FunctionCall {
+            name: "<case>".into(),
+            args: vec![
+                ExprIr::Omitted,
+                ExprIr::Sentinel("<complex>".into()),
+                ExprIr::Literal("1".into()),
+                ExprIr::Omitted,
+            ],
+        };
+        assert!(opaque_case.contains_opaque());
+
+        for name in [
+            "<between>",
+            "<between_symmetric>",
+            "<not_between>",
+            "<not_between_symmetric>",
+            "<isnull>",
+            "<notnull>",
+        ] {
+            let expr = ExprIr::FunctionCall {
+                name: name.into(),
+                args: vec![ExprIr::ColumnRef("x".into())],
+            };
+            assert!(!expr.contains_opaque(), "{name} should be lossless");
         }
     }
 }

@@ -11,6 +11,7 @@ type InlineConstraintReservation = (
     String,
     Option<String>,
     Vec<String>,
+    Vec<String>,
     bool,
     Option<ObjectId>,
     bool,
@@ -1282,6 +1283,7 @@ impl AnalysisState {
                 }
                 TableConstraintFact::Exclude {
                     columns,
+                    referenced_columns,
                     columns_complete,
                     not_enforced,
                     ..
@@ -1302,6 +1304,7 @@ impl AnalysisState {
                         && !create.as_select
                         && let Some(missing) = columns
                             .iter()
+                            .chain(referenced_columns.iter())
                             .find(|c| *c != &create.id.name && !column_names.contains(*c))
                     {
                         return Err(MutationResult::conflict(format!(
@@ -1956,6 +1959,7 @@ impl AnalysisState {
                 label,
                 definition,
                 columns,
+                referenced_columns,
                 columns_complete,
                 not_enforced,
             ) = match constraint {
@@ -1974,6 +1978,7 @@ impl AnalysisState {
                     "check",
                     Some(definition.clone()),
                     columns.clone(),
+                    Vec::new(),
                     *columns_complete,
                     *not_enforced,
                 ),
@@ -1988,12 +1993,14 @@ impl AnalysisState {
                     "not_null",
                     Some(format!("NOT NULL {column}")),
                     vec![column.clone()],
+                    Vec::new(),
                     true,
                     false,
                 ),
                 TableConstraintFact::Exclude {
                     constraint_name,
                     columns,
+                    referenced_columns,
                     columns_complete,
                     ..
                 } => (
@@ -2003,6 +2010,7 @@ impl AnalysisState {
                     "excl",
                     None,
                     columns.clone(),
+                    referenced_columns.clone(),
                     *columns_complete,
                     false,
                 ),
@@ -2064,6 +2072,7 @@ impl AnalysisState {
                 name,
                 definition,
                 columns,
+                referenced_columns,
                 columns_complete,
                 backing_index,
                 not_enforced,
@@ -2805,8 +2814,16 @@ impl AnalysisState {
                 },
             ));
         }
-        for (kind, name, definition, columns, columns_complete, backing_index, not_enforced) in
-            inline_constraint_names
+        for (
+            kind,
+            name,
+            definition,
+            columns,
+            referenced_columns,
+            columns_complete,
+            backing_index,
+            not_enforced,
+        ) in inline_constraint_names
         {
             let is_not_null = matches!(kind, ConstraintKind::NotNull);
             self.snapshot_constraint(&create.id, &name);
@@ -2843,7 +2860,11 @@ impl AnalysisState {
                             ready: true,
                             live: true,
                         },
-                        dependency_columns: columns.clone(),
+                        dependency_columns: columns
+                            .iter()
+                            .chain(referenced_columns.iter())
+                            .cloned()
+                            .collect(),
                         dependency_columns_known: columns_complete,
                         is_concurrent: false,
                         is_immediate: true,
@@ -2869,7 +2890,7 @@ impl AnalysisState {
                     create.id.clone(),
                     DependencyKind::ConstraintDependency {
                         constraint_name: name,
-                        columns,
+                        columns: columns.into_iter().chain(referenced_columns).collect(),
                     },
                 ));
             } else {

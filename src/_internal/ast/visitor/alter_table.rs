@@ -590,7 +590,7 @@ impl AstVisitor {
                                 cnr.syntax()
                                     .descendants_with_tokens()
                                     .filter_map(|e| e.into_token())
-                                    .find(|t| t.kind() != SyntaxKind::WHITESPACE)
+                                    .find(|t| !t.kind().is_trivia())
                                     .map(|t| Self::resolve_identifier_token(t.text()))
                             })
                         });
@@ -1517,7 +1517,7 @@ impl AstVisitor {
                     .and_then(|name| name.ident_token())
                     .map(|token| Self::resolve_identifier_token(token.text()));
                 let mut columns_complete = true;
-                let columns = exclusion
+                let columns: Vec<String> = exclusion
                     .constraint_exclusion_list()
                     .map(|list| {
                         list.constraint_exclusions()
@@ -1532,6 +1532,29 @@ impl AstVisitor {
                         columns_complete = false;
                         Vec::new()
                     });
+                let mut referenced_columns = Vec::new();
+                if let Some(where_clause) = exclusion.where_condition_clause() {
+                    if let Some(expr) = where_clause.expr() {
+                        let (where_cols, complete) = Self::expr_columns_with_completeness(
+                            crate::_internal::analysis::expr_visitor::ExprVisitor::convert(expr),
+                        );
+                        columns_complete &= complete;
+                        for col in where_cols {
+                            if !columns.contains(&col) && !referenced_columns.contains(&col) {
+                                referenced_columns.push(col);
+                            }
+                        }
+                    } else {
+                        columns_complete = false;
+                    }
+                }
+                if let Some(inc) = exclusion.constraint_include_clause() {
+                    for col_name in Self::extract_column_ref_list(inc.column_ref_list()) {
+                        if !columns.contains(&col_name) && !referenced_columns.contains(&col_name) {
+                            referenced_columns.push(col_name);
+                        }
+                    }
+                }
                 let using_method = exclusion
                     .syntax()
                     .children()
@@ -1546,6 +1569,7 @@ impl AstVisitor {
                     constraint_name,
                     using_method,
                     columns,
+                    referenced_columns,
                     columns_complete,
                     not_enforced,
                 })

@@ -696,43 +696,10 @@ impl AstVisitor {
                 {
                     continue;
                 }
-                let Some(ast::Expr::NameRef(base_name)) = field.base() else {
-                    continue;
-                };
-                let Some(qualifier) = base_name
-                    .syntax()
-                    .first_token()
-                    .map(|t| Self::resolve_identifier_token(t.text()))
-                else {
-                    continue;
-                };
-                if let Some((binding, binding_ctes)) =
-                    Self::resolve_field_binding_in_scopes(field.syntax(), syntax, &qualifier)
-                    && let Some(ref rel_qname) = binding.relation
+                if let Some(rel_fact) = Self::resolve_field_expr_reference(&field, syntax)
+                    && !relations.contains(&rel_fact)
                 {
-                    if rel_qname.schema.is_none()
-                        && binding_ctes.contains(&rel_qname.name.resolve())
-                    {
-                        continue;
-                    }
-                    let col_opt = if field.star_token().is_some() {
-                        Some("\0*".to_string())
-                    } else {
-                        field
-                            .field()
-                            .and_then(|f| f.syntax().first_token())
-                            .map(|t| binding.map_column(&Self::resolve_identifier_token(t.text())))
-                    };
-                    if let Some(col_name) = col_opt {
-                        let rel_fact =
-                            crate::_internal::analysis::facts::RoutineRelationReferenceFact {
-                                relation: rel_qname.clone(),
-                                column: Some(col_name),
-                            };
-                        if !relations.contains(&rel_fact) {
-                            relations.push(rel_fact);
-                        }
-                    }
+                    relations.push(rel_fact);
                 }
             }
             let enclosing_bindings =
@@ -1465,7 +1432,9 @@ impl AstVisitor {
                 _ => None,
             })
             .unwrap_or("sql");
-        if !language.eq_ignore_ascii_case("sql") {
+        let is_sql = language.eq_ignore_ascii_case("sql");
+        let is_plpgsql = language.eq_ignore_ascii_case("plpgsql");
+        if !is_sql && !is_plpgsql {
             return crate::_internal::analysis::facts::RoutineBodyDependenciesFact::default();
         }
         let Some(sql_def) = options.iter().find_map(|opt| match opt {
@@ -1481,6 +1450,16 @@ impl AstVisitor {
         let trimmed = sql_def.trim();
         if trimmed.is_empty() {
             return crate::_internal::analysis::facts::RoutineBodyDependenciesFact::default();
+        }
+        if is_plpgsql {
+            // PostgreSQL's plpgsql_validator checks PL/pgSQL syntax at CREATE time
+            // while deferring inner SQL relation/column lookup until execution.
+            let (_green, errors) =
+                <ast::Plpgsql as squawk_syntax::body::BodyLanguage>::parse_text(trimmed);
+            return crate::_internal::analysis::facts::RoutineBodyDependenciesFact {
+                has_syntax_error: !errors.is_empty(),
+                ..Default::default()
+            };
         }
         let normalized =
             crate::_internal::engine::engine::SafeMigrateEngine::normalize_execute(trimmed);

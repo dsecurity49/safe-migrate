@@ -1409,6 +1409,7 @@ pub(crate) enum AlterTableActionMutation {
         constraint_name: Option<String>,
         using_method: Option<String>,
         columns: Vec<String>,
+        referenced_columns: Vec<String>,
         columns_complete: bool,
         not_enforced: bool,
     },

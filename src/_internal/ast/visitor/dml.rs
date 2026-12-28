@@ -666,9 +666,6 @@ impl AstVisitor {
                 }
             }
             Some(ast::InsertSource::SelectVariant(variant)) => {
-                if matches!(variant, ast::SelectVariant::CompoundSelect(_)) {
-                    return DmlInsertSourceFact::Other;
-                }
                 let mut source_relations = Vec::new();
                 Self::collect_select_variant_sources(
                     &variant,
@@ -676,6 +673,8 @@ impl AstVisitor {
                     &cte_sources,
                     &mut source_relations,
                 );
+                let has_grouping_or_distinct =
+                    Self::select_variant_has_grouping_or_distinct(&variant);
                 if source_relations.is_empty() {
                     DmlInsertSourceFact::Other
                 } else {
@@ -687,11 +686,48 @@ impl AstVisitor {
                         has_where: false,
                         where_expr_ir: None,
                         limit: None,
-                        has_grouping_or_distinct: false,
+                        has_grouping_or_distinct,
                     }
                 }
             }
             _ => DmlInsertSourceFact::Other,
+        }
+    }
+
+    fn select_variant_has_grouping_or_distinct(variant: &ast::SelectVariant) -> bool {
+        match variant {
+            ast::SelectVariant::CompoundSelect(cs) => {
+                let op_deduplicates = !matches!(
+                    cs.op(),
+                    Some(ast::CompoundOp::Union(u))
+                        if matches!(u.all_or_distinct(), Some(ast::AllOrDistinct::All(_)))
+                );
+                op_deduplicates
+                    || cs
+                        .lhs()
+                        .as_ref()
+                        .is_some_and(Self::select_variant_has_grouping_or_distinct)
+                    || cs
+                        .rhs()
+                        .as_ref()
+                        .is_some_and(Self::select_variant_has_grouping_or_distinct)
+            }
+            ast::SelectVariant::ParenSelect(ps) => ps
+                .select()
+                .as_ref()
+                .is_some_and(Self::select_variant_has_grouping_or_distinct),
+            ast::SelectVariant::Select(sel) => {
+                let has_distinct = Self::select_has_distinct(sel);
+                let has_join = sel.from_clause().is_some_and(|fc| {
+                    fc.items().count() > 1
+                        || fc
+                            .syntax()
+                            .descendants()
+                            .any(|n| ast::JoinExpr::can_cast(n.kind()))
+                });
+                sel.group_by_clause().is_some() || has_distinct || has_join
+            }
+            _ => false,
         }
     }
 
@@ -1714,10 +1750,12 @@ impl AstVisitor {
                 Self::extract_merge_using_source_fact(&item, merge.with_clause(), &cte_names)
             });
 
-        let where_expr_ir = merge
+        let on_expr = merge
             .using_on_clause()
             .and_then(|u| u.on_clause())
-            .and_then(|on_c| on_c.expr())
+            .and_then(|on_c| on_c.expr());
+        let where_is_const_false = Self::expr_is_const_false(on_expr.clone());
+        let where_expr_ir = on_expr
             .map(ExprVisitor::convert)
             .map(|ir| ir.normalize_target_qualifier(&target_alias));
 
@@ -1733,7 +1771,7 @@ impl AstVisitor {
             assignments: Vec::new(),
             merge_actions,
             has_where: true,
-            where_is_const_false: false,
+            where_is_const_false,
             where_expr_ir,
             has_from_or_using: true,
             predicate_target_columns,

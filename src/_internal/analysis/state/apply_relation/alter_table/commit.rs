@@ -1553,6 +1553,7 @@ impl AnalysisState {
             AlterTableActionMutation::AddExcludeConstraint {
                 constraint_name,
                 columns,
+                referenced_columns,
                 columns_complete,
                 ..
             } => {
@@ -1614,7 +1615,11 @@ impl AnalysisState {
                                 ready: true,
                                 live: true,
                             },
-                            dependency_columns: columns.clone(),
+                            dependency_columns: columns
+                                .iter()
+                                .chain(referenced_columns.iter())
+                                .cloned()
+                                .collect(),
                             dependency_columns_known: true,
                             is_concurrent: false,
                             is_immediate: true,
@@ -1626,7 +1631,11 @@ impl AnalysisState {
                         alter.id.clone(),
                         DependencyKind::ConstraintDependency {
                             constraint_name,
-                            columns: columns.clone(),
+                            columns: columns
+                                .iter()
+                                .chain(referenced_columns.iter())
+                                .cloned()
+                                .collect(),
                         },
                     ));
                 }
