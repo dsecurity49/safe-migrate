@@ -3291,7 +3291,8 @@
           "reason": "DML statement verified by live_dml_oracle EXPLAIN parity; does not mutate catalog state.",
           "kind": "out_of_scope"
         }
-      ]
+      ],
+      "notes": "DML statements do not mutate catalog state; verified by live_dml_oracle EXPLAIN parity."
     },
     {
       "rule_dir": "rule_39_unindexed-dml-scan",
@@ -3325,7 +3326,8 @@
           "reason": "DML scan plan verified by live_dml_oracle EXPLAIN parity; does not mutate catalog state.",
           "kind": "out_of_scope"
         }
-      ]
+      ],
+      "notes": "DML scan plans do not mutate catalog state; verified by live_dml_oracle EXPLAIN parity."
     },
     {
       "rule_dir": "rule_40_unindexed-fk-cascade-scan",
@@ -3359,7 +3361,8 @@
           "reason": "DML statement does not mutate catalog state.",
           "kind": "out_of_scope"
         }
-      ]
+      ],
+      "notes": "FK cascade scans do not mutate catalog state; verified by live_dml_oracle EXPLAIN parity."
     },
     {
       "rule_dir": "rule_41_cascading-delete-blast-radius",
@@ -3393,7 +3396,8 @@
           "reason": "DML statement does not mutate catalog state.",
           "kind": "out_of_scope"
         }
-      ]
+      ],
+      "notes": "Cascading deletes do not mutate catalog state; verified by live_dml_oracle EXPLAIN parity."
     },
     {
       "rule_dir": "rule_42_dml-after-access-exclusive-lock",
@@ -3661,7 +3665,8 @@
           "reason": "Disconnected subscription round-trip is verified in live_catalog_sync.",
           "kind": "environment_dependency"
         }
-      ]
+      ],
+      "notes": "Requires live publisher/subscriber replication; verified in live_cdc_oracle and live_catalog_sync."
     },
     {
       "rule_dir": "rule_51_subscription-uncoordinated-teardown",
@@ -4448,7 +4453,8 @@
           "reason": "Disconnected subscription failover option is verified offline and in live_catalog_sync.",
           "kind": "environment_dependency"
         }
-      ]
+      ],
+      "notes": "Disconnected subscription failover options are verified offline and in live_catalog_sync."
     },
     {
       "rule_dir": "rule_83_implicit-libc-collation",
@@ -4549,7 +4555,8 @@
           "reason": "CREATE EXTENSION installs external extension script members, version, and relocatability that a static analyzer cannot materialize without executing the extension script.",
           "kind": "out_of_scope"
         }
-      ]
+      ],
+      "notes": "CREATE EXTENSION executes external extension scripts whose internal members cannot be materialized statically."
     }
   ]
 }

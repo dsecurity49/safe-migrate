@@ -1,6 +1,6 @@
 [package]
 name = "safe-migrate"
-version = "0.17.1"
+version = "0.18.0"
 edition = "2024"
 autotests = false
 rust-version = "1.100"
@@ -10,7 +10,10 @@ repository = "https://github.com/dsecurity49/safe-migrate"
 documentation = "https://docs.rs/safe-migrate"
 readme = "README.md"
 exclude = [
-    "live_tests/.safe-migrate.cache",
+    "/live_tests",
+    "/crates",
+    "/bench",
+    "/site",
     "/ROADMAP.md",
     "/npm",
     "/Formula",
