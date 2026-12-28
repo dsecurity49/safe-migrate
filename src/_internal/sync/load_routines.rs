@@ -80,7 +80,8 @@ pub(super) fn load_routines(
         LEFT JOIN pg_namespace owner_ns ON owner_ns.oid = owner_t.typnamespace
         LEFT JOIN pg_proc sp ON sp.oid = NULLIF(p.prosupport::oid, 0)
         LEFT JOIN pg_namespace spn ON spn.oid = sp.pronamespace
-        WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
+        WHERE n.nspname NOT LIKE 'pg\\_%' ESCAPE '\\'
+          AND n.nspname <> 'information_schema'
           AND p.prokind IN ('f', 'p', 'a', 'w')
           {schema_filter};
     "

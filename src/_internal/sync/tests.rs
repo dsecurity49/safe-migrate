@@ -746,26 +746,137 @@ fn test_v3_cache_requires_resync() {
 }
 
 #[test]
-fn load_relations_pg_stats_lateral_query_handles_classic_inheritance() {
+fn load_relations_pg_stats_cte_handles_classic_inheritance() {
     let source = include_str!("load_relations.rs");
     assert!(
-        source.contains("LEFT JOIN LATERAL"),
-        "load_relations must use LEFT JOIN LATERAL for pg_stats"
+        source.contains("WITH parent_rels AS")
+            && source.contains("ranked_stats AS")
+            && source.contains("SELECT DISTINCT ON (s.schemaname, s.tablename, s.attname)"),
+        "load_relations must pre-rank pg_stats via a set-based DISTINCT ON CTE"
     );
     assert!(
-        source.contains(
-            "EXISTS (
-                    SELECT 1 FROM pg_inherits inh WHERE inh.inhparent = c.oid"
-        ),
+        source.contains("(s.inherited = (c.relkind = 'p' OR pr.oid IS NOT NULL)) DESC"),
         "load_relations must prefer s.inherited = true for both partitioned and classic-inherited parent tables"
     );
     assert!(
-        source.contains(
-            "s.inherited DESC
-            LIMIT 1"
-        ),
-        "load_relations must deterministically pick one pg_stats row via LIMIT 1"
+        !source.contains("LEFT JOIN pg_trigger t ON t.tgrelid = c.oid"),
+        "load_relation_decorations must avoid Cartesian trigger/policy joins"
     );
+}
+
+#[test]
+fn extensibility_canonical_routine_id_normalizes_types_without_spaces() {
+    let builtins = crate::_internal::model::builtin_type::BuiltinTypeCatalogue::fallback();
+    let from_aliases = super::load_extensibility::canonical_routine_id(
+        Some("app".to_string()),
+        Some("my_op_fn".to_string()),
+        Some(vec!["int4".to_string(), "varchar".to_string()]),
+        &builtins,
+    )
+    .expect("canonical routine id");
+    let from_canonical = super::load_extensibility::canonical_routine_id(
+        Some("app".to_string()),
+        Some("my_op_fn".to_string()),
+        Some(vec!["integer".to_string(), "character varying".to_string()]),
+        &builtins,
+    )
+    .expect("canonical routine id");
+    assert_eq!(
+        from_aliases,
+        ObjectId::new("app", "my_op_fn(integer,character varying)")
+    );
+    assert_eq!(from_aliases, from_canonical);
+
+    assert_eq!(
+        super::load_extensibility::canonical_routine_id(
+            None,
+            Some("f".to_string()),
+            None,
+            &builtins
+        ),
+        None
+    );
+}
+
+#[test]
+fn publication_rel_columns_sql_guards_pg19_prexcept() {
+    let pg18 = super::load_replication::build_publication_rel_columns_sql(180_000);
+    assert!(!pg18.contains("prexcept"));
+
+    let pg19 = super::load_replication::build_publication_rel_columns_sql(190_000);
+    assert!(pg19.contains("AND NOT pr.prexcept"));
+}
+
+#[test]
+fn remote_sslmode_require_without_rootcert_emits_warning() {
+    use super::remote_sslmode_require_warning;
+    use super::tls::{ParsedTlsOptions, RequestedSslMode};
+    use std::path::PathBuf;
+
+    let require_no_ca = ParsedTlsOptions {
+        sslmode: Some(RequestedSslMode::Require),
+        sslrootcert: None,
+    };
+    assert!(remote_sslmode_require_warning(false, &require_no_ca).is_some());
+    assert!(remote_sslmode_require_warning(true, &require_no_ca).is_none());
+
+    let require_with_ca = ParsedTlsOptions {
+        sslmode: Some(RequestedSslMode::Require),
+        sslrootcert: Some(PathBuf::from("/etc/ssl/ca.pem")),
+    };
+    assert!(remote_sslmode_require_warning(false, &require_with_ca).is_none());
+
+    let verify_full = ParsedTlsOptions {
+        sslmode: Some(RequestedSslMode::VerifyFull),
+        sslrootcert: None,
+    };
+    assert!(remote_sslmode_require_warning(false, &verify_full).is_none());
+}
+
+#[test]
+fn sync_catalog_queries_unify_system_schema_filters_and_avoid_subquery_fanout() {
+    for src in [
+        include_str!("load_cluster_objects.rs"),
+        include_str!("load_constraints.rs"),
+        include_str!("load_extensibility.rs"),
+        include_str!("load_relations.rs"),
+        include_str!("load_routines.rs"),
+        include_str!("load_types.rs"),
+    ] {
+        assert!(
+            !src.contains("NOT IN ('pg_catalog', 'information_schema')"),
+            "sync loaders must exclude pg_% (pg_temp_*/pg_toast*) rather than only pg_catalog"
+        );
+    }
+
+    let indexes_src = include_str!("load_indexes.rs");
+    assert_eq!(
+        indexes_src
+            .matches("generate_series(1, x.indnkeyatts)")
+            .count(),
+        1,
+        "load_indexes must expand generate_series(1, x.indnkeyatts) once per index"
+    );
+
+    let constraints_src = include_str!("load_constraints.rs");
+    assert!(constraints_src.contains("AND d.deptype IN ('n', 'a')"));
+
+    let deps_src = include_str!("load_dependencies.rs");
+    for catalog in [
+        "'pg_statistic_ext'::regclass",
+        "'pg_operator'::regclass",
+        "'pg_opclass'::regclass",
+        "'pg_cast'::regclass",
+        "'pg_ts_config'::regclass",
+        "'pg_ts_dict'::regclass",
+        "'pg_ts_parser'::regclass",
+        "'pg_ts_template'::regclass",
+    ] {
+        assert!(
+            deps_src.contains(catalog),
+            "scoped external dependency loader must resolve {catalog}"
+        );
+    }
 }
 
 #[test]

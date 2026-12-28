@@ -588,15 +588,14 @@ pub(super) fn load_subscriptions(
     Ok(Some(subs))
 }
 
-/// Load PG 15+ column dependencies for `pg_publication_rel` (`prqual` row filters and `prattrs` column lists).
-pub(super) fn load_publication_rel_columns(
-    client: &mut impl GenericClient,
-    pg_version_num: u32,
-) -> Result<std::collections::BTreeMap<(String, ObjectId), std::collections::BTreeSet<String>>> {
-    if pg_version_num < 150_000 {
-        return Ok(std::collections::BTreeMap::new());
-    }
-    let query = r#"
+pub(super) fn build_publication_rel_columns_sql(pg_version_num: u32) -> String {
+    let except_filter = if pg_version_num >= 190_000 {
+        "AND NOT pr.prexcept"
+    } else {
+        ""
+    };
+    format!(
+        r#"
         SELECT DISTINCT
             p.pubname::text AS publication_name,
             n.nspname::text AS schema_name,
@@ -618,14 +617,27 @@ pub(super) fn load_publication_rel_columns(
             UNION
             SELECT unnest(pr.prattrs::smallint[])
         )
+        {except_filter}
         ORDER BY 1, 2, 3, 4
-    "#;
+    "#
+    )
+}
+
+/// Load PG 15+ column dependencies for `pg_publication_rel` (`prqual` row filters and `prattrs` column lists).
+pub(super) fn load_publication_rel_columns(
+    client: &mut impl GenericClient,
+    pg_version_num: u32,
+) -> Result<std::collections::BTreeMap<(String, ObjectId), std::collections::BTreeSet<String>>> {
+    if pg_version_num < 150_000 {
+        return Ok(std::collections::BTreeMap::new());
+    }
+    let query = build_publication_rel_columns_sql(pg_version_num);
     let mut map: std::collections::BTreeMap<
         (String, ObjectId),
         std::collections::BTreeSet<String>,
     > = std::collections::BTreeMap::new();
     for row in client
-        .query(query, &[])
+        .query(&query, &[])
         .context("Failed to load publication relation column dependencies")?
     {
         let pub_name: String = row

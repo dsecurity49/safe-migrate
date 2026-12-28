@@ -400,7 +400,8 @@ pub(super) fn load_types(
         LEFT JOIN pg_type rt ON rt.oid = mr.rngtypid
         LEFT JOIN pg_namespace rn ON rn.oid = rt.typnamespace
         LEFT JOIN pg_constraint nn ON nn.contypid = t.oid AND nn.contype = 'n'
-        WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
+        WHERE n.nspname NOT LIKE 'pg\\_%' ESCAPE '\\'
+          AND n.nspname <> 'information_schema'
           AND ({type_predicate})
           AND (t.typtype <> 'c' OR EXISTS (
               SELECT 1 FROM pg_class composite_rel
@@ -645,7 +646,8 @@ fn load_composite_fields(
          AND NOT a.attisdropped
         LEFT JOIN pg_collation c ON c.oid = a.attcollation
         LEFT JOIN pg_namespace cn ON cn.oid = c.collnamespace
-        WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
+        WHERE n.nspname NOT LIKE 'pg\\_%' ESCAPE '\\'
+          AND n.nspname <> 'information_schema'
           AND t.typtype = 'c'
           AND composite_rel.relkind = 'c'
           {schema_filter}
@@ -710,7 +712,8 @@ fn load_domain_constraints(
         JOIN pg_type t ON t.oid = c.contypid
         JOIN pg_namespace n ON n.oid = t.typnamespace
         WHERE c.contype = 'c'
-          AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+          AND n.nspname NOT LIKE 'pg\\_%' ESCAPE '\\'
+          AND n.nspname <> 'information_schema'
           {schema_filter}
         ORDER BY n.nspname, t.typname, c.conname;
         "

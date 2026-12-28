@@ -50,89 +50,13 @@ pub(super) fn load_indexes(
                 WHERE included_part.ordinality > x.indnkeyatts
                 ORDER BY included_part.ordinality
             ) AS included_columns,
-            ARRAY(
-                SELECT a.attname
-                FROM generate_series(1, x.indnkeyatts) AS k(ord)
-                LEFT JOIN pg_attribute a
-                  ON a.attrelid = x.indrelid
-                 AND a.attnum = x.indkey[k.ord - 1]
-                 AND NOT a.attisdropped
-                ORDER BY k.ord
-            ) AS key_attnames,
-            ARRAY(
-                SELECT CASE
-                    WHEN opc.opcdefault AND opc.opcmethod = i.relam THEN true
-                    ELSE false
-                END
-                FROM generate_series(1, x.indnkeyatts) AS k(ord)
-                LEFT JOIN pg_opclass opc ON opc.oid = x.indclass[k.ord - 1]
-                ORDER BY k.ord
-            ) AS key_opclass_defaults,
-            ARRAY(
-                SELECT nf.nspname
-                FROM generate_series(1, x.indnkeyatts) AS k(ord)
-                LEFT JOIN pg_opclass opc ON opc.oid = x.indclass[k.ord - 1]
-                LEFT JOIN pg_opfamily f ON f.oid = opc.opcfamily
-                LEFT JOIN pg_namespace nf ON nf.oid = f.opfnamespace
-                ORDER BY k.ord
-            ) AS key_opfamily_schemas,
-            ARRAY(
-                SELECT f.opfname
-                FROM generate_series(1, x.indnkeyatts) AS k(ord)
-                LEFT JOIN pg_opclass opc ON opc.oid = x.indclass[k.ord - 1]
-                LEFT JOIN pg_opfamily f ON f.oid = opc.opcfamily
-                ORDER BY k.ord
-            ) AS key_opfamily_names,
-            ARRAY(
-                SELECT CASE
-                    WHEN x.indcollation[k.ord - 1] = 0 THEN 'not_collatable'
-                    WHEN x.indkey[k.ord - 1] <> 0
-                         AND x.indcollation[k.ord - 1] = a.attcollation THEN 'derived'
-                    -- An expression key with the database default collation is
-                    -- the collation the expression inherits, not a choice.
-                    WHEN x.indkey[k.ord - 1] = 0
-                         AND x.indcollation[k.ord - 1] = 100 THEN 'derived'
-                    ELSE 'resolved'
-                END
-                FROM generate_series(1, x.indnkeyatts) AS k(ord)
-                LEFT JOIN pg_attribute a
-                  ON a.attrelid = x.indrelid
-                 AND a.attnum = x.indkey[k.ord - 1]
-                ORDER BY k.ord
-            ) AS key_collation_kinds,
-            ARRAY(
-                SELECT CASE
-                    WHEN x.indcollation[k.ord - 1] = 0 THEN NULL
-                    WHEN x.indkey[k.ord - 1] <> 0
-                         AND x.indcollation[k.ord - 1] = a.attcollation THEN NULL
-                    WHEN x.indkey[k.ord - 1] = 0
-                         AND x.indcollation[k.ord - 1] = 100 THEN NULL
-                    ELSE nc.nspname
-                END
-                FROM generate_series(1, x.indnkeyatts) AS k(ord)
-                LEFT JOIN pg_collation coll ON coll.oid = x.indcollation[k.ord - 1]
-                LEFT JOIN pg_namespace nc ON nc.oid = coll.collnamespace
-                LEFT JOIN pg_attribute a
-                  ON a.attrelid = x.indrelid
-                 AND a.attnum = x.indkey[k.ord - 1]
-                ORDER BY k.ord
-            ) AS key_collation_schemas,
-            ARRAY(
-                SELECT CASE
-                    WHEN x.indcollation[k.ord - 1] = 0 THEN NULL
-                    WHEN x.indkey[k.ord - 1] <> 0
-                         AND x.indcollation[k.ord - 1] = a.attcollation THEN NULL
-                    WHEN x.indkey[k.ord - 1] = 0
-                         AND x.indcollation[k.ord - 1] = 100 THEN NULL
-                    ELSE coll.collname
-                END
-                FROM generate_series(1, x.indnkeyatts) AS k(ord)
-                LEFT JOIN pg_collation coll ON coll.oid = x.indcollation[k.ord - 1]
-                LEFT JOIN pg_attribute a
-                  ON a.attrelid = x.indrelid
-                 AND a.attnum = x.indkey[k.ord - 1]
-                ORDER BY k.ord
-            ) AS key_collation_names,
+            key_meta.key_attnames,
+            key_meta.key_opclass_defaults,
+            key_meta.key_opfamily_schemas,
+            key_meta.key_opfamily_names,
+            key_meta.key_collation_kinds,
+            key_meta.key_collation_schemas,
+            key_meta.key_collation_names,
             ARRAY(
                 SELECT a.attname
                 FROM pg_depend d
@@ -165,6 +89,64 @@ pub(super) fn load_indexes(
         JOIN pg_namespace n_i ON n_i.oid = i.relnamespace
         JOIN pg_class t ON t.oid = x.indrelid
         JOIN pg_namespace n_t ON n_t.oid = t.relnamespace
+        LEFT JOIN LATERAL (
+            SELECT
+                COALESCE(array_agg(a.attname::text ORDER BY k.ord), ARRAY[]::text[]) AS key_attnames,
+                COALESCE(array_agg(
+                    CASE
+                        WHEN opc.opcdefault AND opc.opcmethod = i.relam THEN true
+                        ELSE false
+                    END
+                    ORDER BY k.ord
+                ), ARRAY[]::boolean[]) AS key_opclass_defaults,
+                COALESCE(array_agg(nf.nspname::text ORDER BY k.ord), ARRAY[]::text[]) AS key_opfamily_schemas,
+                COALESCE(array_agg(f.opfname::text ORDER BY k.ord), ARRAY[]::text[]) AS key_opfamily_names,
+                COALESCE(array_agg(
+                    CASE
+                        WHEN x.indcollation[k.ord - 1] = 0 THEN 'not_collatable'
+                        WHEN x.indkey[k.ord - 1] <> 0
+                             AND x.indcollation[k.ord - 1] = a.attcollation THEN 'derived'
+                        -- An expression key with the database default collation is
+                        -- the collation the expression inherits, not a choice.
+                        WHEN x.indkey[k.ord - 1] = 0
+                             AND x.indcollation[k.ord - 1] = 100 THEN 'derived'
+                        ELSE 'resolved'
+                    END
+                    ORDER BY k.ord
+                ), ARRAY[]::text[]) AS key_collation_kinds,
+                COALESCE(array_agg(
+                    CASE
+                        WHEN x.indcollation[k.ord - 1] = 0 THEN NULL
+                        WHEN x.indkey[k.ord - 1] <> 0
+                             AND x.indcollation[k.ord - 1] = a.attcollation THEN NULL
+                        WHEN x.indkey[k.ord - 1] = 0
+                             AND x.indcollation[k.ord - 1] = 100 THEN NULL
+                        ELSE nc.nspname::text
+                    END
+                    ORDER BY k.ord
+                ), ARRAY[]::text[]) AS key_collation_schemas,
+                COALESCE(array_agg(
+                    CASE
+                        WHEN x.indcollation[k.ord - 1] = 0 THEN NULL
+                        WHEN x.indkey[k.ord - 1] <> 0
+                             AND x.indcollation[k.ord - 1] = a.attcollation THEN NULL
+                        WHEN x.indkey[k.ord - 1] = 0
+                             AND x.indcollation[k.ord - 1] = 100 THEN NULL
+                        ELSE coll.collname::text
+                    END
+                    ORDER BY k.ord
+                ), ARRAY[]::text[]) AS key_collation_names
+            FROM generate_series(1, x.indnkeyatts) AS k(ord)
+            LEFT JOIN pg_attribute a
+              ON a.attrelid = x.indrelid
+             AND a.attnum = x.indkey[k.ord - 1]
+             AND NOT a.attisdropped
+            LEFT JOIN pg_opclass opc ON opc.oid = x.indclass[k.ord - 1]
+            LEFT JOIN pg_opfamily f ON f.oid = opc.opcfamily
+            LEFT JOIN pg_namespace nf ON nf.oid = f.opfnamespace
+            LEFT JOIN pg_collation coll ON coll.oid = x.indcollation[k.ord - 1]
+            LEFT JOIN pg_namespace nc ON nc.oid = coll.collnamespace
+        ) key_meta ON true
         WHERE n_i.nspname !~ '^pg_'
           AND n_i.nspname <> 'information_schema'
           AND n_t.nspname !~ '^pg_'

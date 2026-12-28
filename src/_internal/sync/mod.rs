@@ -88,8 +88,29 @@ pub(crate) fn sync_cache_with_secrets(
     }
 }
 
+pub(super) fn remote_sslmode_require_warning(
+    is_local: bool,
+    tls_options: &tls::ParsedTlsOptions,
+) -> Option<&'static str> {
+    if !is_local
+        && tls_options.sslmode == Some(tls::RequestedSslMode::Require)
+        && tls_options.sslrootcert.is_none()
+    {
+        Some(
+            "Remote DATABASE_URL uses sslmode=require without sslrootcert; TLS encrypts traffic without CA or hostname verification. Prefer sslmode=verify-full (or pass sslrootcert=/path/to/ca.pem).",
+        )
+    } else {
+        None
+    }
+}
+
 fn connect_database(db_url: &str) -> Result<Client> {
     let (mut config, tls_options) = parse_database_config(db_url)?;
+    if let Some(warning) =
+        remote_sslmode_require_warning(database_config_is_local(&config), &tls_options)
+    {
+        eprintln!("warning: {warning}");
+    }
 
     apply_connection_safety_defaults(&mut config);
 

@@ -338,13 +338,18 @@ pub(super) fn populate_cache_from_client(
         }
     }
     cache.capability_bits |= crate::_internal::db::cache::CAPABILITY_FDW;
-    cache.languages = Some(load_extensibility::load_languages(client)?);
-    cache.transforms = Some(load_extensibility::load_transforms(client)?);
-    cache.operators = Some(load_extensibility::load_operators(client, &schema_values)?);
+    cache.languages = Some(load_extensibility::load_languages(client, &builtin_types)?);
+    cache.transforms = Some(load_extensibility::load_transforms(client, &builtin_types)?);
+    cache.operators = Some(load_extensibility::load_operators(
+        client,
+        &schema_values,
+        &builtin_types,
+    )?);
     cache.opfamilies = Some(load_extensibility::load_opfamilies(client, &schema_values)?);
     cache.conversions = Some(load_extensibility::load_conversions(
         client,
         &schema_values,
+        &builtin_types,
     )?);
     cache.ts_parsers = Some(load_extensibility::load_ts_parsers(client, &schema_values)?);
     cache.ts_templates = Some(load_extensibility::load_ts_templates(

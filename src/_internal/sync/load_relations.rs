@@ -59,7 +59,8 @@ pub(super) fn load_relations_and_columns(
         LEFT JOIN pg_stat_user_tables s ON s.relid = c.oid
         LEFT JOIN pg_partitioned_table p ON p.partrelid = c.oid
         WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f')
-          AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+          AND n.nspname NOT LIKE 'pg\\_%' ESCAPE '\\'
+          AND n.nspname <> 'information_schema'
           {schema_filter_with_fk};
     "
     );
@@ -177,6 +178,35 @@ pub(super) fn load_relations_and_columns(
 
     let column_query = format!(
         "
+        WITH parent_rels AS (
+            SELECT DISTINCT inhparent AS oid FROM pg_inherits
+        ),
+        ranked_stats AS (
+            SELECT DISTINCT ON (s.schemaname, s.tablename, s.attname)
+                s.schemaname,
+                s.tablename,
+                s.attname,
+                s.avg_width,
+                s.null_frac,
+                s.n_distinct,
+                s.most_common_vals,
+                s.most_common_freqs,
+                s.histogram_bounds
+            FROM pg_stats s
+            JOIN pg_namespace n ON n.nspname = s.schemaname
+            JOIN pg_class c ON c.relnamespace = n.oid AND c.relname = s.tablename
+            LEFT JOIN parent_rels pr ON pr.oid = c.oid
+            WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f')
+              AND n.nspname NOT LIKE 'pg\\_%' ESCAPE '\\'
+              AND n.nspname <> 'information_schema'
+              {schema_filter_with_fk}
+            ORDER BY
+                s.schemaname,
+                s.tablename,
+                s.attname,
+                (s.inherited = (c.relkind = 'p' OR pr.oid IS NOT NULL)) DESC,
+                s.inherited DESC
+        )
         SELECT
             n.nspname AS schema_name,
             c.relname AS relation_name,
@@ -209,29 +239,15 @@ pub(super) fn load_relations_and_columns(
         JOIN pg_namespace type_ns ON type_ns.oid = column_type.typnamespace
         JOIN pg_class c ON a.attrelid = c.oid
         JOIN pg_namespace n ON n.oid = c.relnamespace
-        LEFT JOIN LATERAL (
-            SELECT
-                s.avg_width,
-                s.null_frac,
-                s.n_distinct,
-                s.most_common_vals,
-                s.most_common_freqs,
-                s.histogram_bounds
-            FROM pg_stats s
-            WHERE s.schemaname = n.nspname
-              AND s.tablename = c.relname
-              AND s.attname = a.attname
-            ORDER BY
-                (s.inherited = (c.relkind = 'p' OR EXISTS (
-                    SELECT 1 FROM pg_inherits inh WHERE inh.inhparent = c.oid
-                ))) DESC,
-                s.inherited DESC
-            LIMIT 1
-        ) s ON true
+        LEFT JOIN ranked_stats s
+          ON s.schemaname = n.nspname
+         AND s.tablename = c.relname
+         AND s.attname = a.attname
         LEFT JOIN pg_attrdef ad ON ad.adrelid = a.attrelid AND ad.adnum = a.attnum
         WHERE a.attnum > 0 AND NOT a.attisdropped
           AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
-          AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+          AND n.nspname NOT LIKE 'pg\\_%' ESCAPE '\\'
+          AND n.nspname <> 'information_schema'
           {schema_filter_with_fk}
         -- Composite-type fields are ordered by pg_attribute.attnum.  Keep the
         -- relation projection in that same order so typed-table layout
@@ -422,7 +438,8 @@ pub(super) fn load_relations_and_columns(
         JOIN pg_class c ON c.oid = stats.stxrelid
         JOIN pg_namespace n ON n.oid = c.relnamespace
         JOIN pg_namespace stats_ns ON stats_ns.oid = stats.stxnamespace
-        WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
+        WHERE n.nspname NOT LIKE 'pg\\_%' ESCAPE '\\'
+          AND n.nspname <> 'information_schema'
           {schema_filter_with_fk}
         ORDER BY stats_ns.nspname, stats.stxname;
         "
@@ -499,160 +516,194 @@ pub(super) fn load_relation_decorations(
     schema_values: &Option<Vec<String>>,
     schema_filter_with_fk: &str,
 ) -> Result<(Vec<RelationDecoration>, Vec<RelationGrant>)> {
-    let topology_query = format!(
+    let mut by_relation: std::collections::BTreeMap<ObjectId, RelationDecoration> =
+        std::collections::BTreeMap::new();
+    fn entry_for(
+        map: &mut std::collections::BTreeMap<ObjectId, RelationDecoration>,
+        relation_id: ObjectId,
+    ) -> &mut RelationDecoration {
+        map.entry(relation_id.clone())
+            .or_insert_with(|| RelationDecoration {
+                relation_id,
+                triggers: Vec::new(),
+                policies: Vec::new(),
+                policy_commands: std::collections::HashMap::new(),
+                policy_permissive: std::collections::HashMap::new(),
+                policy_columns: std::collections::HashMap::new(),
+                rules: std::collections::HashMap::new(),
+            })
+    }
+
+    let trigger_query = format!(
+        "
+        SELECT DISTINCT
+            n.nspname AS schema_name,
+            c.relname AS relation_name,
+            t.tgname AS trigger_name
+        FROM pg_trigger t
+        JOIN pg_class c ON c.oid = t.tgrelid
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE NOT t.tgisinternal
+          AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
+          AND n.nspname NOT LIKE 'pg\\_%' ESCAPE '\\'
+          AND n.nspname <> 'information_schema'
+          {schema_filter_with_fk}
+        ORDER BY n.nspname, c.relname, t.tgname;
+        "
+    );
+    for row in client
+        .query(&trigger_query, &[schema_values])
+        .context("Failed to load relation triggers")?
+    {
+        let relation_id = ObjectId::new(
+            row.try_get::<_, String>("schema_name")
+                .context("trigger relation schema")?,
+            row.try_get::<_, String>("relation_name")
+                .context("trigger relation name")?,
+        );
+        let trigger_name: String = row
+            .try_get("trigger_name")
+            .context("relation trigger name")?;
+        entry_for(&mut by_relation, relation_id)
+            .triggers
+            .push(trigger_name);
+    }
+
+    let policy_query = format!(
         "
         SELECT
             n.nspname AS schema_name,
             c.relname AS relation_name,
-            COALESCE(array_agg(DISTINCT t.tgname) FILTER (WHERE t.tgname IS NOT NULL AND t.tgisinternal = false), '{{}}') as triggers,
-            COALESCE(array_agg(DISTINCT p.polname) FILTER (WHERE p.polname IS NOT NULL), '{{}}') as policies,
-            ARRAY(
-                SELECT pol.polname
-                FROM pg_policy pol
-                WHERE pol.polrelid = c.oid
-                ORDER BY pol.oid
-            ) AS policy_cmd_names,
-            ARRAY(
-                SELECT pol.polcmd::text
-                FROM pg_policy pol
-                WHERE pol.polrelid = c.oid
-                ORDER BY pol.oid
-            ) AS policy_cmd_codes,
-            ARRAY(
-                SELECT pol.polpermissive
-                FROM pg_policy pol
-                WHERE pol.polrelid = c.oid
-                ORDER BY pol.oid
-            ) AS policy_permissive_flags,
-            ARRAY(
-                SELECT pol.polname
-                FROM pg_policy pol
-                JOIN pg_depend d ON d.classid = 'pg_policy'::regclass AND d.objid = pol.oid
-                JOIN pg_attribute a
-                  ON d.refclassid = 'pg_class'::regclass
-                 AND d.refobjid = c.oid
-                 AND a.attrelid = c.oid
-                 AND a.attnum = d.refobjsubid
-                WHERE pol.polrelid = c.oid AND d.refobjsubid > 0 AND NOT a.attisdropped
-                ORDER BY pol.oid, a.attnum
-            ) AS policy_dep_names,
-            ARRAY(
-                SELECT a.attname
-                FROM pg_policy pol
-                JOIN pg_depend d ON d.classid = 'pg_policy'::regclass AND d.objid = pol.oid
-                JOIN pg_attribute a
-                  ON d.refclassid = 'pg_class'::regclass
-                 AND d.refobjid = c.oid
-                 AND a.attrelid = c.oid
-                 AND a.attnum = d.refobjsubid
-                WHERE pol.polrelid = c.oid AND d.refobjsubid > 0 AND NOT a.attisdropped
-                ORDER BY pol.oid, a.attnum
-            ) AS policy_dep_columns,
-            ARRAY(
-                SELECT r.rulename
-                FROM pg_rewrite r
-                WHERE r.ev_class = c.oid AND r.rulename <> '_RETURN'
-                ORDER BY r.oid
-            ) AS rule_names,
-            ARRAY(
-                SELECT r.ev_enabled::text
-                FROM pg_rewrite r
-                WHERE r.ev_class = c.oid AND r.rulename <> '_RETURN'
-                ORDER BY r.oid
-            ) AS rule_modes
-        FROM pg_class c
+            pol.polname AS policy_name,
+            pol.polcmd::text AS policy_cmd,
+            pol.polpermissive AS policy_permissive
+        FROM pg_policy pol
+        JOIN pg_class c ON c.oid = pol.polrelid
         JOIN pg_namespace n ON n.oid = c.relnamespace
-        LEFT JOIN pg_trigger t ON t.tgrelid = c.oid
-        LEFT JOIN pg_policy p ON p.polrelid = c.oid
-        WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f') AND n.nspname NOT IN ('pg_catalog', 'information_schema')
-        {schema_filter_with_fk}
-        GROUP BY n.nspname, c.relname, c.oid;
-    "
+        WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f')
+          AND n.nspname NOT LIKE 'pg\\_%' ESCAPE '\\'
+          AND n.nspname <> 'information_schema'
+          {schema_filter_with_fk}
+        ORDER BY n.nspname, c.relname, pol.oid;
+        "
     );
-    let decorations = client
-        .query(&topology_query, &[schema_values])
-        .context("Failed to load relation triggers and policies")?
-        .into_iter()
-        .map(|row| {
-            let policy_cmd_names: Vec<String> = row
-                .try_get("policy_cmd_names")
-                .context("relation policy names")?;
-            let policy_cmd_codes: Vec<String> = row
-                .try_get("policy_cmd_codes")
-                .context("relation policy commands")?;
-            let policy_permissive_flags: Vec<bool> =
-                row.try_get("policy_permissive_flags").unwrap_or_default();
-            if policy_cmd_names.len() != policy_cmd_codes.len() {
-                anyhow::bail!("PostgreSQL returned mismatched relation policy metadata");
-            }
-            let policy_permissive: std::collections::HashMap<String, bool> =
-                if policy_cmd_names.len() == policy_permissive_flags.len() {
-                    policy_cmd_names
-                        .iter()
-                        .cloned()
-                        .zip(policy_permissive_flags)
-                        .collect()
-                } else {
-                    std::collections::HashMap::new()
-                };
-            let policy_commands = policy_cmd_names
-                .into_iter()
-                .zip(policy_cmd_codes)
-                .map(|(name, code)| {
-                    let mut chars = code.chars();
-                    let cmd = chars
-                        .next()
-                        .filter(|_| chars.next().is_none())
-                        .and_then(crate::_internal::analysis::facts::PolicyCommand::from_pg_code)
-                        .with_context(|| format!("policy '{name}' command code"))?;
-                    Ok((name, cmd))
-                })
-                .collect::<Result<std::collections::HashMap<_, _>>>()?;
-            let policy_dep_names: Vec<String> = row.try_get("policy_dep_names").unwrap_or_default();
-            let policy_dep_columns: Vec<String> =
-                row.try_get("policy_dep_columns").unwrap_or_default();
-            let mut policy_columns: std::collections::HashMap<
-                String,
-                std::collections::HashSet<String>,
-            > = std::collections::HashMap::new();
-            for (pol_name, col_name) in policy_dep_names.into_iter().zip(policy_dep_columns) {
-                policy_columns.entry(pol_name).or_default().insert(col_name);
-            }
-            let rule_names: Vec<String> = row.try_get("rule_names").context("relation rules")?;
-            let rule_modes: Vec<String> =
-                row.try_get("rule_modes").context("relation rule modes")?;
-            if rule_names.len() != rule_modes.len() {
-                anyhow::bail!("PostgreSQL returned mismatched relation rule metadata");
-            }
-            let rules = rule_names
-                .into_iter()
-                .zip(rule_modes)
-                .map(|(name, code)| {
-                    let mut chars = code.chars();
-                    let mode = chars
-                        .next()
-                        .filter(|_| chars.next().is_none())
-                        .and_then(crate::_internal::model::relation::RuleEnableMode::from_pg_code)
-                        .with_context(|| format!("rule '{name}' enable mode"))?;
-                    Ok((name, mode))
-                })
-                .collect::<Result<std::collections::HashMap<_, _>>>()?;
-            Ok(RelationDecoration {
-                relation_id: ObjectId::new(
-                    row.try_get::<_, String>("schema_name")
-                        .context("decorated relation schema")?,
-                    row.try_get::<_, String>("relation_name")
-                        .context("decorated relation name")?,
-                ),
-                triggers: row.try_get("triggers").context("relation trigger names")?,
-                policies: row.try_get("policies").context("relation policy names")?,
-                policy_commands,
-                policy_permissive,
-                policy_columns,
-                rules,
-            })
-        })
-        .collect::<Result<Vec<_>>>()?;
+    for row in client
+        .query(&policy_query, &[schema_values])
+        .context("Failed to load relation policies")?
+    {
+        let relation_id = ObjectId::new(
+            row.try_get::<_, String>("schema_name")
+                .context("policy relation schema")?,
+            row.try_get::<_, String>("relation_name")
+                .context("policy relation name")?,
+        );
+        let policy_name: String = row.try_get("policy_name").context("relation policy name")?;
+        let policy_cmd_code: String = row
+            .try_get("policy_cmd")
+            .context("relation policy command")?;
+        let permissive: bool = row
+            .try_get("policy_permissive")
+            .context("relation policy permissive flag")?;
+        let mut chars = policy_cmd_code.chars();
+        let cmd = chars
+            .next()
+            .filter(|_| chars.next().is_none())
+            .and_then(crate::_internal::analysis::facts::PolicyCommand::from_pg_code)
+            .with_context(|| format!("policy '{policy_name}' command code"))?;
+        let dec = entry_for(&mut by_relation, relation_id);
+        dec.policies.push(policy_name.clone());
+        dec.policy_commands.insert(policy_name.clone(), cmd);
+        dec.policy_permissive.insert(policy_name, permissive);
+    }
+
+    let policy_dep_query = format!(
+        "
+        SELECT DISTINCT
+            n.nspname AS schema_name,
+            c.relname AS relation_name,
+            pol.polname AS policy_name,
+            a.attname AS column_name
+        FROM pg_policy pol
+        JOIN pg_class c ON c.oid = pol.polrelid
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        JOIN pg_depend d
+          ON d.classid = 'pg_policy'::regclass
+         AND d.objid = pol.oid
+         AND d.refclassid = 'pg_class'::regclass
+         AND d.refobjid = c.oid
+         AND d.refobjsubid > 0
+        JOIN pg_attribute a
+          ON a.attrelid = c.oid
+         AND a.attnum = d.refobjsubid
+         AND NOT a.attisdropped
+        WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f')
+          AND n.nspname NOT LIKE 'pg\\_%' ESCAPE '\\'
+          AND n.nspname <> 'information_schema'
+          {schema_filter_with_fk}
+        ORDER BY n.nspname, c.relname, pol.polname, a.attname;
+        "
+    );
+    for row in client
+        .query(&policy_dep_query, &[schema_values])
+        .context("Failed to load relation policy column dependencies")?
+    {
+        let relation_id = ObjectId::new(
+            row.try_get::<_, String>("schema_name")
+                .context("policy dep relation schema")?,
+            row.try_get::<_, String>("relation_name")
+                .context("policy dep relation name")?,
+        );
+        let policy_name: String = row.try_get("policy_name").context("policy dep name")?;
+        let column_name: String = row.try_get("column_name").context("policy dep column")?;
+        entry_for(&mut by_relation, relation_id)
+            .policy_columns
+            .entry(policy_name)
+            .or_default()
+            .insert(column_name);
+    }
+
+    let rule_query = format!(
+        "
+        SELECT
+            n.nspname AS schema_name,
+            c.relname AS relation_name,
+            r.rulename AS rule_name,
+            r.ev_enabled::text AS rule_mode
+        FROM pg_rewrite r
+        JOIN pg_class c ON c.oid = r.ev_class
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE r.rulename <> '_RETURN'
+          AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
+          AND n.nspname NOT LIKE 'pg\\_%' ESCAPE '\\'
+          AND n.nspname <> 'information_schema'
+          {schema_filter_with_fk}
+        ORDER BY n.nspname, c.relname, r.oid;
+        "
+    );
+    for row in client
+        .query(&rule_query, &[schema_values])
+        .context("Failed to load relation rules")?
+    {
+        let relation_id = ObjectId::new(
+            row.try_get::<_, String>("schema_name")
+                .context("rule relation schema")?,
+            row.try_get::<_, String>("relation_name")
+                .context("rule relation name")?,
+        );
+        let rule_name: String = row.try_get("rule_name").context("relation rule name")?;
+        let rule_mode_code: String = row.try_get("rule_mode").context("relation rule mode")?;
+        let mut chars = rule_mode_code.chars();
+        let mode = chars
+            .next()
+            .filter(|_| chars.next().is_none())
+            .and_then(crate::_internal::model::relation::RuleEnableMode::from_pg_code)
+            .with_context(|| format!("rule '{rule_name}' enable mode"))?;
+        entry_for(&mut by_relation, relation_id)
+            .rules
+            .insert(rule_name, mode);
+    }
+
+    let decorations: Vec<RelationDecoration> = by_relation.into_values().collect();
 
     let acl_query = format!(
         "
@@ -670,7 +721,8 @@ pub(super) fn load_relation_decorations(
         JOIN pg_namespace n ON n.oid = c.relnamespace
         CROSS JOIN LATERAL pg_catalog.aclexplode(c.relacl) acl
         WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f')
-          AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+          AND n.nspname NOT LIKE 'pg\\_%' ESCAPE '\\'
+          AND n.nspname <> 'information_schema'
           AND acl.grantee <> c.relowner
           {schema_filter_with_fk};
         "
@@ -773,7 +825,8 @@ pub(super) fn load_triggers(
         -- name: independently-created triggers can share both.
         WHERE (t.tgisinternal = false OR (t.tgparentid <> 0 AND pt.tgisinternal = false))
           AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
-          AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+          AND n.nspname NOT LIKE 'pg\\_%' ESCAPE '\\'
+          AND n.nspname <> 'information_schema'
           {schema_filter_with_fk};
     "
     );
@@ -915,8 +968,10 @@ pub(super) fn load_inheritances(
         JOIN pg_namespace parent_ns ON parent_ns.oid = parent.relnamespace
         WHERE child.relkind IN ('r', 'p', 'f')
           AND parent.relkind IN ('r', 'p', 'f')
-          AND child_ns.nspname NOT IN ('pg_catalog', 'information_schema')
-          AND parent_ns.nspname NOT IN ('pg_catalog', 'information_schema')
+          AND child_ns.nspname NOT LIKE 'pg\_%' ESCAPE '\'
+          AND child_ns.nspname <> 'information_schema'
+          AND parent_ns.nspname NOT LIKE 'pg\_%' ESCAPE '\'
+          AND parent_ns.nspname <> 'information_schema'
           AND (
               $1::text[] IS NULL
               OR child_ns.nspname = ANY($1)
@@ -955,11 +1010,6 @@ pub(super) fn load_inheritances(
 }
 
 /// Parse a PostgreSQL text-formatted array literal (`{1,2,3}`, `[0:2]={a,b}`, or `{"a,b","c\"d"}`) into element strings.
-#[allow(dead_code)]
-pub(crate) fn parse_pg_array_text(raw: &str) -> Vec<String> {
-    parse_pg_array_text_with_delim(raw, ',')
-}
-
 /// Parse a PostgreSQL text-formatted array literal using `pg_type.typdelim` (`;` for `box`, `,` for most types).
 pub(crate) fn parse_pg_array_text_with_delim(raw: &str, delim: char) -> Vec<String> {
     let mut trimmed = raw.trim();
