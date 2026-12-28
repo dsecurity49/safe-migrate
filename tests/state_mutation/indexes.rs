@@ -1991,7 +1991,7 @@ fn attaching_a_partition_index_over_a_nullable_key_is_refused() {
              CREATE TABLE c (a integer NOT NULL);
              ALTER TABLE p ATTACH PARTITION c FOR VALUES FROM (0) TO (10);
              ALTER TABLE c ALTER COLUMN a DROP NOT NULL;
-             ALTER TABLE p ADD PRIMARY KEY (a);
+             ALTER TABLE ONLY p ADD PRIMARY KEY (a);
              ALTER TABLE c ADD CONSTRAINT c_u UNIQUE (a);
              ALTER INDEX p_pkey ATTACH PARTITION c_u;",
     );

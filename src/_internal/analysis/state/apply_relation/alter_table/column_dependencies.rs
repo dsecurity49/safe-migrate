@@ -179,12 +179,17 @@ impl AnalysisState {
                         columns,
                     } if dependent == &resolved_table => {
                         if columns.iter().any(|column| column == name) {
-                            let is_table_owned_check = self
+                            let is_table_owned_constraint = self
                                 .local
                                 .constraints
                                 .get(&(resolved_table.clone(), constraint_name.clone()))
-                                .is_some_and(|c| c.kind == ConstraintKind::Check);
-                            if !is_table_owned_check {
+                                .is_some_and(|c| {
+                                    matches!(
+                                        c.kind,
+                                        ConstraintKind::Check | ConstraintKind::Exclusion
+                                    )
+                                });
+                            if !is_table_owned_constraint {
                                 known_dependency = true;
                             }
                             drop_column_constraints

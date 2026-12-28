@@ -376,6 +376,30 @@ impl AnalysisState {
                 DependencyKind::RenameTo,
             ));
         }
+        if !rename_plan.triggers.is_empty() {
+            let mut child_triggers_to_update: Vec<(ObjectId, ObjectId)> = self
+                .local
+                .triggers
+                .iter()
+                .filter_map(|(id, overlay)| match overlay {
+                    TriggerOverlay::Present(trigger) => trigger
+                        .parent_trigger_id
+                        .as_ref()
+                        .and_then(|parent_id| rename_plan.triggers.get(parent_id))
+                        .map(|new_parent_id| (id.clone(), new_parent_id.clone())),
+                    _ => None,
+                })
+                .collect();
+            child_triggers_to_update.sort_by(|left, right| left.0.cmp(&right.0));
+            for (child_trigger_id, new_parent_id) in child_triggers_to_update {
+                self.snapshot_trigger(&child_trigger_id);
+                if let Some(TriggerOverlay::Present(child_trigger)) =
+                    self.local.triggers.get_mut(&child_trigger_id)
+                {
+                    child_trigger.parent_trigger_id = Some(new_parent_id);
+                }
+            }
+        }
         let mut constraints_to_move: Vec<String> = self
             .local
             .constraints

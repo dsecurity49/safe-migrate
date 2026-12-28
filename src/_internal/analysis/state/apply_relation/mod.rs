@@ -1749,22 +1749,25 @@ impl AnalysisState {
 
     /// Validates a partition bound specification against the parent's partitioning strategy
     /// and existing sibling partitions (`ERR-1` .. `ERR-5`).
+    /// Returns `Ok(true)` when a bound comparison could not be proven (e.g.
+    /// timezone-dependent `timestamptz` literals), signaling the caller to taint.
     pub(super) fn validate_partition_bound_for_parent(
         &self,
         parent_id: &ObjectId,
         child_id: &ObjectId,
         bound_str: &str,
-    ) -> Result<(), MutationResult> {
+    ) -> Result<bool, MutationResult> {
         let Some(RelationOverlay::Present(parent)) = self.local.relations.get(parent_id) else {
-            return Ok(());
+            return Ok(false);
         };
         let Some(strategy) = parent.partition_type.as_deref() else {
-            return Ok(());
+            return Ok(false);
         };
         let strategy_upper = strategy.to_ascii_uppercase();
         let Some(parsed) = parse_typed_bound(bound_str) else {
-            return Ok(());
+            return Ok(false);
         };
+        let mut incomparable = false;
 
         // ERR-2: Strategy mismatch
         match (&parsed, strategy_upper.as_str()) {
@@ -1805,14 +1808,17 @@ impl AnalysisState {
         let first_key_type = key_types.first().and_then(|t| t.as_deref());
 
         // ERR-3: Reversed or empty RANGE bound
-        if let TypedBound::FromTo { from, to } = &parsed
-            && let Some(ord) = compare_bound_tuples(from, to, &key_types)
-            && ord != std::cmp::Ordering::Less
-        {
-            return Err(MutationResult::conflict(format!(
-                "empty range bound specified for partition '{}'",
-                child_id
-            )));
+        if let TypedBound::FromTo { from, to } = &parsed {
+            match compare_bound_tuples(from, to, &key_types) {
+                Some(ord) if ord != std::cmp::Ordering::Less => {
+                    return Err(MutationResult::conflict(format!(
+                        "empty range bound specified for partition '{}'",
+                        child_id
+                    )));
+                }
+                None => incomparable = true,
+                _ => {}
+            }
         }
 
         // ERR-5: Invalid HASH modulus / remainder
@@ -1867,30 +1873,48 @@ impl AnalysisState {
                     TypedBound::FromTo { from: f1, to: t1 },
                     TypedBound::FromTo { from: f2, to: t2 },
                 ) => {
-                    if let (Some(o1), Some(o2)) = (
+                    match (
                         compare_bound_tuples(f1, t2, &key_types),
                         compare_bound_tuples(f2, t1, &key_types),
-                    ) && o1 == std::cmp::Ordering::Less
-                        && o2 == std::cmp::Ordering::Less
-                    {
-                        return Err(MutationResult::conflict(format!(
-                            "partition '{}' would overlap partition '{}'",
-                            child_id, sib_id
-                        )));
+                    ) {
+                        (Some(o1), Some(o2))
+                            if o1 == std::cmp::Ordering::Less && o2 == std::cmp::Ordering::Less =>
+                        {
+                            return Err(MutationResult::conflict(format!(
+                                "partition '{}' would overlap partition '{}'",
+                                child_id, sib_id
+                            )));
+                        }
+                        (None, _) | (_, None) => incomparable = true,
+                        _ => {}
                     }
                 }
                 (TypedBound::In(vals1), TypedBound::In(vals2)) => {
-                    let overlaps = vals1.iter().any(|v1| {
-                        vals2.iter().any(|v2| {
-                            compare_bound_datum_typed(v1, v2, first_key_type)
-                                == Some(std::cmp::Ordering::Equal)
-                        })
-                    });
+                    let mut list_incomparable = false;
+                    let mut overlaps = false;
+                    for v1 in vals1 {
+                        for v2 in vals2 {
+                            match compare_bound_datum_typed(v1, v2, first_key_type) {
+                                Some(std::cmp::Ordering::Equal) => {
+                                    overlaps = true;
+                                    break;
+                                }
+                                None => list_incomparable = true,
+                                _ => {}
+                            }
+                        }
+                        if overlaps {
+                            break;
+                        }
+                    }
                     if overlaps {
                         return Err(MutationResult::conflict(format!(
                             "partition '{}' would overlap partition '{}'",
                             child_id, sib_id
                         )));
+                    }
+                    if list_incomparable {
+                        incomparable = true;
                     }
                 }
                 (
@@ -1921,7 +1945,7 @@ impl AnalysisState {
                 _ => {}
             }
         }
-        Ok(())
+        Ok(incomparable)
     }
 }
 
@@ -1943,9 +1967,7 @@ fn alter_table_action_permits(
     match action {
         Action::AddColumn { .. } | Action::DropColumn { .. } | Action::SetType { .. } => table_like,
         Action::RenameColumn { .. } => table_like || view || matview,
-        Action::AddForeignKey { .. }
-        | Action::AddCheckConstraint { .. }
-        | Action::AddExcludeConstraint { .. }
+        Action::AddCheckConstraint { .. }
         | Action::DropConstraint { .. }
         | Action::ValidateConstraint { .. }
         | Action::InheritTable { .. }
@@ -1959,10 +1981,10 @@ fn alter_table_action_permits(
         | Action::DisableTrigger { .. }
         | Action::EnableTrigger { .. }
         | Action::SetTriggerMode { .. } => table_like,
-        Action::AddUniqueConstraint { using_index, .. }
-        | Action::AddPrimaryKeyConstraint { using_index, .. } => {
-            table || partitioned_table || (using_index.is_none() && foreign)
-        }
+        Action::AddForeignKey { .. }
+        | Action::AddExcludeConstraint { .. }
+        | Action::AddUniqueConstraint { .. }
+        | Action::AddPrimaryKeyConstraint { .. } => table || partitioned_table,
         Action::SetDefault { .. } => table || partitioned_table || view || foreign,
         Action::AddIdentity { .. }
         | Action::DropIdentity { .. }

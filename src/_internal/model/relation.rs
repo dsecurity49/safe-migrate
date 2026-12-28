@@ -627,6 +627,9 @@ pub(crate) struct RelationState {
         serialize_with = "crate::_internal::db::cache::ordered_serde::serialize_map"
     )]
     pub generated_columns: std::collections::HashMap<String, GeneratedColumnState>,
+    /// Explicit per-column collation clauses recorded from local DDL.
+    #[serde(skip)]
+    pub column_collations: std::collections::HashMap<String, String>,
     #[serde(
         default,
         serialize_with = "crate::_internal::db::cache::ordered_serde::serialize_map"
@@ -735,6 +738,7 @@ impl Default for RelationState {
             column_inheritance: Default::default(),
             identity_columns: Default::default(),
             generated_columns: Default::default(),
+            column_collations: Default::default(),
             extended_statistics: Default::default(),
             last_analyze: None,
             last_autoanalyze: None,
@@ -809,6 +813,7 @@ impl RelationState {
             column_inheritance: Default::default(),
             identity_columns: Default::default(),
             generated_columns: Default::default(),
+            column_collations: Default::default(),
             extended_statistics: Default::default(),
             last_analyze: None,
             last_autoanalyze: None,
@@ -914,6 +919,7 @@ impl RelationState {
                 self.column_inheritance.remove(name);
                 self.identity_columns.remove(name);
                 self.generated_columns.remove(name);
+                self.column_collations.remove(name);
                 self.column_stats.remove(name);
             }
             ColumnAction::Rename { from, to } => {
@@ -948,6 +954,9 @@ impl RelationState {
                     }
                     if let Some(generated) = self.generated_columns.remove(from) {
                         self.generated_columns.insert(to.clone(), generated);
+                    }
+                    if let Some(collation) = self.column_collations.remove(from) {
+                        self.column_collations.insert(to.clone(), collation);
                     }
                     if let Some(stats) = self.column_stats.remove(from) {
                         self.column_stats.insert(to.clone(), stats);

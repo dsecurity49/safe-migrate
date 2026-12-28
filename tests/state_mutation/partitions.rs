@@ -2508,3 +2508,315 @@ fn permanent_partition_of_temporary_parent_and_like_including_indexes_on_partiti
         "LIKE INCLUDING INDEXES on partitioned table must enforce partition key inclusion: {like_v:#?}"
     );
 }
+
+#[test]
+fn incomparable_partition_bound_taints_unmodeled_state() {
+    let engine = setup_engine();
+    let mut state = setup_state();
+    let v = engine
+        .analyze(
+            "CREATE TABLE ts_events (created_at timestamptz) PARTITION BY RANGE (created_at);
+             CREATE TABLE ts_events_a PARTITION OF ts_events
+                 FOR VALUES FROM ('2025-01-01 00:00:00+00') TO ('2025-02-01 00:00:00');",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        !v.iter().any(|x| x.rule_id == "chain-conflict"),
+        "incomparable timestamptz bounds should not emit a false conflict: {v:#?}"
+    );
+    assert_eq!(
+        state.local.confidence,
+        Confidence::Tainted,
+        "incomparable partition bounds must taint confidence"
+    );
+}
+
+#[test]
+fn attach_partition_checks_collation_generated_expr_and_check_expression_regardless_of_name() {
+    let engine = setup_engine();
+
+    // Collation mismatch must be refused
+    let mut coll_state = setup_state();
+    let coll_v = engine
+        .analyze(
+            r#"CREATE TABLE coll_p (k text COLLATE "C") PARTITION BY LIST (k);
+               CREATE TABLE coll_c (k text COLLATE "POSIX");
+               ALTER TABLE coll_p ATTACH PARTITION coll_c FOR VALUES IN ('a');"#,
+            &mut coll_state,
+        )
+        .unwrap();
+    assert!(
+        coll_v
+            .iter()
+            .any(|v| v.rule_id == "chain-conflict" && v.reason.contains("collation")),
+        "mismatched column collation on ATTACH PARTITION must conflict: {coll_v:#?}"
+    );
+
+    // Generated expression mismatch must be refused
+    let mut gen_state = setup_state();
+    let gen_v = engine
+        .analyze(
+            "CREATE TABLE gen_p (a int, b int GENERATED ALWAYS AS (a * 2) STORED) PARTITION BY RANGE (a);
+             CREATE TABLE gen_c (a int, b int GENERATED ALWAYS AS (a * 3) STORED);
+             ALTER TABLE gen_p ATTACH PARTITION gen_c FOR VALUES FROM (0) TO (10);",
+            &mut gen_state,
+        )
+        .unwrap();
+    assert!(
+        gen_v
+            .iter()
+            .any(|v| v.rule_id == "chain-conflict" && v.reason.contains("generation expression")),
+        "mismatched generated expression on ATTACH PARTITION must conflict: {gen_v:#?}"
+    );
+
+    // CHECK constraint matched by expression even when child uses a different constraint name
+    let mut chk_state = setup_state();
+    let chk_v = engine
+        .analyze(
+            "CREATE TABLE chk_p (a int, CONSTRAINT parent_pos CHECK (a > 0)) PARTITION BY RANGE (a);
+             CREATE TABLE chk_c (a int, CONSTRAINT child_different_name CHECK (a > 0));
+             ALTER TABLE chk_p ATTACH PARTITION chk_c FOR VALUES FROM (1) TO (100);",
+            &mut chk_state,
+        )
+        .unwrap();
+    assert!(
+        !chk_v.iter().any(|v| v.rule_id == "chain-conflict"),
+        "child CHECK constraint with matching expression and different name must be accepted: {chk_v:#?}"
+    );
+}
+
+#[test]
+fn partition_of_and_inherits_reject_mismatched_type_modifier_and_accept_builtin_aliases() {
+    let engine = setup_engine();
+
+    let mut alias_state = setup_state();
+    let alias_v = engine
+        .analyze(
+            "CREATE TABLE base_alias (a int4, b varchar(20));
+             CREATE TABLE child_alias (a integer, b character varying(20)) INHERITS (base_alias);",
+            &mut alias_state,
+        )
+        .unwrap();
+    assert!(
+        !alias_v.iter().any(|v| v.rule_id == "chain-conflict"),
+        "equivalent builtin aliases with matching typmods must be accepted: {alias_v:#?}"
+    );
+
+    let mut mismatch_state = setup_state();
+    let mismatch_v = engine
+        .analyze(
+            "CREATE TABLE base_mod (b varchar(10));
+             CREATE TABLE child_mod (b varchar(20)) INHERITS (base_mod);",
+            &mut mismatch_state,
+        )
+        .unwrap();
+    assert!(
+        mismatch_v.iter().any(|v| v.rule_id == "chain-conflict"
+            && v.reason.contains("conflicts with an inherited column type")),
+        "mismatched varchar typmod on INHERITS must conflict: {mismatch_v:#?}"
+    );
+}
+
+#[test]
+fn add_check_unique_primary_key_and_alter_constraint_cascade_to_partitions() {
+    let engine = setup_engine();
+    let mut state = setup_state();
+    let v = engine
+        .analyze(
+            "CREATE TABLE casc_p (a int, b int) PARTITION BY RANGE (a);
+             CREATE TABLE casc_c PARTITION OF casc_p FOR VALUES FROM (0) TO (100);
+             ALTER TABLE casc_p ADD CONSTRAINT casc_chk CHECK (b > 0);
+             ALTER TABLE casc_p ADD CONSTRAINT casc_uq UNIQUE (a, b);
+             ALTER TABLE casc_p ADD PRIMARY KEY (a);
+             ALTER TABLE casc_p ALTER CONSTRAINT casc_chk NOT ENFORCED;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        !v.iter().any(|x| x.rule_id == "chain-conflict"),
+        "parent constraint additions and ALTER CONSTRAINT should succeed: {v:#?}"
+    );
+    let child_id = object_id("public", "casc_c");
+    let child_chk = state
+        .local
+        .constraints
+        .get(&(child_id.clone(), "casc_chk".to_string()))
+        .expect("CHECK constraint must cascade to partition");
+    assert!(
+        !child_chk.enforced,
+        "ALTER CONSTRAINT ... NOT ENFORCED must cascade to partition CHECK constraint"
+    );
+    assert!(
+        state
+            .local
+            .constraints
+            .values()
+            .any(|c| c.table_id == child_id && c.kind == ConstraintKind::Unique),
+        "UNIQUE constraint must cascade to partition"
+    );
+    assert!(
+        state
+            .local
+            .constraints
+            .values()
+            .any(|c| c.table_id == child_id && c.kind == ConstraintKind::PrimaryKey),
+        "PRIMARY KEY constraint must cascade to partition"
+    );
+    let Some(RelationOverlay::Present(child_rel)) = state.local.relations.get(&child_id) else {
+        panic!("child partition must exist");
+    };
+    assert!(
+        !child_rel.get_column("a").expect("a column").is_nullable,
+        "PRIMARY KEY cascade must mark partition key column NOT NULL"
+    );
+
+    // Compound ALTER failure after ALTER CONSTRAINT must not leave mutated constraint state
+    let v_fail = engine
+        .analyze(
+            "ALTER TABLE casc_p ALTER CONSTRAINT casc_chk ENFORCED, DROP COLUMN missing_col;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        v_fail.iter().any(|x| x.rule_id == "chain-conflict"),
+        "compound ALTER with missing column must conflict: {v_fail:#?}"
+    );
+    let parent_chk = state
+        .local
+        .constraints
+        .get(&(object_id("public", "casc_p"), "casc_chk".to_string()))
+        .expect("parent CHECK constraint must remain");
+    assert!(
+        !parent_chk.enforced,
+        "failed compound ALTER must not leak ALTER CONSTRAINT mutation into state"
+    );
+}
+
+#[test]
+fn drop_column_and_set_type_cascade_to_partitions_and_inherited_children() {
+    let engine = setup_engine();
+    let mut state = setup_state();
+    let v = engine
+        .analyze(
+            "CREATE TABLE p_col (a int, b varchar(10), c int) PARTITION BY RANGE (a);
+             CREATE TABLE c_part PARTITION OF p_col FOR VALUES FROM (0) TO (10);
+             CREATE TABLE p_inh (x int, y int);
+             CREATE TABLE c_inh (y int) INHERITS (p_inh);
+             ALTER TABLE p_col ALTER COLUMN b TYPE varchar(30);
+             ALTER TABLE p_col DROP COLUMN c;
+             ALTER TABLE p_inh DROP COLUMN x;
+             ALTER TABLE p_inh DROP COLUMN y;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        !v.iter().any(|x| x.rule_id == "chain-conflict"),
+        "column type change and drops should succeed: {v:#?}"
+    );
+    let Some(RelationOverlay::Present(part)) =
+        state.local.relations.get(&object_id("public", "c_part"))
+    else {
+        panic!("c_part must exist");
+    };
+    assert!(
+        !part.has_column("c"),
+        "DROP COLUMN must cascade to partition"
+    );
+    assert_eq!(
+        part.get_column("b").and_then(|c| c.data_type.as_deref()),
+        Some("varchar(30)"),
+        "SET TYPE must cascade to partition"
+    );
+
+    let Some(RelationOverlay::Present(inh)) =
+        state.local.relations.get(&object_id("public", "c_inh"))
+    else {
+        panic!("c_inh must exist");
+    };
+    assert!(
+        !inh.has_column("x"),
+        "DROP COLUMN of purely inherited column must cascade to child"
+    );
+    assert!(
+        inh.has_column("y"),
+        "DROP COLUMN must preserve child column that is also locally defined"
+    );
+}
+
+#[test]
+fn merge_and_split_partitions_preserve_reused_partition_metadata() {
+    let engine = setup_engine();
+    let mut cache = synced_cache();
+    cache.pg_version_num = Some(200_000);
+    let mut state = AnalysisState::new(cache);
+    let v = engine
+        .analyze(
+            r#"CREATE TABLE ms_p (a int, label text COLLATE "C") PARTITION BY RANGE (a);
+               CREATE TABLE ms_p1 PARTITION OF ms_p FOR VALUES FROM (0) TO (10);
+               CREATE TABLE ms_p2 PARTITION OF ms_p FOR VALUES FROM (10) TO (20);
+               ALTER TABLE ms_p MERGE PARTITIONS (ms_p1, ms_p2) INTO ms_p1;
+               ALTER TABLE ms_p SPLIT PARTITION ms_p1 INTO (
+                   PARTITION ms_p1 FOR VALUES FROM (0) TO (10),
+                   PARTITION ms_p3 FOR VALUES FROM (10) TO (20)
+               );"#,
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        !v.iter().any(|x| x.rule_id == "chain-conflict"),
+        "MERGE and SPLIT reusing source partition name should succeed: {v:#?}"
+    );
+    let Some(RelationOverlay::Present(reused)) =
+        state.local.relations.get(&object_id("public", "ms_p1"))
+    else {
+        panic!("reused partition ms_p1 must exist");
+    };
+    assert_eq!(
+        reused.column_collations.get("label").map(String::as_str),
+        Some("C"),
+        "reused partition must preserve local column metadata across MERGE and SPLIT"
+    );
+}
+
+#[test]
+fn drop_column_on_grandparent_stops_at_locally_defined_middle_inheritance_child() {
+    let engine = setup_engine();
+    let mut state = setup_state();
+    let v = engine
+        .analyze(
+            "CREATE TABLE inh_gp (x int, z int);
+             CREATE TABLE inh_mid (x int) INHERITS (inh_gp);
+             CREATE TABLE inh_leaf () INHERITS (inh_mid);
+             ALTER TABLE inh_gp DROP COLUMN x;
+             ALTER TABLE inh_gp DROP COLUMN z;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        !v.iter().any(|x| x.rule_id == "chain-conflict"),
+        "grandparent column drops should succeed: {v:#?}"
+    );
+    let Some(RelationOverlay::Present(mid)) =
+        state.local.relations.get(&object_id("public", "inh_mid"))
+    else {
+        panic!("inh_mid must exist");
+    };
+    let Some(RelationOverlay::Present(leaf)) =
+        state.local.relations.get(&object_id("public", "inh_leaf"))
+    else {
+        panic!("inh_leaf must exist");
+    };
+    assert!(
+        mid.has_column("x"),
+        "middle child with local definition must retain x"
+    );
+    assert!(
+        leaf.has_column("x"),
+        "leaf child inheriting x from middle child must retain x when middle child retains it"
+    );
+    assert!(
+        !mid.has_column("z") && !leaf.has_column("z"),
+        "purely inherited column z must still cascade through all levels"
+    );
+}

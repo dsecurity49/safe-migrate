@@ -1004,3 +1004,50 @@ fn trigger_or_replace_version_gate_constraint_guard_and_foreign_table_rules() {
         "CONSTRAINT trigger on foreign table must conflict: {ft_constraint:?}"
     );
 }
+
+#[test]
+fn renaming_parent_table_remaps_child_partition_trigger_parent_id() {
+    use safe_migrate::_internal::model::trigger::TriggerOverlay;
+
+    let engine = setup_engine();
+    let mut state = setup_state();
+    let v = engine
+        .analyze(
+            "CREATE FUNCTION trg_fn() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END; $$;
+             CREATE TABLE trg_parent (a int) PARTITION BY RANGE (a);
+             CREATE TRIGGER t_ins BEFORE INSERT ON trg_parent FOR EACH ROW EXECUTE FUNCTION trg_fn();
+             CREATE TABLE trg_child PARTITION OF trg_parent FOR VALUES FROM (0) TO (10);
+             ALTER TABLE trg_parent RENAME TO trg_parent_v2;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        !v.iter().any(|x| x.rule_id == "chain-conflict"),
+        "renaming parent table with partition trigger should succeed: {v:#?}"
+    );
+    let child_trigger = state
+        .local
+        .triggers
+        .values()
+        .find_map(|ov| match ov {
+            TriggerOverlay::Present(t) if t.table_id == object_id("public", "trg_child") => Some(t),
+            _ => None,
+        })
+        .expect("child partition trigger must exist");
+    let expected_parent_trigger = state
+        .local
+        .triggers
+        .iter()
+        .find_map(|(id, ov)| match ov {
+            TriggerOverlay::Present(t) if t.table_id == object_id("public", "trg_parent_v2") => {
+                Some(id.clone())
+            }
+            _ => None,
+        })
+        .expect("renamed parent trigger must exist");
+    assert_eq!(
+        child_trigger.parent_trigger_id.as_ref(),
+        Some(&expected_parent_trigger),
+        "child partition trigger parent_trigger_id must be remapped to the renamed parent trigger"
+    );
+}

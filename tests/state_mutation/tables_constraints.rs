@@ -2389,3 +2389,69 @@ fn foreign_key_type_compatibility_is_consistent_across_create_alter_and_set_type
         "ALTER COLUMN TYPE numeric -> text on FK column must conflict: {v_txt:#?}"
     );
 }
+
+#[test]
+fn foreign_table_rejects_foreign_key_unique_primary_key_and_exclude_constraints() {
+    let engine = setup_engine();
+    let mut state = setup_state();
+    let setup_v = engine
+        .analyze(
+            "CREATE TABLE ref_tbl (id int PRIMARY KEY);
+             CREATE FOREIGN TABLE ft_constraints (id int, ref_id int) SERVER remote_srv;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        !setup_v.iter().any(|v| v.rule_id == "chain-conflict"),
+        "setup should succeed: {setup_v:#?}"
+    );
+
+    for sql in [
+        "ALTER FOREIGN TABLE ft_constraints ADD CONSTRAINT ft_fk FOREIGN KEY (ref_id) REFERENCES ref_tbl(id);",
+        "ALTER FOREIGN TABLE ft_constraints ADD CONSTRAINT ft_uq UNIQUE (id);",
+        "ALTER FOREIGN TABLE ft_constraints ADD PRIMARY KEY (id);",
+        "ALTER FOREIGN TABLE ft_constraints ADD CONSTRAINT ft_ex EXCLUDE USING btree (id WITH =);",
+    ] {
+        let mut s = state.clone();
+        let v = engine.analyze(sql, &mut s).unwrap();
+        assert!(
+            v.iter().any(|x| x.rule_id == "chain-conflict"),
+            "foreign table must reject `{sql}`, got {v:#?}"
+        );
+    }
+
+    let chk_v = engine
+        .analyze(
+            "ALTER FOREIGN TABLE ft_constraints ADD CONSTRAINT ft_chk CHECK (id > 0);",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        !chk_v.iter().any(|x| x.rule_id == "chain-conflict"),
+        "foreign table must still permit CHECK constraints: {chk_v:#?}"
+    );
+}
+
+#[test]
+fn drop_column_auto_drops_table_owned_exclude_constraint_without_cascade() {
+    let engine = setup_engine();
+    let mut state = setup_state();
+    let v = engine
+        .analyze(
+            "CREATE TABLE ex_tbl (id int, span int, CONSTRAINT ex_span EXCLUDE USING btree (span WITH =));
+             ALTER TABLE ex_tbl DROP COLUMN span;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        !v.iter().any(|x| x.rule_id == "chain-conflict"),
+        "DROP COLUMN without CASCADE must auto-drop table-owned EXCLUDE constraint: {v:#?}"
+    );
+    assert!(
+        !state
+            .local
+            .constraints
+            .contains_key(&(object_id("public", "ex_tbl"), "ex_span".to_string())),
+        "EXCLUDE constraint should be removed when its column is dropped"
+    );
+}

@@ -448,9 +448,22 @@ impl AnalysisState {
                         existing.data_type.as_deref(),
                         column.data_type.as_deref(),
                     ) {
-                        (Some(left), Some(right), _, _) => left == right,
+                        (Some(left), Some(right), _, _) => {
+                            left == right && existing.type_modifier == column.type_modifier
+                        }
                         (_, _, Some(left), Some(right)) => {
-                            left.trim().eq_ignore_ascii_case(right.trim())
+                            let l = crate::_internal::model::data_type::TypeIdentity::from_syntax(
+                                &ParsedDataType::parse(left, self.builtin_types()),
+                            );
+                            let r = crate::_internal::model::data_type::TypeIdentity::from_syntax(
+                                &ParsedDataType::parse(right, self.builtin_types()),
+                            );
+                            let same_base = if !l.is_unknown() && !r.is_unknown() {
+                                l == r
+                            } else {
+                                left.trim().eq_ignore_ascii_case(right.trim())
+                            };
+                            same_base && existing.type_modifier == column.type_modifier
                         }
                         _ => false,
                     };
@@ -1034,7 +1047,29 @@ impl AnalysisState {
                 };
                 let compatible = match (inherited.data_type.as_deref(), column.ty.as_deref()) {
                     (_, None) => create.of_type.is_some() || create.partition_of.is_some(),
-                    (Some(left), Some(right)) => left.trim().eq_ignore_ascii_case(right.trim()),
+                    (Some(left), Some(right)) => {
+                        let parsed_left = ParsedDataType::parse(left, self.builtin_types());
+                        let parsed_right = ParsedDataType::parse(right, self.builtin_types());
+                        let l = crate::_internal::model::data_type::TypeIdentity::from_syntax(
+                            &parsed_left,
+                        );
+                        let r = crate::_internal::model::data_type::TypeIdentity::from_syntax(
+                            &parsed_right,
+                        );
+                        let same_base = if !l.is_unknown() && !r.is_unknown() {
+                            l == r
+                        } else {
+                            left.trim().eq_ignore_ascii_case(right.trim())
+                        };
+                        let right_mod = parsed_right.atttypmod();
+                        let left_mod = inherited.type_modifier.or_else(|| parsed_left.atttypmod());
+                        let same_mod = if left_mod.is_some() || right_mod.is_some() {
+                            left_mod == right_mod
+                        } else {
+                            parsed_left.raw_typmods() == parsed_right.raw_typmods()
+                        };
+                        same_base && same_mod
+                    }
                     _ => false,
                 };
                 if !compatible {
@@ -2166,8 +2201,9 @@ impl AnalysisState {
         let generation = self.local.generation_counter;
 
         if let (Some(parent_id), Some(bound_str)) = (&create.partition_of, &create.partition_bound)
+            && self.validate_partition_bound_for_parent(parent_id, &create.id, bound_str)?
         {
-            self.validate_partition_bound_for_parent(parent_id, &create.id, bound_str)?;
+            self.taint(EvidenceCode::UnmodeledState, EvidenceScope::Statement);
         }
         // Without authoritative absence, CREATE TABLE IF NOT EXISTS may be a no-op on a
         // populated pre-existing table, so do not assume 0 rows or current-tx creation.
@@ -2232,6 +2268,29 @@ impl AnalysisState {
                     .iter()
                     .map(|(column, generation)| (column.clone(), *generation)),
             );
+            rel_state.column_collations.extend(
+                parent
+                    .column_collations
+                    .iter()
+                    .map(|(column, collation)| (column.clone(), collation.clone())),
+            );
+        }
+        for parent_id in &create.inherits {
+            if let Some(RelationOverlay::Present(parent)) = self.local.relations.get(parent_id) {
+                for (column, collation) in &parent.column_collations {
+                    rel_state
+                        .column_collations
+                        .entry(column.clone())
+                        .or_insert_with(|| collation.clone());
+                }
+            }
+        }
+        for col in &create.columns {
+            if let Some(coll) = &col.collation {
+                rel_state
+                    .column_collations
+                    .insert(col.name.clone(), coll.clone());
+            }
         }
         rel_state.generated_columns = inherited_generated_columns;
         rel_state.generated_columns.extend(like_generated_columns);

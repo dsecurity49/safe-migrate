@@ -2375,80 +2375,9 @@ impl AnalysisState {
                         name, alter.id
                     )));
                 }
-                let has_unmodeled_attrs =
-                    deferrable.is_some() || initially_deferred.is_some() || inherit.is_some();
-                if let Some(target_enforced) = *enforced {
-                    let key = (alter.id.clone(), name.clone());
-                    let enforced_changed = target_enforced != existing.enforced;
-                    if !enforced_changed && !has_unmodeled_attrs {
-                        return Some(MutationResult::NoOp);
-                    }
-                    if enforced_changed {
-                        self.snapshot_constraint(&alter.id, name);
-                        if let Some(c) = self.local.constraints.get_mut(&key) {
-                            c.enforced = target_enforced;
-                            // Switching NOT ENFORCED -> ENFORCED validates the FK in PG 18;
-                            // switching ENFORCED -> NOT ENFORCED marks it unvalidated.
-                            c.validated = target_enforced;
-                        }
-                        let parent_fk_sig = self.local.graph.edges().iter().find_map(|edge| {
-                            if edge.dependent != alter.id {
-                                return None;
-                            }
-                            if let DependencyKind::ForeignKey {
-                                constraint_name: Some(cname),
-                                from_columns,
-                                to_columns,
-                                ..
-                            } = &edge.kind
-                                && cname == name
-                            {
-                                Some((
-                                    edge.referenced.clone(),
-                                    from_columns.clone(),
-                                    to_columns.clone(),
-                                ))
-                            } else {
-                                None
-                            }
-                        });
-                        if let Some((ref_table, from_cols, to_cols)) = parent_fk_sig {
-                            let descendants = self.local.graph.partition_descendants(&alter.id);
-                            let mut child_targets: Vec<(ObjectId, String)> = Vec::new();
-                            for pid in descendants {
-                                for edge in self.local.graph.edges() {
-                                    if edge.dependent == pid
-                                        && edge.referenced == ref_table
-                                        && let DependencyKind::ForeignKey {
-                                            constraint_name: Some(cname),
-                                            from_columns,
-                                            to_columns,
-                                            ..
-                                        } = &edge.kind
-                                        && *from_columns == from_cols
-                                        && *to_columns == to_cols
-                                    {
-                                        child_targets.push((pid.clone(), cname.clone()));
-                                    }
-                                }
-                            }
-                            for (pid, child_name) in child_targets {
-                                self.snapshot_constraint(&pid, &child_name);
-                                if let Some(c) = self.local.constraints.get_mut(&(pid, child_name))
-                                {
-                                    c.enforced = target_enforced;
-                                    c.validated = target_enforced;
-                                }
-                            }
-                        }
-                    }
-                    if !target_enforced || has_unmodeled_attrs {
-                        self.taint(EvidenceCode::UnsupportedSemantics, EvidenceScope::Chain);
-                    }
-                } else {
-                    self.taint(EvidenceCode::UnsupportedSemantics, EvidenceScope::Chain);
-                }
-                return Some(MutationResult::Applied);
+                // All preflight validation passed; mutations and descendant
+                // cascades run in the commit phase so later compound-ALTER
+                // failures cannot observe partial state.
             }
             _ => {}
         }
@@ -2639,11 +2568,14 @@ impl AnalysisState {
                 strategy,
                 bound,
             } => {
-                if let Some(bound_str) = bound.as_deref()
-                    && let Err(err) =
-                        self.validate_partition_bound_for_parent(&alter.id, child, bound_str)
-                {
-                    return Some(err);
+                if let Some(bound_str) = bound.as_deref() {
+                    match self.validate_partition_bound_for_parent(&alter.id, child, bound_str) {
+                        Ok(true) => {
+                            self.taint(EvidenceCode::UnmodeledState, EvidenceScope::Statement);
+                        }
+                        Ok(false) => {}
+                        Err(err) => return Some(err),
+                    }
                 }
                 if let Err(result) = self.ensure_relation_target(
                     child,
