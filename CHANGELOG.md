@@ -7,63 +7,33 @@ notes are available on the
 
 ## v0.18.0 — 2026-12-29
 
-### PostgreSQL 19.0 & Cache V15 (`SMCACHE15`)
-- Raises supported PostgreSQL versions to **14 through 19** (`140000`–`199999`)
-  and upgrades `squawk-*` crates to `=2.75.0` (MSRV **Rust 1.100**).
-- Bumps the deterministic schema cache format to **Cache V15** (`SMCACHE15`; run
-  `safe-migrate sync` to upgrade from V14), syncing PG 19 `FOR ALL SEQUENCES`
-  and `FOR ALL TABLES EXCEPT (...)` publications, subscription retention/timeout
-  options and `SERVER` targets, and `pg_foreign_data_wrapper.fdwconnection`.
-- Models PG 19 `REPACK [CONCURRENTLY]`, `CHECK ... [NOT] ENFORCED`, `VIRTUAL`
-  generated column expressions, `COPY ... ON_ERROR set_null` / `FORMAT json` /
-  partitioned `COPY TO`, `WAIT`, `ON CONFLICT DO SELECT`, `oid8`/`regdatabase`,
-  and `bytea <-> uuid` casts, while gating reverted beta `MERGE`/`SPLIT
-  PARTITION` syntax off on PG 19.0.
-
-### Rules (80 total: 61 default-on, 19 opt-in)
-- Adds `default_enabled` to `Rule` / `rules --json` and supports opt-in rules
-  via `[rules.<id>] disabled = false` in `safe-migrate.toml`.
-- Adds 14 default-on checks: multi-table DDL in transactions, compound `ALTER
-  TABLE` mixed locks and unmerged rewrites, dual-table FK `DROP CONSTRAINT` and
-  `CREATE TABLE` FK locks, invalid `CREATE INDEX IF NOT EXISTS`, missing FK
-  indexes, dropping generated expressions, nullable `ADD PRIMARY KEY USING
-  INDEX`, volatile `CHECK` expressions, `DROP OWNED BY`, `ALTER ... SET SCHEMA`,
-  `DROP DEFAULT` on `NOT NULL` columns, commit-evaluated `rls-default-deny`,
-  `CREATE MATERIALIZED VIEW ... WITH DATA`, `ALTER VIEW ... security_invoker`,
-  `LIMIT`/`OFFSET` backfills, `CREATE TRIGGER` on hot tables, and expanded
-  `25001` transaction-block guards.
-- Adds 19 opt-in rules covering transaction/idle timeouts, explicit index
-  naming, JSONB/GIN/HOT/prefix/pgvector/`btree_gist` index hygiene,
-  `require-primary-key`, `failover-slot-wal-retention`,
-  `implicit-libc-collation`, AST-level `dynamic-execute-concatenation`, and
-  extension/enum/FK policy guards.
-
-### Analysis, State & Sync Accuracy
-- Fixes `timestamptz` date-only and date+offset partition bound comparisons,
-  concurrent `DETACH PARTITION` pending-detach state, and session-private
-  same-transaction `CREATE TABLE` + `CREATE INDEX` timeout/lock checks in
-  `--no-cache` mode.
-- Fixes `publish_via_partition_root = true` leaf `TRUNCATE` semantics, no-op
-  `DROP DEFAULT` on `NOT NULL` columns without an existing default, partitioned
-  index recipes, and `btree_gist` `inet`/`cidr` false positives.
-- Evaluates `DO ... EXCEPTION` handlers, preserves `AND CHAIN` transaction
-  read-only state, fixes PG 17–19 built-in arities and lossy type-narrowing
-  math, and prevents partial state corruption on conflicted statements.
-- Unifies sync system-schema filters, chunks PG 14–17 sequence sync queries,
-  adds sync `lock_timeout`/`statement_timeout` and `sslmode=allow`/`prefer`
-  local TLS handling, and eliminates remaining O(N²) cache validation scans.
-
-### CLI, Performance & GitHub Action
-- Adds `golang-migrate` layout (`*.up.sql`, excluding `*.down.sql`), Goose
-  (`-- +goose Down`) and dbmate (`-- migrate:down`) up-section extraction,
-  UTF-8 BOM stripping, and rollback/undo exclusion (`down.sql`, `*.down.sql`,
-  Flyway `U*`/`B*`) in both `--file-list-nul` and `changed-only: 'true'`.
-- Hardens cache reading with `O_NOFOLLOW`, compacts `StateChange` undo entries,
-  switches location-aware JSON reporting to single-pass serialization, and
-  enables thin-LTO stripped release builds.
-- Adds severity-first human report grouping, direct `not_evaluated` JSON and
-  Markdown reporting, `NO_COLOR=""` compliance, early CLI override validation
-  before cache I/O, and Cache V15 alignment in `action.yml`.
+- **PostgreSQL 19.0 & Cache V15 (`SMCACHE15`)**: raises supported PostgreSQL
+  versions to **14 through 19** (`140000`–`199999`), upgrades `squawk-*` crates
+  to `=2.75.0` (MSRV **Rust 1.100**), bumps the schema cache to **Cache V15**
+  (`SMCACHE15`; run `safe-migrate sync` to upgrade from V14), and models PG 19
+  catalogs and SQL (`REPACK [CONCURRENTLY]`, `CHECK ... [NOT] ENFORCED`,
+  `VIRTUAL` generated columns, `COPY` JSON/`set_null`, `WAIT`, `ON CONFLICT DO
+  SELECT`, `oid8`/`regdatabase`, and `bytea <-> uuid` casts).
+- **80 rules (61 default-on, 19 opt-in)**: adds `default_enabled` to `Rule` /
+  `rules --json` and opt-in enabling via `[rules.<id>] disabled = false` in
+  `safe-migrate.toml`, shipping 14 new default-on safety checks (multi-table
+  and compound `ALTER TABLE` locks, dual-table FKs, missing FK indexes,
+  `rls-default-deny`, hot-table triggers, materialized views, and `25001`
+  guards) plus 19 opt-in index, timeout, collation, and policy rules.
+- **Analysis, state & sync accuracy**: fixes `timestamptz` partition-bound
+  comparisons, concurrent `DETACH PARTITION` state, `publish_via_partition_root`
+  leaf `TRUNCATE`, `DO ... EXCEPTION` and `AND CHAIN` transaction handling,
+  PG 17–19 built-in arities, sync timeouts and local `sslmode` TLS, and O(N²)
+  cache validation scans.
+- **Migration runner layouts & rollback exclusion**: adds `golang-migrate`
+  (`*.up.sql`), Goose (`-- +goose Down`), and dbmate (`-- migrate:down`)
+  up-section extraction, UTF-8 BOM stripping, and automatic down/undo exclusion
+  (`down.sql`, `*.down.sql`, Flyway `U*`/`B*`) in `--file-list-nul` and
+  `changed-only: 'true'`.
+- **CLI reporting, hardening & GitHub Action**: adds severity-first report
+  grouping, direct `not_evaluated` JSON/Markdown reporting, `NO_COLOR=""`
+  compliance, `O_NOFOLLOW` cache reads, thin-LTO stripped release builds, and
+  Cache V15 alignment in `action.yml`.
 
 ## v0.17.1 — 2026-12-23
 
