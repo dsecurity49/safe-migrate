@@ -438,7 +438,7 @@ impl AnalysisState {
                 }
             }
         }
-        // ERR-21: Ownership check when an explicit SET ROLE switched away from session_role.
+        // Ownership check when an explicit SET ROLE switched away from session_role.
         if self.local.current_role_known
             && self.local.session_role_known
             && self.local.current_role != self.local.session_role
@@ -460,7 +460,7 @@ impl AnalysisState {
                 return MutationResult::conflict(format!("must be owner of table '{}'", alter.id));
             }
         }
-        // QA-04: Validate unknown data type on ADD COLUMN when baseline is available.
+        // Validate unknown data types on ADD COLUMN when the baseline covers pg_type.
         if let AlterTableActionMutation::AddColumn {
             ty: Some(ty_raw), ..
         } = &alter.action
@@ -490,7 +490,7 @@ impl AnalysisState {
                 return MutationResult::conflict(format!("type \"{ty_raw}\" does not exist"));
             }
         }
-        // QA-14a: Reject ALTER COLUMN TYPE directly on a partition child (inherited from parent).
+        // PostgreSQL forbids ALTER COLUMN TYPE directly on a partition child; alter the parent instead.
         if let AlterTableActionMutation::SetType { column, .. } = &alter.action {
             let resolved_tbl = self.local.graph.resolve_rename(&alter.id).clone();
             let is_partition = self.local.graph.edges().iter().any(|e| {
@@ -504,8 +504,8 @@ impl AnalysisState {
                 ));
             }
         }
-        // ERR-8 + QA-03: Reject provably non-assignment-castable type changes lacking USING,
-        // AND reject SetType WITH USING when the column still has a DEFAULT that cannot auto-cast.
+        // Reject non-assignment-castable type changes lacking USING, and reject USING changes
+        // when an existing column DEFAULT cannot be implicitly cast to the target type.
         if let AlterTableActionMutation::SetType {
             column,
             ty,
@@ -739,7 +739,7 @@ impl AnalysisState {
                     column, ty
                 ));
             }
-            // QA-06: Reject ALTER COLUMN TYPE when a dependent index has no default opclass for the new type.
+            // Reject ALTER COLUMN TYPE when a dependent index AM has no default operator class for the new type.
             let new_base = new_b.as_str();
             for edge in self.local.graph.edges() {
                 if !self.dependency_edge_is_current(edge)
@@ -910,7 +910,7 @@ impl AnalysisState {
                 }
             }
         }
-        // ERR-9: Reject provably uncastable literal DEFAULT values on ADD COLUMN / SET DEFAULT.
+        // Reject provably uncastable literal DEFAULT values on ADD COLUMN / SET DEFAULT.
         let check_default_literal = |ty_raw: &str,
                                      expr: &crate::_internal::analysis::expr_ir::ExprIr|
          -> Option<MutationResult> {

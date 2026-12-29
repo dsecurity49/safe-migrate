@@ -25,6 +25,7 @@ fn days_from_civil(year: i64, month: u32, day: u32) -> Option<i64> {
     if day < 1 || day > max_day {
         return None;
     }
+    // Shift Jan/Feb to the end of the preceding year so leap day falls at the end of the cycle.
     let y = if month <= 2 { year - 1 } else { year };
     let era = if y >= 0 { y } else { y - 399 } / 400;
     let yoe = (y - era * 400) as u64;
@@ -125,6 +126,7 @@ fn parse_pg_temporal_inner(
                     .unwrap_or(0);
                 val = val * 10 + d;
             }
+            // PostgreSQL stores timestamps at microsecond precision and rounds half-up at the 7th fractional digit.
             if digits.as_bytes().get(6).is_some_and(|b| *b >= b'5') {
                 val += 1;
             }
@@ -132,6 +134,7 @@ fn parse_pg_temporal_inner(
         }
         after_sec = &dot_rest[digits_end..];
     }
+    // PostgreSQL accepts 24:00:00 as end-of-day midnight, but rejects any non-zero minutes/seconds past 24:00.
     if hour == 24 && (min != 0 || sec != 0 || frac_micros != 0) {
         return None;
     }
@@ -175,6 +178,7 @@ fn parse_pg_temporal_inner(
             }
             (h, m, s)
         };
+        // PostgreSQL caps numeric timezone offsets at +-15:59:59 (MAX_TZDISP_HOUR).
         if oh > 15 || om > 59 || os > 59 {
             return None;
         }
@@ -183,6 +187,7 @@ fn parse_pg_temporal_inner(
         return None;
     };
 
+    // `timestamp without time zone` parses and discards trailing timezone offsets; `timestamptz` converts to UTC.
     let effective_offset = if apply_tz_offset { tz_offset_secs } else { 0 };
     let total_secs = days
         .checked_mul(SECS_PER_DAY)?

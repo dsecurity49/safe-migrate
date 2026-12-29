@@ -120,6 +120,8 @@ impl Rule for CreateTriggerOnHotTableRule {
         let baseline_available = context.state().baseline_is_available();
         let (rows, baseline_missing) = match context.pre_state().relations.get(&ct.table) {
             Some(rel) => {
+                // Temp tables and tables created in this migration (generation > 0)
+                // have no concurrent production writers to block on SHARE ROW EXCLUSIVE.
                 if rel.persistence == crate::_internal::model::relation::Persistence::Temporary
                     || rel.generation > 0
                 {

@@ -102,6 +102,7 @@ impl AnalysisState {
             let Some(id) = self.resolve_type_reference(&ty) else {
                 break;
             };
+            // PostgreSQL does not unwrap array-of-domain types to base arrays in cast resolution.
             let (base_id, is_array) = Self::strip_array_type_id(&id);
             if is_array {
                 break;
@@ -139,6 +140,7 @@ impl AnalysisState {
         if from_canon == to_canon {
             return None;
         }
+        // Domain-to-base coercion is built into PostgreSQL and needs no pg_cast dependency edge.
         let from_base = self.unwrap_domain_to_base(from_canon);
         if from_base == to_canon {
             return None;

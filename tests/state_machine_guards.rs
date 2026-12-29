@@ -1287,7 +1287,7 @@ mod state_machine_guards_tests {
             "DROP COLUMN c should conflict via updated USING dep"
         );
 
-        // #5 (and PR #38 round-2 #12): Detach child before DROP COLUMN so the inherited-column
+        // Detach child before DROP COLUMN so the inherited-column
         // guard does not mask the renamed policy dependency check.
         let mut st = setup_state();
         let v = engine

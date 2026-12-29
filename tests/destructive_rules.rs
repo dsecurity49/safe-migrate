@@ -1645,7 +1645,7 @@ mod destructive_rule_tests {
 }
 
 #[test]
-fn pg14_18_audit_false_positives_and_version_gates() {
+fn pg14_18_version_gates_and_false_positive_guards() {
     use crate::_internal::analysis::state::AnalysisState;
     use crate::_internal::engine::engine::SafeMigrateEngine;
     use crate::api::Config;
@@ -1871,7 +1871,7 @@ fn pg14_18_audit_false_positives_and_version_gates() {
         "FN-H4: {v:?}"
     );
 
-    // ERR-1..5, ERR-8, ERR-9, ERR-15, ERR-20
+    // Invalid DDL and type-cast error guards
     for (label, sql) in [
         (
             "ERR-1",

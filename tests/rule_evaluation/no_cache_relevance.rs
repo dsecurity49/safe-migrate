@@ -299,7 +299,7 @@ fn refined_relevance_omits_partition_and_sequence_rules_on_plain_ddl_and_tags_ty
 }
 
 #[test]
-fn audit_d1_d2_d3_d4_regressions_for_relevance_and_unknown_row_suffix() {
+fn no_cache_relevance_and_unknown_row_count_suffix_guards() {
     use safe_migrate::_internal::analysis::mutations::Mutation;
     use safe_migrate::_internal::rules::destructive::ReversibilityRule;
     use safe_migrate::_internal::rules::{Rule, UNKNOWN_ROW_COUNT_SUFFIX};
@@ -439,7 +439,7 @@ fn audit_d1_d2_d3_d4_regressions_for_relevance_and_unknown_row_suffix() {
 }
 
 #[test]
-fn audit_h1_m1_insert_on_conflict_and_replica_identity_relevance() {
+fn no_cache_insert_on_conflict_and_replica_identity_relevance() {
     let engine = setup_engine();
 
     // H1: INSERT ... ON CONFLICT DO UPDATE must match UnindexedFkCascadeScanRule::is_relevant_to
@@ -493,7 +493,7 @@ fn audit_h1_m1_insert_on_conflict_and_replica_identity_relevance() {
 }
 
 #[test]
-fn step2_group_a_locks_indexes_rewrites_evaluate_without_baseline() {
+fn no_cache_locks_indexes_and_rewrites_evaluate_without_baseline() {
     let engine = setup_engine();
 
     let cases: &[(&str, &str)] = &[
@@ -580,7 +580,7 @@ fn step2_group_a_locks_indexes_rewrites_evaluate_without_baseline() {
 }
 
 #[test]
-fn step2_group_a_security_rls_and_data_loss_evaluate_without_baseline() {
+fn no_cache_security_rls_and_data_loss_evaluate_without_baseline() {
     let engine = setup_engine();
 
     let cases: &[(&str, &str)] = &[
@@ -670,7 +670,7 @@ fn step2_group_a_security_rls_and_data_loss_evaluate_without_baseline() {
 }
 
 #[test]
-fn step2_group_a_transactions_dml_and_syntax_evaluate_without_baseline() {
+fn no_cache_transactions_dml_and_syntax_evaluate_without_baseline() {
     let engine = setup_engine();
 
     let cases: &[(&str, &str)] = &[
@@ -737,7 +737,7 @@ fn step2_group_a_transactions_dml_and_syntax_evaluate_without_baseline() {
 }
 
 #[test]
-fn step2_intra_migration_safe_controls_beat_stateless_linters() {
+fn no_cache_intra_migration_safe_controls_suppress_false_positives() {
     let engine = setup_engine();
 
     // 1. CREATE TABLE then CREATE INDEX in same migration: brand-new empty table is safe.
@@ -832,7 +832,7 @@ fn step2_intra_migration_safe_controls_beat_stateless_linters() {
 }
 
 #[test]
-fn step2_group_b_catalog_dependent_rules_stay_honestly_in_not_evaluated() {
+fn no_cache_catalog_dependent_rules_stay_in_not_evaluated() {
     let engine = setup_engine();
 
     // 1. REFRESH MATERIALIZED VIEW CONCURRENTLY stays in not_evaluated (no false positive on unknown unique index).
@@ -1235,7 +1235,7 @@ fn scoped_cache_alter_policy_avoids_double_reporting_and_reindex_omits_suffix_fo
 }
 
 #[test]
-fn coderabbit_group_c_set_access_method_truncate_cascade_and_pg_temp_partition_regressions() {
+fn no_cache_set_access_method_truncate_cascade_and_pg_temp_partition_guards() {
     let engine = setup_engine();
 
     // #05: Unresolved ALTER TABLE ... SET ACCESS METHOD heap must stay in not_evaluated (not silently pass).

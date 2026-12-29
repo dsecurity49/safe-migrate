@@ -2296,7 +2296,7 @@ fn domain_rewrite_rls_gin_and_partition_edge_guards() {
         CREATE POLICY p_rest ON users AS RESTRICTIVE FOR SELECT USING (id > 0);
     ";
 
-    // QA-01: NOT NULL domain ADD COLUMN triggers rewrite warning
+    // Adding a column typed as a NOT NULL domain triggers a full-table rewrite.
     {
         let mut state = AnalysisState::new(cache.clone());
         state.baseline_available = true;
@@ -2312,7 +2312,7 @@ fn domain_rewrite_rls_gin_and_partition_edge_guards() {
         );
     }
 
-    // QA-02: DROP POLICY on RLS-enabled table with multiple policies still warns (may leave only RESTRICTIVE)
+    // Dropping a policy on an RLS-enabled table still warns when remaining policies may be RESTRICTIVE-only.
     {
         let mut state = AnalysisState::new(cache.clone());
         state.baseline_available = true;
@@ -2328,7 +2328,7 @@ fn domain_rewrite_rls_gin_and_partition_edge_guards() {
         );
     }
 
-    // QA-03, QA-04, QA-06, QA-13, QA-14, QA-15 conflicts
+    // Catalog and DDL conflict checks (incompatible casts, unknown types/opclasses, partition/matview rules).
     let assert_conflict = |sql: &str, needle: &str| {
         let mut state = AnalysisState::new(cache.clone());
         state.baseline_available = true;
@@ -2390,7 +2390,7 @@ fn domain_rewrite_rls_gin_and_partition_edge_guards() {
         "does not exist",
     );
 
-    // QA-10: interval day is valid built-in type (no false conflict)
+    // Qualified built-in `interval day` is valid and must not emit a conflict.
     {
         let mut state = AnalysisState::new(cache.clone());
         state.baseline_available = true;
@@ -2406,7 +2406,7 @@ fn domain_rewrite_rls_gin_and_partition_edge_guards() {
         );
     }
 
-    // QA-11: STABLE pg_backend_pid() must not trigger volatile-default rewrite
+    // STABLE `pg_backend_pid()` does not require a volatile-default table rewrite.
     {
         let mut state = AnalysisState::new(cache.clone());
         state.baseline_available = true;

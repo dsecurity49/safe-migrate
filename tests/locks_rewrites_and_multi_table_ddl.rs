@@ -1,3 +1,5 @@
+//! Lock-mode, table-rewrite, and multi-table DDL transaction safety tests.
+
 use crate::common::*;
 use safe_migrate::_internal::analysis::state::AnalysisState;
 use safe_migrate::_internal::ast::identifiers::ObjectId;

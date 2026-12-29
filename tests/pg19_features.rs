@@ -1,3 +1,5 @@
+//! PostgreSQL 19.0 syntax, catalog sync, Cache V15, and version-gate tests.
+
 use crate::common::*;
 use safe_migrate::_internal::analysis::facts::PublicationScope;
 use safe_migrate::_internal::analysis::state::AnalysisState;

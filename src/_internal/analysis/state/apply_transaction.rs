@@ -40,6 +40,8 @@ impl AnalysisState {
             );
         }
 
+        // PostgreSQL COMMIT AND CHAIN starts the chained transaction with the
+        // same read-only characteristic as the committing transaction.
         let chained_read_only = chain && self.local.tx_read_only;
         if self.local.transaction_aborted {
             while let Some(frame) = self.local.transactions.pop() {
@@ -55,6 +57,8 @@ impl AnalysisState {
             let mut permissive_tables: std::collections::HashSet<
                 crate::_internal::ast::identifiers::ObjectId,
             > = std::collections::HashSet::new();
+            // Walk frames in reverse so later renames map earlier RLS-enable
+            // entries to each table's final post-commit ObjectId.
             for frame in self.local.transactions.iter().rev() {
                 for change in frame.undo_log.iter().rev() {
                     match change {
