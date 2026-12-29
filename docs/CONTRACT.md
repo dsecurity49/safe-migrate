@@ -13,7 +13,7 @@ the Rust library API. In JSON reports and GitHub Action inputs, the synced
 | `lint-chain --dir <path>` | Analyze `.sql` files in order (`-d`/`--dir`, repeated `--file`, or `--file-list-nul`), carrying schema state across files. |
 | `sync` | Read PostgreSQL catalogs in a `READ ONLY, REPEATABLE READ` transaction and atomically write the schema cache (`--out <path>`, default `.safe-migrate.cache`). Supports localhost, Unix sockets, or remote TLS (`sslmode=require\|verify-ca\|verify-full`, optional `sslrootcert`); plaintext remote connections are rejected. |
 | `cache inspect` | Print cache provenance, PostgreSQL version, timeouts, and object counts offline (`--cache <path>`, `--config <path>`, `--encrypted-cache`, `--json`). Never prints object, role, column, or dependency names. |
-| `rules` | List all 80 primary rules (61 default-on, 19 opt-in; `--rule <id>` for one rule, `--config <path>`, `--json` for machine output). |
+| `rules` | List all 81 primary rules (62 default-on, 19 opt-in; `--rule <id>` for one rule, `--config <path>`, `--json` for machine output). |
 | `init github-actions --path <dir>` | Write `.github/workflows/safe-migrate-baseline.yml` and `.github/workflows/safe-migrate.yml` (`--branch <name>`, `--output-dir <dir>`, `--force`, `--configure-secrets`). |
 | `init cache-key` | Generate a 32-byte (64-char hex) encryption key (`--set-github-secret` pipes to `gh secret set SAFE_MIGRATE_CACHE_KEY`). |
 
@@ -134,7 +134,7 @@ Output modes (`--json`, `--markdown`, `-i`/`--interactive`, `--report-dir <dir>`
 
 ### Rule catalog (`rules --json`)
 
-Run `safe-migrate rules --json` for the live `schema_version: 3` catalog of all 80 primary rules (`id`, `title`, `default_tier`, `impact`, `summary`, `recipe`, `supported_configuration_fields`, `default_enabled`, and `effective`).
+Run `safe-migrate rules --json` for the live `schema_version: 3` catalog of all 81 primary rules (`id`, `title`, `default_tier`, `impact`, `summary`, `recipe`, `supported_configuration_fields`, `default_enabled`, and `effective`).
 
 ## 4. Cache V15 (`SMCACHE15`) and encryption
 

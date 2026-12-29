@@ -9,8 +9,8 @@ use crate::_internal::rules::constraints::{
 };
 use crate::_internal::rules::destructive::{
     BanAlterExtensionRule, BanDropExtensionRule, CascadingDropRule, CreateTableAsSelectRule,
-    DropDatabaseRule, DropGeneratedExpressionRule, DropSchemaCascadeRule, GeneralCascadeRule,
-    ReversibilityRule, SizeAwareAddColumnRule, TypeChangeRewriteRule,
+    DisableAutovacuumRule, DropDatabaseRule, DropGeneratedExpressionRule, DropSchemaCascadeRule,
+    GeneralCascadeRule, ReversibilityRule, SizeAwareAddColumnRule, TypeChangeRewriteRule,
 };
 use crate::_internal::rules::dml::{
     CascadingDeleteBlastRadiusRule, DmlAfterAccessExclusiveLockRule, QuadraticOffsetBackfillRule,
@@ -671,6 +671,14 @@ pub(crate) static PRIMARY_RULES: &[RuleDescriptor] = &[
         CreateTriggerOnHotTableRule,
         WITH_ROW_THRESHOLDS
     ),
+    descriptor!(
+        "disable-autovacuum",
+        "Disable autovacuum",
+        "Flags setting autovacuum_enabled = false on tables or materialized views, risking table bloat and XID wraparound.",
+        "availability",
+        DisableAutovacuumRule,
+        WITH_TIER1_THRESHOLD
+    ),
     opt_in_descriptor!(
         "require-primary-key",
         "Require PRIMARY KEY on permanent tables",
@@ -892,7 +900,9 @@ mod tests {
 
     #[test]
     fn descriptors_advertise_only_configuration_the_rules_consume() {
-        let tier1_only: HashSet<_> = ["irreversible-migration"].into_iter().collect();
+        let tier1_only: HashSet<_> = ["irreversible-migration", "disable-autovacuum"]
+            .into_iter()
+            .collect();
         let both_thresholds: HashSet<_> = [
             "size-aware-add-column",
             "type-change-rewrite",
@@ -967,6 +977,7 @@ mod tests {
             "rls-default-deny",
             "create-materialized-view-with-data",
             "create-trigger-on-hot-table",
+            "disable-autovacuum",
         ]
         .into_iter()
         .collect();

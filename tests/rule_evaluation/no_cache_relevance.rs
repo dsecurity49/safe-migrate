@@ -301,10 +301,10 @@ fn refined_relevance_omits_partition_and_sequence_rules_on_plain_ddl_and_tags_ty
 #[test]
 fn no_cache_relevance_and_unknown_row_count_suffix_guards() {
     use safe_migrate::_internal::analysis::mutations::Mutation;
-    use safe_migrate::_internal::rules::destructive::ReversibilityRule;
+    use safe_migrate::_internal::rules::destructive::DisableAutovacuumRule;
     use safe_migrate::_internal::rules::{Rule, UNKNOWN_ROW_COUNT_SUFFIX};
 
-    // D1: ReversibilityRule must treat top-level SetReloptions as relevant.
+    // DisableAutovacuumRule must treat top-level SetReloptions as relevant.
     let set_relopts = Mutation::SetReloptions {
         id: object_id("public", "mv_sales"),
         kind: safe_migrate::_internal::model::reloption::ReloptionTarget::MaterializedView,
@@ -315,8 +315,8 @@ fn no_cache_relevance_and_unknown_row_count_suffix_guards() {
         }],
     };
     assert!(
-        ReversibilityRule.is_relevant_to(&set_relopts),
-        "ReversibilityRule::is_relevant_to must include Mutation::SetReloptions"
+        DisableAutovacuumRule.is_relevant_to(&set_relopts),
+        "DisableAutovacuumRule::is_relevant_to must include Mutation::SetReloptions"
     );
 
     let engine = setup_engine();
@@ -609,7 +609,7 @@ fn no_cache_security_rls_and_data_loss_evaluate_without_baseline() {
         ),
         (
             "ALTER TABLE users SET (autovacuum_enabled = false);",
-            "destructive-object-drop",
+            "disable-autovacuum",
         ),
         (
             "ALTER TABLE users ALTER COLUMN bio SET STATISTICS 0;",

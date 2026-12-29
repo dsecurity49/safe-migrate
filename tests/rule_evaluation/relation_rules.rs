@@ -2632,7 +2632,7 @@ fn autovacuum_enabled_false_escalates_by_table_size() {
     assert!(
         large_violations
             .iter()
-            .any(|v| v.rule_id == "destructive-object-drop" && v.tier == ViolationTier::Tier1),
+            .any(|v| v.rule_id == "disable-autovacuum" && v.tier == ViolationTier::Tier1),
         "autovacuum_enabled = false on large table must be Tier1: {large_violations:#?}"
     );
 
@@ -2645,8 +2645,55 @@ fn autovacuum_enabled_false_escalates_by_table_size() {
     assert!(
         small_violations
             .iter()
-            .any(|v| v.rule_id == "destructive-object-drop" && v.tier == ViolationTier::Tier2),
+            .any(|v| v.rule_id == "disable-autovacuum" && v.tier == ViolationTier::Tier2),
         "autovacuum_enabled = false on small table must be Tier2: {small_violations:#?}"
+    );
+}
+
+#[test]
+fn disable_autovacuum_respects_rule_config_and_rollback() {
+    let mut cfg = Config::default();
+    cfg.rules.insert(
+        "disable-autovacuum".to_string(),
+        RuleConfig {
+            disabled: Some(true),
+            tier1_threshold_rows: None,
+            tier2_threshold_rows: None,
+        },
+    );
+    let disabled_engine = SafeMigrateEngine::new(cfg);
+    let mut cache = synced_cache();
+    cache.insert_baseline(
+        object_id("public", "archive_events"),
+        large_table_with_cols("archive_events", 500_000, &[("id", "bigint", false)]),
+    );
+    let mut state = AnalysisState::new(cache.clone());
+    let suppressed = disabled_engine
+        .analyze(
+            "SET lock_timeout = '5s'; SET statement_timeout = '30s'; ALTER TABLE archive_events SET (autovacuum_enabled = false);",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        !suppressed
+            .iter()
+            .any(|v| v.rule_id == "disable-autovacuum" || v.rule_id == "destructive-object-drop"),
+        "disabling disable-autovacuum must suppress it cleanly: {suppressed:#?}"
+    );
+
+    let engine = setup_engine();
+    let mut rb_state = AnalysisState::new(cache);
+    let rolled_back = engine
+        .analyze(
+            "BEGIN; ALTER TABLE archive_events SET (autovacuum_enabled = false); ROLLBACK;",
+            &mut rb_state,
+        )
+        .unwrap();
+    assert!(
+        !rolled_back
+            .iter()
+            .any(|v| v.rule_id == "disable-autovacuum"),
+        "rolled-back autovacuum_enabled = false must be stripped: {rolled_back:#?}"
     );
 }
 

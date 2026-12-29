@@ -2040,6 +2040,7 @@ impl SafeMigrateEngine {
                                             "irreversible-migration"
                                                 | "destructive-object-drop"
                                                 | "destructive-cascade"
+                                                | "disable-autovacuum"
                                         );
                                     if !keep && let Some(key) = &v.dedup_key {
                                         warned_keys.remove(key);
@@ -2063,6 +2064,7 @@ impl SafeMigrateEngine {
                                             "irreversible-migration"
                                                 | "destructive-object-drop"
                                                 | "destructive-cascade"
+                                                | "disable-autovacuum"
                                         );
                                     if !keep && let Some(key) = &v.dedup_key {
                                         warned_keys.remove(key);

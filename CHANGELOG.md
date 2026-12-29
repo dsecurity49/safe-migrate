@@ -14,9 +14,9 @@ notes are available on the
   catalogs and SQL (`REPACK [CONCURRENTLY]`, `CHECK ... [NOT] ENFORCED`,
   `VIRTUAL` generated columns, `COPY` JSON/`set_null`, `WAIT`, `ON CONFLICT DO
   SELECT`, `oid8`/`regdatabase`, and `bytea <-> uuid` casts).
-- **80 rules (61 default-on, 19 opt-in)**: adds `default_enabled` to `Rule` /
+- **81 rules (62 default-on, 19 opt-in)**: adds `default_enabled` to `Rule` /
   `rules --json` and opt-in enabling via `[rules.<id>] disabled = false` in
-  `safe-migrate.toml`, shipping 14 new default-on safety checks (multi-table
+  `safe-migrate.toml`, shipping 15 new default-on safety checks (multi-table
   and compound `ALTER TABLE` locks, dual-table FKs, missing FK indexes,
   `rls-default-deny`, hot-table triggers, materialized views, and `25001`
   guards) plus 19 opt-in index, timeout, collation, and policy rules.

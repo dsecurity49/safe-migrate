@@ -4557,6 +4557,28 @@
         }
       ],
       "notes": "CREATE EXTENSION executes external extension scripts whose internal members cannot be materialized statically."
+    },
+    {
+      "rule_dir": "rule_87_disable-autovacuum",
+      "enabled": true,
+      "schemas": [
+        "sm_core",
+        "public",
+        "sm_identity",
+        "sm_catalog",
+        "sm_billing",
+        "sm_fulfillment",
+        "sm_audit",
+        "sm_analytics"
+      ],
+      "scope": [
+        "relations"
+      ],
+      "fixtures": [
+        "001_disable_autovacuum_table.sql",
+        "safe_001_tune_autovacuum_table.sql"
+      ],
+      "excluded_fixtures": []
     }
   ]
 }

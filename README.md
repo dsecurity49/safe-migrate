@@ -108,7 +108,7 @@ safe-migrate lint --cache examples/demo/.safe-migrate.cache --config examples/de
 - **Logical replication & CDC**: missing or downgraded `REPLICA IDENTITY`, breaking DDL on published tables, and unsafe publication or subscription changes.
 - **Schema correctness & security**: destructive drops, broken views/triggers/functions, migration ordering conflicts, transaction-incompatible DDL, and unsafe grants or RLS policies.
 
-Run `safe-migrate rules` to browse all 80 built-in rules (61 default-on, 19 opt-in) and their defaults.
+Run `safe-migrate rules` to browse all 81 built-in rules (62 default-on, 19 opt-in) and their defaults.
 
 ## GitHub Actions
 

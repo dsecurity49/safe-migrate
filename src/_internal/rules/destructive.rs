@@ -759,7 +759,6 @@ impl Rule for ReversibilityRule {
                 | Mutation::AlterViewFamily(_)
                 | Mutation::AlterSequence(_)
                 | Mutation::AlterExtension(_)
-                | Mutation::SetReloptions { .. }
         )
     }
 
@@ -1124,49 +1123,6 @@ impl Rule for ReversibilityRule {
                             });
                         }
                     }
-                    AlterTableActionMutation::SetTableOptions { attributes } => {
-                        let disables_autovacuum = attributes.iter().any(|opt| {
-                            opt.name.eq_ignore_ascii_case("autovacuum_enabled")
-                                && opt.value.as_deref().is_some_and(|v| {
-                                    crate::_internal::analysis::settings::parse_guc_boolean(
-                                        v.trim(),
-                                    ) == Some(false)
-                                })
-                        });
-                        if disables_autovacuum {
-                            let known_rel = pre_state.relations.get(&a.id);
-                            let is_temp = known_rel.is_some_and(|r| {
-                                r.persistence
-                                    == crate::_internal::model::relation::Persistence::Temporary
-                            });
-                            if !is_temp {
-                                let rows = known_rel
-                                    .and_then(|r| state.effective_estimated_rows(&a.id, r))
-                                    .unwrap_or(config.default_rows);
-                                let tier = if known_rel.is_some()
-                                    && rows >= config.rule_tier1_threshold(self.id())
-                                {
-                                    ViolationTier::Tier1
-                                } else {
-                                    ViolationTier::Tier2
-                                };
-                                violations.push(Violation {
-                                    source_range: None,
-                                    rule_id: "destructive-object-drop",
-                                    object_kind: ObjectKind::Table,
-                                    object_name: a.id.to_string(),
-                                    tier,
-                                    reason: format!(
-                                        "Disabling autovacuum (autovacuum_enabled = false) on {} risks severe table bloat and transaction ID wraparound outage",
-                                        a.id
-                                    ),
-                                    recipe: "Keep autovacuum enabled and tune per-table scale_factor/cost_limit instead of disabling autovacuum.",
-                                    dedup_key: None,
-                                    sql: None,
-                                });
-                            }
-                        }
-                    }
                     AlterTableActionMutation::SetStatistics { column, target }
                         if *target == Some(0) =>
                     {
@@ -1495,48 +1451,6 @@ impl Rule for ReversibilityRule {
                         });
                     }
                 }
-                Mutation::SetReloptions { id, attributes, .. } => {
-                    let disables_autovacuum = attributes.iter().any(|opt| {
-                        opt.name.eq_ignore_ascii_case("autovacuum_enabled")
-                            && opt.value.as_deref().is_some_and(|v| {
-                                crate::_internal::analysis::settings::parse_guc_boolean(v.trim())
-                                    == Some(false)
-                            })
-                    });
-                    if disables_autovacuum {
-                        let known_rel = pre_state.relations.get(id);
-                        let is_temp = known_rel.is_some_and(|r| {
-                            r.persistence
-                                == crate::_internal::model::relation::Persistence::Temporary
-                        });
-                        if !is_temp {
-                            let rows = known_rel
-                                .and_then(|r| state.effective_estimated_rows(id, r))
-                                .unwrap_or(config.default_rows);
-                            let tier = if known_rel.is_some()
-                                && rows >= config.rule_tier1_threshold(self.id())
-                            {
-                                ViolationTier::Tier1
-                            } else {
-                                ViolationTier::Tier2
-                            };
-                            violations.push(Violation {
-                                source_range: None,
-                                rule_id: "destructive-object-drop",
-                                object_kind: ObjectKind::MaterializedView,
-                                object_name: id.to_string(),
-                                tier,
-                                reason: format!(
-                                    "Disabling autovacuum (autovacuum_enabled = false) on {} risks severe table bloat and transaction ID wraparound outage",
-                                    id
-                                ),
-                                recipe: "Keep autovacuum enabled and tune per-table scale_factor/cost_limit instead of disabling autovacuum.",
-                                dedup_key: None,
-                                sql: None,
-                            });
-                        }
-                    }
-                }
                 Mutation::AlterViewFamily(avf) => {
                     for action in &avf.actions {
                         match action {
@@ -1576,49 +1490,6 @@ impl Rule for ReversibilityRule {
                                         dedup_key: None,
                                         sql: None,
                                     });
-                                }
-                            }
-                            Mutation::SetReloptions { id, attributes, .. } => {
-                                let disables_autovacuum = attributes.iter().any(|opt| {
-                                    opt.name.eq_ignore_ascii_case("autovacuum_enabled")
-                                        && opt.value.as_deref().is_some_and(|v| {
-                                            crate::_internal::analysis::settings::parse_guc_boolean(
-                                                v.trim(),
-                                            ) == Some(false)
-                                        })
-                                });
-                                if disables_autovacuum {
-                                    let known_rel = pre_state.relations.get(id);
-                                    let is_temp = known_rel.is_some_and(|r| {
-                                        r.persistence
-                                            == crate::_internal::model::relation::Persistence::Temporary
-                                    });
-                                    if !is_temp {
-                                        let rows = known_rel
-                                            .and_then(|r| state.effective_estimated_rows(id, r))
-                                            .unwrap_or(config.default_rows);
-                                        let tier = if known_rel.is_some()
-                                            && rows >= config.rule_tier1_threshold(self.id())
-                                        {
-                                            ViolationTier::Tier1
-                                        } else {
-                                            ViolationTier::Tier2
-                                        };
-                                        violations.push(Violation {
-                                            source_range: None,
-                                            rule_id: "destructive-object-drop",
-                                            object_kind: ObjectKind::MaterializedView,
-                                            object_name: id.to_string(),
-                                            tier,
-                                            reason: format!(
-                                                "Disabling autovacuum (autovacuum_enabled = false) on {} risks severe table bloat and transaction ID wraparound outage",
-                                                id
-                                            ),
-                                            recipe: "Keep autovacuum enabled and tune per-table scale_factor/cost_limit instead of disabling autovacuum.",
-                                            dedup_key: None,
-                                            sql: None,
-                                        });
-                                    }
                                 }
                             }
                             _ => {}
@@ -2558,5 +2429,138 @@ impl Rule for BanAlterExtensionRule {
             dedup_key: Some(format!("{}_{}", self.id(), a.name)),
             sql: None,
         }]
+    }
+}
+
+pub(crate) struct DisableAutovacuumRule;
+
+impl DisableAutovacuumRule {
+    fn check_reloptions(
+        &self,
+        context: &RuleContext<'_>,
+        id: &crate::_internal::ast::identifiers::ObjectId,
+        object_kind: ObjectKind,
+        attributes: &[crate::_internal::analysis::facts::AttributeFact],
+    ) -> Option<Violation> {
+        let disables_autovacuum = attributes.iter().any(|opt| {
+            opt.name.eq_ignore_ascii_case("autovacuum_enabled")
+                && opt.value.as_deref().is_some_and(|v| {
+                    crate::_internal::analysis::settings::parse_guc_boolean(v.trim()) == Some(false)
+                })
+        });
+        if !disables_autovacuum {
+            return None;
+        }
+        let known_rel = context.pre_state().relations.get(id);
+        let is_temp = known_rel.is_some_and(|r| {
+            r.persistence == crate::_internal::model::relation::Persistence::Temporary
+        });
+        if is_temp {
+            return None;
+        }
+        let rows = known_rel
+            .and_then(|r| context.state().effective_estimated_rows(id, r))
+            .unwrap_or(context.config().default_rows);
+        let tier =
+            if known_rel.is_some() && rows >= context.config().rule_tier1_threshold(self.id()) {
+                ViolationTier::Tier1
+            } else {
+                ViolationTier::Tier2
+            };
+        Some(Violation {
+            source_range: None,
+            rule_id: self.id(),
+            object_kind,
+            object_name: id.to_string(),
+            tier,
+            reason: format!(
+                "Disabling autovacuum (autovacuum_enabled = false) on {} risks severe table bloat and transaction ID wraparound outage",
+                id
+            ),
+            recipe: self.recipe(),
+            dedup_key: None,
+            sql: None,
+        })
+    }
+}
+
+impl Rule for DisableAutovacuumRule {
+    fn id(&self) -> &'static str {
+        "disable-autovacuum"
+    }
+
+    fn default_tier(&self) -> ViolationTier {
+        ViolationTier::Tier2
+    }
+
+    fn recipe(&self) -> &'static str {
+        "Keep autovacuum enabled and tune per-table scale_factor/cost_limit instead of disabling autovacuum."
+    }
+
+    fn required_capabilities(&self) -> &'static [crate::_internal::rules::RuleCapability] {
+        crate::_internal::rules::BASELINE_STATS_CAPABILITIES
+    }
+
+    fn evaluates_when_unresolved(
+        &self,
+        transition: &crate::_internal::rules::TransitionRecord<'_>,
+    ) -> bool {
+        self.is_relevant_to(transition.mutation())
+    }
+
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        match mutation {
+            Mutation::AlterTable(alter) => matches!(
+                alter.action,
+                AlterTableActionMutation::SetTableOptions { .. }
+            ),
+            Mutation::SetReloptions { .. } => true,
+            Mutation::AlterViewFamily(avf) => avf
+                .actions
+                .iter()
+                .any(|action| matches!(action, Mutation::SetReloptions { .. })),
+            _ => false,
+        }
+    }
+
+    fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
+        let result = context.result();
+        if *result != MutationResult::Applied && !result.is_unresolved() {
+            return Vec::new();
+        }
+        let mut violations = Vec::new();
+        match context.mutation() {
+            Mutation::AlterTable(alter) => {
+                if let AlterTableActionMutation::SetTableOptions { attributes } = &alter.action
+                    && let Some(v) =
+                        self.check_reloptions(context, &alter.id, ObjectKind::Table, attributes)
+                {
+                    violations.push(v);
+                }
+            }
+            Mutation::SetReloptions { id, attributes, .. } => {
+                if let Some(v) =
+                    self.check_reloptions(context, id, ObjectKind::MaterializedView, attributes)
+                {
+                    violations.push(v);
+                }
+            }
+            Mutation::AlterViewFamily(avf) => {
+                for action in &avf.actions {
+                    if let Mutation::SetReloptions { id, attributes, .. } = action
+                        && let Some(v) = self.check_reloptions(
+                            context,
+                            id,
+                            ObjectKind::MaterializedView,
+                            attributes,
+                        )
+                    {
+                        violations.push(v);
+                    }
+                }
+            }
+            _ => {}
+        }
+        violations
     }
 }
