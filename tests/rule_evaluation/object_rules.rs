@@ -1319,8 +1319,8 @@ fn create_or_replace_function_omitted_volatility_and_restrictive_alter_policy() 
         "CREATE OR REPLACE FUNCTION omitting volatility resets IMMUTABLE to VOLATILE and must fire function-volatility-change: {v:#?}"
     );
     assert!(
-        !v.iter().any(|x| x.rule_id == "permissive-rls-policy"),
-        "ALTER POLICY USING (true) on a RESTRICTIVE policy must not fire permissive-rls-policy: {v:#?}"
+        !v.iter().any(|x| x.rule_id == "restrictive-policy"),
+        "ALTER POLICY USING (true) on a RESTRICTIVE policy must not fire restrictive-policy: {v:#?}"
     );
 }
 

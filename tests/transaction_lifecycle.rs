@@ -1562,10 +1562,18 @@ SELECT FROM;",
             "EXCEPTION handler DROP TABLE hazard inside BEGIN must be evaluated: {outer_violations:#?}"
         );
         assert!(
-            !outer_violations
-                .iter()
-                .any(|v| v.rule_id == "aborted-transaction"),
+            !outer_violations.iter().any(|v| {
+                v.rule_id == "chain-conflict"
+                    && v.sql.as_deref() == Some("CREATE TABLE after_do (id int);")
+            }),
             "caught DO exception must not abort outer transaction: {outer_violations:#?}"
+        );
+        assert!(
+            !outer_state.not_evaluated().iter().any(|e| {
+                e.cause == safe_migrate::_internal::analysis::evidence::EvidenceCode::TransactionAborted
+            }),
+            "caught DO exception must not record AbortedTransaction evidence: {:?}",
+            outer_state.not_evaluated()
         );
         assert!(
             outer_state.relation_is_present(&object_id("public", "after_do")),

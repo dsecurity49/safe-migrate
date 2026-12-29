@@ -300,4 +300,58 @@ mod test_isolation_tests {
             "source/test files violate domain naming rules in CONTRIBUTING.md: {offenders:?}"
         );
     }
+
+    /// Every `rule_id == "..."` or `rule_id != "..."` comparison in `tests/`
+    /// must name a registered primary or secondary rule so negative assertions
+    /// never pass vacuously against a typo or removed rule id.
+    #[test]
+    fn every_rule_id_assertion_in_tests_references_a_known_rule() {
+        let mut test_files = Vec::new();
+        rust_sources_under(&repo_root().join("tests"), &mut test_files);
+        let mut unknown = Vec::new();
+        let mut checked = 0usize;
+
+        for path in test_files {
+            let rel = relative(&path);
+            let source = std::fs::read_to_string(&path).expect("read test file");
+            for (line_idx, line) in source.lines().enumerate() {
+                if line.trim_start().starts_with("//") {
+                    continue;
+                }
+                let mut rest = line;
+                while let Some(pos) = rest.find("rule_id") {
+                    rest = &rest[pos + "rule_id".len()..];
+                    let trimmed = rest.trim_start();
+                    let after_op = trimmed
+                        .strip_prefix("==")
+                        .or_else(|| trimmed.strip_prefix("!="));
+                    let Some(after_op) = after_op else {
+                        continue;
+                    };
+                    let after_ws = after_op.trim_start();
+                    let Some(after_quote) = after_ws.strip_prefix('"') else {
+                        continue;
+                    };
+                    let Some(end_quote) = after_quote.find('"') else {
+                        continue;
+                    };
+                    let candidate = &after_quote[..end_quote];
+                    checked += 1;
+                    if crate::_internal::rules::registry::rule_title(candidate).is_none() {
+                        unknown.push(format!("{rel}:{}: `{candidate}`", line_idx + 1));
+                    }
+                    rest = &after_quote[end_quote + 1..];
+                }
+            }
+        }
+
+        assert!(
+            checked >= 100,
+            "expected at least 100 rule_id comparisons in tests/, checked {checked}"
+        );
+        assert!(
+            unknown.is_empty(),
+            "test files compare rule_id against unknown rule ids: {unknown:#?}"
+        );
+    }
 }

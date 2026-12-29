@@ -141,7 +141,7 @@ fn compound_add_and_drop_column_in_tx_is_tier3_and_drop_db_in_tx_conflicts() {
     assert!(
         !violations
             .iter()
-            .any(|v| v.rule_id == "drop-column" && v.tier == ViolationTier::Tier1),
+            .any(|v| v.rule_id == "irreversible-migration" && v.tier == ViolationTier::Tier1),
         "compound ADD+DROP of same column in tx must not be Tier1: {violations:?}"
     );
 
@@ -333,7 +333,7 @@ fn temporal_validation_and_rls_restrictive_escalation() {
     assert!(
         !dml_violations
             .iter()
-            .any(|v| v.rule_id == "high-impact-dml" && v.tier == ViolationTier::Tier1),
+            .any(|v| v.rule_id == "unbounded-dml" && v.tier == ViolationTier::Tier1),
         "BETWEEN 5 AND 5 must estimate ~20k rows (10%), not 0 or full table: {dml_violations:?}"
     );
 }

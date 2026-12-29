@@ -3014,8 +3014,8 @@ fn inet_and_cidr_gist_indexes_do_not_require_btree_gist() {
         .unwrap();
     assert!(
         !v.iter()
-            .any(|x| x.rule_id == "gist-index-without-btree-gist"),
-        "inet and cidr have built-in inet_ops and must not trigger gist-index-without-btree-gist: {v:#?}"
+            .any(|x| x.rule_id == "require-btree-gist-extension"),
+        "inet and cidr have built-in inet_ops and must not trigger require-btree-gist-extension: {v:#?}"
     );
 }
 

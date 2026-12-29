@@ -396,6 +396,7 @@ struct NormalizedConstraint {
     name: String,
     kind: String,
     validated: bool,
+    enforced: bool,
     definition: Option<String>,
     backing_index: Option<String>,
 }
@@ -474,6 +475,7 @@ struct NormalizedPublication {
     owner: Option<String>,
     scope: String,
     params: String,
+    all_sequences: bool,
     rel_columns: BTreeMap<String, BTreeSet<String>>,
 }
 
@@ -2359,5 +2361,77 @@ fn mr_sync_equivalence_matches_live_postgresql_catalog() {
     assert!(
         mismatches.is_empty(),
         "MR-Sync-Equivalence mismatches on PG {pg_ver}: {mismatches:#?}"
+    );
+}
+
+#[test]
+fn constraint_enforced_drift_is_detected_by_snapshot_comparison() {
+    let mut live = NormalizedState::default();
+    let mut sim = NormalizedState::default();
+    live.constraints.insert(NormalizedConstraint {
+        table: "public.child".into(),
+        name: "fk_parent".into(),
+        kind: "foreign_key".into(),
+        validated: false,
+        enforced: false,
+        definition: Some("FOREIGN KEY (parent_id) REFERENCES public.parent(id)".into()),
+        backing_index: None,
+    });
+    sim.constraints.insert(NormalizedConstraint {
+        table: "public.child".into(),
+        name: "fk_parent".into(),
+        kind: "foreign_key".into(),
+        validated: false,
+        enforced: true,
+        definition: Some("FOREIGN KEY (parent_id) REFERENCES public.parent(id)".into()),
+        backing_index: None,
+    });
+    let mismatches = snapshot::compare_states(
+        "enforced_parity",
+        "enforced_parity.sql",
+        &[ComparisonScope::Constraints],
+        &live,
+        &sim,
+    );
+    assert!(
+        !mismatches.is_empty(),
+        "differential snapshot must flag enforced vs NOT ENFORCED constraint drift"
+    );
+}
+
+#[test]
+fn publication_all_sequences_drift_is_detected_by_snapshot_comparison() {
+    let mut live = NormalizedState::default();
+    let mut sim = NormalizedState::default();
+    live.publications.insert(
+        "seq_pub".into(),
+        NormalizedPublication {
+            owner: Some("postgres".into()),
+            scope: "Explicit".into(),
+            params: "[]".into(),
+            all_sequences: true,
+            rel_columns: BTreeMap::new(),
+        },
+    );
+    sim.publications.insert(
+        "seq_pub".into(),
+        NormalizedPublication {
+            owner: Some("postgres".into()),
+            scope: "Explicit".into(),
+            params: "[]".into(),
+            all_sequences: false,
+            rel_columns: BTreeMap::new(),
+        },
+    );
+    let mismatches = snapshot::compare_states(
+        "pub_sequences_parity",
+        "pub_sequences_parity.sql",
+        &[ComparisonScope::Publications],
+        &live,
+        &sim,
+    );
+    assert!(
+        !mismatches.is_empty(),
+        "differential snapshot must flag FOR ALL SEQUENCES publication drift"
     );
 }

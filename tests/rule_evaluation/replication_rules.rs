@@ -1580,7 +1580,8 @@ fn bare_index_replica_identity_is_not_treated_as_nothing() {
         )
         .unwrap();
     assert!(
-        !v.iter().any(|x| x.rule_id == "missing-replica-identity"),
+        !v.iter()
+            .any(|x| x.rule_id == "publication-missing-replica-identity"),
         "Baseline replica_identity = 'i' (USING INDEX) must not be misclassified as REPLICA IDENTITY NOTHING: {v:#?}"
     );
 }

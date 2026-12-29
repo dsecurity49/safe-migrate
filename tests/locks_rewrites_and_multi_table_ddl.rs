@@ -404,7 +404,7 @@ fn unmerged_table_rewrite_rolls_back_across_rollback_and_savepoint() {
     assert!(
         !violations_rb
             .iter()
-            .any(|v| v.rule_id == "schema-conflict" || v.rule_id == "unmerged-table-rewrite"),
+            .any(|v| v.rule_id == "chain-conflict" || v.rule_id == "unmerged-table-rewrite"),
         "rolled-back rewrite must succeed cleanly without unmerged-table-rewrite: {violations_rb:?}"
     );
 
@@ -428,7 +428,7 @@ fn unmerged_table_rewrite_rolls_back_across_rollback_and_savepoint() {
     assert!(
         !violations_sp
             .iter()
-            .any(|v| v.rule_id == "schema-conflict" || v.rule_id == "unmerged-table-rewrite"),
+            .any(|v| v.rule_id == "chain-conflict" || v.rule_id == "unmerged-table-rewrite"),
         "savepoint-rolled-back rewrite must succeed cleanly without unmerged-table-rewrite: {violations_sp:?}"
     );
 }

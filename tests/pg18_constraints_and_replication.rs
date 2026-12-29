@@ -586,7 +586,8 @@ fn not_enforced_fk_skipped_by_cascade_and_unindexed_fk_dml_rules() {
         .unwrap();
     assert!(
         !v.iter()
-            .any(|x| x.rule_id == "dml-cascade-delete" || x.rule_id == "dml-unindexed-fk-scan"),
+            .any(|x| x.rule_id == "cascading-delete-blast-radius"
+                || x.rule_id == "unindexed-fk-cascade-scan"),
         "NOT ENFORCED FK must not trigger cascade-delete or unindexed-fk-scan: {v:?}"
     );
 }

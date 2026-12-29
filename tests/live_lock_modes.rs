@@ -777,12 +777,12 @@ fn engine_lock_mode_and_table_rewrite_parity_matches_postgresql() {
         let before_node = read_relfilenode(&mut tx, schema);
         tx.batch_execute(sql).expect("execute DDL probe");
         assert_lock_mode(&mut tx, &format!("{schema}.items"), expected_lock, sql);
-        if let Some(sim_lock) = predicted_lock_mode(sql) {
-            assert_eq!(
-                sim_lock, expected_lock,
-                "engine predicted lock mode {sim_lock} disagrees with PostgreSQL {expected_lock} for: {sql}"
-            );
-        }
+        let sim_lock = predicted_lock_mode(sql)
+            .unwrap_or_else(|| panic!("engine failed to record a predicted lock mode for: {sql}"));
+        assert_eq!(
+            sim_lock, expected_lock,
+            "engine predicted lock mode {sim_lock} disagrees with PostgreSQL {expected_lock} for: {sql}"
+        );
         let after_node = read_relfilenode(&mut tx, schema);
         let trigger_count: i64 = tx
             .query_one(&format!("SELECT count(*) FROM {schema}.rewrite_log"), &[])
