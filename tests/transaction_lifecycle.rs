@@ -1735,4 +1735,40 @@ SELECT FROM;",
             "explicitly renamed baseline column dropped in same transaction must remain Tier1: {v_rename:#?}"
         );
     }
+
+    #[test]
+    fn do_block_error_outside_nested_exception_block_still_taints_transaction() {
+        let engine = setup_engine();
+        let cache = crate::common::synced_cache();
+        let mut state = AnalysisState::new(cache);
+        let v = engine
+            .analyze(
+                "BEGIN;
+                 DO $$
+                 BEGIN
+                     BEGIN
+                         PERFORM 1;
+                     EXCEPTION WHEN OTHERS THEN
+                         NULL;
+                     END;
+                     DROP TABLE public.nonexistent_table;
+                 END
+                 $$;
+                 CREATE TABLE public.after_error (id int);
+                 COMMIT;",
+                &mut state,
+            )
+            .unwrap();
+        assert!(
+            v.iter().any(|x| x.rule_id == "chain-conflict"),
+            "Error in DO block outside nested EXCEPTION handler must emit chain-conflict: {v:#?}"
+        );
+        assert!(
+            !state
+                .local
+                .relations
+                .contains_key(&object_id("public", "after_error")),
+            "Error in DO block outside nested EXCEPTION handler must abort the outer transaction so subsequent CREATE TABLE is skipped"
+        );
+    }
 }

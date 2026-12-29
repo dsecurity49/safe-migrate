@@ -601,14 +601,12 @@ pub(crate) fn acquires_access_exclusive(
             !target_is_session_private(pre_state, state, id)
         }
         Mutation::AlterIndex(alter) => {
+            // ALTER INDEX ... RENAME TO acquires SHARE UPDATE EXCLUSIVE (not ACCESS EXCLUSIVE).
             !target_is_session_private(pre_state, state, &alter.index_id)
-                && alter.actions.iter().any(|action| {
-                    matches!(
-                        action,
-                        AlterIndexActionMutation::RenameTo { .. }
-                            | AlterIndexActionMutation::SetTablespace { .. }
-                    )
-                })
+                && alter
+                    .actions
+                    .iter()
+                    .any(|action| matches!(action, AlterIndexActionMutation::SetTablespace { .. }))
         }
         Mutation::AlterViewFamily(alter) => {
             !target_is_session_private(pre_state, state, &alter.id)

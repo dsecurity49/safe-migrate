@@ -1406,7 +1406,7 @@ fn drop_publication_warns_for_inactive_persistent_pgoutput_slot() {
 }
 
 #[test]
-fn truncate_on_leaf_partition_with_publish_via_partition_root_emits_tier1() {
+fn truncate_on_leaf_partition_with_publish_via_partition_root_warns_non_replicated() {
     let engine = SafeMigrateEngine::new(Config::default());
     let mut state = AnalysisState::new(base_v12_4_cache());
     engine
@@ -1434,9 +1434,10 @@ fn truncate_on_leaf_partition_with_publish_via_partition_root_emits_tier1() {
     assert!(
         v.iter()
             .any(|x| x.rule_id == "replicated-table-breaking-ddl"
-                && x.tier == ViolationTier::Tier1
+                && x.tier == ViolationTier::Tier2
+                && x.reason.contains("is not replicated")
                 && x.reason.contains("publish_via_partition_root")),
-        "TRUNCATE on leaf partition under publish_via_partition_root must emit Tier1 warning: {v:#?}"
+        "TRUNCATE on leaf partition under publish_via_partition_root must warn that it is not replicated: {v:#?}"
     );
 }
 
@@ -1461,5 +1462,125 @@ fn row_filter_eviction_skips_unrelated_column_set_type() {
         !v.iter()
             .any(|x| x.rule_id == "publication-row-filter-eviction"),
         "ALTER COLUMN TYPE on column not referenced in row filter must not emit publication-row-filter-eviction: {v:#?}"
+    );
+}
+
+#[test]
+fn leaf_partition_column_drop_detects_published_ancestor_partitioned_table() {
+    let engine = SafeMigrateEngine::new(Config::default());
+    let mut cache = base_v12_4_cache();
+    let mut parent = RelationState::new(
+        ObjectId::new("public", "events"),
+        ObjectId::new("public", "postgres"),
+        0,
+        Some(100_000),
+        RelationKind::Table,
+        Persistence::Permanent,
+        0,
+    );
+    parent.partition_type = Some("RANGE".into());
+    parent.columns.push(Column::migration_created(
+        "id".into(),
+        Some("bigint".into()),
+        false,
+        None,
+    ));
+    parent.columns.push(Column::migration_created(
+        "payload".into(),
+        Some("text".into()),
+        true,
+        None,
+    ));
+    let mut leaf = RelationState::new(
+        ObjectId::new("public", "events_2025"),
+        ObjectId::new("public", "postgres"),
+        0,
+        Some(50_000),
+        RelationKind::Table,
+        Persistence::Permanent,
+        0,
+    );
+    leaf.columns.push(Column::migration_created(
+        "id".into(),
+        Some("bigint".into()),
+        false,
+        None,
+    ));
+    leaf.columns.push(Column::migration_created(
+        "payload".into(),
+        Some("text".into()),
+        true,
+        None,
+    ));
+    cache.insert_baseline(ObjectId::new("public", "events"), parent);
+    cache.insert_baseline(ObjectId::new("public", "events_2025"), leaf);
+
+    let mut state = AnalysisState::new(cache);
+    state
+        .local
+        .graph
+        .add_edge(safe_migrate::_internal::analysis::graph::DependencyEdge {
+            dependent: ObjectId::new("public", "events_2025"),
+            referenced: ObjectId::new("public", "events"),
+            kind: safe_migrate::_internal::analysis::graph::DependencyKind::PartitionOf,
+        });
+    engine
+        .analyze(
+            "CREATE PUBLICATION events_pub FOR TABLE public.events (id, payload);",
+            &mut state,
+        )
+        .unwrap();
+    let v = engine
+        .analyze(
+            "ALTER TABLE public.events_2025 ALTER COLUMN payload TYPE varchar(64);",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        v.iter()
+            .any(|x| x.rule_id == "replicated-table-breaking-ddl"),
+        "ALTER COLUMN TYPE on a leaf partition whose partitioned parent is published must trigger replicated-table-breaking-ddl: {v:#?}"
+    );
+}
+
+#[test]
+fn bare_index_replica_identity_is_not_treated_as_nothing() {
+    let engine = SafeMigrateEngine::new(Config::default());
+    let mut cache = base_v12_4_cache();
+    let mut rel = RelationState::new(
+        ObjectId::new("public", "items"),
+        ObjectId::new("public", "postgres"),
+        0,
+        Some(10_000),
+        RelationKind::Table,
+        Persistence::Permanent,
+        0,
+    );
+    rel.columns.push(Column::migration_created(
+        "id".into(),
+        Some("bigint".into()),
+        false,
+        None,
+    ));
+    rel.columns.push(Column::migration_created(
+        "status".into(),
+        Some("text".into()),
+        true,
+        None,
+    ));
+    rel.replica_identity = Some("i".into());
+    cache.insert_baseline(ObjectId::new("public", "items"), rel);
+
+    let mut state = AnalysisState::new(cache);
+    let v = engine
+        .analyze(
+            "CREATE PUBLICATION items_pub FOR TABLE public.items;
+             UPDATE public.items SET status = 'done' WHERE id = 1;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        !v.iter().any(|x| x.rule_id == "missing-replica-identity"),
+        "Baseline replica_identity = 'i' (USING INDEX) must not be misclassified as REPLICA IDENTITY NOTHING: {v:#?}"
     );
 }

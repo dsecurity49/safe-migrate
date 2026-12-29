@@ -734,3 +734,31 @@ fn alter_extension_set_schema_skips_newly_created_extension() {
         "moving a newly created extension must not trigger backwards-incompatible-rename: {violations:#?}"
     );
 }
+
+#[test]
+fn force_rls_on_already_enabled_nonempty_baseline_fires_tier1() {
+    let mut cache = synced_cache();
+    let mut rel = make_relation(
+        "tenants",
+        "postgres",
+        RelationKind::Table,
+        &[("id", "bigint", false)],
+        5_000,
+    );
+    rel.row_security = Some(true);
+    cache.insert_baseline(ObjectId::new("public", "tenants"), rel);
+
+    let engine = SafeMigrateEngine::new(Config::default());
+    let mut state = AnalysisState::new(cache);
+    let v = engine
+        .analyze(
+            "ALTER TABLE public.tenants FORCE ROW LEVEL SECURITY;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        v.iter()
+            .any(|x| x.rule_id == "rls-default-deny" && x.tier == ViolationTier::Tier1),
+        "FORCE ROW LEVEL SECURITY on a non-empty baseline table with RLS already enabled and no permissive policies must fire Tier1: {v:#?}"
+    );
+}

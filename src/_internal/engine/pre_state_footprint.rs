@@ -167,8 +167,11 @@ pub(crate) fn for_mutation(
                         add_relation_ri_footprint(state, &child, &mut reads);
                     }
                 }
-                AlterTableActionMutation::SetType { .. }
-                | AlterTableActionMutation::RenameColumn { .. } => {
+                AlterTableActionMutation::SetType { .. } => {
+                    reads.publication_rel_columns.require_all();
+                    add_relation_ri_footprint(state, &alter.id, &mut reads);
+                }
+                AlterTableActionMutation::RenameColumn { .. } => {
                     reads.publication_rel_columns.require_all();
                 }
                 AlterTableActionMutation::AlterConstraint {
@@ -249,7 +252,7 @@ pub(crate) fn for_mutation(
         Mutation::DropTable(drop) => {
             reads.publications.require_all();
             for id in &drop.ids {
-                reads.relations.insert(id.clone());
+                add_relation_ri_footprint(state, id, &mut reads);
             }
             if let Some(closure) = cascade {
                 reads.baseline_foreign_keys =

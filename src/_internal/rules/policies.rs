@@ -119,7 +119,9 @@ impl RlsDefaultDenyRule {
                 return None;
             }
             let is_nonempty_baseline = rel.generation == 0 && rel.estimated_rows.unwrap_or(1) > 0;
-            let tier = if !forced && is_nonempty_baseline {
+            // FORCE ROW LEVEL SECURITY only takes effect once ENABLE ROW LEVEL SECURITY is active.
+            let rls_active = !forced || rel.row_security == Some(true);
+            let tier = if rls_active && is_nonempty_baseline {
                 ViolationTier::Tier1
             } else {
                 ViolationTier::Tier2

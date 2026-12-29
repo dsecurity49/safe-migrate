@@ -814,3 +814,122 @@ fn insert_select_distinct_with_limit_is_evaluated_and_3col_skip_scan_works() {
         "PG 18+ 3-column btree with low-cardinality leading column must support skip scan on 2nd column: {v:#?}"
     );
 }
+
+#[test]
+fn not_in_with_null_evaluates_to_zero_selectivity() {
+    let engine = SafeMigrateEngine::new(Config::default());
+    let mut cache = synced_cache();
+    let mut rel = RelationState::new(
+        object_id("public", "orders"),
+        object_id("public", "postgres"),
+        0,
+        Some(500_000),
+        RelationKind::Table,
+        Persistence::Permanent,
+        0,
+    );
+    rel.columns.push(Column::migration_created(
+        "status".into(),
+        Some("text".into()),
+        true,
+        None,
+    ));
+    rel.column_stats.insert(
+        "status".into(),
+        ColumnStatsCache {
+            null_frac: Some(0.0),
+            n_distinct: Some(5.0),
+            most_common_vals: vec!["open".into(), "closed".into()],
+            most_common_freqs: vec![0.5, 0.5],
+            ..Default::default()
+        },
+    );
+    cache.insert_baseline(object_id("public", "orders"), rel);
+
+    let mut state = AnalysisState::new(cache);
+    let v = engine
+        .analyze(
+            "UPDATE public.orders SET status = 'archived' WHERE status NOT IN ('open', NULL);
+             UPDATE public.orders SET status = 'archived' WHERE NOT (status IN ('open', NULL));",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        !v.iter().any(|x| x.rule_id == "unbounded-dml"),
+        "NOT IN (..., NULL) and NOT (col IN (..., NULL)) match 0 rows in SQL 3VL and must not fire unbounded-dml: {v:#?}"
+    );
+}
+
+#[test]
+fn partitioned_leaf_selectivity_divides_by_covered_rows() {
+    let engine = SafeMigrateEngine::new(Config::default());
+    let mut cache = synced_cache();
+
+    let mut parent = RelationState::new(
+        object_id("public", "logs"),
+        object_id("public", "postgres"),
+        0,
+        Some(1_000_000),
+        RelationKind::Table,
+        Persistence::Permanent,
+        0,
+    );
+    parent.partition_type = Some("RANGE".into());
+    parent.columns.push(Column::migration_created(
+        "level".into(),
+        Some("text".into()),
+        false,
+        None,
+    ));
+    cache.insert_baseline(object_id("public", "logs"), parent);
+
+    let mut leaf = RelationState::new(
+        object_id("public", "logs_2025"),
+        object_id("public", "postgres"),
+        0,
+        Some(200_000),
+        RelationKind::Table,
+        Persistence::Permanent,
+        0,
+    );
+    leaf.columns.push(Column::migration_created(
+        "level".into(),
+        Some("text".into()),
+        false,
+        None,
+    ));
+    leaf.column_stats.insert(
+        "level".into(),
+        ColumnStatsCache {
+            null_frac: Some(0.0),
+            n_distinct: Some(2.0),
+            most_common_vals: vec!["info".into(), "error".into()],
+            most_common_freqs: vec![0.9, 0.1],
+            ..Default::default()
+        },
+    );
+    cache.insert_baseline(object_id("public", "logs_2025"), leaf);
+
+    let mut state = AnalysisState::new(cache);
+    state
+        .local
+        .graph
+        .add_edge(safe_migrate::_internal::analysis::graph::DependencyEdge {
+            dependent: object_id("public", "logs_2025"),
+            referenced: object_id("public", "logs"),
+            kind: safe_migrate::_internal::analysis::graph::DependencyKind::PartitionOf,
+        });
+
+    let v = engine
+        .analyze("DELETE FROM public.logs WHERE level = 'info';", &mut state)
+        .unwrap();
+    let dml = v
+        .iter()
+        .find(|x| x.rule_id == "unbounded-dml")
+        .expect("Partitioned DELETE matching 90% of covered leaf rows must trigger unbounded-dml");
+    assert!(
+        dml.reason.contains("900000"),
+        "Expected ~900000 estimated rows (0.90 * 1,000,000) using covered_rows denominator, got: {}",
+        dml.reason
+    );
+}

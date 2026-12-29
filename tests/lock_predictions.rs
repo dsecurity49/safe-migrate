@@ -832,3 +832,19 @@ fn validate_constraint_after_share_lock_reports_share_not_access_exclusive() {
         "VALIDATE CONSTRAINT after SHARE lock must not over-report ACCESS EXCLUSIVE: {reasons:?}"
     );
 }
+
+#[test]
+fn alter_index_rename_does_not_predict_access_exclusive() {
+    let setup = "
+        CREATE TABLE orders (id bigint PRIMARY KEY);
+        CREATE INDEX idx_orders_id ON orders (id);
+    ";
+    let reasons = lock_reasons(
+        setup,
+        "ALTER INDEX idx_orders_id RENAME TO idx_orders_id_v2;",
+    );
+    assert!(
+        !reasons.iter().any(|r| r.contains("ACCESS EXCLUSIVE")),
+        "ALTER INDEX RENAME acquires SHARE UPDATE EXCLUSIVE, not ACCESS EXCLUSIVE: {reasons:?}"
+    );
+}

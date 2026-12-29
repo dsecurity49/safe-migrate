@@ -844,6 +844,7 @@ impl SafeMigrateEngine {
                 conditional_group_start: bool,
                 conditional_group_end: bool,
                 is_exception_handler: bool,
+                covered_by_exception_handler: bool,
                 is_synthetic_outer_commit: bool,
                 inner_stmt_start: bool,
                 is_inner_tx_commit: bool,
@@ -858,6 +859,7 @@ impl SafeMigrateEngine {
                         conditional_group_start: false,
                         conditional_group_end: false,
                         is_exception_handler: false,
+                        covered_by_exception_handler: false,
                         is_synthetic_outer_commit: false,
                         inner_stmt_start: false,
                         is_inner_tx_commit: false,
@@ -906,7 +908,6 @@ impl SafeMigrateEngine {
             };
 
             let mut embedded_schema_ctx: Option<(String, Option<(String, bool)>)> = None;
-            let mut do_block_has_exception_handler = false;
             let mut do_mutation_meta: Vec<DoMutationMeta> = Vec::new();
             let mut mutations = if let Some(reason) = syntax_version_conflict {
                 vec![Mutation::Opaque(
@@ -985,7 +986,6 @@ impl SafeMigrateEngine {
                 {
                     let is_benign_only_do =
                         !extracted.has_opaque_plpgsql && extracted.items.is_empty();
-                    do_block_has_exception_handler = extracted.has_exception_handler;
                     let mut inner_mutations: Vec<(Mutation, DoMutationMeta)> = Vec::new();
                     let mut preview_state = state.clone();
                     if !preview_state.in_transaction() {
@@ -1141,6 +1141,7 @@ impl SafeMigrateEngine {
                                     conditional_group_start: is_cond && idx == 0,
                                     conditional_group_end: is_cond && idx + 1 == len,
                                     is_exception_handler: item.is_exception_handler,
+                                    covered_by_exception_handler: item.covered_by_exception_handler,
                                     is_synthetic_outer_commit: false,
                                     inner_stmt_start: idx == 0,
                                     is_inner_tx_commit: is_inner_commit,
@@ -1258,6 +1259,9 @@ impl SafeMigrateEngine {
                 let meta_is_exception_handler = do_mutation_meta
                     .get(mutation_idx)
                     .is_some_and(|m| m.is_exception_handler);
+                let meta_covered_by_exception_handler = do_mutation_meta
+                    .get(mutation_idx)
+                    .is_some_and(|m| m.covered_by_exception_handler);
                 let meta_is_synthetic_outer_commit = do_mutation_meta
                     .get(mutation_idx)
                     .is_some_and(|m| m.is_synthetic_outer_commit);
@@ -1391,7 +1395,7 @@ impl SafeMigrateEngine {
                         )]);
                     }
                     state.local.current_statement_seq = prev_statement_seq;
-                    if do_block_has_exception_handler {
+                    if meta_covered_by_exception_handler {
                         state.local.transaction_aborted = false;
                     } else if transaction_aborted && state.in_transaction() {
                         state.mark_transaction_aborted();
@@ -1404,7 +1408,7 @@ impl SafeMigrateEngine {
                             None,
                         );
                     }
-                    if !do_block_has_exception_handler {
+                    if !meta_covered_by_exception_handler {
                         statement_violations.clear();
                         statement_warned_keys.clear();
                     }
@@ -1556,7 +1560,7 @@ impl SafeMigrateEngine {
                     // it for every unrelated statement would taint an
                     // otherwise exact chain (for example, DROP DATABASE does
                     // not need relation statistics).
-                    if !violations.is_empty() {
+                    if !violations.is_empty() || coverage_gap.is_some() {
                         for capability in rule.required_capabilities() {
                             if !capability.available_for(state, &mutation, &pre_state) {
                                 let code = if state.baseline_is_available() {
@@ -1647,7 +1651,7 @@ impl SafeMigrateEngine {
                 }
 
                 if statement_failed {
-                    if do_block_has_exception_handler && !meta_is_exception_handler {
+                    if meta_covered_by_exception_handler && !meta_is_exception_handler {
                         // A caught error in a DO block transfers control to the EXCEPTION
                         // handler rather than terminating evaluation before handler statements.
                         skip_until_exception_handler = true;

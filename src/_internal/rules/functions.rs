@@ -92,15 +92,41 @@ impl Rule for FunctionVolatilityRule {
         {
             let ov = old_func.volatility.clone();
             if ov != nv {
+                use crate::_internal::model::function::Volatility;
+                let has_dependents = context
+                    .state()
+                    .local
+                    .graph
+                    .edges()
+                    .iter()
+                    .any(|e| e.referenced == *target_id);
+                let (tier, detail) = match (&ov, &nv) {
+                    (Volatility::Volatile | Volatility::Stable, Volatility::Immutable) => (
+                        ViolationTier::Tier1,
+                        "tightening to IMMUTABLE risks silently wrong cached/indexed results if the body is not truly immutable",
+                    ),
+                    (Volatility::Immutable, Volatility::Stable | Volatility::Volatile)
+                        if has_dependents =>
+                    {
+                        (
+                            ViolationTier::Tier1,
+                            "loosening from IMMUTABLE breaks existing index, generated-column, or view invariants",
+                        )
+                    }
+                    _ => (
+                        ViolationTier::Tier2,
+                        "changing volatility alters planner caching and optimization assumptions",
+                    ),
+                };
                 violations.push(Violation {
                     source_range: None,
                     rule_id: self.id(),
                     object_kind: ObjectKind::Function,
                     object_name: target_id.to_string(),
-                    tier: self.default_tier(),
+                    tier,
                     reason: format!(
-                        "Function {} volatility changed from {:?} to {:?}",
-                        target_id, ov, nv
+                        "Function {} volatility changed from {:?} to {:?} ({})",
+                        target_id, ov, nv, detail
                     ),
                     recipe: self.recipe(),
                     dedup_key: None,

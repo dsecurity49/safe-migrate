@@ -344,10 +344,15 @@ impl Rule for BlockingConstraintRule {
                         .compound_alter_access_exclusive_targets
                         .contains(t)
                         || (context.state().in_transaction()
-                            && crate::_internal::rules::dml::DmlAfterAccessExclusiveLockRule::transaction_has_prior_activity_on(
-                                context.state(),
-                                t,
-                                false,
+                            && matches!(
+                                crate::_internal::rules::dml::DmlAfterAccessExclusiveLockRule::strongest_prior_lock_on(
+                                    context.state(),
+                                    t,
+                                ),
+                                Some(
+                                    crate::_internal::analysis::facts::LockModeFact::AccessExclusive
+                                        | crate::_internal::analysis::facts::LockModeFact::Share
+                                )
                             ))
                 });
                 !escalated
@@ -1243,33 +1248,33 @@ fn pk_using_index_columns(
     table_id: &crate::_internal::ast::identifiers::ObjectId,
     idx_id: &crate::_internal::ast::identifiers::ObjectId,
 ) -> Vec<String> {
+    let extract = |edge: &crate::_internal::analysis::graph::DependencyEdge| {
+        if edge.dependent != *idx_id || edge.referenced != *table_id {
+            return None;
+        }
+        match &edge.kind {
+            crate::_internal::analysis::graph::DependencyKind::IndexOnRelation {
+                definition,
+                ..
+            } => Some(
+                definition
+                    .keys
+                    .iter()
+                    .filter_map(|k| match &k.kind {
+                        crate::_internal::model::index::IndexKeyKind::Column(c) => Some(c.clone()),
+                        _ => None,
+                    })
+                    .collect(),
+            ),
+            _ => None,
+        }
+    };
     context
         .pre_state()
         .indexes
         .iter()
-        .find_map(|edge| {
-            if edge.dependent != *idx_id || edge.referenced != *table_id {
-                return None;
-            }
-            match &edge.kind {
-                crate::_internal::analysis::graph::DependencyKind::IndexOnRelation {
-                    definition,
-                    ..
-                } => Some(
-                    definition
-                        .keys
-                        .iter()
-                        .filter_map(|k| match &k.kind {
-                            crate::_internal::model::index::IndexKeyKind::Column(c) => {
-                                Some(c.clone())
-                            }
-                            _ => None,
-                        })
-                        .collect(),
-                ),
-                _ => None,
-            }
-        })
+        .find_map(extract)
+        .or_else(|| context.state().local.graph.edges().iter().find_map(extract))
         .unwrap_or_default()
 }
 

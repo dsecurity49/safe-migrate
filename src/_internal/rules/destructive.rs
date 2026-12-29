@@ -1079,7 +1079,13 @@ impl Rule for ReversibilityRule {
                             match &pub_state.scope {
                                 crate::_internal::analysis::facts::PublicationScope::AllTables {
                                     except,
-                                } => !except.iter().any(|name| name == &a.id.name),
+                                } => !except.iter().any(|entry| {
+                                    crate::_internal::rules::replication::except_entry_matches_table(
+                                        entry,
+                                        &a.id,
+                                        state.creation_schema().unwrap_or("public"),
+                                    )
+                                }),
                                 crate::_internal::analysis::facts::PublicationScope::Explicit(
                                     objs,
                                 ) => objs.iter().any(|obj| match obj {
@@ -1211,7 +1217,9 @@ impl Rule for ReversibilityRule {
                             && rel.generation == 0
                             && !rel.migration_added_columns.contains(column)
                             && rel.get_column(column).is_some_and(|c| {
-                                !c.is_nullable && c.generated != Some(true)
+                                !c.is_nullable
+                                    && c.generated != Some(true)
+                                    && (c.default.is_some() || c.default_expr_text.is_some())
                             })
                         {
                             violations.push(Violation {

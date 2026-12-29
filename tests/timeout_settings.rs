@@ -978,3 +978,40 @@ $$;";
         "SET LOCAL timeouts inside DO block must satisfy inner CREATE TABLE ... PARTITION OF without outer duplicate check: {do_outcome:#?}"
     );
 }
+
+#[test]
+fn require_transaction_timeout_skips_when_pg_version_is_unknown() {
+    use safe_migrate::_internal::ast::identifiers::ObjectId;
+    use safe_migrate::_internal::model::relation::{Persistence, RelationKind, RelationState};
+    let mut cache = crate::common::synced_cache();
+    cache.pg_version_num = None;
+    cache.insert_baseline(
+        ObjectId::new("public", "orders"),
+        RelationState::new(
+            ObjectId::new("public", "orders"),
+            ObjectId::new("public", "postgres"),
+            0,
+            Some(100_000),
+            RelationKind::Table,
+            Persistence::Permanent,
+            0,
+        ),
+    );
+    let mut cfg = Config::default();
+    cfg.rules.insert(
+        "require-transaction-timeout".to_string(),
+        RuleConfig::new().disabled(false),
+    );
+    let engine = SafeMigrateEngine::new(cfg);
+    let mut state = AnalysisState::new(cache);
+    let v = engine
+        .analyze(
+            "SET lock_timeout = '2s'; SET statement_timeout = '30s'; ALTER TABLE public.orders ADD COLUMN note text;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        !v.iter().any(|x| x.rule_id == "require-transaction-timeout"),
+        "require-transaction-timeout must not fire when PG version is unknown (e.g. --no-cache): {v:#?}"
+    );
+}

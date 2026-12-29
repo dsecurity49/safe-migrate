@@ -565,3 +565,119 @@ fn opt_in_index_and_fk_rules_fire_only_when_enabled() {
     );
     assert!(v_fk_defer.iter().any(|v| v.rule_id == "ban-deferrable-fk"));
 }
+
+#[test]
+fn partitioned_drop_index_recipe_avoids_concurrently_and_btree_gist_skips_arrays() {
+    use safe_migrate::_internal::db::cache::IndexCache;
+    let mut cache = baseline_schema(180_000);
+    let mut part = RelationState::new(
+        ObjectId::new("public", "events"),
+        ObjectId::new("public", "postgres"),
+        0,
+        Some(500_000),
+        RelationKind::Table,
+        Persistence::Permanent,
+        0,
+    );
+    part.partition_type = Some("RANGE".into());
+    part.columns.push(Column::migration_created(
+        "id".into(),
+        Some("bigint".into()),
+        false,
+        None,
+    ));
+    cache.insert_baseline(ObjectId::new("public", "events"), part);
+    cache.indexes.push(IndexCache {
+        index_id: ObjectId::new("public", "idx_events_id"),
+        table_id: ObjectId::new("public", "events"),
+        definition: safe_migrate::_internal::model::index::IndexDefinition {
+            method: Some("btree".into()),
+            keys: vec![safe_migrate::_internal::model::index::IndexKey::column(
+                "id",
+            )],
+            included: vec![],
+            expression_keys: 0,
+            unique: false,
+            nulls_not_distinct: Some(false),
+            predicate: safe_migrate::_internal::model::index::IndexPredicate::None,
+            unestablished: false,
+            valid: true,
+            ready: true,
+            live: true,
+        },
+        dependency_columns: vec!["id".into()],
+        dependency_columns_known: true,
+        is_immediate: true,
+    });
+
+    let v_drop = analyze(
+        "SET lock_timeout = '2s'; SET statement_timeout = '30s'; DROP INDEX public.idx_events_id;",
+        cache,
+        Config::default(),
+    );
+    let drop_viol = v_drop
+        .iter()
+        .find(|v| v.rule_id == "require-concurrent-drop-index")
+        .expect("DROP INDEX on partitioned table should still emit concurrent-index");
+    assert!(
+        drop_viol
+            .recipe
+            .contains("does not support DROP INDEX CONCURRENTLY on partitioned tables"),
+        "Partitioned DROP INDEX recipe must not recommend invalid DROP INDEX CONCURRENTLY: {drop_viol:#?}"
+    );
+
+    // Array columns use native GiST array ops, not btree_gist.
+    let mut arr_cache = baseline_schema(180_000);
+    if let Some(orders) = arr_cache
+        .relations
+        .get_mut(&ObjectId::new("public", "orders"))
+    {
+        orders.columns.push(Column::migration_created(
+            "tags".into(),
+            Some("text[]".into()),
+            true,
+            None,
+        ));
+    }
+    let v_arr = analyze(
+        "SET lock_timeout = '2s'; SET statement_timeout = '30s'; ALTER TABLE public.orders ADD CONSTRAINT ex_tags EXCLUDE USING gist (tags WITH &&);",
+        arr_cache,
+        enable_rule("require-btree-gist-extension"),
+    );
+    assert!(
+        !v_arr
+            .iter()
+            .any(|v| v.rule_id == "require-btree-gist-extension"),
+        "Array column in EXCLUDE USING gist must not trigger require-btree-gist-extension: {v_arr:#?}"
+    );
+}
+
+#[test]
+fn validate_constraint_after_weak_lock_does_not_escalate_to_tier1() {
+    let mut cache = baseline_schema(180_000);
+    if let Some(orders) = cache.relations.get_mut(&ObjectId::new("public", "orders")) {
+        orders.estimated_rows = Some(500_000);
+    }
+    let engine = safe_migrate::_internal::engine::engine::SafeMigrateEngine::new(Config::default());
+    let mut state = AnalysisState::new(cache);
+    engine
+        .analyze(
+            "SET lock_timeout = '2s'; SET statement_timeout = '30s';
+             ALTER TABLE public.orders ADD CONSTRAINT chk_user CHECK (user_id > 0) NOT VALID;",
+            &mut state,
+        )
+        .unwrap();
+    let v = engine
+        .analyze(
+            "SET lock_timeout = '2s'; SET statement_timeout = '30s';
+             CREATE INDEX CONCURRENTLY idx_orders_user ON public.orders (user_id);
+             ALTER TABLE public.orders VALIDATE CONSTRAINT chk_user;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        !v.iter()
+            .any(|x| x.rule_id == "blocking-constraint" && x.tier == ViolationTier::Tier1),
+        "VALIDATE CONSTRAINT after SHARE UPDATE EXCLUSIVE (CREATE INDEX CONCURRENTLY) must not escalate to Tier1: {v:#?}"
+    );
+}

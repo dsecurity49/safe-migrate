@@ -296,10 +296,10 @@ fn effective_replica_identity_columns(
     rel: &RelationState,
 ) -> Option<BTreeSet<String>> {
     match rel.replica_identity.as_deref() {
-        Some("f") | Some("FULL") => None,
-        Some("n") | Some("NOTHING") | Some("i") | Some("INDEX") | Some("USING INDEX") => {
-            Some(BTreeSet::new())
-        }
+        // Bare `"i"`/`"INDEX"`/`"USING INDEX"` means an index-backed replica identity whose
+        // backing index name is not recorded; treat its columns as unknown rather than NOTHING.
+        Some("f") | Some("FULL") | Some("i") | Some("INDEX") | Some("USING INDEX") => None,
+        Some("n") | Some("NOTHING") => Some(BTreeSet::new()),
         Some(s) if s.starts_with("USING INDEX ") => {
             let idx_name = s.trim_start_matches("USING INDEX ").trim();
             let mut cols = BTreeSet::new();
@@ -1187,6 +1187,7 @@ impl ReplicatedTableBreakingDdlRule {
         col: &str,
     ) -> bool {
         let resolved = state.local.graph.resolve_rename(table_id);
+        let ancestors = partition_ancestors(state, resolved);
         let current_schema = state.creation_schema().unwrap_or("public");
         pubs.iter().any(|p| match &p.scope {
             PublicationScope::AllTables { .. } => true,
@@ -1204,14 +1205,35 @@ impl ReplicatedTableBreakingDdlRule {
                     *include_partitions,
                     publication_publishes_via_partition_root(p),
                     resolved,
-                ) =>
+                ) || ancestors.iter().any(|anc| {
+                    let anc_resolved = state.local.graph.resolve_rename(anc);
+                    (!*only || *include_partitions || publication_publishes_via_partition_root(p))
+                        && table_matches_pub_object(
+                            state,
+                            name,
+                            false,
+                            *include_partitions,
+                            publication_publishes_via_partition_root(p),
+                            anc_resolved,
+                        )
+                }) =>
                 {
                     columns
                         .as_ref()
                         .is_none_or(|cols| cols.iter().any(|c| c == col))
                 }
-                PublicationObjectFact::SchemaTables { schema, .. } => &resolved.schema == schema,
-                PublicationObjectFact::CurrentSchemaShorthand => resolved.schema == current_schema,
+                PublicationObjectFact::SchemaTables { schema, .. } => {
+                    &resolved.schema == schema
+                        || ancestors
+                            .iter()
+                            .any(|anc| &state.local.graph.resolve_rename(anc).schema == schema)
+                }
+                PublicationObjectFact::CurrentSchemaShorthand => {
+                    resolved.schema == current_schema
+                        || ancestors.iter().any(|anc| {
+                            state.local.graph.resolve_rename(anc).schema == current_schema
+                        })
+                }
                 _ => false,
             }),
         })
@@ -1324,9 +1346,9 @@ impl Rule for ReplicatedTableBreakingDdlRule {
                                     .any(|p| publication_publishes_via_partition_root(p));
                             let (tier, reason) = if via_root {
                                 (
-                                    ViolationTier::Tier1,
+                                    ViolationTier::Tier2,
                                     format!(
-                                        "TRUNCATE on leaf partition '{}' replicates as TRUNCATE on the root partitioned table because publication has publish_via_partition_root = true, wiping all partitions on subscribers.",
+                                        "TRUNCATE on leaf partition '{}' is not replicated because publication has publish_via_partition_root = true, causing silent publisher/subscriber data divergence.",
                                         tid
                                     ),
                                 )

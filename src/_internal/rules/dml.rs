@@ -1022,12 +1022,13 @@ fn estimate_predicate_selectivity(
                 let (col, eff_op, val) = extract_range_bound(state, expr, rel)?;
                 return estimate_range_selectivity(state, col, rel, eff_op, &val);
             }
-            if op_up == "IN"
+            if (op_up == "IN" || op_up == "NOT IN")
                 && let Some(col) = extract_column_preserving_casts(left, rel)
             {
                 let rhs = strip_ir_casts(right);
                 let mut sum = 0.0_f64;
                 let mut matched = false;
+                let mut saw_null = false;
                 if let ExprIr::FunctionCall { args, .. } = rhs
                     && !args.is_empty()
                 {
@@ -1036,6 +1037,7 @@ fn estimate_predicate_selectivity(
                         let stripped = strip_ir_casts(arg);
                         if matches!(stripped, ExprIr::Literal(lit) if lit.trim().eq_ignore_ascii_case("NULL"))
                         {
+                            saw_null = true;
                             continue;
                         }
                         let val = extract_literal_text(arg)?;
@@ -1045,13 +1047,24 @@ fn estimate_predicate_selectivity(
                     }
                     matched = true;
                 } else if let Some(val) = extract_literal_text(rhs) {
-                    if !matches!(rhs, ExprIr::Literal(lit) if lit.trim().eq_ignore_ascii_case("NULL"))
+                    if matches!(rhs, ExprIr::Literal(lit) if lit.trim().eq_ignore_ascii_case("NULL"))
                     {
+                        saw_null = true;
+                    } else {
                         sum = estimate_eq_selectivity(state, col, rel, &val, rows)?;
                     }
                     matched = true;
                 }
                 if matched {
+                    if op_up == "NOT IN" {
+                        // In SQL 3-valued logic, `x NOT IN (..., NULL)` never evaluates to TRUE.
+                        if saw_null {
+                            return Some(0.0);
+                        }
+                        let non_null =
+                            estimate_null_test_selectivity(col, rel, true).unwrap_or(1.0);
+                        return Some((non_null - sum.min(non_null)).clamp(0.0, 1.0));
+                    }
                     let non_null = estimate_null_test_selectivity(col, rel, true).unwrap_or(1.0);
                     return Some(sum.min(non_null).clamp(0.0, 1.0));
                 }
@@ -1101,6 +1114,26 @@ fn estimate_predicate_selectivity(
         ExprIr::UnaryOp { op, expr } => {
             let op_up = op.trim().to_ascii_uppercase();
             if op_up == "NOT" {
+                // `NOT (col IN (..., NULL))` never evaluates to TRUE in SQL 3-valued logic.
+                if let ExprIr::BinaryOp {
+                    op: inner_op,
+                    right,
+                    ..
+                } = strip_ir_casts(expr)
+                    && inner_op.trim().eq_ignore_ascii_case("IN")
+                {
+                    let rhs = strip_ir_casts(right);
+                    let rhs_has_null = match rhs {
+                        ExprIr::FunctionCall { args, .. } => args.iter().any(|arg| {
+                            matches!(strip_ir_casts(arg), ExprIr::Literal(lit) if lit.trim().eq_ignore_ascii_case("NULL"))
+                        }),
+                        ExprIr::Literal(lit) => lit.trim().eq_ignore_ascii_case("NULL"),
+                        _ => false,
+                    };
+                    if rhs_has_null {
+                        return Some(0.0);
+                    }
+                }
                 if let Some(col) = extract_column_preserving_casts(expr, rel)
                     && column_is_boolean_type(col)
                 {
@@ -1491,7 +1524,7 @@ impl Rule for UnboundedDmlRule {
                             }
                         }
                         if covered_rows > 0 {
-                            Some((weighted_matched / (rows as f64)).clamp(0.0, 1.0))
+                            Some((weighted_matched / (covered_rows as f64)).clamp(0.0, 1.0))
                         } else {
                             None
                         }
@@ -2073,7 +2106,7 @@ impl Rule for UnindexedDmlScanRule {
                 match rel.column_stats.get(first_col).and_then(|s| s.n_distinct) {
                     Some(nd) if nd < 0.0 => (-f64::from(nd) * (rows as f64)) <= 100.0,
                     Some(nd) if nd > 0.0 => f64::from(nd) <= 100.0,
-                    _ => !definition.unique,
+                    _ => false,
                 }
             });
             if pg_version >= 180_000

@@ -1323,3 +1323,47 @@ fn create_or_replace_function_omitted_volatility_and_restrictive_alter_policy() 
         "ALTER POLICY USING (true) on a RESTRICTIVE policy must not fire permissive-rls-policy: {v:#?}"
     );
 }
+
+#[test]
+fn function_volatility_change_tiers_by_direction_and_dependents() {
+    let engine = SafeMigrateEngine::new(Config::default());
+    let cache = synced_cache();
+    let mut state = AnalysisState::new(cache);
+    engine
+        .analyze(
+            "CREATE FUNCTION public.tighten_fn(integer) RETURNS integer LANGUAGE sql VOLATILE AS $$ SELECT $1 + 1; $$;
+             CREATE FUNCTION public.loosen_unused_fn(integer) RETURNS integer LANGUAGE sql IMMUTABLE AS $$ SELECT $1 + 1; $$;
+             CREATE FUNCTION public.loosen_used_fn(integer) RETURNS integer LANGUAGE sql IMMUTABLE AS $$ SELECT $1 + 1; $$;
+             CREATE VIEW public.v_uses_fn AS SELECT public.loosen_used_fn(1) AS val;",
+            &mut state,
+        )
+        .unwrap();
+
+    let v = engine
+        .analyze(
+            "CREATE OR REPLACE FUNCTION public.tighten_fn(integer) RETURNS integer LANGUAGE sql IMMUTABLE AS $$ SELECT $1 + 1; $$;
+             CREATE OR REPLACE FUNCTION public.loosen_unused_fn(integer) RETURNS integer LANGUAGE sql VOLATILE AS $$ SELECT $1 + 1; $$;
+             CREATE OR REPLACE FUNCTION public.loosen_used_fn(integer) RETURNS integer LANGUAGE sql VOLATILE AS $$ SELECT $1 + 1; $$;",
+            &mut state,
+        )
+        .unwrap();
+
+    assert!(
+        v.iter().any(|x| x.rule_id == "function-volatility-change"
+            && x.object_name.contains("tighten_fn")
+            && x.tier == ViolationTier::Tier1),
+        "Tightening VOLATILE -> IMMUTABLE must be Tier1: {v:#?}"
+    );
+    assert!(
+        v.iter().any(|x| x.rule_id == "function-volatility-change"
+            && x.object_name.contains("loosen_unused_fn")
+            && x.tier == ViolationTier::Tier2),
+        "Loosening IMMUTABLE -> VOLATILE without dependents must be Tier2: {v:#?}"
+    );
+    assert!(
+        v.iter().any(|x| x.rule_id == "function-volatility-change"
+            && x.object_name.contains("loosen_used_fn")
+            && x.tier == ViolationTier::Tier1),
+        "Loosening IMMUTABLE -> VOLATILE with dependents must be Tier1: {v:#?}"
+    );
+}

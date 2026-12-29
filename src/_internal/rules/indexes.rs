@@ -259,6 +259,11 @@ impl Rule for ConcurrentIndexRule {
                             };
 
                             let reason = format!("Synchronous index drop for {} on {}", id, rel.id);
+                            let recipe = if rel.partition_type.is_some() {
+                                "PostgreSQL does not support DROP INDEX CONCURRENTLY on partitioned tables; drop or detach leaf partition indexes individually during a low-traffic window with lock_timeout set."
+                            } else {
+                                self.recipe()
+                            };
 
                             violations.push(Violation {
                                 source_range: None,
@@ -268,7 +273,7 @@ impl Rule for ConcurrentIndexRule {
                                 object_name: id.to_string(),
                                 tier,
                                 reason,
-                                recipe: self.recipe(),
+                                recipe,
                                 dedup_key: None,
                                 sql: None,
                             });
@@ -497,6 +502,10 @@ fn is_wide_btree_type(raw: &str) -> bool {
 }
 
 fn is_scalar_btree_gist_type(raw: &str) -> bool {
+    let trimmed = raw.trim().to_ascii_lowercase();
+    if trimmed.ends_with("[]") || trimmed.ends_with(" array") {
+        return false;
+    }
     let base = normalize_base_type_name(raw);
     matches!(
         base.as_str(),

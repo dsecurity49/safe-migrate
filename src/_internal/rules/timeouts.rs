@@ -288,11 +288,11 @@ impl Rule for RequireTransactionTimeoutRule {
         {
             return Vec::new();
         }
-        if context
+        if !context
             .state()
             .pg_version()
             .num()
-            .is_some_and(|v| v < 170_000)
+            .is_some_and(|v| v >= 170_000)
         {
             return Vec::new();
         }
