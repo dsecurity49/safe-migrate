@@ -212,24 +212,36 @@ impl Reporter {
     // optional `missing_schemas` list.
     pub(crate) const JSON_SCHEMA_VERSION: u32 = 3;
 
-    pub(crate) fn json_report(
-        violations: &[Violation],
+    fn build_json_report<'a, I, E, N>(
+        violations: I,
+        violations_value: serde_json::Value,
         confidence: &Confidence,
+        evidence: &E,
         not_evaluated: &[crate::_internal::report::violations::NotEvaluated],
-    ) -> serde_json::Value {
-        let verdict = compute_verdict_with(violations, not_evaluated);
-        let tier1 = violations
-            .iter()
-            .filter(|violation| violation.tier == ViolationTier::Tier1)
-            .count();
-        let tier2 = violations
-            .iter()
-            .filter(|violation| violation.tier == ViolationTier::Tier2)
-            .count();
-        let tier3 = violations
-            .iter()
-            .filter(|violation| violation.tier == ViolationTier::Tier3)
-            .count();
+        not_evaluated_value: &N,
+    ) -> serde_json::Value
+    where
+        I: Iterator<Item = &'a Violation> + Clone,
+        E: serde::Serialize + ?Sized,
+        N: serde::Serialize + ?Sized,
+    {
+        let verdict = compute_verdict_with_iter(violations.clone(), not_evaluated);
+        let (mut total, mut tier1, mut tier2, mut tier3) = (0usize, 0usize, 0usize, 0usize);
+        for violation in violations.clone() {
+            total += 1;
+            match violation.tier {
+                ViolationTier::Tier1 => tier1 += 1,
+                ViolationTier::Tier2 => tier2 += 1,
+                ViolationTier::Tier3 => tier3 += 1,
+            }
+        }
+        // A check that did not run still needs its title, or a consumer cannot
+        // label the entry it is told about.
+        let rules = rules_catalogue(
+            violations
+                .map(|violation| violation.rule_id)
+                .chain(not_evaluated.iter().map(|entry| entry.rule_id)),
+        );
         serde_json::json!({
             "schema_version": Self::JSON_SCHEMA_VERSION,
             "confidence": match confidence {
@@ -238,49 +250,20 @@ impl Reporter {
             },
             "verdict": verdict.label(),
             "summary": {
-                "total": violations.len(),
+                "total": total,
                 "tier1": tier1,
                 "tier2": tier2,
                 "tier3": tier3,
             },
-            "evidence": [],
-            "rules": rules_catalogue(
-                violations
-                    .iter()
-                    .map(|violation| violation.rule_id)
-                    .chain(not_evaluated.iter().map(|entry| entry.rule_id)),
-            ),
-            "violations": violations,
-            "not_evaluated": not_evaluated,
+            "evidence": evidence,
+            "rules": rules,
+            "violations": violations_value,
+            "not_evaluated": not_evaluated_value,
         })
     }
 
-    /// Serialize a complete immutable analysis outcome. Schema v2 adds stable
-    /// evidence alongside the existing finding contract.
-    pub(crate) fn json_outcome_with_locations(
-        outcome: &AnalysisOutcome<ReportFinding>,
-        not_evaluated: &[crate::_internal::report::violations::NotEvaluated],
-    ) -> serde_json::Value {
-        let mut report =
-            Self::json_report_with_locations(&outcome.findings, &outcome.confidence, not_evaluated);
-        report["evidence"] = serde_json::to_value(&outcome.evidence)
-            .expect("analysis evidence is always serializable");
-        report
-    }
-
-    /// Additive JSON rendering that includes file/line locations when analysis
-    /// was invoked with source-aware reporting.
-    pub(crate) fn json_report_with_locations(
-        findings: &[ReportFinding],
-        confidence: &Confidence,
-        not_evaluated: &[crate::_internal::report::violations::NotEvaluated],
-    ) -> serde_json::Value {
-        let violations: Vec<_> = findings
-            .iter()
-            .map(|finding| finding.violation.clone())
-            .collect();
-        let mut report = Self::json_report(&violations, confidence, not_evaluated);
-        report["violations"] = serde_json::Value::Array(
+    fn serialize_report_findings(findings: &[ReportFinding]) -> serde_json::Value {
+        serde_json::Value::Array(
             findings
                 .iter()
                 .map(|finding| {
@@ -293,16 +276,70 @@ impl Reporter {
                     })
                 })
                 .collect(),
-        );
-        // A check that did not run still needs its title, or a consumer cannot
-        // label the entry it is told about.
-        report["rules"] = rules_catalogue(
-            findings
-                .iter()
-                .map(|finding| finding.violation.rule_id)
-                .chain(not_evaluated.iter().map(|entry| entry.rule_id)),
-        );
-        report
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn json_report(
+        violations: &[Violation],
+        confidence: &Confidence,
+        not_evaluated: &[crate::_internal::report::violations::NotEvaluated],
+    ) -> serde_json::Value {
+        let violations_value =
+            serde_json::to_value(violations).expect("violations are always serializable");
+        Self::build_json_report(
+            violations.iter(),
+            violations_value,
+            confidence,
+            &[] as &[()],
+            not_evaluated,
+            not_evaluated,
+        )
+    }
+
+    /// Serialize a complete immutable analysis outcome with a caller-supplied
+    /// `not_evaluated` wire payload, building the JSON object in a single pass.
+    pub(crate) fn json_outcome_with_locations_and_not_evaluated<N: serde::Serialize + ?Sized>(
+        outcome: &AnalysisOutcome<ReportFinding>,
+        not_evaluated: &[crate::_internal::report::violations::NotEvaluated],
+        not_evaluated_value: &N,
+    ) -> serde_json::Value {
+        Self::build_json_report(
+            outcome.findings.iter().map(|finding| &finding.violation),
+            Self::serialize_report_findings(&outcome.findings),
+            &outcome.confidence,
+            &outcome.evidence,
+            not_evaluated,
+            not_evaluated_value,
+        )
+    }
+
+    /// Serialize a complete immutable analysis outcome. Schema v2 adds stable
+    /// evidence alongside the existing finding contract.
+    #[cfg(test)]
+    pub(crate) fn json_outcome_with_locations(
+        outcome: &AnalysisOutcome<ReportFinding>,
+        not_evaluated: &[crate::_internal::report::violations::NotEvaluated],
+    ) -> serde_json::Value {
+        Self::json_outcome_with_locations_and_not_evaluated(outcome, not_evaluated, not_evaluated)
+    }
+
+    /// Additive JSON rendering that includes file/line locations when analysis
+    /// was invoked with source-aware reporting.
+    #[cfg(test)]
+    pub(crate) fn json_report_with_locations(
+        findings: &[ReportFinding],
+        confidence: &Confidence,
+        not_evaluated: &[crate::_internal::report::violations::NotEvaluated],
+    ) -> serde_json::Value {
+        Self::build_json_report(
+            findings.iter().map(|finding| &finding.violation),
+            Self::serialize_report_findings(findings),
+            confidence,
+            &[] as &[()],
+            not_evaluated,
+            not_evaluated,
+        )
     }
 
     /// Deterministic Markdown rendering for pull-request artifacts. It uses
@@ -900,4 +937,66 @@ fn terminal_text(value: &str, preserve_layout: bool) -> String {
         }
     }
     output
+}
+
+#[cfg(test)]
+mod single_pass_json_tests {
+    use super::*;
+    use crate::_internal::analysis::evidence::{EvidenceCode, EvidenceRecord, EvidenceScope};
+    use crate::_internal::report::violations::{NotEvaluated, ObjectKind, SourceLocation};
+    use crate::api::Certainty;
+
+    #[test]
+    fn json_outcome_with_locations_single_pass_preserves_contract_fields() {
+        let violation = Violation {
+            source_range: None,
+            rule_id: "require-lock-timeout",
+            object_kind: ObjectKind::Table,
+            object_name: "public.users".to_string(),
+            tier: ViolationTier::Tier2,
+            reason: "Missing lock_timeout".to_string(),
+            recipe: "SET lock_timeout = '2s';",
+            dedup_key: None,
+            sql: Some("ALTER TABLE users ADD COLUMN bio text;".to_string()),
+        };
+        let finding = ReportFinding {
+            violation,
+            certainty: Certainty::Exact,
+            location: Some(SourceLocation {
+                file: "001_add_bio.sql".to_string(),
+                line: 1,
+                column: 1,
+            }),
+            statement_index: Some(0),
+        };
+        let evidence = vec![EvidenceRecord::new(
+            EvidenceCode::BaselineUnavailable,
+            EvidenceScope::Chain,
+        )];
+        let outcome = AnalysisOutcome::new(vec![finding], Confidence::Exact, evidence);
+        let not_evaluated = vec![NotEvaluated {
+            rule_id: "require-concurrent-index",
+            tier: ViolationTier::Tier1,
+            cause: EvidenceCode::BaselineUnavailable,
+            sql: None,
+            recipe: "Run safe-migrate sync".to_string(),
+            missing_schemas: Vec::new(),
+        }];
+
+        let report = Reporter::json_outcome_with_locations(&outcome, &not_evaluated);
+        assert_eq!(report["schema_version"], Reporter::JSON_SCHEMA_VERSION);
+        assert_eq!(report["confidence"], "Exact");
+        assert_eq!(report["verdict"], "CAUTIOUS");
+        assert_eq!(report["summary"]["total"], 1);
+        assert_eq!(report["summary"]["tier2"], 1);
+        assert_eq!(report["evidence"].as_array().map(Vec::len), Some(1));
+        assert_eq!(report["violations"].as_array().map(Vec::len), Some(1));
+        assert_eq!(
+            report["violations"][0]["location"]["file"],
+            "001_add_bio.sql"
+        );
+        assert!(report["rules"]["require-lock-timeout"].is_string());
+        assert!(report["rules"]["require-concurrent-index"].is_string());
+        assert_eq!(report["not_evaluated"].as_array().map(Vec::len), Some(1));
+    }
 }

@@ -44,7 +44,7 @@ impl AnalysisState {
             match change {
                 StateChange::SchemaSnapshot { name, previous } => match previous {
                     Some(overlay) => {
-                        self.local.schemas.insert(name, overlay);
+                        self.local.schemas.insert(name, *overlay);
                     }
                     None => {
                         self.local.schemas.remove(&name);
@@ -117,14 +117,14 @@ impl AnalysisState {
                 }
                 StateChange::TypeSnapshot { id, previous } => {
                     if let Some(prev) = previous {
-                        self.local.types.insert(id, prev);
+                        self.local.types.insert(id, *prev);
                     } else {
                         self.local.types.remove(&id);
                     }
                 }
                 StateChange::SequenceSnapshot { id, previous } => {
                     if let Some(prev) = previous {
-                        self.local.sequences.insert(id, prev);
+                        self.local.sequences.insert(id, *prev);
                     } else {
                         self.local.sequences.remove(&id);
                     }
@@ -151,14 +151,14 @@ impl AnalysisState {
                 }
                 StateChange::ExtensionSnapshot { name, previous } => {
                     if let Some(prev) = previous {
-                        self.local.extensions.insert(name, prev);
+                        self.local.extensions.insert(name, *prev);
                     } else {
                         self.local.extensions.remove(&name);
                     }
                 }
                 StateChange::FunctionSnapshot { id, previous } => {
                     if let Some(prev) = previous {
-                        self.local.functions.insert(id, prev);
+                        self.local.functions.insert(id, *prev);
                     } else {
                         self.local.functions.remove(&id);
                     }
@@ -168,7 +168,7 @@ impl AnalysisState {
                 }
                 StateChange::PublicationSnapshot { id, previous } => {
                     if let Some(prev) = previous {
-                        self.local.publications.insert(id.name, prev);
+                        self.local.publications.insert(id.name, *prev);
                     } else {
                         self.local.publications.remove(&id.name);
                     }
@@ -179,7 +179,7 @@ impl AnalysisState {
                     previous_baseline_name,
                 } => {
                     if let Some(prev) = previous {
-                        self.local.subscriptions.insert(id.name.clone(), prev);
+                        self.local.subscriptions.insert(id.name.clone(), *prev);
                     } else {
                         self.local.subscriptions.remove(&id.name);
                     }
@@ -191,7 +191,7 @@ impl AnalysisState {
                 }
                 StateChange::RoleSnapshot { id, previous } => {
                     if let Some(prev) = previous {
-                        self.local.roles.insert(id, prev);
+                        self.local.roles.insert(id, *prev);
                     } else {
                         self.local.roles.remove(&id);
                     }
@@ -205,7 +205,7 @@ impl AnalysisState {
                 }
                 StateChange::TriggerSnapshot { id, previous } => {
                     if let Some(prev) = previous {
-                        self.local.triggers.insert(id, prev);
+                        self.local.triggers.insert(id, *prev);
                     } else {
                         self.local.triggers.remove(&id);
                     }
@@ -217,7 +217,7 @@ impl AnalysisState {
                 } => {
                     let key = (table_id, name);
                     if let Some(previous) = previous {
-                        self.local.constraints.insert(key, previous);
+                        self.local.constraints.insert(key, *previous);
                     } else {
                         self.local.constraints.remove(&key);
                     }
@@ -260,28 +260,19 @@ impl AnalysisState {
                 StateChange::GraphEdgeDelta { delta } => {
                     self.local.graph.restore_edge_delta(delta);
                 }
-                StateChange::RoleContextSnapshot {
-                    current_role,
-                    current_role_known,
-                    persistent_current_role,
-                    persistent_current_role_known,
-                    session_role,
-                    session_role_known,
-                    persistent_session_role,
-                    persistent_session_role_known,
-                    authenticated_role,
-                    authenticated_role_known,
-                } => {
-                    self.local.current_role = current_role;
-                    self.local.current_role_known = current_role_known;
-                    self.local.persistent_current_role = persistent_current_role;
-                    self.local.persistent_current_role_known = persistent_current_role_known;
-                    self.local.session_role = session_role;
-                    self.local.session_role_known = session_role_known;
-                    self.local.persistent_session_role = persistent_session_role;
-                    self.local.persistent_session_role_known = persistent_session_role_known;
-                    self.local.authenticated_role = authenticated_role;
-                    self.local.authenticated_role_known = authenticated_role_known;
+                StateChange::RoleContextSnapshot(snapshot) => {
+                    self.local.current_role = snapshot.current_role;
+                    self.local.current_role_known = snapshot.current_role_known;
+                    self.local.persistent_current_role = snapshot.persistent_current_role;
+                    self.local.persistent_current_role_known =
+                        snapshot.persistent_current_role_known;
+                    self.local.session_role = snapshot.session_role;
+                    self.local.session_role_known = snapshot.session_role_known;
+                    self.local.persistent_session_role = snapshot.persistent_session_role;
+                    self.local.persistent_session_role_known =
+                        snapshot.persistent_session_role_known;
+                    self.local.authenticated_role = snapshot.authenticated_role;
+                    self.local.authenticated_role_known = snapshot.authenticated_role_known;
                 }
                 StateChange::SearchPathSnapshot {
                     previous,
@@ -299,21 +290,14 @@ impl AnalysisState {
                     self.local.temp_namespace_created = previous;
                     self.local.search_path = previous_search_path;
                 }
-                StateChange::TimeoutSettingsSnapshot {
-                    lock_timeout,
-                    statement_timeout,
-                    idle_in_transaction_session_timeout,
-                    transaction_timeout,
-                    check_function_bodies,
-                    timezone_is_utc,
-                } => {
-                    self.local.lock_timeout = lock_timeout;
-                    self.local.statement_timeout = statement_timeout;
+                StateChange::TimeoutSettingsSnapshot(snapshot) => {
+                    self.local.lock_timeout = snapshot.lock_timeout;
+                    self.local.statement_timeout = snapshot.statement_timeout;
                     self.local.idle_in_transaction_session_timeout =
-                        idle_in_transaction_session_timeout;
-                    self.local.transaction_timeout = transaction_timeout;
-                    self.local.check_function_bodies = check_function_bodies;
-                    self.local.timezone_is_utc = timezone_is_utc;
+                        snapshot.idle_in_transaction_session_timeout;
+                    self.local.transaction_timeout = snapshot.transaction_timeout;
+                    self.local.check_function_bodies = snapshot.check_function_bodies;
+                    self.local.timezone_is_utc = snapshot.timezone_is_utc;
                 }
                 StateChange::GenerationCounterSnapshot { previous } => {
                     self.local.generation_counter = previous;
@@ -386,16 +370,11 @@ impl AnalysisState {
                 StateChange::DefaultAclsSnapshot { previous } => {
                     self.local.default_acls = previous;
                 }
-                StateChange::NonTablePrivilegesSnapshot {
-                    schemas,
-                    functions,
-                    types,
-                    sequences,
-                } => {
-                    self.local.schema_privileges = schemas;
-                    self.local.function_privileges = functions;
-                    self.local.type_privileges = types;
-                    self.local.sequence_privileges = sequences;
+                StateChange::NonTablePrivilegesSnapshot(snapshot) => {
+                    self.local.schema_privileges = snapshot.schemas;
+                    self.local.function_privileges = snapshot.functions;
+                    self.local.type_privileges = snapshot.types;
+                    self.local.sequence_privileges = snapshot.sequences;
                 }
                 StateChange::TxAddedEnumValuesSnapshot { previous } => {
                     self.local.tx_added_enum_values = previous;

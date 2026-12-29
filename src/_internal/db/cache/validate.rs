@@ -2648,6 +2648,7 @@ impl DbCache {
     /// Return this cache only when all semantic invariants pass validation.
     /// This is the supported constructor for library callers that build a
     /// cache without going through the on-disk decoder.
+    #[cfg(test)]
     pub(crate) fn validated(self) -> Result<Self, String> {
         self.validate_semantics()?;
         Ok(self)

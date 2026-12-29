@@ -3,18 +3,27 @@
 
 use super::*;
 
-pub(crate) fn populate_cache(client: &mut Client, schemas: Option<&[String]>) -> Result<DbCache> {
+pub(super) fn populate_validated_cache(
+    client: &mut Client,
+    schemas: Option<&[String]>,
+) -> Result<crate::_internal::db::cache::ValidatedDbCache> {
     let mut transaction = client
         .build_transaction()
         .isolation_level(IsolationLevel::RepeatableRead)
         .read_only(true)
         .start()
         .context("Failed to start read-only cache synchronization transaction")?;
-    let cache = populate_cache_from_client(&mut transaction, schemas)?;
+    let cache = populate_validated_cache_from_client(&mut transaction, schemas)?;
     transaction
         .commit()
         .context("Failed to commit cache synchronization transaction")?;
     Ok(cache)
+}
+
+#[cfg(test)]
+pub(crate) fn populate_cache(client: &mut Client, schemas: Option<&[String]>) -> Result<DbCache> {
+    populate_validated_cache(client, schemas)
+        .map(crate::_internal::db::cache::ValidatedDbCache::into_inner)
 }
 
 #[doc(hidden)]
@@ -32,10 +41,19 @@ pub(crate) fn populate_cache_in_current_transaction(
 /// from the catalog carries the same obligations as one built from statements.
 /// The routine signature is formed exactly as `load_routines` forms it, so a
 /// drop matches whichever path produced the view.
+#[cfg(test)]
 pub(super) fn populate_cache_from_client(
     client: &mut impl GenericClient,
     schemas: Option<&[String]>,
 ) -> Result<DbCache> {
+    populate_validated_cache_from_client(client, schemas)
+        .map(crate::_internal::db::cache::ValidatedDbCache::into_inner)
+}
+
+fn populate_validated_cache_from_client(
+    client: &mut impl GenericClient,
+    schemas: Option<&[String]>,
+) -> Result<crate::_internal::db::cache::ValidatedDbCache> {
     let normalized_schemas = normalize_schema_scope(schemas)?;
     let schemas = normalized_schemas.as_deref();
     let mut cache = DbCache::new();
@@ -380,11 +398,9 @@ pub(super) fn populate_cache_from_client(
         .transpose()
         .context("bootstrap superuser name")?;
 
-    cache
-        .validate_semantics()
+    crate::_internal::db::cache::ValidatedDbCache::try_new(cache)
         .map_err(anyhow::Error::msg)
-        .context("PostgreSQL catalogs produced a semantically invalid cache baseline")?;
-    Ok(cache)
+        .context("PostgreSQL catalogs produced a semantically invalid cache baseline")
 }
 
 /// Normalize a user-provided schema scope once at the synchronization

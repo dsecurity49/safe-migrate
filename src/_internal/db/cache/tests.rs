@@ -3334,3 +3334,19 @@ fn validate_semantics_validates_large_constraint_and_index_catalogs() {
         cache.validate_semantics()
     );
 }
+
+#[test]
+fn validated_db_cache_rejects_invalid_and_preserves_valid() {
+    let valid = synced_cache();
+    let wrapped = DbCacheVersioned::current(valid)
+        .into_validated_cache()
+        .expect("valid cache must decode into ValidatedDbCache");
+    assert_eq!(wrapped.as_cache().search_path, vec!["public".to_string()]);
+
+    let mut invalid = DbCache::new();
+    invalid.pg_version_num = Some(90_000);
+    assert!(
+        ValidatedDbCache::try_new(invalid).is_err(),
+        "unsupported pg_version_num must be rejected by ValidatedDbCache::try_new"
+    );
+}

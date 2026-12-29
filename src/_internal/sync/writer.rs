@@ -2,18 +2,42 @@
 
 use super::*;
 
+#[cfg(test)]
 pub(super) fn write_cache(out_path: &Path, cache: DbCache, cache_encryption: bool) -> Result<()> {
     write_cache_with_protection(out_path, cache, |compressed| {
         protect_cache_bytes(compressed, cache_encryption)
     })
 }
 
-pub(super) fn write_cache_with_key(out_path: &Path, cache: DbCache, key: &[u8; 32]) -> Result<()> {
-    write_cache_with_protection(out_path, cache, |compressed| {
-        protect_cache_bytes_with_key(compressed, key)
-    })
+pub(super) fn write_validated_cache(
+    out_path: &Path,
+    cache: crate::_internal::db::cache::ValidatedDbCache,
+    cache_encryption: bool,
+) -> Result<()> {
+    write_validated_cache_with_protection_and_limits(
+        out_path,
+        cache,
+        |compressed| protect_cache_bytes(compressed, cache_encryption),
+        MAX_CACHE_FILE_BYTES,
+        MAX_CACHE_DECODE_BYTES,
+    )
 }
 
+pub(super) fn write_validated_cache_with_key(
+    out_path: &Path,
+    cache: crate::_internal::db::cache::ValidatedDbCache,
+    key: &[u8; 32],
+) -> Result<()> {
+    write_validated_cache_with_protection_and_limits(
+        out_path,
+        cache,
+        |compressed| protect_cache_bytes_with_key(compressed, key),
+        MAX_CACHE_FILE_BYTES,
+        MAX_CACHE_DECODE_BYTES,
+    )
+}
+
+#[cfg(test)]
 pub(super) fn write_cache_with_protection(
     out_path: &Path,
     cache: DbCache,
@@ -30,6 +54,7 @@ pub(super) fn write_cache_with_protection(
 
 /// Validate, encode, and atomically install a cache file, enforcing decoded
 /// and encoded size limits before replacing the destination.
+#[cfg(test)]
 pub(super) fn write_cache_with_protection_and_limits(
     out_path: &Path,
     cache: DbCache,
@@ -37,10 +62,26 @@ pub(super) fn write_cache_with_protection_and_limits(
     max_file_bytes: u64,
     max_decode_bytes: usize,
 ) -> Result<()> {
-    cache
-        .validate_semantics()
+    let validated = crate::_internal::db::cache::ValidatedDbCache::try_new(cache)
         .map_err(anyhow::Error::msg)
         .context("Refusing to write a semantically invalid cache baseline")?;
+    write_validated_cache_with_protection_and_limits(
+        out_path,
+        validated,
+        protect,
+        max_file_bytes,
+        max_decode_bytes,
+    )
+}
+
+fn write_validated_cache_with_protection_and_limits(
+    out_path: &Path,
+    validated: crate::_internal::db::cache::ValidatedDbCache,
+    protect: impl FnOnce(Vec<u8>) -> Result<Vec<u8>>,
+    max_file_bytes: u64,
+    max_decode_bytes: usize,
+) -> Result<()> {
+    let cache = validated.into_inner();
     let parent = cache_parent(out_path);
     let mut temp_file = NamedTempFile::new_in(parent).with_context(|| {
         format!(

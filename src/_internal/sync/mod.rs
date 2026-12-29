@@ -69,9 +69,9 @@ pub(crate) fn sync_cache_with_database_url(
         .context("Invalid cache encryption configuration")?;
     let mut client = connect_database(db_url)?;
 
-    let cache = populate_cache(&mut client, schemas)?;
+    let cache = populate::populate_validated_cache(&mut client, schemas)?;
 
-    write_cache(out_path, cache, cache_encryption)
+    write_validated_cache(out_path, cache, cache_encryption)
 }
 
 pub(crate) fn sync_cache_with_secrets(
@@ -81,10 +81,10 @@ pub(crate) fn sync_cache_with_secrets(
     cache_key: Option<&[u8; 32]>,
 ) -> Result<()> {
     let mut client = connect_database(db_url)?;
-    let cache = populate_cache(&mut client, schemas)?;
+    let cache = populate::populate_validated_cache(&mut client, schemas)?;
     match cache_key {
-        Some(key) => write_cache_with_key(out_path, cache, key),
-        None => write_cache(out_path, cache, false),
+        Some(key) => write_validated_cache_with_key(out_path, cache, key),
+        None => write_validated_cache(out_path, cache, false),
     }
 }
 
@@ -739,6 +739,7 @@ use load_replication::*;
 use load_roles::*;
 use load_routines::*;
 use load_types::*;
+#[cfg(test)]
 pub(crate) use populate::populate_cache;
 #[cfg(test)]
 pub(crate) use populate::populate_cache_in_current_transaction;

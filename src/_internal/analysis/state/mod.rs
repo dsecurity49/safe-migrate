@@ -218,7 +218,7 @@ pub(crate) struct LocalState {
     pub search_path: Vec<SearchPathEntry>,
     /// Built-in types of the synchronized cluster, used to resolve written
     /// type names. Empty only when no baseline supplied one.
-    pub builtin_types: BuiltinTypeCatalogue,
+    pub builtin_types: std::sync::Arc<BuiltinTypeCatalogue>,
     pub opclasses: crate::_internal::model::opclass::OpclassCatalogue,
     pub casts: crate::_internal::model::cast::CastCatalogue,
     pub aggregates: crate::_internal::model::aggregate::AggregateCatalogue,

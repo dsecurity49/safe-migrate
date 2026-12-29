@@ -394,8 +394,9 @@ impl DbCacheVersioned {
         }
     }
 
-    /// Validates and unwraps the current cache payload or rejects retired cache versions.
-    pub(crate) fn into_cache(self) -> Result<DbCache, String> {
+    /// Validates and unwraps the current cache payload into a [`ValidatedDbCache`],
+    /// or rejects retired cache versions.
+    pub(crate) fn into_validated_cache(self) -> Result<ValidatedDbCache, String> {
         match self {
             DbCacheVersioned::V1
             | DbCacheVersioned::V2
@@ -419,11 +420,37 @@ impl DbCacheVersioned {
                 "This cache format is unsupported. Run `safe-migrate sync` to rebuild it."
                     .to_string(),
             ),
-            DbCacheVersioned::V15(c) => {
-                c.validate_semantics()?;
-                Ok(*c)
-            }
+            DbCacheVersioned::V15(c) => ValidatedDbCache::try_new(*c),
         }
+    }
+
+    /// Validates and unwraps the current cache payload or rejects retired cache versions.
+    #[cfg(test)]
+    pub(crate) fn into_cache(self) -> Result<DbCache, String> {
+        self.into_validated_cache()
+            .map(ValidatedDbCache::into_inner)
+    }
+}
+
+/// A [`DbCache`] that has already passed [`DbCache::validate_semantics`].
+///
+/// Carrying the validation invariant in the type system lets sync writers and
+/// state hydration skip redundant full-catalog re-validation.
+#[derive(Debug, Clone)]
+pub(crate) struct ValidatedDbCache(DbCache);
+
+impl ValidatedDbCache {
+    pub(crate) fn try_new(cache: DbCache) -> Result<Self, String> {
+        cache.validate_semantics()?;
+        Ok(Self(cache))
+    }
+
+    pub(crate) fn into_inner(self) -> DbCache {
+        self.0
+    }
+
+    pub(crate) fn as_cache(&self) -> &DbCache {
+        &self.0
     }
 }
 
@@ -510,6 +537,8 @@ impl DbCache {
         self.relations.insert(id, state);
     }
 
+    #[cfg(test)]
+    #[allow(dead_code)]
     pub(crate) fn baseline_relations(&self) -> impl Iterator<Item = (&ObjectId, &RelationState)> {
         self.relations.iter()
     }

@@ -64,11 +64,10 @@ const PINNED_SQUAWK_VERSION: &str = "2.75.0";
 
 /// The direct Squawk crates that share a release version. `squawk-rowan` is
 /// the syntax tree layer; a split here mixes incompatible node and range types.
-const PINNED_SQUAWK_CRATES: [&str; 5] = [
+const PINNED_SQUAWK_CRATES: [&str; 4] = [
     "squawk-syntax",
     "squawk-lexer",
     "squawk-parser",
-    "squawk-linter",
     "squawk-rowan",
 ];
 
@@ -123,6 +122,13 @@ fn pinned_squawk_crates_share_one_version() {
              re-audit the extraction surface."
         );
     }
+    let packages = metadata["packages"]
+        .as_array()
+        .expect("metadata lists packages");
+    assert!(
+        !packages.iter().any(|p| p["name"] == "squawk-linter"),
+        "squawk-linter should not be pulled into the dependency graph"
+    );
 }
 
 /// Whether a production body carries a repeatable list, in either spelling:
