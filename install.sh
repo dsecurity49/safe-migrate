@@ -419,6 +419,7 @@ case "$CANDIDATES" in
   *-pc-windows-*) need unzip ;;
   *) need tar ;;
 esac
+command -v sha256sum >/dev/null 2>&1 || command -v shasum >/dev/null 2>&1 || die "sha256sum or shasum is required to verify release checksums"
 
 if [ "$REQUESTED_VERSION" = "latest" ]; then
   log "Fetching latest release version..."

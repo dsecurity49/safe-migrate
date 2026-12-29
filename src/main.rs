@@ -1,4 +1,4 @@
-//! CLI entry point (`safe-migrate`) implementing `analyze`, `sync`, `inspect-cache`, `rules`, and `init` commands.
+//! CLI entry point (`safe-migrate`) implementing `init`, `lint`, `lint-chain`, `sync`, `cache inspect`, and `rules` commands.
 
 use anyhow::{Context, Result, anyhow};
 use clap::{Parser, Subcommand};
@@ -133,7 +133,7 @@ enum Commands {
         #[arg(long, conflicts_with = "strict_lock_timeout")]
         no_strict_lock_timeout: bool,
 
-        /// Assume a specific PostgreSQL version number (e.g. 160000 for PG 16)
+        /// Assume a specific PostgreSQL version number (140000-199999 for PG 14-19; e.g. 160000 for PG 16)
         #[arg(long)]
         assume_pg_version: Option<u32>,
 
@@ -168,7 +168,7 @@ enum Commands {
         #[arg(short, long, conflicts_with_all = ["files", "file_list_nul"])]
         dir: Option<PathBuf>,
 
-        /// Directory layout for `--dir` discovery (auto, flat, prisma, diesel, drizzle, supabase, flyway)
+        /// Directory layout for `--dir` discovery (auto, flat, prisma, diesel, drizzle, supabase, flyway, golang-migrate)
         #[arg(long, value_enum, conflicts_with_all = ["files", "file_list_nul"])]
         layout: Option<MigrationLayout>,
 
@@ -219,7 +219,7 @@ enum Commands {
         #[arg(long, conflicts_with = "strict_lock_timeout")]
         no_strict_lock_timeout: bool,
 
-        /// Assume a specific PostgreSQL version number (e.g. 160000 for PG 16)
+        /// Assume a specific PostgreSQL version number (140000-199999 for PG 14-19; e.g. 160000 for PG 16)
         #[arg(long)]
         assume_pg_version: Option<u32>,
 
@@ -336,7 +336,7 @@ fn main() {
     }
 }
 
-/// Parses CLI arguments and dispatches to the requested subcommand (`analyze`, `sync`, `inspect-cache`, `rules`, or `init`).
+/// Parses CLI arguments and dispatches to the requested subcommand (`init`, `lint`, `lint-chain`, `sync`, `cache inspect`, or `rules`).
 fn run() -> Result<()> {
     let cli = Cli::parse();
 

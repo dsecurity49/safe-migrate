@@ -56,4 +56,4 @@ safe-migrate lint --no-cache --file examples/demo/003_dangerous_rewrite.sql
 ```
 
 - `002_blocking_index.sql` exits `0` (`CAUTIOUS`) with a `[WARN]` finding until a schema cache proves the table size.
-- `003_dangerous_rewrite.sql` still exits `2` (`HALT`) and prints a `Checks not evaluated (7)` summary showing which cache-dependent checks were skipped until you run `safe-migrate sync`.
+- `003_dangerous_rewrite.sql` still exits `2` (`HALT`) and prints a `Checks not evaluated (9)` summary showing which cache-dependent checks were skipped until you run `safe-migrate sync`.

@@ -345,7 +345,11 @@ ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON TABLES TO app_role;
 
 # === CATEGORY 11: Edge cases / unusual patterns (451-500) ===
 write "empty_migration" "-- empty migration, nothing to do"
-write "comments_only" "-- This is a comment\n-- Another comment\n-- Yet another"
+write "comments_only" "
+-- This is a comment
+-- Another comment
+-- Yet another
+"
 write "multiple_statements_one_line" "SELECT 1; SELECT 2; SELECT 3;"
 write "very_long_name" "CREATE TABLE this_is_a_very_long_table_name_that_exceeds_normal_limits (id int);"
 write "quoted_identifiers" "CREATE TABLE \"My Table\" (\"My Column\" int);"

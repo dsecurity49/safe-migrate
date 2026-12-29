@@ -1,4 +1,4 @@
-//! Public configuration model (`Config`, `Severity`, `RuleToggle`) and `safe-migrate.toml` loader.
+//! Public configuration model (`Config`, `FrameworkPreset`, `RuleConfig`) and `safe-migrate.toml` loader.
 
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};

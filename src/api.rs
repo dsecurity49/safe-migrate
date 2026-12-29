@@ -1446,7 +1446,7 @@ pub struct BaselineInspection {
     pub path: Option<String>,
     /// On-disk cache format version, when a cache is present.
     pub format_version: Option<u32>,
-    /// Minor cache format version (e.g. `0` for V14), when a cache is present.
+    /// Minor cache format version (e.g. `0` for V15), when a cache is present.
     pub format_minor_version: Option<u32>,
     /// Whether the source cache was encrypted.
     pub encrypted: bool,

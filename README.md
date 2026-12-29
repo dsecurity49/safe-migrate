@@ -65,7 +65,7 @@ safe-migrate lint-chain --no-cache --dir migrations/
 
 `--no-cache` runs with **conservative assumptions** and catches syntactic and intra-migration hazards right away, while skipping checks that need real database metadata (table sizes, existing indexes, views/triggers, and replication).
 
-`lint-chain --dir` auto-detects **Prisma**, **Diesel**, **Drizzle**, **Supabase**, **Flyway**, and flat SQL directories (excluding rollback files such as `down.sql` and `U*__*.sql`). Pass `--framework <name>` to match your runner's implicit transaction behavior.
+`lint-chain --dir` auto-detects **Prisma**, **Diesel**, **Drizzle**, **Supabase**, **Flyway**, **golang-migrate**, and flat SQL directories (excluding rollback files such as `down.sql`, `*.down.sql`, and `U*__*.sql`). Pass `--framework <name>` to match your runner's implicit transaction behavior.
 
 ### Step 2: Sync your schema cache (recommended)
 
@@ -108,7 +108,7 @@ safe-migrate lint --cache examples/demo/.safe-migrate.cache --config examples/de
 - **Logical replication & CDC**: missing or downgraded `REPLICA IDENTITY`, breaking DDL on published tables, and unsafe publication or subscription changes.
 - **Schema correctness & security**: destructive drops, broken views/triggers/functions, migration ordering conflicts, transaction-incompatible DDL, and unsafe grants or RLS policies.
 
-Run `safe-migrate rules` to browse all 47 built-in rules and their defaults.
+Run `safe-migrate rules` to browse all 80 built-in rules (61 default-on, 19 opt-in) and their defaults.
 
 ## GitHub Actions
 

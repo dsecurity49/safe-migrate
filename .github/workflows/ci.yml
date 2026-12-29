@@ -46,7 +46,7 @@ jobs:
         # directories are not parsed as shell.
         run: |
           set -eu
-          for script in scripts/* scripts/lib/* live_tests/*.sh install.sh; do
+          for script in scripts/* scripts/lib/* live_tests/*.sh tests/fuzz_migrations/*.sh install.sh; do
             [ -f "$script" ] || continue
             case "$script" in
               *.py) python3 -m py_compile "$script" ;;

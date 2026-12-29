@@ -33,7 +33,7 @@ rows="$(psql "$DATABASE_URL" -X -A -t -F '|' -c "
   LEFT JOIN pg_catalog.pg_type t ON t.oid = a.argtype
   WHERE n.nspname = 'pg_catalog'
   GROUP BY p.oid, p.proname, g.aggkind, g.aggnumdirectargs, p.pronargs
-  ORDER BY p.oid, 4;")"
+  ORDER BY p.proname, g.aggkind, g.aggnumdirectargs, 4;")"
 entry_count="$(printf '%s\n' "$rows" | grep -c . || true)"
 
 {
@@ -106,4 +106,5 @@ pub(crate) fn catalogue() -> AggregateCatalogue {
 FOOTER
 } >src/_internal/model/aggregate_fallback.rs
 
+cargo fmt
 echo "regenerated from PostgreSQL ${server_version}: ${entry_count} signatures"

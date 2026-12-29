@@ -40,6 +40,8 @@ cargo test --release --locked --lib statement_undo_journal_matches_full_checkpoi
 | `large_dependency_graph_lookup_index` | Dependency graph lookup scaling across large schemas. |
 | `large_baseline_type_resolution_after_temp_rollback` | Type resolution after temporary-namespace rollback. |
 | `large_graph_index_and_definition_update_allocations` | Graph index and view/routine definition update allocations. |
+| `cache_encode_compress_encrypt_round_trip` | Cache V15 bincode + zstd + XChaCha20-Poly1305 round-trip throughput. |
+| `location_rich_reports_with_many_findings` | Single-pass JSON and Markdown reporting with dense source-location findings. |
 
 ## Methodology notes
 
@@ -50,6 +52,6 @@ cargo test --release --locked --lib statement_undo_journal_matches_full_checkpoi
   against debug builds or across different machines.
 - **No CI wall-clock gates**: timing thresholds are intentionally omitted from
   CI to avoid runner-noise flakes; use these scenarios for local before/after
-  comparisons when optimizing parser, state, cache (V14), or graph hot paths.
+  comparisons when optimizing parser, state, cache (V15), or graph hot paths.
 - **Historical baselines**: earlier `v0.6.2`–`v0.8.0` point-in-time optimization
   logs are preserved in git history (`git log -p -- docs/BENCHMARKS.md`).

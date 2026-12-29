@@ -80,10 +80,9 @@ Output modes (`--json`, `--markdown`, `-i`/`--interactive`, `--report-dir <dir>`
   "evidence": [
     {
       "code": "unknown_object_state",
-      "scope": "chain",
+      "scope": "statement",
       "summary": "Referenced object could not be resolved from the baseline.",
-      "file": "migrations/002.sql",
-      "statement_index": 1
+      "location": { "file": "migrations/002.sql", "statement_index": 1 }
     }
   ],
   "not_evaluated": [

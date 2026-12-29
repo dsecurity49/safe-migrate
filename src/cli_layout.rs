@@ -15,7 +15,7 @@ const MAX_RECURSION_DEPTH: usize = 32;
 /// Directory layout strategy for `safe-migrate lint-chain --dir`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum MigrationLayout {
-    /// Auto-detect Prisma, Diesel, Drizzle, Flyway, or Supabase layout, falling back to flat `.sql` files.
+    /// Auto-detect Prisma, Diesel, Drizzle, Flyway, Supabase, or golang-migrate layout, falling back to flat `.sql` files.
     Auto,
     /// Top-level `.sql` files sorted lexicographically by filename.
     Flat,
@@ -72,7 +72,7 @@ pub struct DiscoveredMigrations {
 /// Discovers ordered SQL migration files inside `dir` according to `layout`.
 ///
 /// When `layout` is [`MigrationLayout::Auto`], the directory structure is
-/// inspected to detect Prisma, Diesel, Drizzle, Flyway, or Supabase layouts,
+/// inspected to detect Prisma, Diesel, Drizzle, Flyway, Supabase, or golang-migrate layouts,
 /// falling back to [`MigrationLayout::Flat`]. Every returned path is validated
 /// with `validate_file` before returning.
 pub fn discover_dir_migrations<F>(

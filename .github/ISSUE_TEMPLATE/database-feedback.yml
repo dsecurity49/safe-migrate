@@ -32,7 +32,7 @@ body:
       label: Analysis baseline
       options:
         - Fresh `safe-migrate sync`
-        - Existing Cache V14
+        - Existing Cache V15
         - '`auto_sync = true`'
         - '`--no-cache`'
     validations:

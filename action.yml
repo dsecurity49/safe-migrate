@@ -743,10 +743,17 @@ runs:
             redact_values+=("$secret_value")
           done
           # Also redact raw and URL-decoded password components embedded in DATABASE_URL.
-          if [ -n "${DATABASE_URL:-}" ] && command -v python3 >/dev/null 2>&1; then
+          redact_py=""
+          for _py in python3 python; do
+            if command -v "$_py" >/dev/null 2>&1; then
+              redact_py="$_py"
+              break
+            fi
+          done
+          if [ -n "${DATABASE_URL:-}" ] && [ -n "$redact_py" ]; then
             while IFS= read -r uri_secret; do
               [ -n "$uri_secret" ] && [ "${#uri_secret}" -ge 4 ] && redact_values+=("$uri_secret")
-            done < <(python3 -c '
+            done < <("$redact_py" -c '
         import os, urllib.parse
         url = os.environ.get("DATABASE_URL", "")
         parsed = urllib.parse.urlsplit(url)
