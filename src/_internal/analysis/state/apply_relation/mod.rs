@@ -667,7 +667,7 @@ fn classify_partition_key_numeric(ty: &str) -> Option<bool> {
 
 #[cfg(test)]
 fn compare_bound_datum(a: &BoundDatum, b: &BoundDatum) -> Option<std::cmp::Ordering> {
-    compare_bound_datum_typed(a, b, None)
+    compare_bound_datum_typed(a, b, None, false)
 }
 
 fn parse_uuid_bound(raw: &str) -> Option<u128> {
@@ -817,13 +817,49 @@ fn parse_time_micros(raw: &str) -> Option<i64> {
     Some(((h * 3600 + m * 60 + s) * 1_000_000) + micros)
 }
 
+/// Splits a leading `YYYY-MM-DD` date prefix when followed directly by a timezone
+/// suffix such as `+00`, `-05:00`, `Z`, or `UTC` (accepted by PostgreSQL `timestamptz_in`).
+fn split_date_and_attached_tz(trimmed: &str) -> Option<(&str, &str)> {
+    let bytes = trimmed.as_bytes();
+    let mut i = 0usize;
+    let year_start = i;
+    while i < bytes.len() && bytes[i].is_ascii_digit() {
+        i += 1;
+    }
+    if i == year_start || i >= bytes.len() || bytes[i] != b'-' {
+        return None;
+    }
+    i += 1;
+    let month_start = i;
+    while i < bytes.len() && bytes[i].is_ascii_digit() {
+        i += 1;
+    }
+    if i == month_start || i >= bytes.len() || bytes[i] != b'-' {
+        return None;
+    }
+    i += 1;
+    let day_start = i;
+    while i < bytes.len() && bytes[i].is_ascii_digit() {
+        i += 1;
+    }
+    if i == day_start || i >= bytes.len() {
+        return None;
+    }
+    let rest = trimmed[i..].trim();
+    if rest.starts_with(['+', '-', 'Z', 'z']) || rest.eq_ignore_ascii_case("utc") {
+        Some((&trimmed[..i], rest))
+    } else {
+        None
+    }
+}
+
 /// Parses an ISO timestamp literal into `(micros_since_epoch, has_explicit_tz)`.
 fn parse_iso_timestamp_bound(raw: &str) -> Option<(i128, bool)> {
     let trimmed = raw.trim();
     let sep = trimmed.find(['T', 't', ' ']);
     let (date_str, rest) = match sep {
         Some(idx) => (&trimmed[..idx], trimmed[idx + 1..].trim()),
-        None => (trimmed, ""),
+        None => split_date_and_attached_tz(trimmed).unwrap_or((trimmed, "")),
     };
     let days = parse_iso_date_bound(date_str)?;
     if rest.is_empty() {
@@ -831,11 +867,8 @@ fn parse_iso_timestamp_bound(raw: &str) -> Option<(i128, bool)> {
     }
     let (time_str, tz_offset_secs, has_tz) = if let Some(t) = rest.strip_suffix(['Z', 'z']) {
         (t, 0i64, true)
-    } else if let Some(t) = rest
-        .strip_suffix("UTC")
-        .or_else(|| rest.strip_suffix("utc"))
-    {
-        (t.trim_end(), 0i64, true)
+    } else if rest.len() >= 3 && rest.as_bytes()[rest.len() - 3..].eq_ignore_ascii_case(b"utc") {
+        (rest[..rest.len() - 3].trim_end(), 0i64, true)
     } else if let Some(pos) = rest.rfind(['+', '-']) {
         let sign = if rest.as_bytes()[pos] == b'+' {
             1i64
@@ -843,37 +876,51 @@ fn parse_iso_timestamp_bound(raw: &str) -> Option<(i128, bool)> {
             -1i64
         };
         let tz_part = &rest[pos + 1..];
-        let mut tz_chunks = tz_part.split(':');
-        let tz_h: i64 = tz_chunks.next()?.parse().ok()?;
-        let tz_m: i64 = match tz_chunks.next() {
-            Some(m) => m.parse().ok()?,
-            None => 0,
-        };
-        let tz_s: i64 = match tz_chunks.next() {
-            Some(s) => s.parse().ok()?,
-            None => 0,
-        };
-        if tz_chunks.next().is_some()
-            || !(0..=15).contains(&tz_h)
-            || !(0..=59).contains(&tz_m)
-            || !(0..=59).contains(&tz_s)
-        {
+        let (tz_h, tz_m, tz_s): (i64, i64, i64) =
+            if tz_part.len() == 4 && tz_part.bytes().all(|b| b.is_ascii_digit()) {
+                (tz_part[..2].parse().ok()?, tz_part[2..].parse().ok()?, 0)
+            } else {
+                let mut tz_chunks = tz_part.split(':');
+                let h = tz_chunks.next()?.parse().ok()?;
+                let m = match tz_chunks.next() {
+                    Some(m) => m.parse().ok()?,
+                    None => 0,
+                };
+                let s = match tz_chunks.next() {
+                    Some(s) => s.parse().ok()?,
+                    None => 0,
+                };
+                if tz_chunks.next().is_some() {
+                    return None;
+                }
+                (h, m, s)
+            };
+        if !(0..=15).contains(&tz_h) || !(0..=59).contains(&tz_m) || !(0..=59).contains(&tz_s) {
             return None;
         }
         (&rest[..pos], sign * (tz_h * 3600 + tz_m * 60 + tz_s), true)
     } else {
         (rest, 0i64, false)
     };
-    let time_us = parse_time_micros(time_str)?;
+    let time_us = if has_tz && time_str.trim().is_empty() {
+        0
+    } else {
+        parse_time_micros(time_str)?
+    };
     let total_us = i128::from(days) * 86_400_000_000 + i128::from(time_us)
         - i128::from(tz_offset_secs) * 1_000_000;
     Some((total_us, has_tz))
 }
 
+/// PostgreSQL bounds timezone displacements strictly below 16 hours (`MAX_TZDISP_HOUR = 15`),
+/// so mixed tz/no-tz `timestamptz` literals separated by more than 16 hours have a timezone-invariant order.
+const MAX_PG_TZ_DISPLACEMENT_US: u128 = 16 * 3600 * 1_000_000;
+
 fn compare_non_numeric_bound_values(
     key_type: Option<&str>,
     sa: &str,
     sb: &str,
+    timezone_is_utc: bool,
 ) -> Option<std::cmp::Ordering> {
     let norm = key_type
         .map(|raw| {
@@ -902,8 +949,10 @@ fn compare_non_numeric_bound_values(
         "timestamptz" | "timestamp with time zone" => {
             let (ta, has_tz_a) = parse_iso_timestamp_bound(sa)?;
             let (tb, has_tz_b) = parse_iso_timestamp_bound(sb)?;
-            // Without an explicit offset on only one side, ordering depends on session TimeZone.
-            if has_tz_a != has_tz_b {
+            if has_tz_a != has_tz_b
+                && !timezone_is_utc
+                && ta.abs_diff(tb) <= MAX_PG_TZ_DISPLACEMENT_US
+            {
                 return None;
             }
             Some(ta.cmp(&tb))
@@ -920,6 +969,7 @@ fn compare_bound_datum_typed(
     a: &BoundDatum,
     b: &BoundDatum,
     key_type: Option<&str>,
+    timezone_is_utc: bool,
 ) -> Option<std::cmp::Ordering> {
     use std::cmp::Ordering;
     match (&a.kind, &b.kind) {
@@ -1088,7 +1138,9 @@ fn compare_bound_datum_typed(
                             None
                         }
                     }
-                    Some(false) => compare_non_numeric_bound_values(key_type, &sa, &sb),
+                    Some(false) => {
+                        compare_non_numeric_bound_values(key_type, &sa, &sb, timezone_is_utc)
+                    }
                     None => {
                         let lex_ord = sa.cmp(&sb);
                         let num_ord = if let (Ok(na), Ok(nb)) =
@@ -1139,13 +1191,14 @@ fn compare_bound_tuples(
     a: &[BoundDatum],
     b: &[BoundDatum],
     key_types: &[Option<String>],
+    timezone_is_utc: bool,
 ) -> Option<std::cmp::Ordering> {
     if a.len() != b.len() || a.is_empty() {
         return None;
     }
     for (idx, (x, y)) in a.iter().zip(b.iter()).enumerate() {
         let key_ty = key_types.get(idx).and_then(|t| t.as_deref());
-        let ord = compare_bound_datum_typed(x, y, key_ty)?;
+        let ord = compare_bound_datum_typed(x, y, key_ty, timezone_is_utc)?;
         if ord != std::cmp::Ordering::Equal {
             return Some(ord);
         }
@@ -1287,7 +1340,14 @@ impl AnalysisState {
             let mut comparable = true;
             for i in 0..ranges.len() {
                 for j in (i + 1)..ranges.len() {
-                    if compare_bound_tuples(&ranges[i].1, &ranges[j].1, &key_types).is_none() {
+                    if compare_bound_tuples(
+                        &ranges[i].1,
+                        &ranges[j].1,
+                        &key_types,
+                        self.effective_timezone_is_utc(),
+                    )
+                    .is_none()
+                    {
                         comparable = false;
                         break;
                     }
@@ -1297,12 +1357,18 @@ impl AnalysisState {
                 return Ok(None);
             }
             ranges.sort_by(|a, b| {
-                compare_bound_tuples(&a.1, &b.1, &key_types).unwrap_or(std::cmp::Ordering::Equal)
+                compare_bound_tuples(&a.1, &b.1, &key_types, self.effective_timezone_is_utc())
+                    .unwrap_or(std::cmp::Ordering::Equal)
             });
             for window in ranges.windows(2) {
                 let (_, _, prev_to) = &window[0];
                 let (next_id, next_from, _) = &window[1];
-                match compare_bound_tuples(prev_to, next_from, &key_types) {
+                match compare_bound_tuples(
+                    prev_to,
+                    next_from,
+                    &key_types,
+                    self.effective_timezone_is_utc(),
+                ) {
                     Some(std::cmp::Ordering::Equal) => {}
                     Some(_) => {
                         return Err(MutationResult::conflict(format!(
@@ -1347,8 +1413,12 @@ impl AnalysisState {
                 };
                 for v in vals {
                     if !all_vals.iter().any(|existing| {
-                        compare_bound_datum_typed(existing, &v, first_key_type)
-                            == Some(std::cmp::Ordering::Equal)
+                        compare_bound_datum_typed(
+                            existing,
+                            &v,
+                            first_key_type,
+                            self.effective_timezone_is_utc(),
+                        ) == Some(std::cmp::Ordering::Equal)
                     }) {
                         all_vals.push(v);
                     }
@@ -1434,7 +1504,8 @@ impl AnalysisState {
                     }
                 }
                 (TypedBound::FromTo { from, to }, s) if s.contains("RANGE") => {
-                    if let Some(ord) = compare_bound_tuples(from, to, &key_types)
+                    if let Some(ord) =
+                        compare_bound_tuples(from, to, &key_types, self.effective_timezone_is_utc())
                         && ord != std::cmp::Ordering::Less
                     {
                         return Err(MutationResult::conflict(format!(
@@ -1475,8 +1546,18 @@ impl AnalysisState {
                             )));
                         }
                         match (
-                            compare_bound_tuples(tf, src_from, &key_types),
-                            compare_bound_tuples(tt, src_to, &key_types),
+                            compare_bound_tuples(
+                                tf,
+                                src_from,
+                                &key_types,
+                                self.effective_timezone_is_utc(),
+                            ),
+                            compare_bound_tuples(
+                                tt,
+                                src_to,
+                                &key_types,
+                                self.effective_timezone_is_utc(),
+                            ),
                         ) {
                             (Some(lo), Some(hi)) => {
                                 if lo == std::cmp::Ordering::Less
@@ -1496,8 +1577,12 @@ impl AnalysisState {
                     (TypedBound::In(src_vals), TypedBound::In(t_vals)) => {
                         for tv in t_vals {
                             let in_src = src_vals.iter().any(|sv| {
-                                compare_bound_datum_typed(sv, tv, first_key_type)
-                                    == Some(std::cmp::Ordering::Equal)
+                                compare_bound_datum_typed(
+                                    sv,
+                                    tv,
+                                    first_key_type,
+                                    self.effective_timezone_is_utc(),
+                                ) == Some(std::cmp::Ordering::Equal)
                             });
                             if !in_src {
                                 return Err(MutationResult::conflict(format!(
@@ -1523,8 +1608,8 @@ impl AnalysisState {
                         TypedBound::FromTo { from: f1, to: t1 },
                         TypedBound::FromTo { from: f2, to: t2 },
                     ) => match (
-                        compare_bound_tuples(f1, t2, &key_types),
-                        compare_bound_tuples(f2, t1, &key_types),
+                        compare_bound_tuples(f1, t2, &key_types, self.effective_timezone_is_utc()),
+                        compare_bound_tuples(f2, t1, &key_types, self.effective_timezone_is_utc()),
                     ) {
                         (Some(o1), Some(o2)) => {
                             if o1 == std::cmp::Ordering::Less && o2 == std::cmp::Ordering::Less {
@@ -1541,8 +1626,12 @@ impl AnalysisState {
                     (TypedBound::In(v1), TypedBound::In(v2))
                         if v1.iter().any(|a| {
                             v2.iter().any(|b| {
-                                compare_bound_datum_typed(a, b, first_key_type)
-                                    == Some(std::cmp::Ordering::Equal)
+                                compare_bound_datum_typed(
+                                    a,
+                                    b,
+                                    first_key_type,
+                                    self.effective_timezone_is_utc(),
+                                ) == Some(std::cmp::Ordering::Equal)
                             })
                         }) =>
                     {
@@ -1587,8 +1676,8 @@ impl AnalysisState {
                         TypedBound::FromTo { from: f1, to: t1 },
                         TypedBound::FromTo { from: f2, to: t2 },
                     ) => match (
-                        compare_bound_tuples(f1, t2, &key_types),
-                        compare_bound_tuples(f2, t1, &key_types),
+                        compare_bound_tuples(f1, t2, &key_types, self.effective_timezone_is_utc()),
+                        compare_bound_tuples(f2, t1, &key_types, self.effective_timezone_is_utc()),
                     ) {
                         (Some(o1), Some(o2)) => {
                             if o1 == std::cmp::Ordering::Less && o2 == std::cmp::Ordering::Less {
@@ -1605,8 +1694,12 @@ impl AnalysisState {
                     (TypedBound::In(v1), TypedBound::In(v2))
                         if v1.iter().any(|a| {
                             v2.iter().any(|b| {
-                                compare_bound_datum_typed(a, b, first_key_type)
-                                    == Some(std::cmp::Ordering::Equal)
+                                compare_bound_datum_typed(
+                                    a,
+                                    b,
+                                    first_key_type,
+                                    self.effective_timezone_is_utc(),
+                                ) == Some(std::cmp::Ordering::Equal)
                             })
                         }) =>
                     {
@@ -1646,8 +1739,13 @@ impl AnalysisState {
                         let mut comparable = true;
                         for i in 0..ranges.len() {
                             for j in (i + 1)..ranges.len() {
-                                if compare_bound_tuples(ranges[i].1, ranges[j].1, &key_types)
-                                    .is_none()
+                                if compare_bound_tuples(
+                                    ranges[i].1,
+                                    ranges[j].1,
+                                    &key_types,
+                                    self.effective_timezone_is_utc(),
+                                )
+                                .is_none()
                                 {
                                     comparable = false;
                                     break;
@@ -1658,11 +1756,21 @@ impl AnalysisState {
                             all_modeled = false;
                         } else {
                             ranges.sort_by(|a, b| {
-                                compare_bound_tuples(a.1, b.1, &key_types)
-                                    .unwrap_or(std::cmp::Ordering::Equal)
+                                compare_bound_tuples(
+                                    a.1,
+                                    b.1,
+                                    &key_types,
+                                    self.effective_timezone_is_utc(),
+                                )
+                                .unwrap_or(std::cmp::Ordering::Equal)
                             });
                             if let Some((first_id, first_from, _)) = ranges.first() {
-                                match compare_bound_tuples(first_from, src_from, &key_types) {
+                                match compare_bound_tuples(
+                                    first_from,
+                                    src_from,
+                                    &key_types,
+                                    self.effective_timezone_is_utc(),
+                                ) {
                                     Some(std::cmp::Ordering::Equal) => {}
                                     Some(_) => {
                                         return Err(MutationResult::conflict(format!(
@@ -1676,7 +1784,12 @@ impl AnalysisState {
                             for window in ranges.windows(2) {
                                 let (_, _, prev_to) = window[0];
                                 let (next_id, next_from, _) = window[1];
-                                match compare_bound_tuples(prev_to, next_from, &key_types) {
+                                match compare_bound_tuples(
+                                    prev_to,
+                                    next_from,
+                                    &key_types,
+                                    self.effective_timezone_is_utc(),
+                                ) {
                                     Some(std::cmp::Ordering::Equal) => {}
                                     Some(_) => {
                                         return Err(MutationResult::conflict(format!(
@@ -1688,7 +1801,12 @@ impl AnalysisState {
                                 }
                             }
                             if let Some((last_id, _, last_to)) = ranges.last() {
-                                match compare_bound_tuples(last_to, src_to, &key_types) {
+                                match compare_bound_tuples(
+                                    last_to,
+                                    src_to,
+                                    &key_types,
+                                    self.effective_timezone_is_utc(),
+                                ) {
                                     Some(std::cmp::Ordering::Equal) => {}
                                     Some(_) => {
                                         return Err(MutationResult::conflict(format!(
@@ -1718,7 +1836,12 @@ impl AnalysisState {
                             let mut matched = false;
                             let mut uncertain = false;
                             for tv in &all_target_vals {
-                                match compare_bound_datum_typed(sv, tv, first_key_type) {
+                                match compare_bound_datum_typed(
+                                    sv,
+                                    tv,
+                                    first_key_type,
+                                    self.effective_timezone_is_utc(),
+                                ) {
                                     Some(std::cmp::Ordering::Equal) => {
                                         matched = true;
                                         break;
@@ -1809,7 +1932,7 @@ impl AnalysisState {
 
         // ERR-3: Reversed or empty RANGE bound
         if let TypedBound::FromTo { from, to } = &parsed {
-            match compare_bound_tuples(from, to, &key_types) {
+            match compare_bound_tuples(from, to, &key_types, self.effective_timezone_is_utc()) {
                 Some(ord) if ord != std::cmp::Ordering::Less => {
                     return Err(MutationResult::conflict(format!(
                         "empty range bound specified for partition '{}'",
@@ -1874,8 +1997,8 @@ impl AnalysisState {
                     TypedBound::FromTo { from: f2, to: t2 },
                 ) => {
                     match (
-                        compare_bound_tuples(f1, t2, &key_types),
-                        compare_bound_tuples(f2, t1, &key_types),
+                        compare_bound_tuples(f1, t2, &key_types, self.effective_timezone_is_utc()),
+                        compare_bound_tuples(f2, t1, &key_types, self.effective_timezone_is_utc()),
                     ) {
                         (Some(o1), Some(o2))
                             if o1 == std::cmp::Ordering::Less && o2 == std::cmp::Ordering::Less =>
@@ -1894,7 +2017,12 @@ impl AnalysisState {
                     let mut overlaps = false;
                     for v1 in vals1 {
                         for v2 in vals2 {
-                            match compare_bound_datum_typed(v1, v2, first_key_type) {
+                            match compare_bound_datum_typed(
+                                v1,
+                                v2,
+                                first_key_type,
+                                self.effective_timezone_is_utc(),
+                            ) {
                                 Some(std::cmp::Ordering::Equal) => {
                                     overlaps = true;
                                     break;

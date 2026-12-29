@@ -152,7 +152,13 @@ impl Rule for LockRiskRule {
                 let targets = prediction
                     .targets
                     .into_iter()
-                    .filter(|target| !target_is_temporary(context.pre_state(), &target.relation))
+                    .filter(|target| {
+                        !target_is_session_private(
+                            context.pre_state(),
+                            context.state(),
+                            &target.relation,
+                        )
+                    })
                     .collect::<Vec<_>>();
                 if targets.is_empty() {
                     return None;
@@ -464,12 +470,6 @@ fn alter_table_action_is_known_metadata_only(action: &AlterTableActionMutation) 
     )
 }
 
-fn target_is_temporary(pre_state: &PreState, id: &ObjectId) -> bool {
-    is_temporary(pre_state, id)
-        || relation_for_index(pre_state, id)
-            .is_some_and(|relation| is_temporary(pre_state, &relation))
-}
-
 /// Return whether `id` (or the relation an index belongs to) is invisible to
 /// other sessions: either a session-local `TEMPORARY` relation or a relation
 /// created earlier in the current uncommitted transaction.
@@ -484,13 +484,6 @@ fn is_session_private(pre_state: &PreState, state: &AnalysisState, id: &ObjectId
         relation.persistence == Persistence::Temporary
             || (state.in_transaction() && relation.created_at_tx_depth > 0)
     })
-}
-
-fn is_temporary(pre_state: &PreState, id: &ObjectId) -> bool {
-    pre_state
-        .relations
-        .get(id)
-        .is_some_and(|relation| relation.persistence == Persistence::Temporary)
 }
 
 fn format_reason(operation: &str, work: LockWork, targets: &[LockTarget]) -> String {
@@ -628,6 +621,114 @@ pub(crate) fn acquires_access_exclusive(
                 target.mode == LockModeFact::AccessExclusive
                     && !target_is_session_private(pre_state, state, &target.relation)
             })
+        })
+}
+
+/// Return whether every relation lock acquired by `mutation` is strictly on
+/// session-private relations (temporary tables or relations created earlier in
+/// the current uncommitted transaction).
+pub(crate) fn mutation_targets_only_session_private(
+    mutation: &Mutation,
+    pre_state: &PreState,
+    state: &AnalysisState,
+) -> bool {
+    let direct_ok = match mutation {
+        Mutation::CreateIndex(create) => target_is_session_private(pre_state, state, &create.table),
+        Mutation::DropIndex(drop) => {
+            !drop.ids.is_empty()
+                && drop
+                    .ids
+                    .iter()
+                    .all(|id| target_is_session_private(pre_state, state, id))
+        }
+        Mutation::AlterIndex(alter) => target_is_session_private(pre_state, state, &alter.index_id),
+        Mutation::DropTable(drop) => {
+            !drop.ids.is_empty()
+                && drop
+                    .ids
+                    .iter()
+                    .all(|id| target_is_session_private(pre_state, state, id))
+        }
+        Mutation::DropForeignTable { targets, .. } => {
+            !targets.is_empty()
+                && targets
+                    .iter()
+                    .all(|id| target_is_session_private(pre_state, state, id))
+        }
+        Mutation::DropView(drop) => {
+            !drop.ids.is_empty()
+                && drop
+                    .ids
+                    .iter()
+                    .all(|id| target_is_session_private(pre_state, state, id))
+        }
+        Mutation::DropMaterializedView(drop) => {
+            !drop.ids.is_empty()
+                && drop
+                    .ids
+                    .iter()
+                    .all(|id| target_is_session_private(pre_state, state, id))
+        }
+        Mutation::Truncate(truncate) => {
+            !truncate.targets.is_empty()
+                && truncate
+                    .targets
+                    .iter()
+                    .all(|target| target_is_session_private(pre_state, state, &target.id))
+        }
+        Mutation::AlterTable(alter) => {
+            target_is_session_private(pre_state, state, &alter.id)
+                && match &alter.action {
+                    AlterTableActionMutation::AddForeignKey { to_table, .. } => {
+                        target_is_session_private(pre_state, state, to_table)
+                    }
+                    AlterTableActionMutation::AttachPartition { child, .. }
+                    | AlterTableActionMutation::DetachPartition { child, .. } => {
+                        target_is_session_private(pre_state, state, child)
+                    }
+                    AlterTableActionMutation::InheritTable { parent }
+                    | AlterTableActionMutation::NoInheritTable { parent } => {
+                        target_is_session_private(pre_state, state, parent)
+                    }
+                    _ => true,
+                }
+        }
+        Mutation::AlterViewFamily(alter) => target_is_session_private(pre_state, state, &alter.id),
+        Mutation::CreateTable(ct) => {
+            !ct.as_select
+                && ct
+                    .partition_of
+                    .as_ref()
+                    .is_none_or(|parent| target_is_session_private(pre_state, state, parent))
+                && ct
+                    .foreign_keys
+                    .iter()
+                    .all(|fk| target_is_session_private(pre_state, state, &fk.to_table))
+                && ct
+                    .inherits
+                    .iter()
+                    .all(|parent| target_is_session_private(pre_state, state, parent))
+                && ct
+                    .like_sources
+                    .iter()
+                    .all(|source| target_is_session_private(pre_state, state, &source.relation))
+        }
+        Mutation::Reindex {
+            target: Some(ReindexTargetMutation::Table(id) | ReindexTargetMutation::Index(id)),
+            ..
+        } => target_is_session_private(pre_state, state, id),
+        _ => false,
+    };
+    if !direct_ok {
+        return false;
+    }
+    predict_locks(mutation, pre_state, state)
+        .iter()
+        .all(|prediction| {
+            prediction
+                .targets
+                .iter()
+                .all(|target| target_is_session_private(pre_state, state, &target.relation))
         })
 }
 

@@ -2513,11 +2513,13 @@ fn permanent_partition_of_temporary_parent_and_like_including_indexes_on_partiti
 fn incomparable_partition_bound_taints_unmodeled_state() {
     let engine = setup_engine();
     let mut state = setup_state();
+    // Within +/-16h, ordering between an explicit-offset bound and a timezone-less
+    // timestamptz bound genuinely depends on the session TimeZone.
     let v = engine
         .analyze(
             "CREATE TABLE ts_events (created_at timestamptz) PARTITION BY RANGE (created_at);
              CREATE TABLE ts_events_a PARTITION OF ts_events
-                 FOR VALUES FROM ('2025-01-01 00:00:00+00') TO ('2025-02-01 00:00:00');",
+                 FOR VALUES FROM ('2025-01-01 00:00:00+00') TO ('2025-01-01 06:00:00');",
             &mut state,
         )
         .unwrap();
@@ -2530,6 +2532,69 @@ fn incomparable_partition_bound_taints_unmodeled_state() {
         Confidence::Tainted,
         "incomparable partition bounds must taint confidence"
     );
+}
+
+#[test]
+fn timestamptz_date_only_overlap_and_date_offset_inverted_bounds_conflict() {
+    let engine = setup_engine();
+
+    // Date-only timestamptz bounds overlapping an existing +00 partition must conflict
+    // even without knowing the session timezone (28-day span exceeds +/-16h).
+    let mut overlap_state = setup_state();
+    let overlap_v = engine
+        .analyze(
+            "CREATE TABLE ts_overlap (created_at timestamptz) PARTITION BY RANGE (created_at);
+             CREATE TABLE ts_overlap_feb_tz PARTITION OF ts_overlap
+                 FOR VALUES FROM ('2025-02-01 00:00:00+00') TO ('2025-03-01 00:00:00+00');
+             CREATE TABLE ts_overlap_feb_date PARTITION OF ts_overlap
+                 FOR VALUES FROM ('2025-02-01') TO ('2025-03-01');",
+            &mut overlap_state,
+        )
+        .unwrap();
+    assert!(
+        overlap_v
+            .iter()
+            .any(|v| v.rule_id == "chain-conflict" && v.reason.contains("overlap")),
+        "date-only timestamptz range overlapping a +00 partition must conflict: {overlap_v:#?}"
+    );
+
+    // Adjacent date-only and +00 partitions must NOT falsely conflict when timezone is unknown.
+    let mut adj_state = setup_state();
+    let adj_v = engine
+        .analyze(
+            "CREATE TABLE ts_adj (created_at timestamptz) PARTITION BY RANGE (created_at);
+             CREATE TABLE ts_adj_jan PARTITION OF ts_adj
+                 FOR VALUES FROM ('2025-01-01 00:00:00+00') TO ('2025-02-01 00:00:00+00');
+             CREATE TABLE ts_adj_feb PARTITION OF ts_adj
+                 FOR VALUES FROM ('2025-02-01') TO ('2025-03-01');",
+            &mut adj_state,
+        )
+        .unwrap();
+    assert!(
+        !adj_v.iter().any(|v| v.rule_id == "chain-conflict"),
+        "adjacent +00 and date-only partitions must not falsely conflict: {adj_v:#?}"
+    );
+
+    // Inverted date-plus-offset bounds ('2025-09-01+00' TO '2025-08-01+00') must conflict.
+    for (label, from_lit, to_lit) in [
+        ("compact_plus", "2025-09-01+00", "2025-08-01+00"),
+        ("spaced_plus", "2025-09-01 +00", "2025-08-01 +00"),
+        ("z_suffix", "2025-09-01Z", "2025-08-01Z"),
+    ] {
+        let mut inv_state = setup_state();
+        let sql = format!(
+            "CREATE TABLE ts_inv_{label} (created_at timestamptz) PARTITION BY RANGE (created_at);
+             CREATE TABLE ts_inv_{label}_p PARTITION OF ts_inv_{label}
+                 FOR VALUES FROM ('{from_lit}') TO ('{to_lit}');"
+        );
+        let inv_v = engine.analyze(&sql, &mut inv_state).unwrap();
+        assert!(
+            inv_v
+                .iter()
+                .any(|v| v.rule_id == "chain-conflict" && v.reason.contains("empty range bound")),
+            "inverted {label} timestamptz bound must conflict: {inv_v:#?}"
+        );
+    }
 }
 
 #[test]

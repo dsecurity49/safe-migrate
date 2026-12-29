@@ -1471,6 +1471,8 @@ impl SafeMigrateEngine {
             let mut cond_group_violations_len: usize = 0;
             let mut cond_group_warned_keys: HashSet<String> = HashSet::new();
             let mut stmt_acquires_access_exclusive = false;
+            let mut stmt_has_session_private_only = false;
+            let mut stmt_has_non_session_private = false;
             for (mutation_idx, mut mutation) in mutations.into_iter().enumerate() {
                 let meta_is_cond = do_mutation_meta
                     .get(mutation_idx)
@@ -1510,6 +1512,8 @@ impl SafeMigrateEngine {
                         meta.compound_alter_mixed_targets.clone();
                     if meta.inner_stmt_start {
                         stmt_acquires_access_exclusive = false;
+                        stmt_has_session_private_only = false;
+                        stmt_has_non_session_private = false;
                         state.local.current_statement_seq =
                             state.local.current_statement_seq.saturating_add(1);
                     }
@@ -1517,6 +1521,8 @@ impl SafeMigrateEngine {
                 if meta_cond_start {
                     skip_conditional_group = false;
                     stmt_acquires_access_exclusive = false;
+                    stmt_has_session_private_only = false;
+                    stmt_has_non_session_private = false;
                     cond_group_violations_len = statement_violations.len();
                     cond_group_warned_keys = statement_warned_keys.clone();
                     conditional_checkpoint =
@@ -1550,8 +1556,15 @@ impl SafeMigrateEngine {
                     ..
                 } = &mut mutation
                 {
+                    let skip_session_private =
+                        stmt_has_session_private_only && !stmt_has_non_session_private;
                     *acquires_access_exclusive = stmt_acquires_access_exclusive;
                     stmt_acquires_access_exclusive = false;
+                    stmt_has_session_private_only = false;
+                    stmt_has_non_session_private = false;
+                    if skip_session_private {
+                        continue;
+                    }
                 }
                 state.capture_pre_state_into(&mut pre_state, &reads);
                 let result = state.apply(&mutation, pre_cascade.as_ref());
@@ -1588,6 +1601,19 @@ impl SafeMigrateEngine {
                 {
                     stmt_acquires_access_exclusive = true;
                 }
+                if !matches!(mutation, Mutation::CheckTimeouts { .. })
+                    && !is_transaction_control(&mutation)
+                    && !result.is_conflict()
+                    && result != crate::_internal::analysis::state::MutationResult::NotExecuted
+                {
+                    if crate::_internal::rules::locks::mutation_targets_only_session_private(
+                        &mutation, &pre_state, state,
+                    ) {
+                        stmt_has_session_private_only = true;
+                    } else {
+                        stmt_has_non_session_private = true;
+                    }
+                }
 
                 statement_failed = matches!(
                     result,
@@ -1595,6 +1621,8 @@ impl SafeMigrateEngine {
                 );
                 if statement_failed {
                     stmt_acquires_access_exclusive = false;
+                    stmt_has_session_private_only = false;
+                    stmt_has_non_session_private = false;
                     if meta_is_cond {
                         if let Some(mut cp) = conditional_checkpoint.take()
                             && let Err(error) = cp.restore(state)
