@@ -50,7 +50,13 @@ jobs:
             [ -f "$script" ] || continue
             case "$script" in
               *.py) python3 -m py_compile "$script" ;;
-              *) bash -n "$script" ;;
+              *)
+                if head -n 1 "$script" | grep -q '^#!/bin/sh'; then
+                  sh -n "$script"
+                else
+                  bash -n "$script"
+                fi
+                ;;
             esac
           done
 

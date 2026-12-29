@@ -31,7 +31,36 @@ pub(crate) fn read_cache_bytes(cache_path: &Path) -> Result<Vec<u8>> {
 
 const MAX_INITIAL_READ_CAPACITY: u64 = 1024 * 1024;
 
-fn read_cache_bytes_with_limit(cache_path: &Path, max_bytes: u64) -> Result<Vec<u8>> {
+#[cfg(unix)]
+fn open_cache_file_no_follow(cache_path: &Path) -> Result<File> {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    // Open atomically with O_NOFOLLOW | O_NONBLOCK so a symlink swap cannot
+    // race the check and a FIFO cannot block before the regular-file check.
+    match std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(cache_path)
+    {
+        Ok(file) => Ok(file),
+        Err(err)
+            if err.raw_os_error() == Some(libc::ELOOP)
+                || std::fs::symlink_metadata(cache_path)
+                    .is_ok_and(|meta| meta.file_type().is_symlink()) =>
+        {
+            bail!(
+                "Refusing to read cache file through symlink: {}",
+                cache_path.display()
+            );
+        }
+        Err(err) => {
+            Err(err).with_context(|| format!("Failed to read cache file: {}", cache_path.display()))
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn open_cache_file_no_follow(cache_path: &Path) -> Result<File> {
     let link_metadata = std::fs::symlink_metadata(cache_path)
         .with_context(|| format!("Failed to read cache file: {}", cache_path.display()))?;
     if link_metadata.file_type().is_symlink() {
@@ -43,8 +72,12 @@ fn read_cache_bytes_with_limit(cache_path: &Path, max_bytes: u64) -> Result<Vec<
     if !link_metadata.file_type().is_file() {
         bail!("Cache path is not a regular file: {}", cache_path.display());
     }
-    let file = File::open(cache_path)
-        .with_context(|| format!("Failed to read cache file: {}", cache_path.display()))?;
+    File::open(cache_path)
+        .with_context(|| format!("Failed to read cache file: {}", cache_path.display()))
+}
+
+fn read_cache_bytes_with_limit(cache_path: &Path, max_bytes: u64) -> Result<Vec<u8>> {
+    let file = open_cache_file_no_follow(cache_path)?;
     let metadata = file
         .metadata()
         .with_context(|| format!("Failed to inspect cache file: {}", cache_path.display()))?;

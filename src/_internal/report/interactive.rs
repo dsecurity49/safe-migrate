@@ -7,7 +7,7 @@ use crate::api::Certainty;
 use anyhow::Result;
 use crossterm::{
     cursor,
-    event::{self, Event, KeyCode, KeyEventKind},
+    event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers},
     execute, queue,
     style::{Color, Print, ResetColor, SetForegroundColor},
     terminal::{
@@ -31,6 +31,31 @@ impl Drop for TerminalGuard {
             LeaveAlternateScreen,
             cursor::MoveTo(0, 0)
         );
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum InteractiveAction {
+    Quit,
+    Up,
+    Down,
+    None,
+}
+
+fn map_key_event(key: KeyEvent, selected: usize, total: usize) -> InteractiveAction {
+    if key.kind != KeyEventKind::Press {
+        return InteractiveAction::None;
+    }
+    match key.code {
+        KeyCode::Char('q') | KeyCode::Esc => InteractiveAction::Quit,
+        KeyCode::Char('c') | KeyCode::Char('C')
+            if key.modifiers.contains(KeyModifiers::CONTROL) =>
+        {
+            InteractiveAction::Quit
+        }
+        KeyCode::Up if selected > 0 => InteractiveAction::Up,
+        KeyCode::Down if selected + 1 < total => InteractiveAction::Down,
+        _ => InteractiveAction::None,
     }
 }
 
@@ -129,8 +154,7 @@ pub(crate) fn run_interactive(
                 Print(format!(
                     "{} ({})\r\n",
                     terminal_inline(
-                        crate::_internal::rules::registry::find_primary_rule(v.rule_id)
-                            .map(|descriptor| descriptor.title)
+                        crate::_internal::rules::registry::rule_title(v.rule_id)
                             .unwrap_or(v.rule_id)
                     ),
                     terminal_inline(v.rule_id)
@@ -198,18 +222,19 @@ pub(crate) fn run_interactive(
             queue!(stdout, ResetColor)?;
         }
 
-        queue!(stdout, Print("\r\n[Up/Down] Navigate  |  [q/Esc] Quit\r\n"))?;
+        queue!(
+            stdout,
+            Print("\r\n[Up/Down] Navigate  |  [q/Esc/Ctrl+C] Quit\r\n")
+        )?;
 
         stdout.flush()?;
 
-        if let Event::Key(key) = event::read()?
-            && key.kind == KeyEventKind::Press
-        {
-            match key.code {
-                KeyCode::Char('q') | KeyCode::Esc => break,
-                KeyCode::Up if selected > 0 => selected -= 1,
-                KeyCode::Down if selected < findings.len() - 1 => selected += 1,
-                _ => {}
+        if let Event::Key(key) = event::read()? {
+            match map_key_event(key, selected, findings.len()) {
+                InteractiveAction::Quit => break,
+                InteractiveAction::Up => selected -= 1,
+                InteractiveAction::Down => selected += 1,
+                InteractiveAction::None => {}
             }
         }
     }
@@ -238,5 +263,35 @@ mod tests {
         }
 
         assert!(require_interactive_terminal(true, true).is_ok());
+    }
+
+    #[test]
+    fn interactive_key_mapping_exits_on_ctrl_c_q_and_esc() {
+        let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+        assert_eq!(map_key_event(ctrl_c, 0, 3), InteractiveAction::Quit);
+        assert_eq!(
+            map_key_event(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE), 0, 3),
+            InteractiveAction::Quit
+        );
+        assert_eq!(
+            map_key_event(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), 0, 3),
+            InteractiveAction::Quit
+        );
+        assert_eq!(
+            map_key_event(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE), 0, 3),
+            InteractiveAction::None
+        );
+        assert_eq!(
+            map_key_event(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE), 0, 3),
+            InteractiveAction::None
+        );
+        assert_eq!(
+            map_key_event(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE), 0, 3),
+            InteractiveAction::Down
+        );
+        assert_eq!(
+            map_key_event(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE), 2, 3),
+            InteractiveAction::None
+        );
     }
 }

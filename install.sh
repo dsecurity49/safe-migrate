@@ -395,7 +395,7 @@ if [ "$DRY_RUN" -eq 1 ]; then
     fi
   done
   log "[dry-run] Would extract the selected archive and atomically install ${DEST}"
-  if [ -e "$DEST" ] && [ "$FORCE" -ne 1 ]; then
+  if { [ -e "$DEST" ] || [ -L "$DEST" ]; } && [ "$FORCE" -ne 1 ]; then
     warn "${DEST} already exists; a real install would require --force."
   fi
   exit 0
@@ -461,16 +461,16 @@ done
 if [ -z "$ARCHIVE_FILE" ]; then
   if [ -n "$INTEGRITY_ERROR" ]; then
     printf 'Error: release integrity verification failed for %s\n' "$RESOLVED_VERSION" >&2
-    if echo "$INTEGRITY_ERROR" | grep -q '^integrity-error:'; then
-      printf '  Target : %s\n' "$(echo "$INTEGRITY_ERROR" | cut -d: -f2)" >&2
-      printf '  Reason : %s\n' "$(echo "$INTEGRITY_ERROR" | cut -d: -f3-)" >&2
+    if printf '%s\n' "$INTEGRITY_ERROR" | grep -q '^integrity-error:'; then
+      printf '  Target : %s\n' "$(printf '%s\n' "$INTEGRITY_ERROR" | cut -d: -f2)" >&2
+      printf '  Reason : %s\n' "$(printf '%s\n' "$INTEGRITY_ERROR" | cut -d: -f3-)" >&2
     fi
   elif [ -n "$NETWORK_ERROR" ]; then
     printf 'Error: network failure downloading %s\n' "$RESOLVED_VERSION" >&2
-    if echo "$NETWORK_ERROR" | grep -q '^network-error:'; then
-      printf '  Target : %s\n' "$(echo "$NETWORK_ERROR" | cut -d: -f2)" >&2
-      printf '  curl exit code : %s\n' "$(echo "$NETWORK_ERROR" | cut -d: -f3)" >&2
-      printf '  curl error     : %s\n' "$(echo "$NETWORK_ERROR" | cut -d: -f4-)" >&2
+    if printf '%s\n' "$NETWORK_ERROR" | grep -q '^network-error:'; then
+      printf '  Target : %s\n' "$(printf '%s\n' "$NETWORK_ERROR" | cut -d: -f2)" >&2
+      printf '  curl exit code : %s\n' "$(printf '%s\n' "$NETWORK_ERROR" | cut -d: -f3)" >&2
+      printf '  curl error     : %s\n' "$(printf '%s\n' "$NETWORK_ERROR" | cut -d: -f4-)" >&2
     fi
   else
     printf 'Error: no matching release asset found for %s\n' "$RESOLVED_VERSION" >&2
@@ -501,8 +501,9 @@ if [ ! -f "$BIN_PATH" ]; then
   BIN_PATH="$(find "$TMP_DIR" -type f -name "$search_name" | head -n 1 || true)"
 fi
 [ -n "$BIN_PATH" ] || die "Binary not found inside archive"
+[ ! -L "$BIN_PATH" ] || die "Archive binary entry must not be a symlink"
 
-if [ -e "$DEST" ] && [ "$FORCE" -ne 1 ]; then
+if { [ -e "$DEST" ] || [ -L "$DEST" ]; } && [ "$FORCE" -ne 1 ]; then
   die "${DEST} already exists. Use --force to overwrite."
 fi
 
@@ -513,7 +514,7 @@ TMP_DEST="$(mktemp "${INSTALL_DIR}/.${BIN_NAME}.tmp.XXXXXX")"
 
 log "Installing to ${INSTALL_DIR}..."
 run cp "$BIN_PATH" "$TMP_DEST"
-run chmod +x "$TMP_DEST"
+run chmod 0755 "$TMP_DEST"
 run mv "$TMP_DEST" "$DEST"
 TMP_DEST=""
 

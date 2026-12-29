@@ -27,10 +27,22 @@ LINK_NEXT_RE = re.compile(r'<([^>]+)>\s*;\s*rel="next"')
 SMENC_MAGIC = b"SMENC001"
 
 
+FLYWAY_NON_FORWARD_RE = re.compile(r"^[UB][0-9]+(?:[._][0-9]+)*__.+\.sql$", re.IGNORECASE)
+
+
 def _is_repeatable_migration(path: str) -> bool:
     """Flyway-style repeatable migrations (`R__*.sql`) may be edited in place."""
     name = os.path.basename(path)
     return name.startswith("R__") and name.lower().endswith(".sql")
+
+
+def _is_rollback_or_baseline_migration(path: str) -> bool:
+    """Rollback (`*.down.sql`, Diesel `down.sql`) and Flyway undo/baseline scripts are not forward migrations."""
+    name = os.path.basename(path)
+    lower = name.lower()
+    if lower == "down.sql" or lower.endswith(".down.sql"):
+        return True
+    return bool(FLYWAY_NON_FORWARD_RE.match(name))
 
 
 def _write_synthetic_report(
@@ -256,6 +268,8 @@ def cmd_resolve_diff(argv: list) -> int:
             return 1
 
         if not rel_path.lower().endswith(".sql"):
+            continue
+        if _is_rollback_or_baseline_migration(rel_path):
             continue
 
         status_code = status[0]

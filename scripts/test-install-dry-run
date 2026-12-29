@@ -168,6 +168,21 @@ if /bin/sh "$repo_root/install.sh" --dry-run --version v1.2.3 \
   exit 1
 fi
 
+# Verify installed binary is world-executable (0755, not mktemp's 0700)
+if [ "$(stat -c '%a' "$test_tmp/valid/install/safe-migrate" 2>/dev/null || stat -f '%Lp' "$test_tmp/valid/install/safe-migrate")" != "755" ]; then
+  printf '%s\n' 'installer did not set 0755 permissions on installed binary' >&2
+  exit 1
+fi
+
+# Verify a broken symlink at destination is rejected without --force
+broken_case="$test_tmp/broken-symlink"
+mkdir -p "$broken_case/install"
+ln -s "$broken_case/nonexistent" "$broken_case/install/safe-migrate"
+if PATH="$mock_dir"   MOCK_ARCHIVE="$archive"   MOCK_CHECKSUM_MODE=valid   /bin/sh "$repo_root/install.sh"     --version v0.4.2     --target x86_64-unknown-linux-musl     --install-dir "$broken_case/install"     >"$broken_case/output" 2>&1; then
+  printf '%s\n' 'installer overwrote a broken symlink without --force' >&2
+  exit 1
+fi
+
 if find "$test_tmp" -name '.safe-migrate.tmp.*' -print -quit | grep -q .; then
   printf '%s\n' 'installer left a temporary destination behind' >&2
   exit 1

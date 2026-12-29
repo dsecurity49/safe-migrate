@@ -186,6 +186,12 @@ fn is_golang_migrate_down_sql(path: &Path) -> bool {
     has_case_insensitive_suffix(path, ".down.sql")
 }
 
+fn is_diesel_down_sql(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.eq_ignore_ascii_case("down.sql"))
+}
+
 fn has_sql_extension(path: &Path) -> bool {
     path.extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("sql"))
@@ -764,7 +770,7 @@ pub fn order_file_list(mut paths: Vec<PathBuf>) -> Result<Vec<PathBuf>> {
     let mut other = Vec::new();
 
     for path in paths {
-        if is_golang_migrate_down_sql(&path) {
+        if is_golang_migrate_down_sql(&path) || is_diesel_down_sql(&path) {
             continue;
         }
         let flyway_kind = path
@@ -1426,6 +1432,8 @@ mod tests {
             PathBuf::from("migrations/U1__init.sql"),
             PathBuf::from("migrations/B1__baseline.sql"),
             PathBuf::from("migrations/001_init.down.sql"),
+            PathBuf::from("migrations/2025-01-01-000001_init/down.sql"),
+            PathBuf::from("migrations/2025-01-02-000001_add/DOWN.SQL"),
         ];
         let ordered = order_file_list(input).expect("file list should order cleanly");
         assert_eq!(

@@ -275,6 +275,25 @@ PY
   test "$chmod_exit" -eq 3
   grep -Fq '"status": "unavailable"' "$tmp_dir/chmod.json"
   python3 "$repo_root/live_tests/report_schema.py" "$tmp_dir/chmod.json"
+
+  # Diff case 7: rollback/undo/baseline scripts are skipped (exit 3 when no forward SQL changed)
+  git checkout -q -b pr-rollback "$base_sha"
+  mkdir -p migrations/2025-01-01_init
+  printf '%s\n' 'DROP TABLE base_t;' > migrations/2025-01-01_init/down.sql
+  printf '%s\n' 'DROP TABLE base_t;' > migrations/001_init.down.sql
+  printf '%s\n' 'DROP TABLE base_t;' > migrations/U1__init.sql
+  printf '%s\n' 'CREATE TABLE base_t(id int);' > migrations/B1__baseline.sql
+  git add migrations/2025-01-01_init/down.sql migrations/001_init.down.sql migrations/U1__init.sql migrations/B1__baseline.sql
+  git commit -q -m "add rollback and baseline scripts"
+  rb_sha=$(git rev-parse HEAD)
+  set +e
+  python3 "$helpers" resolve-diff "$base_sha" "$rb_sha" migrations \
+    "$tmp_dir/rb.nul" "$tmp_dir/rb.json" "$tmp_dir/rb.md"
+  rb_exit=$?
+  set -e
+  test "$rb_exit" -eq 3
+  grep -Fq '"verdict": "SAFE"' "$tmp_dir/rb.json"
+  python3 "$repo_root/live_tests/report_schema.py" "$tmp_dir/rb.json"
 )
 
 # Test bounded zip extraction & attestation verification in action-helpers.py

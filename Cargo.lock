@@ -1130,6 +1130,7 @@ dependencies = [
  "clap",
  "comfy-table",
  "crossterm",
+ "libc",
  "owo-colors",
  "postgres",
  "rustls",
