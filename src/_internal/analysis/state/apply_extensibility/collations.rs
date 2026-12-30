@@ -1,5 +1,8 @@
 //! State transitions for collations and encoding conversions.
 
+use crate::_internal::model::relation::RelationOverlay;
+use crate::_internal::model::types::TypeOverlay;
+
 use crate::_internal::analysis::facts::{
     AlterCollationActionFact, AlterCollationFact, AlterConversionActionFact, AlterConversionFact,
     CreateCollationFact, CreateConversionFact, DropCollationFact, DropConversionFact,
@@ -68,11 +71,13 @@ impl AnalysisState {
                         "collation \"{new_name}\" already exists"
                     ));
                 }
+                let new_id = ObjectId::new(&id.schema, new_name);
                 let updated = self
                     .local
                     .collations
                     .rename_one(&id.schema, &id.name, new_name);
                 self.snapshot_collations();
+                self.remap_collation_references(&id, &new_id);
                 self.local.collations = updated;
             }
             AlterCollationActionFact::OwnerTo(role) => {
@@ -90,11 +95,13 @@ impl AnalysisState {
                         id.name
                     ));
                 }
+                let new_id = ObjectId::new(new_schema, &id.name);
                 let updated = self
                     .local
                     .collations
                     .move_one(&id.schema, &id.name, new_schema);
                 self.snapshot_collations();
+                self.remap_collation_references(&id, &new_id);
                 self.local.collations = updated;
             }
         }
@@ -123,6 +130,21 @@ impl AnalysisState {
         if to_drop.is_empty() {
             return MutationResult::NoOp;
         }
+        for id in &to_drop {
+            if let Some(result) = self.extension_member_drop_conflict(
+                crate::_internal::model::extension::ExtensionMemberKind::Collation,
+                id,
+                "collation",
+            ) {
+                return result;
+            }
+            if !fact.cascade && self.collation_has_dependents(id) {
+                return MutationResult::conflict(format!(
+                    "cannot drop collation \"{}\" because other objects depend on it; use CASCADE",
+                    id.name
+                ));
+            }
+        }
         let mut updated = self.local.collations.clone();
         for id in to_drop {
             updated = updated.drop_one(&id.schema, &id.name);
@@ -130,6 +152,146 @@ impl AnalysisState {
         self.snapshot_collations();
         self.local.collations = updated;
         MutationResult::Applied
+    }
+
+    fn collation_matches_ref(
+        search_path: &[crate::_internal::analysis::state::SearchPathEntry],
+        collations: &crate::_internal::model::collation::CollationCatalogue,
+        coll_ref: &str,
+        id: &ObjectId,
+    ) -> bool {
+        let trimmed = coll_ref.trim().trim_matches('"');
+        if let Some((schema, name)) = trimmed.rsplit_once('.') {
+            schema.trim_matches('"').eq_ignore_ascii_case(&id.schema)
+                && name.trim_matches('"').eq_ignore_ascii_case(&id.name)
+        } else {
+            if !trimmed.eq_ignore_ascii_case(&id.name) {
+                return false;
+            }
+            for schema in search_path
+                .iter()
+                .filter_map(crate::_internal::analysis::state::SearchPathEntry::searched_schema)
+            {
+                if schema == id.schema {
+                    return true;
+                }
+                if collations.has(schema, &id.name) {
+                    return false;
+                }
+            }
+            id.schema == "public"
+        }
+    }
+
+    fn collation_has_dependents(&self, id: &ObjectId) -> bool {
+        let sp = &self.local.search_path;
+        let cols = &self.local.collations;
+        let in_relations = self.local.relations.values().any(|ov| {
+            matches!(ov, RelationOverlay::Present(rel)
+                if rel.column_collations.values().any(|c| Self::collation_matches_ref(sp, cols, c, id)))
+        });
+        if in_relations {
+            return true;
+        }
+        self.local.types.values().any(|ov| match ov {
+            TypeOverlay::Present(ty) => match &ty.kind {
+                crate::_internal::model::types::TypeKind::Composite { fields } => {
+                    fields.iter().any(|f| {
+                        f.collation_id.as_ref() == Some(id)
+                            || f.collation
+                                .as_deref()
+                                .is_some_and(|c| Self::collation_matches_ref(sp, cols, c, id))
+                    })
+                }
+                _ => false,
+            },
+            _ => false,
+        })
+    }
+
+    fn remap_collation_references(&mut self, old_id: &ObjectId, new_id: &ObjectId) {
+        let new_qualified = format!("{}.{}", new_id.schema, new_id.name);
+        let rel_ids: Vec<ObjectId> = self
+            .local
+            .relations
+            .iter()
+            .filter_map(|(rel_id, ov)| match ov {
+                RelationOverlay::Present(rel)
+                    if rel.column_collations.values().any(|c| {
+                        Self::collation_matches_ref(
+                            &self.local.search_path,
+                            &self.local.collations,
+                            c,
+                            old_id,
+                        )
+                    }) =>
+                {
+                    Some(rel_id.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        for rel_id in rel_ids {
+            self.snapshot_relation(&rel_id);
+            let sp = &self.local.search_path;
+            let cols = &self.local.collations;
+            if let Some(RelationOverlay::Present(rel)) = self.local.relations.get_mut(&rel_id) {
+                for coll in rel.column_collations.values_mut() {
+                    if Self::collation_matches_ref(sp, cols, coll, old_id) {
+                        *coll = if coll.contains('.') || old_id.schema != new_id.schema {
+                            new_qualified.clone()
+                        } else {
+                            new_id.name.clone()
+                        };
+                    }
+                }
+            }
+        }
+        let type_ids: Vec<ObjectId> = self
+            .local
+            .types
+            .iter()
+            .filter_map(|(ty_id, ov)| match ov {
+                TypeOverlay::Present(ty) => match &ty.kind {
+                    crate::_internal::model::types::TypeKind::Composite { fields }
+                        if fields.iter().any(|f| {
+                            f.collation_id.as_ref() == Some(old_id)
+                                || f.collation.as_deref().is_some_and(|c| {
+                                    Self::collation_matches_ref(
+                                        &self.local.search_path,
+                                        &self.local.collations,
+                                        c,
+                                        old_id,
+                                    )
+                                })
+                        }) =>
+                    {
+                        Some(ty_id.clone())
+                    }
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
+        for ty_id in type_ids {
+            self.snapshot_type(&ty_id);
+            let sp = &self.local.search_path;
+            let cols = &self.local.collations;
+            if let Some(TypeOverlay::Present(ty)) = self.local.types.get_mut(&ty_id)
+                && let crate::_internal::model::types::TypeKind::Composite { fields } = &mut ty.kind
+            {
+                for f in fields {
+                    if f.collation_id.as_ref() == Some(old_id)
+                        || f.collation
+                            .as_deref()
+                            .is_some_and(|c| Self::collation_matches_ref(sp, cols, c, old_id))
+                    {
+                        f.collation_id = Some(new_id.clone());
+                        f.collation = Some(new_qualified.clone());
+                    }
+                }
+            }
+        }
     }
 
     // ── Conversions ───────────────────────────────────────────────────────

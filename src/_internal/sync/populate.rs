@@ -3,18 +3,27 @@
 
 use super::*;
 
-pub(crate) fn populate_cache(client: &mut Client, schemas: Option<&[String]>) -> Result<DbCache> {
+pub(super) fn populate_validated_cache(
+    client: &mut Client,
+    schemas: Option<&[String]>,
+) -> Result<crate::_internal::db::cache::ValidatedDbCache> {
     let mut transaction = client
         .build_transaction()
         .isolation_level(IsolationLevel::RepeatableRead)
         .read_only(true)
         .start()
         .context("Failed to start read-only cache synchronization transaction")?;
-    let cache = populate_cache_from_client(&mut transaction, schemas)?;
+    let cache = populate_validated_cache_from_client(&mut transaction, schemas)?;
     transaction
         .commit()
         .context("Failed to commit cache synchronization transaction")?;
     Ok(cache)
+}
+
+#[cfg(test)]
+pub(crate) fn populate_cache(client: &mut Client, schemas: Option<&[String]>) -> Result<DbCache> {
+    populate_validated_cache(client, schemas)
+        .map(crate::_internal::db::cache::ValidatedDbCache::into_inner)
 }
 
 #[doc(hidden)]
@@ -32,15 +41,29 @@ pub(crate) fn populate_cache_in_current_transaction(
 /// from the catalog carries the same obligations as one built from statements.
 /// The routine signature is formed exactly as `load_routines` forms it, so a
 /// drop matches whichever path produced the view.
+#[cfg(test)]
 pub(super) fn populate_cache_from_client(
     client: &mut impl GenericClient,
     schemas: Option<&[String]>,
 ) -> Result<DbCache> {
+    populate_validated_cache_from_client(client, schemas)
+        .map(crate::_internal::db::cache::ValidatedDbCache::into_inner)
+}
+
+fn populate_validated_cache_from_client(
+    client: &mut impl GenericClient,
+    schemas: Option<&[String]>,
+) -> Result<crate::_internal::db::cache::ValidatedDbCache> {
     let normalized_schemas = normalize_schema_scope(schemas)?;
     let schemas = normalized_schemas.as_deref();
     let mut cache = DbCache::new();
     let schema_values = normalized_schemas.clone();
     let provenance = load_provenance(client, schemas)?;
+    // Apply bounded transaction-local timeouts after reading server/role
+    // provenance so sync queries cannot hang behind locks or slow catalog scans.
+    client
+        .batch_execute("SET LOCAL lock_timeout = '5s'; SET LOCAL statement_timeout = '30s';")
+        .context("Failed to apply sync session timeouts")?;
     cache.pg_version_num = Some(provenance.pg_version_num);
     cache.metadata = provenance.metadata;
     cache.database_default_tablespace = provenance.database_default_tablespace;
@@ -121,7 +144,21 @@ pub(super) fn populate_cache_from_client(
 
     cache.relations =
         load_relations_and_columns(client, schemas, &schema_values, schema_filter_with_fk)?;
-    cache.capability_bits |= crate::_internal::db::cache::CAPABILITY_COLUMN_STATS;
+    // `pg_stats` silently filters out rows when the sync role lacks SELECT
+    // privilege or is blocked by RLS. Only advertise column-stats coverage when
+    // stats were actually observable or no populated tables exist.
+    let has_populated_table = cache.relations.values().any(|relation| {
+        relation.kind.is_table_like()
+            && relation.estimated_rows.is_some_and(|rows| rows > 0)
+            && !relation.columns.is_empty()
+    });
+    let has_any_column_stats = cache
+        .relations
+        .values()
+        .any(|relation| !relation.column_stats.is_empty());
+    if !has_populated_table || has_any_column_stats {
+        cache.capability_bits |= crate::_internal::db::cache::CAPABILITY_COLUMN_STATS;
+    }
     coverage.record(CatalogFamily::Relations);
 
     let (relation_decorations, relation_grants) =
@@ -305,7 +342,10 @@ pub(super) fn populate_cache_from_client(
     cache.type_privileges = non_table_privs.types;
     cache.sequence_privileges = non_table_privs.sequences;
     cache.capability_bits |= crate::_internal::db::cache::CAPABILITY_NON_TABLE_PRIVILEGES;
-    cache.foreign_data_wrappers = Some(load_cluster_objects::load_foreign_data_wrappers(client)?);
+    cache.foreign_data_wrappers = Some(load_cluster_objects::load_foreign_data_wrappers(
+        client,
+        cache.pg_version_num.unwrap_or(0),
+    )?);
     cache.foreign_servers = Some(load_cluster_objects::load_foreign_servers(client)?);
     cache.user_mappings = load_cluster_objects::load_user_mappings(client)?;
     let foreign_table_servers =
@@ -316,13 +356,18 @@ pub(super) fn populate_cache_from_client(
         }
     }
     cache.capability_bits |= crate::_internal::db::cache::CAPABILITY_FDW;
-    cache.languages = Some(load_extensibility::load_languages(client)?);
-    cache.transforms = Some(load_extensibility::load_transforms(client)?);
-    cache.operators = Some(load_extensibility::load_operators(client, &schema_values)?);
+    cache.languages = Some(load_extensibility::load_languages(client, &builtin_types)?);
+    cache.transforms = Some(load_extensibility::load_transforms(client, &builtin_types)?);
+    cache.operators = Some(load_extensibility::load_operators(
+        client,
+        &schema_values,
+        &builtin_types,
+    )?);
     cache.opfamilies = Some(load_extensibility::load_opfamilies(client, &schema_values)?);
     cache.conversions = Some(load_extensibility::load_conversions(
         client,
         &schema_values,
+        &builtin_types,
     )?);
     cache.ts_parsers = Some(load_extensibility::load_ts_parsers(client, &schema_values)?);
     cache.ts_templates = Some(load_extensibility::load_ts_templates(
@@ -353,11 +398,9 @@ pub(super) fn populate_cache_from_client(
         .transpose()
         .context("bootstrap superuser name")?;
 
-    cache
-        .validate_semantics()
+    crate::_internal::db::cache::ValidatedDbCache::try_new(cache)
         .map_err(anyhow::Error::msg)
-        .context("PostgreSQL catalogs produced a semantically invalid cache baseline")?;
-    Ok(cache)
+        .context("PostgreSQL catalogs produced a semantically invalid cache baseline")
 }
 
 /// Normalize a user-provided schema scope once at the synchronization

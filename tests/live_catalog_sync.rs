@@ -962,6 +962,11 @@ fn live_sync_preserves_routine_and_replication_catalogs_without_connection_secre
     if version >= 170_000 {
         expected_subscription_params.insert("failover", "false");
     }
+    if version >= 190_000 {
+        expected_subscription_params.insert("retain_dead_tuples", "false");
+        expected_subscription_params.insert("skip_lsn", "0/00000000");
+        expected_subscription_params.insert("wal_receiver_timeout", "-1");
+    }
     assert_eq!(subscription_params, expected_subscription_params);
     assert!(
         !decoded_payload

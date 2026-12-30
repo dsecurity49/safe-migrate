@@ -220,18 +220,7 @@ impl AstVisitor {
     pub(super) fn extract_alter_user_mapping(
         node: &ast::AlterUserMapping,
     ) -> Option<StatementFact> {
-        let role = if let Some(role_ref) = node.role_ref() {
-            if Self::is_unquoted_public_role_ref(&role_ref) {
-                UserMappingRoleFact::Public
-            } else {
-                UserMappingRoleFact::Role(Self::extract_role(&role_ref))
-            }
-        } else if node.user_token().is_some() {
-            UserMappingRoleFact::Role(RoleFact::CurrentUser)
-        } else {
-            // `ALTER USER MAPPING FOR PUBLIC SERVER ...`
-            UserMappingRoleFact::Public
-        };
+        let role = Self::extract_user_mapping_role(&node.user_mapping_role()?)?;
         let server_name = Self::resolve_ast_identifier(&node.server_clause()?.server_ref()?);
         Some(StatementFact::AlterUserMapping(AlterUserMappingFact {
             role,

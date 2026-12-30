@@ -16,6 +16,7 @@ pub(super) fn load_constraints(
     } else {
         "TRUE"
     };
+    let definition_expr = build_constraint_definition_sql(pg_version_num);
     let query = format!(
         "
         SELECT
@@ -25,12 +26,7 @@ pub(super) fn load_constraints(
             con.contype::text AS constraint_type,
             con.convalidated AS validated,
             {enforced_col} AS enforced,
-            CASE WHEN con.contype = 'c'
-                 THEN pg_get_expr(con.conbin, con.conrelid, false)
-                 WHEN con.contype = 'x'
-                 THEN pg_get_constraintdef(con.oid)
-                 ELSE NULL
-            END AS definition,
+            {definition_expr} AS definition,
             NULLIF(backing_n.nspname, '') AS backing_index_schema,
             NULLIF(backing.relname, '') AS backing_index_name
         FROM pg_constraint con
@@ -40,7 +36,8 @@ pub(super) fn load_constraints(
         LEFT JOIN pg_namespace backing_n ON backing_n.oid = backing.relnamespace
         WHERE con.contype IN ('c', 'f', 'p', 'u', 'x', 'n')
           AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
-          AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+          AND n.nspname NOT LIKE 'pg\\_%' ESCAPE '\\'
+          AND n.nspname <> 'information_schema'
           {schema_filter_with_fk};
         "
     );
@@ -131,7 +128,8 @@ pub(super) fn load_constraint_keys(
         JOIN pg_namespace n ON n.oid = c.relnamespace
         WHERE con.contype IN ('p', 'u', 'n')
           AND c.relkind IN ('r', 'p', 'f')
-          AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+          AND n.nspname NOT LIKE 'pg\\_%' ESCAPE '\\'
+          AND n.nspname <> 'information_schema'
           {schema_filter_with_fk};
     "
     );
@@ -202,7 +200,8 @@ pub(super) fn load_constraint_dependencies(
         JOIN pg_namespace n ON n.oid = c.relnamespace
         WHERE con.contype IN ('c', 'x')
           AND c.relkind IN ('r', 'p', 'f')
-          AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+          AND n.nspname NOT LIKE 'pg\\_%' ESCAPE '\\'
+          AND n.nspname <> 'information_schema'
           {schema_filter_with_fk};
         "
     );
@@ -229,7 +228,7 @@ pub(super) fn load_constraint_dependencies(
         .collect()
 }
 
-/// Queries `pg_depend` (`deptype = 'a'`) to load column-to-column dependencies for `GENERATED ALWAYS AS (...) STORED` columns.
+/// Queries `pg_depend` (`deptype IN ('n', 'a')`) to load deduplicated column-to-column dependencies for generated columns.
 pub(super) fn load_generated_column_dependencies(
     client: &mut impl GenericClient,
     schema_values: &Option<Vec<String>>,
@@ -237,7 +236,7 @@ pub(super) fn load_generated_column_dependencies(
 ) -> Result<Vec<GeneratedColumnDependencyCache>> {
     let query = format!(
         "
-        SELECT
+        SELECT DISTINCT
             n.nspname AS table_schema,
             c.relname AS table_name,
             a.attname AS column_name,
@@ -253,6 +252,7 @@ pub(super) fn load_generated_column_dependencies(
                   AND d.objsubid = a.attnum))
          AND d.refclassid = 'pg_class'::regclass
          AND d.refobjsubid > 0
+         AND d.deptype IN ('n', 'a')
         JOIN pg_attribute source_a
           ON source_a.attrelid = d.refobjid
          AND source_a.attnum = d.refobjsubid
@@ -263,7 +263,8 @@ pub(super) fn load_generated_column_dependencies(
           AND NOT a.attisdropped
           AND a.attgenerated IN ('s', 'v')
           AND c.relkind IN ('r', 'p', 'f')
-          AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+          AND n.nspname NOT LIKE 'pg\\_%' ESCAPE '\\'
+          AND n.nspname <> 'information_schema'
           {schema_filter_with_fk}
         ORDER BY n.nspname, c.relname, a.attname, source_a.attname;
         "
@@ -321,7 +322,8 @@ pub(super) fn load_default_sequence_dependencies(
           AND NOT a.attisdropped
           AND a.attgenerated = ''
           AND c.relkind IN ('r', 'p', 'f')
-          AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+          AND n.nspname NOT LIKE 'pg\\_%' ESCAPE '\\'
+          AND n.nspname <> 'information_schema'
           {schema_filter_with_fk}
         ORDER BY n.nspname, c.relname, a.attname, seqn.nspname, seq.relname;
         "
@@ -524,8 +526,10 @@ pub(super) fn load_index_attachments(
         JOIN pg_namespace parent_ns ON parent_ns.oid = parent.relnamespace
         WHERE child.relkind IN ('i', 'I')
           AND parent.relkind = 'I'
-          AND child_ns.nspname NOT IN ('pg_catalog', 'information_schema')
-          AND parent_ns.nspname NOT IN ('pg_catalog', 'information_schema')
+          AND child_ns.nspname NOT LIKE 'pg\_%' ESCAPE '\'
+          AND child_ns.nspname <> 'information_schema'
+          AND parent_ns.nspname NOT LIKE 'pg\_%' ESCAPE '\'
+          AND parent_ns.nspname <> 'information_schema'
           AND (
               $1::text[] IS NULL
               OR child_ns.nspname = ANY($1)
@@ -554,4 +558,14 @@ pub(super) fn load_index_attachments(
             })
         })
         .collect()
+}
+
+pub(super) fn build_constraint_definition_sql(pg_version_num: u32) -> &'static str {
+    if pg_version_num >= 180_000 {
+        "CASE WHEN con.contype = 'c'               THEN pg_get_expr(con.conbin, con.conrelid, false)               WHEN con.contype = 'x'                    OR con.conperiod                    OR (con.contype = 'f' AND con.confdelsetcols IS NOT NULL)               THEN pg_get_constraintdef(con.oid)               ELSE NULL          END"
+    } else if pg_version_num >= 150_000 {
+        "CASE WHEN con.contype = 'c'               THEN pg_get_expr(con.conbin, con.conrelid, false)               WHEN con.contype = 'x'                    OR (con.contype = 'f' AND con.confdelsetcols IS NOT NULL)               THEN pg_get_constraintdef(con.oid)               ELSE NULL          END"
+    } else {
+        "CASE WHEN con.contype = 'c'               THEN pg_get_expr(con.conbin, con.conrelid, false)               WHEN con.contype = 'x'               THEN pg_get_constraintdef(con.oid)               ELSE NULL          END"
+    }
 }

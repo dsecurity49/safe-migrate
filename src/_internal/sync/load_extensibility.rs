@@ -1,4 +1,4 @@
-//! PostgreSQL 14–18 catalog loaders for extensibility objects:
+//! PostgreSQL 14–19 catalog loaders for extensibility objects:
 //! `pg_language`, `pg_transform`, `pg_operator`, `pg_opfamily`, `pg_conversion`,
 //! `pg_ts_config`, `pg_ts_dict`, `pg_ts_parser`, `pg_ts_template`, and view-to-operator `pg_depend` edges.
 
@@ -6,14 +6,36 @@ use anyhow::{Context, Result};
 use postgres::GenericClient;
 use std::collections::BTreeMap;
 
+use crate::_internal::analysis::resolver::Resolver;
 use crate::_internal::ast::identifiers::ObjectId;
 use crate::_internal::db::cache::{
     ConversionCache, LanguageCache, OperatorCache, OperatorKey, OpfamilyCache, TransformCache,
     TsConfigCache, TsDictCache, TsParserCache, TsTemplateCache,
 };
+use crate::_internal::model::builtin_type::BuiltinTypeCatalogue;
+
+/// Canonicalize a `pg_proc` reference to match `load_routines` (`name(type1,type2)`).
+pub(super) fn canonical_routine_id(
+    schema: Option<String>,
+    name: Option<String>,
+    arg_types: Option<Vec<String>>,
+    builtin_types: &BuiltinTypeCatalogue,
+) -> Option<ObjectId> {
+    let (Some(schema), Some(name)) = (schema, name) else {
+        return None;
+    };
+    let normalized_args = arg_types
+        .unwrap_or_default()
+        .into_iter()
+        .map(|arg| Resolver::normalize_function_arg_type(&arg, builtin_types).render())
+        .collect::<Vec<_>>()
+        .join(",");
+    Some(ObjectId::new(schema, format!("{name}({normalized_args})")))
+}
 
 pub(super) fn load_languages(
     client: &mut impl GenericClient,
+    builtin_types: &BuiltinTypeCatalogue,
 ) -> Result<BTreeMap<String, LanguageCache>> {
     let rows = client
         .query(
@@ -24,13 +46,25 @@ pub(super) fn load_languages(
                 l.lanpltrusted AS trusted,
                 hn.nspname AS handler_schema,
                 hp.proname AS handler_name,
-                pg_catalog.pg_get_function_identity_arguments(hp.oid) AS handler_args,
+                CASE WHEN hp.oid IS NOT NULL THEN ARRAY(
+                    SELECT pg_catalog.format_type(t, NULL)
+                    FROM unnest(hp.proargtypes::oid[]) WITH ORDINALITY AS u(t, n)
+                    ORDER BY n
+                )::text[] END AS handler_args,
                 in_ns.nspname AS inline_schema,
                 ip.proname AS inline_name,
-                pg_catalog.pg_get_function_identity_arguments(ip.oid) AS inline_args,
+                CASE WHEN ip.oid IS NOT NULL THEN ARRAY(
+                    SELECT pg_catalog.format_type(t, NULL)
+                    FROM unnest(ip.proargtypes::oid[]) WITH ORDINALITY AS u(t, n)
+                    ORDER BY n
+                )::text[] END AS inline_args,
                 vn.nspname AS validator_schema,
                 vp.proname AS validator_name,
-                pg_catalog.pg_get_function_identity_arguments(vp.oid) AS validator_args
+                CASE WHEN vp.oid IS NOT NULL THEN ARRAY(
+                    SELECT pg_catalog.format_type(t, NULL)
+                    FROM unnest(vp.proargtypes::oid[]) WITH ORDINALITY AS u(t, n)
+                    ORDER BY n
+                )::text[] END AS validator_args
             FROM pg_catalog.pg_language l
             LEFT JOIN pg_catalog.pg_roles r ON r.oid = l.lanowner
             LEFT JOIN pg_catalog.pg_proc hp ON hp.oid = l.lanplcallfoid AND l.lanplcallfoid <> 0
@@ -51,34 +85,23 @@ pub(super) fn load_languages(
         let trusted: bool = row.try_get("trusted")?;
         let handler_schema: Option<String> = row.try_get("handler_schema")?;
         let handler_name: Option<String> = row.try_get("handler_name")?;
-        let handler_args: Option<String> = row.try_get("handler_args")?;
+        let handler_args: Option<Vec<String>> = row.try_get("handler_args")?;
         let inline_schema: Option<String> = row.try_get("inline_schema")?;
         let inline_name: Option<String> = row.try_get("inline_name")?;
-        let inline_args: Option<String> = row.try_get("inline_args")?;
+        let inline_args: Option<Vec<String>> = row.try_get("inline_args")?;
         let validator_schema: Option<String> = row.try_get("validator_schema")?;
         let validator_name: Option<String> = row.try_get("validator_name")?;
-        let validator_args: Option<String> = row.try_get("validator_args")?;
-        let handler = match (handler_schema, handler_name) {
-            (Some(s), Some(n)) => Some(ObjectId::new(
-                s,
-                format!("{n}({})", handler_args.unwrap_or_default()),
-            )),
-            _ => None,
-        };
-        let inline_handler = match (inline_schema, inline_name) {
-            (Some(s), Some(n)) => Some(ObjectId::new(
-                s,
-                format!("{n}({})", inline_args.unwrap_or_default()),
-            )),
-            _ => None,
-        };
-        let validator = match (validator_schema, validator_name) {
-            (Some(s), Some(n)) => Some(ObjectId::new(
-                s,
-                format!("{n}({})", validator_args.unwrap_or_default()),
-            )),
-            _ => None,
-        };
+        let validator_args: Option<Vec<String>> = row.try_get("validator_args")?;
+        let handler =
+            canonical_routine_id(handler_schema, handler_name, handler_args, builtin_types);
+        let inline_handler =
+            canonical_routine_id(inline_schema, inline_name, inline_args, builtin_types);
+        let validator = canonical_routine_id(
+            validator_schema,
+            validator_name,
+            validator_args,
+            builtin_types,
+        );
         out.insert(
             name.clone(),
             LanguageCache {
@@ -96,6 +119,7 @@ pub(super) fn load_languages(
 
 pub(super) fn load_transforms(
     client: &mut impl GenericClient,
+    builtin_types: &BuiltinTypeCatalogue,
 ) -> Result<BTreeMap<(ObjectId, String), TransformCache>> {
     let rows = client
         .query(
@@ -106,10 +130,18 @@ pub(super) fn load_transforms(
                 l.lanname AS language_name,
                 fn_ns.nspname AS from_schema,
                 fp.proname AS from_name,
-                pg_catalog.pg_get_function_identity_arguments(fp.oid) AS from_args,
+                CASE WHEN fp.oid IS NOT NULL THEN ARRAY(
+                    SELECT pg_catalog.format_type(t, NULL)
+                    FROM unnest(fp.proargtypes::oid[]) WITH ORDINALITY AS u(t, n)
+                    ORDER BY n
+                )::text[] END AS from_args,
                 tn_ns.nspname AS to_schema,
                 tp.proname AS to_name,
-                pg_catalog.pg_get_function_identity_arguments(tp.oid) AS to_args
+                CASE WHEN tp.oid IS NOT NULL THEN ARRAY(
+                    SELECT pg_catalog.format_type(t, NULL)
+                    FROM unnest(tp.proargtypes::oid[]) WITH ORDINALITY AS u(t, n)
+                    ORDER BY n
+                )::text[] END AS to_args
             FROM pg_catalog.pg_transform tr
             JOIN pg_catalog.pg_type t ON t.oid = tr.trftype
             JOIN pg_catalog.pg_namespace tn ON tn.oid = t.typnamespace
@@ -130,25 +162,13 @@ pub(super) fn load_transforms(
         let language: String = row.try_get("language_name")?;
         let from_schema: Option<String> = row.try_get("from_schema")?;
         let from_name: Option<String> = row.try_get("from_name")?;
-        let from_args: Option<String> = row.try_get("from_args")?;
+        let from_args: Option<Vec<String>> = row.try_get("from_args")?;
         let to_schema: Option<String> = row.try_get("to_schema")?;
         let to_name: Option<String> = row.try_get("to_name")?;
-        let to_args: Option<String> = row.try_get("to_args")?;
+        let to_args: Option<Vec<String>> = row.try_get("to_args")?;
         let type_id = ObjectId::new(type_schema, type_name);
-        let from_sql = match (from_schema, from_name) {
-            (Some(s), Some(n)) => Some(ObjectId::new(
-                s,
-                format!("{n}({})", from_args.unwrap_or_default()),
-            )),
-            _ => None,
-        };
-        let to_sql = match (to_schema, to_name) {
-            (Some(s), Some(n)) => Some(ObjectId::new(
-                s,
-                format!("{n}({})", to_args.unwrap_or_default()),
-            )),
-            _ => None,
-        };
+        let from_sql = canonical_routine_id(from_schema, from_name, from_args, builtin_types);
+        let to_sql = canonical_routine_id(to_schema, to_name, to_args, builtin_types);
         out.insert(
             (type_id.clone(), language.clone()),
             TransformCache {
@@ -165,6 +185,7 @@ pub(super) fn load_transforms(
 pub(super) fn load_operators(
     client: &mut impl GenericClient,
     schemas: &Option<Vec<String>>,
+    builtin_types: &BuiltinTypeCatalogue,
 ) -> Result<BTreeMap<OperatorKey, OperatorCache>> {
     let rows = client
         .query(
@@ -177,13 +198,17 @@ pub(super) fn load_operators(
                 r.rolname AS owner_name,
                 pn.nspname AS proc_schema,
                 p.proname AS proc_name,
-                pg_catalog.pg_get_function_identity_arguments(p.oid) AS proc_args
+                CASE WHEN p.oid IS NOT NULL THEN ARRAY(
+                    SELECT pg_catalog.format_type(t, NULL)
+                    FROM unnest(p.proargtypes::oid[]) WITH ORDINALITY AS u(t, n)
+                    ORDER BY n
+                )::text[] END AS proc_args
             FROM pg_catalog.pg_operator o
             JOIN pg_catalog.pg_namespace n ON n.oid = o.oprnamespace
             LEFT JOIN pg_catalog.pg_roles r ON r.oid = o.oprowner
             LEFT JOIN pg_catalog.pg_proc p ON p.oid = o.oprcode AND o.oprcode <> 0
             LEFT JOIN pg_catalog.pg_namespace pn ON pn.oid = p.pronamespace
-            WHERE n.nspname <> 'pg_catalog'
+            WHERE n.nspname NOT LIKE 'pg\_%' ESCAPE '\'
               AND n.nspname <> 'information_schema'
               AND ($1::text[] IS NULL OR n.nspname = ANY($1))
             ORDER BY n.nspname, o.oprname, 3, 4
@@ -200,14 +225,8 @@ pub(super) fn load_operators(
         let owner: Option<String> = row.try_get("owner_name")?;
         let proc_schema: Option<String> = row.try_get("proc_schema")?;
         let proc_name: Option<String> = row.try_get("proc_name")?;
-        let proc_args: Option<String> = row.try_get("proc_args")?;
-        let procedure = match (proc_schema, proc_name) {
-            (Some(s), Some(n)) => Some(ObjectId::new(
-                s,
-                format!("{n}({})", proc_args.unwrap_or_default()),
-            )),
-            _ => None,
-        };
+        let proc_args: Option<Vec<String>> = row.try_get("proc_args")?;
+        let procedure = canonical_routine_id(proc_schema, proc_name, proc_args, builtin_types);
         let key = (
             schema.clone(),
             name.clone(),
@@ -246,7 +265,7 @@ pub(super) fn load_opfamilies(
             JOIN pg_catalog.pg_am am ON am.oid = f.opfmethod
             LEFT JOIN pg_catalog.pg_roles r ON r.oid = f.opfowner
             WHERE n.nspname = 'pg_catalog'
-               OR ($1::text[] IS NULL AND n.nspname <> 'information_schema')
+               OR ($1::text[] IS NULL AND n.nspname NOT LIKE 'pg\_%' ESCAPE '\' AND n.nspname <> 'information_schema')
                OR ($1::text[] IS NOT NULL AND n.nspname = ANY($1))
             ORDER BY n.nspname, f.opfname, am.amname
             "#,
@@ -275,6 +294,7 @@ pub(super) fn load_opfamilies(
 pub(super) fn load_conversions(
     client: &mut impl GenericClient,
     schemas: &Option<Vec<String>>,
+    builtin_types: &BuiltinTypeCatalogue,
 ) -> Result<BTreeMap<ObjectId, ConversionCache>> {
     let rows = client
         .query(
@@ -288,13 +308,17 @@ pub(super) fn load_conversions(
                 r.rolname AS owner_name,
                 pn.nspname AS proc_schema,
                 p.proname AS proc_name,
-                pg_catalog.pg_get_function_identity_arguments(p.oid) AS proc_args
+                CASE WHEN p.oid IS NOT NULL THEN ARRAY(
+                    SELECT pg_catalog.format_type(t, NULL)
+                    FROM unnest(p.proargtypes::oid[]) WITH ORDINALITY AS u(t, n)
+                    ORDER BY n
+                )::text[] END AS proc_args
             FROM pg_catalog.pg_conversion c
             JOIN pg_catalog.pg_namespace n ON n.oid = c.connamespace
             LEFT JOIN pg_catalog.pg_roles r ON r.oid = c.conowner
             LEFT JOIN pg_catalog.pg_proc p ON p.oid = c.conproc AND c.conproc <> 0
             LEFT JOIN pg_catalog.pg_namespace pn ON pn.oid = p.pronamespace
-            WHERE n.nspname <> 'pg_catalog'
+            WHERE n.nspname NOT LIKE 'pg\_%' ESCAPE '\'
               AND n.nspname <> 'information_schema'
               AND ($1::text[] IS NULL OR n.nspname = ANY($1))
             ORDER BY n.nspname, c.conname
@@ -312,14 +336,8 @@ pub(super) fn load_conversions(
         let owner: Option<String> = row.try_get("owner_name")?;
         let proc_schema: Option<String> = row.try_get("proc_schema")?;
         let proc_name: Option<String> = row.try_get("proc_name")?;
-        let proc_args: Option<String> = row.try_get("proc_args")?;
-        let function = match (proc_schema, proc_name) {
-            (Some(s), Some(n)) => Some(ObjectId::new(
-                s,
-                format!("{n}({})", proc_args.unwrap_or_default()),
-            )),
-            _ => None,
-        };
+        let proc_args: Option<Vec<String>> = row.try_get("proc_args")?;
+        let function = canonical_routine_id(proc_schema, proc_name, proc_args, builtin_types);
         let id = ObjectId::new(schema.clone(), name.clone());
         out.insert(
             id,
@@ -350,7 +368,7 @@ pub(super) fn load_ts_parsers(
             FROM pg_catalog.pg_ts_parser p
             JOIN pg_catalog.pg_namespace n ON n.oid = p.prsnamespace
             WHERE n.nspname = 'pg_catalog'
-               OR ($1::text[] IS NULL AND n.nspname <> 'information_schema')
+               OR ($1::text[] IS NULL AND n.nspname NOT LIKE 'pg\_%' ESCAPE '\' AND n.nspname <> 'information_schema')
                OR ($1::text[] IS NOT NULL AND n.nspname = ANY($1))
             ORDER BY n.nspname, p.prsname
             "#,
@@ -380,7 +398,7 @@ pub(super) fn load_ts_templates(
             FROM pg_catalog.pg_ts_template t
             JOIN pg_catalog.pg_namespace n ON n.oid = t.tmplnamespace
             WHERE n.nspname = 'pg_catalog'
-               OR ($1::text[] IS NULL AND n.nspname <> 'information_schema')
+               OR ($1::text[] IS NULL AND n.nspname NOT LIKE 'pg\_%' ESCAPE '\' AND n.nspname <> 'information_schema')
                OR ($1::text[] IS NOT NULL AND n.nspname = ANY($1))
             ORDER BY n.nspname, t.tmplname
             "#,
@@ -416,7 +434,7 @@ pub(super) fn load_ts_dicts(
             JOIN pg_catalog.pg_namespace tn ON tn.oid = t.tmplnamespace
             LEFT JOIN pg_catalog.pg_roles r ON r.oid = d.dictowner
             WHERE n.nspname = 'pg_catalog'
-               OR ($1::text[] IS NULL AND n.nspname <> 'information_schema')
+               OR ($1::text[] IS NULL AND n.nspname NOT LIKE 'pg\_%' ESCAPE '\' AND n.nspname <> 'information_schema')
                OR ($1::text[] IS NOT NULL AND n.nspname = ANY($1))
             ORDER BY n.nspname, d.dictname
             "#,
@@ -463,7 +481,7 @@ pub(super) fn load_ts_configs(
             JOIN pg_catalog.pg_namespace pn ON pn.oid = p.prsnamespace
             LEFT JOIN pg_catalog.pg_roles r ON r.oid = c.cfgowner
             WHERE n.nspname = 'pg_catalog'
-               OR ($1::text[] IS NULL AND n.nspname <> 'information_schema')
+               OR ($1::text[] IS NULL AND n.nspname NOT LIKE 'pg\_%' ESCAPE '\' AND n.nspname <> 'information_schema')
                OR ($1::text[] IS NOT NULL AND n.nspname = ANY($1))
             ORDER BY n.nspname, c.cfgname
             "#,
@@ -504,7 +522,7 @@ pub(super) fn load_ts_configs(
             JOIN pg_catalog.pg_ts_dict d ON d.oid = m.mapdict
             JOIN pg_catalog.pg_namespace dn ON dn.oid = d.dictnamespace
             WHERE cn.nspname = 'pg_catalog'
-               OR ($1::text[] IS NULL AND cn.nspname <> 'information_schema')
+               OR ($1::text[] IS NULL AND cn.nspname NOT LIKE 'pg\_%' ESCAPE '\' AND cn.nspname <> 'information_schema')
                OR ($1::text[] IS NOT NULL AND cn.nspname = ANY($1))
             ORDER BY 1, 2, 3, 4
             "#,
@@ -552,7 +570,10 @@ pub(super) fn load_view_operator_deps(
             WHERE d.classid = 'pg_catalog.pg_rewrite'::regclass
               AND d.refclassid = 'pg_catalog.pg_operator'::regclass
               AND d.deptype = 'n'
-              AND on_ns.nspname <> 'pg_catalog'
+              AND on_ns.nspname NOT LIKE 'pg\_%' ESCAPE '\'
+              AND on_ns.nspname <> 'information_schema'
+              AND vn.nspname NOT LIKE 'pg\_%' ESCAPE '\'
+              AND vn.nspname <> 'information_schema'
               AND ($1::text[] IS NULL OR vn.nspname = ANY($1))
             ORDER BY 1, 2, 3, 4, 5, 6
             "#,

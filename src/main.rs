@@ -1,4 +1,4 @@
-//! CLI entry point (`safe-migrate`) implementing `analyze`, `sync`, `inspect-cache`, `rules`, and `init` commands.
+//! CLI entry point (`safe-migrate`) implementing `init`, `lint`, `lint-chain`, `sync`, `cache inspect`, and `rules` commands.
 
 use anyhow::{Context, Result, anyhow};
 use clap::{Parser, Subcommand};
@@ -133,7 +133,7 @@ enum Commands {
         #[arg(long, conflicts_with = "strict_lock_timeout")]
         no_strict_lock_timeout: bool,
 
-        /// Assume a specific PostgreSQL version number (e.g. 160000 for PG 16)
+        /// Assume a specific PostgreSQL version number (140000-199999 for PG 14-19; e.g. 160000 for PG 16)
         #[arg(long)]
         assume_pg_version: Option<u32>,
 
@@ -168,7 +168,7 @@ enum Commands {
         #[arg(short, long, conflicts_with_all = ["files", "file_list_nul"])]
         dir: Option<PathBuf>,
 
-        /// Directory layout for `--dir` discovery (auto, flat, prisma, diesel, drizzle, supabase, flyway)
+        /// Directory layout for `--dir` discovery (auto, flat, prisma, diesel, drizzle, supabase, flyway, golang-migrate)
         #[arg(long, value_enum, conflicts_with_all = ["files", "file_list_nul"])]
         layout: Option<MigrationLayout>,
 
@@ -219,7 +219,7 @@ enum Commands {
         #[arg(long, conflicts_with = "strict_lock_timeout")]
         no_strict_lock_timeout: bool,
 
-        /// Assume a specific PostgreSQL version number (e.g. 160000 for PG 16)
+        /// Assume a specific PostgreSQL version number (140000-199999 for PG 14-19; e.g. 160000 for PG 16)
         #[arg(long)]
         assume_pg_version: Option<u32>,
 
@@ -336,7 +336,7 @@ fn main() {
     }
 }
 
-/// Parses CLI arguments and dispatches to the requested subcommand (`analyze`, `sync`, `inspect-cache`, `rules`, or `init`).
+/// Parses CLI arguments and dispatches to the requested subcommand (`init`, `lint`, `lint-chain`, `sync`, `cache inspect`, or `rules`).
 fn run() -> Result<()> {
     let cli = Cli::parse();
 
@@ -454,6 +454,7 @@ fn rule_descriptor_json(rule: &Rule) -> serde_json::Value {
         "default_tier": format!("{:?}", rule.default_tier),
         "recipe": rule.recipe,
         "supported_configuration_fields": rule.supported_configuration_fields,
+        "default_enabled": rule.default_enabled,
         "effective": effective,
     })
 }
@@ -493,13 +494,6 @@ fn run_rules(rule_id: Option<&str>, json: bool, config_path: Option<&Path>) -> R
 
     use std::io::Write;
     let mut out = std::io::stdout().lock();
-    let ignore_broken_pipe = |res: std::io::Result<()>| -> Result<bool> {
-        match res {
-            Ok(()) => Ok(false),
-            Err(err) if err.kind() == std::io::ErrorKind::BrokenPipe => Ok(true),
-            Err(err) => Err(err.into()),
-        }
-    };
     if json {
         let payload = serde_json::to_string_pretty(&serde_json::json!({
             "schema_version": RULES_JSON_SCHEMA_VERSION,
@@ -521,6 +515,7 @@ fn run_rules(rule_id: Option<&str>, json: bool, config_path: Option<&Path>) -> R
             || ignore_broken_pipe(writeln!(out, "  Summary: {}", rule.summary))?
             || ignore_broken_pipe(writeln!(out, "  Impact: {}", rule.impact))?
             || ignore_broken_pipe(writeln!(out, "  Default tier: {:?}", rule.default_tier))?
+            || ignore_broken_pipe(writeln!(out, "  Default enabled: {}", rule.default_enabled))?
             || ignore_broken_pipe(writeln!(out, "  Recipe: {}", rule.recipe))?
         {
             return Ok(());
@@ -569,8 +564,7 @@ fn run_lint(
     no_color: bool,
 ) -> Result<()> {
     validate_chain_file_path(file, false)?;
-    let sql = fs::read_to_string(file)
-        .with_context(|| format!("Failed to read migration file: {}", file.display()))?;
+    let sql = read_migration_sql(file)?;
     let mut config = load_config(config_path)?;
     if encrypted_cache {
         config = config.with_cache_encryption(true);
@@ -594,6 +588,7 @@ fn run_lint(
     if let Some(database) = target_database {
         config = config.with_target_database(database);
     }
+    api::validate_config(&config).map_err(anyhow::Error::new)?;
     let PreparedCache {
         baseline,
         auto_sync,
@@ -605,6 +600,12 @@ fn run_lint(
         .map_err(anyhow::Error::new)?;
 
     finish_analysis(outcome, auto_sync, output_mode, no_color)
+}
+
+fn read_migration_sql(path: &Path) -> Result<String> {
+    let raw = fs::read_to_string(path)
+        .with_context(|| format!("Failed to read migration file: {}", path.display()))?;
+    Ok(cli_layout::extract_up_migration_sql(&raw))
 }
 
 /// Validates a migration file path for `lint-chain --file` / `--file-list-nul`,
@@ -622,25 +623,37 @@ fn validate_chain_file_path(path: &Path, confine_to_cwd: bool) -> Result<()> {
             display_path(path)
         );
     }
-    let mut check_ancestors = Vec::new();
-    for ancestor in path.ancestors() {
-        if ancestor.as_os_str().is_empty() || ancestor == Path::new(".") {
-            continue;
+    // Walk relative ancestors so workspace-relative paths cannot traverse a
+    // symlinked subdirectory; skip OS root ancestors for explicit absolute
+    // paths (e.g. macOS `/var -> /private/var`, `/tmp -> /private/tmp`).
+    if !path.is_absolute() {
+        let mut check_ancestors = Vec::new();
+        for ancestor in path.ancestors() {
+            if ancestor.as_os_str().is_empty() || ancestor == Path::new(".") {
+                continue;
+            }
+            check_ancestors.push(ancestor);
         }
-        check_ancestors.push(ancestor);
-    }
-    for ancestor in check_ancestors.into_iter().rev() {
-        let ameta = fs::symlink_metadata(ancestor)
-            .with_context(|| format!("Failed to inspect migration path: {}", ancestor.display()))?;
-        if ameta.file_type().is_symlink() {
-            anyhow::bail!(
-                "Refusing to analyze symlink migration path: {}",
-                display_path(ancestor)
-            );
+        for ancestor in check_ancestors.into_iter().rev() {
+            let ameta = fs::symlink_metadata(ancestor).with_context(|| {
+                format!("Failed to inspect migration path: {}", ancestor.display())
+            })?;
+            if ameta.file_type().is_symlink() {
+                anyhow::bail!(
+                    "Refusing to analyze symlink migration path: {}",
+                    display_path(ancestor)
+                );
+            }
         }
     }
     let meta = fs::symlink_metadata(path)
         .with_context(|| format!("Failed to inspect migration file: {}", path.display()))?;
+    if meta.file_type().is_symlink() {
+        anyhow::bail!(
+            "Refusing to analyze symlink migration path: {}",
+            display_path(path)
+        );
+    }
     if !meta.file_type().is_file() {
         anyhow::bail!(
             "Migration path is not a regular file: {}",
@@ -721,6 +734,12 @@ fn resolve_chain_files(
             anyhow::bail!("No migration files listed in {}", display_path(list_path));
         }
         let paths = cli_layout::order_file_list(paths)?;
+        if paths.is_empty() {
+            anyhow::bail!(
+                "No forward migration files listed in {}",
+                display_path(list_path)
+            );
+        }
         let label = format!("({} file(s) from {})", paths.len(), display_path(list_path));
         return Ok((paths, label));
     }
@@ -759,17 +778,6 @@ fn run_lint_chain(
     if let Some(framework) = framework {
         config = config.with_framework(framework);
     }
-
-    let (paths, label) =
-        resolve_chain_files(dir, layout, config.framework(), files, file_list_nul)?;
-
-    let mut migrations = Vec::with_capacity(paths.len());
-    for path in paths {
-        let filename = path.display().to_string();
-        let sql = fs::read_to_string(&path)
-            .with_context(|| format!("Failed to read migration file: {}", path.display()))?;
-        migrations.push((filename, sql));
-    }
     if assume_in_transaction {
         config = config.with_assume_in_transaction(true);
     } else if no_assume_in_transaction {
@@ -785,6 +793,17 @@ fn run_lint_chain(
     }
     if let Some(database) = target_database {
         config = config.with_target_database(database);
+    }
+    api::validate_config(&config).map_err(anyhow::Error::new)?;
+
+    let (paths, label) =
+        resolve_chain_files(dir, layout, config.framework(), files, file_list_nul)?;
+
+    let mut migrations = Vec::with_capacity(paths.len());
+    for path in paths {
+        let filename = path.display().to_string();
+        let sql = read_migration_sql(&path)?;
+        migrations.push((filename, sql));
     }
     let PreparedCache {
         baseline,
@@ -805,6 +824,14 @@ fn run_lint_chain(
     finish_analysis(outcome, auto_sync, output_mode, no_color)
 }
 
+pub(crate) fn ignore_broken_pipe(res: std::io::Result<()>) -> Result<bool> {
+    match res {
+        Ok(()) => Ok(false),
+        Err(err) if err.kind() == std::io::ErrorKind::BrokenPipe => Ok(true),
+        Err(err) => Err(err.into()),
+    }
+}
+
 fn run_sync(
     out: &Path,
     config_path: Option<&Path>,
@@ -817,18 +844,30 @@ fn run_sync(
     }
     let effective_schemas = schemas.or(config.schema_scope());
 
-    println!("Syncing PostgreSQL schema metadata and statistics...");
-    if let Some(schemas) = effective_schemas {
-        println!(
-            "Filtering to schemas: {}",
-            terminal_inline(&schemas.join(", "))
-        );
+    use std::io::Write;
+    {
+        let mut stdout = std::io::stdout().lock();
+        let _ = ignore_broken_pipe(writeln!(
+            stdout,
+            "Syncing PostgreSQL schema metadata and statistics..."
+        ))?;
+        if let Some(schemas) = effective_schemas {
+            let _ = ignore_broken_pipe(writeln!(
+                stdout,
+                "Filtering to schemas: {}",
+                terminal_inline(&schemas.join(", "))
+            ))?;
+        }
     }
     api::sync(out, &config, schemas).map_err(anyhow::Error::new)?;
-    println!(
-        "[ SAFE ] Cache successfully written to {}",
-        display_path(out)
-    );
+    {
+        let mut stdout = std::io::stdout().lock();
+        let _ = ignore_broken_pipe(writeln!(
+            stdout,
+            "[ SAFE ] Cache successfully written to {}",
+            display_path(out)
+        ))?;
+    }
     Ok(())
 }
 
@@ -847,16 +886,24 @@ fn run_cache_inspect(
         .inspect();
 
     if json {
-        println!("{}", serde_json::to_string_pretty(&inspection)?);
+        use std::io::Write;
+        let payload = serde_json::to_string_pretty(&inspection)?;
+        let mut stdout = std::io::stdout().lock();
+        let _ = ignore_broken_pipe(writeln!(stdout, "{payload}"))?;
     } else {
-        print_cache_inspection(cache_path, &inspection);
+        print_cache_inspection(cache_path, &inspection)?;
     }
     Ok(())
 }
-/// Prints a human-readable summary of a `.safe-migrate.cache` snapshot for `safe-migrate inspect-cache`.
-fn print_cache_inspection(cache_path: &Path, inspection: &BaselineInspection) {
-    println!("Cache: {}", display_path(cache_path));
-    println!(
+/// Prints a human-readable summary of a `.safe-migrate.cache` snapshot for `safe-migrate cache inspect`.
+fn print_cache_inspection(cache_path: &Path, inspection: &BaselineInspection) -> Result<()> {
+    use std::fmt::Write as _;
+    use std::io::Write as _;
+
+    let mut buf = String::new();
+    let _ = writeln!(buf, "Cache: {}", display_path(cache_path));
+    let _ = writeln!(
+        buf,
         "Format version: {}",
         match (inspection.format_version, inspection.format_minor_version) {
             (Some(major), Some(minor)) if minor > 0 => format!("{major}.{minor}"),
@@ -864,7 +911,8 @@ fn print_cache_inspection(cache_path: &Path, inspection: &BaselineInspection) {
             (None, _) => "unavailable".to_owned(),
         }
     );
-    println!(
+    let _ = writeln!(
+        buf,
         "Encryption: {}",
         if inspection.encrypted {
             "enabled"
@@ -872,20 +920,23 @@ fn print_cache_inspection(cache_path: &Path, inspection: &BaselineInspection) {
             "disabled"
         }
     );
-    println!(
+    let _ = writeln!(
+        buf,
         "Created at (Unix seconds): {}",
         inspection
             .created_at_unix_secs
             .map_or_else(|| "unknown".to_string(), |value| value.to_string())
     );
-    println!(
+    let _ = writeln!(
+        buf,
         "Age: {}",
         inspection.age_seconds.map_or_else(
             || "unknown".to_string(),
             |seconds| format!("{} seconds", seconds)
         )
     );
-    println!(
+    let _ = writeln!(
+        buf,
         "Source database: {}",
         terminal_inline(inspection.source_database.as_deref().unwrap_or("unknown"))
     );
@@ -894,8 +945,9 @@ fn print_cache_inspection(cache_path: &Path, inspection: &BaselineInspection) {
         .as_deref()
         .map(|schemas| schemas.join(", "))
         .unwrap_or_else(|| "all non-system schemas".to_string());
-    println!("Schema scope: {}", terminal_inline(&schema_scope));
-    println!(
+    let _ = writeln!(buf, "Schema scope: {}", terminal_inline(&schema_scope));
+    let _ = writeln!(
+        buf,
         "Catalog coverage: {}",
         inspection
             .coverage
@@ -905,24 +957,28 @@ fn print_cache_inspection(cache_path: &Path, inspection: &BaselineInspection) {
             .collect::<Vec<_>>()
             .join(", ")
     );
-    println!(
+    let _ = writeln!(
+        buf,
         "Search path: {}",
         terminal_inline(&inspection.search_path.join(", "))
     );
-    println!(
+    let _ = writeln!(
+        buf,
         "PostgreSQL version: {}",
         inspection
             .postgresql_version_num
             .map_or_else(|| "unknown".to_string(), |value| value.to_string())
     );
-    println!(
+    let _ = writeln!(
+        buf,
         "Observed lock_timeout: {}",
         inspection
             .observed_settings
             .lock_timeout_ms
             .map_or_else(|| "unknown".to_string(), |value| format!("{value} ms"))
     );
-    println!(
+    let _ = writeln!(
+        buf,
         "Observed statement_timeout: {}",
         inspection
             .observed_settings
@@ -930,63 +986,81 @@ fn print_cache_inspection(cache_path: &Path, inspection: &BaselineInspection) {
             .map_or_else(|| "unknown".to_string(), |value| format!("{value} ms"))
     );
     let contents = &inspection.contents;
-    println!();
-    println!("Contents (counts only):");
-    println!("  Database objects");
-    println!("    {:<22} {}", "Schemas:", contents.schemas);
-    println!("    {:<22} {}", "Sequences:", contents.sequences);
-    println!("    {:<22} {}", "Relations:", contents.relations);
-    println!("      {:<20} {}", "Tables:", contents.tables);
-    println!("      {:<20} {}", "Views:", contents.views);
-    println!(
+    let _ = writeln!(buf);
+    let _ = writeln!(buf, "Contents (counts only):");
+    let _ = writeln!(buf, "  Database objects");
+    let _ = writeln!(buf, "    {:<22} {}", "Schemas:", contents.schemas);
+    let _ = writeln!(buf, "    {:<22} {}", "Sequences:", contents.sequences);
+    let _ = writeln!(buf, "    {:<22} {}", "Relations:", contents.relations);
+    let _ = writeln!(buf, "      {:<20} {}", "Tables:", contents.tables);
+    let _ = writeln!(buf, "      {:<20} {}", "Views:", contents.views);
+    let _ = writeln!(
+        buf,
         "      {:<20} {}",
         "Materialized views:", contents.materialized_views
     );
-    println!(
+    let _ = writeln!(
+        buf,
         "      {:<20} {}",
         "Foreign tables:", contents.foreign_tables
     );
-    println!("    {:<22} {}", "Columns:", contents.columns);
-    println!("    {:<22} {}", "Indexes:", contents.indexes);
-    println!("    {:<22} {}", "Constraints:", contents.constraints);
-    println!(
+    let _ = writeln!(buf, "    {:<22} {}", "Columns:", contents.columns);
+    let _ = writeln!(buf, "    {:<22} {}", "Indexes:", contents.indexes);
+    let _ = writeln!(buf, "    {:<22} {}", "Constraints:", contents.constraints);
+    let _ = writeln!(
+        buf,
         "    {:<22} {}",
         "Constraint keys:", contents.constraint_keys
     );
-    println!("    {:<22} {}", "Foreign keys:", contents.foreign_keys);
-    println!("    {:<22} {}", "Triggers:", contents.triggers);
-    println!("    {:<22} {}", "Types:", contents.types);
-    println!("    {:<22} {}", "Casts:", contents.casts);
-    println!(
+    let _ = writeln!(buf, "    {:<22} {}", "Foreign keys:", contents.foreign_keys);
+    let _ = writeln!(buf, "    {:<22} {}", "Triggers:", contents.triggers);
+    let _ = writeln!(buf, "    {:<22} {}", "Types:", contents.types);
+    let _ = writeln!(buf, "    {:<22} {}", "Casts:", contents.casts);
+    let _ = writeln!(
+        buf,
         "    {:<22} {}",
         "Extended statistics:", contents.extended_statistics
     );
-    println!();
-    println!("  Routines");
-    println!("    {:<22} {}", "Functions:", contents.functions);
-    println!("    {:<22} {}", "Procedures:", contents.procedures);
-    println!("    {:<22} {}", "Aggregates:", contents.aggregates);
-    println!(
+    let _ = writeln!(buf);
+    let _ = writeln!(buf, "  Routines");
+    let _ = writeln!(buf, "    {:<22} {}", "Functions:", contents.functions);
+    let _ = writeln!(buf, "    {:<22} {}", "Procedures:", contents.procedures);
+    let _ = writeln!(buf, "    {:<22} {}", "Aggregates:", contents.aggregates);
+    let _ = writeln!(
+        buf,
         "    {:<22} {}",
         "Window functions:", contents.window_functions
     );
-    println!();
-    println!("  Replication");
-    println!("    {:<22} {}", "Publications:", contents.publications);
-    println!("    {:<22} {}", "Subscriptions:", contents.subscriptions);
-    println!();
-    println!("  Security and graph");
-    println!("    {:<22} {}", "Roles:", contents.roles);
-    println!("    {:<22} {}", "Dependencies:", contents.dependencies);
-    println!("    {:<22} {}", "Inheritance edges:", contents.inheritances);
-    println!(
+    let _ = writeln!(buf);
+    let _ = writeln!(buf, "  Replication");
+    let _ = writeln!(buf, "    {:<22} {}", "Publications:", contents.publications);
+    let _ = writeln!(
+        buf,
+        "    {:<22} {}",
+        "Subscriptions:", contents.subscriptions
+    );
+    let _ = writeln!(buf);
+    let _ = writeln!(buf, "  Security and graph");
+    let _ = writeln!(buf, "    {:<22} {}", "Roles:", contents.roles);
+    let _ = writeln!(buf, "    {:<22} {}", "Dependencies:", contents.dependencies);
+    let _ = writeln!(
+        buf,
+        "    {:<22} {}",
+        "Inheritance edges:", contents.inheritances
+    );
+    let _ = writeln!(
+        buf,
         "    {:<22} {}",
         "Routine dependencies:", contents.routine_dependencies
     );
-    println!();
-    println!(
+    let _ = writeln!(buf);
+    let _ = writeln!(
+        buf,
         "Redaction: this summary intentionally omits object, column, role, and dependency names; cache files still contain that metadata and must be handled as sensitive."
     );
+    let mut stdout = std::io::stdout().lock();
+    let _ = ignore_broken_pipe(stdout.write_all(buf.as_bytes()))?;
+    Ok(())
 }
 
 fn load_config(path: Option<&Path>) -> Result<Config> {
@@ -1116,10 +1190,16 @@ fn finish_analysis(
             }
         }
         OutputMode::Json => {
-            println!("{}", serde_json::to_string_pretty(&outcome.json())?);
+            use std::io::Write;
+            let payload = serde_json::to_string_pretty(&outcome.json())?;
+            let mut stdout = std::io::stdout().lock();
+            let _ = ignore_broken_pipe(writeln!(stdout, "{payload}"))?;
         }
         OutputMode::Markdown => {
-            println!("{}", outcome.markdown());
+            use std::io::Write;
+            let payload = outcome.markdown();
+            let mut stdout = std::io::stdout().lock();
+            let _ = ignore_broken_pipe(writeln!(stdout, "{payload}"))?;
         }
         OutputMode::Interactive => {
             outcome.run_interactive().map_err(anyhow::Error::new)?;
@@ -1292,8 +1372,24 @@ mod tests {
         {
             let link_sql = temp_root.join("link.sql");
             std::os::unix::fs::symlink(&real_sql, &link_sql).expect("symlink");
-            let err = resolve_chain_files(None, MigrationLayout::Auto, None, &[link_sql], None)
-                .expect_err("symlink must be rejected");
+            let err = resolve_chain_files(
+                None,
+                MigrationLayout::Auto,
+                None,
+                std::slice::from_ref(&link_sql),
+                None,
+            )
+            .expect_err("symlink must be rejected");
+            assert!(err.to_string().contains("symlink"));
+
+            // Absolute paths under an OS-level symlinked ancestor (like macOS
+            // `/var -> /private/var`) must still work for regular files.
+            let dir_link = temp_root.join("alias_dir");
+            std::os::unix::fs::symlink(&temp_root, &dir_link).expect("dir symlink");
+            super::validate_chain_file_path(&dir_link.join("001.sql"), false)
+                .expect("regular file under absolute symlinked ancestor must be accepted");
+            let err = super::validate_chain_file_path(&dir_link.join("link.sql"), false)
+                .expect_err("symlinked file under absolute ancestor must still be rejected");
             assert!(err.to_string().contains("symlink"));
         }
 

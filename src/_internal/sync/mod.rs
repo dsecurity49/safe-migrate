@@ -1,6 +1,6 @@
 //! Live PostgreSQL catalog synchronization (`safe-migrate sync`).
 //!
-//! Connects to a PostgreSQL 14–18 server in a `REPEATABLE READ READ ONLY` transaction, queries
+//! Connects to a PostgreSQL 14–19 server in a `REPEATABLE READ READ ONLY` transaction, queries
 //! `pg_catalog` tables across all modeled object families, and writes a validated `.safe-migrate.cache` snapshot.
 
 use crate::_internal::ast::identifiers::ObjectId;
@@ -69,9 +69,9 @@ pub(crate) fn sync_cache_with_database_url(
         .context("Invalid cache encryption configuration")?;
     let mut client = connect_database(db_url)?;
 
-    let cache = populate_cache(&mut client, schemas)?;
+    let cache = populate::populate_validated_cache(&mut client, schemas)?;
 
-    write_cache(out_path, cache, cache_encryption)
+    write_validated_cache(out_path, cache, cache_encryption)
 }
 
 pub(crate) fn sync_cache_with_secrets(
@@ -81,23 +81,44 @@ pub(crate) fn sync_cache_with_secrets(
     cache_key: Option<&[u8; 32]>,
 ) -> Result<()> {
     let mut client = connect_database(db_url)?;
-    let cache = populate_cache(&mut client, schemas)?;
+    let cache = populate::populate_validated_cache(&mut client, schemas)?;
     match cache_key {
-        Some(key) => write_cache_with_key(out_path, cache, key),
-        None => write_cache(out_path, cache, false),
+        Some(key) => write_validated_cache_with_key(out_path, cache, key),
+        None => write_validated_cache(out_path, cache, false),
+    }
+}
+
+pub(super) fn remote_sslmode_require_warning(
+    is_local: bool,
+    tls_options: &tls::ParsedTlsOptions,
+) -> Option<&'static str> {
+    if !is_local
+        && tls_options.sslmode == Some(tls::RequestedSslMode::Require)
+        && tls_options.sslrootcert.is_none()
+    {
+        Some(
+            "Remote DATABASE_URL uses sslmode=require without sslrootcert; TLS encrypts traffic without CA or hostname verification. Prefer sslmode=verify-full (or pass sslrootcert=/path/to/ca.pem).",
+        )
+    } else {
+        None
     }
 }
 
 fn connect_database(db_url: &str) -> Result<Client> {
     let (mut config, tls_options) = parse_database_config(db_url)?;
+    if let Some(warning) =
+        remote_sslmode_require_warning(database_config_is_local(&config), &tls_options)
+    {
+        eprintln!("warning: {warning}");
+    }
 
     apply_connection_safety_defaults(&mut config);
 
-    let use_tls = tls_options
+    let require_tls = tls_options
         .sslmode
         .is_some_and(tls::RequestedSslMode::requires_tls)
         || !database_config_is_local(&config);
-    if use_tls {
+    if require_tls {
         let sslmode = tls_options
             .sslmode
             .unwrap_or(tls::RequestedSslMode::VerifyFull);
@@ -106,6 +127,32 @@ fn connect_database(db_url: &str) -> Result<Client> {
         config
             .connect(connector)
             .context("Failed to connect to PostgreSQL over TLS")
+    } else if tls_options.sslmode == Some(tls::RequestedSslMode::Prefer) {
+        config.ssl_mode(postgres::config::SslMode::Prefer);
+        let connector = tls::build_rustls_connector(
+            tls::RequestedSslMode::Prefer,
+            tls_options.sslrootcert.as_deref(),
+        )?;
+        config
+            .connect(connector)
+            .context("Failed to connect to PostgreSQL")
+    } else if tls_options.sslmode == Some(tls::RequestedSslMode::Allow) {
+        config.ssl_mode(postgres::config::SslMode::Disable);
+        match config.connect(NoTls) {
+            Ok(client) => Ok(client),
+            Err(plain_err) => {
+                config.ssl_mode(postgres::config::SslMode::Require);
+                let connector = tls::build_rustls_connector(
+                    tls::RequestedSslMode::Allow,
+                    tls_options.sslrootcert.as_deref(),
+                )?;
+                config.connect(connector).with_context(|| {
+                    format!(
+                        "Failed to connect to PostgreSQL with sslmode=allow (plaintext error: {plain_err})"
+                    )
+                })
+            }
+        }
     } else {
         config
             .connect(NoTls)
@@ -157,7 +204,7 @@ pub(crate) fn database_config_is_local(config: &PostgresConfig) -> bool {
 pub(crate) fn ensure_supported_postgres_version(version: u32) -> Result<()> {
     if !is_supported_postgres_version(version) {
         anyhow::bail!(
-            "PostgreSQL {} is unsupported; safe-migrate sync requires PostgreSQL 14 through 18",
+            "PostgreSQL {} is unsupported; safe-migrate sync requires PostgreSQL 14 through 19",
             version / 10_000
         );
     }
@@ -692,6 +739,7 @@ use load_replication::*;
 use load_roles::*;
 use load_routines::*;
 use load_types::*;
+#[cfg(test)]
 pub(crate) use populate::populate_cache;
 #[cfg(test)]
 pub(crate) use populate::populate_cache_in_current_transaction;

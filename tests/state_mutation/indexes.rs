@@ -1013,6 +1013,11 @@ fn alter_index_set_statistics_matches_postgres_acceptance() {
         ),
         (
             "ALTER INDEX idx_plain ALTER COLUMN 1 SET STATISTICS 10001;",
+            true,
+            "non-expression column",
+        ),
+        (
+            "ALTER INDEX idx_expr ALTER COLUMN 1 SET STATISTICS 10001;",
             false,
             "",
         ),
@@ -1986,7 +1991,7 @@ fn attaching_a_partition_index_over_a_nullable_key_is_refused() {
              CREATE TABLE c (a integer NOT NULL);
              ALTER TABLE p ATTACH PARTITION c FOR VALUES FROM (0) TO (10);
              ALTER TABLE c ALTER COLUMN a DROP NOT NULL;
-             ALTER TABLE p ADD PRIMARY KEY (a);
+             ALTER TABLE ONLY p ADD PRIMARY KEY (a);
              ALTER TABLE c ADD CONSTRAINT c_u UNIQUE (a);
              ALTER INDEX p_pkey ATTACH PARTITION c_u;",
     );
@@ -2059,5 +2064,142 @@ fn reindex_makes_a_broken_index_usable() {
             .iter()
             .any(|violation| violation.rule_id == "chain-conflict"),
         "a rebuilt index is usable"
+    );
+}
+
+#[test]
+fn alter_index_set_statistics_checks_target_column_position_and_bounds() {
+    let engine = setup_engine();
+    let mut state = setup_state();
+    engine
+        .analyze(
+            "CREATE TABLE mixed_idx_t (a int, b text, c text);
+             CREATE INDEX idx_mixed ON mixed_idx_t (a, lower(b)) INCLUDE (c);",
+            &mut state,
+        )
+        .unwrap();
+
+    let plain_col = engine
+        .analyze(
+            "ALTER INDEX idx_mixed ALTER COLUMN 1 SET STATISTICS 200;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        plain_col
+            .iter()
+            .any(|v| v.rule_id == "chain-conflict" && v.reason.contains("non-expression column")),
+        "column 1 is plain column a and must conflict: {plain_col:?}"
+    );
+
+    let expr_col = engine
+        .analyze(
+            "ALTER INDEX idx_mixed ALTER COLUMN 2 SET STATISTICS 200;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        !expr_col.iter().any(|v| v.rule_id == "chain-conflict"),
+        "column 2 is expression lower(b) and must succeed: {expr_col:?}"
+    );
+
+    let included_col = engine
+        .analyze(
+            "ALTER INDEX idx_mixed ALTER COLUMN 3 SET STATISTICS 200;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        included_col
+            .iter()
+            .any(|v| v.rule_id == "chain-conflict" && v.reason.contains("non-expression column")),
+        "included column 3 is non-expression and must conflict: {included_col:?}"
+    );
+
+    let out_of_range = engine
+        .analyze(
+            "ALTER INDEX idx_mixed ALTER COLUMN 4 SET STATISTICS 200;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        out_of_range
+            .iter()
+            .any(|v| v.rule_id == "chain-conflict" && v.reason.contains("does not exist")),
+        "column 4 is out of bounds and must conflict: {out_of_range:?}"
+    );
+}
+
+#[test]
+fn insert_on_conflict_validates_expression_arbiters_and_taints_partial_implication() {
+    let engine = setup_engine();
+    let mut state = setup_state();
+    engine
+        .analyze(
+            "CREATE TABLE users_conflict (id int PRIMARY KEY, email text, active boolean);",
+            &mut state,
+        )
+        .unwrap();
+
+    let missing_expr = engine
+        .analyze(
+            "INSERT INTO users_conflict (id, email, active) VALUES (1, 'a@b.com', true)
+             ON CONFLICT (lower(email)) DO NOTHING;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        missing_expr
+            .iter()
+            .any(|v| v.rule_id == "chain-conflict" && v.reason.contains("ON CONFLICT")),
+        "expression ON CONFLICT without any unique expression index must conflict: {missing_expr:?}"
+    );
+
+    engine
+        .analyze(
+            "CREATE UNIQUE INDEX users_email_lower_idx ON users_conflict (lower(email));
+             CREATE UNIQUE INDEX users_active_email_idx ON users_conflict (email) WHERE active;",
+            &mut state,
+        )
+        .unwrap();
+
+    let mut expr_state = state.clone();
+    let with_expr = engine
+        .analyze(
+            "INSERT INTO users_conflict (id, email, active) VALUES (1, 'a@b.com', true)
+             ON CONFLICT (lower(email)) DO NOTHING;",
+            &mut expr_state,
+        )
+        .unwrap();
+    assert!(
+        !with_expr.iter().any(|v| v.rule_id == "chain-conflict"),
+        "expression ON CONFLICT with unique expression index must apply: {with_expr:?}"
+    );
+    assert!(
+        expr_state
+            .evidence()
+            .iter()
+            .any(|e| e.code == EvidenceCode::UnmodeledState),
+        "expression ON CONFLICT should taint UnmodeledState"
+    );
+
+    let mut partial_state = state.clone();
+    let with_partial = engine
+        .analyze(
+            "INSERT INTO users_conflict (id, email, active) VALUES (2, 'b@c.com', true)
+             ON CONFLICT (email) WHERE active DO NOTHING;",
+            &mut partial_state,
+        )
+        .unwrap();
+    assert!(
+        !with_partial.iter().any(|v| v.rule_id == "chain-conflict"),
+        "partial ON CONFLICT with WHERE predicate must apply: {with_partial:?}"
+    );
+    assert!(
+        partial_state
+            .evidence()
+            .iter()
+            .any(|e| e.code == EvidenceCode::UnmodeledState),
+        "partial-only ON CONFLICT arbiter must taint UnmodeledState for unproved predicate implication"
     );
 }

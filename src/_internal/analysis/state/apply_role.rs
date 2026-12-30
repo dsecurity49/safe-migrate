@@ -342,7 +342,79 @@ impl AnalysisState {
                 SubscriptionOverlay::Present(sub_state)
                     if sub_state.owner.as_deref() == Some(role_id.name.as_str())
             )
-        })
+        }) || self
+            .local
+            .foreign_data_wrappers
+            .values()
+            .any(|fdw| fdw.owner.as_deref() == Some(role_id.name.as_str()))
+            || self
+                .local
+                .foreign_servers
+                .values()
+                .any(|srv| srv.owner.as_deref() == Some(role_id.name.as_str()))
+            || self
+                .local
+                .event_triggers
+                .values()
+                .any(|et| et.owner.as_deref() == Some(role_id.name.as_str()))
+            || self
+                .local
+                .tablespaces
+                .values()
+                .any(|ts| ts.owner.as_deref() == Some(role_id.name.as_str()))
+            || self
+                .local
+                .languages
+                .values()
+                .any(|lang| lang.owner.as_deref() == Some(role_id.name.as_str()))
+            || self
+                .local
+                .operators
+                .values()
+                .any(|op| op.owner.as_deref() == Some(role_id.name.as_str()))
+            || self
+                .local
+                .opfamilies
+                .values()
+                .any(|opf| opf.owner.as_deref() == Some(role_id.name.as_str()))
+            || self
+                .local
+                .conversions
+                .values()
+                .any(|conv| conv.owner.as_deref() == Some(role_id.name.as_str()))
+            || self
+                .local
+                .ts_dicts
+                .values()
+                .any(|d| d.owner.as_deref() == Some(role_id.name.as_str()))
+            || self
+                .local
+                .ts_configs
+                .values()
+                .any(|c| c.owner.as_deref() == Some(role_id.name.as_str()))
+            || self.local.default_acls.iter().any(|acl| {
+                acl.role == role_id.name
+                    || acl.grantee == role_id.name
+                    || acl.grantor == role_id.name
+            })
+            || self
+                .local
+                .user_mappings
+                .iter()
+                .any(|(user, _)| user == &role_id.name)
+            || self
+                .local
+                .schema_privileges
+                .values()
+                .chain(self.local.function_privileges.values())
+                .chain(self.local.type_privileges.values())
+                .chain(self.local.sequence_privileges.values())
+                .any(|matrix| {
+                    matrix
+                        .grants
+                        .get(role_id)
+                        .is_some_and(|set| !set.is_empty())
+                })
     }
 
     /// Validates and applies `DROP ROLE`, refusing to drop the active session/current user or any role
@@ -374,6 +446,14 @@ impl AnalysisState {
             }
         }
         for role_id in &present_roles {
+            if (self.local.current_role_known && role_id.name == self.local.current_role)
+                || (self.local.session_role_known && role_id.name == self.local.session_role)
+            {
+                return MutationResult::conflict(format!(
+                    "current user \"{}\" cannot be dropped",
+                    role_id.name
+                ));
+            }
             if self.role_has_dependent_objects(role_id) {
                 return MutationResult::conflict(format!(
                     "role \"{}\" cannot be dropped because some objects depend on it",
@@ -381,16 +461,18 @@ impl AnalysisState {
                 ));
             }
         }
-        // DROP ROLE can fail because a role owns objects or has
-        // memberships/privileges. Those dependencies are not represented
-        // completely in RoleState, so do not claim an exact drop when a
-        // catalog-backed role list is available.
-        if self.local.roles_known && !present_roles.is_empty() {
-            return self.unresolved(EvidenceCode::UnmodeledState);
-        }
+        let had_present_roles = !present_roles.is_empty();
         for role_id in present_roles {
             self.snapshot_role(&role_id);
             self.local.roles.insert(role_id, RoleOverlay::Dropped);
+        }
+        // DROP ROLE can fail because a role owns objects or has
+        // memberships/privileges. Those dependencies are not represented
+        // completely in RoleState, so still taint when a catalog-backed
+        // role list is available, while preserving the dropped tombstones
+        // for downstream statements such as SET ROLE.
+        if self.local.roles_known && had_present_roles {
+            return self.unresolved(EvidenceCode::UnmodeledState);
         }
         MutationResult::Applied
     }
@@ -404,10 +486,12 @@ impl AnalysisState {
             return Ok(());
         }
         match (grantor, self.local.current_role_known) {
-            (Some(grantor), true) if grantor.name != self.local.current_role => {
+            (Some(grantor), true)
+                if !self.role_inherits_privileges_of(&self.local.current_role, &grantor.name) =>
+            {
                 Err(MutationResult::conflict(format!(
-                    "object privilege GRANTED BY '{}' must name current role '{}'",
-                    grantor.name, self.local.current_role
+                    "role '{}' cannot grant privileges as '{}'",
+                    self.local.current_role, grantor.name
                 )))
             }
             (Some(_), false) | (None, _) => {
@@ -419,6 +503,40 @@ impl AnalysisState {
             }
             (Some(_), true) => Ok(()),
         }
+    }
+
+    fn role_inherits_privileges_of(&self, member_name: &str, target_name: &str) -> bool {
+        if member_name == target_name {
+            return true;
+        }
+        if self
+            .present_role(member_name)
+            .is_some_and(|r| r.is_superuser)
+        {
+            return true;
+        }
+        let mut queue = std::collections::VecDeque::from([member_name.to_string()]);
+        let mut visited = HashSet::new();
+        while let Some(curr) = queue.pop_front() {
+            if !visited.insert(curr.clone()) {
+                continue;
+            }
+            let Some(role) = self.present_role(&curr) else {
+                continue;
+            };
+            // On PostgreSQL < 16, NOINHERIT on a role blocks automatic privilege inheritance
+            // across all its memberships.
+            if self.pg_version().conservative_num() < 160_000 && !role.inherits {
+                continue;
+            }
+            for parent in &role.can_inherit_from {
+                if parent.name == target_name {
+                    return true;
+                }
+                queue.push_back(parent.name.clone());
+            }
+        }
+        false
     }
 
     /// Remove memberships delegated by roles whose ADMIN authority was
@@ -905,6 +1023,10 @@ impl AnalysisState {
                                 self.local.role_membership_grantors.retain(|provenance| {
                                     provenance.member != *member || provenance.role != *parent
                                 });
+                                let member_inherits = match self.local.roles.get(member) {
+                                    Some(RoleOverlay::Present(role_state)) => role_state.inherits,
+                                    _ => true,
+                                };
                                 self.local.role_membership_grantors.push(
                                     crate::_internal::model::role::RoleMembershipGrantor {
                                         member: member.clone(),
@@ -914,7 +1036,7 @@ impl AnalysisState {
                                         inherit: self
                                             .pg_version()
                                             .satisfies(|version| version < 160_000)
-                                            || explicit_inherit.unwrap_or(true),
+                                            || explicit_inherit.unwrap_or(member_inherits),
                                         set: explicit_set.unwrap_or(true),
                                     },
                                 );
@@ -1469,6 +1591,22 @@ impl AnalysisState {
                                         parent,
                                         Some(index),
                                     );
+                                    let had_admin =
+                                        self.local.role_membership_grantors[index].admin;
+                                    if !revoke.cascade
+                                        && had_admin
+                                        && !still_admin
+                                        && self
+                                            .local
+                                            .role_membership_grantors
+                                            .iter()
+                                            .any(|p| p.grantor == member && p.role == *parent)
+                                    {
+                                        return MutationResult::conflict(format!(
+                                            "dependent privileges exist: role \"{}\" granted membership in \"{}\" to other roles; use CASCADE",
+                                            member.name, parent.name
+                                        ));
+                                    }
                                     let record = &mut self.local.role_membership_grantors[index];
                                     record.admin = false;
                                     self.snapshot_role(&member);
@@ -1497,6 +1635,20 @@ impl AnalysisState {
                                         parent,
                                         Some(index),
                                     );
+                                    if !revoke.cascade
+                                        && had_admin
+                                        && !still_admin
+                                        && self
+                                            .local
+                                            .role_membership_grantors
+                                            .iter()
+                                            .any(|p| p.grantor == member && p.role == *parent)
+                                    {
+                                        return MutationResult::conflict(format!(
+                                            "dependent privileges exist: role \"{}\" granted membership in \"{}\" to other roles; use CASCADE",
+                                            member.name, parent.name
+                                        ));
+                                    }
                                     self.local.role_membership_grantors.remove(index);
                                     self.snapshot_role(&member);
                                     self.reconcile_membership_projection(&member);
@@ -1522,6 +1674,52 @@ impl AnalysisState {
                             ))
                     {
                         cascade_grantors.extend(revokees.iter().cloned());
+                    }
+                    if !revoke.cascade
+                        && (revoke_option.is_none()
+                            || matches!(
+                                revoke_option,
+                                Some(RoleMembershipOptionFact::Admin(false))
+                            ))
+                    {
+                        for member in &revokees {
+                            let Some(RoleOverlay::Present(role)) = self.local.roles.get(member)
+                            else {
+                                continue;
+                            };
+                            for parent in parents {
+                                let still_admin = match resolved_grantor.as_ref() {
+                                    Some(grantor) => self.membership_admin_from_other_record(
+                                        member,
+                                        parent,
+                                        self.membership_record_index(member, parent, grantor),
+                                    ),
+                                    None => {
+                                        self.local
+                                            .role_membership_grantors
+                                            .iter()
+                                            .filter(|r| {
+                                                &r.member == member && &r.role == parent && r.admin
+                                            })
+                                            .count()
+                                            >= 2
+                                    }
+                                };
+                                if !still_admin
+                                    && role.can_administer_membership.contains(parent)
+                                    && self
+                                        .local
+                                        .role_membership_grantors
+                                        .iter()
+                                        .any(|p| p.grantor == *member && p.role == *parent)
+                                {
+                                    return MutationResult::conflict(format!(
+                                        "dependent privileges exist: role \"{}\" granted membership in \"{}\" to other roles; use CASCADE",
+                                        member.name, parent.name
+                                    ));
+                                }
+                            }
+                        }
                     }
                     if !revokees.is_empty()
                         && (revoke.cascade || revoke_option.is_none())

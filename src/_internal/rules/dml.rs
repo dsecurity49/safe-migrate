@@ -1022,12 +1022,13 @@ fn estimate_predicate_selectivity(
                 let (col, eff_op, val) = extract_range_bound(state, expr, rel)?;
                 return estimate_range_selectivity(state, col, rel, eff_op, &val);
             }
-            if op_up == "IN"
+            if (op_up == "IN" || op_up == "NOT IN")
                 && let Some(col) = extract_column_preserving_casts(left, rel)
             {
                 let rhs = strip_ir_casts(right);
                 let mut sum = 0.0_f64;
                 let mut matched = false;
+                let mut saw_null = false;
                 if let ExprIr::FunctionCall { args, .. } = rhs
                     && !args.is_empty()
                 {
@@ -1036,6 +1037,7 @@ fn estimate_predicate_selectivity(
                         let stripped = strip_ir_casts(arg);
                         if matches!(stripped, ExprIr::Literal(lit) if lit.trim().eq_ignore_ascii_case("NULL"))
                         {
+                            saw_null = true;
                             continue;
                         }
                         let val = extract_literal_text(arg)?;
@@ -1045,13 +1047,24 @@ fn estimate_predicate_selectivity(
                     }
                     matched = true;
                 } else if let Some(val) = extract_literal_text(rhs) {
-                    if !matches!(rhs, ExprIr::Literal(lit) if lit.trim().eq_ignore_ascii_case("NULL"))
+                    if matches!(rhs, ExprIr::Literal(lit) if lit.trim().eq_ignore_ascii_case("NULL"))
                     {
+                        saw_null = true;
+                    } else {
                         sum = estimate_eq_selectivity(state, col, rel, &val, rows)?;
                     }
                     matched = true;
                 }
                 if matched {
+                    if op_up == "NOT IN" {
+                        // In SQL 3-valued logic, `x NOT IN (..., NULL)` never evaluates to TRUE.
+                        if saw_null {
+                            return Some(0.0);
+                        }
+                        let non_null =
+                            estimate_null_test_selectivity(col, rel, true).unwrap_or(1.0);
+                        return Some((non_null - sum.min(non_null)).clamp(0.0, 1.0));
+                    }
                     let non_null = estimate_null_test_selectivity(col, rel, true).unwrap_or(1.0);
                     return Some(sum.min(non_null).clamp(0.0, 1.0));
                 }
@@ -1101,6 +1114,26 @@ fn estimate_predicate_selectivity(
         ExprIr::UnaryOp { op, expr } => {
             let op_up = op.trim().to_ascii_uppercase();
             if op_up == "NOT" {
+                // `NOT (col IN (..., NULL))` never evaluates to TRUE in SQL 3-valued logic.
+                if let ExprIr::BinaryOp {
+                    op: inner_op,
+                    right,
+                    ..
+                } = strip_ir_casts(expr)
+                    && inner_op.trim().eq_ignore_ascii_case("IN")
+                {
+                    let rhs = strip_ir_casts(right);
+                    let rhs_has_null = match rhs {
+                        ExprIr::FunctionCall { args, .. } => args.iter().any(|arg| {
+                            matches!(strip_ir_casts(arg), ExprIr::Literal(lit) if lit.trim().eq_ignore_ascii_case("NULL"))
+                        }),
+                        ExprIr::Literal(lit) => lit.trim().eq_ignore_ascii_case("NULL"),
+                        _ => false,
+                    };
+                    if rhs_has_null {
+                        return Some(0.0);
+                    }
+                }
                 if let Some(col) = extract_column_preserving_casts(expr, rel)
                     && column_is_boolean_type(col)
                 {
@@ -1279,9 +1312,7 @@ impl Rule for UnboundedDmlRule {
             let Some((src_id, src_rel, src_rows)) = best_src else {
                 return Vec::new();
             };
-            let base_rows = if *has_grouping_or_distinct {
-                return Vec::new();
-            } else if !has_where {
+            let base_rows = if !has_where {
                 src_rows
             } else if dml.insert_source_relations.len() == 1
                 && let Some(expr) = where_expr_ir
@@ -1373,9 +1404,7 @@ impl Rule for UnboundedDmlRule {
             let Some((src_id, src_rel, src_rows)) = best_src else {
                 return Vec::new();
             };
-            let base_src_rows = if *has_grouping_or_distinct {
-                return Vec::new();
-            } else if !has_where {
+            let base_src_rows = if !has_where {
                 src_rows
             } else if dml.insert_source_relations.len() == 1
                 && let Some(expr) = where_expr_ir
@@ -1452,9 +1481,54 @@ impl Rule for UnboundedDmlRule {
                 && !only_on_inheritance_parent
                 && rel.generation == 0
                 && rel.persistence != Persistence::Temporary
-                && let Some(rows) = rel.estimated_rows
+                && let Some(rows) = context
+                    .state()
+                    .effective_estimated_rows(&dml.target_id, rel)
                 && let Some(expr) = &dml.where_expr_ir
                 && let Some(sel) = estimate_predicate_selectivity(context.state(), expr, rel, rows)
+                    .or_else(|| {
+                        if rel.partition_type.is_none() || rows == 0 {
+                            return None;
+                        }
+                        let mut weighted_matched = 0.0_f64;
+                        let mut covered_rows = 0u64;
+                        for leaf_id in context
+                            .state()
+                            .local
+                            .graph
+                            .partition_descendants(&dml.target_id)
+                        {
+                            let Some(leaf_rel) = context.pre_state().relations.get(&leaf_id) else {
+                                continue;
+                            };
+                            if leaf_rel.partition_type.is_some()
+                                || leaf_rel.generation > 0
+                                || leaf_rel.persistence == Persistence::Temporary
+                            {
+                                continue;
+                            }
+                            let Some(leaf_rows) = leaf_rel.estimated_rows else {
+                                continue;
+                            };
+                            if leaf_rows == 0 {
+                                continue;
+                            }
+                            if let Some(leaf_sel) = estimate_predicate_selectivity(
+                                context.state(),
+                                expr,
+                                leaf_rel,
+                                leaf_rows,
+                            ) {
+                                weighted_matched += (leaf_rows as f64) * leaf_sel;
+                                covered_rows = covered_rows.saturating_add(leaf_rows);
+                            }
+                        }
+                        if covered_rows > 0 {
+                            Some((weighted_matched / (covered_rows as f64)).clamp(0.0, 1.0))
+                        } else {
+                            None
+                        }
+                    })
             {
                 let estimated_affected = (rows as f64 * sel).round() as u64;
                 if estimated_affected >= tier2 {
@@ -2032,11 +2106,11 @@ impl Rule for UnindexedDmlScanRule {
                 match rel.column_stats.get(first_col).and_then(|s| s.n_distinct) {
                     Some(nd) if nd < 0.0 => (-f64::from(nd) * (rows as f64)) <= 100.0,
                     Some(nd) if nd > 0.0 => f64::from(nd) <= 100.0,
-                    _ => !definition.unique,
+                    _ => false,
                 }
             });
             if pg_version >= 180_000
-                && definition.keys.len() == 2
+                && definition.keys.len() >= 2
                 && leading_allows_skip_scan
                 && definition
                     .method
@@ -2113,9 +2187,57 @@ impl Rule for UnindexedDmlScanRule {
                         supported_index_cols.insert(c.clone());
                     }
                 }
-            } else if is_non_btree || (definition.has_expression_keys() && where_calls_fn) {
-                for c in dependency_columns {
+            } else if is_non_btree {
+                for c in definition.key_column_names() {
                     if pred_set.contains(c.as_str()) {
+                        supported_index_cols.insert(c);
+                    }
+                }
+            } else if definition.has_expression_keys() && where_calls_fn {
+                // Only mark a column covered by an expression index when the WHERE clause
+                // passes that column to a function call and the index key is an expression.
+                fn collect_fn_arg_cols(
+                    e: &crate::_internal::analysis::expr_ir::ExprIr,
+                    in_fn: bool,
+                    out: &mut HashSet<String>,
+                ) {
+                    match e {
+                        crate::_internal::analysis::expr_ir::ExprIr::FunctionCall {
+                            args, ..
+                        } => {
+                            for arg in args {
+                                collect_fn_arg_cols(arg, true, out);
+                            }
+                        }
+                        crate::_internal::analysis::expr_ir::ExprIr::ColumnRef(c) if in_fn => {
+                            out.insert(column_ref_tail(c).to_string());
+                        }
+                        crate::_internal::analysis::expr_ir::ExprIr::BinaryOp {
+                            left,
+                            right,
+                            ..
+                        } => {
+                            collect_fn_arg_cols(left, in_fn, out);
+                            collect_fn_arg_cols(right, in_fn, out);
+                        }
+                        crate::_internal::analysis::expr_ir::ExprIr::UnaryOp { expr, .. }
+                        | crate::_internal::analysis::expr_ir::ExprIr::Cast { expr, .. } => {
+                            collect_fn_arg_cols(expr, in_fn, out);
+                        }
+                        _ => {}
+                    }
+                }
+                let mut where_fn_cols = HashSet::new();
+                if let Some(expr) = dml.where_expr_ir.as_ref() {
+                    collect_fn_arg_cols(expr, false, &mut where_fn_cols);
+                }
+                let plain_key_cols: HashSet<String> =
+                    definition.key_column_names().into_iter().collect();
+                for c in dependency_columns {
+                    if pred_set.contains(c.as_str())
+                        && where_fn_cols.contains(c.as_str())
+                        && !plain_key_cols.contains(c.as_str())
+                    {
                         supported_index_cols.insert(c.clone());
                     }
                 }
@@ -2382,7 +2504,14 @@ impl Rule for UnindexedFkCascadeScanRule {
                     let DependencyKind::IndexOnRelation { definition, .. } = &idx_edge.kind else {
                         return false;
                     };
+                    let method_supports_fk = match definition.method.as_deref() {
+                        None => true,
+                        Some(m) if m.eq_ignore_ascii_case("btree") => true,
+                        Some(m) if m.eq_ignore_ascii_case("hash") => fk_col_set.len() == 1,
+                        Some(_) => false,
+                    };
                     if (!definition.is_usable() && !definition.unestablished)
+                        || !method_supports_fk
                         || definition.has_predicate()
                     {
                         return false;
@@ -3117,6 +3246,61 @@ impl Rule for SleepWhileHoldingLockRule {
             }];
         }
         Vec::new()
+    }
+}
+
+pub(crate) struct QuadraticOffsetBackfillRule;
+
+impl Rule for QuadraticOffsetBackfillRule {
+    fn id(&self) -> &'static str {
+        "quadratic-offset-backfill"
+    }
+
+    fn default_tier(&self) -> ViolationTier {
+        ViolationTier::Tier2
+    }
+
+    fn recipe(&self) -> &'static str {
+        "Replace LIMIT/OFFSET pagination in migration backfills with keyset cursor pagination (WHERE id > $last ORDER BY id LIMIT N) or ctid range batching to avoid O(N^2) table scans."
+    }
+
+    fn evaluates_when_unresolved(&self, transition: &TransitionRecord<'_>) -> bool {
+        self.is_relevant_to(transition.mutation())
+    }
+
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        matches!(mutation, Mutation::Dml(dml) if dml.has_nonzero_offset)
+    }
+
+    fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
+        if context.result().is_noop() || context.result().is_conflict() {
+            return Vec::new();
+        }
+        let Mutation::Dml(dml) = context.mutation() else {
+            return Vec::new();
+        };
+        if !dml.has_nonzero_offset {
+            return Vec::new();
+        }
+        if let Some(rel) = context.pre_state().relations.get(&dml.target_id)
+            && rel.persistence == Persistence::Temporary
+        {
+            return Vec::new();
+        }
+        vec![Violation {
+            source_range: None,
+            rule_id: self.id(),
+            object_kind: ObjectKind::Table,
+            object_name: dml.target_id.to_string(),
+            tier: self.default_tier(),
+            reason: format!(
+                "{:?} on {} uses a non-zero OFFSET clause, which degrades quadratically (O(N^2)) during batched backfills as PostgreSQL scans and discards prior rows",
+                dml.kind, dml.target_id
+            ),
+            recipe: self.recipe(),
+            dedup_key: None,
+            sql: None,
+        }]
     }
 }
 

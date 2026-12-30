@@ -102,6 +102,7 @@ impl AnalysisState {
             let Some(id) = self.resolve_type_reference(&ty) else {
                 break;
             };
+            // PostgreSQL does not unwrap array-of-domain types to base arrays in cast resolution.
             let (base_id, is_array) = Self::strip_array_type_id(&id);
             if is_array {
                 break;
@@ -139,6 +140,7 @@ impl AnalysisState {
         if from_canon == to_canon {
             return None;
         }
+        // Domain-to-base coercion is built into PostgreSQL and needs no pg_cast dependency edge.
         let from_base = self.unwrap_domain_to_base(from_canon);
         if from_base == to_canon {
             return None;
@@ -185,7 +187,7 @@ impl AnalysisState {
             "smallint" | "int2" => Some((2, true, 's')),
             "integer" | "int4" | "real" | "float4" | "date" | "oid" | "xid" | "cid" | "regproc"
             | "regprocedure" | "regoper" | "regoperator" | "regclass" | "regtype" | "regrole"
-            | "regnamespace" | "regconfig" | "regdictionary" | "regcollation" => {
+            | "regnamespace" | "regconfig" | "regdictionary" | "regcollation" | "regdatabase" => {
                 Some((4, true, 'i'))
             }
             "bigint"
@@ -195,6 +197,7 @@ impl AnalysisState {
             | "money"
             | "pg_lsn"
             | "xid8"
+            | "oid8"
             | "time without time zone"
             | "time"
             | "timestamp without time zone"
@@ -387,12 +390,17 @@ impl AnalysisState {
                     Ok(layout) => layout,
                     Err(result) => return result,
                 };
-                if let (Some(src), Some(dst)) = (src_layout, dst_layout)
-                    && src != dst
-                {
-                    return MutationResult::conflict(
-                        "source and target data types are not physically compatible".to_string(),
-                    );
+                match (src_layout, dst_layout) {
+                    (Some(src), Some(dst)) if src != dst => {
+                        return MutationResult::conflict(
+                            "source and target data types are not physically compatible"
+                                .to_string(),
+                        );
+                    }
+                    (Some(_), Some(_)) => {}
+                    _ => {
+                        self.taint(EvidenceCode::UnmodeledState, EvidenceScope::Statement);
+                    }
                 }
                 crate::_internal::model::cast::CastEntryMethod::WithoutFunction
             }
@@ -490,7 +498,10 @@ impl AnalysisState {
                                 let args: Vec<&str> = if inner.is_empty() {
                                     Vec::new()
                                 } else {
-                                    inner.split(',').map(str::trim).collect()
+                                    super::apply_relation::split_top_level(inner, ',')
+                                        .into_iter()
+                                        .map(str::trim)
+                                        .collect()
                                 };
                                 (b, args)
                             }

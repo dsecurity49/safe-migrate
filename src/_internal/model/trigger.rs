@@ -52,6 +52,8 @@ pub(crate) struct TriggerState {
     pub update_of_columns: Vec<String>,
     #[serde(default)]
     pub when_columns: Vec<String>,
+    #[serde(default)]
+    pub is_constraint: bool,
 }
 
 impl TriggerState {

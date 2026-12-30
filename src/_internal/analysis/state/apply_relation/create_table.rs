@@ -11,6 +11,7 @@ type InlineConstraintReservation = (
     String,
     Option<String>,
     Vec<String>,
+    Vec<String>,
     bool,
     Option<ObjectId>,
     bool,
@@ -120,14 +121,22 @@ impl AnalysisState {
                 "cannot create temporary relation in non-temporary schema".to_string(),
             ));
         }
-        if matches!(create.persistence, PersistenceMutation::Temporary)
-            && let Some(parent_id) = &create.partition_of
+        if let Some(parent_id) = &create.partition_of
             && let Some(RelationOverlay::Present(parent_rel)) = self.local.relations.get(parent_id)
-            && parent_rel.persistence != crate::_internal::model::relation::Persistence::Temporary
         {
-            return Err(MutationResult::conflict(format!(
-                "cannot create a temporary relation as partition of permanent relation \"{parent_id}\""
-            )));
+            let child_temp = matches!(create.persistence, PersistenceMutation::Temporary);
+            let parent_temp =
+                parent_rel.persistence == crate::_internal::model::relation::Persistence::Temporary;
+            if child_temp && !parent_temp {
+                return Err(MutationResult::conflict(format!(
+                    "cannot create a temporary relation as partition of permanent relation \"{parent_id}\""
+                )));
+            }
+            if !child_temp && parent_temp {
+                return Err(MutationResult::conflict(format!(
+                    "cannot create a permanent relation as partition of temporary relation \"{parent_id}\""
+                )));
+            }
         }
         if matches!(create.persistence, PersistenceMutation::Unlogged)
             && create.partition_by.is_some()
@@ -439,9 +448,22 @@ impl AnalysisState {
                         existing.data_type.as_deref(),
                         column.data_type.as_deref(),
                     ) {
-                        (Some(left), Some(right), _, _) => left == right,
+                        (Some(left), Some(right), _, _) => {
+                            left == right && existing.type_modifier == column.type_modifier
+                        }
                         (_, _, Some(left), Some(right)) => {
-                            left.trim().eq_ignore_ascii_case(right.trim())
+                            let l = crate::_internal::model::data_type::TypeIdentity::from_syntax(
+                                &ParsedDataType::parse(left, self.builtin_types()),
+                            );
+                            let r = crate::_internal::model::data_type::TypeIdentity::from_syntax(
+                                &ParsedDataType::parse(right, self.builtin_types()),
+                            );
+                            let same_base = if !l.is_unknown() && !r.is_unknown() {
+                                l == r
+                            } else {
+                                left.trim().eq_ignore_ascii_case(right.trim())
+                            };
+                            same_base && existing.type_modifier == column.type_modifier
                         }
                         _ => false,
                     };
@@ -1025,7 +1047,29 @@ impl AnalysisState {
                 };
                 let compatible = match (inherited.data_type.as_deref(), column.ty.as_deref()) {
                     (_, None) => create.of_type.is_some() || create.partition_of.is_some(),
-                    (Some(left), Some(right)) => left.trim().eq_ignore_ascii_case(right.trim()),
+                    (Some(left), Some(right)) => {
+                        let parsed_left = ParsedDataType::parse(left, self.builtin_types());
+                        let parsed_right = ParsedDataType::parse(right, self.builtin_types());
+                        let l = crate::_internal::model::data_type::TypeIdentity::from_syntax(
+                            &parsed_left,
+                        );
+                        let r = crate::_internal::model::data_type::TypeIdentity::from_syntax(
+                            &parsed_right,
+                        );
+                        let same_base = if !l.is_unknown() && !r.is_unknown() {
+                            l == r
+                        } else {
+                            left.trim().eq_ignore_ascii_case(right.trim())
+                        };
+                        let right_mod = parsed_right.atttypmod();
+                        let left_mod = inherited.type_modifier.or_else(|| parsed_left.atttypmod());
+                        let same_mod = if left_mod.is_some() || right_mod.is_some() {
+                            left_mod == right_mod
+                        } else {
+                            parsed_left.raw_typmods() == parsed_right.raw_typmods()
+                        };
+                        same_base && same_mod
+                    }
                     _ => false,
                 };
                 if !compatible {
@@ -1094,7 +1138,55 @@ impl AnalysisState {
             })
             .map(|c| c.name.as_str())
             .collect();
+        let mut virtual_generated_names: HashSet<&str> = create
+            .columns
+            .iter()
+            .filter(|c| {
+                matches!(
+                    c.generation,
+                    crate::_internal::analysis::facts::ColumnGeneration::GeneratedVirtual
+                )
+            })
+            .map(|c| c.name.as_str())
+            .collect();
+        for (col_name, gen_col) in inherited_generated_columns {
+            if gen_col.kind == crate::_internal::model::relation::GeneratedColumnKind::Virtual {
+                virtual_generated_names.insert(col_name.as_str());
+            }
+        }
+        for (col_name, gen_col) in &sources.like_generated_columns {
+            if gen_col.kind == crate::_internal::model::relation::GeneratedColumnKind::Virtual {
+                virtual_generated_names.insert(col_name.as_str());
+            }
+        }
         for column in &create.columns {
+            if matches!(
+                column.generation,
+                crate::_internal::analysis::facts::ColumnGeneration::GeneratedVirtual
+            ) {
+                if column
+                    .ty
+                    .as_deref()
+                    .is_some_and(|ty| self.type_is_domain(ty))
+                {
+                    return Err(MutationResult::conflict(format!(
+                        "virtual generated column \"{}\" cannot have a domain type",
+                        column.name
+                    )));
+                }
+                if column.is_primary_key {
+                    return Err(MutationResult::conflict(format!(
+                        "primary key constraints on virtual generated columns are not supported (column \"{}\")",
+                        column.name
+                    )));
+                }
+                if column.is_unique {
+                    return Err(MutationResult::conflict(format!(
+                        "unique constraints on virtual generated columns are not supported (column \"{}\")",
+                        column.name
+                    )));
+                }
+            }
             if column.default.is_some()
                 && matches!(
                     column.generation,
@@ -1226,9 +1318,16 @@ impl AnalysisState {
                 }
                 TableConstraintFact::Exclude {
                     columns,
+                    referenced_columns,
                     columns_complete,
+                    not_enforced,
                     ..
                 } => {
+                    if *not_enforced {
+                        return Err(MutationResult::conflict(
+                            "exclusion constraints cannot be marked NOT ENFORCED".to_string(),
+                        ));
+                    }
                     if create.partition_strategy.is_some() {
                         return Err(MutationResult::conflict(format!(
                             "exclusion constraints are not supported on partitioned tables (\"{}\")",
@@ -1240,6 +1339,7 @@ impl AnalysisState {
                         && !create.as_select
                         && let Some(missing) = columns
                             .iter()
+                            .chain(referenced_columns.iter())
                             .find(|c| *c != &create.id.name && !column_names.contains(*c))
                     {
                         return Err(MutationResult::conflict(format!(
@@ -1251,9 +1351,17 @@ impl AnalysisState {
                 }
                 TableConstraintFact::PrimaryKey { .. } | TableConstraintFact::Unique { .. } => {}
             }
-            let (columns, kind_label) = match constraint {
-                TableConstraintFact::PrimaryKey { columns, .. } => (columns, "PRIMARY KEY"),
-                TableConstraintFact::Unique { columns, .. } => (columns, "UNIQUE"),
+            let (columns, without_overlaps, kind_label) = match constraint {
+                TableConstraintFact::PrimaryKey {
+                    columns,
+                    without_overlaps,
+                    ..
+                } => (columns, *without_overlaps, "PRIMARY KEY"),
+                TableConstraintFact::Unique {
+                    columns,
+                    without_overlaps,
+                    ..
+                } => (columns, *without_overlaps, "UNIQUE"),
                 _ => unreachable!(),
             };
             if columns.is_empty() {
@@ -1273,6 +1381,31 @@ impl AnalysisState {
                     return Err(MutationResult::conflict(format!(
                         "constraint references column '{}' which does not exist on relation '{}'",
                         column, create.id
+                    )));
+                }
+                if virtual_generated_names.contains(column.as_str()) {
+                    return Err(MutationResult::conflict(format!(
+                        "{kind_label} constraints on virtual generated columns are not supported (column \"{column}\")"
+                    )));
+                }
+            }
+            if without_overlaps && let Some(last_col) = columns.last() {
+                let col_ty = create
+                    .columns
+                    .iter()
+                    .find(|c| c.name == *last_col && c.ty.is_some())
+                    .and_then(|c| c.ty.as_deref())
+                    .or_else(|| {
+                        inherited_columns
+                            .iter()
+                            .find(|c| c.name == *last_col)
+                            .and_then(|c| c.data_type.as_deref())
+                    });
+                if let Some(ty) = col_ty
+                    && self.type_is_range_or_multirange(ty) == Some(false)
+                {
+                    return Err(MutationResult::conflict(format!(
+                        "column \"{last_col}\" in WITHOUT OVERLAPS constraint must be a range or multirange type (got {ty})"
                     )));
                 }
             }
@@ -1444,6 +1577,36 @@ impl AnalysisState {
             } else {
                 fk.to_columns.clone()
             };
+            if let Some(col) = fk
+                .from_columns
+                .iter()
+                .find(|col| virtual_generated_names.contains(col.as_str()))
+            {
+                return Err(MutationResult::conflict(format!(
+                    "foreign key constraints on virtual generated columns are not supported (column \"{col}\")"
+                )));
+            }
+            if fk.to_table == create.id {
+                if let Some(col) = referenced_columns
+                    .iter()
+                    .find(|col| virtual_generated_names.contains(col.as_str()))
+                {
+                    return Err(MutationResult::conflict(format!(
+                        "foreign key constraints referencing virtual generated columns are not supported (column \"{col}\")"
+                    )));
+                }
+            } else if let Some(RelationOverlay::Present(parent)) =
+                self.local.relations.get(&fk.to_table)
+                && let Some(col) = referenced_columns.iter().find(|col| {
+                    parent.generated_columns.get(*col).is_some_and(|g| {
+                        g.kind == crate::_internal::model::relation::GeneratedColumnKind::Virtual
+                    })
+                })
+            {
+                return Err(MutationResult::conflict(format!(
+                    "foreign key constraints referencing virtual generated columns are not supported (column \"{col}\")"
+                )));
+            }
             effective_fk_target_columns.push(referenced_columns.clone());
             if let Some(keys) = target_keys.as_ref()
                 && !keys
@@ -1551,40 +1714,10 @@ impl AnalysisState {
                         }
                     });
             if type_mismatch {
-                let family_of = |ty: &str| -> &'static str {
-                    let canon = crate::_internal::analysis::resolver::Resolver::normalize_function_arg_type(
-                        ty,
-                        self.builtin_types(),
-                    )
-                    .render();
-                    let base = self.unwrap_domain_to_base(canon);
-                    let short = base
-                        .strip_prefix("pg_catalog.")
-                        .unwrap_or(&base)
-                        .split('(')
-                        .next()
-                        .unwrap_or(&base)
-                        .trim();
-                    match short {
-                        "int2" | "int4" | "int8" | "smallint" | "integer" | "bigint"
-                        | "numeric" | "decimal" | "float4" | "float8" | "real"
-                        | "double precision" => "numeric",
-                        "text" | "varchar" | "bpchar" | "character varying" | "character"
-                        | "char" | "name" => "string",
-                        "bool" | "boolean" => "boolean",
-                        "uuid" => "uuid",
-                        "date" | "timestamp" | "timestamptz" => "datetime",
-                        "time" | "timetz" => "time",
-                        "bytea" => "bytea",
-                        "json" | "jsonb" => "json",
-                        "inet" | "cidr" => "net",
-                        _ => "",
-                    }
-                };
                 let incompatible = source_types.iter().zip(&target_types).any(|(s, t)| {
                     if let (Some((_, Some(st))), Some((_, Some(tt)))) = (s, t) {
-                        let sf = family_of(st);
-                        let tf = family_of(tt);
+                        let sf = self.fk_comparable_type_family(st);
+                        let tf = self.fk_comparable_type_family(tt);
                         !sf.is_empty() && !tf.is_empty() && sf != tf
                     } else {
                         false
@@ -1861,6 +1994,7 @@ impl AnalysisState {
                 label,
                 definition,
                 columns,
+                referenced_columns,
                 columns_complete,
                 not_enforced,
             ) = match constraint {
@@ -1879,6 +2013,7 @@ impl AnalysisState {
                     "check",
                     Some(definition.clone()),
                     columns.clone(),
+                    Vec::new(),
                     *columns_complete,
                     *not_enforced,
                 ),
@@ -1893,13 +2028,16 @@ impl AnalysisState {
                     "not_null",
                     Some(format!("NOT NULL {column}")),
                     vec![column.clone()],
+                    Vec::new(),
                     true,
                     false,
                 ),
                 TableConstraintFact::Exclude {
                     constraint_name,
                     columns,
+                    referenced_columns,
                     columns_complete,
+                    ..
                 } => (
                     ConstraintKind::Exclusion,
                     constraint_name,
@@ -1907,6 +2045,7 @@ impl AnalysisState {
                     "excl",
                     None,
                     columns.clone(),
+                    referenced_columns.clone(),
                     *columns_complete,
                     false,
                 ),
@@ -1968,6 +2107,7 @@ impl AnalysisState {
                 name,
                 definition,
                 columns,
+                referenced_columns,
                 columns_complete,
                 backing_index,
                 not_enforced,
@@ -1976,6 +2116,24 @@ impl AnalysisState {
 
         let mut like_index_plans = Vec::new();
         for (index_kind, constraint) in like_indexes {
+            if create.partition_by.is_some()
+                && let DependencyKind::IndexOnRelation { definition, .. } = &index_kind
+                && definition.unique
+            {
+                let constraint_label = match &constraint {
+                    Some((ConstraintKind::PrimaryKey, _)) => "PRIMARY KEY",
+                    _ => "UNIQUE",
+                };
+                if let Some(conflict) = Self::validate_partitioned_unique_key(
+                    &create.id,
+                    create.partition_by.as_deref(),
+                    &create.partition_keys,
+                    &definition.key_column_names(),
+                    constraint_label,
+                ) {
+                    return Err(conflict);
+                }
+            }
             let (name2, label) = match &constraint {
                 Some((ConstraintKind::PrimaryKey, _)) => (None, "pkey"),
                 Some((ConstraintKind::Unique, columns)) => (Some(columns.join("_")), "key"),
@@ -2043,8 +2201,9 @@ impl AnalysisState {
         let generation = self.local.generation_counter;
 
         if let (Some(parent_id), Some(bound_str)) = (&create.partition_of, &create.partition_bound)
+            && self.validate_partition_bound_for_parent(parent_id, &create.id, bound_str)?
         {
-            self.validate_partition_bound_for_parent(parent_id, &create.id, bound_str)?;
+            self.taint(EvidenceCode::UnmodeledState, EvidenceScope::Statement);
         }
         // Without authoritative absence, CREATE TABLE IF NOT EXISTS may be a no-op on a
         // populated pre-existing table, so do not assume 0 rows or current-tx creation.
@@ -2109,6 +2268,29 @@ impl AnalysisState {
                     .iter()
                     .map(|(column, generation)| (column.clone(), *generation)),
             );
+            rel_state.column_collations.extend(
+                parent
+                    .column_collations
+                    .iter()
+                    .map(|(column, collation)| (column.clone(), collation.clone())),
+            );
+        }
+        for parent_id in &create.inherits {
+            if let Some(RelationOverlay::Present(parent)) = self.local.relations.get(parent_id) {
+                for (column, collation) in &parent.column_collations {
+                    rel_state
+                        .column_collations
+                        .entry(column.clone())
+                        .or_insert_with(|| collation.clone());
+                }
+            }
+        }
+        for col in &create.columns {
+            if let Some(coll) = &col.collation {
+                rel_state
+                    .column_collations
+                    .insert(col.name.clone(), coll.clone());
+            }
         }
         rel_state.generated_columns = inherited_generated_columns;
         rel_state.generated_columns.extend(like_generated_columns);
@@ -2691,8 +2873,16 @@ impl AnalysisState {
                 },
             ));
         }
-        for (kind, name, definition, columns, columns_complete, backing_index, not_enforced) in
-            inline_constraint_names
+        for (
+            kind,
+            name,
+            definition,
+            columns,
+            referenced_columns,
+            columns_complete,
+            backing_index,
+            not_enforced,
+        ) in inline_constraint_names
         {
             let is_not_null = matches!(kind, ConstraintKind::NotNull);
             self.snapshot_constraint(&create.id, &name);
@@ -2729,7 +2919,11 @@ impl AnalysisState {
                             ready: true,
                             live: true,
                         },
-                        dependency_columns: columns.clone(),
+                        dependency_columns: columns
+                            .iter()
+                            .chain(referenced_columns.iter())
+                            .cloned()
+                            .collect(),
                         dependency_columns_known: columns_complete,
                         is_concurrent: false,
                         is_immediate: true,
@@ -2755,7 +2949,7 @@ impl AnalysisState {
                     create.id.clone(),
                     DependencyKind::ConstraintDependency {
                         constraint_name: name,
-                        columns,
+                        columns: columns.into_iter().chain(referenced_columns).collect(),
                     },
                 ));
             } else {

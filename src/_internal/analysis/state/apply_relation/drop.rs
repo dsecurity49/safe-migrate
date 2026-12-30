@@ -299,7 +299,36 @@ impl AnalysisState {
                     )
             });
 
-            if has_view_deps || has_fk_deps || has_inheritance_deps || has_routine_deps {
+            let owned_seq_ids: HashSet<ObjectId> = self
+                .local
+                .sequences
+                .iter()
+                .filter_map(|(id, overlay)| match overlay {
+                    SequenceOverlay::Present(sequence)
+                        if sequence.owned_by.as_ref().is_some_and(|(table, _)| {
+                            effective_roots.contains(&resolve(table))
+                        }) =>
+                    {
+                        Some(id.clone())
+                    }
+                    _ => None,
+                })
+                .collect();
+            let has_owned_sequence_default_deps = !owned_seq_ids.is_empty()
+                && self.local.graph.edges().iter().any(|e| {
+                    self.dependency_edge_is_current(e)
+                        && matches!(e.kind, DependencyKind::ColumnDefaultOnSequence { .. })
+                        && owned_seq_ids.contains(&resolve(&e.referenced))
+                        && !effective_roots.contains(&resolve(&e.dependent))
+                        && !self.co_dropped_objects.contains(&resolve(&e.dependent))
+                });
+
+            if has_view_deps
+                || has_fk_deps
+                || has_inheritance_deps
+                || has_routine_deps
+                || has_owned_sequence_default_deps
+            {
                 let relation_word = if present_targets.len() == 1 {
                     "relation"
                 } else {
@@ -395,6 +424,47 @@ impl AnalysisState {
                     _ => None,
                 })
                 .collect();
+        if !owned_sequences_to_drop.is_empty() {
+            let owned_seq_set: HashSet<ObjectId> =
+                owned_sequences_to_drop.iter().cloned().collect();
+            let external_seq_defaults: Vec<(ObjectId, String)> = self
+                .local
+                .graph
+                .edges()
+                .iter()
+                .filter_map(|e| {
+                    if self.dependency_edge_is_current(e)
+                        && let DependencyKind::ColumnDefaultOnSequence { column } = &e.kind
+                        && owned_seq_set.contains(&resolve(&e.referenced))
+                    {
+                        let dep_rel = resolve(&e.dependent);
+                        if !dropped_relations.contains(&dep_rel) {
+                            return Some((dep_rel, column.clone()));
+                        }
+                    }
+                    None
+                })
+                .collect();
+            for (rel_id, col_name) in external_seq_defaults {
+                self.snapshot_relation(&rel_id);
+                if let Some(RelationOverlay::Present(rel)) = self.local.relations.get_mut(&rel_id)
+                    && let Some(col) = rel.columns.iter_mut().find(|c| c.name == col_name)
+                {
+                    col.default = None;
+                    col.default_expr_text = None;
+                }
+            }
+            self.snapshot_graph_full();
+            let resolution_graph = self.local.graph.clone();
+            self.local.graph.retain_edges(|e| {
+                !(matches!(
+                    e.kind,
+                    DependencyKind::ColumnDefaultOnSequence { .. }
+                        | DependencyKind::SequenceOwnedBy { .. }
+                ) && (owned_seq_set.contains(resolution_graph.resolve_rename(&e.referenced))
+                    || owned_seq_set.contains(resolution_graph.resolve_rename(&e.dependent))))
+            });
+        }
         for sequence_id in owned_sequences_to_drop {
             self.snapshot_sequence(&sequence_id);
             self.local

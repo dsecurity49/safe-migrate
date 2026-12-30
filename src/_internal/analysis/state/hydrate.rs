@@ -155,26 +155,25 @@ impl AnalysisState {
 
     /// Resolve cached column and type references against the catalog.
     pub(super) fn hydrate_relation_type_overlays(
-        cache: &DbCache,
+        cache: &mut DbCache,
         search_path: &[SearchPathEntry],
     ) -> HydratedRelationTypes {
-        let mut relations = HashMap::new();
-        let mut baseline_relations = HashSet::new();
+        let cached_relations = std::mem::take(&mut cache.relations);
+        let mut relations = HashMap::with_capacity(cached_relations.len());
+        let mut baseline_relations = HashSet::with_capacity(cached_relations.len());
         let mut baseline_fk_dependencies = HashSet::new();
-        for (id, rel_state) in cache.baseline_relations() {
-            if rel_state.is_fk_dependency {
+        for (id, mut hydrated_rel) in cached_relations {
+            if hydrated_rel.is_fk_dependency {
                 baseline_fk_dependencies.insert(id.clone());
             }
-            let mut hydrated_rel = rel_state.clone();
             hydrated_rel.migration_added_columns.clear();
-            relations.insert(id.clone(), RelationOverlay::Present(hydrated_rel));
             baseline_relations.insert(id.clone());
+            relations.insert(id, RelationOverlay::Present(hydrated_rel));
         }
 
-        let mut types = cache
-            .types
-            .iter()
-            .map(|(id, type_state)| (id.clone(), TypeOverlay::Present(type_state.clone())))
+        let mut types = std::mem::take(&mut cache.types)
+            .into_iter()
+            .map(|(id, type_state)| (id, TypeOverlay::Present(type_state)))
             .collect::<HashMap<_, _>>();
         let type_catalog = types.clone();
         let row_types: HashSet<_> = relations.keys().cloned().collect();
@@ -247,17 +246,19 @@ impl AnalysisState {
     /// Build the starting state from a synchronized cache. Availability is
     /// explicit because an empty cache can be valid; search path and role
     /// context are preserved for accurate name resolution.
-    pub(crate) fn with_baseline(cache: DbCache, baseline_available: bool) -> Self {
-        let baseline_coverage = cache.coverage.clone();
+    pub(crate) fn with_baseline(mut cache: DbCache, baseline_available: bool) -> Self {
+        // Hydrate schema overlays before moving per-family maps out of `cache`.
+        let schemas = Self::hydrate_schema_overlays(&cache);
+        let baseline_coverage = std::mem::take(&mut cache.coverage);
         let baseline_boundary_queries_complete =
             baseline_available && cache.metadata.boundary_queries_complete;
         let baseline_routine_dependencies_complete = cache.routine_dependencies_complete;
-        let baseline_statistics_routines = cache.statistics_routines.clone();
+        let baseline_statistics_routines = std::mem::take(&mut cache.statistics_routines);
         let source_lock_timeout =
             baseline_available.then_some(cache.metadata.source_lock_timeout_ms);
         let source_statement_timeout =
             baseline_available.then_some(cache.metadata.source_statement_timeout_ms);
-        let default_search_path = cache.search_path.clone();
+        let default_search_path = std::mem::take(&mut cache.search_path);
         let catalog_search_path = SearchPathEntry::from_catalog_names(&default_search_path);
         // The template must be the path PostgreSQL actually searched. Under a
         // `--schemas` scope the cache's resolved path has already had every
@@ -270,23 +271,23 @@ impl AnalysisState {
         let default_search_path_template = cache
             .metadata
             .source_search_path
-            .clone()
-            .unwrap_or_else(|| default_search_path.clone());
+            .take()
+            .unwrap_or(default_search_path);
         let source_existing_schemas = baseline_available
-            .then(|| cache.metadata.source_existing_schemas.clone())
+            .then(|| cache.metadata.source_existing_schemas.take())
             .flatten()
             .map(|schemas| schemas.into_iter().collect::<HashSet<_>>());
         let current_role_known = cache.metadata.source_role.is_some();
         let current_role = cache
             .metadata
             .source_role
-            .clone()
+            .take()
             .unwrap_or_else(|| "postgres".to_string());
         let session_role_known = cache.metadata.source_session_role.is_some();
         let session_role = cache
             .metadata
             .source_session_role
-            .clone()
+            .take()
             .unwrap_or_else(|| current_role.clone());
         let authenticated_role = session_role.clone();
         let authenticated_role_known = session_role_known;
@@ -305,18 +306,18 @@ impl AnalysisState {
             // coverage defaults but has no role rows or provenance. Treat
             // that synthetic empty catalog as unknown; a synchronized
             // PostgreSQL catalog always has at least its authenticated role.
-            && (!cache.roles.is_empty() || cache.metadata.source_session_role.is_some());
+            && (!cache.roles.is_empty() || session_role_known);
         let baseline_schemas: Option<HashSet<String>> = cache
             .metadata
             .schemas
-            .as_ref()
-            .map(|schemas| schemas.iter().cloned().collect());
+            .take()
+            .map(|schemas| schemas.into_iter().collect());
         let HydratedRelationTypes {
             mut relations,
             baseline_relations,
             baseline_fk_dependencies,
             types,
-        } = Self::hydrate_relation_type_overlays(&cache, &catalog_search_path);
+        } = Self::hydrate_relation_type_overlays(&mut cache, &catalog_search_path);
         let mut baseline_indexes = HashSet::new();
         let mut baseline_foreign_keys = HashSet::new();
         let mut incomplete_fk_operator_evidence = false;
@@ -324,37 +325,9 @@ impl AnalysisState {
         let mut constraints = HashMap::new();
         let mut graph = DependencyGraph::new();
 
-        let schemas = Self::hydrate_schema_overlays(&cache);
-
-        let sequences = cache
-            .sequences
-            .iter()
-            .map(|(id, sequence)| (id.clone(), SequenceOverlay::Present(sequence.clone())))
-            .collect();
-        let extensions = cache
-            .extensions
-            .iter()
-            .map(|(name, extension)| {
-                (
-                    name.clone(),
-                    crate::_internal::model::extension::ExtensionOverlay::Present(
-                        extension.clone(),
-                    ),
-                )
-            })
-            .collect();
-        let baseline_sequences = cache.sequences.keys().cloned().collect();
-        let baseline_functions: HashSet<ObjectId> = cache.functions.keys().cloned().collect();
-        let baseline_constraints: HashSet<(ObjectId, String)> = cache
-            .constraints
-            .iter()
-            .map(|c| (c.table_id.clone(), c.name.clone()))
-            .collect();
-        let scoped_external_dependencies =
-            cache.scoped_external_dependencies.iter().cloned().collect();
-        let external_referencing_schemas =
-            cache.external_referencing_schemas.iter().cloned().collect();
-        for sequence in cache.sequences.values() {
+        let mut sequences = HashMap::with_capacity(cache.sequences.len());
+        let mut baseline_sequences = HashSet::with_capacity(cache.sequences.len());
+        for (id, sequence) in cache.sequences {
             if let Some((table, column)) = &sequence.owned_by {
                 graph.add_edge(DependencyEdge::new(
                     sequence.id.clone(),
@@ -364,7 +337,27 @@ impl AnalysisState {
                     },
                 ));
             }
+            baseline_sequences.insert(id.clone());
+            sequences.insert(id, SequenceOverlay::Present(sequence));
         }
+        let extensions = cache
+            .extensions
+            .into_iter()
+            .map(|(name, extension)| {
+                (
+                    name,
+                    crate::_internal::model::extension::ExtensionOverlay::Present(extension),
+                )
+            })
+            .collect();
+        let baseline_functions: HashSet<ObjectId> = cache.functions.keys().cloned().collect();
+        let baseline_constraints: HashSet<(ObjectId, String)> = cache
+            .constraints
+            .iter()
+            .map(|c| (c.table_id.clone(), c.name.clone()))
+            .collect();
+        let scoped_external_dependencies = cache.scoped_external_dependencies.into_iter().collect();
+        let external_referencing_schemas = cache.external_referencing_schemas.into_iter().collect();
 
         let type_catalog = types.clone();
         for fk in cache.foreign_keys {
@@ -624,6 +617,7 @@ impl AnalysisState {
                     generation: 0,
                     update_of_columns: t.update_of_columns.clone(),
                     when_columns: t.when_columns.clone(),
+                    is_constraint: false,
                 }),
             );
             graph.add_edge(DependencyEdge::new(
@@ -733,7 +727,7 @@ impl AnalysisState {
 
         let access_methods_authoritative = baseline_available && cache.access_methods.is_some();
         let access_methods: HashMap<String, crate::_internal::db::cache::AccessMethodCache> =
-            if let Some(synced_ams) = cache.access_methods.clone() {
+            if let Some(synced_ams) = cache.access_methods {
                 synced_ams.into_iter().collect()
             } else {
                 use crate::_internal::db::cache::{AccessMethodCache, AccessMethodKind};
@@ -762,7 +756,7 @@ impl AnalysisState {
 
         let tablespaces_authoritative = baseline_available && cache.tablespaces.is_some();
         let mut tablespaces: HashMap<String, crate::_internal::db::cache::TablespaceCache> =
-            if let Some(synced_ts) = cache.tablespaces.clone() {
+            if let Some(synced_ts) = cache.tablespaces {
                 synced_ts.into_iter().collect()
             } else {
                 HashMap::new()
@@ -795,7 +789,6 @@ impl AnalysisState {
         let event_triggers_authoritative = baseline_available && cache.event_triggers.is_some();
         let event_triggers: HashMap<String, crate::_internal::db::cache::EventTriggerCache> = cache
             .event_triggers
-            .clone()
             .map(|m| m.into_iter().collect())
             .unwrap_or_default();
         let foreign_data_wrappers_authoritative =
@@ -805,31 +798,27 @@ impl AnalysisState {
             crate::_internal::db::cache::ForeignDataWrapperCache,
         > = cache
             .foreign_data_wrappers
-            .clone()
             .map(|m| m.into_iter().collect())
             .unwrap_or_default();
         let foreign_servers_authoritative = baseline_available && cache.foreign_servers.is_some();
         let foreign_servers: HashMap<String, crate::_internal::db::cache::ForeignServerCache> =
             cache
                 .foreign_servers
-                .clone()
                 .map(|m| m.into_iter().collect())
                 .unwrap_or_default();
         let user_mappings_authoritative = baseline_available && cache.user_mappings.is_some();
-        let user_mappings = cache.user_mappings.clone().unwrap_or_default();
+        let user_mappings = cache.user_mappings.unwrap_or_default();
         let opclasses_authoritative = baseline_available && cache.opclasses.is_some();
         let collations_authoritative = baseline_available && cache.collations.is_some();
         let languages_authoritative = baseline_available && cache.languages.is_some();
         let languages: HashMap<String, crate::_internal::db::cache::LanguageCache> = cache
             .languages
-            .clone()
             .map(|m| m.into_iter().collect())
             .unwrap_or_default();
         let transforms_authoritative = baseline_available && cache.transforms.is_some();
         let transforms: HashMap<(ObjectId, String), crate::_internal::db::cache::TransformCache> =
             cache
                 .transforms
-                .clone()
                 .map(|m| m.into_iter().collect())
                 .unwrap_or_default();
         let operators_authoritative = baseline_available && cache.operators.is_some();
@@ -838,7 +827,6 @@ impl AnalysisState {
             crate::_internal::db::cache::OperatorCache,
         > = cache
             .operators
-            .clone()
             .map(|m| m.into_iter().collect())
             .unwrap_or_default();
         let opfamilies_authoritative = baseline_available && cache.opfamilies.is_some();
@@ -847,61 +835,55 @@ impl AnalysisState {
             crate::_internal::db::cache::OpfamilyCache,
         > = cache
             .opfamilies
-            .clone()
             .map(|m| m.into_iter().collect())
             .unwrap_or_default();
         let conversions_authoritative = baseline_available && cache.conversions.is_some();
         let conversions: HashMap<ObjectId, crate::_internal::db::cache::ConversionCache> = cache
             .conversions
-            .clone()
             .map(|m| m.into_iter().collect())
             .unwrap_or_default();
         let ts_parsers_authoritative = baseline_available && cache.ts_parsers.is_some();
         let ts_parsers: HashMap<ObjectId, crate::_internal::db::cache::TsParserCache> = cache
             .ts_parsers
-            .clone()
             .map(|m| m.into_iter().collect())
             .unwrap_or_default();
         let ts_templates_authoritative = baseline_available && cache.ts_templates.is_some();
         let ts_templates: HashMap<ObjectId, crate::_internal::db::cache::TsTemplateCache> = cache
             .ts_templates
-            .clone()
             .map(|m| m.into_iter().collect())
             .unwrap_or_default();
         let ts_dicts_authoritative = baseline_available && cache.ts_dicts.is_some();
         let ts_dicts: HashMap<ObjectId, crate::_internal::db::cache::TsDictCache> = cache
             .ts_dicts
-            .clone()
             .map(|m| m.into_iter().collect())
             .unwrap_or_default();
         let ts_configs_authoritative = baseline_available && cache.ts_configs.is_some();
         let ts_configs: HashMap<ObjectId, crate::_internal::db::cache::TsConfigCache> = cache
             .ts_configs
-            .clone()
             .map(|m| m.into_iter().collect())
             .unwrap_or_default();
-        let view_operator_deps = cache.view_operator_deps.clone().unwrap_or_default();
+        let view_operator_deps = cache.view_operator_deps.unwrap_or_default();
 
-        let default_acls = cache.default_acls.clone().unwrap_or_default();
+        let default_acls = cache.default_acls.unwrap_or_default();
         let schema_privileges: HashMap<String, crate::_internal::model::relation::PrivilegeMatrix> =
-            cache.schema_privileges.clone().into_iter().collect();
+            cache.schema_privileges.into_iter().collect();
         let function_privileges: HashMap<
             ObjectId,
             crate::_internal::model::relation::PrivilegeMatrix,
-        > = cache.function_privileges.clone().into_iter().collect();
+        > = cache.function_privileges.into_iter().collect();
         let type_privileges: HashMap<ObjectId, crate::_internal::model::relation::PrivilegeMatrix> =
-            cache.type_privileges.clone().into_iter().collect();
+            cache.type_privileges.into_iter().collect();
         let sequence_privileges: HashMap<
             ObjectId,
             crate::_internal::model::relation::PrivilegeMatrix,
-        > = cache.sequence_privileges.clone().into_iter().collect();
+        > = cache.sequence_privileges.into_iter().collect();
 
         let mut state = Self {
             pg_version_num: cache.pg_version_num,
             not_evaluated: Vec::new(),
             asserted_pg_version_num: None,
             target_database: None,
-            database_default_tablespace: cache.database_default_tablespace.clone(),
+            database_default_tablespace: cache.database_default_tablespace,
             baseline_created_at_unix_secs: baseline_available
                 .then_some(())
                 .and(cache.metadata.created_at_unix_secs)
@@ -912,12 +894,12 @@ impl AnalysisState {
                 0
             },
             logical_replication_slots: if baseline_available {
-                cache.logical_replication_slots.clone()
+                cache.logical_replication_slots
             } else {
                 Vec::new()
             },
             subscription_relations: if baseline_available {
-                cache.subscription_relations.clone()
+                cache.subscription_relations
             } else {
                 std::collections::BTreeMap::new()
             },
@@ -969,15 +951,14 @@ impl AnalysisState {
                 search_path: Vec::new(),
                 builtin_types: cache
                     .builtin_types
-                    .clone()
-                    .unwrap_or_else(BuiltinTypeCatalogue::fallback),
-                opclasses: cache.opclasses.clone().unwrap_or_default(),
-                collations: cache.collations.clone().unwrap_or_default(),
+                    .map(std::sync::Arc::new)
+                    .unwrap_or_else(BuiltinTypeCatalogue::fallback_arc),
+                opclasses: cache.opclasses.unwrap_or_default(),
+                collations: cache.collations.unwrap_or_default(),
                 casts: cache
                     .casts
-                    .clone()
                     .unwrap_or_else(|| CastCatalogue::fallback_for_version(cache.pg_version_num)),
-                aggregates: cache.aggregates.clone().unwrap_or_else(|| {
+                aggregates: cache.aggregates.unwrap_or_else(|| {
                     AggregateCatalogue::fallback_for_version(cache.pg_version_num)
                 }),
                 temp_namespace_created: false,
@@ -987,6 +968,8 @@ impl AnalysisState {
                 source_existing_schemas,
                 lock_timeout: ScopedSetting::new(source_lock_timeout),
                 statement_timeout: ScopedSetting::new(source_statement_timeout),
+                idle_in_transaction_session_timeout: ScopedSetting::new(None),
+                transaction_timeout: ScopedSetting::new(None),
                 check_function_bodies: ScopedSetting::new(true),
                 timezone_is_utc: ScopedSetting::new(
                     if baseline_available
@@ -1040,6 +1023,8 @@ impl AnalysisState {
                 sequence_privileges,
                 prepared_statements: HashSet::new(),
                 tx_added_enum_values: HashMap::new(),
+                committed_rls_checks: Vec::new(),
+                committed_rls_permissive_tables: HashSet::new(),
                 current_role,
                 current_role_known,
                 persistent_current_role,
@@ -1065,6 +1050,9 @@ impl AnalysisState {
                 script_locked_tables: Vec::new(),
                 script_dml_targets: Vec::new(),
                 compound_alter_access_exclusive_targets: HashSet::new(),
+                compound_alter_mixed_lock_targets: HashSet::new(),
+                table_rewrite_statements: HashMap::new(),
+                current_statement_seq: 0,
                 generation_counter: 0,
             },
         };
@@ -1130,7 +1118,10 @@ impl AnalysisState {
                         }
                     } else if let Some((_, raw_args)) = func_id.name.split_once('(')
                         && let Some(inner) = raw_args.strip_suffix(')')
-                        && let Some(first_arg) = inner.split(',').next().map(str::trim)
+                        && let Some(first_arg) = super::apply_relation::split_top_level(inner, ',')
+                            .into_iter()
+                            .next()
+                            .map(str::trim)
                         && !first_arg.is_empty()
                         && let Some(in_dep) =
                             self.resolve_binary_coercible_cast_dependency(&entry.source, first_arg)
@@ -1239,6 +1230,11 @@ impl AnalysisState {
             }
         }
         for (table_id, col_name, expr_sql) in default_exprs {
+            // `extract_view_routines` only inspects `ast::CallExpr`, which always
+            // requires `(` for its argument list; skip parsing plain literals/casts.
+            if !expr_sql.contains('(') {
+                continue;
+            }
             let synthetic = format!("SELECT {expr_sql};");
             let parsed = squawk_syntax::SourceFile::parse(&synthetic);
             use squawk_syntax::ast::AstNode;
@@ -1268,16 +1264,37 @@ impl AnalysisState {
             }
         }
         for (table_id, stats_id, exprs_sql) in stats_exprs {
-            let synthetic = format!("SELECT {exprs_sql};");
-            let parsed = squawk_syntax::SourceFile::parse(&synthetic);
-            use squawk_syntax::ast::AstNode;
-            let raw_routines = crate::_internal::ast::visitor::AstVisitor::extract_view_routines(
-                parsed.tree().syntax(),
-            );
-            let raw_types = crate::_internal::ast::visitor::AstVisitor::extract_view_cast_types(
-                parsed.tree().syntax(),
-            );
-            if let Some(exact_routines) = statistics_routines.get(&stats_id) {
+            let exact_routines = statistics_routines.get(&stats_id);
+            let may_have_cast = exprs_sql.contains("::")
+                || exprs_sql.contains('\'')
+                || exprs_sql
+                    .as_bytes()
+                    .windows(4)
+                    .any(|w| w.eq_ignore_ascii_case(b"cast"));
+            let need_routine_parse = exact_routines.is_none() && exprs_sql.contains('(');
+
+            let (raw_routines, raw_types) = if need_routine_parse || may_have_cast {
+                let synthetic = format!("SELECT {exprs_sql};");
+                let parsed = squawk_syntax::SourceFile::parse(&synthetic);
+                use squawk_syntax::ast::AstNode;
+                let tree = parsed.tree();
+                let syntax = tree.syntax();
+                let routines = if need_routine_parse {
+                    crate::_internal::ast::visitor::AstVisitor::extract_view_routines(syntax)
+                } else {
+                    Vec::new()
+                };
+                let types = if may_have_cast {
+                    crate::_internal::ast::visitor::AstVisitor::extract_view_cast_types(syntax)
+                } else {
+                    Vec::new()
+                };
+                (routines, types)
+            } else {
+                (Vec::new(), Vec::new())
+            };
+
+            if let Some(exact_routines) = exact_routines {
                 for sig in exact_routines {
                     self.local.graph.add_edge(DependencyEdge::new(
                         stats_id.clone(),
@@ -1288,7 +1305,7 @@ impl AnalysisState {
                         },
                     ));
                 }
-            } else {
+            } else if !raw_routines.is_empty() {
                 for routine in crate::_internal::analysis::resolver::Resolver::resolve_view_routines(
                     &raw_routines,
                     Some(&table_id),
@@ -1308,16 +1325,18 @@ impl AnalysisState {
                     ));
                 }
             }
-            for ty in
-                crate::_internal::analysis::resolver::Resolver::resolve_cast_types(&raw_types, self)
-            {
-                self.local.graph.add_edge(DependencyEdge::new(
-                    stats_id.clone(),
-                    ty,
-                    DependencyKind::StatisticsUsesType {
-                        table_id: table_id.clone(),
-                    },
-                ));
+            if !raw_types.is_empty() {
+                for ty in crate::_internal::analysis::resolver::Resolver::resolve_cast_types(
+                    &raw_types, self,
+                ) {
+                    self.local.graph.add_edge(DependencyEdge::new(
+                        stats_id.clone(),
+                        ty,
+                        DependencyKind::StatisticsUsesType {
+                            table_id: table_id.clone(),
+                        },
+                    ));
+                }
             }
         }
     }
@@ -1418,20 +1437,11 @@ impl AnalysisState {
         }
     }
 
-    /// Construct state from a cache after validating its cross-record
-    /// invariants, preserving the requested baseline-availability flag.
-    ///
-    /// An unavailable baseline is a synthetic empty cache with no coverage, so
-    /// validating it would reject the very state `--no-cache` asks for.
-    pub(crate) fn try_with_baseline(
-        cache: DbCache,
-        baseline_available: bool,
-    ) -> Result<Self, String> {
-        let cache = if baseline_available {
-            cache.validated()?
-        } else {
-            cache
-        };
-        Ok(Self::with_baseline(cache, baseline_available))
+    /// Construct state from a [`crate::_internal::db::cache::ValidatedDbCache`]
+    /// without re-running semantic validation.
+    pub(crate) fn with_validated_baseline(
+        validated: crate::_internal::db::cache::ValidatedDbCache,
+    ) -> Self {
+        Self::with_baseline(validated.into_inner(), true)
     }
 }

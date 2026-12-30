@@ -751,4 +751,55 @@ mod tests {
             "Inline suppression disabled"
         );
     }
+
+    #[test]
+    fn human_grouping_promotes_highest_severity_and_orders_groups_by_severity() {
+        use crate::_internal::report::reporter::group_violations_by_severity;
+
+        let mut safe_first = make_violation("safe-rule", ViolationTier::Tier3, "safe");
+        safe_first.sql = Some("ALTER TABLE users ADD COLUMN a INT;".to_string());
+        safe_first.object_name = "public.users".to_string();
+
+        let mut halt_second = make_violation("halt-rule", ViolationTier::Tier1, "halt");
+        halt_second.sql = Some("ALTER TABLE users ADD COLUMN a INT;".to_string());
+        halt_second.object_name = "public.users".to_string();
+
+        let mut warn_other = make_violation("warn-rule", ViolationTier::Tier2, "warn");
+        warn_other.sql = Some("ALTER TABLE orders ADD COLUMN b INT;".to_string());
+        warn_other.object_name = "public.orders".to_string();
+
+        let violations = vec![warn_other, safe_first, halt_second];
+        let groups = group_violations_by_severity(&violations);
+        assert_eq!(groups.len(), 2);
+        // Group with Tier1 violation is promoted to first group with Tier1 as primary.
+        assert_eq!(groups[0].0, 2);
+        assert_eq!(groups[0].1, vec![1]);
+        // Tier2 group follows.
+        assert_eq!(groups[1].0, 0);
+        assert!(groups[1].1.is_empty());
+    }
+
+    #[test]
+    fn json_and_markdown_reports_populate_not_evaluated_and_rules_catalogue() {
+        let skipped = vec![NotEvaluated {
+            rule_id: "require-concurrent-index",
+            tier: ViolationTier::Tier1,
+            cause: EvidenceCode::BaselineUnavailable,
+            sql: Some("CREATE INDEX idx ON users (id);".to_string()),
+            recipe: NotEvaluated::recipe_for(EvidenceCode::BaselineUnavailable, &[]),
+            missing_schemas: Vec::new(),
+        }];
+
+        let json = Reporter::json_report(&[], &Confidence::Tainted, &skipped);
+        assert_eq!(json["not_evaluated"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            json["rules"]["require-concurrent-index"],
+            "Require concurrent index"
+        );
+
+        let markdown = Reporter::markdown_report(&[], &Confidence::Tainted, &skipped);
+        assert!(markdown.contains("## Rules"));
+        assert!(markdown.contains("`require-concurrent-index`"));
+        assert!(markdown.contains("## Not evaluated"));
+    }
 }

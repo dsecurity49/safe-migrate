@@ -334,6 +334,7 @@ pub(super) fn snapshot_live_state(
                     owner: publication.owner.clone(),
                     scope: normalize_publication_scope(&publication.scope),
                     params: normalize_attributes(&publication.params),
+                    all_sequences: publication.all_sequences,
                     rel_columns,
                 },
             );
@@ -445,6 +446,7 @@ pub(super) fn snapshot_live_state(
                 name: constraint.name.clone(),
                 kind: normalize_constraint_kind(constraint.kind),
                 validated: constraint.validated,
+                enforced: constraint.enforced,
                 definition: if constraint.kind == ConstraintKind::Exclusion {
                     None
                 } else {
@@ -862,6 +864,7 @@ pub(super) fn snapshot_simulator_state(
                     owner: publication.owner.clone(),
                     scope: normalize_publication_scope(&publication.scope),
                     params: normalize_attributes(&publication.params),
+                    all_sequences: publication.all_sequences,
                     rel_columns,
                 },
             );
@@ -989,6 +992,7 @@ pub(super) fn snapshot_simulator_state(
                 name: constraint.name.clone(),
                 kind: normalize_constraint_kind(constraint.kind),
                 validated: constraint.validated,
+                enforced: constraint.enforced,
                 definition: if constraint.kind == ConstraintKind::Exclusion {
                     None
                 } else {

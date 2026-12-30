@@ -280,14 +280,6 @@ pub(crate) fn builtin_pg_catalog_routine_has_arity(
         ("json_strip_nulls", 2) | ("jsonb_strip_nulls", 2) if version < 180_000 => {
             return false;
         }
-        ("json_strip_nulls", 1) | ("jsonb_strip_nulls", 1) if version >= 180_000 => {
-            return false;
-        }
-        ("pg_create_logical_replication_slot", 4) | ("pg_logical_emit_message", 3)
-            if version >= 170_000 =>
-        {
-            return false;
-        }
         ("generate_series", 4) | ("pg_read_binary_file", 2) | ("pg_read_file", 2)
             if version < 160_000 =>
         {
@@ -1656,11 +1648,11 @@ const BUILTIN_PG_CATALOG_ROUTINE_ARITIES: &[u32] = &[
     2, 2, 6, 64, 64, 64, 64, 64, 64, 2, 4, 4, 6, 64, 4294967295, 2,
     4294967295, 4, 4, 4, 4, 2, 2, 2, 3, 3, 2, 2, 4, 4, 2, 6,
     4294967295, 2, 4294967295, 8, 8, 4294967295, 4294967295, 8, 8, 4, 4, 2, 2, 8, 8, 2,
-    2, 4, 2, 2, 12, 2, 4294967295, 2, 4294967295, 4, 4, 4, 4, 2, 2, 2,
+    2, 6, 2, 2, 12, 2, 4294967295, 2, 4294967295, 4, 4, 4, 4, 2, 2, 2,
     3, 3, 4, 4, 4, 4, 4, 4, 2, 2, 4, 4, 4, 4, 4, 4,
     4, 4, 2, 4, 2, 16, 4, 4, 4, 6, 4294967295, 2, 4294967295, 8, 8, 4294967295,
     4294967295, 8, 8, 4, 4, 2, 2, 16, 4, 16, 16, 4, 16, 16, 16, 16,
-    16, 16, 16, 4, 4, 4, 2, 2, 2, 16, 32, 4, 2, 2, 2, 12,
+    16, 16, 16, 4, 4, 4, 2, 2, 2, 16, 32, 6, 2, 2, 2, 12,
     2, 2, 2, 2, 2, 2, 2, 2, 64, 64, 64, 64, 64, 64, 14, 2,
     2, 2, 1, 64, 64, 64, 64, 64, 4, 14, 4, 6, 2, 4, 4, 32,
     16, 4, 4, 4, 2, 2, 4, 4, 2, 4, 4, 2, 2, 2, 2, 2,
@@ -1687,13 +1679,13 @@ const BUILTIN_PG_CATALOG_ROUTINE_ARITIES: &[u32] = &[
     4, 4, 4, 2, 2, 2, 2, 4, 2, 1, 4, 4294967295, 4, 4, 4, 4,
     4294967295, 8, 8, 6, 6, 6, 1, 6, 6, 6, 1, 1, 1, 1, 4, 1,
     2, 2, 2, 2, 2, 16, 4, 1, 2, 2, 2, 2, 8, 2, 2, 1,
-    1, 1, 1, 1, 1, 2, 28, 12, 32, 8, 2, 3, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 2, 28, 12, 60, 8, 2, 3, 1, 1, 1, 1,
     1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 8, 2, 2,
     2, 1, 1, 1, 1, 1, 4, 2, 4, 2, 8, 1, 1, 1, 6, 12,
     4, 2, 2, 2, 2, 2, 10, 1, 1, 2, 8, 2, 2, 2, 2, 1,
     6, 2, 4, 1, 1, 2, 2, 2, 6, 2, 6, 1, 1, 1, 1, 12,
     1, 1, 8, 8, 2, 8, 4, 4, 4, 2, 4, 4, 1, 1, 2, 1,
-    4, 1, 1, 1, 1, 1, 1, 1, 2, 1, 16, 16, 16, 16, 16, 1,
+    4, 1, 1, 1, 1, 1, 1, 1, 2, 1, 24, 16, 16, 16, 16, 1,
     10, 1, 1, 1, 2, 1, 3, 1, 2, 4, 4, 4, 4, 2, 4, 2,
     4, 4, 4, 4, 4, 4, 2, 4, 2, 2, 4, 2, 2, 2, 2, 2,
     1, 2, 2, 2, 2, 8, 2, 2, 2, 2, 1, 4, 1, 2, 2, 2,
@@ -1784,5 +1776,77 @@ mod tests {
         ));
         assert!(is_pg_catalog_relation_name("pg_class"));
         assert!(is_builtin_pg_catalog_routine("abs"));
+    }
+
+    #[test]
+    fn default_parameter_builtin_arities_stay_valid_on_newer_pg() {
+        use super::builtin_pg_catalog_routine_has_arity;
+
+        for name in ["json_strip_nulls", "jsonb_strip_nulls"] {
+            assert!(builtin_pg_catalog_routine_has_arity(name, 1, Some(170_000)));
+            assert!(!builtin_pg_catalog_routine_has_arity(
+                name,
+                2,
+                Some(170_000)
+            ));
+            assert!(builtin_pg_catalog_routine_has_arity(name, 1, Some(180_000)));
+            assert!(builtin_pg_catalog_routine_has_arity(name, 2, Some(180_000)));
+            assert!(builtin_pg_catalog_routine_has_arity(name, 1, Some(190_000)));
+            assert!(builtin_pg_catalog_routine_has_arity(name, 2, Some(190_000)));
+        }
+
+        for arity in [2, 3, 4] {
+            assert!(builtin_pg_catalog_routine_has_arity(
+                "pg_create_logical_replication_slot",
+                arity,
+                Some(160_000),
+            ));
+            assert!(builtin_pg_catalog_routine_has_arity(
+                "pg_create_logical_replication_slot",
+                arity,
+                Some(170_000),
+            ));
+            assert!(builtin_pg_catalog_routine_has_arity(
+                "pg_create_logical_replication_slot",
+                arity,
+                Some(190_000),
+            ));
+        }
+        assert!(!builtin_pg_catalog_routine_has_arity(
+            "pg_create_logical_replication_slot",
+            5,
+            Some(160_000),
+        ));
+        assert!(builtin_pg_catalog_routine_has_arity(
+            "pg_create_logical_replication_slot",
+            5,
+            Some(170_000),
+        ));
+
+        assert!(builtin_pg_catalog_routine_has_arity(
+            "pg_logical_emit_message",
+            3,
+            Some(160_000),
+        ));
+        assert!(!builtin_pg_catalog_routine_has_arity(
+            "pg_logical_emit_message",
+            4,
+            Some(160_000),
+        ));
+        assert!(builtin_pg_catalog_routine_has_arity(
+            "pg_logical_emit_message",
+            3,
+            Some(170_000),
+        ));
+        assert!(builtin_pg_catalog_routine_has_arity(
+            "pg_logical_emit_message",
+            4,
+            Some(170_000),
+        ));
+        assert!(builtin_pg_catalog_routine_has_arity(
+            "pg_logical_emit_message",
+            3,
+            Some(190_000),
+        ));
     }
 }

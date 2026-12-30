@@ -20,17 +20,29 @@ import zipfile
 SHA40_RE = re.compile(r"^[0-9a-f]{40}$")
 MAX_ARTIFACT_BYTES = 64 * 1024 * 1024  # 64 MiB uncompressed/download cap
 EXPECTED_REPO_ID = "1258583294"  # dsecurity49/safe-migrate
-EXPECTED_CACHE_FILENAME = "baseline-v14.cache"
+EXPECTED_CACHE_FILENAME = "baseline-v15.cache"
 GITHUB_API_VERSION = "2026-03-10"
 MAX_ARTIFACT_PAGES = 5
 LINK_NEXT_RE = re.compile(r'<([^>]+)>\s*;\s*rel="next"')
 SMENC_MAGIC = b"SMENC001"
 
 
+FLYWAY_NON_FORWARD_RE = re.compile(r"^[UB][0-9]+(?:[._][0-9]+)*__.+\.sql$", re.IGNORECASE)
+
+
 def _is_repeatable_migration(path: str) -> bool:
     """Flyway-style repeatable migrations (`R__*.sql`) may be edited in place."""
     name = os.path.basename(path)
     return name.startswith("R__") and name.lower().endswith(".sql")
+
+
+def _is_rollback_or_baseline_migration(path: str) -> bool:
+    """Rollback (`*.down.sql`, Diesel `down.sql`) and Flyway undo/baseline scripts are not forward migrations."""
+    name = os.path.basename(path)
+    lower = name.lower()
+    if lower == "down.sql" or lower.endswith(".down.sql"):
+        return True
+    return bool(FLYWAY_NON_FORWARD_RE.match(name))
 
 
 def _write_synthetic_report(
@@ -257,6 +269,8 @@ def cmd_resolve_diff(argv: list) -> int:
 
         if not rel_path.lower().endswith(".sql"):
             continue
+        if _is_rollback_or_baseline_migration(rel_path):
+            continue
 
         status_code = status[0]
         if status_code == "A":
@@ -374,7 +388,7 @@ class _StripAuthRedirectHandler(urllib.request.HTTPRedirectHandler):
 
 
 def extract_bounded_baseline_zip(zip_bytes: bytes, dest_path: str) -> None:
-    """Validate and extract baseline-v14.cache from a GitHub Actions artifact zip."""
+    """Validate and extract baseline-v15.cache from a GitHub Actions artifact zip."""
     with zipfile.ZipFile(io.BytesIO(zip_bytes)) as archive:
         entries = archive.infolist()
         if len(entries) != 1:
@@ -482,14 +496,20 @@ def cmd_restore_artifact(argv: list) -> int:
                     "Add 'actions: read' to your workflow permissions to enable artifact fallback.",
                     file=sys.stderr,
                 )
+                if candidates:
+                    break
                 return 1
             print(
                 f"GitHub API returned HTTP {err.code} while querying baseline artifacts.",
                 file=sys.stderr,
             )
+            if candidates:
+                break
             return 1
         except Exception as err:
             print(f"Failed to query durable baseline artifacts: {err}", file=sys.stderr)
+            if candidates:
+                break
             return 1
 
         for artifact in payload.get("artifacts", []):
@@ -506,8 +526,6 @@ def cmd_restore_artifact(argv: list) -> int:
                 continue
             candidates.append(artifact)
 
-        if candidates:
-            break
         match = LINK_NEXT_RE.search(link_header)
         if not match:
             break

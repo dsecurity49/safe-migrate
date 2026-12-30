@@ -384,8 +384,8 @@ fn create_domain_models_collation_default_checks_and_not_null() {
     let mut state = domain_state(Some(180_000));
     engine
         .analyze(
-            "CREATE DOMAIN bounded AS text COLLATE \"C\" DEFAULT 'x' NOT NULL
-                 CONSTRAINT positive CHECK (VALUE <> '') NOT VALID;",
+            "CREATE DOMAIN bounded AS text COLLATE \"C\" DEFAULT 'x' NOT NULL;
+             ALTER DOMAIN bounded ADD CONSTRAINT positive CHECK (VALUE <> '') NOT VALID;",
             &mut state,
         )
         .unwrap();
@@ -588,7 +588,8 @@ fn domain_validation_and_rename_update_check_state() {
     let mut state = setup_state();
     engine
         .analyze(
-            "CREATE DOMAIN d AS integer CONSTRAINT c CHECK (VALUE > 0) NOT VALID;
+            "CREATE DOMAIN d AS integer;
+             ALTER DOMAIN d ADD CONSTRAINT c CHECK (VALUE > 0) NOT VALID;
              ALTER DOMAIN d VALIDATE CONSTRAINT c;
              ALTER DOMAIN d VALIDATE CONSTRAINT c;
              ALTER DOMAIN d RENAME CONSTRAINT c TO renamed;
@@ -1745,4 +1746,26 @@ fn domain_default_coercibility_is_only_assumed_when_provable() {
         .analyze("ALTER DOMAIN d SET DEFAULT 'x';", &mut state)
         .unwrap();
     assert_eq!(state.local.confidence, Confidence::Tainted);
+}
+
+#[test]
+fn unknown_type_validation_works_without_database_default_tablespace() {
+    let engine = setup_engine();
+    let mut cache = crate::common::synced_cache();
+    cache.database_default_tablespace = None;
+
+    for sql in [
+        "CREATE TABLE t (id int); ALTER TABLE t ADD COLUMN bad no_such_type_xyz;",
+        "COMMENT ON TYPE no_such_type_xyz IS 'missing';",
+        "CREATE FUNCTION f(x no_such_type_xyz) RETURNS int LANGUAGE sql AS 'SELECT 1';",
+    ] {
+        let mut state = AnalysisState::new(cache.clone());
+        let violations = engine.analyze(sql, &mut state).unwrap();
+        assert!(
+            violations
+                .iter()
+                .any(|v| { v.rule_id == "chain-conflict" && v.reason.contains("does not exist") }),
+            "expected unknown-type chain-conflict even when database_default_tablespace is None for `{sql}`, got: {violations:#?}"
+        );
+    }
 }

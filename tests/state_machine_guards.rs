@@ -826,22 +826,49 @@ mod state_machine_guards_tests {
             2,
             "On PG < 18, 2-column btree trailing column (WHERE user_id = 5) must trigger unindexed-dml-scan: {v:?}"
         );
+        let base_rel = state
+            .local
+            .relations
+            .get(&tid)
+            .and_then(|o| match o {
+                safe_migrate::_internal::model::relation::RelationOverlay::Present(r) => {
+                    Some(r.clone())
+                }
+                _ => None,
+            })
+            .unwrap();
+
+        // On PG 18+ without leading-column n_distinct stats, skip scan cannot be assumed safe.
+        let mut pg18_unknown_cache = crate::common::synced_cache();
+        pg18_unknown_cache.pg_version_num = Some(180_000);
+        pg18_unknown_cache.insert_baseline(tid.clone(), base_rel.clone());
+        let mut pg18_unknown_state = AnalysisState::new(pg18_unknown_cache);
+        let v18_unknown = engine
+            .analyze(
+                "CREATE INDEX CONCURRENTLY idx_orders_id_user ON orders (id, user_id);
+                 UPDATE orders SET status = 'a' WHERE user_id = 5;",
+                &mut pg18_unknown_state,
+            )
+            .unwrap();
+        assert!(
+            v18_unknown
+                .iter()
+                .any(|viol| viol.rule_id == "unindexed-dml-scan"),
+            "On PG 18+ with unknown leading-column n_distinct, trailing-column DML must still trigger unindexed-dml-scan: {v18_unknown:?}"
+        );
+
+        // With low leading-column n_distinct stats, PG 18+ B-tree skip scan covers the trailing column.
+        let mut low_ndv_rel = base_rel;
+        low_ndv_rel.column_stats.insert(
+            "id".to_string(),
+            safe_migrate::_internal::model::column::ColumnStatsCache {
+                n_distinct: Some(10.0),
+                ..Default::default()
+            },
+        );
         let mut pg18_cache = crate::common::synced_cache();
         pg18_cache.pg_version_num = Some(180_000);
-        pg18_cache.insert_baseline(
-            tid.clone(),
-            state
-                .local
-                .relations
-                .get(&tid)
-                .and_then(|o| match o {
-                    safe_migrate::_internal::model::relation::RelationOverlay::Present(r) => {
-                        Some(r.clone())
-                    }
-                    _ => None,
-                })
-                .unwrap(),
-        );
+        pg18_cache.insert_baseline(tid.clone(), low_ndv_rel);
         let mut pg18_state = AnalysisState::new(pg18_cache);
         let v18 = engine
             .analyze(
@@ -852,7 +879,7 @@ mod state_machine_guards_tests {
             .unwrap();
         assert!(
             !v18.iter().any(|viol| viol.rule_id == "unindexed-dml-scan"),
-            "On PG 18+, 2-column btree skip scan should not trigger unindexed-dml-scan: {v18:?}"
+            "On PG 18+ with low leading n_distinct, 2-column btree skip scan should not trigger unindexed-dml-scan: {v18:?}"
         );
     }
 
@@ -1148,8 +1175,6 @@ mod state_machine_guards_tests {
             "CREATE FUNCTION tr_fn() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END; $$;
              CREATE TABLE t_tr (id int);
              CREATE TRIGGER bad_tr BEFORE INSERT ON t_tr REFERENCING NEW TABLE AS nt FOR EACH STATEMENT EXECUTE FUNCTION tr_fn();",
-            "CREATE TABLE t_lit (id int);
-             CREATE INDEX idx_lit ON t_lit (1);",
         ];
         for sql in conflict_cases {
             let mut state = setup_state();
@@ -1159,6 +1184,16 @@ mod state_machine_guards_tests {
                 "expected chain-conflict for:\n{sql}\ngot: {v:?}"
             );
         }
+        let mut state_lit = setup_state();
+        assert!(
+            engine
+                .analyze(
+                    "CREATE TABLE t_lit (id int);\nCREATE INDEX idx_lit ON t_lit (1);",
+                    &mut state_lit,
+                )
+                .is_err(),
+            "expected parse error for bare literal index expression"
+        );
 
         // UTF-8 BOM and reverted PG17 MERGE PARTITIONS / SPLIT PARTITION must fail with syntax error.
         let mut state_bom = setup_state();
@@ -1252,7 +1287,7 @@ mod state_machine_guards_tests {
             "DROP COLUMN c should conflict via updated USING dep"
         );
 
-        // #5 (and PR #38 round-2 #12): Detach child before DROP COLUMN so the inherited-column
+        // Detach child before DROP COLUMN so the inherited-column
         // guard does not mask the renamed policy dependency check.
         let mut st = setup_state();
         let v = engine

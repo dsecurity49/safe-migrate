@@ -84,6 +84,8 @@ pub(crate) enum SearchPathTarget {
 pub(crate) enum TimeoutSetting {
     Lock,
     Statement,
+    IdleInTransaction,
+    Transaction,
     CheckFunctionBodies,
     TimeZone,
 }
@@ -102,6 +104,8 @@ pub(crate) enum ResetSettingTarget {
     SearchPath,
     LockTimeout,
     StatementTimeout,
+    IdleInTransactionSessionTimeout,
+    TransactionTimeout,
     CheckFunctionBodies,
     TimeZone,
 }
@@ -144,6 +148,7 @@ pub(crate) struct CompositeFieldFact {
 pub(crate) struct RoutineReferenceFact {
     pub name: QualifiedName,
     pub argument_types: Option<Vec<String>>,
+    pub arg_count: Option<usize>,
     pub aggregate_only_clause: Option<AggregateOnlyClauseFact>,
 }
 
@@ -316,6 +321,7 @@ pub(crate) enum StatementFact {
     },
     CreateIndex {
         name: QualifiedName,
+        explicit_name: bool,
         relation: QualifiedName,
         if_not_exists: bool,
         concurrently: bool,
@@ -552,6 +558,17 @@ pub(crate) enum StatementFact {
         is_full: bool,
         only_database_stats: bool,
         invalid_option: Option<String>,
+    },
+    Repack {
+        relations: Vec<QualifiedName>,
+        concurrently: bool,
+        using_index: Option<QualifiedName>,
+        invalid_option: Option<String>,
+    },
+    Wait,
+    ValidateGuc {
+        name: String,
+        value: Option<String>,
     },
     CreateFunction(CreateFunctionFact),
     AlterFunction(AlterFunctionFact),
@@ -1190,6 +1207,10 @@ pub(crate) struct FkFact {
     pub to_columns: Vec<String>,
     pub on_delete_cascade: bool,
     pub on_update_cascade: bool,
+    pub has_explicit_on_delete: bool,
+    pub on_delete_restrict: bool,
+    pub on_update_restrict: bool,
+    pub is_deferrable: bool,
     pub unsupported_period_action: Option<String>,
     pub not_enforced: bool,
     pub has_enforced_clause: bool,
@@ -1214,6 +1235,7 @@ pub(crate) enum TableConstraintFact {
         constraint_name: Option<String>,
         name_hint: Option<String>,
         definition: String,
+        expr: Option<ExprIr>,
         columns: Vec<String>,
         columns_complete: bool,
         no_inherit: bool,
@@ -1227,8 +1249,11 @@ pub(crate) enum TableConstraintFact {
     },
     Exclude {
         constraint_name: Option<String>,
+        using_method: Option<String>,
         columns: Vec<String>,
+        referenced_columns: Vec<String>,
         columns_complete: bool,
+        not_enforced: bool,
     },
 }
 
@@ -1337,12 +1362,18 @@ pub(crate) enum AlterTableActionFact {
         has_enforced_clause: bool,
         on_delete_cascade: bool,
         on_update_cascade: bool,
+        has_explicit_on_delete: bool,
+        on_delete_restrict: bool,
+        on_update_restrict: bool,
+        is_deferrable: bool,
         unsupported_period_action: Option<String>,
     },
     AlterConstraint {
         name: Option<String>,
-        deferrable: bool,
+        deferrable: Option<bool>,
+        initially_deferred: Option<bool>,
         enforced: Option<bool>,
+        inherit: Option<bool>,
     },
     RenameConstraint {
         old_name: String,
@@ -1356,6 +1387,7 @@ pub(crate) enum AlterTableActionFact {
     AddCheckConstraint {
         constraint_name: Option<String>,
         definition: String,
+        expr: Option<ExprIr>,
         columns: Vec<String>,
         columns_complete: bool,
         not_valid: bool,
@@ -1382,8 +1414,11 @@ pub(crate) enum AlterTableActionFact {
     },
     AddExcludeConstraint {
         constraint_name: Option<String>,
+        using_method: Option<String>,
         columns: Vec<String>,
+        referenced_columns: Vec<String>,
         columns_complete: bool,
+        not_enforced: bool,
     },
     SetNotNull {
         column: String,
@@ -1420,6 +1455,7 @@ pub(crate) enum AlterTableActionFact {
     SetIdentityGeneration {
         column: String,
         generation: Option<ColumnGeneration>,
+        sequence_options: Vec<SequenceOptionFact>,
     },
     SetExpression {
         column: String,

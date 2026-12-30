@@ -206,11 +206,17 @@ impl BuiltinTypeCatalogue {
     /// Falls back to the generated static table, which is explicitly a subset
     /// of a real server: anything it does not cover stays unresolved rather than
     /// being guessed at. Built once, since it is immutable.
+    pub(crate) fn fallback_arc() -> std::sync::Arc<Self> {
+        static FALLBACK: std::sync::OnceLock<std::sync::Arc<BuiltinTypeCatalogue>> =
+            std::sync::OnceLock::new();
+        std::sync::Arc::clone(
+            FALLBACK.get_or_init(|| std::sync::Arc::new(super::builtin_type_fallback::catalogue())),
+        )
+    }
+
+    #[cfg(any(test, feature = "sync"))]
     pub(crate) fn fallback() -> Self {
-        static FALLBACK: std::sync::OnceLock<BuiltinTypeCatalogue> = std::sync::OnceLock::new();
-        FALLBACK
-            .get_or_init(super::builtin_type_fallback::catalogue)
-            .clone()
+        (*Self::fallback_arc()).clone()
     }
 }
 
@@ -324,5 +330,13 @@ mod tests {
         assert_eq!(shuffled.types().len(), 2);
         assert_eq!(shuffled.types()[0].typname, "bpchar");
         assert_eq!(shuffled.types()[1].typname, "int4");
+    }
+
+    #[test]
+    fn fallback_arc_reuses_shared_allocation() {
+        let first = BuiltinTypeCatalogue::fallback_arc();
+        let second = BuiltinTypeCatalogue::fallback_arc();
+        assert!(std::sync::Arc::ptr_eq(&first, &second));
+        assert!(first.resolve("integer").is_some());
     }
 }

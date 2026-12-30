@@ -579,9 +579,13 @@ pub struct Migration {
 impl Migration {
     /// Create one named SQL migration for [`analyze_chain`].
     pub fn new(filename: impl Into<String>, sql: impl Into<String>) -> Self {
+        let mut sql = sql.into();
+        if let Some(stripped) = sql.strip_prefix('\u{feff}') {
+            sql = stripped.to_owned();
+        }
         Self {
             filename: filename.into(),
-            sql: sql.into(),
+            sql,
         }
     }
 
@@ -727,12 +731,14 @@ impl AnalysisOutcome {
 
     /// Render the stable JSON report consumed by automation.
     pub fn json(&self) -> serde_json::Value {
-        let mut report =
-            InternalReporter::json_outcome_with_locations(&self.inner, &self.not_evaluated);
+        let not_evaluated = self.not_evaluated();
+        let mut report = InternalReporter::json_outcome_with_locations_and_not_evaluated(
+            &self.inner,
+            &self.not_evaluated,
+            &not_evaluated,
+        );
         report["baseline"] = serde_json::to_value(&self.baseline)
             .expect("API-owned baseline report is always serializable");
-        report["not_evaluated"] = serde_json::to_value(self.not_evaluated())
-            .expect("not-evaluated records are always serializable");
         report
     }
 
@@ -826,10 +832,25 @@ impl AnalysisOutcome {
     }
 }
 
+#[derive(Clone)]
+enum BaselinePayload {
+    Unavailable(InternalDbCache),
+    Validated(crate::_internal::db::cache::ValidatedDbCache),
+}
+
+impl BaselinePayload {
+    fn as_cache(&self) -> &InternalDbCache {
+        match self {
+            Self::Unavailable(cache) => cache,
+            Self::Validated(validated) => validated.as_cache(),
+        }
+    }
+}
+
 /// Opaque, validated database baseline used for analysis.
 #[derive(Clone)]
 pub struct Baseline {
-    inner: InternalDbCache,
+    inner: BaselinePayload,
     available: bool,
     encrypted: bool,
     format_version: Option<u32>,
@@ -856,7 +877,7 @@ impl Baseline {
     /// Use conservative assumptions when no synchronized baseline exists.
     pub fn unavailable() -> Self {
         Self {
-            inner: InternalDbCache::new(),
+            inner: BaselinePayload::Unavailable(InternalDbCache::new()),
             available: false,
             encrypted: false,
             format_version: None,
@@ -865,7 +886,7 @@ impl Baseline {
         }
     }
 
-    /// Decode an uncompressed `SMCACHE14` baseline payload from in-memory bytes.
+    /// Decode an uncompressed `SMCACHE15` baseline payload from in-memory bytes.
     ///
     /// Intended for embedded and WebAssembly callers that supply a pre-synced
     /// baseline without filesystem access, zstd decompression, or disk encryption.
@@ -878,7 +899,7 @@ impl Baseline {
         let (inner, format_version, format_minor_version) =
             decode_uncompressed_cache_reader("<memory>", std::io::Cursor::new(bytes))?;
         Ok(Self {
-            inner,
+            inner: BaselinePayload::Validated(inner),
             available: true,
             encrypted: false,
             format_version: Some(format_version),
@@ -887,7 +908,7 @@ impl Baseline {
         })
     }
 
-    /// Encode this baseline as uncompressed `SMCACHE14` bytes suitable for
+    /// Encode this baseline as uncompressed `SMCACHE15` bytes suitable for
     /// [`Baseline::from_uncompressed_bytes`].
     ///
     /// # Errors
@@ -900,7 +921,7 @@ impl Baseline {
                 "cannot serialize an unavailable baseline; load or sync a baseline first",
             ));
         }
-        let versioned = DbCacheVersioned::current(self.inner.clone());
+        let versioned = DbCacheVersioned::current(self.inner.as_cache().clone());
         let codec = bincode::config::standard().with_variable_int_encoding();
         let mut bytes = Vec::from(CACHE_MAGIC);
         let payload = bincode::serde::encode_to_vec(&versioned, codec).map_err(|error| {
@@ -926,7 +947,7 @@ impl Baseline {
         let (inner, format_version, format_minor_version, encrypted) =
             decode_cache(path, config.cache_encryption())?;
         Ok(Self {
-            inner,
+            inner: BaselinePayload::Validated(inner),
             available: true,
             encrypted,
             format_version: Some(format_version),
@@ -950,7 +971,7 @@ impl Baseline {
         let (inner, format_version, format_minor_version, encrypted) =
             decode_cache_with_key(path, key)?;
         Ok(Self {
-            inner,
+            inner: BaselinePayload::Validated(inner),
             available: true,
             encrypted,
             format_version: Some(format_version),
@@ -1024,6 +1045,7 @@ impl Baseline {
         self.available
             && self
                 .inner
+                .as_cache()
                 .metadata
                 .created_at_unix_secs
                 .is_none_or(|created_at| {
@@ -1046,17 +1068,17 @@ impl Baseline {
             } else {
                 BaselineStatus::Available
             },
-            created_at_unix_secs: self.inner.metadata.created_at_unix_secs,
-            source_database: self.inner.metadata.source_database.clone(),
-            schemas: self.inner.metadata.schemas.clone(),
+            created_at_unix_secs: self.inner.as_cache().metadata.created_at_unix_secs,
+            source_database: self.inner.as_cache().metadata.source_database.clone(),
+            schemas: self.inner.as_cache().metadata.schemas.clone(),
             auto_sync: AutoSyncStatus::NotRequested,
             observed_settings: ObservedSettings {
                 lock_timeout_ms: self
                     .available
-                    .then_some(self.inner.metadata.source_lock_timeout_ms),
+                    .then_some(self.inner.as_cache().metadata.source_lock_timeout_ms),
                 statement_timeout_ms: self
                     .available
-                    .then_some(self.inner.metadata.source_statement_timeout_ms),
+                    .then_some(self.inner.as_cache().metadata.source_statement_timeout_ms),
             },
         }
     }
@@ -1066,7 +1088,15 @@ impl Baseline {
 fn decode_cache(
     path: &Path,
     cache_encryption: bool,
-) -> Result<(InternalDbCache, u32, u32, bool), Error> {
+) -> Result<
+    (
+        crate::_internal::db::cache::ValidatedDbCache,
+        u32,
+        u32,
+        bool,
+    ),
+    Error,
+> {
     let encoded = read_cache_bytes(path).map_err(|error| {
         let detail = error.to_string();
         Error::with_anyhow_source(
@@ -1092,10 +1122,17 @@ fn decode_cache(
 #[cfg(feature = "cache-io")]
 fn decode_cache_payload(
     path: &Path,
-    decrypted: Vec<u8>,
+    decrypted: Zeroizing<Vec<u8>>,
     encrypted: bool,
-) -> Result<(InternalDbCache, u32, u32, bool), Error> {
-    let decrypted = Zeroizing::new(decrypted);
+) -> Result<
+    (
+        crate::_internal::db::cache::ValidatedDbCache,
+        u32,
+        u32,
+        bool,
+    ),
+    Error,
+> {
     let decoder = zstd::stream::Decoder::new(std::io::Cursor::new(decrypted)).map_err(|error| {
         Error::with_source(
             ErrorKind::Cache,
@@ -1109,12 +1146,12 @@ fn decode_cache_payload(
     Ok((cache, format_version, format_minor_version, encrypted))
 }
 
-/// Decode an uncompressed `SMCACHE14` stream, enforcing the magic header,
+/// Decode an uncompressed `SMCACHE15` stream, enforcing the magic header,
 /// format version, decoded-size limit, and absence of trailing data.
 fn decode_uncompressed_cache_reader<R: Read>(
     source_label: &str,
     reader: R,
-) -> Result<(InternalDbCache, u32, u32), Error> {
+) -> Result<(crate::_internal::db::cache::ValidatedDbCache, u32, u32), Error> {
     let mut decoder = reader.take(MAX_CACHE_DECODE_BYTES as u64 + 1);
     let mut header = Vec::with_capacity(CACHE_MAGIC.len());
     decoder
@@ -1203,7 +1240,7 @@ fn decode_uncompressed_cache_reader<R: Read>(
             "{source_label} has a mismatched cache format header"
         )));
     }
-    let cache = versioned.into_cache().map_err(Error::cache)?;
+    let cache = versioned.into_validated_cache().map_err(Error::cache)?;
     Ok((cache, format_version, format_minor_version))
 }
 
@@ -1211,7 +1248,15 @@ fn decode_uncompressed_cache_reader<R: Read>(
 fn decode_cache_with_key(
     path: &Path,
     key: &CacheKey,
-) -> Result<(InternalDbCache, u32, u32, bool), Error> {
+) -> Result<
+    (
+        crate::_internal::db::cache::ValidatedDbCache,
+        u32,
+        u32,
+        bool,
+    ),
+    Error,
+> {
     let encoded = read_cache_bytes(path).map_err(|error| {
         let detail = error.to_string();
         Error::with_anyhow_source(
@@ -1401,7 +1446,7 @@ pub struct BaselineInspection {
     pub path: Option<String>,
     /// On-disk cache format version, when a cache is present.
     pub format_version: Option<u32>,
-    /// Minor cache format version (e.g. `0` for V14), when a cache is present.
+    /// Minor cache format version (e.g. `0` for V15), when a cache is present.
     pub format_minor_version: Option<u32>,
     /// Whether the source cache was encrypted.
     pub encrypted: bool,
@@ -1450,7 +1495,7 @@ pub enum BaselineSchemaScope {
 impl BaselineInspection {
     /// Summarizes object counts, catalog coverage, and server metadata from a loaded [`Baseline`] cache.
     fn from_baseline(baseline: &Baseline) -> Self {
-        let cache = &baseline.inner;
+        let cache = baseline.inner.as_cache();
         let mut tables = 0;
         let mut views = 0;
         let mut materialized_views = 0;
@@ -1568,6 +1613,8 @@ pub struct Rule {
     pub recipe: String,
     /// Configuration fields accepted by this rule.
     pub supported_configuration_fields: Vec<RuleConfigurationField>,
+    /// Whether the rule is enabled by default without explicit opt-in.
+    pub default_enabled: bool,
     /// Whether the rule is enabled by the supplied configuration.
     pub enabled: bool,
     /// Effective Tier 1 row threshold when supported.
@@ -1621,7 +1668,7 @@ pub fn validate_config(config: &Config) -> Result<(), Error> {
         && !crate::_internal::db::cache::is_supported_postgres_version(assumed_version)
     {
         return Err(Error::configuration(
-            "assume_pg_version must be a PostgreSQL 14–18 version number",
+            "assume_pg_version must be a PostgreSQL 14–19 version number",
         ));
     }
     if let Some(target_database) = config.target_database()
@@ -1651,7 +1698,8 @@ fn materialize_rule(config: &Config, descriptor: &registry::RuleDescriptor) -> R
             .copied()
             .map(RuleConfigurationField::from)
             .collect(),
-        enabled: !config.is_rule_disabled(descriptor.id),
+        default_enabled: descriptor.default_enabled,
+        enabled: registry::is_rule_enabled(config, descriptor),
         tier1_threshold_rows: descriptor
             .supports(InternalRuleConfigurationField::Tier1ThresholdRows)
             .then(|| config.rule_tier1_threshold(descriptor.id)),
@@ -1790,10 +1838,15 @@ pub fn analyze_chain(
         .into_iter()
         .map(|migration| (migration.filename, migration.sql))
         .collect();
-    let mut state =
-        InternalAnalysisState::try_with_baseline(baseline.inner.clone(), baseline.available)
-            .map_err(Error::cache)?
-            .with_asserted_pg_version(config.assumed_postgres_version());
+    let mut state = match &baseline.inner {
+        BaselinePayload::Validated(validated) => {
+            InternalAnalysisState::with_validated_baseline(validated.clone())
+        }
+        BaselinePayload::Unavailable(cache) => {
+            InternalAnalysisState::with_baseline(cache.clone(), false)
+        }
+    }
+    .with_asserted_pg_version(config.assumed_postgres_version());
     let engine = SafeMigrateEngine::new(config.clone());
     let inner = engine
         .analyze_chain_outcome_with_locations(&files, &mut state)
@@ -1994,9 +2047,19 @@ mod tests {
 
     #[test]
     fn future_dated_baseline_is_not_treated_as_fresh() {
-        let mut baseline = Baseline::unavailable();
-        baseline.available = true;
-        baseline.inner.metadata.created_at_unix_secs = Some(u64::MAX);
+        let mut cache = crate::common::synced_cache();
+        cache.metadata.created_at_unix_secs = Some(u64::MAX);
+        let baseline = Baseline {
+            inner: BaselinePayload::Validated(
+                crate::_internal::db::cache::ValidatedDbCache::try_new(cache)
+                    .expect("test cache should validate"),
+            ),
+            available: true,
+            encrypted: false,
+            format_version: Some(CACHE_FORMAT_VERSION),
+            format_minor_version: Some(0),
+            path: None,
+        };
 
         assert!(baseline.is_stale(u64::MAX));
         assert_eq!(baseline.inspect().age_seconds, None);
@@ -2026,8 +2089,12 @@ mod tests {
         {
             let payload = zstd::stream::encode_all(std::io::Cursor::new(raw), 1)
                 .expect("zstd encode should succeed");
-            let err = decode_cache_payload(Path::new("future_minor.cache"), payload, false)
-                .expect_err("unknown DbCacheVersioned variant should fail closed");
+            let err = decode_cache_payload(
+                Path::new("future_minor.cache"),
+                Zeroizing::new(payload),
+                false,
+            )
+            .expect_err("unknown DbCacheVersioned variant should fail closed");
             assert!(
                 err.to_string()
                     .contains("uses an unsupported cache format; run `safe-migrate sync`"),
@@ -2047,7 +2114,10 @@ mod tests {
         cache.metadata.source_database = Some("demo_app".to_string());
         cache.metadata.created_at_unix_secs = now_unix_seconds();
         let original = Baseline {
-            inner: cache,
+            inner: BaselinePayload::Validated(
+                crate::_internal::db::cache::ValidatedDbCache::try_new(cache)
+                    .expect("test cache should validate"),
+            ),
             available: true,
             encrypted: false,
             format_version: Some(CACHE_FORMAT_VERSION),

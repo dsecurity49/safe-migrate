@@ -129,6 +129,7 @@ pub(crate) struct DmlFact {
     pub multi_table_scope: bool,
     pub has_returning: bool,
     pub has_merge_not_matched_by_source: bool,
+    pub has_nonzero_offset: bool,
     pub cte_dml_facts: Vec<DmlFact>,
 }
 
@@ -141,8 +142,12 @@ pub(crate) struct CopyFact {
     pub has_where: bool,
     pub is_query: bool,
     pub freeze: bool,
+    pub format: Option<String>,
     pub on_error: Option<String>,
     pub reject_limit: Option<String>,
+    pub header: Option<String>,
+    pub force_array: bool,
+    pub where_system_columns: Vec<String>,
     pub query_stmt: Vec<super::StatementFact>,
 }
 
@@ -165,6 +170,8 @@ pub(crate) struct ExplainFact {
 pub(crate) struct PrepareFact {
     pub name: String,
     pub stmt: Vec<super::StatementFact>,
+    pub query_relations: Vec<QualifiedName>,
+    pub query_columns: Vec<RoutineRelationReferenceFact>,
 }
 
 /// AST summary of a `DEALLOCATE [PREPARE] { name | ALL }` statement.

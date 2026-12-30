@@ -1213,17 +1213,17 @@ impl AnalysisState {
                 AlterTypeActionMutation::DropAttribute {
                     name, if_exists, ..
                 } => {
-                    if let TypeKind::Composite { fields } = &mut existing.kind {
-                        if let Some(idx) = fields.iter().position(|f| f.name == *name) {
-                            fields.remove(idx);
-                        } else if *if_exists {
+                    // Defer removing the field until typed-table column drops succeed.
+                    if let TypeKind::Composite { fields } = &existing.kind
+                        && !fields.iter().any(|f| f.name == *name)
+                    {
+                        if *if_exists {
                             return MutationResult::NoOp;
-                        } else {
-                            return MutationResult::conflict(format!(
-                                "column \"{}\" of relation \"{}\" does not exist",
-                                name, alter.id.name
-                            ));
                         }
+                        return MutationResult::conflict(format!(
+                            "column \"{}\" of relation \"{}\" does not exist",
+                            name, alter.id.name
+                        ));
                     }
                 }
                 AlterTypeActionMutation::AlterAttributeType {
@@ -1512,6 +1512,12 @@ impl AnalysisState {
                             break;
                         }
                     }
+                    let owns_temp_undo = self.local.statement_undo_log.is_none();
+                    let undo_mark = self.local.statement_undo_log.as_ref().map(Vec::len);
+                    if owns_temp_undo {
+                        self.local.statement_undo_log = Some(Vec::new());
+                    }
+                    let mut cascade_failure = None;
                     for tbl_id in &typed_tables {
                         let contrib = dropped_contributions.get(tbl_id).copied().unwrap_or(1);
                         let resolved = self.local.graph.resolve_rename(tbl_id);
@@ -1538,8 +1544,37 @@ impl AnalysisState {
                         };
                         match self.apply_alter_table_internal(&alter_tbl, true) {
                             MutationResult::Applied | MutationResult::NoOp => {}
-                            result => return result,
+                            result => {
+                                cascade_failure = Some(result);
+                                break;
+                            }
                         }
+                    }
+                    if let Some(result) = cascade_failure {
+                        let partial = if owns_temp_undo {
+                            self.local.statement_undo_log.take().unwrap_or_default()
+                        } else if let (Some(log), Some(mark)) =
+                            (self.local.statement_undo_log.as_mut(), undo_mark)
+                        {
+                            log.split_off(mark)
+                        } else {
+                            Vec::new()
+                        };
+                        self.rollback_undo_log(partial);
+                        return result;
+                    }
+                    if owns_temp_undo
+                        && let Some(temp_log) = self.local.statement_undo_log.take()
+                        && let Some(frame) = self.local.transactions.last_mut()
+                    {
+                        frame.undo_log.extend(temp_log);
+                    }
+                    if let Some(TypeOverlay::Present(existing)) =
+                        self.local.types.get_mut(&alter.id)
+                        && let TypeKind::Composite { fields } = &mut existing.kind
+                        && let Some(idx) = fields.iter().position(|f| f.name == *name)
+                    {
+                        fields.remove(idx);
                     }
                 }
                 AlterTypeActionMutation::AlterAttributeType {

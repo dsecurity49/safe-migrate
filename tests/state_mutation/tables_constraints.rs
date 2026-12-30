@@ -1425,6 +1425,83 @@ fn create_table_generated_exclusion_name_uses_columns() {
 }
 
 #[test]
+fn drop_column_cascades_exclusion_constraint_referenced_in_where_and_include() {
+    let engine = setup_engine();
+
+    // Inline CREATE TABLE EXCLUDE constraint
+    let mut create_state = setup_state();
+    let inline_table = object_id("public", "reservations_inline");
+    engine
+        .analyze(
+            "CREATE TABLE reservations_inline (
+                period int4range,
+                extra text,
+                active boolean,
+                EXCLUDE USING gist (period WITH &&) INCLUDE (extra) WHERE (active)
+             );",
+            &mut create_state,
+        )
+        .unwrap();
+    assert!(
+        create_state.local.constraints.contains_key(&(
+            inline_table.clone(),
+            "reservations_inline_period_excl".to_string()
+        )),
+        "inline EXCLUDE constraint must exist before DROP COLUMN CASCADE"
+    );
+    engine
+        .analyze(
+            "ALTER TABLE reservations_inline DROP COLUMN active CASCADE;",
+            &mut create_state,
+        )
+        .unwrap();
+    assert!(
+        !create_state
+            .local
+            .constraints
+            .contains_key(&(inline_table, "reservations_inline_period_excl".to_string())),
+        "dropping a WHERE-referenced column with CASCADE should remove the inline EXCLUDE constraint"
+    );
+
+    // ALTER TABLE ADD CONSTRAINT EXCLUDE
+    let mut alter_state = setup_state();
+    let alter_table = object_id("public", "reservations_alter");
+    engine
+        .analyze(
+            "CREATE TABLE reservations_alter (
+                period int4range,
+                extra text,
+                active boolean
+             );
+             ALTER TABLE reservations_alter
+                ADD CONSTRAINT reservations_alter_excl
+                EXCLUDE USING gist (period WITH &&) INCLUDE (extra) WHERE (active);",
+            &mut alter_state,
+        )
+        .unwrap();
+    assert!(
+        alter_state
+            .local
+            .constraints
+            .contains_key(&(alter_table.clone(), "reservations_alter_excl".to_string())),
+        "altered EXCLUDE constraint must exist before DROP COLUMN CASCADE"
+    );
+    engine
+        .analyze(
+            "ALTER TABLE reservations_alter DROP COLUMN extra CASCADE;",
+            &mut alter_state,
+        )
+        .unwrap();
+    assert!(
+        !alter_state
+            .local
+            .constraints
+            .contains_key(&(alter_table, "reservations_alter_excl".to_string())),
+        "dropping an INCLUDE-referenced column with CASCADE should remove the altered EXCLUDE constraint"
+    );
+}
+
+#[test]
 fn create_table_records_inline_foreign_key_check_and_exclusion_constraints() {
     let engine = setup_engine();
     let mut state = setup_state();
@@ -2228,5 +2305,186 @@ fn quoted_immutable_system_user_function_allowed_in_generated_column() {
         qb_conflicts.len(),
         2,
         "quoted \"now\"() and \"random\"() must still conflict in GENERATED STORED, got: {v_qb:#?}"
+    );
+}
+
+#[test]
+fn drop_column_cascade_cleans_descendant_policies_relation_triggers_and_generated_not_null() {
+    let engine = setup_engine();
+    let mut state = setup_state();
+    state.pg_version_num = Some(180_000);
+    let setup = "
+        CREATE FUNCTION noop_trig() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$;
+        CREATE TABLE parent_c (
+            id int,
+            val int,
+            gen_val int GENERATED ALWAYS AS (val + 1) STORED,
+            NOT NULL gen_val
+        ) PARTITION BY RANGE (id);
+        CREATE TABLE child_c PARTITION OF parent_c FOR VALUES FROM (0) TO (100);
+        CREATE POLICY child_pol ON child_c FOR SELECT USING (val > 0);
+        CREATE TRIGGER trg_val BEFORE UPDATE OF val ON parent_c FOR EACH ROW EXECUTE FUNCTION noop_trig();
+    ";
+    let v_setup = engine.analyze(setup, &mut state).unwrap();
+    assert!(
+        !v_setup.iter().any(|x| x.rule_id == "chain-conflict"),
+        "setup should succeed: {v_setup:#?}"
+    );
+    let parent_id = object_id("public", "parent_c");
+    assert!(
+        state.local.constraints.iter().any(|((tid, cname), c)| {
+            *tid == parent_id && c.kind == ConstraintKind::NotNull && cname.contains("gen_val")
+        }),
+        "NotNull constraint for generated column must exist before DROP COLUMN CASCADE: {:?}",
+        state.local.constraints
+    );
+
+    let v_drop = engine
+        .analyze("ALTER TABLE parent_c DROP COLUMN val CASCADE;", &mut state)
+        .unwrap();
+    assert!(
+        !v_drop.iter().any(|x| x.rule_id == "chain-conflict"),
+        "DROP COLUMN CASCADE should succeed: {v_drop:#?}"
+    );
+
+    // Descendant policy referencing val must be cleaned up.
+    let Some(RelationOverlay::Present(child_rel)) =
+        state.local.relations.get(&object_id("public", "child_c"))
+    else {
+        panic!("child_c must remain present");
+    };
+    assert!(
+        !child_rel.policies.contains("child_pol"),
+        "descendant policy referencing dropped column must be removed on CASCADE"
+    );
+
+    // Relation trigger list must not retain the cascaded trigger name.
+    let Some(RelationOverlay::Present(parent_rel)) =
+        state.local.relations.get(&object_id("public", "parent_c"))
+    else {
+        panic!("parent_c must remain present");
+    };
+    assert!(
+        !parent_rel.triggers.contains("trg_val"),
+        "cascaded trigger name must be removed from parent_rel.triggers"
+    );
+
+    // NotNull constraint on the cascaded generated column must be removed.
+    assert!(
+        !state.local.constraints.iter().any(|((tid, cname), c)| {
+            *tid == parent_id && c.kind == ConstraintKind::NotNull && cname.contains("gen_val")
+        }),
+        "NotNull constraint for cascaded generated column must be removed: {:?}",
+        state.local.constraints
+    );
+}
+
+#[test]
+fn foreign_key_type_compatibility_is_consistent_across_create_alter_and_set_type() {
+    let engine = setup_engine();
+
+    // time vs timetz are distinct families in PostgreSQL and must be rejected on CREATE TABLE FK.
+    let mut bad_state = setup_state();
+    let v_bad = engine
+        .analyze(
+            "CREATE TABLE p_fk (id int PRIMARY KEY, t time UNIQUE);
+             CREATE TABLE c_fk (ts timetz REFERENCES p_fk(t));",
+            &mut bad_state,
+        )
+        .unwrap();
+    assert!(
+        v_bad.iter().any(|x| x.rule_id == "chain-conflict"),
+        "timetz referencing time must conflict: {v_bad:#?}"
+    );
+
+    // int -> numeric is allowed under unified numeric family, whereas int -> text conflicts.
+    let mut set_type_state = setup_state();
+    let v_num = engine
+        .analyze(
+            "CREATE TABLE p_fk (id int PRIMARY KEY);
+             CREATE TABLE c_fk (pid int REFERENCES p_fk(id));
+             ALTER TABLE c_fk ALTER COLUMN pid TYPE numeric;",
+            &mut set_type_state,
+        )
+        .unwrap();
+    assert!(
+        !v_num.iter().any(|x| x.rule_id == "chain-conflict"),
+        "ALTER COLUMN TYPE int -> numeric on FK column should be compatible: {v_num:#?}"
+    );
+    let v_txt = engine
+        .analyze(
+            "ALTER TABLE c_fk ALTER COLUMN pid TYPE text USING pid::text;",
+            &mut set_type_state,
+        )
+        .unwrap();
+    assert!(
+        v_txt.iter().any(|x| x.rule_id == "chain-conflict"),
+        "ALTER COLUMN TYPE numeric -> text on FK column must conflict: {v_txt:#?}"
+    );
+}
+
+#[test]
+fn foreign_table_rejects_foreign_key_unique_primary_key_and_exclude_constraints() {
+    let engine = setup_engine();
+    let mut state = setup_state();
+    let setup_v = engine
+        .analyze(
+            "CREATE TABLE ref_tbl (id int PRIMARY KEY);
+             CREATE FOREIGN TABLE ft_constraints (id int, ref_id int) SERVER remote_srv;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        !setup_v.iter().any(|v| v.rule_id == "chain-conflict"),
+        "setup should succeed: {setup_v:#?}"
+    );
+
+    for sql in [
+        "ALTER FOREIGN TABLE ft_constraints ADD CONSTRAINT ft_fk FOREIGN KEY (ref_id) REFERENCES ref_tbl(id);",
+        "ALTER FOREIGN TABLE ft_constraints ADD CONSTRAINT ft_uq UNIQUE (id);",
+        "ALTER FOREIGN TABLE ft_constraints ADD PRIMARY KEY (id);",
+        "ALTER FOREIGN TABLE ft_constraints ADD CONSTRAINT ft_ex EXCLUDE USING btree (id WITH =);",
+    ] {
+        let mut s = state.clone();
+        let v = engine.analyze(sql, &mut s).unwrap();
+        assert!(
+            v.iter().any(|x| x.rule_id == "chain-conflict"),
+            "foreign table must reject `{sql}`, got {v:#?}"
+        );
+    }
+
+    let chk_v = engine
+        .analyze(
+            "ALTER FOREIGN TABLE ft_constraints ADD CONSTRAINT ft_chk CHECK (id > 0);",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        !chk_v.iter().any(|x| x.rule_id == "chain-conflict"),
+        "foreign table must still permit CHECK constraints: {chk_v:#?}"
+    );
+}
+
+#[test]
+fn drop_column_auto_drops_table_owned_exclude_constraint_without_cascade() {
+    let engine = setup_engine();
+    let mut state = setup_state();
+    let v = engine
+        .analyze(
+            "CREATE TABLE ex_tbl (id int, span int, CONSTRAINT ex_span EXCLUDE USING btree (span WITH =));
+             ALTER TABLE ex_tbl DROP COLUMN span;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        !v.iter().any(|x| x.rule_id == "chain-conflict"),
+        "DROP COLUMN without CASCADE must auto-drop table-owned EXCLUDE constraint: {v:#?}"
+    );
+    assert!(
+        !state
+            .local
+            .constraints
+            .contains_key(&(object_id("public", "ex_tbl"), "ex_span".to_string())),
+        "EXCLUDE constraint should be removed when its column is dropped"
     );
 }

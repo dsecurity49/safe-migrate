@@ -111,9 +111,52 @@ pub(crate) fn color_enabled(no_color_env: bool, stdout_is_terminal: bool) -> boo
 
 fn no_color(no_color_flag: bool) -> bool {
     !color_enabled(
-        no_color_flag || std::env::var_os("NO_COLOR").is_some(),
+        no_color_flag || std::env::var_os("NO_COLOR").is_some_and(|value| !value.is_empty()),
         std::io::stdout().is_terminal(),
     )
+}
+
+fn violation_tier_rank(tier: &ViolationTier) -> u8 {
+    match tier {
+        ViolationTier::Tier1 => 0,
+        ViolationTier::Tier2 => 1,
+        ViolationTier::Tier3 => 2,
+    }
+}
+
+/// Groups violations sharing `(sql, object_name)` with the highest-severity
+/// finding (`Tier1` > `Tier2` > `Tier3`) promoted to primary, then orders
+/// groups stably by primary severity.
+pub(super) fn group_violations_by_severity(violations: &[Violation]) -> Vec<(usize, Vec<usize>)> {
+    let mut raw_groups: Vec<Vec<usize>> = Vec::new();
+    let mut sql_to_group_idx: std::collections::HashMap<(&str, &str), usize> =
+        std::collections::HashMap::new();
+
+    for (i, v) in violations.iter().enumerate() {
+        if let Some(sql) = &v.sql {
+            let key = (sql.as_str(), v.object_name.as_str());
+            if let Some(&gi) = sql_to_group_idx.get(&key) {
+                raw_groups[gi].push(i);
+                continue;
+            }
+            let new_gi = raw_groups.len();
+            raw_groups.push(vec![i]);
+            sql_to_group_idx.insert(key, new_gi);
+        } else {
+            raw_groups.push(vec![i]);
+        }
+    }
+
+    let mut groups: Vec<(usize, Vec<usize>)> = raw_groups
+        .into_iter()
+        .map(|mut members| {
+            members.sort_by_key(|&idx| (violation_tier_rank(&violations[idx].tier), idx));
+            let primary = members.remove(0);
+            (primary, members)
+        })
+        .collect();
+    groups.sort_by_key(|(primary, _)| violation_tier_rank(&violations[*primary].tier));
+    groups
 }
 
 pub(super) fn tier_label_with_color(tier: &ViolationTier, color: bool) -> String {
@@ -169,24 +212,36 @@ impl Reporter {
     // optional `missing_schemas` list.
     pub(crate) const JSON_SCHEMA_VERSION: u32 = 3;
 
-    pub(crate) fn json_report(
-        violations: &[Violation],
+    fn build_json_report<'a, I, E, N>(
+        violations: I,
+        violations_value: serde_json::Value,
         confidence: &Confidence,
+        evidence: &E,
         not_evaluated: &[crate::_internal::report::violations::NotEvaluated],
-    ) -> serde_json::Value {
-        let verdict = compute_verdict_with(violations, not_evaluated);
-        let tier1 = violations
-            .iter()
-            .filter(|violation| violation.tier == ViolationTier::Tier1)
-            .count();
-        let tier2 = violations
-            .iter()
-            .filter(|violation| violation.tier == ViolationTier::Tier2)
-            .count();
-        let tier3 = violations
-            .iter()
-            .filter(|violation| violation.tier == ViolationTier::Tier3)
-            .count();
+        not_evaluated_value: &N,
+    ) -> serde_json::Value
+    where
+        I: Iterator<Item = &'a Violation> + Clone,
+        E: serde::Serialize + ?Sized,
+        N: serde::Serialize + ?Sized,
+    {
+        let verdict = compute_verdict_with_iter(violations.clone(), not_evaluated);
+        let (mut total, mut tier1, mut tier2, mut tier3) = (0usize, 0usize, 0usize, 0usize);
+        for violation in violations.clone() {
+            total += 1;
+            match violation.tier {
+                ViolationTier::Tier1 => tier1 += 1,
+                ViolationTier::Tier2 => tier2 += 1,
+                ViolationTier::Tier3 => tier3 += 1,
+            }
+        }
+        // A check that did not run still needs its title, or a consumer cannot
+        // label the entry it is told about.
+        let rules = rules_catalogue(
+            violations
+                .map(|violation| violation.rule_id)
+                .chain(not_evaluated.iter().map(|entry| entry.rule_id)),
+        );
         serde_json::json!({
             "schema_version": Self::JSON_SCHEMA_VERSION,
             "confidence": match confidence {
@@ -195,43 +250,20 @@ impl Reporter {
             },
             "verdict": verdict.label(),
             "summary": {
-                "total": violations.len(),
+                "total": total,
                 "tier1": tier1,
                 "tier2": tier2,
                 "tier3": tier3,
             },
-            "evidence": [],
-            "rules": rules_catalogue(violations.iter().map(|violation| violation.rule_id)),
-            "violations": violations,
+            "evidence": evidence,
+            "rules": rules,
+            "violations": violations_value,
+            "not_evaluated": not_evaluated_value,
         })
     }
 
-    /// Serialize a complete immutable analysis outcome. Schema v2 adds stable
-    /// evidence alongside the existing finding contract.
-    pub(crate) fn json_outcome_with_locations(
-        outcome: &AnalysisOutcome<ReportFinding>,
-        not_evaluated: &[crate::_internal::report::violations::NotEvaluated],
-    ) -> serde_json::Value {
-        let mut report =
-            Self::json_report_with_locations(&outcome.findings, &outcome.confidence, not_evaluated);
-        report["evidence"] = serde_json::to_value(&outcome.evidence)
-            .expect("analysis evidence is always serializable");
-        report
-    }
-
-    /// Additive JSON rendering that includes file/line locations when analysis
-    /// was invoked with source-aware reporting.
-    pub(crate) fn json_report_with_locations(
-        findings: &[ReportFinding],
-        confidence: &Confidence,
-        not_evaluated: &[crate::_internal::report::violations::NotEvaluated],
-    ) -> serde_json::Value {
-        let violations: Vec<_> = findings
-            .iter()
-            .map(|finding| finding.violation.clone())
-            .collect();
-        let mut report = Self::json_report(&violations, confidence, not_evaluated);
-        report["violations"] = serde_json::Value::Array(
+    fn serialize_report_findings(findings: &[ReportFinding]) -> serde_json::Value {
+        serde_json::Value::Array(
             findings
                 .iter()
                 .map(|finding| {
@@ -244,16 +276,70 @@ impl Reporter {
                     })
                 })
                 .collect(),
-        );
-        // A check that did not run still needs its title, or a consumer cannot
-        // label the entry it is told about.
-        report["rules"] = rules_catalogue(
-            findings
-                .iter()
-                .map(|finding| finding.violation.rule_id)
-                .chain(not_evaluated.iter().map(|entry| entry.rule_id)),
-        );
-        report
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn json_report(
+        violations: &[Violation],
+        confidence: &Confidence,
+        not_evaluated: &[crate::_internal::report::violations::NotEvaluated],
+    ) -> serde_json::Value {
+        let violations_value =
+            serde_json::to_value(violations).expect("violations are always serializable");
+        Self::build_json_report(
+            violations.iter(),
+            violations_value,
+            confidence,
+            &[] as &[()],
+            not_evaluated,
+            not_evaluated,
+        )
+    }
+
+    /// Serialize a complete immutable analysis outcome with a caller-supplied
+    /// `not_evaluated` wire payload, building the JSON object in a single pass.
+    pub(crate) fn json_outcome_with_locations_and_not_evaluated<N: serde::Serialize + ?Sized>(
+        outcome: &AnalysisOutcome<ReportFinding>,
+        not_evaluated: &[crate::_internal::report::violations::NotEvaluated],
+        not_evaluated_value: &N,
+    ) -> serde_json::Value {
+        Self::build_json_report(
+            outcome.findings.iter().map(|finding| &finding.violation),
+            Self::serialize_report_findings(&outcome.findings),
+            &outcome.confidence,
+            &outcome.evidence,
+            not_evaluated,
+            not_evaluated_value,
+        )
+    }
+
+    /// Serialize a complete immutable analysis outcome. Schema v2 adds stable
+    /// evidence alongside the existing finding contract.
+    #[cfg(test)]
+    pub(crate) fn json_outcome_with_locations(
+        outcome: &AnalysisOutcome<ReportFinding>,
+        not_evaluated: &[crate::_internal::report::violations::NotEvaluated],
+    ) -> serde_json::Value {
+        Self::json_outcome_with_locations_and_not_evaluated(outcome, not_evaluated, not_evaluated)
+    }
+
+    /// Additive JSON rendering that includes file/line locations when analysis
+    /// was invoked with source-aware reporting.
+    #[cfg(test)]
+    pub(crate) fn json_report_with_locations(
+        findings: &[ReportFinding],
+        confidence: &Confidence,
+        not_evaluated: &[crate::_internal::report::violations::NotEvaluated],
+    ) -> serde_json::Value {
+        Self::build_json_report(
+            findings.iter().map(|finding| &finding.violation),
+            Self::serialize_report_findings(findings),
+            confidence,
+            &[] as &[()],
+            not_evaluated,
+            not_evaluated,
+        )
     }
 
     /// Deterministic Markdown rendering for pull-request artifacts. It uses
@@ -296,6 +382,9 @@ impl Reporter {
 
         if findings.is_empty() {
             output.push_str("\nNo findings detected.\n");
+            output.push_str(&Self::markdown_rules_catalogue(
+                not_evaluated.iter().map(|entry| entry.rule_id),
+            ));
             append_markdown_not_evaluated(&mut output, not_evaluated);
             return output;
         }
@@ -348,7 +437,10 @@ impl Reporter {
             }
         }
         output.push_str(&Self::markdown_rules_catalogue(
-            findings.iter().map(|finding| finding.violation.rule_id),
+            findings
+                .iter()
+                .map(|finding| finding.violation.rule_id)
+                .chain(not_evaluated.iter().map(|entry| entry.rule_id)),
         ));
         append_markdown_not_evaluated(&mut output, not_evaluated);
         output
@@ -438,38 +530,26 @@ impl Reporter {
             format!("WARN: {}", tier2),
             format!("SAFE: {}", tier3),
         ]);
-        println!("{}", header_table);
+        use std::fmt::Write as _;
+        use std::io::Write as _;
+
+        let mut buf = String::new();
+        let _ = writeln!(buf, "{}", header_table);
 
         if violations.is_empty() {
-            println!("\n  No violations detected.\n");
-            print!("{}", human_not_evaluated(not_evaluated));
+            let _ = writeln!(buf, "\n  No violations detected.\n");
+            let _ = write!(buf, "{}", human_not_evaluated(not_evaluated));
             if not_evaluated.is_empty() {
+                let mut stdout = std::io::stdout().lock();
+                let _ = stdout.write_all(buf.as_bytes());
                 return false;
             }
         } else {
-            println!();
+            let _ = writeln!(buf);
 
             let sep_width = (width as f32 * 0.82) as usize;
 
-            let mut groups: Vec<(usize, Vec<usize>)> = Vec::new();
-            let mut sql_to_group_idx: std::collections::HashMap<(&str, &str), usize> =
-                std::collections::HashMap::new();
-
-            for (i, v) in violations.iter().enumerate() {
-                if let Some(sql) = &v.sql {
-                    let key = (sql.as_str(), v.object_name.as_str());
-                    if let Some(&gi) = sql_to_group_idx.get(&key) {
-                        groups[gi].1.push(i);
-                        continue;
-                    }
-
-                    let new_gi = groups.len();
-                    groups.push((i, Vec::new()));
-                    sql_to_group_idx.insert(key, new_gi);
-                } else {
-                    groups.push((i, Vec::new()));
-                }
-            }
+            let groups = group_violations_by_severity(violations);
 
             // Resolve styling once; asking the terminal per finding would repeat the
             // syscall for every row.
@@ -483,7 +563,7 @@ impl Reporter {
                 let rule_label = descriptor
                     .map(|descriptor| format!("{} ({})", descriptor.title, v.rule_id))
                     .unwrap_or_else(|| v.rule_id.to_string());
-                println!(" [{}] {}", tier_str, rule_label);
+                let _ = writeln!(buf, " [{}] {}", tier_str, rule_label);
 
                 let display_name = match &v.object_kind {
                     crate::_internal::report::violations::ObjectKind::Database
@@ -503,16 +583,17 @@ impl Reporter {
                 };
 
                 if v.object_kind == crate::_internal::report::violations::ObjectKind::Unknown {
-                    println!("   object : {}", terminal_inline(&display_name));
+                    let _ = writeln!(buf, "   object : {}", terminal_inline(&display_name));
                 } else {
-                    println!(
+                    let _ = writeln!(
+                        buf,
                         "   object : {} {}",
                         v.object_kind,
                         terminal_inline(&display_name)
                     );
                 }
 
-                println!("   reason : {}", terminal_inline(&v.reason));
+                let _ = writeln!(buf, "   reason : {}", terminal_inline(&v.reason));
 
                 let clean_recipe = v
                     .recipe
@@ -521,18 +602,19 @@ impl Reporter {
                     .filter(|l| !l.is_empty())
                     .collect::<Vec<_>>()
                     .join(" ");
-                println!("   recipe : {}", terminal_inline(&clean_recipe));
+                let _ = writeln!(buf, "   recipe : {}", terminal_inline(&clean_recipe));
 
                 if let Some(sql) = &v.sql {
                     let sql_trimmed = sql.trim();
                     if !sql_trimmed.is_empty() {
-                        println!("   sql    : {}", terminal_block(sql_trimmed));
+                        let _ = writeln!(buf, "   sql    : {}", terminal_block(sql_trimmed));
                     }
                 }
 
                 for &sec_idx in secondary_idxs {
                     let sv = &violations[sec_idx];
-                    println!(
+                    let _ = writeln!(
+                        buf,
                         "   also   : [{}] {}",
                         tier_label_with_color(&sv.tier, color),
                         sv.rule_id
@@ -540,14 +622,14 @@ impl Reporter {
                 }
 
                 if gi < groups.len() - 1 {
-                    println!();
-                    println!(" {}", "─".repeat(sep_width));
-                    println!();
+                    let _ = writeln!(buf);
+                    let _ = writeln!(buf, " {}", "─".repeat(sep_width));
+                    let _ = writeln!(buf);
                 }
             }
 
-            println!();
-            print!("{}", human_not_evaluated(not_evaluated));
+            let _ = writeln!(buf);
+            let _ = write!(buf, "{}", human_not_evaluated(not_evaluated));
         }
 
         let mut summary_table = Table::new();
@@ -563,7 +645,10 @@ impl Reporter {
         summary_table.add_row(vec!["HALT (Tier 1)", &format!(": {}", tier1)]);
         summary_table.add_row(vec!["WARN (Tier 2)", &format!(": {}", tier2)]);
         summary_table.add_row(vec!["SAFE (Tier 3)", &format!(": {}", tier3)]);
-        println!("{}", summary_table);
+        let _ = writeln!(buf, "{}", summary_table);
+
+        let mut stdout = std::io::stdout().lock();
+        let _ = stdout.write_all(buf.as_bytes());
 
         Self::should_halt(violations)
     }
@@ -586,7 +671,10 @@ impl Reporter {
             no_color_flag,
         );
         if !outcome.evidence.is_empty() {
-            println!("Analysis evidence:");
+            use std::fmt::Write as _;
+            use std::io::Write as _;
+            let mut buf = String::new();
+            let _ = writeln!(buf, "Analysis evidence:");
             for evidence in &outcome.evidence {
                 let location = evidence
                     .location
@@ -598,9 +686,11 @@ impl Reporter {
                             location.statement_index
                         )
                     });
-                println!("  - {}{}", terminal_inline(evidence.summary), location);
+                let _ = writeln!(buf, "  - {}{}", terminal_inline(evidence.summary), location);
             }
-            println!();
+            let _ = writeln!(buf);
+            let mut stdout = std::io::stdout().lock();
+            let _ = stdout.write_all(buf.as_bytes());
         }
         should_halt
     }
@@ -757,7 +847,7 @@ fn append_markdown_evidence(output: &mut String, evidence: &[EvidenceRecord]) {
         output.push_str(&format!(
             "\n- `{}`: {}",
             record.code.as_str(),
-            record.summary
+            markdown_escape(record.summary)
         ));
         if let Some(location) = &record.location {
             output.push_str(&format!(
@@ -847,4 +937,66 @@ fn terminal_text(value: &str, preserve_layout: bool) -> String {
         }
     }
     output
+}
+
+#[cfg(test)]
+mod single_pass_json_tests {
+    use super::*;
+    use crate::_internal::analysis::evidence::{EvidenceCode, EvidenceRecord, EvidenceScope};
+    use crate::_internal::report::violations::{NotEvaluated, ObjectKind, SourceLocation};
+    use crate::api::Certainty;
+
+    #[test]
+    fn json_outcome_with_locations_single_pass_preserves_contract_fields() {
+        let violation = Violation {
+            source_range: None,
+            rule_id: "require-lock-timeout",
+            object_kind: ObjectKind::Table,
+            object_name: "public.users".to_string(),
+            tier: ViolationTier::Tier2,
+            reason: "Missing lock_timeout".to_string(),
+            recipe: "SET lock_timeout = '2s';",
+            dedup_key: None,
+            sql: Some("ALTER TABLE users ADD COLUMN bio text;".to_string()),
+        };
+        let finding = ReportFinding {
+            violation,
+            certainty: Certainty::Exact,
+            location: Some(SourceLocation {
+                file: "001_add_bio.sql".to_string(),
+                line: 1,
+                column: 1,
+            }),
+            statement_index: Some(0),
+        };
+        let evidence = vec![EvidenceRecord::new(
+            EvidenceCode::BaselineUnavailable,
+            EvidenceScope::Chain,
+        )];
+        let outcome = AnalysisOutcome::new(vec![finding], Confidence::Exact, evidence);
+        let not_evaluated = vec![NotEvaluated {
+            rule_id: "require-concurrent-index",
+            tier: ViolationTier::Tier1,
+            cause: EvidenceCode::BaselineUnavailable,
+            sql: None,
+            recipe: "Run safe-migrate sync".to_string(),
+            missing_schemas: Vec::new(),
+        }];
+
+        let report = Reporter::json_outcome_with_locations(&outcome, &not_evaluated);
+        assert_eq!(report["schema_version"], Reporter::JSON_SCHEMA_VERSION);
+        assert_eq!(report["confidence"], "Exact");
+        assert_eq!(report["verdict"], "CAUTIOUS");
+        assert_eq!(report["summary"]["total"], 1);
+        assert_eq!(report["summary"]["tier2"], 1);
+        assert_eq!(report["evidence"].as_array().map(Vec::len), Some(1));
+        assert_eq!(report["violations"].as_array().map(Vec::len), Some(1));
+        assert_eq!(
+            report["violations"][0]["location"]["file"],
+            "001_add_bio.sql"
+        );
+        assert!(report["rules"]["require-lock-timeout"].is_string());
+        assert!(report["rules"]["require-concurrent-index"].is_string());
+        assert_eq!(report["not_evaluated"].as_array().map(Vec::len), Some(1));
+    }
 }

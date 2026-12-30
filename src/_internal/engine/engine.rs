@@ -63,10 +63,235 @@ enum StatementCheckpoint {
     },
 }
 
+fn create_table_has_foreign_key_constraint(create_table: &squawk_syntax::ast::CreateTable) -> bool {
+    use squawk_syntax::ast;
+    if let Some(table_arg_list) = create_table.table_arg_list() {
+        for arg in table_arg_list.args() {
+            match arg {
+                ast::TableArg::TableConstraint(ast::TableConstraint::ForeignKeyConstraint(_)) => {
+                    return true;
+                }
+                ast::TableArg::Column(column)
+                    if column.clauses().any(|c| {
+                        matches!(
+                            c,
+                            ast::ColumnClause::ColumnConstraint(
+                                ast::ColumnConstraint::ReferencesConstraint(_)
+                            )
+                        )
+                    }) =>
+                {
+                    return true;
+                }
+                _ => (),
+            }
+        }
+    }
+    false
+}
+
+/// Exhaustive DDL slowness classifier matching PostgreSQL lock/rewrite behavior
+/// without pulling in the full `squawk-linter` crate graph.
+fn possibly_slow_stmt(stmt: &squawk_syntax::ast::Stmt) -> bool {
+    use squawk_syntax::ast;
+    match stmt {
+        ast::Stmt::CreateTable(create_table) => {
+            create_table_has_foreign_key_constraint(create_table)
+        }
+        ast::Stmt::AlterAggregate(_)
+        | ast::Stmt::AlterCollation(_)
+        | ast::Stmt::AlterConversion(_)
+        | ast::Stmt::AlterDatabase(_)
+        | ast::Stmt::AlterDefaultPrivileges(_)
+        | ast::Stmt::AlterDomain(_)
+        | ast::Stmt::AlterEventTrigger(_)
+        | ast::Stmt::AlterExtension(_)
+        | ast::Stmt::AlterForeignDataWrapper(_)
+        | ast::Stmt::AlterForeignTable(_)
+        | ast::Stmt::AlterFunction(_)
+        | ast::Stmt::AlterGroup(_)
+        | ast::Stmt::AlterIndex(_)
+        | ast::Stmt::AlterLanguage(_)
+        | ast::Stmt::AlterLargeObject(_)
+        | ast::Stmt::AlterMaterializedView(_)
+        | ast::Stmt::AlterOperator(_)
+        | ast::Stmt::AlterOperatorClass(_)
+        | ast::Stmt::AlterOperatorFamily(_)
+        | ast::Stmt::AlterPolicy(_)
+        | ast::Stmt::AlterPropertyGraph(_)
+        | ast::Stmt::AlterProcedure(_)
+        | ast::Stmt::AlterPublication(_)
+        | ast::Stmt::AlterRole(_)
+        | ast::Stmt::AlterRoutine(_)
+        | ast::Stmt::AlterRule(_)
+        | ast::Stmt::AlterSchema(_)
+        | ast::Stmt::AlterSequence(_)
+        | ast::Stmt::AlterServer(_)
+        | ast::Stmt::AlterStatistics(_)
+        | ast::Stmt::AlterSubscription(_)
+        | ast::Stmt::AlterSystem(_)
+        | ast::Stmt::AlterTable(_)
+        | ast::Stmt::AlterTablespace(_)
+        | ast::Stmt::AlterTextSearchConfiguration(_)
+        | ast::Stmt::AlterTextSearchDictionary(_)
+        | ast::Stmt::AlterTextSearchParser(_)
+        | ast::Stmt::AlterTextSearchTemplate(_)
+        | ast::Stmt::AlterTrigger(_)
+        | ast::Stmt::AlterType(_)
+        | ast::Stmt::AlterUser(_)
+        | ast::Stmt::AlterUserMapping(_)
+        | ast::Stmt::AlterView(_)
+        | ast::Stmt::CreateAccessMethod(_)
+        | ast::Stmt::CreateAggregate(_)
+        | ast::Stmt::CreateCast(_)
+        | ast::Stmt::CreateCollation(_)
+        | ast::Stmt::CreateConversion(_)
+        | ast::Stmt::CreateDatabase(_)
+        | ast::Stmt::CreateDomain(_)
+        | ast::Stmt::CreateEventTrigger(_)
+        | ast::Stmt::CreateExtension(_)
+        | ast::Stmt::CreateForeignDataWrapper(_)
+        | ast::Stmt::CreateForeignTable(_)
+        | ast::Stmt::CreateFunction(_)
+        | ast::Stmt::CreateGroup(_)
+        | ast::Stmt::CreateIndex(_)
+        | ast::Stmt::CreateLanguage(_)
+        | ast::Stmt::CreateMaterializedView(_)
+        | ast::Stmt::CreateOperator(_)
+        | ast::Stmt::CreateOperatorClass(_)
+        | ast::Stmt::CreateOperatorFamily(_)
+        | ast::Stmt::CreatePolicy(_)
+        | ast::Stmt::CreatePropertyGraph(_)
+        | ast::Stmt::CreateProcedure(_)
+        | ast::Stmt::CreatePublication(_)
+        | ast::Stmt::CreateRole(_)
+        | ast::Stmt::CreateRule(_)
+        | ast::Stmt::CreateSchema(_)
+        | ast::Stmt::CreateSequence(_)
+        | ast::Stmt::CreateServer(_)
+        | ast::Stmt::CreateStatistics(_)
+        | ast::Stmt::CreateSubscription(_)
+        | ast::Stmt::CreateTableAs(_)
+        | ast::Stmt::SelectInto(_)
+        | ast::Stmt::CreateTablespace(_)
+        | ast::Stmt::CreateTextSearchConfiguration(_)
+        | ast::Stmt::CreateTextSearchDictionary(_)
+        | ast::Stmt::CreateTextSearchParser(_)
+        | ast::Stmt::CreateTextSearchTemplate(_)
+        | ast::Stmt::CreateTransform(_)
+        | ast::Stmt::CreateTrigger(_)
+        | ast::Stmt::CreateType(_)
+        | ast::Stmt::CreateUser(_)
+        | ast::Stmt::CreateUserMapping(_)
+        | ast::Stmt::CreateView(_)
+        | ast::Stmt::DropAccessMethod(_)
+        | ast::Stmt::DropAggregate(_)
+        | ast::Stmt::DropCast(_)
+        | ast::Stmt::DropCollation(_)
+        | ast::Stmt::DropConversion(_)
+        | ast::Stmt::DropDatabase(_)
+        | ast::Stmt::DropDomain(_)
+        | ast::Stmt::DropEventTrigger(_)
+        | ast::Stmt::DropExtension(_)
+        | ast::Stmt::DropForeignDataWrapper(_)
+        | ast::Stmt::DropForeignTable(_)
+        | ast::Stmt::DropFunction(_)
+        | ast::Stmt::DropGroup(_)
+        | ast::Stmt::DropIndex(_)
+        | ast::Stmt::DropLanguage(_)
+        | ast::Stmt::DropMaterializedView(_)
+        | ast::Stmt::DropOperator(_)
+        | ast::Stmt::DropOperatorClass(_)
+        | ast::Stmt::DropOperatorFamily(_)
+        | ast::Stmt::DropOwned(_)
+        | ast::Stmt::DropPolicy(_)
+        | ast::Stmt::DropPropertyGraph(_)
+        | ast::Stmt::DropProcedure(_)
+        | ast::Stmt::DropPublication(_)
+        | ast::Stmt::DropRole(_)
+        | ast::Stmt::DropRoutine(_)
+        | ast::Stmt::DropRule(_)
+        | ast::Stmt::DropSchema(_)
+        | ast::Stmt::DropSequence(_)
+        | ast::Stmt::DropServer(_)
+        | ast::Stmt::DropStatistics(_)
+        | ast::Stmt::DropSubscription(_)
+        | ast::Stmt::DropTable(_)
+        | ast::Stmt::DropTablespace(_)
+        | ast::Stmt::DropTextSearchConfig(_)
+        | ast::Stmt::DropTextSearchDict(_)
+        | ast::Stmt::DropTextSearchParser(_)
+        | ast::Stmt::DropTextSearchTemplate(_)
+        | ast::Stmt::DropTransform(_)
+        | ast::Stmt::DropTrigger(_)
+        | ast::Stmt::DropType(_)
+        | ast::Stmt::DropUser(_)
+        | ast::Stmt::DropUserMapping(_)
+        | ast::Stmt::DropView(_)
+        | ast::Stmt::Cluster(_)
+        | ast::Stmt::CommentOn(_)
+        | ast::Stmt::ImportForeignSchema(_)
+        | ast::Stmt::Load(_)
+        | ast::Stmt::Lock(_)
+        | ast::Stmt::Refresh(_)
+        | ast::Stmt::Reindex(_)
+        | ast::Stmt::Truncate(_)
+        | ast::Stmt::Vacuum(_) => true,
+        ast::Stmt::Analyze(_)
+        | ast::Stmt::Begin(_)
+        | ast::Stmt::Call(_)
+        | ast::Stmt::Checkpoint(_)
+        | ast::Stmt::Close(_)
+        | ast::Stmt::Commit(_)
+        | ast::Stmt::CompoundSelect(_)
+        | ast::Stmt::Copy(_)
+        | ast::Stmt::Deallocate(_)
+        | ast::Stmt::Declare(_)
+        | ast::Stmt::Delete(_)
+        | ast::Stmt::Discard(_)
+        | ast::Stmt::Do(_)
+        | ast::Stmt::EmptyStmt(_)
+        | ast::Stmt::Execute(_)
+        | ast::Stmt::Explain(_)
+        | ast::Stmt::Fetch(_)
+        | ast::Stmt::Grant(_)
+        | ast::Stmt::Insert(_)
+        | ast::Stmt::Listen(_)
+        | ast::Stmt::Merge(_)
+        | ast::Stmt::Move(_)
+        | ast::Stmt::Notify(_)
+        | ast::Stmt::ParenSelect(_)
+        | ast::Stmt::Prepare(_)
+        | ast::Stmt::PrepareTransaction(_)
+        | ast::Stmt::Reassign(_)
+        | ast::Stmt::ReleaseSavepoint(_)
+        | ast::Stmt::Reset(_)
+        | ast::Stmt::Revoke(_)
+        | ast::Stmt::Repack(_)
+        | ast::Stmt::Rollback(_)
+        | ast::Stmt::SavepointCreate(_)
+        | ast::Stmt::SecurityLabel(_)
+        | ast::Stmt::Select(_)
+        | ast::Stmt::Set(_)
+        | ast::Stmt::SetConstraints(_)
+        | ast::Stmt::SetRole(_)
+        | ast::Stmt::SetSessionAuth(_)
+        | ast::Stmt::ResetRole(_)
+        | ast::Stmt::ResetSessionAuth(_)
+        | ast::Stmt::SetTransaction(_)
+        | ast::Stmt::Show(_)
+        | ast::Stmt::Table(_)
+        | ast::Stmt::Unlisten(_)
+        | ast::Stmt::Update(_)
+        | ast::Stmt::Values(_)
+        | ast::Stmt::Wait(_) => false,
+    }
+}
+
 /// Returns `true` when a statement acquires table locks or performs work that
 /// warrants `lock_timeout` and `statement_timeout` checks.
 fn needs_timeout_check(stmt: &squawk_syntax::ast::Stmt, mutations: &[Mutation]) -> bool {
-    squawk_linter::analyze::possibly_slow_stmt(stmt)
+    possibly_slow_stmt(stmt)
         || (matches!(stmt, squawk_syntax::ast::Stmt::CreateTable(_))
             && mutations
                 .iter()
@@ -376,7 +601,8 @@ impl SafeMigrateEngine {
             findings,
             state.confidence().clone(),
             state.evidence().to_vec(),
-        ))
+        )
+        .with_file_order(files.iter().map(|(f, _)| f.clone()).collect()))
     }
 
     /// Returns `true` when `stmt` cannot run inside a PostgreSQL transaction block,
@@ -407,6 +633,9 @@ impl SafeMigrateEngine {
                     ..
                 }
                 | StatementFact::Vacuum { .. }
+                | StatementFact::Repack { .. }
+                | StatementFact::Wait
+                | StatementFact::ValidateGuc { .. }
                 | StatementFact::CreateDatabase { .. }
                 | StatementFact::DropDatabase { .. }
                 | StatementFact::CreateTablespace { .. }
@@ -479,7 +708,19 @@ impl SafeMigrateEngine {
                 "syntax error at or near \"{meta_cmd}\": psql meta-commands are not valid PostgreSQL SQL"
             )]);
         }
-        let raw_errors = parsed.errors();
+        // `squawk-syntax` 2.75.0's `validate_partition_strategy` rejects
+        // PostgreSQL-valid quoted/uppercase strategies like `"RANGE"` and
+        // treats unknown strategy names as syntax errors instead of PG's
+        // SQLSTATE 22023. Defer partition strategy validation to safe-migrate's
+        // own `chain-conflict` rule, which matches PostgreSQL's `pg_strcasecmp`.
+        let raw_errors: Vec<_> = parsed
+            .errors()
+            .into_iter()
+            .filter(|e| {
+                !e.message()
+                    .starts_with("unrecognized partitioning strategy `")
+            })
+            .collect();
         if !raw_errors.is_empty() {
             let line_index = LineIndex::new(sql);
             let errors: Vec<String> = raw_errors
@@ -497,14 +738,14 @@ impl SafeMigrateEngine {
                 .collect();
             return Err(errors);
         }
-        if state.pg_version().num().is_none_or(|v| v < 190_000) {
+        if state.pg_version().num().is_none_or(|v| v <= 199_999) {
             for node in parsed.tree().syntax().descendants() {
                 if matches!(
                     node.kind(),
                     SyntaxKind::MERGE_PARTITIONS | SyntaxKind::SPLIT_PARTITION
                 ) {
                     return Err(vec![
-                        "syntax error: MERGE PARTITIONS / SPLIT PARTITION is not supported in PostgreSQL 14-18"
+                        "syntax error: MERGE PARTITIONS / SPLIT PARTITION is not supported in PostgreSQL 14-19"
                             .to_string(),
                     ]);
                 }
@@ -827,10 +1068,14 @@ impl SafeMigrateEngine {
                 is_conditional: bool,
                 conditional_group_start: bool,
                 conditional_group_end: bool,
+                handler_for_scope: Option<usize>,
+                exception_scopes: Vec<usize>,
+                is_synthetic_outer_commit: bool,
                 inner_stmt_start: bool,
                 is_inner_tx_commit: bool,
                 source_range: Option<squawk_rowan::TextRange>,
                 compound_alter_targets: HashSet<crate::_internal::ast::identifiers::ObjectId>,
+                compound_alter_mixed_targets: HashSet<crate::_internal::ast::identifiers::ObjectId>,
             }
             impl DoMutationMeta {
                 fn plain() -> Self {
@@ -838,42 +1083,56 @@ impl SafeMigrateEngine {
                         is_conditional: false,
                         conditional_group_start: false,
                         conditional_group_end: false,
+                        handler_for_scope: None,
+                        exception_scopes: Vec::new(),
+                        is_synthetic_outer_commit: false,
                         inner_stmt_start: false,
                         is_inner_tx_commit: false,
                         source_range: None,
                         compound_alter_targets: HashSet::new(),
+                        compound_alter_mixed_targets: HashSet::new(),
                     }
                 }
             }
-            let compute_compound_alter_targets =
-                |muts: &[Mutation]| -> HashSet<crate::_internal::ast::identifiers::ObjectId> {
-                    let mut alter_counts: std::collections::HashMap<
-                        crate::_internal::ast::identifiers::ObjectId,
-                        (usize, bool),
-                    > = std::collections::HashMap::new();
-                    for m in muts {
-                        if let Mutation::AlterTable(alter) = m {
-                            let entry = alter_counts.entry(alter.id.clone()).or_insert((0, false));
-                            entry.0 += 1;
-                            if AnalysisState::alter_table_strong_lock_mode(&alter.action)
+            let compute_compound_alter_targets = |muts: &[Mutation]| -> (
+                HashSet<crate::_internal::ast::identifiers::ObjectId>,
+                HashSet<crate::_internal::ast::identifiers::ObjectId>,
+            ) {
+                let mut alter_counts: std::collections::HashMap<
+                    crate::_internal::ast::identifiers::ObjectId,
+                    (usize, bool, bool),
+                > = std::collections::HashMap::new();
+                for m in muts {
+                    if let Mutation::AlterTable(alter) = m {
+                        let entry = alter_counts
+                            .entry(alter.id.clone())
+                            .or_insert((0, false, false));
+                        entry.0 += 1;
+                        if AnalysisState::alter_table_strong_lock_mode(&alter.action)
                             == Some(
                                 crate::_internal::analysis::facts::LockModeFact::AccessExclusive,
                             )
                         {
                             entry.1 = true;
-                        }
+                        } else {
+                            entry.2 = true;
                         }
                     }
-                    alter_counts
-                        .into_iter()
-                        .filter_map(|(id, (count, has_strong))| {
-                            (count >= 2 && has_strong).then_some(id)
-                        })
-                        .collect()
-                };
+                }
+                let mut ae_targets = HashSet::new();
+                let mut mixed_targets = HashSet::new();
+                for (id, (count, has_ae, has_weaker)) in alter_counts {
+                    if count >= 2 && has_ae {
+                        ae_targets.insert(id.clone());
+                        if has_weaker {
+                            mixed_targets.insert(id);
+                        }
+                    }
+                }
+                (ae_targets, mixed_targets)
+            };
 
             let mut embedded_schema_ctx: Option<(String, Option<(String, bool)>)> = None;
-            let mut do_block_has_exception_handler = false;
             let mut do_mutation_meta: Vec<DoMutationMeta> = Vec::new();
             let mut mutations = if let Some(reason) = syntax_version_conflict {
                 vec![Mutation::Opaque(
@@ -952,7 +1211,6 @@ impl SafeMigrateEngine {
                 {
                     let is_benign_only_do =
                         !extracted.has_opaque_plpgsql && extracted.items.is_empty();
-                    do_block_has_exception_handler = extracted.has_exception_handler;
                     let mut inner_mutations: Vec<(Mutation, DoMutationMeta)> = Vec::new();
                     let mut preview_state = state.clone();
                     if !preview_state.in_transaction() {
@@ -1008,6 +1266,13 @@ impl SafeMigrateEngine {
                                     }
                                     stmt_muts.push(m);
                                 }
+                            }
+                            super::do_block::ExtractedDoKind::UnsafeDynamicExecute { detail } => {
+                                stmt_muts.push(Mutation::Opaque(
+                                    crate::_internal::analysis::mutations::OpaqueMutation::DynamicExecuteConcatenation {
+                                        detail,
+                                    },
+                                ));
                             }
                             super::do_block::ExtractedDoKind::Stmt(inner_stmt) => {
                                 // In PL/pgSQL, `SELECT ... INTO var` assigns to a local variable
@@ -1078,7 +1343,8 @@ impl SafeMigrateEngine {
                         if stmt_muts.is_empty() {
                             continue;
                         }
-                        let compound_targets = compute_compound_alter_targets(&stmt_muts);
+                        let (compound_targets, compound_mixed_targets) =
+                            compute_compound_alter_targets(&stmt_muts);
                         let len = stmt_muts.len();
                         for (idx, m) in stmt_muts.into_iter().enumerate() {
                             let is_tx_end = !outer_in_tx
@@ -1099,10 +1365,14 @@ impl SafeMigrateEngine {
                                     is_conditional: is_cond,
                                     conditional_group_start: is_cond && idx == 0,
                                     conditional_group_end: is_cond && idx + 1 == len,
+                                    handler_for_scope: item.handler_for_scope,
+                                    exception_scopes: item.exception_scopes.clone(),
+                                    is_synthetic_outer_commit: false,
                                     inner_stmt_start: idx == 0,
                                     is_inner_tx_commit: is_inner_commit,
                                     source_range: item_range,
                                     compound_alter_targets: compound_targets.clone(),
+                                    compound_alter_mixed_targets: compound_mixed_targets.clone(),
                                 },
                             ));
                             // PostgreSQL automatically starts a replacement transaction
@@ -1125,7 +1395,9 @@ impl SafeMigrateEngine {
                                 do_mutation_meta.push(meta);
                             }
                             ms.push(Mutation::CommitTransaction);
-                            do_mutation_meta.push(DoMutationMeta::plain());
+                            let mut commit_meta = DoMutationMeta::plain();
+                            commit_meta.is_synthetic_outer_commit = true;
+                            do_mutation_meta.push(commit_meta);
                         } else {
                             for (m, meta) in inner_mutations {
                                 ms.push(m);
@@ -1175,11 +1447,15 @@ impl SafeMigrateEngine {
             let mut statement_checkpoint =
                 StatementCheckpoint::capture(state, &mutations, force_full, transaction_control);
             let mut statement_failed = false;
+            let mut prev_statement_seq = state.local.current_statement_seq;
+            state.local.current_statement_seq = state.local.current_statement_seq.saturating_add(1);
             state.local.compound_alter_access_exclusive_targets.clear();
+            state.local.compound_alter_mixed_lock_targets.clear();
             state.local.statement_dml_targets.clear();
             if !matches!(&stmt, squawk_syntax::ast::Stmt::Do(_)) {
-                state.local.compound_alter_access_exclusive_targets =
-                    compute_compound_alter_targets(&mutations);
+                let (ae_targets, mixed_targets) = compute_compound_alter_targets(&mutations);
+                state.local.compound_alter_access_exclusive_targets = ae_targets;
+                state.local.compound_alter_mixed_lock_targets = mixed_targets;
             }
 
             let saved_embedded_role = embedded_schema_ctx.as_ref().map(|_| {
@@ -1191,33 +1467,93 @@ impl SafeMigrateEngine {
             let mut embedded_ctx_active = false;
             let mut conditional_checkpoint: Option<StatementCheckpoint> = None;
             let mut skip_conditional_group = false;
+            let mut skip_until_exception_scope: Option<usize> = None;
+            let mut active_exception_handler_scope: Option<usize> = None;
+            let mut exception_checkpoints: Vec<(usize, StatementCheckpoint)> = Vec::new();
+            let mut cond_group_violations_len: usize = 0;
+            let mut cond_group_warned_keys: HashSet<String> = HashSet::new();
             let mut stmt_acquires_access_exclusive = false;
+            let mut stmt_has_session_private_only = false;
+            let mut stmt_has_non_session_private = false;
             for (mutation_idx, mut mutation) in mutations.into_iter().enumerate() {
-                let meta_is_cond = do_mutation_meta
+                let meta_handler_for_scope = do_mutation_meta
                     .get(mutation_idx)
-                    .is_some_and(|m| m.is_conditional);
-                let meta_cond_start = do_mutation_meta
+                    .and_then(|m| m.handler_for_scope);
+                let meta_exception_scopes: &[usize] = do_mutation_meta
                     .get(mutation_idx)
-                    .is_some_and(|m| m.conditional_group_start);
-                let meta_cond_end = do_mutation_meta
+                    .map_or(&[], |m| m.exception_scopes.as_slice());
+                let meta_is_synthetic_outer_commit = do_mutation_meta
                     .get(mutation_idx)
-                    .is_some_and(|m| m.conditional_group_end);
+                    .is_some_and(|m| m.is_synthetic_outer_commit);
                 let meta_is_inner_commit = do_mutation_meta
                     .get(mutation_idx)
                     .is_some_and(|m| m.is_inner_tx_commit);
                 let meta_source_range = do_mutation_meta
                     .get(mutation_idx)
                     .and_then(|m| m.source_range);
+                if let Some(target_scope) = skip_until_exception_scope {
+                    if meta_handler_for_scope == Some(target_scope) {
+                        skip_until_exception_scope = None;
+                        active_exception_handler_scope = Some(target_scope);
+                    } else if !meta_is_synthetic_outer_commit {
+                        continue;
+                    }
+                }
+                if active_exception_handler_scope.is_some()
+                    && meta_handler_for_scope != active_exception_handler_scope
+                {
+                    active_exception_handler_scope = None;
+                }
+                let in_triggered_handler = active_exception_handler_scope.is_some()
+                    && meta_handler_for_scope == active_exception_handler_scope;
+                let meta_is_cond = !in_triggered_handler
+                    && do_mutation_meta
+                        .get(mutation_idx)
+                        .is_some_and(|m| m.is_conditional);
+                let meta_cond_start = !in_triggered_handler
+                    && do_mutation_meta
+                        .get(mutation_idx)
+                        .is_some_and(|m| m.conditional_group_start);
+                let meta_cond_end = !in_triggered_handler
+                    && do_mutation_meta
+                        .get(mutation_idx)
+                        .is_some_and(|m| m.conditional_group_end);
+                // Maintain per-block exception checkpoints so nested BEGIN..EXCEPTION
+                // rollback only reverts work inside the failing block.
+                while let Some((top_scope, _)) = exception_checkpoints.last() {
+                    if meta_exception_scopes.contains(top_scope) {
+                        break;
+                    }
+                    exception_checkpoints.pop();
+                }
+                for &scope_id in meta_exception_scopes {
+                    if !exception_checkpoints.iter().any(|(id, _)| *id == scope_id) {
+                        exception_checkpoints.push((
+                            scope_id,
+                            StatementCheckpoint::capture(state, &[], true, true),
+                        ));
+                    }
+                }
                 if let Some(meta) = do_mutation_meta.get(mutation_idx) {
                     state.local.compound_alter_access_exclusive_targets =
                         meta.compound_alter_targets.clone();
+                    state.local.compound_alter_mixed_lock_targets =
+                        meta.compound_alter_mixed_targets.clone();
                     if meta.inner_stmt_start {
                         stmt_acquires_access_exclusive = false;
+                        stmt_has_session_private_only = false;
+                        stmt_has_non_session_private = false;
+                        state.local.current_statement_seq =
+                            state.local.current_statement_seq.saturating_add(1);
                     }
                 }
                 if meta_cond_start {
                     skip_conditional_group = false;
                     stmt_acquires_access_exclusive = false;
+                    stmt_has_session_private_only = false;
+                    stmt_has_non_session_private = false;
+                    cond_group_violations_len = statement_violations.len();
+                    cond_group_warned_keys = statement_warned_keys.clone();
                     conditional_checkpoint =
                         Some(StatementCheckpoint::capture(state, &[], true, true));
                 }
@@ -1249,8 +1585,15 @@ impl SafeMigrateEngine {
                     ..
                 } = &mut mutation
                 {
+                    let skip_session_private =
+                        stmt_has_session_private_only && !stmt_has_non_session_private;
                     *acquires_access_exclusive = stmt_acquires_access_exclusive;
                     stmt_acquires_access_exclusive = false;
+                    stmt_has_session_private_only = false;
+                    stmt_has_non_session_private = false;
+                    if skip_session_private {
+                        continue;
+                    }
                 }
                 state.capture_pre_state_into(&mut pre_state, &reads);
                 let result = state.apply(&mutation, pre_cascade.as_ref());
@@ -1287,6 +1630,19 @@ impl SafeMigrateEngine {
                 {
                     stmt_acquires_access_exclusive = true;
                 }
+                if !matches!(mutation, Mutation::CheckTimeouts { .. })
+                    && !is_transaction_control(&mutation)
+                    && !result.is_conflict()
+                    && result != crate::_internal::analysis::state::MutationResult::NotExecuted
+                {
+                    if crate::_internal::rules::locks::mutation_targets_only_session_private(
+                        &mutation, &pre_state, state,
+                    ) {
+                        stmt_has_session_private_only = true;
+                    } else {
+                        stmt_has_non_session_private = true;
+                    }
+                }
 
                 statement_failed = matches!(
                     result,
@@ -1294,6 +1650,8 @@ impl SafeMigrateEngine {
                 );
                 if statement_failed {
                     stmt_acquires_access_exclusive = false;
+                    stmt_has_session_private_only = false;
+                    stmt_has_non_session_private = false;
                     if meta_is_cond {
                         if let Some(mut cp) = conditional_checkpoint.take()
                             && let Err(error) = cp.restore(state)
@@ -1302,31 +1660,56 @@ impl SafeMigrateEngine {
                                 "failed to restore conditional DO branch state: {error}"
                             )]);
                         }
+                        // Discard earlier risk findings emitted by the aborted compound
+                        // statement inside this speculative DO branch and clear any
+                        // subtransaction abort set by the speculative failure.
+                        state.local.transaction_aborted = false;
+                        statement_violations.truncate(cond_group_violations_len);
+                        statement_warned_keys = cond_group_warned_keys.clone();
                         statement_failed = false;
                         skip_conditional_group = !meta_cond_end;
                         continue;
                     }
+                    let catching_scope = meta_exception_scopes.last().copied();
                     let transaction_aborted = state.transaction_is_aborted();
-                    if let Err(error) = statement_checkpoint.restore(state) {
-                        return Err(vec![format!(
-                            "failed to restore PostgreSQL statement atomicity: {error}"
-                        )]);
-                    }
-                    if transaction_aborted
-                        && state.in_transaction()
-                        && !do_block_has_exception_handler
-                    {
-                        state.mark_transaction_aborted();
-                    }
-                    if matches!(&stmt, squawk_syntax::ast::Stmt::Do(_)) {
-                        let _ = state.apply(
-                            &Mutation::Opaque(
-                                crate::_internal::analysis::mutations::OpaqueMutation::DoBlock,
-                            ),
-                            None,
-                        );
-                    }
-                    if !do_block_has_exception_handler {
+                    if let Some(scope_id) = catching_scope {
+                        let mut scope_cp = None;
+                        while let Some((id, cp)) = exception_checkpoints.pop() {
+                            if id == scope_id {
+                                scope_cp = Some(cp);
+                                break;
+                            }
+                        }
+                        if let Some(mut cp) = scope_cp {
+                            if let Err(error) = cp.restore(state) {
+                                return Err(vec![format!(
+                                    "failed to restore DO exception subtransaction: {error}"
+                                )]);
+                            }
+                        } else if let Err(error) = statement_checkpoint.restore(state) {
+                            return Err(vec![format!(
+                                "failed to restore PostgreSQL statement atomicity: {error}"
+                            )]);
+                        }
+                        state.local.transaction_aborted = false;
+                    } else {
+                        if let Err(error) = statement_checkpoint.restore(state) {
+                            return Err(vec![format!(
+                                "failed to restore PostgreSQL statement atomicity: {error}"
+                            )]);
+                        }
+                        state.local.current_statement_seq = prev_statement_seq;
+                        if transaction_aborted && state.in_transaction() {
+                            state.mark_transaction_aborted();
+                        }
+                        if matches!(&stmt, squawk_syntax::ast::Stmt::Do(_)) {
+                            let _ = state.apply(
+                                &Mutation::Opaque(
+                                    crate::_internal::analysis::mutations::OpaqueMutation::DoBlock,
+                                ),
+                                None,
+                            );
+                        }
                         statement_violations.clear();
                         statement_warned_keys.clear();
                     }
@@ -1353,8 +1736,10 @@ impl SafeMigrateEngine {
                                 }
                                 continue;
                             }
-                            if self.config.is_rule_disabled(rule.id())
-                                || !rule.is_relevant_to(&mutation)
+                            if !crate::_internal::rules::registry::is_rule_enabled_by_id(
+                                &self.config,
+                                rule.id(),
+                            ) || !rule.is_relevant_to(&mutation)
                             {
                                 continue;
                             }
@@ -1405,7 +1790,10 @@ impl SafeMigrateEngine {
                         continue;
                     }
 
-                    if self.config.is_rule_disabled(rule.id()) {
+                    if !crate::_internal::rules::registry::is_rule_enabled_by_id(
+                        &self.config,
+                        rule.id(),
+                    ) {
                         continue;
                     }
 
@@ -1473,7 +1861,7 @@ impl SafeMigrateEngine {
                     // it for every unrelated statement would taint an
                     // otherwise exact chain (for example, DROP DATABASE does
                     // not need relation statistics).
-                    if !violations.is_empty() {
+                    if !violations.is_empty() || coverage_gap.is_some() {
                         for capability in rule.required_capabilities() {
                             if !capability.available_for(state, &mutation, &pre_state) {
                                 let code = if state.baseline_is_available() {
@@ -1564,7 +1952,31 @@ impl SafeMigrateEngine {
                 }
 
                 if statement_failed {
-                    break;
+                    if let Some(scope_id) = meta_exception_scopes.last().copied() {
+                        // A caught error in a DO block transfers control to the innermost
+                        // enclosing EXCEPTION handler (including from a nested handler to
+                        // an outer handler).
+                        skip_until_exception_scope = Some(scope_id);
+                        active_exception_handler_scope = None;
+                        statement_failed = false;
+                        if !started_in_transaction && !state.in_transaction() {
+                            let _ = state.apply(&Mutation::BeginTransaction, None);
+                        }
+                    } else {
+                        break;
+                    }
+                }
+                if !result.is_conflict()
+                    && !result.is_noop()
+                    && let Mutation::AlterTable(alter) = &mutation
+                    && crate::_internal::rules::locks::alter_table_action_rewrites_table(
+                        &alter.id,
+                        &alter.action,
+                        &pre_state,
+                        state,
+                    )
+                {
+                    state.local.record_table_rewrite_statement(alter.id.clone());
                 }
                 if meta_cond_end
                     && let Some(mut cp) = conditional_checkpoint.take()
@@ -1581,6 +1993,7 @@ impl SafeMigrateEngine {
                     all_violations.extend(std::mem::take(&mut statement_violations));
                     statement_checkpoint.finish(state);
                     statement_checkpoint = StatementCheckpoint::capture(state, &[], true, true);
+                    prev_statement_seq = state.local.current_statement_seq;
                 }
                 if mutation_idx == 0
                     && let Some((ref schema_name, ref auth_override)) = embedded_schema_ctx
@@ -1613,6 +2026,7 @@ impl SafeMigrateEngine {
             }
 
             state.local.compound_alter_access_exclusive_targets.clear();
+            state.local.compound_alter_mixed_lock_targets.clear();
             state.local.statement_dml_targets.clear();
             statement_checkpoint.finish(state);
 
@@ -1676,6 +2090,7 @@ impl SafeMigrateEngine {
                                             "irreversible-migration"
                                                 | "destructive-object-drop"
                                                 | "destructive-cascade"
+                                                | "disable-autovacuum"
                                         );
                                     if !keep && let Some(key) = &v.dedup_key {
                                         warned_keys.remove(key);
@@ -1699,6 +2114,7 @@ impl SafeMigrateEngine {
                                             "irreversible-migration"
                                                 | "destructive-object-drop"
                                                 | "destructive-cascade"
+                                                | "disable-autovacuum"
                                         );
                                     if !keep && let Some(key) = &v.dedup_key {
                                         warned_keys.remove(key);
@@ -1737,7 +2153,36 @@ impl SafeMigrateEngine {
         }
 
         if opened_implicit_tx && state.in_transaction() {
-            let _ = state.apply(&Mutation::CommitTransaction, None);
+            let commit_mutation = Mutation::CommitTransaction;
+            let pre_commit_state = PreState::default();
+            let commit_result = state.apply(&commit_mutation, None);
+            let transition =
+                TransitionRecord::new(&commit_mutation, &commit_result, &pre_commit_state, None);
+            let context = RuleContext::from_transition(transition, state, &self.config);
+            for rule in &self.rules {
+                if !crate::_internal::rules::registry::is_rule_enabled_by_id(
+                    &self.config,
+                    rule.id(),
+                ) || !rule.is_relevant_to(&commit_mutation)
+                {
+                    continue;
+                }
+                for mut v in rule.evaluate(&context) {
+                    if let Some(key) = &v.dedup_key
+                        && !warned_keys.insert(key.clone())
+                    {
+                        continue;
+                    }
+                    if file_ignores.contains_key(v.rule_id) && self.config.allow_inline_suppressions
+                    {
+                        continue;
+                    }
+                    if v.sql.is_none() {
+                        v.sql = Some("COMMIT".to_string());
+                    }
+                    all_violations.push(v);
+                }
+            }
         }
         state.reset_implicit_tx_read_only();
 
@@ -2315,5 +2760,30 @@ mod tests {
         let sql = "EXECUTE 'DROP TABLE x';";
         let res = SafeMigrateEngine::normalize_execute(sql);
         assert!(matches!(res, std::borrow::Cow::Owned(_)));
+    }
+
+    #[test]
+    fn possibly_slow_stmt_classifies_ddl_and_fk_tables() {
+        let classify = |sql: &str| {
+            let parsed = super::SourceFile::parse(sql);
+            let stmt = parsed
+                .tree()
+                .stmts()
+                .next()
+                .expect("test SQL must parse a statement");
+            super::possibly_slow_stmt(&stmt)
+        };
+        assert!(!classify("CREATE TABLE items (id bigint PRIMARY KEY);"));
+        assert!(classify(
+            "CREATE TABLE orders (id bigint PRIMARY KEY, user_id bigint REFERENCES users(id));"
+        ));
+        assert!(classify(
+            "CREATE TABLE orders (id bigint, user_id bigint, FOREIGN KEY (user_id) REFERENCES users(id));"
+        ));
+        assert!(classify("ALTER TABLE items ADD COLUMN name text;"));
+        assert!(classify("CREATE INDEX idx_items_name ON items (name);"));
+        assert!(!classify("SET lock_timeout = '2s';"));
+        assert!(!classify("BEGIN;"));
+        assert!(!classify("COMMIT;"));
     }
 }

@@ -437,6 +437,32 @@ impl AnalysisState {
             }
             return self.unresolved(EvidenceCode::UnknownObjectState);
         }
+        if let Some(result) = self.extension_member_drop_conflict(
+            crate::_internal::model::extension::ExtensionMemberKind::Unmodeled(
+                "operator family".to_string(),
+            ),
+            &id,
+            "operator family",
+        ) {
+            return result;
+        }
+        if self.local.extensions.values().any(|overlay| {
+            matches!(
+                overlay,
+                crate::_internal::model::extension::ExtensionOverlay::Present(ext)
+                    if ext.members.iter().any(|m| {
+                        m.kind
+                            == crate::_internal::model::extension::ExtensionMemberKind::Unmodeled(
+                                "pg_opfamily".to_string(),
+                            )
+                    })
+            )
+        }) {
+            self.taint(
+                EvidenceCode::CatalogCoverageIncomplete,
+                crate::_internal::analysis::evidence::EvidenceScope::Chain,
+            );
+        }
         let has_classes = self
             .local
             .opclasses
@@ -599,6 +625,32 @@ impl AnalysisState {
                 ));
             }
             return self.unresolved(EvidenceCode::UnknownObjectState);
+        }
+        if let Some(result) = self.extension_member_drop_conflict(
+            crate::_internal::model::extension::ExtensionMemberKind::Unmodeled(
+                "operator class".to_string(),
+            ),
+            &id,
+            "operator class",
+        ) {
+            return result;
+        }
+        if self.local.extensions.values().any(|overlay| {
+            matches!(
+                overlay,
+                crate::_internal::model::extension::ExtensionOverlay::Present(ext)
+                    if ext.members.iter().any(|m| {
+                        m.kind
+                            == crate::_internal::model::extension::ExtensionMemberKind::Unmodeled(
+                                "pg_opclass".to_string(),
+                            )
+                    })
+            )
+        }) {
+            self.taint(
+                EvidenceCode::CatalogCoverageIncomplete,
+                crate::_internal::analysis::evidence::EvidenceScope::Chain,
+            );
         }
         let updated = self
             .local

@@ -1,7 +1,7 @@
 # CLI and Report Contract
 
-Technical reference for safe-migrate v0.17.1: CLI flags, `safe-migrate.toml`,
-exit codes, JSON v3 schemas, Cache V14 (`SMCACHE14`), precision boundaries, and
+Technical reference for safe-migrate v0.18.0: CLI flags, `safe-migrate.toml`,
+exit codes, JSON v3 schemas, Cache V15 (`SMCACHE15`), precision boundaries, and
 the Rust library API. In JSON reports and GitHub Action inputs, the synced
 **schema cache** is referred to as `baseline`.
 
@@ -13,7 +13,7 @@ the Rust library API. In JSON reports and GitHub Action inputs, the synced
 | `lint-chain --dir <path>` | Analyze `.sql` files in order (`-d`/`--dir`, repeated `--file`, or `--file-list-nul`), carrying schema state across files. |
 | `sync` | Read PostgreSQL catalogs in a `READ ONLY, REPEATABLE READ` transaction and atomically write the schema cache (`--out <path>`, default `.safe-migrate.cache`). Supports localhost, Unix sockets, or remote TLS (`sslmode=require\|verify-ca\|verify-full`, optional `sslrootcert`); plaintext remote connections are rejected. |
 | `cache inspect` | Print cache provenance, PostgreSQL version, timeouts, and object counts offline (`--cache <path>`, `--config <path>`, `--encrypted-cache`, `--json`). Never prints object, role, column, or dependency names. |
-| `rules` | List all 47 primary rules (`--rule <id>` for one rule, `--config <path>`, `--json` for machine output). |
+| `rules` | List all 81 primary rules (62 default-on, 19 opt-in; `--rule <id>` for one rule, `--config <path>`, `--json` for machine output). |
 | `init github-actions --path <dir>` | Write `.github/workflows/safe-migrate-baseline.yml` and `.github/workflows/safe-migrate.yml` (`--branch <name>`, `--output-dir <dir>`, `--force`, `--configure-secrets`). |
 | `init cache-key` | Generate a 32-byte (64-char hex) encryption key (`--set-github-secret` pipes to `gh secret set SAFE_MIGRATE_CACHE_KEY`). |
 
@@ -28,10 +28,10 @@ Global flag: `--no-color` disables ANSI color output.
 | `--encrypted-cache` | `lint`, `lint-chain`, `sync`, `cache inspect` | Require `SAFE_MIGRATE_CACHE_KEY` to read/write encrypted caches (overrides TOML). |
 | `--no-auto-sync` | `lint`, `lint-chain` | Skip `auto_sync = true` refresh for this run. |
 | `--framework <name>` | `lint`, `lint-chain` | Runner preset (`prisma`, `drizzle`, `flyway`, `liquibase`, `diesel`, `sqlx`, `goose`, `alembic`, `rails`, `supabase`, `golang-migrate`). All except `golang-migrate` default `assume_in_transaction` to `true`. |
-| `--layout <name>` | `lint-chain` | Directory discovery layout (`auto`, `flat`, `prisma`, `diesel`, `drizzle`, `supabase`, `flyway`). |
+| `--layout <name>` | `lint-chain` | Directory discovery layout (`auto`, `flat`, `prisma`, `diesel`, `drizzle`, `supabase`, `flyway`, `golang-migrate`). |
 | `--assume-in-transaction` / `--no-assume-in-transaction` | `lint`, `lint-chain` | Assume each file runs inside an implicit transaction block (overrides `framework` and TOML). |
 | `--strict-lock-timeout` / `--no-strict-lock-timeout` | `lint`, `lint-chain` | Escalate missing `lock_timeout` findings to blocking `Tier1` (`HALT`). |
-| `--assume-pg-version <num>` | `lint`, `lint-chain` | Assume PostgreSQL version (e.g. `170000`, `180000`); caps cache version downward when lower. |
+| `--assume-pg-version <num>` | `lint`, `lint-chain` | Assume PostgreSQL version (e.g. `170000`, `180000`, `190000`); caps cache version downward when lower. |
 | `--target-database <name>` | `lint`, `lint-chain` | Target database name for database-qualified statements (e.g. `REINDEX DATABASE`). |
 | `--schemas <a,b>` | `sync` | Limit sync to specific user schemas (overrides TOML `schemas`). |
 
@@ -45,12 +45,12 @@ Global flag: `--no-color` disables ANSI color output.
 | `default_rows` | `10000` | Fallback row estimate when table stats are missing. |
 | `toast_width_threshold_bytes` | `2048` | Average row width threshold for TOAST rewrite escalation. |
 | `stale_stats_days` | `7` | Days before a cache is marked `"stale"`. |
-| `auto_sync` | `false` | Refresh cache before linting; falls back to existing V14 cache (`auto_sync: "failed"`) or no cache (`Tainted`) on error. |
+| `auto_sync` | `false` | Refresh cache before linting; falls back to existing V15 cache (`auto_sync: "failed"`) or no cache (`Tainted`) on error. |
 | `cache_encryption` | `false` | Require encrypted caches (`SMENC001`) via `SAFE_MIGRATE_CACHE_KEY`. |
 | `allow_inline_suppressions` | `false` | Allow `-- safe-migrate: ignore(<id>)` in SQL; when `false`, emits a blocking `Tier1` finding. |
 | `assume_in_transaction` | none (`false` if no `framework`) | Override whether each migration file runs inside an implicit transaction block. |
 | `strict_lock_timeout` | `false` | Escalate missing `lock_timeout` findings to blocking `Tier1` (`HALT`). |
-| `assume_pg_version` | none | Assumed `server_version_num` (`140000`–`189999`). |
+| `assume_pg_version` | none | Assumed `server_version_num` (`140000`–`199999`). |
 | `target_database` | none | Target database name for database-level DDL. |
 | `[rules.<id>]` | none | Per-rule `disabled = true\|false` and (where supported) `tier1_threshold_rows` / `tier2_threshold_rows`. Legacy `disabled_rules = ["<id>"]` is also accepted. |
 
@@ -80,10 +80,9 @@ Output modes (`--json`, `--markdown`, `-i`/`--interactive`, `--report-dir <dir>`
   "evidence": [
     {
       "code": "unknown_object_state",
-      "scope": "chain",
+      "scope": "statement",
       "summary": "Referenced object could not be resolved from the baseline.",
-      "file": "migrations/002.sql",
-      "statement_index": 1
+      "location": { "file": "migrations/002.sql", "statement_index": 1 }
     }
   ],
   "not_evaluated": [
@@ -135,12 +134,12 @@ Output modes (`--json`, `--markdown`, `-i`/`--interactive`, `--report-dir <dir>`
 
 ### Rule catalog (`rules --json`)
 
-Run `safe-migrate rules --json` for the live `schema_version: 3` catalog of all 47 primary rules (`id`, `title`, `default_tier`, `impact`, `summary`, `recipe`, `supported_configuration_fields`, and `effective`).
+Run `safe-migrate rules --json` for the live `schema_version: 3` catalog of all 81 primary rules (`id`, `title`, `default_tier`, `impact`, `summary`, `recipe`, `supported_configuration_fields`, `default_enabled`, and `effective`).
 
-## 4. Cache V14 (`SMCACHE14`) and encryption
+## 4. Cache V15 (`SMCACHE15`) and encryption
 
 - **Encryption envelope (`SMENC001`)**: when `cache_encryption = true` or `--encrypted-cache` is set, the file wraps the compressed payload in `SMENC001` + 24-byte nonce + `XChaCha20-Poly1305` ciphertext using `SAFE_MIGRATE_CACHE_KEY` (32 bytes, 64 hex chars). Plaintext and encrypted modes never mix.
-- **Compressed payload**: zstd frame (capped at 256 MiB decompressed) containing the 9-byte magic `SMCACHE14` and a deterministic `bincode` `DbCache` payload (sorted maps/sets, strict rejection of pre-V14 caches and trailing bytes; run `safe-migrate sync` to upgrade older caches).
+- **Compressed payload**: zstd frame (capped at 256 MiB decompressed) containing the 9-byte magic `SMCACHE15` and a deterministic `bincode` `DbCache` payload (sorted maps/sets, strict rejection of pre-V15 caches and trailing bytes; run `safe-migrate sync` to upgrade older caches).
 - **What is synced**: PostgreSQL version, session user/search_path/timeouts, schemas, roles/default privileges/ACLs (including non-table privilege matrices), relations/columns/stats (`reltuples` and per-column `pg_stats` summaries; use `--encrypted-cache` for production databases), constraints, indexes, partitions, views/dependencies, types, routines, casts, sequences, extensions, cluster objects (access methods, tablespaces, event triggers), foreign-data wrappers (FDWs, servers, user mappings, foreign tables), extensibility catalogs (languages, transforms, operators, operator families/classes, collations, conversions, text search objects), and logical replication metadata (publications, slots, and redacted subscriptions; passwords and `subconninfo` are never read).
 
 ## 5. Confidence boundaries

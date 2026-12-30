@@ -449,16 +449,38 @@ impl Resolver {
                         })
                         .or_else(|| {
                             // The argument types did not resolve, but a lone routine
-                            // of this name is still the one PostgreSQL picked.
+                            // of this name is still the one PostgreSQL picked if its
+                            // parameter arity can accept the call.
+                            let arity_compatible = |candidate: &ObjectId| -> bool {
+                                let Some(call_argc) = reference
+                                    .arg_count
+                                    .or_else(|| reference.argument_types.as_ref().map(Vec::len))
+                                else {
+                                    return true;
+                                };
+                                let Some(crate::_internal::model::function::FunctionOverlay::Present(func)) =
+                                    state.local.functions.get(candidate)
+                                else {
+                                    return true;
+                                };
+                                let min_args = func
+                                    .arg_types
+                                    .len()
+                                    .saturating_sub(func.default_count as usize);
+                                let has_variadic = func.parameters.iter().any(|p| {
+                                    p.mode == crate::_internal::model::function::ParameterMode::Variadic
+                                });
+                                call_argc >= min_args
+                                    && (has_variadic || call_argc <= func.arg_types.len())
+                            };
                             let same_schema: Vec<_> =
                                 state.routine_overloads_under(&name).cloned().collect();
                             if same_schema.len() == 1 {
-                                Some(same_schema[0].clone())
+                                arity_compatible(&same_schema[0]).then(|| same_schema[0].clone())
                             } else if name.inferred_schema {
-                                state.unique_routine_named(&ObjectId::new(
-                                    name.schema.clone(),
-                                    name.name.clone(),
-                                ))
+                                state
+                                    .unique_routine_named(&name)
+                                    .filter(arity_compatible)
                             } else {
                                 None
                             }

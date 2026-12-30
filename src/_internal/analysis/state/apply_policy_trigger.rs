@@ -479,7 +479,26 @@ impl AnalysisState {
         &mut self,
         create_trigger: &CreateTriggerMutation,
     ) -> MutationResult {
+        if create_trigger.or_replace && self.pg_version().satisfies(|v| v < 140_000) {
+            return MutationResult::conflict(
+                "CREATE OR REPLACE TRIGGER requires PostgreSQL 14 or later".to_string(),
+            );
+        }
+        if create_trigger.or_replace && create_trigger.is_constraint {
+            return MutationResult::conflict("cannot replace constraint trigger".to_string());
+        }
         let trigger_id = Self::trigger_key(&create_trigger.table, &create_trigger.name);
+        if create_trigger.or_replace
+            && matches!(
+                self.local.triggers.get(&trigger_id),
+                Some(TriggerOverlay::Present(existing)) if existing.is_constraint
+            )
+        {
+            return MutationResult::conflict(format!(
+                "cannot replace constraint trigger '{}' on relation '{}'",
+                create_trigger.name, create_trigger.table
+            ));
+        }
         if !create_trigger.or_replace && self.trigger_lookup(&trigger_id) == TriggerLookup::Present
         {
             return MutationResult::conflict(format!(
@@ -489,13 +508,18 @@ impl AnalysisState {
         }
         if let Err(result) = self.ensure_relation_target(
             &create_trigger.table,
-            |kind| matches!(kind, RelationKind::Table | RelationKind::View),
+            |kind| {
+                matches!(
+                    kind,
+                    RelationKind::Table | RelationKind::View | RelationKind::ForeignTable
+                )
+            },
             format!(
                 "trigger target relation '{}' does not exist",
                 create_trigger.table
             ),
             format!(
-                "trigger target '{}' is not a table or view",
+                "trigger target '{}' is not a table, view, or foreign table",
                 create_trigger.table
             ),
         ) {
@@ -558,9 +582,20 @@ impl AnalysisState {
                     create_trigger.table
                 ));
             }
-            if has_truncate && (is_instead_of || target_rel.kind == RelationKind::View) {
+            if has_truncate
+                && (is_instead_of
+                    || matches!(
+                        target_rel.kind,
+                        RelationKind::View | RelationKind::ForeignTable
+                    ))
+            {
+                let target_kind = if target_rel.kind == RelationKind::ForeignTable {
+                    "foreign table"
+                } else {
+                    "view"
+                };
                 return MutationResult::conflict(format!(
-                    "cannot create TRUNCATE trigger on view \"{}\"",
+                    "cannot create TRUNCATE trigger on {target_kind} \"{}\"",
                     create_trigger.table
                 ));
             }
@@ -588,6 +623,12 @@ impl AnalysisState {
                 }
             }
             if create_trigger.is_constraint {
+                if target_rel.kind == RelationKind::ForeignTable {
+                    return MutationResult::conflict(format!(
+                        "cannot create CONSTRAINT trigger on foreign table \"{}\"",
+                        create_trigger.table
+                    ));
+                }
                 if !is_after {
                     return MutationResult::conflict(
                         "CONSTRAINT triggers must be AFTER".to_string(),
@@ -691,6 +732,7 @@ impl AnalysisState {
                 generation,
                 update_of_columns: create_trigger.update_of_columns.clone(),
                 when_columns: create_trigger.when_columns.clone(),
+                is_constraint: create_trigger.is_constraint,
             }),
         );
         self.snapshot_relation(&create_trigger.table);
@@ -744,9 +786,10 @@ impl AnalysisState {
             return result;
         }
         let trigger_id = Self::trigger_key(&drop_trigger.table, &drop_trigger.name);
+        let resolved_table = self.local.graph.resolve_rename(&drop_trigger.table).clone();
         let member_id = ObjectId::new(
-            drop_trigger.table.schema.clone(),
-            format!("{}.{}", drop_trigger.table.name, drop_trigger.name),
+            resolved_table.schema.clone(),
+            format!("{}.{}", resolved_table.name, drop_trigger.name),
         );
         if let Some(result) = self.extension_member_drop_conflict(
             crate::_internal::model::extension::ExtensionMemberKind::Trigger,
@@ -995,6 +1038,11 @@ impl AnalysisState {
         ) {
             return MutationResult::conflict(format!("unrecognized event name \"{}\"", cet.event));
         }
+        if ev == "login" && self.pg_version().num().is_some_and(|v| v < 170_000) {
+            return MutationResult::conflict(
+                "event trigger event \"login\" requires PostgreSQL 17 or later".to_string(),
+            );
+        }
         if let Err(result) = self.ensure_routine_target(
             &cet.function_id,
             crate::_internal::model::function::RoutineKind::Function,
@@ -1014,6 +1062,18 @@ impl AnalysisState {
         else {
             return self.unresolved(EvidenceCode::CatalogCoverageIncomplete);
         };
+        let input_arg_count = function
+            .parameters
+            .iter()
+            .filter(|p| p.mode.is_input())
+            .count()
+            .max(function.arg_types.len());
+        if input_arg_count > 0 {
+            return MutationResult::conflict(format!(
+                "event trigger function \"{}\" must take no arguments",
+                cet.function_id
+            ));
+        }
         let return_type = function.return_type.trim();
         let return_type = return_type
             .split_once('.')

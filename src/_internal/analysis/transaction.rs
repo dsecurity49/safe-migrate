@@ -70,15 +70,50 @@ pub(crate) enum BaselineSet {
     Functions,
 }
 
+#[cfg_attr(test, derive(PartialEq))]
+#[derive(Debug, Clone)]
+pub(crate) struct TimeoutSettingsSnapshot {
+    pub lock_timeout: crate::_internal::analysis::settings::ScopedSetting<Option<u64>>,
+    pub statement_timeout: crate::_internal::analysis::settings::ScopedSetting<Option<u64>>,
+    pub idle_in_transaction_session_timeout:
+        crate::_internal::analysis::settings::ScopedSetting<Option<u64>>,
+    pub transaction_timeout: crate::_internal::analysis::settings::ScopedSetting<Option<u64>>,
+    pub check_function_bodies: crate::_internal::analysis::settings::ScopedSetting<bool>,
+    pub timezone_is_utc: crate::_internal::analysis::settings::ScopedSetting<bool>,
+}
+
+#[cfg_attr(test, derive(PartialEq))]
+#[derive(Debug, Clone)]
+pub(crate) struct NonTablePrivilegesSnapshot {
+    pub schemas: HashMap<String, crate::_internal::model::relation::PrivilegeMatrix>,
+    pub functions: HashMap<ObjectId, crate::_internal::model::relation::PrivilegeMatrix>,
+    pub types: HashMap<ObjectId, crate::_internal::model::relation::PrivilegeMatrix>,
+    pub sequences: HashMap<ObjectId, crate::_internal::model::relation::PrivilegeMatrix>,
+}
+
+#[cfg_attr(test, derive(PartialEq))]
+#[derive(Debug, Clone)]
+pub(crate) struct RoleContextSnapshot {
+    pub current_role: String,
+    pub current_role_known: bool,
+    pub persistent_current_role: String,
+    pub persistent_current_role_known: bool,
+    pub session_role: String,
+    pub session_role_known: bool,
+    pub persistent_session_role: String,
+    pub persistent_session_role_known: bool,
+    pub authenticated_role: String,
+    pub authenticated_role_known: bool,
+}
+
 /// One reversible edit, replayed in reverse to undo a statement, savepoint, or
 /// transaction.
-#[allow(clippy::large_enum_variant)] // Undo entries stay allocation-free in the hot state path.
 #[cfg_attr(test, derive(PartialEq))]
 #[derive(Debug, Clone)]
 pub(crate) enum StateChange {
     SchemaSnapshot {
         name: String,
-        previous: Option<SchemaOverlay>,
+        previous: Option<Box<SchemaOverlay>>,
     },
     NamespaceSnapshot(Box<NamespaceSnapshot>),
     RelationSnapshot {
@@ -90,13 +125,20 @@ pub(crate) enum StateChange {
         new_id: ObjectId,
         previous_new: Box<Option<RelationOverlay>>,
     },
+    /// Provenance marker for an explicit column rename so transaction column
+    /// tracking never guesses renames from positional snapshot diffs.
+    ColumnRename {
+        table_id: ObjectId,
+        old_name: String,
+        new_name: String,
+    },
     TypeSnapshot {
         id: ObjectId,
-        previous: Option<TypeOverlay>,
+        previous: Option<Box<TypeOverlay>>,
     },
     SequenceSnapshot {
         id: ObjectId,
-        previous: Option<SequenceOverlay>,
+        previous: Option<Box<SequenceOverlay>>,
     },
     SequenceRename {
         old_id: ObjectId,
@@ -105,7 +147,7 @@ pub(crate) enum StateChange {
     },
     ExtensionSnapshot {
         name: String,
-        previous: Option<crate::_internal::model::extension::ExtensionOverlay>,
+        previous: Option<Box<crate::_internal::model::extension::ExtensionOverlay>>,
     },
     SearchPathSnapshot {
         previous: Vec<SearchPathEntry>,
@@ -116,12 +158,7 @@ pub(crate) enum StateChange {
         previous: bool,
         previous_search_path: Vec<SearchPathEntry>,
     },
-    TimeoutSettingsSnapshot {
-        lock_timeout: crate::_internal::analysis::settings::ScopedSetting<Option<u64>>,
-        statement_timeout: crate::_internal::analysis::settings::ScopedSetting<Option<u64>>,
-        check_function_bodies: crate::_internal::analysis::settings::ScopedSetting<bool>,
-        timezone_is_utc: crate::_internal::analysis::settings::ScopedSetting<bool>,
-    },
+    TimeoutSettingsSnapshot(Box<TimeoutSettingsSnapshot>),
     GenerationCounterSnapshot {
         previous: u64,
     },
@@ -191,12 +228,7 @@ pub(crate) enum StateChange {
     DefaultAclsSnapshot {
         previous: Vec<crate::_internal::db::cache::DefaultAclCache>,
     },
-    NonTablePrivilegesSnapshot {
-        schemas: HashMap<String, crate::_internal::model::relation::PrivilegeMatrix>,
-        functions: HashMap<ObjectId, crate::_internal::model::relation::PrivilegeMatrix>,
-        types: HashMap<ObjectId, crate::_internal::model::relation::PrivilegeMatrix>,
-        sequences: HashMap<ObjectId, crate::_internal::model::relation::PrivilegeMatrix>,
-    },
+    NonTablePrivilegesSnapshot(Box<NonTablePrivilegesSnapshot>),
     TxAddedEnumValuesSnapshot {
         previous: HashMap<ObjectId, HashSet<String>>,
     },
@@ -214,7 +246,7 @@ pub(crate) enum StateChange {
     },
     FunctionSnapshot {
         id: ObjectId,
-        previous: Option<crate::_internal::model::function::FunctionOverlay>,
+        previous: Option<Box<crate::_internal::model::function::FunctionOverlay>>,
     },
     PublicationRelColumnsSnapshot {
         previous:
@@ -222,16 +254,16 @@ pub(crate) enum StateChange {
     },
     PublicationSnapshot {
         id: ObjectId,
-        previous: Option<crate::_internal::model::replication::PublicationOverlay>,
+        previous: Option<Box<crate::_internal::model::replication::PublicationOverlay>>,
     },
     SubscriptionSnapshot {
         id: ObjectId,
-        previous: Option<crate::_internal::model::replication::SubscriptionOverlay>,
+        previous: Option<Box<crate::_internal::model::replication::SubscriptionOverlay>>,
         previous_baseline_name: Option<String>,
     },
     RoleSnapshot {
         id: ObjectId,
-        previous: Option<crate::_internal::model::role::RoleOverlay>,
+        previous: Option<Box<crate::_internal::model::role::RoleOverlay>>,
     },
     RoleMembershipGrantorsSnapshot {
         previous: Vec<crate::_internal::model::role::RoleMembershipGrantor>,
@@ -239,12 +271,12 @@ pub(crate) enum StateChange {
     },
     TriggerSnapshot {
         id: ObjectId,
-        previous: Option<crate::_internal::model::trigger::TriggerOverlay>,
+        previous: Option<Box<crate::_internal::model::trigger::TriggerOverlay>>,
     },
     ConstraintSnapshot {
         table_id: ObjectId,
         name: String,
-        previous: Option<crate::_internal::model::constraint::ConstraintState>,
+        previous: Option<Box<crate::_internal::model::constraint::ConstraintState>>,
     },
     BaselineForeignKeysSnapshot {
         previous: HashSet<(ObjectId, String)>,
@@ -259,18 +291,7 @@ pub(crate) enum StateChange {
         old_present: bool,
         new_present: bool,
     },
-    RoleContextSnapshot {
-        current_role: String,
-        current_role_known: bool,
-        persistent_current_role: String,
-        persistent_current_role_known: bool,
-        session_role: String,
-        session_role_known: bool,
-        persistent_session_role: String,
-        persistent_session_role_known: bool,
-        authenticated_role: String,
-        authenticated_role_known: bool,
-    },
+    RoleContextSnapshot(Box<RoleContextSnapshot>),
     ConfidenceSnapshot {
         previous: crate::_internal::analysis::state::Confidence,
     },
@@ -295,6 +316,16 @@ pub(crate) enum StateChange {
     ScriptActivityTruncate {
         locked_len: usize,
         dml_len: usize,
+    },
+    TableRewriteStatement {
+        id: ObjectId,
+    },
+    TransactionRlsEnabled {
+        id: ObjectId,
+        forced: bool,
+    },
+    TransactionPermissivePolicy {
+        table: ObjectId,
     },
 }
 
@@ -329,5 +360,19 @@ impl TransactionFrame {
 
     pub(crate) fn is_named_savepoint(&self, name: &str) -> bool {
         matches!(&self.kind, TransactionFrameKind::Savepoint(candidate) if candidate == name)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn state_change_undo_entry_stays_compact() {
+        let size = std::mem::size_of::<StateChange>();
+        assert!(
+            size <= 128,
+            "StateChange undo entry grew to {size} bytes; box large infrequent variants"
+        );
     }
 }

@@ -173,6 +173,7 @@ fn create_table_preserves_table_check_and_exclusion_constraint_names() {
                 constraint_name: Some(exclude),
                 columns: exclude_columns,
                 columns_complete: exclude_complete,
+                ..
             },
         ] if check == "reservations_id_check"
             && hint == "id"
@@ -447,6 +448,7 @@ fn test_alter_table_exclusion_constraint() {
             constraint_name,
             columns,
             columns_complete,
+            ..
         }]
             if constraint_name.as_deref() == Some("no_overlap")
                 && columns == &["period".to_string()]
@@ -1118,7 +1120,7 @@ fn squawk_264_alter_constraint_and_using_wrappers_preserve_facts() {
                 actions.as_slice(),
                 [AlterTableActionFact::AlterConstraint {
                     name: Some(name),
-                    deferrable: true,
+                    deferrable: Some(true),
                     ..
                 }] if name == "events_parent_fk"
             )
@@ -1130,7 +1132,7 @@ fn squawk_264_alter_constraint_and_using_wrappers_preserve_facts() {
                 actions.as_slice(),
                 [AlterTableActionFact::AlterConstraint {
                     name: Some(name),
-                    deferrable: false,
+                    deferrable: Some(false),
                     ..
                 }] if name == "events_parent_fk"
             )

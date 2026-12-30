@@ -699,33 +699,38 @@ impl AnalysisState {
                 restart.unwrap_or(merged.start_value),
             )
         });
-        if restart_runtime.is_none() {
-            if let Some(conflict) = sequence_runtime_bounds_conflict(&current, &merged) {
-                return conflict;
-            }
-            if sequence_bounds_narrowed(&current.parameters, &merged) && !current.runtime_exact {
-                // A synchronized runtime may have advanced past the new bound
-                // before this migration ran. The statement still applies, but
-                // its success cannot be asserted exactly.
-                self.taint(EvidenceCode::BaselineStale, EvidenceScope::Chain);
-            }
+        if restart_runtime.is_none()
+            && let Some(conflict) = sequence_runtime_bounds_conflict(&current, &merged)
+        {
+            return conflict;
         }
+        let bounds_narrowed_stale = restart_runtime.is_none()
+            && sequence_bounds_narrowed(&current.parameters, &merged)
+            && !current.runtime_exact;
+        let params_changed = merged != current.parameters || restart_runtime.is_some();
 
-        if merged != current.parameters || restart_runtime.is_some() {
-            self.snapshot_sequence(&alter.id);
-            if let Some(SequenceOverlay::Present(sequence)) =
-                self.local.sequences.get_mut(&alter.id)
-            {
-                sequence.parameters = merged;
-                if let Some(runtime) = restart_runtime {
-                    sequence.runtime = runtime;
-                    sequence.runtime_exact = true;
+        // Validate action clauses before mutating sequence parameters or tainting
+        // so conflicts cannot leave partial state behind.
+        if let Some(owned_by) = owned_by {
+            let res = self.apply_alter_sequence_owned_by(alter, &current, owned_by);
+            if matches!(res, MutationResult::Applied | MutationResult::NoOp) {
+                if bounds_narrowed_stale {
+                    self.taint(EvidenceCode::BaselineStale, EvidenceScope::Chain);
+                }
+                if params_changed {
+                    self.snapshot_sequence(&alter.id);
+                    if let Some(SequenceOverlay::Present(sequence)) =
+                        self.local.sequences.get_mut(&alter.id)
+                    {
+                        sequence.parameters = merged;
+                        if let Some(runtime) = restart_runtime {
+                            sequence.runtime = runtime;
+                            sequence.runtime_exact = true;
+                        }
+                    }
                 }
             }
-        }
-
-        if let Some(owned_by) = owned_by {
-            return self.apply_alter_sequence_owned_by(alter, &current, owned_by);
+            return res;
         }
         match &alter.action {
             Some(AlterSequenceActionMutation::OwnerTo(owner)) => {
@@ -743,23 +748,17 @@ impl AnalysisState {
                         owner_name
                     ));
                 }
-                if known && !self.local.roles_known {
-                    self.taint(
-                        EvidenceCode::CatalogCoverageIncomplete,
-                        EvidenceScope::Chain,
-                    );
-                }
                 if let Some((table_id, _)) = &current.owned_by {
                     if let Err(result) = self.ensure_relation_target(
                         table_id,
                         |kind| {
                             matches!(
-                    kind,
-                    crate::_internal::model::relation::RelationKind::Table
-                        | crate::_internal::model::relation::RelationKind::View
-                        | crate::_internal::model::relation::RelationKind::MaterializedView
-                        | crate::_internal::model::relation::RelationKind::ForeignTable
-                )
+                                kind,
+                                crate::_internal::model::relation::RelationKind::Table
+                                    | crate::_internal::model::relation::RelationKind::View
+                                    | crate::_internal::model::relation::RelationKind::MaterializedView
+                                    | crate::_internal::model::relation::RelationKind::ForeignTable
+                            )
                         },
                         format!("relation '{}' does not exist", table_id),
                         format!("sequence owner '{}' is not a table", table_id),
@@ -776,10 +775,26 @@ impl AnalysisState {
                         );
                     }
                 }
+                if known && !self.local.roles_known {
+                    self.taint(
+                        EvidenceCode::CatalogCoverageIncomplete,
+                        EvidenceScope::Chain,
+                    );
+                }
+                if bounds_narrowed_stale {
+                    self.taint(EvidenceCode::BaselineStale, EvidenceScope::Chain);
+                }
                 self.snapshot_sequence(&alter.id);
                 if let Some(SequenceOverlay::Present(sequence)) =
                     self.local.sequences.get_mut(&alter.id)
                 {
+                    if params_changed {
+                        sequence.parameters = merged;
+                        if let Some(runtime) = restart_runtime {
+                            sequence.runtime = runtime;
+                            sequence.runtime_exact = true;
+                        }
+                    }
                     sequence.owner = ObjectId::new("", owner_name);
                 }
                 MutationResult::Applied
@@ -807,6 +822,9 @@ impl AnalysisState {
                         "sequence must be in the same schema as its owning table".to_string(),
                     );
                 }
+                if bounds_narrowed_stale {
+                    self.taint(EvidenceCode::BaselineStale, EvidenceScope::Chain);
+                }
                 self.snapshot_graph_full();
                 self.snapshot_sequence_rename(&alter.id, new_id);
                 self.snapshot_baseline_set_rename(BaselineSet::Sequences, &alter.id, new_id);
@@ -814,6 +832,13 @@ impl AnalysisState {
                     Some(SequenceOverlay::Present(sequence)) => sequence.clone(),
                     _ => unreachable!("sequence presence checked above"),
                 };
+                if params_changed {
+                    moved.parameters = merged;
+                    if let Some(runtime) = restart_runtime {
+                        moved.runtime = runtime;
+                        moved.runtime_exact = true;
+                    }
+                }
                 moved.id = new_id.clone();
                 self.local.sequences.remove(&alter.id);
                 self.local
@@ -832,7 +857,24 @@ impl AnalysisState {
                 }
                 MutationResult::Applied
             }
-            None => MutationResult::Applied,
+            None => {
+                if bounds_narrowed_stale {
+                    self.taint(EvidenceCode::BaselineStale, EvidenceScope::Chain);
+                }
+                if params_changed {
+                    self.snapshot_sequence(&alter.id);
+                    if let Some(SequenceOverlay::Present(sequence)) =
+                        self.local.sequences.get_mut(&alter.id)
+                    {
+                        sequence.parameters = merged;
+                        if let Some(runtime) = restart_runtime {
+                            sequence.runtime = runtime;
+                            sequence.runtime_exact = true;
+                        }
+                    }
+                }
+                MutationResult::Applied
+            }
         }
     }
 

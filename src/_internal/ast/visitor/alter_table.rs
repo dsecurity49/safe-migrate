@@ -95,14 +95,39 @@ impl AstVisitor {
                 continue;
             }
             if let Some(ac) = AlterConstraint::cast(action.syntax().clone()) {
-                let deferrable = ac.constraint_options().any(|option| {
-                    matches!(option, ast::ConstraintOption::DeferrableConstraintOption(_))
-                });
-                let enforced = ac.constraint_options().find_map(|option| match option {
-                    ast::ConstraintOption::Enforced(_) => Some(true),
-                    ast::ConstraintOption::NotEnforced(_) => Some(false),
-                    _ => None,
-                });
+                let mut deferrable = None;
+                let mut initially_deferred = None;
+                let mut enforced = None;
+                let mut inherit = None;
+                for option in ac.constraint_options() {
+                    match option {
+                        ast::ConstraintOption::DeferrableConstraintOption(_) => {
+                            deferrable = Some(true);
+                        }
+                        ast::ConstraintOption::NotDeferrableConstraintOption(_) => {
+                            deferrable = Some(false);
+                        }
+                        ast::ConstraintOption::InitiallyDeferredConstraintOption(_) => {
+                            initially_deferred = Some(true);
+                        }
+                        ast::ConstraintOption::InitiallyImmediateConstraintOption(_) => {
+                            initially_deferred = Some(false);
+                        }
+                        ast::ConstraintOption::Enforced(_) => {
+                            enforced = Some(true);
+                        }
+                        ast::ConstraintOption::NotEnforced(_) => {
+                            enforced = Some(false);
+                        }
+                        ast::ConstraintOption::Inherit(_) => {
+                            inherit = Some(true);
+                        }
+                        ast::ConstraintOption::NoInherit(_) => {
+                            inherit = Some(false);
+                        }
+                        _ => {}
+                    }
+                }
                 let name = ac
                     .constraint_name_ref()
                     .and_then(|name| name.path_ref())
@@ -111,7 +136,9 @@ impl AstVisitor {
                 actions.push(AlterTableActionFact::AlterConstraint {
                     name,
                     deferrable,
+                    initially_deferred,
                     enforced,
+                    inherit,
                 });
                 continue;
             }
@@ -263,6 +290,31 @@ impl AstVisitor {
                                                 if matches!(ou.ref_action(), Some(ast::RefAction::Cascade(_)))
                                         )
                                     });
+                                    let has_explicit_on_delete =
+                                        rc.referential_actions().any(|a| {
+                                            matches!(a, ast::ReferentialAction::OnDeleteAction(_))
+                                        });
+                                    let on_delete_restrict = rc.referential_actions().any(|a| {
+                                        matches!(
+                                            a,
+                                            ast::ReferentialAction::OnDeleteAction(od)
+                                                if matches!(od.ref_action(), Some(ast::RefAction::Restrict(_)))
+                                        )
+                                    });
+                                    let on_update_restrict = rc.referential_actions().any(|a| {
+                                        matches!(
+                                            a,
+                                            ast::ReferentialAction::OnUpdateAction(ou)
+                                                if matches!(ou.ref_action(), Some(ast::RefAction::Restrict(_)))
+                                        )
+                                    });
+                                    let is_deferrable = rc.constraint_options().any(|option| {
+                                        matches!(
+                                            option,
+                                            ast::ConstraintOption::DeferrableConstraintOption(_)
+                                                | ast::ConstraintOption::InitiallyDeferredConstraintOption(_)
+                                        )
+                                    });
                                     inline_constraints.push(AlterTableActionFact::AddForeignKey {
                                         constraint_name,
                                         references,
@@ -273,6 +325,10 @@ impl AstVisitor {
                                         has_enforced_clause,
                                         on_delete_cascade,
                                         on_update_cascade,
+                                        has_explicit_on_delete,
+                                        on_delete_restrict,
+                                        on_update_restrict,
+                                        is_deferrable,
                                         unsupported_period_action: None,
                                     });
                                 }
@@ -311,14 +367,15 @@ impl AstVisitor {
                                         continue;
                                     };
                                     let definition = expr_node.syntax().text().to_string();
+                                    let expr =
+                                        crate::_internal::analysis::expr_visitor::ExprVisitor::convert(expr_node);
                                     let (columns, columns_complete) =
-                                        Self::expr_columns_with_completeness(
-                                            crate::_internal::analysis::expr_visitor::ExprVisitor::convert(expr_node),
-                                        );
+                                        Self::expr_columns_with_completeness(expr.clone());
                                     inline_constraints.push(
                                         AlterTableActionFact::AddCheckConstraint {
                                             constraint_name,
                                             definition,
+                                            expr: Some(expr),
                                             columns,
                                             columns_complete,
                                             not_valid,
@@ -533,7 +590,7 @@ impl AstVisitor {
                                 cnr.syntax()
                                     .descendants_with_tokens()
                                     .filter_map(|e| e.into_token())
-                                    .find(|t| t.kind() != SyntaxKind::WHITESPACE)
+                                    .find(|t| !t.kind().is_trivia())
                                     .map(|t| Self::resolve_identifier_token(t.text()))
                             })
                         });
@@ -703,17 +760,10 @@ impl AstVisitor {
                     }
                 }
                 AlterTableAction::OfType(of_type) => {
-                    let type_name = of_type.ty().and_then(|ty| match ty {
-                        ast::Type::PathType(path_type)
-                            if path_type.arg_list().is_none()
-                                && path_type.setof_token().is_none() =>
-                        {
-                            path_type
-                                .path_ref()
-                                .and_then(|path| Self::path_ref_to_qualified_name(&path))
-                        }
-                        _ => None,
-                    });
+                    let type_name = of_type
+                        .type_name_ref()
+                        .and_then(|name| name.path_ref())
+                        .and_then(|path| Self::path_ref_to_qualified_name(&path));
                     if let Some(type_name) = type_name {
                         actions.push(AlterTableActionFact::OfType { type_name });
                     } else {
@@ -1055,31 +1105,67 @@ impl AstVisitor {
                 Some(AlterTableActionFact::SetIdentityGeneration {
                     column: col_name,
                     generation: Some(generation),
+                    sequence_options: Vec::new(),
                 })
             }
             AlterColumnOption::SetGeneratedOptions(opts) => {
                 let mut generation = None;
+                let mut sequence_options = Vec::new();
                 for item in opts.set_generated_options() {
-                    if let ast::SetGeneratedOption::SetGenerated(set_generated) = item {
-                        generation = Some(match set_generated.generated_when()? {
-                            ast::GeneratedWhen::GeneratedAlways(_) => {
-                                crate::_internal::analysis::facts::ColumnGeneration::IdentityAlways
-                            }
-                            ast::GeneratedWhen::GeneratedByDefault(_) => {
-                                crate::_internal::analysis::facts::ColumnGeneration::IdentityByDefault
-                            }
-                        });
+                    match item {
+                        ast::SetGeneratedOption::SetGenerated(set_generated) => {
+                            generation = Some(match set_generated.generated_when()? {
+                                ast::GeneratedWhen::GeneratedAlways(_) => {
+                                    crate::_internal::analysis::facts::ColumnGeneration::IdentityAlways
+                                }
+                                ast::GeneratedWhen::GeneratedByDefault(_) => {
+                                    crate::_internal::analysis::facts::ColumnGeneration::IdentityByDefault
+                                }
+                            });
+                        }
+                        ast::SetGeneratedOption::Restart(restart) => {
+                            let val = match restart.expr() {
+                                Some(expr) => Some(Self::resolve_i64_expr(&expr)?),
+                                None => None,
+                            };
+                            sequence_options.push(
+                                crate::_internal::analysis::facts::SequenceOptionFact::Restart(val),
+                            );
+                        }
+                        ast::SetGeneratedOption::SetSequenceOption(seq_opt) => {
+                            let opt =
+                                Self::extract_alter_sequence_option(seq_opt.sequence_option()?)?;
+                            sequence_options.push(opt);
+                        }
                     }
                 }
                 Some(AlterTableActionFact::SetIdentityGeneration {
                     column: col_name,
                     generation,
+                    sequence_options,
                 })
             }
-            AlterColumnOption::Restart(_) | AlterColumnOption::SetSequenceOption(_) => {
+            AlterColumnOption::Restart(restart) => {
+                let val = match restart.expr() {
+                    Some(expr) => Some(Self::resolve_i64_expr(&expr)?),
+                    None => None,
+                };
                 Some(AlterTableActionFact::SetIdentityGeneration {
                     column: col_name,
                     generation: None,
+                    sequence_options: vec![
+                        crate::_internal::analysis::facts::SequenceOptionFact::Restart(val),
+                    ],
+                })
+            }
+            AlterColumnOption::SetSequenceOption(seq_opt) => {
+                let opt = seq_opt
+                    .sequence_option()
+                    .and_then(Self::extract_alter_sequence_option)?;
+                Some(AlterTableActionFact::SetIdentityGeneration {
+                    column: col_name,
+                    generation: None,
+                    sequence_options: vec![opt],
                 })
             }
             AlterColumnOption::SetExpression(se) => Some(AlterTableActionFact::SetExpression {
@@ -1220,6 +1306,30 @@ impl AstVisitor {
                             if matches!(ou.ref_action(), Some(ast::RefAction::Cascade(_)))
                     )
                 });
+                let has_explicit_on_delete = fkc
+                    .referential_actions()
+                    .any(|a| matches!(a, ast::ReferentialAction::OnDeleteAction(_)));
+                let on_delete_restrict = fkc.referential_actions().any(|a| {
+                    matches!(
+                        a,
+                        ast::ReferentialAction::OnDeleteAction(od)
+                            if matches!(od.ref_action(), Some(ast::RefAction::Restrict(_)))
+                    )
+                });
+                let on_update_restrict = fkc.referential_actions().any(|a| {
+                    matches!(
+                        a,
+                        ast::ReferentialAction::OnUpdateAction(ou)
+                            if matches!(ou.ref_action(), Some(ast::RefAction::Restrict(_)))
+                    )
+                });
+                let is_deferrable = fkc.constraint_options().any(|option| {
+                    matches!(
+                        option,
+                        ast::ConstraintOption::DeferrableConstraintOption(_)
+                            | ast::ConstraintOption::InitiallyDeferredConstraintOption(_)
+                    )
+                });
                 let unsupported_period_action = Self::foreign_key_unsupported_period_action(&fkc);
                 Some(AlterTableActionFact::AddForeignKey {
                     constraint_name,
@@ -1231,6 +1341,10 @@ impl AstVisitor {
                     has_enforced_clause,
                     on_delete_cascade,
                     on_update_cascade,
+                    has_explicit_on_delete,
+                    on_delete_restrict,
+                    on_update_restrict,
+                    is_deferrable,
                     unsupported_period_action,
                 })
             }
@@ -1271,14 +1385,17 @@ impl AstVisitor {
                             .and_then(|cn| cn.ident_token())
                             .map(|t| Self::resolve_identifier_token(t.text()))
                     });
-                let (columns, columns_complete) = cc
+                let expr = cc
                     .expr()
-                    .map(crate::_internal::analysis::expr_visitor::ExprVisitor::convert)
+                    .map(crate::_internal::analysis::expr_visitor::ExprVisitor::convert);
+                let (columns, columns_complete) = expr
+                    .clone()
                     .map(Self::expr_columns_with_completeness)
                     .unwrap_or((Vec::new(), false));
                 Some(AlterTableActionFact::AddCheckConstraint {
                     constraint_name,
                     definition: cc.expr()?.syntax().text().to_string(),
+                    expr,
                     columns,
                     columns_complete,
                     not_valid,
@@ -1397,7 +1514,7 @@ impl AstVisitor {
                     .and_then(|name| name.ident_token())
                     .map(|token| Self::resolve_identifier_token(token.text()));
                 let mut columns_complete = true;
-                let columns = exclusion
+                let columns: Vec<String> = exclusion
                     .constraint_exclusion_list()
                     .map(|list| {
                         list.constraint_exclusions()
@@ -1412,10 +1529,44 @@ impl AstVisitor {
                         columns_complete = false;
                         Vec::new()
                     });
+                let mut referenced_columns = Vec::new();
+                if let Some(where_clause) = exclusion.where_condition_clause() {
+                    if let Some(expr) = where_clause.expr() {
+                        let (where_cols, complete) = Self::expr_columns_with_completeness(
+                            crate::_internal::analysis::expr_visitor::ExprVisitor::convert(expr),
+                        );
+                        columns_complete &= complete;
+                        for col in where_cols {
+                            if !columns.contains(&col) && !referenced_columns.contains(&col) {
+                                referenced_columns.push(col);
+                            }
+                        }
+                    } else {
+                        columns_complete = false;
+                    }
+                }
+                if let Some(inc) = exclusion.constraint_include_clause() {
+                    for col_name in Self::extract_column_ref_list(inc.column_ref_list()) {
+                        if !columns.contains(&col_name) && !referenced_columns.contains(&col_name) {
+                            referenced_columns.push(col_name);
+                        }
+                    }
+                }
+                let using_method = exclusion
+                    .constraint_index_method()
+                    .and_then(|um| um.access_method_ref())
+                    .and_then(|nr| nr.ident_token())
+                    .map(|t| Self::resolve_identifier_token(t.text()));
+                let not_enforced = exclusion
+                    .constraint_options()
+                    .any(|option| matches!(option, ast::ConstraintOption::NotEnforced(_)));
                 Some(AlterTableActionFact::AddExcludeConstraint {
                     constraint_name,
+                    using_method,
                     columns,
+                    referenced_columns,
                     columns_complete,
+                    not_enforced,
                 })
             }
             _ => None,

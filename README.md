@@ -13,7 +13,7 @@
 safe-migrate catches dangerous PostgreSQL migrations before they reach production.
 It parses your `.sql` files, simulates schema changes step by step without running your SQL, and reports what will lock, break, or fail against a read-only **schema cache** (`.safe-migrate.cache`) of your real table sizes, indexes, views, triggers, and replication state. You can also preview it in 10 seconds with `--no-cache` (conservative SQL-only checks, no database required).
 
-Supports **PostgreSQL 14–18**.
+Supports **PostgreSQL 14–19**.
 
 ```text
  [HALT] Require concurrent index (require-concurrent-index)
@@ -65,7 +65,7 @@ safe-migrate lint-chain --no-cache --dir migrations/
 
 `--no-cache` runs with **conservative assumptions** and catches syntactic and intra-migration hazards right away, while skipping checks that need real database metadata (table sizes, existing indexes, views/triggers, and replication).
 
-`lint-chain --dir` auto-detects **Prisma**, **Diesel**, **Drizzle**, **Supabase**, **Flyway**, and flat SQL directories (excluding rollback files such as `down.sql` and `U*__*.sql`). Pass `--framework <name>` to match your runner's implicit transaction behavior.
+`lint-chain --dir` auto-detects **Prisma**, **Diesel**, **Drizzle**, **Supabase**, **Flyway**, **golang-migrate**, and flat SQL directories (excluding rollback files such as `down.sql`, `*.down.sql`, and `U*__*.sql`). Pass `--framework <name>` to match your runner's implicit transaction behavior.
 
 ### Step 2: Sync your schema cache (recommended)
 
@@ -108,7 +108,7 @@ safe-migrate lint --cache examples/demo/.safe-migrate.cache --config examples/de
 - **Logical replication & CDC**: missing or downgraded `REPLICA IDENTITY`, breaking DDL on published tables, and unsafe publication or subscription changes.
 - **Schema correctness & security**: destructive drops, broken views/triggers/functions, migration ordering conflicts, transaction-incompatible DDL, and unsafe grants or RLS policies.
 
-Run `safe-migrate rules` to browse all 47 built-in rules and their defaults.
+Run `safe-migrate rules` to browse all 81 built-in rules (62 default-on, 19 opt-in) and their defaults.
 
 ## GitHub Actions
 
@@ -139,7 +139,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with: { persist-credentials: false }
-      - uses: dsecurity49/safe-migrate@v0.17.1 # check GitHub Releases for the latest tag
+      - uses: dsecurity49/safe-migrate@v0.18.0 # check GitHub Releases for the latest tag
         with:
           path: migrations
           no-cache: 'true'

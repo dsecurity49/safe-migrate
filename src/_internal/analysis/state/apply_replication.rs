@@ -58,6 +58,19 @@ impl AnalysisState {
             }
         }
         let scope = self.normalize_publication_scope(&p.scope);
+        if p.all_sequences && self.pg_version().num().is_some_and(|v| v < 190_000) {
+            return MutationResult::conflict(
+                "publication FOR ALL SEQUENCES requires PostgreSQL 19 or later".to_string(),
+            );
+        }
+        if let crate::_internal::analysis::facts::PublicationScope::AllTables { except } = &scope
+            && !except.is_empty()
+            && self.pg_version().num().is_some_and(|v| v < 190_000)
+        {
+            return MutationResult::conflict(
+                "publication FOR ALL TABLES EXCEPT requires PostgreSQL 19 or later".to_string(),
+            );
+        }
         if let Some(version) = self.pg_version().num()
             && version < 150_000
             && let crate::_internal::analysis::facts::PublicationScope::Explicit(objects) = &scope
@@ -83,6 +96,9 @@ impl AnalysisState {
         if let Err(reason) = self.validate_publication_scope(&scope) {
             return MutationResult::conflict(reason);
         }
+        if let Err(conflict) = self.validate_publication_params(&p.params) {
+            return conflict;
+        }
         self.taint_inheritance_sensitive_publication_scope(&scope);
         self.snapshot_publication(&p.name);
         self.snapshot_generation_counter();
@@ -93,9 +109,6 @@ impl AnalysisState {
             .local
             .current_role_known
             .then(|| self.local.current_role.clone());
-        if let Err(conflict) = self.validate_publication_params(&p.params) {
-            return conflict;
-        }
         self.local.publications.insert(
             p.name.clone(),
             crate::_internal::model::replication::PublicationOverlay::Present(
@@ -105,6 +118,7 @@ impl AnalysisState {
                     scope: scope.clone(),
                     params: self.effective_publication_params(&p.params),
                     generation,
+                    all_sequences: p.all_sequences,
                 },
             ),
         );
@@ -317,10 +331,6 @@ impl AnalysisState {
         {
             return MutationResult::conflict(format!("role '{}' does not exist", owner));
         }
-        self.snapshot_publication(&p.name);
-        self.snapshot_generation_counter();
-        self.local.generation_counter += 1;
-        let new_gen = self.local.generation_counter;
         use crate::_internal::analysis::facts::AlterPublicationActionFact;
 
         let current_scope = match self.local.publications.get(&p.name) {
@@ -393,6 +403,33 @@ impl AnalysisState {
                 }
                 replacement_scope =
                     Some(crate::_internal::analysis::facts::PublicationScope::Explicit(objects));
+            }
+            AlterPublicationActionFact::SetAll {
+                all_tables,
+                except,
+                all_sequences,
+            } => {
+                if (*all_sequences || !except.is_empty())
+                    && self.pg_version().num().is_some_and(|v| v < 190_000)
+                {
+                    return MutationResult::conflict(
+                        "ALTER PUBLICATION SET ALL SEQUENCES / EXCEPT requires PostgreSQL 19 or later".to_string(),
+                    );
+                }
+                if *all_tables {
+                    is_set_objects = true;
+                    replacement_scope = Some(
+                        crate::_internal::analysis::facts::PublicationScope::AllTables {
+                            except: except.clone(),
+                        },
+                    );
+                }
+                self.snapshot_publication(&p.name);
+                if let Some(PublicationOverlay::Present(existing)) =
+                    self.local.publications.get_mut(&p.name)
+                {
+                    existing.all_sequences = *all_sequences;
+                }
             }
             AlterPublicationActionFact::SetObjects(scope) => {
                 if matches!(
@@ -479,6 +516,7 @@ impl AnalysisState {
                     explicit.push(option.clone());
                 }
                 let effective = self.effective_publication_params(&explicit);
+                self.snapshot_publication(&p.name);
                 if let Some(crate::_internal::model::replication::PublicationOverlay::Present(
                     publication,
                 )) = self.local.publications.get_mut(&p.name)
@@ -487,6 +525,7 @@ impl AnalysisState {
                 }
             }
             AlterPublicationActionFact::OwnerChange(role) => {
+                self.snapshot_publication(&p.name);
                 if let Some((owner, known)) = self.role_fact_identity(role) {
                     if known {
                         if !self.local.roles_known {
@@ -531,6 +570,10 @@ impl AnalysisState {
             }
         }
 
+        self.snapshot_publication(&p.name);
+        self.snapshot_generation_counter();
+        self.local.generation_counter += 1;
+        let new_gen = self.local.generation_counter;
         if let Some(scope) = replacement_scope {
             let scope = self.normalize_publication_scope(&scope);
             if let Some(crate::_internal::model::replication::PublicationOverlay::Present(
@@ -666,6 +709,22 @@ impl AnalysisState {
             }
         }
 
+        if matches!(
+            &s.connection,
+            crate::_internal::analysis::facts::ConnectionTarget::Server(_)
+        ) && self.pg_version().num().is_some_and(|v| v < 190_000)
+        {
+            return MutationResult::conflict(
+                "CREATE SUBSCRIPTION ... SERVER requires PostgreSQL 19 or later".to_string(),
+            );
+        }
+        if let crate::_internal::analysis::facts::ConnectionTarget::Server(Some(server_name)) =
+            &s.connection
+            && self.local.foreign_servers_authoritative
+            && !self.local.foreign_servers.contains_key(server_name)
+        {
+            return MutationResult::conflict(format!("server \"{server_name}\" does not exist"));
+        }
         let params = s.params.as_deref();
         if let Err(result) = self.validate_subscription_options(params) {
             return result;
@@ -700,14 +759,6 @@ impl AnalysisState {
         if !self.local.transactions.is_empty() && connects_to_publisher && creates_slot {
             return MutationResult::Conflict(ConflictKind::ConcurrentInTransaction);
         }
-        self.snapshot_subscription(&name);
-        self.snapshot_generation_counter();
-        self.local.generation_counter += 1;
-        let generation = self.local.generation_counter;
-
-        if connects_to_publisher {
-            self.taint(EvidenceCode::UnmodeledState, EvidenceScope::Chain);
-        }
         let mut unique_publications = HashSet::new();
         if !s
             .publications
@@ -718,6 +769,14 @@ impl AnalysisState {
                 "subscription '{}' lists the same publication more than once",
                 name
             ));
+        }
+        self.snapshot_subscription(&name);
+        self.snapshot_generation_counter();
+        self.local.generation_counter += 1;
+        let generation = self.local.generation_counter;
+
+        if connects_to_publisher {
+            self.taint(EvidenceCode::UnmodeledState, EvidenceScope::Chain);
         }
 
         let owner = self
@@ -902,13 +961,39 @@ impl AnalysisState {
             }
             _ => {}
         }
+        use crate::_internal::analysis::facts::{
+            AlterSubscriptionActionFact, SubscriptionPublicationMode,
+        };
+        match &s.action {
+            AlterSubscriptionActionFact::SetServer(server) => {
+                if self.pg_version().num().is_some_and(|v| v < 190_000) {
+                    return MutationResult::conflict(
+                        "ALTER SUBSCRIPTION ... SERVER requires PostgreSQL 19 or later".to_string(),
+                    );
+                }
+                if let Some(server_name) = server
+                    && self.local.foreign_servers_authoritative
+                    && !self.local.foreign_servers.contains_key(server_name)
+                {
+                    return MutationResult::conflict(format!(
+                        "server \"{server_name}\" does not exist"
+                    ));
+                }
+            }
+            AlterSubscriptionActionFact::RefreshSequences
+                if self.pg_version().num().is_some_and(|v| v < 190_000) =>
+            {
+                return MutationResult::conflict(
+                    "ALTER SUBSCRIPTION ... REFRESH SEQUENCES requires PostgreSQL 19 or later"
+                        .to_string(),
+                );
+            }
+            _ => {}
+        }
         self.snapshot_subscription(&s.name);
         self.snapshot_generation_counter();
         self.local.generation_counter += 1;
         let new_gen = self.local.generation_counter;
-        use crate::_internal::analysis::facts::{
-            AlterSubscriptionActionFact, SubscriptionPublicationMode,
-        };
         let mut rename_to = None;
         match &s.action {
             AlterSubscriptionActionFact::SetConnection(connection) => {
@@ -961,6 +1046,15 @@ impl AnalysisState {
                 }
             }
             AlterSubscriptionActionFact::RefreshPublication(_) => {
+                self.taint(EvidenceCode::UnmodeledState, EvidenceScope::Chain);
+            }
+            AlterSubscriptionActionFact::RefreshSequences => {
+                if self.pg_version().num().is_some_and(|v| v < 190_000) {
+                    return MutationResult::conflict(
+                        "ALTER SUBSCRIPTION ... REFRESH SEQUENCES requires PostgreSQL 19 or later"
+                            .to_string(),
+                    );
+                }
                 self.taint(EvidenceCode::UnmodeledState, EvidenceScope::Chain);
             }
             AlterSubscriptionActionFact::SetEnabled(enabled) => {
@@ -1138,17 +1232,31 @@ impl AnalysisState {
             else {
                 return false;
             };
-            let crate::_internal::analysis::facts::PublicationScope::Explicit(objects) =
-                &pub_state.scope
-            else {
-                return false;
-            };
-            objects.iter().any(|obj| match obj {
-                crate::_internal::analysis::facts::PublicationObjectFact::Table {
-                    name, ..
-                } => &self.resolve_relation_id(name) == resolved_target,
-                _ => false,
-            })
+            match &pub_state.scope {
+                crate::_internal::analysis::facts::PublicationScope::AllTables { except } => {
+                    !except.iter().any(|ex| {
+                        crate::_internal::rules::replication::except_entry_matches_table(
+                            self,
+                            ex,
+                            resolved_target,
+                        )
+                    })
+                }
+                crate::_internal::analysis::facts::PublicationScope::Explicit(objects) => {
+                    objects.iter().any(|obj| {
+                        match obj {
+                        crate::_internal::analysis::facts::PublicationObjectFact::Table {
+                            name,
+                            ..
+                        } => self.resolve_relation_id(name) == *resolved_target,
+                        crate::_internal::analysis::facts::PublicationObjectFact::SchemaTables {
+                            schema, ..
+                        } => resolved_target.schema == *schema,
+                        _ => false,
+                    }
+                    })
+                }
+            }
         })
     }
 
@@ -1401,10 +1509,21 @@ impl AnalysisState {
                                             id, column
                                         ));
                                     }
-                                    if relation.generated_columns.contains_key(column)
-                                        || relation
-                                            .get_column(column)
-                                            .is_some_and(|c| c.generated == Some(true))
+                                    let allows_stored_generated =
+                                        self.pg_version().num().is_some_and(|v| v >= 180_000);
+                                    if let Some(gen_col) = relation.generated_columns.get(column) {
+                                        if !(allows_stored_generated
+                                            && gen_col.kind
+                                                == crate::_internal::model::relation::GeneratedColumnKind::Stored)
+                                        {
+                                            return Err(format!(
+                                                "cannot use generated column \"{column}\" in publication column list for \"{id}\""
+                                            ));
+                                        }
+                                    } else if relation
+                                        .get_column(column)
+                                        .is_some_and(|c| c.generated == Some(true))
+                                        && !allows_stored_generated
                                     {
                                         return Err(format!(
                                             "cannot use generated column \"{column}\" in publication column list for \"{id}\""
@@ -1469,7 +1588,7 @@ impl AnalysisState {
                                         ov,
                                         crate::_internal::model::function::FunctionOverlay::Present(
                                             f
-                                        ) if f.id.name == routine_name
+                                        ) if f.bare_name().eq_ignore_ascii_case(&routine_name)
                                             && !f.id.schema.eq_ignore_ascii_case("pg_catalog")
                                     )
                                 });

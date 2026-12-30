@@ -196,22 +196,23 @@ impl AstVisitor {
             AlterDefaultPrivilegesActionFact, AlterDefaultPrivilegesFact,
             DefaultPrivilegeTargetFact,
         };
-        let for_roles = node
-            .for_roles()
-            .and_then(|fr| fr.role_ref_list())
-            .map(|rrl| rrl.role_refs().map(|r| Self::extract_role(&r)).collect())
-            .unwrap_or_default();
-        let in_schemas = node
-            .in_schemas()
-            .map(|is| {
-                is.schema_refs()
-                    .filter_map(|sr| {
+        let mut for_roles = Vec::new();
+        let mut in_schemas = Vec::new();
+        for option in node.options() {
+            match option {
+                ast::DefaultPrivilegesOption::ForRoles(fr) => {
+                    if let Some(rrl) = fr.role_ref_list() {
+                        for_roles.extend(rrl.role_refs().map(|r| Self::extract_role(&r)));
+                    }
+                }
+                ast::DefaultPrivilegesOption::InSchemas(is) => {
+                    in_schemas.extend(is.schema_refs().filter_map(|sr| {
                         sr.ident_token()
                             .map(|t| Self::resolve_identifier_token(t.text()))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+                    }));
+                }
+            }
+        }
 
         let map_target = |pt: ast::PrivilegeTarget| match pt {
             ast::PrivilegeTarget::PrivilegeTargetTables(_) => DefaultPrivilegeTargetFact::Tables,

@@ -2179,3 +2179,62 @@ fn view_integer_literals_type_as_int_bigint_or_numeric_by_value() {
         "0x7fffffff -> integer, 0x80000000 -> bigint, 9223372036854775808 -> numeric must match on CREATE OR REPLACE VIEW, got: {v:#?}"
     );
 }
+
+#[test]
+fn insert_on_conflict_rejects_tables_with_enabled_rules() {
+    let engine = setup_engine();
+    let mut state = setup_state();
+    let setup_v = engine
+        .analyze(
+            "CREATE TABLE ruled_t (id int PRIMARY KEY, v text);
+             CREATE RULE r_ins AS ON INSERT TO ruled_t DO INSTEAD NOTHING;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        !setup_v.iter().any(|v| v.rule_id == "chain-conflict"),
+        "setup should succeed: {setup_v:#?}"
+    );
+    let v = engine
+        .analyze(
+            "INSERT INTO ruled_t (id, v) VALUES (1, 'a') ON CONFLICT (id) DO NOTHING;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        v.iter()
+            .any(|x| x.rule_id == "chain-conflict" && x.reason.contains("rules")),
+        "INSERT ... ON CONFLICT on table with enabled rule must conflict: {v:#?}"
+    );
+}
+
+#[test]
+fn insert_select_where_checks_tx_added_enum_against_source_relation() {
+    let engine = setup_engine();
+    let mut state = setup_state();
+    let setup_v = engine
+        .analyze(
+            "CREATE TYPE status_enum AS ENUM ('open');
+             CREATE TABLE src_orders (id int, st status_enum);
+             CREATE TABLE dst_archive (id int, label text);",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        !setup_v.iter().any(|v| v.rule_id == "chain-conflict"),
+        "setup should succeed: {setup_v:#?}"
+    );
+    let v = engine
+        .analyze(
+            "BEGIN;
+             ALTER TYPE status_enum ADD VALUE 'archived';
+             INSERT INTO dst_archive (id, label) SELECT id, 'done' FROM src_orders WHERE st = 'archived';
+             COMMIT;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        v.iter().any(|x| x.rule_id == "chain-conflict"),
+        "INSERT ... SELECT ... WHERE using tx-added enum value on source table column must conflict: {v:#?}"
+    );
+}

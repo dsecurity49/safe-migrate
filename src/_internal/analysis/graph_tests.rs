@@ -831,3 +831,69 @@ fn large_graph_cycle_checks_use_indexes_and_match_unindexed() {
         unindexed_inh
     );
 }
+
+#[test]
+fn column_default_on_routine_remaps_schema_and_routine_renames() {
+    let mut graph = DependencyGraph::new();
+    let table_id = ObjectId::new("app", "orders");
+    let fn_id = ObjectId::new("app", "gen_code");
+    let core_fn = ObjectId::new("core", "gen_code");
+    let core_next = ObjectId::new("core", "next_code");
+    graph.add_edge(DependencyEdge::new(
+        table_id,
+        fn_id.clone(),
+        DependencyKind::ColumnDefaultOnRoutine {
+            column: "code".into(),
+            unresolved_name: Some(fn_id.clone()),
+        },
+    ));
+    assert!(graph.has_view_reference_to_name(&fn_id));
+
+    graph.remap_schema_namespace("app", "core");
+    assert!(!graph.has_view_reference_to_name(&fn_id));
+    assert!(graph.has_view_reference_to_name(&core_fn));
+
+    graph.propagate_view_reference_rename(&core_fn, &core_next);
+    assert!(!graph.has_view_reference_to_name(&core_fn));
+    assert!(graph.has_view_reference_to_name(&core_next));
+}
+
+#[test]
+fn partition_descendants_terminates_on_cycle_and_deduplicates_diamonds() {
+    let mut graph = DependencyGraph::new();
+    let root = id("root");
+    let mid_a = id("mid_a");
+    let mid_b = id("mid_b");
+    let leaf = id("leaf");
+    graph.add_edge(DependencyEdge::new(
+        mid_a.clone(),
+        root.clone(),
+        DependencyKind::PartitionOf,
+    ));
+    graph.add_edge(DependencyEdge::new(
+        mid_b.clone(),
+        root.clone(),
+        DependencyKind::PartitionOf,
+    ));
+    graph.add_edge(DependencyEdge::new(
+        leaf.clone(),
+        mid_a.clone(),
+        DependencyKind::PartitionOf,
+    ));
+    graph.add_edge(DependencyEdge::new(
+        leaf.clone(),
+        mid_b.clone(),
+        DependencyKind::PartitionOf,
+    ));
+    graph.add_edge(DependencyEdge::new(
+        root.clone(),
+        leaf.clone(),
+        DependencyKind::PartitionOf,
+    ));
+
+    let desc = graph.partition_descendants(&root);
+    assert_eq!(desc.len(), 3);
+    assert!(desc.contains(&mid_a));
+    assert!(desc.contains(&mid_b));
+    assert!(desc.contains(&leaf));
+}

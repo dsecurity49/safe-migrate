@@ -1025,7 +1025,7 @@ fn test_topology_procedure() {
 
     engine
         .analyze(
-            "CREATE PROCEDURE p(int) AS '...' LANGUAGE plpgsql;",
+            "CREATE PROCEDURE p(int) AS 'BEGIN NULL; END;' LANGUAGE plpgsql;",
             &mut state,
         )
         .unwrap();
@@ -2567,5 +2567,157 @@ fn aggregate_support_function_ignores_defaults_and_resolves_polymorphic_finalfun
         )
         .contains("moving-aggregate return type"),
         "polymorphic MFINALFUNC returning bigint when FINALFUNC returns integer must conflict"
+    );
+}
+
+#[test]
+fn drop_routine_enforces_extensibility_dependents_and_create_or_replace_preserves_extensions() {
+    let mut cache = synced_cache();
+    cache.extensions.insert(
+        "ext_dep".to_string(),
+        safe_migrate::_internal::model::extension::ExtensionState {
+            name: "ext_dep".to_string(),
+            schema: Some("public".to_string()),
+            version: Some("1.0".to_string()),
+            owner: object_id("", "postgres"),
+            relocatable: Some(true),
+            members: std::collections::BTreeSet::new(),
+            members_complete: true,
+            config_tables: Vec::new(),
+            generation: 0,
+        },
+    );
+
+    let engine = setup_engine();
+    let mut state = AnalysisState::new(cache);
+
+    // CREATE OR REPLACE FUNCTION preserves dependent_extensions
+    let ext_res = engine
+        .analyze(
+            "CREATE FUNCTION ext_fn(int) RETURNS int LANGUAGE sql AS 'SELECT $1';
+             ALTER FUNCTION ext_fn(int) DEPENDS ON EXTENSION ext_dep;
+             CREATE OR REPLACE FUNCTION ext_fn(int) RETURNS int LANGUAGE sql AS 'SELECT $1 + 1';",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        !ext_res.iter().any(|v| v.rule_id == "chain-conflict"),
+        "CREATE OR REPLACE FUNCTION should succeed: {ext_res:?}"
+    );
+    let func = match state
+        .local
+        .functions
+        .get(&object_id("public", "ext_fn(integer)"))
+    {
+        Some(FunctionOverlay::Present(f)) => f,
+        other => panic!("expected present ext_fn, got {other:?}"),
+    };
+    assert!(
+        func.dependent_extensions.contains("ext_dep"),
+        "CREATE OR REPLACE FUNCTION must preserve dependent_extensions"
+    );
+
+    // DROP ROUTINE checks and cascades event triggers and operators
+    let setup_et = engine
+        .analyze(
+            "CREATE FUNCTION ev_fn() RETURNS event_trigger LANGUAGE plpgsql AS $$ BEGIN END; $$;
+             CREATE EVENT TRIGGER ev_trig ON ddl_command_end EXECUTE FUNCTION ev_fn();",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        !setup_et.iter().any(|v| v.rule_id == "chain-conflict"),
+        "event trigger setup should succeed: {setup_et:?}"
+    );
+
+    let restrict_drop = engine
+        .analyze("DROP ROUTINE ev_fn() RESTRICT;", &mut state)
+        .unwrap();
+    assert!(
+        restrict_drop
+            .iter()
+            .any(|v| v.rule_id == "chain-conflict" && v.reason.contains("event trigger")),
+        "DROP ROUTINE RESTRICT must block when event trigger depends on it: {restrict_drop:?}"
+    );
+
+    let cascade_drop = engine
+        .analyze("DROP ROUTINE ev_fn() CASCADE;", &mut state)
+        .unwrap();
+    assert!(
+        !cascade_drop.iter().any(|v| v.rule_id == "chain-conflict"),
+        "DROP ROUTINE CASCADE must drop dependent event trigger: {cascade_drop:?}"
+    );
+    assert!(
+        !state.local.event_triggers.contains_key("ev_trig"),
+        "event trigger must be removed by DROP ROUTINE CASCADE"
+    );
+
+    let mut cast_cache = crate::_internal::db::cache::DbCache::default();
+    let mut builtin_entries =
+        crate::_internal::model::builtin_type::BuiltinTypeCatalogue::fallback()
+            .types()
+            .to_vec();
+    builtin_entries.push(crate::_internal::model::builtin_type::BuiltinType {
+        oid: None,
+        typname: "opaque_box".to_string(),
+        canonical: "opaque_box".to_string(),
+        category: crate::_internal::model::builtin_type::TypeCategory::User,
+        preferred: false,
+        fixed_bits: None,
+        array_oid: None,
+        accepts_typmod: false,
+        collatable: false,
+    });
+    cast_cache.builtin_types =
+        Some(crate::_internal::model::builtin_type::BuiltinTypeCatalogue::new(builtin_entries));
+    let mut cast_state = AnalysisState::new(cast_cache);
+    let cast_res = engine
+        .analyze(
+            "CREATE CAST (opaque_box AS integer) WITHOUT FUNCTION;",
+            &mut cast_state,
+        )
+        .unwrap();
+    assert!(
+        !cast_res.iter().any(|v| v.rule_id == "chain-conflict"),
+        "unmodeled binary cast should not false-conflict: {cast_res:?}"
+    );
+    assert!(
+        cast_state
+            .evidence()
+            .iter()
+            .any(|e| e.code == EvidenceCode::UnmodeledState),
+        "binary cast with unknown type layout must taint UnmodeledState"
+    );
+}
+
+#[test]
+fn routine_signature_and_search_path_handle_numeric_typmods_and_unsearched_schemas() {
+    let engine = setup_engine();
+    let mut state = setup_state();
+    let v = engine
+        .analyze(
+            "CREATE FUNCTION public.scale_amount(val numeric(10,2), factor int) RETURNS numeric LANGUAGE sql IMMUTABLE AS $$ SELECT val * factor $$;
+             DROP FUNCTION public.scale_amount(numeric(10,2), int);",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        !v.iter().any(|x| x.rule_id == "chain-conflict"),
+        "DROP FUNCTION with numeric(10,2) argument must resolve cleanly without splitting inner comma: {v:#?}"
+    );
+
+    let mut sp_state = setup_state();
+    let sp_v = engine
+        .analyze(
+            "CREATE SCHEMA hidden_s;
+             CREATE FUNCTION hidden_s.vol_fn() RETURNS int LANGUAGE sql VOLATILE AS $$ SELECT 1 $$;
+             CREATE FUNCTION public.vol_fn() RETURNS int LANGUAGE sql IMMUTABLE AS $$ SELECT 1 $$;
+             CREATE TABLE t_expr (id int, c int GENERATED ALWAYS AS (vol_fn()) STORED);",
+            &mut sp_state,
+        )
+        .unwrap();
+    assert!(
+        !sp_v.iter().any(|x| x.rule_id == "chain-conflict"),
+        "unqualified vol_fn() should resolve against search_path (public.vol_fn IMMUTABLE) rather than unsearched hidden_s.vol_fn VOLATILE: {sp_v:#?}"
     );
 }

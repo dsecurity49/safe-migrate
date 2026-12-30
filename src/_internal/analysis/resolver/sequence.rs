@@ -71,17 +71,12 @@ impl Resolver {
         })
     }
 
-    /// Resolves an `ALTER SEQUENCE` fact, including option updates, `OWNED BY`, rename, owner, and schema changes.
-    pub(super) fn resolve_alter_sequence(
-        name: &QualifiedName,
-        if_exists: bool,
+    pub(super) fn resolve_sequence_options(
         options: &[crate::_internal::analysis::facts::SequenceOptionFact],
-        action: Option<&AlterSequenceActionFact>,
         state: &AnalysisState,
-    ) -> Mutation {
+    ) -> Vec<SequenceOptionMutation> {
         use crate::_internal::analysis::facts::SequenceOptionFact;
-        let id = Self::resolve_relation_lookup_name(name, state);
-        let options = options
+        options
             .iter()
             .map(|option| match option {
                 SequenceOptionFact::As(data_type) => SequenceOptionMutation::As(data_type.clone()),
@@ -100,7 +95,19 @@ impl Resolver {
                 SequenceOptionFact::Start(value) => SequenceOptionMutation::Start(*value),
                 SequenceOptionFact::Restart(value) => SequenceOptionMutation::Restart(*value),
             })
-            .collect();
+            .collect()
+    }
+
+    /// Resolves an `ALTER SEQUENCE` fact, including option updates, `OWNED BY`, rename, owner, and schema changes.
+    pub(super) fn resolve_alter_sequence(
+        name: &QualifiedName,
+        if_exists: bool,
+        options: &[crate::_internal::analysis::facts::SequenceOptionFact],
+        action: Option<&AlterSequenceActionFact>,
+        state: &AnalysisState,
+    ) -> Mutation {
+        let id = Self::resolve_relation_lookup_name(name, state);
+        let options = Self::resolve_sequence_options(options, state);
         let action = action.map(|action| match action {
             AlterSequenceActionFact::OwnerTo(owner) => {
                 AlterSequenceActionMutation::OwnerTo(owner.clone())

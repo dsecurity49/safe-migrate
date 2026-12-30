@@ -275,6 +275,25 @@ PY
   test "$chmod_exit" -eq 3
   grep -Fq '"status": "unavailable"' "$tmp_dir/chmod.json"
   python3 "$repo_root/live_tests/report_schema.py" "$tmp_dir/chmod.json"
+
+  # Diff case 7: rollback/undo/baseline scripts are skipped (exit 3 when no forward SQL changed)
+  git checkout -q -b pr-rollback "$base_sha"
+  mkdir -p migrations/2025-01-01_init
+  printf '%s\n' 'DROP TABLE base_t;' > migrations/2025-01-01_init/down.sql
+  printf '%s\n' 'DROP TABLE base_t;' > migrations/001_init.down.sql
+  printf '%s\n' 'DROP TABLE base_t;' > migrations/U1__init.sql
+  printf '%s\n' 'CREATE TABLE base_t(id int);' > migrations/B1__baseline.sql
+  git add migrations/2025-01-01_init/down.sql migrations/001_init.down.sql migrations/U1__init.sql migrations/B1__baseline.sql
+  git commit -q -m "add rollback and baseline scripts"
+  rb_sha=$(git rev-parse HEAD)
+  set +e
+  python3 "$helpers" resolve-diff "$base_sha" "$rb_sha" migrations \
+    "$tmp_dir/rb.nul" "$tmp_dir/rb.json" "$tmp_dir/rb.md"
+  rb_exit=$?
+  set -e
+  test "$rb_exit" -eq 3
+  grep -Fq '"verdict": "SAFE"' "$tmp_dir/rb.json"
+  python3 "$repo_root/live_tests/report_schema.py" "$tmp_dir/rb.json"
 )
 
 # Test bounded zip extraction & attestation verification in action-helpers.py
@@ -298,15 +317,15 @@ def make_zip(entries):
 
 # Valid encrypted SMENC001 artifact
 dest = os.path.join(tmp, "restored.cache")
-mod.extract_bounded_baseline_zip(make_zip([("baseline-v14.cache", b"SMENC001ciphertext", 0o100644)]), dest)
+mod.extract_bounded_baseline_zip(make_zip([("baseline-v15.cache", b"SMENC001ciphertext", 0o100644)]), dest)
 assert open(dest, "rb").read() == b"SMENC001ciphertext"
 
 # Plaintext artifact rejected
 for bad_entries in [
-    [("baseline-v14.cache", b"SMCACHE14plaintext", 0o100644)],
-    [("../baseline-v14.cache", b"SMENC001ciphertext", 0o100644)],
-    [("baseline-v14.cache", b"SMENC001a", 0o100644), ("extra.txt", b"b", 0o100644)],
-    [("baseline-v14.cache", b"SMENC001sym", 0o120777)],
+    [("baseline-v15.cache", b"SMCACHE15plaintext", 0o100644)],
+    [("../baseline-v15.cache", b"SMENC001ciphertext", 0o100644)],
+    [("baseline-v15.cache", b"SMENC001a", 0o100644), ("extra.txt", b"b", 0o100644)],
+    [("baseline-v15.cache", b"SMENC001sym", 0o120777)],
 ]:
     try:
         mod.extract_bounded_baseline_zip(make_zip(bad_entries), dest)
@@ -336,8 +355,8 @@ assert mod.cmd_verify_attestation(["action-helpers.py", sha, attest_ok, "9999999
 # and resolve empty default_branch via /repos/{repo}
 import http.server, threading
 
-valid_zip = make_zip([("baseline-v14.cache", b"SMENC001fromdefault", 0o100644)])
-fork_zip = make_zip([("baseline-v14.cache", b"SMENC001fromfork!!", 0o100644)])
+valid_zip = make_zip([("baseline-v15.cache", b"SMENC001fromdefault", 0o100644)])
+fork_zip = make_zip([("baseline-v15.cache", b"SMENC001fromfork!!", 0o100644)])
 
 class MockGitHub(http.server.BaseHTTPRequestHandler):
     def log_message(self, format, *args):
@@ -431,7 +450,7 @@ grep -A4 '^  encrypted-cache:$' "$manifest" | grep -F 'default: "true"' >/dev/nu
 grep -A4 '^  no-cache:$' "$manifest" | grep -F 'default: "false"' >/dev/null
 grep -A4 '^  changed-only:$' "$manifest" | grep -F 'default: "false"' >/dev/null
 grep -A4 '^  config-ref:$' "$manifest" | grep -F 'default: ""' >/dev/null
-grep -F 'Cache V14' "$manifest" >/dev/null
+grep -F 'Cache V15' "$manifest" >/dev/null
 grep -F 'cache_dir="$(mktemp -d "${cache_root}/invocation.XXXXXX")"' "$manifest" >/dev/null
 grep -F 'managed_root="${HOME}/.cache/safe-migrate-action"' "$manifest" >/dev/null
 grep -F 'baseline_root="${managed_root}/baselines"' "$manifest" >/dev/null

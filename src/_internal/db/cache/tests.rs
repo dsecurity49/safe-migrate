@@ -75,11 +75,12 @@ fn every_legacy_cache_variant_is_rejected_generically() {
 }
 
 #[test]
-fn current_cache_format_is_v14() {
-    assert_eq!(CACHE_FORMAT_VERSION, 14);
-    assert_eq!(DbCacheVersioned::V14(Box::default()).format_version(), 14);
-    assert_eq!(DbCacheVersioned::V14(Box::default()).minor_version(), 0);
-    assert_eq!(CACHE_MAGIC, b"SMCACHE14");
+fn current_cache_format_is_v15() {
+    assert_eq!(CACHE_FORMAT_VERSION, 15);
+    assert_eq!(DbCacheVersioned::V14.format_version(), 14);
+    assert_eq!(DbCacheVersioned::V15(Box::default()).format_version(), 15);
+    assert_eq!(DbCacheVersioned::V15(Box::default()).minor_version(), 0);
+    assert_eq!(CACHE_MAGIC, b"SMCACHE15");
     assert_eq!(DbCacheVersioned::V13.format_version(), 13);
     assert_eq!(
         DbCacheVersioned::V13.into_cache().unwrap_err(),
@@ -152,13 +153,13 @@ fn current_cache_rejects_an_unsupported_postgresql_version() {
     cache.pg_version_num = Some(130_000);
 
     let error = cache.validate_semantics().unwrap_err();
-    assert!(error.contains("PostgreSQL 14 through 18 is required"));
+    assert!(error.contains("PostgreSQL 14 through 19 is required"));
 
     let mut cache = synced_cache();
-    cache.pg_version_num = Some(190_000);
+    cache.pg_version_num = Some(200_000);
 
     let error = cache.validate_semantics().unwrap_err();
-    assert!(error.contains("PostgreSQL 14 through 18 is required"));
+    assert!(error.contains("PostgreSQL 14 through 19 is required"));
 }
 
 #[test]
@@ -831,6 +832,7 @@ fn current_cache_rejects_malformed_publication_scope_metadata() {
             ]),
             params: Vec::new(),
             generation: 0,
+            all_sequences: false,
         },
     );
 
@@ -1648,13 +1650,13 @@ fn v12_0_and_v12_1_caches_coexist_under_major_v12_while_older_versions_fail() {
 
     // V14 preserves full typed CastEntry records natively in CastCatalogue.
     let v14 = DbCacheVersioned::current(cache);
-    assert_eq!(v14.format_version(), 14);
+    assert_eq!(v14.format_version(), 15);
     assert_eq!(v14.minor_version(), 0);
     let bytes_14 = bincode::serde::encode_to_vec(&v14, config).unwrap();
     let decoded_14: DbCacheVersioned = bincode::serde::decode_from_slice(&bytes_14, config)
         .unwrap()
         .0;
-    assert_eq!(decoded_14.format_version(), 14);
+    assert_eq!(decoded_14.format_version(), 15);
     assert_eq!(decoded_14.minor_version(), 0);
     let hydrated_14 = decoded_14.into_cache().expect("V14 must decode cleanly");
     let hydrated_casts = hydrated_14.casts.as_ref().unwrap();
@@ -1753,6 +1755,7 @@ fn v12_4_extension_roundtrips_replication_metadata_and_server_timezone() {
             scope: crate::_internal::analysis::facts::PublicationScope::Explicit(Vec::new()),
             params: Vec::new(),
             generation: 0,
+            all_sequences: false,
         },
     );
     cache.subscriptions.insert(
@@ -1800,7 +1803,7 @@ fn v12_4_extension_roundtrips_replication_metadata_and_server_timezone() {
         | CAPABILITY_SERVER_TIMEZONE;
 
     let versioned = DbCacheVersioned::current(cache);
-    assert_eq!(versioned.format_version(), 14);
+    assert_eq!(versioned.format_version(), 15);
     assert_eq!(versioned.minor_version(), 0);
     let config = bincode::config::standard().with_variable_int_encoding();
     let bytes = bincode::serde::encode_to_vec(&versioned, config).unwrap();
@@ -2070,7 +2073,7 @@ fn v12_5_column_stats_roundtrip_and_validation() {
     cache.capability_bits |= CAPABILITY_COLUMN_STATS;
 
     let versioned = DbCacheVersioned::current(cache.clone());
-    assert_eq!(versioned.format_version(), 14);
+    assert_eq!(versioned.format_version(), 15);
     assert_eq!(versioned.minor_version(), 0);
     let config = bincode::config::standard().with_variable_int_encoding();
     let bytes = bincode::serde::encode_to_vec(&versioned, config).unwrap();
@@ -2551,6 +2554,7 @@ fn validate_semantics_preserves_mixed_case_publication_columns_and_scoped_cross_
             }]),
             params: Vec::new(),
             generation: 0,
+            all_sequences: false,
         },
     );
 
@@ -2655,13 +2659,13 @@ fn v14_cluster_objects_and_non_table_privileges_roundtrip() {
         .insert(ObjectId::new("public", "orders_id_seq"), seq_matrix);
 
     let versioned = DbCacheVersioned::current(cache);
-    assert_eq!(versioned.format_version(), 14);
+    assert_eq!(versioned.format_version(), 15);
     assert_eq!(versioned.minor_version(), 0);
 
     let cfg = bincode::config::standard().with_variable_int_encoding();
     let encoded = bincode::serde::encode_to_vec(&versioned, cfg).unwrap();
     let decoded: DbCacheVersioned = bincode::serde::decode_from_slice(&encoded, cfg).unwrap().0;
-    assert_eq!(decoded.format_version(), 14);
+    assert_eq!(decoded.format_version(), 15);
     let hydrated = decoded.into_cache().expect("V14 must decode cleanly");
 
     assert_eq!(
@@ -2816,6 +2820,7 @@ fn v14_fdw_catalog_round_trip_and_validation() {
             owner: Some("postgres".to_string()),
             handler: Some(ObjectId::new("public", "postgres_fdw_handler")),
             validator: Some(ObjectId::new("public", "postgres_fdw_validator")),
+            connection_handler: None,
         },
     )]));
     cache.foreign_servers = Some(std::collections::BTreeMap::from([(
@@ -3188,4 +3193,160 @@ fn v14_extensibility_catalog_round_trip_and_validation() {
         },
     );
     assert!(bad_tmpl.validate_semantics().is_err());
+}
+
+#[test]
+fn validate_semantics_rejects_inferred_schema_on_v14_entries_and_fdw_connection_handler() {
+    use crate::_internal::db::cache::{
+        CAPABILITY_EVENT_TRIGGERS, CAPABILITY_EXTENSIBILITY, CAPABILITY_FDW,
+        CAPABILITY_NON_TABLE_PRIVILEGES, EventTriggerCache, ForeignDataWrapperCache, TsConfigCache,
+    };
+
+    let inferred = ObjectId {
+        schema: "public".to_string(),
+        name: "handler_fn".to_string(),
+        inferred_schema: true,
+    };
+
+    // 1. PG 19 FDW connection_handler with inferred_schema must be rejected.
+    let mut fdw_cache = DbCache::new();
+    fdw_cache.coverage = fully_covering(None);
+    fdw_cache.capability_bits |= CAPABILITY_FDW;
+    fdw_cache.foreign_data_wrappers = Some(
+        [(
+            "postgres_fdw".to_string(),
+            ForeignDataWrapperCache {
+                name: "postgres_fdw".to_string(),
+                owner: Some("postgres".to_string()),
+                handler: None,
+                validator: None,
+                connection_handler: Some(inferred.clone()),
+            },
+        )]
+        .into_iter()
+        .collect(),
+    );
+    assert!(fdw_cache.validate_semantics().is_err());
+
+    // 2. Event trigger handler with inferred_schema must be rejected.
+    let mut et_cache = DbCache::new();
+    et_cache.coverage = fully_covering(None);
+    et_cache.capability_bits |= CAPABILITY_EVENT_TRIGGERS;
+    et_cache.event_triggers = Some(
+        [(
+            "audit_ddl".to_string(),
+            EventTriggerCache {
+                name: "audit_ddl".to_string(),
+                event: "ddl_command_end".to_string(),
+                owner: Some("postgres".to_string()),
+                function_id: inferred.clone(),
+                enabled: 'O',
+            },
+        )]
+        .into_iter()
+        .collect(),
+    );
+    assert!(et_cache.validate_semantics().is_err());
+
+    // 3. Function privilege key with inferred_schema must be rejected.
+    let mut priv_cache = DbCache::new();
+    priv_cache.coverage = fully_covering(None);
+    priv_cache.capability_bits |= CAPABILITY_NON_TABLE_PRIVILEGES;
+    priv_cache
+        .function_privileges
+        .insert(inferred.clone(), Default::default());
+    assert!(priv_cache.validate_semantics().is_err());
+
+    // 4. Text search configuration key with inferred_schema must be rejected.
+    let mut ts_cache = DbCache::new();
+    ts_cache.coverage = fully_covering(None);
+    ts_cache.capability_bits |= CAPABILITY_EXTENSIBILITY;
+    ts_cache.ts_configs = Some(
+        [(
+            inferred.clone(),
+            TsConfigCache {
+                schema: "public".to_string(),
+                name: "handler_fn".to_string(),
+                owner: Some("postgres".to_string()),
+                parser: ObjectId::new("pg_catalog", "default"),
+                dictionaries: vec![],
+            },
+        )]
+        .into_iter()
+        .collect(),
+    );
+    assert!(ts_cache.validate_semantics().is_err());
+}
+
+#[test]
+fn validate_semantics_validates_large_constraint_and_index_catalogs() {
+    use crate::_internal::model::constraint::{ConstraintKind, ConstraintState};
+    use crate::_internal::model::index::{IndexDefinition, IndexKey};
+
+    let mut cache = DbCache::new();
+    cache.coverage = fully_covering(None);
+    cache.schemas.insert(
+        "public".to_string(),
+        crate::_internal::model::schema::SchemaState {
+            name: "public".to_string(),
+            owner: ObjectId::new("", "postgres"),
+            generation: 0,
+        },
+    );
+
+    for i in 0..300 {
+        let table_id = ObjectId::new("public", format!("tbl_{i}"));
+        let index_id = ObjectId::new("public", format!("tbl_{i}_pkey"));
+        cache
+            .relations
+            .insert(table_id.clone(), table(table_id.clone(), &["id"]));
+        let mut def = IndexDefinition::new(vec![IndexKey::column("id")]);
+        def.method = Some("btree".to_string());
+        def.unique = true;
+        cache.indexes.push(IndexCache {
+            index_id: index_id.clone(),
+            table_id: table_id.clone(),
+            definition: def,
+            dependency_columns: vec!["id".to_string()],
+            dependency_columns_known: true,
+            is_immediate: true,
+        });
+        cache.constraints.push(ConstraintState {
+            table_id: table_id.clone(),
+            name: format!("tbl_{i}_pkey"),
+            kind: ConstraintKind::PrimaryKey,
+            validated: true,
+            enforced: true,
+            definition: None,
+            backing_index: Some(index_id),
+        });
+        cache.constraint_keys.push(ConstraintKeyCache {
+            table_id,
+            constraint_name: format!("tbl_{i}_pkey"),
+            columns: vec!["id".to_string()],
+            is_primary: true,
+        });
+    }
+
+    assert!(
+        cache.validate_semantics().is_ok(),
+        "large catalog should validate cleanly: {:?}",
+        cache.validate_semantics()
+    );
+}
+
+#[test]
+fn validated_db_cache_rejects_invalid_and_preserves_valid() {
+    let valid = synced_cache();
+    let wrapped = DbCacheVersioned::current(valid)
+        .into_validated_cache()
+        .expect("valid cache must decode into ValidatedDbCache");
+    assert_eq!(wrapped.as_cache().search_path, vec!["public".to_string()]);
+
+    let mut invalid = DbCache::new();
+    invalid.pg_version_num = Some(90_000);
+    assert!(
+        ValidatedDbCache::try_new(invalid).is_err(),
+        "unsupported pg_version_num must be rejected by ValidatedDbCache::try_new"
+    );
 }

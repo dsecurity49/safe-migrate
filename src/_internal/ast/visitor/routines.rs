@@ -72,33 +72,24 @@ impl AstVisitor {
                 .collect();
             crate::_internal::analysis::facts::RetTypeFact::Table(cols)
         } else {
-            // `FuncType` wraps `Type`, and `SETOF` sits on the inner
-            // `PathType`, so the flag has to be read from the parse tree
-            // rather than recovered from the rendered text. The type is kept
-            // without the keyword, matching `pg_proc.prorettype`.
+            // `FuncType` wraps `Type`, and `SETOF` is represented by
+            // `Type::SetofType`, so the flag is read from the parse tree rather
+            // than recovered from the rendered text. The type is kept without
+            // the keyword, matching `pg_proc.prorettype`.
             match ret.func_type() {
-                Some(func_type) => {
-                    let setof_token = match &func_type {
-                        ast::FuncType::Type(ast::Type::PathType(path_type)) => {
-                            path_type.setof_token()
-                        }
-                        _ => None,
-                    };
-                    let text = func_type.syntax().text().to_string();
-                    let ty = match &setof_token {
-                        Some(token) => {
-                            let offset = usize::from(
-                                token.text_range().end() - func_type.syntax().text_range().start(),
-                            );
-                            text.get(offset..).unwrap_or("").trim_start().to_string()
-                        }
-                        None => text,
-                    };
-                    crate::_internal::analysis::facts::RetTypeFact::Scalar {
-                        ty,
-                        setof: setof_token.is_some(),
+                Some(func_type) => match &func_type {
+                    ast::FuncType::Type(ast::Type::SetofType(setof_type)) => {
+                        let ty = setof_type
+                            .ty()
+                            .map(|inner| inner.syntax().text().to_string())
+                            .unwrap_or_default();
+                        crate::_internal::analysis::facts::RetTypeFact::Scalar { ty, setof: true }
                     }
-                }
+                    _ => crate::_internal::analysis::facts::RetTypeFact::Scalar {
+                        ty: func_type.syntax().text().to_string(),
+                        setof: false,
+                    },
+                },
                 None => crate::_internal::analysis::facts::RetTypeFact::Scalar {
                     ty: "unknown".to_string(),
                     setof: false,
@@ -175,27 +166,15 @@ impl AstVisitor {
             }
             ast::FuncOption::CostFuncOption(f) => {
                 let value = f
-                    .literal()
-                    .map(|l| l.syntax().text().to_string())
-                    .or_else(|| {
-                        f.syntax()
-                            .children()
-                            .find_map(ast::PrefixExpr::cast)
-                            .map(|pe| pe.syntax().text().to_string())
-                    })
+                    .expr()
+                    .map(|e| e.syntax().text().to_string())
                     .and_then(|raw| Self::parse_sql_numeric_f64(&raw));
                 crate::_internal::analysis::facts::FuncOptionFact::Cost(value)
             }
             ast::FuncOption::RowsFuncOption(f) => {
                 let value = f
-                    .literal()
-                    .map(|l| l.syntax().text().to_string())
-                    .or_else(|| {
-                        f.syntax()
-                            .children()
-                            .find_map(ast::PrefixExpr::cast)
-                            .map(|pe| pe.syntax().text().to_string())
-                    })
+                    .expr()
+                    .map(|e| e.syntax().text().to_string())
                     .and_then(|raw| Self::parse_sql_numeric_f64(&raw));
                 crate::_internal::analysis::facts::FuncOptionFact::Rows(value)
             }
@@ -268,17 +247,10 @@ impl AstVisitor {
                 }
             }
             ast::FuncOption::ResetFuncOption(f) => {
-                let target = if f.all_token().is_some() {
-                    "all".to_string()
-                } else {
-                    f.config_parameter_ref()
-                        .and_then(|cpr| cpr.path_ref())
-                        .and_then(|pr| Self::path_ref_to_qualified_name(&pr))
-                        .map(|qn| match qn.schema {
-                            Some(schema) => format!("{}.{}", schema.resolve(), qn.name.resolve()),
-                            None => qn.name.resolve(),
-                        })
-                        .unwrap_or_default()
+                let target = match f.reset_target() {
+                    Some(ast::ResetTarget::All(_)) => "all".to_string(),
+                    Some(other) => Self::extract_reset_target_name(other).unwrap_or_default(),
+                    None => String::new(),
                 };
                 crate::_internal::analysis::facts::FuncOptionFact::Reset(target)
             }
@@ -724,43 +696,10 @@ impl AstVisitor {
                 {
                     continue;
                 }
-                let Some(ast::Expr::NameRef(base_name)) = field.base() else {
-                    continue;
-                };
-                let Some(qualifier) = base_name
-                    .syntax()
-                    .first_token()
-                    .map(|t| Self::resolve_identifier_token(t.text()))
-                else {
-                    continue;
-                };
-                if let Some((binding, binding_ctes)) =
-                    Self::resolve_field_binding_in_scopes(field.syntax(), syntax, &qualifier)
-                    && let Some(ref rel_qname) = binding.relation
+                if let Some(rel_fact) = Self::resolve_field_expr_reference(&field, syntax)
+                    && !relations.contains(&rel_fact)
                 {
-                    if rel_qname.schema.is_none()
-                        && binding_ctes.contains(&rel_qname.name.resolve())
-                    {
-                        continue;
-                    }
-                    let col_opt = if field.star_token().is_some() {
-                        Some("\0*".to_string())
-                    } else {
-                        field
-                            .field()
-                            .and_then(|f| f.syntax().first_token())
-                            .map(|t| binding.map_column(&Self::resolve_identifier_token(t.text())))
-                    };
-                    if let Some(col_name) = col_opt {
-                        let rel_fact =
-                            crate::_internal::analysis::facts::RoutineRelationReferenceFact {
-                                relation: rel_qname.clone(),
-                                column: Some(col_name),
-                            };
-                        if !relations.contains(&rel_fact) {
-                            relations.push(rel_fact);
-                        }
-                    }
+                    relations.push(rel_fact);
                 }
             }
             let enclosing_bindings =
@@ -1493,7 +1432,9 @@ impl AstVisitor {
                 _ => None,
             })
             .unwrap_or("sql");
-        if !language.eq_ignore_ascii_case("sql") {
+        let is_sql = language.eq_ignore_ascii_case("sql");
+        let is_plpgsql = language.eq_ignore_ascii_case("plpgsql");
+        if !is_sql && !is_plpgsql {
             return crate::_internal::analysis::facts::RoutineBodyDependenciesFact::default();
         }
         let Some(sql_def) = options.iter().find_map(|opt| match opt {
@@ -1509,6 +1450,16 @@ impl AstVisitor {
         let trimmed = sql_def.trim();
         if trimmed.is_empty() {
             return crate::_internal::analysis::facts::RoutineBodyDependenciesFact::default();
+        }
+        if is_plpgsql {
+            // PostgreSQL's plpgsql_validator checks PL/pgSQL syntax at CREATE time
+            // while deferring inner SQL relation/column lookup until execution.
+            let (_green, errors) =
+                <ast::Plpgsql as squawk_syntax::body::BodyLanguage>::parse_text(trimmed);
+            return crate::_internal::analysis::facts::RoutineBodyDependenciesFact {
+                has_syntax_error: !errors.is_empty(),
+                ..Default::default()
+            };
         }
         let normalized =
             crate::_internal::engine::engine::SafeMigrateEngine::normalize_execute(trimmed);

@@ -293,6 +293,7 @@ fn set_type_and_rename_column_read_publication_rel_columns_and_skip_omitted_row_
             }]),
             params: vec![],
             generation: 0,
+            all_sequences: false,
         },
     );
     cache.publication_rel_columns.insert(
@@ -372,6 +373,7 @@ fn explicit_column_list_overrides_publish_generated_columns_none_in_pg18() {
                 value: Some("none".to_string()),
             }],
             generation: 0,
+            all_sequences: false,
         },
     );
 
@@ -409,6 +411,7 @@ fn alter_publication_narrowing_and_set_options_emit_breaking_ddl() {
             scope: PublicationScope::AllTables { except: vec![] },
             params: vec![],
             generation: 0,
+            all_sequences: false,
         },
     );
     cache.publications.insert(
@@ -428,6 +431,7 @@ fn alter_publication_narrowing_and_set_options_emit_breaking_ddl() {
             }]),
             params: vec![],
             generation: 0,
+            all_sequences: false,
         },
     );
 
@@ -582,7 +586,8 @@ fn not_enforced_fk_skipped_by_cascade_and_unindexed_fk_dml_rules() {
         .unwrap();
     assert!(
         !v.iter()
-            .any(|x| x.rule_id == "dml-cascade-delete" || x.rule_id == "dml-unindexed-fk-scan"),
+            .any(|x| x.rule_id == "cascading-delete-blast-radius"
+                || x.rule_id == "unindexed-fk-cascade-scan"),
         "NOT ENFORCED FK must not trigger cascade-delete or unindexed-fk-scan: {v:?}"
     );
 }
@@ -929,6 +934,7 @@ fn alter_column_type_rejects_column_in_publication_column_list() {
             }]),
             params: Default::default(),
             generation: 0,
+            all_sequences: false,
         },
     );
     cache.publication_rel_columns.insert(
@@ -1046,7 +1052,7 @@ fn validate_constraint_rejects_primary_key_and_unique_constraints() {
     let mut state = AnalysisState::new(synced_pg_cache(180_000));
     let setup = engine
         .analyze(
-            "CREATE TABLE public.orders (id bigint PRIMARY KEY, email text UNIQUE, amount numeric CHECK (amount > 0) NOT VALID);",
+            "CREATE TABLE public.orders (id bigint PRIMARY KEY, email text UNIQUE, amount numeric, CHECK (amount > 0) NOT VALID);",
             &mut state,
         )
         .unwrap();
@@ -1098,7 +1104,6 @@ fn index_include_rejects_gin_brin_hash_spgist_and_alter_index_rejects_zero_colum
         "CREATE INDEX idx_brin_inc ON public.docs USING brin (id) INCLUDE (body);",
         "CREATE INDEX idx_hash_inc ON public.docs USING hash (id) INCLUDE (body);",
         "CREATE INDEX idx_spgist_inc ON public.docs USING spgist (body) INCLUDE (id);",
-        "ALTER INDEX public.idx_docs_expr ALTER COLUMN 0 SET STATISTICS 100;",
     ] {
         let mut s = state.clone();
         let v = engine.analyze(sql, &mut s).unwrap();
@@ -1107,6 +1112,16 @@ fn index_include_rejects_gin_brin_hash_spgist_and_alter_index_rejects_zero_colum
             "expected chain-conflict for `{sql}`, got: {v:?}"
         );
     }
+    let mut s_zero = state.clone();
+    assert!(
+        engine
+            .analyze(
+                "ALTER INDEX public.idx_docs_expr ALTER COLUMN 0 SET STATISTICS 100;",
+                &mut s_zero,
+            )
+            .is_err(),
+        "expected parse error for zero column number in ALTER INDEX"
+    );
 
     // B-tree INCLUDE and positive column number still succeed.
     for sql in [
@@ -1241,10 +1256,6 @@ fn view_filter_on_scalar_function_and_trigger_constraint_when_validation() {
     for sql in [
         // VW017
         "CREATE VIEW public.v_bad_filter AS SELECT public.compute_tax(amount) FILTER (WHERE amount > 0) FROM public.orders;",
-        // VW033
-        "CREATE CONSTRAINT TRIGGER t_before BEFORE INSERT ON public.orders FOR EACH ROW EXECUTE FUNCTION public.trg_fn();",
-        // VW034
-        "CREATE CONSTRAINT TRIGGER t_stmt AFTER INSERT ON public.orders FOR EACH STATEMENT EXECUTE FUNCTION public.trg_fn();",
         // VW037
         "CREATE TRIGGER t_del_new AFTER DELETE ON public.orders FOR EACH ROW WHEN (NEW.amount > 0) EXECUTE FUNCTION public.trg_fn();",
         // VW038
@@ -1255,6 +1266,18 @@ fn view_filter_on_scalar_function_and_trigger_constraint_when_validation() {
         assert!(
             v.iter().any(|x| x.rule_id == "chain-conflict"),
             "expected chain-conflict for `{sql}`, got: {v:?}"
+        );
+    }
+
+    // VW033 & VW034 are rejected directly at parse time by squawk-syntax >= 2.75.0.
+    for sql in [
+        "CREATE CONSTRAINT TRIGGER t_before BEFORE INSERT ON public.orders FOR EACH ROW EXECUTE FUNCTION public.trg_fn();",
+        "CREATE CONSTRAINT TRIGGER t_stmt AFTER INSERT ON public.orders FOR EACH STATEMENT EXECUTE FUNCTION public.trg_fn();",
+    ] {
+        let mut s = state.clone();
+        assert!(
+            engine.analyze(sql, &mut s).is_err(),
+            "expected parse error for `{sql}`"
         );
     }
 
@@ -1553,5 +1576,325 @@ fn same_file_create_collation_is_visible_to_create_table_and_1600_column_limit_c
     assert!(
         v_1601.iter().any(|x| x.rule_id == "chain-conflict"),
         "1601-column CREATE TABLE must emit chain-conflict: {v_1601:?}"
+    );
+}
+
+#[test]
+fn pg17_18_copy_binary_ignore_exclude_not_enforced_without_overlaps_and_virtual_restrictions() {
+    let engine = setup_engine();
+
+    // 1. COPY FROM (FORMAT binary, ON_ERROR ignore) rejects; ON_ERROR stop succeeds.
+    {
+        let mut state = AnalysisState::new(synced_pg_cache(180_000));
+        engine
+            .analyze("CREATE TABLE public.copy_bin (id int);", &mut state)
+            .unwrap();
+        for bad_sql in [
+            "COPY public.copy_bin FROM STDIN WITH (FORMAT binary, ON_ERROR ignore);",
+            "COPY public.copy_bin FROM STDIN (FORMAT 'binary', ON_ERROR 'ignore');",
+        ] {
+            let mut s = state.clone();
+            let v = engine.analyze(bad_sql, &mut s).unwrap();
+            assert!(
+                v.iter().any(|x| x.rule_id == "chain-conflict"),
+                "expected chain-conflict for `{bad_sql}`, got: {v:?}"
+            );
+        }
+        let mut s_ok = state.clone();
+        let v_ok = engine
+            .analyze(
+                "COPY public.copy_bin FROM STDIN WITH (FORMAT binary, ON_ERROR stop);",
+                &mut s_ok,
+            )
+            .unwrap();
+        assert!(
+            !v_ok.iter().any(|x| x.rule_id == "chain-conflict"),
+            "COPY BINARY with ON_ERROR stop should succeed: {v_ok:?}"
+        );
+    }
+
+    // 2. EXCLUDE ... NOT ENFORCED rejects in CREATE TABLE and ALTER TABLE (parse-time or conflict).
+    {
+        let mut state = AnalysisState::new(synced_pg_cache(180_000));
+        let r_create = engine.analyze(
+            "CREATE TABLE public.excl_ne (a int, EXCLUDE USING gist (a WITH =) NOT ENFORCED);",
+            &mut state,
+        );
+        assert!(
+            r_create.is_err()
+                || r_create
+                    .as_ref()
+                    .is_ok_and(|v| v.iter().any(|x| x.rule_id == "chain-conflict")),
+            "CREATE TABLE EXCLUDE NOT ENFORCED must be rejected: {r_create:?}"
+        );
+
+        let mut state2 = AnalysisState::new(synced_pg_cache(180_000));
+        engine
+            .analyze("CREATE TABLE public.excl_base (a int);", &mut state2)
+            .unwrap();
+        let r_alter = engine.analyze(
+            "ALTER TABLE public.excl_base ADD EXCLUDE USING gist (a WITH =) NOT ENFORCED;",
+            &mut state2,
+        );
+        assert!(
+            r_alter.is_err()
+                || r_alter
+                    .as_ref()
+                    .is_ok_and(|v| v.iter().any(|x| x.rule_id == "chain-conflict")),
+            "ALTER TABLE ADD EXCLUDE NOT ENFORCED must be rejected: {r_alter:?}"
+        );
+    }
+
+    // 3. WITHOUT OVERLAPS requires a range or multirange column as the last key column.
+    {
+        let mut base = AnalysisState::new(synced_pg_cache(180_000));
+        engine
+            .analyze(
+                "CREATE TYPE public.custom_int_range AS RANGE (subtype = int4);
+                 CREATE TABLE public.wo_alter (id int, val int, period daterange);",
+                &mut base,
+            )
+            .unwrap();
+
+        for bad_sql in [
+            "CREATE TABLE public.wo_pk_int (id int, val int, PRIMARY KEY (id, val WITHOUT OVERLAPS));",
+            "CREATE TABLE public.wo_pk_txt (id int, val text, PRIMARY KEY (id, val WITHOUT OVERLAPS));",
+            "CREATE TABLE public.wo_uq_int (id int, val int, UNIQUE (id, val WITHOUT OVERLAPS));",
+            "ALTER TABLE public.wo_alter ADD PRIMARY KEY (id, val WITHOUT OVERLAPS);",
+            "ALTER TABLE public.wo_alter ADD UNIQUE (id, val WITHOUT OVERLAPS);",
+        ] {
+            let mut s = base.clone();
+            let v = engine.analyze(bad_sql, &mut s).unwrap();
+            assert!(
+                v.iter().any(|x| x.rule_id == "chain-conflict"),
+                "expected chain-conflict for non-range WITHOUT OVERLAPS `{bad_sql}`, got: {v:?}"
+            );
+        }
+
+        for good_sql in [
+            "CREATE TABLE public.wo_ok_date (id int, period daterange, PRIMARY KEY (id, period WITHOUT OVERLAPS));",
+            "CREATE TABLE public.wo_ok_multi (id int, period tstzmultirange, UNIQUE (id, period WITHOUT OVERLAPS));",
+            "CREATE TABLE public.wo_ok_custom (id int, period public.custom_int_range, PRIMARY KEY (id, period WITHOUT OVERLAPS));",
+            "ALTER TABLE public.wo_alter ADD PRIMARY KEY (id, period WITHOUT OVERLAPS);",
+        ] {
+            let mut s = base.clone();
+            let v = engine.analyze(good_sql, &mut s).unwrap();
+            assert!(
+                !v.iter().any(|x| x.rule_id == "chain-conflict"),
+                "range/multirange WITHOUT OVERLAPS should succeed `{good_sql}`, got: {v:?}"
+            );
+        }
+    }
+
+    // 4. VIRTUAL generated column restrictions in PG 18 (domain type, PK, UNIQUE, FK).
+    {
+        let mut base = AnalysisState::new(synced_pg_cache(180_000));
+        engine
+            .analyze(
+                "CREATE DOMAIN public.pos_int AS int CHECK (VALUE > 0);
+                 CREATE TABLE public.ref_parent (id int PRIMARY KEY);
+                 CREATE TABLE public.v_alter_base (a int, v int GENERATED ALWAYS AS (a + 1) VIRTUAL);",
+                &mut base,
+            )
+            .unwrap();
+
+        for bad_sql in [
+            "CREATE TABLE public.v_dom (a int, v public.pos_int GENERATED ALWAYS AS (a + 1) VIRTUAL);",
+            "ALTER TABLE public.v_alter_base ADD COLUMN vd public.pos_int GENERATED ALWAYS AS (a + 2) VIRTUAL;",
+            "CREATE TABLE public.v_pk_inline (a int, v int GENERATED ALWAYS AS (a + 1) VIRTUAL PRIMARY KEY);",
+            "CREATE TABLE public.v_pk_tbl (a int, v int GENERATED ALWAYS AS (a + 1) VIRTUAL, PRIMARY KEY (v));",
+            "CREATE TABLE public.v_uq_inline (a int, v int GENERATED ALWAYS AS (a + 1) VIRTUAL UNIQUE);",
+            "CREATE TABLE public.v_uq_tbl (a int, v int GENERATED ALWAYS AS (a + 1) VIRTUAL, UNIQUE (v));",
+            "ALTER TABLE public.v_alter_base ADD PRIMARY KEY (v);",
+            "ALTER TABLE public.v_alter_base ADD UNIQUE (v);",
+            "CREATE TABLE public.v_fk_inline (a int, v int GENERATED ALWAYS AS (a + 1) VIRTUAL REFERENCES public.ref_parent(id));",
+            "CREATE TABLE public.v_fk_tbl (a int, v int GENERATED ALWAYS AS (a + 1) VIRTUAL, FOREIGN KEY (v) REFERENCES public.ref_parent(id));",
+            "ALTER TABLE public.v_alter_base ADD FOREIGN KEY (v) REFERENCES public.ref_parent(id);",
+            "ALTER TABLE public.ref_parent ADD FOREIGN KEY (id) REFERENCES public.v_alter_base(v);",
+        ] {
+            let mut s = base.clone();
+            let v = engine.analyze(bad_sql, &mut s).unwrap();
+            assert!(
+                v.iter().any(|x| x.rule_id == "chain-conflict"),
+                "expected chain-conflict for PG 18 VIRTUAL restriction `{bad_sql}`, got: {v:?}"
+            );
+        }
+
+        // Positive control: STORED generated columns still support domain, PK, UNIQUE, and FK.
+        let mut s_ok = base.clone();
+        let v_ok = engine
+            .analyze(
+                "CREATE TABLE public.s_ok (
+                    a int,
+                    sd public.pos_int GENERATED ALWAYS AS (a + 1) STORED,
+                    sp int GENERATED ALWAYS AS (a + 2) STORED PRIMARY KEY,
+                    su int GENERATED ALWAYS AS (a + 3) STORED UNIQUE,
+                    sf int GENERATED ALWAYS AS (a + 4) STORED REFERENCES public.ref_parent(id)
+                );",
+                &mut s_ok,
+            )
+            .unwrap();
+        assert!(
+            !v_ok.iter().any(|x| x.rule_id == "chain-conflict"),
+            "STORED generated columns with domain/PK/UNIQUE/FK should succeed: {v_ok:?}"
+        );
+    }
+}
+
+#[test]
+fn alter_constraint_validates_deferrable_initially_deferred_and_not_null_inherit() {
+    let engine = setup_engine();
+
+    // Non-FK constraint rejects NOT DEFERRABLE / INITIALLY DEFERRED.
+    let mut s_chk = AnalysisState::new(synced_pg_cache(180_000));
+    let v_chk = engine
+        .analyze(
+            "CREATE TABLE public.t (id int, CONSTRAINT t_pos CHECK (id > 0));
+             ALTER TABLE public.t ALTER CONSTRAINT t_pos NOT DEFERRABLE INITIALLY IMMEDIATE;",
+            &mut s_chk,
+        )
+        .unwrap();
+    assert!(
+        v_chk.iter().any(|v| v.rule_id == "chain-conflict"),
+        "ALTER CONSTRAINT NOT DEFERRABLE on CHECK must fail: {v_chk:?}"
+    );
+
+    // PG 17 rejects ALTER CONSTRAINT ... NO INHERIT on NOT NULL.
+    let mut s_pg17 = AnalysisState::new(synced_pg_cache(170_000));
+    let v_pg17 = engine
+        .analyze(
+            "CREATE TABLE public.t (id int, CONSTRAINT t_id_nn NOT NULL id);
+             ALTER TABLE public.t ALTER CONSTRAINT t_id_nn NO INHERIT;",
+            &mut s_pg17,
+        )
+        .unwrap();
+    assert!(
+        v_pg17.iter().any(|v| v.rule_id == "chain-conflict"),
+        "PG 17 must reject ALTER CONSTRAINT NO INHERIT: {v_pg17:?}"
+    );
+
+    // PG 18 accepts ALTER CONSTRAINT ... NO INHERIT on NOT NULL, rejects on CHECK.
+    let mut s_pg18 = AnalysisState::new(synced_pg_cache(180_000));
+    let v_pg18_ok = engine
+        .analyze(
+            "CREATE TABLE public.t (id int, CONSTRAINT t_id_nn NOT NULL id);
+             ALTER TABLE public.t ALTER CONSTRAINT t_id_nn NO INHERIT;",
+            &mut s_pg18,
+        )
+        .unwrap();
+    assert!(
+        !v_pg18_ok.iter().any(|v| v.rule_id == "chain-conflict"),
+        "PG 18 must accept ALTER CONSTRAINT NO INHERIT on NOT NULL: {v_pg18_ok:?}"
+    );
+
+    let mut s_pg18_bad = AnalysisState::new(synced_pg_cache(180_000));
+    let v_pg18_bad = engine
+        .analyze(
+            "CREATE TABLE public.t (id int, CONSTRAINT t_pos CHECK (id > 0));
+             ALTER TABLE public.t ALTER CONSTRAINT t_pos NO INHERIT;",
+            &mut s_pg18_bad,
+        )
+        .unwrap();
+    assert!(
+        v_pg18_bad.iter().any(|v| v.rule_id == "chain-conflict"),
+        "PG 18 must reject ALTER CONSTRAINT NO INHERIT on CHECK: {v_pg18_bad:?}"
+    );
+}
+
+#[test]
+fn dml_returning_with_old_new_aliases_resolve_target_columns() {
+    let engine = setup_engine();
+    let mut state = AnalysisState::new(synced_pg_cache(180_000));
+    let ok = engine
+        .analyze(
+            "CREATE TABLE public.items (id int PRIMARY KEY, price int);
+             UPDATE public.items SET price = price + 1
+             RETURNING WITH (OLD AS prev, NEW AS curr) prev.price, curr.price;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        !ok.iter().any(|v| v.rule_id == "chain-conflict"),
+        "Valid RETURNING WITH (OLD/NEW) alias column refs should succeed: {ok:?}"
+    );
+
+    let mut state_bad = AnalysisState::new(synced_pg_cache(180_000));
+    let bad = engine
+        .analyze(
+            "CREATE TABLE public.items (id int PRIMARY KEY, price int);
+             UPDATE public.items SET price = price + 1
+             RETURNING WITH (OLD AS prev, NEW AS curr) prev.nonexistent_col;",
+            &mut state_bad,
+        )
+        .unwrap();
+    assert!(
+        bad.iter().any(|v| v.rule_id == "chain-conflict"),
+        "Missing column via RETURNING OLD alias must trigger chain-conflict: {bad:?}"
+    );
+}
+
+#[test]
+fn add_not_null_constraint_uses_validated_check_fast_path_under_selective_pre_state() {
+    let engine = setup_engine();
+    let mut cache = crate::common::cache_with_table("public", "events", Some(500_000));
+    cache.pg_version_num = Some(180_000);
+    let tid = ObjectId::new("public", "events");
+    let rel = cache.relations.get_mut(&tid).expect("events relation");
+    rel.columns.push(
+        safe_migrate::_internal::model::column::Column::migration_created(
+            "id".to_string(),
+            Some("bigint".to_string()),
+            false,
+            None,
+        ),
+    );
+    rel.columns.push(
+        safe_migrate::_internal::model::column::Column::migration_created(
+            "payload".to_string(),
+            Some("text".to_string()),
+            true,
+            None,
+        ),
+    );
+
+    // With a pre-existing validated CHECK (payload IS NOT NULL), PG 18 ADD CONSTRAINT NOT NULL
+    // takes the fast path without emitting a full-table scan violation.
+    let mut state_with_check = AnalysisState::new(cache.clone());
+    engine
+        .analyze(
+            "ALTER TABLE public.events ADD CONSTRAINT events_payload_chk CHECK (payload IS NOT NULL);",
+            &mut state_with_check,
+        )
+        .unwrap();
+    let v_fast = engine
+        .analyze(
+            "ALTER TABLE public.events ADD CONSTRAINT events_payload_nn NOT NULL payload;",
+            &mut state_with_check,
+        )
+        .unwrap();
+    assert!(
+        !v_fast.iter().any(|v| v.rule_id == "chain-conflict"),
+        "PG 18 ADD NOT NULL constraint should succeed: {v_fast:?}"
+    );
+    assert!(
+        !v_fast.iter().any(|v| {
+            v.rule_id == "blocking-constraint" && v.reason.contains("Synchronous SET NOT NULL")
+        }),
+        "validated CHECK (payload IS NOT NULL) must trigger PG 18 NOT NULL fast path: {v_fast:?}"
+    );
+
+    // Without the validated CHECK constraint, ADD CONSTRAINT ... NOT NULL must flag the scan.
+    let mut state_no_check = AnalysisState::new(cache);
+    let v_slow = engine
+        .analyze(
+            "ALTER TABLE public.events ADD CONSTRAINT events_payload_nn NOT NULL payload;",
+            &mut state_no_check,
+        )
+        .unwrap();
+    assert!(
+        v_slow.iter().any(|v| {
+            v.rule_id == "blocking-constraint" && v.reason.contains("Synchronous SET NOT NULL")
+        }),
+        "without validated CHECK, ADD CONSTRAINT NOT NULL must flag full table scan: {v_slow:?}"
     );
 }

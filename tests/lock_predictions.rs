@@ -832,3 +832,105 @@ fn validate_constraint_after_share_lock_reports_share_not_access_exclusive() {
         "VALIDATE CONSTRAINT after SHARE lock must not over-report ACCESS EXCLUSIVE: {reasons:?}"
     );
 }
+
+#[test]
+fn alter_index_rename_does_not_predict_access_exclusive() {
+    let setup = "
+        CREATE TABLE orders (id bigint PRIMARY KEY);
+        CREATE INDEX idx_orders_id ON orders (id);
+    ";
+    let reasons = lock_reasons(
+        setup,
+        "ALTER INDEX idx_orders_id RENAME TO idx_orders_id_v2;",
+    );
+    assert!(
+        !reasons.iter().any(|r| r.contains("ACCESS EXCLUSIVE")),
+        "ALTER INDEX RENAME acquires SHARE UPDATE EXCLUSIVE, not ACCESS EXCLUSIVE: {reasons:?}"
+    );
+}
+
+#[test]
+fn live_lock_probe_statements_record_expected_transaction_locks() {
+    use safe_migrate::_internal::analysis::facts::LockModeFact;
+    use safe_migrate::_internal::analysis::transaction::StateChange;
+    use safe_migrate::_internal::ast::identifiers::ObjectId;
+
+    let setup = "
+        CREATE TABLE public.items (
+            id integer PRIMARY KEY,
+            val varchar(50),
+            code text
+        );
+    ";
+    let engine = setup_engine();
+    let mut base_state = AnalysisState::new(synced_cache());
+    engine.analyze(setup, &mut base_state).unwrap();
+
+    let cases: &[(&str, LockModeFact)] = &[
+        (
+            "ALTER TABLE public.items ADD COLUMN tag text DEFAULT 'ok' NOT NULL;",
+            LockModeFact::AccessExclusive,
+        ),
+        (
+            "ALTER TABLE public.items ADD COLUMN rnd double precision DEFAULT random() NOT NULL;",
+            LockModeFact::AccessExclusive,
+        ),
+        (
+            "ALTER TABLE public.items ALTER COLUMN val TYPE varchar(200);",
+            LockModeFact::AccessExclusive,
+        ),
+        (
+            "ALTER TABLE public.items ALTER COLUMN val TYPE integer USING val::integer;",
+            LockModeFact::AccessExclusive,
+        ),
+        (
+            "ALTER TABLE public.items ADD CONSTRAINT chk_id CHECK (id > 0);",
+            LockModeFact::AccessExclusive,
+        ),
+        (
+            "ALTER TABLE public.items ADD CONSTRAINT chk_id_nv CHECK (id > 0) NOT VALID;",
+            LockModeFact::AccessExclusive,
+        ),
+        (
+            "CREATE INDEX idx_items_code ON public.items (code);",
+            LockModeFact::Share,
+        ),
+        (
+            "CLUSTER public.items USING items_pkey;",
+            LockModeFact::AccessExclusive,
+        ),
+        (
+            "ALTER TABLE public.items SET UNLOGGED;",
+            LockModeFact::AccessExclusive,
+        ),
+    ];
+
+    let target = ObjectId::new("public", "items");
+    for &(sql, expected) in cases {
+        let mut state = base_state.clone();
+        let wrapped = format!("BEGIN; {sql}");
+        engine.analyze(&wrapped, &mut state).unwrap();
+        let mut strongest: Option<LockModeFact> = None;
+        for frame in &state.local.transactions {
+            for change in &frame.undo_log {
+                if let StateChange::TransactionTableActivity {
+                    id,
+                    lock_mode: Some(mode),
+                    ..
+                } = change
+                    && id == &target
+                {
+                    strongest = Some(match strongest {
+                        Some(prev) if (prev as u8) >= (*mode as u8) => prev,
+                        _ => *mode,
+                    });
+                }
+            }
+        }
+        assert_eq!(
+            strongest,
+            Some(expected),
+            "predicted lock mode mismatch for: {sql}"
+        );
+    }
+}

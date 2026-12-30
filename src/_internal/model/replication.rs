@@ -105,6 +105,21 @@ pub(crate) const SUBSCRIPTION_PARAMS: &[SubscriptionParam] = &[
         value: SubscriptionValue::Boolean,
         since: Some(170_000),
     },
+    SubscriptionParam {
+        name: "retain_dead_tuples",
+        value: SubscriptionValue::Boolean,
+        since: Some(190_000),
+    },
+    SubscriptionParam {
+        name: "max_retention_duration",
+        value: SubscriptionValue::Text,
+        since: Some(190_000),
+    },
+    SubscriptionParam {
+        name: "wal_receiver_timeout",
+        value: SubscriptionValue::Text,
+        since: Some(190_000),
+    },
 ];
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -114,6 +129,8 @@ pub(crate) struct PublicationState {
     pub scope: PublicationScope,
     pub params: Vec<AttributeFact>,
     pub generation: u64,
+    #[serde(default)]
+    pub all_sequences: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]

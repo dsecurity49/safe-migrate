@@ -65,12 +65,42 @@ impl AstVisitor {
             })
             .unwrap_or_default();
         let has_where = copy.where_clause().is_some();
-        let mut freeze = copy.copy_legacy_options().any(|opt| {
-            Self::first_non_trivia_ident(opt.syntax())
-                .is_some_and(|ident| ident.eq_ignore_ascii_case("freeze"))
-        });
+        let mut where_system_columns = Vec::new();
+        if let Some(wc) = copy.where_clause() {
+            for tok in wc.syntax().descendants_with_tokens() {
+                if let Some(t) = tok.as_token()
+                    && matches!(t.kind(), squawk_syntax::SyntaxKind::IDENT)
+                {
+                    let lower = Self::resolve_identifier_token(t.text()).to_ascii_lowercase();
+                    if matches!(
+                        lower.as_str(),
+                        "ctid" | "xmin" | "xmax" | "cmin" | "cmax" | "tableoid"
+                    ) && !where_system_columns.contains(&lower)
+                    {
+                        where_system_columns.push(lower);
+                    }
+                }
+            }
+        }
+        let mut freeze = false;
+        let mut format: Option<String> = None;
+        for opt in copy.copy_legacy_options() {
+            if let Some(ident) = Self::first_non_trivia_ident(opt.syntax()) {
+                if ident.eq_ignore_ascii_case("freeze") {
+                    freeze = true;
+                } else if ident.eq_ignore_ascii_case("binary") {
+                    format = Some("binary".to_string());
+                } else if ident.eq_ignore_ascii_case("csv") {
+                    format = Some("csv".to_string());
+                } else if ident.eq_ignore_ascii_case("json") {
+                    format = Some("json".to_string());
+                }
+            }
+        }
         let mut on_error: Option<String> = None;
         let mut reject_limit: Option<String> = None;
+        let mut header: Option<String> = None;
+        let mut force_array = false;
         if let Some(opts) = copy.copy_option_list() {
             for opt in opts.copy_options() {
                 let Some(key) = opt
@@ -95,10 +125,22 @@ impl AstVisitor {
                         )
                     });
                     freeze = !is_false;
+                } else if key.eq_ignore_ascii_case("format") {
+                    format = Some(val_str.unwrap_or_default());
                 } else if key.eq_ignore_ascii_case("on_error") {
                     on_error = Some(val_str.unwrap_or_default());
                 } else if key.eq_ignore_ascii_case("reject_limit") {
                     reject_limit = Some(val_str.unwrap_or_default());
+                } else if key.eq_ignore_ascii_case("header") {
+                    header = Some(val_str.unwrap_or_else(|| "true".to_string()));
+                } else if key.eq_ignore_ascii_case("force_array") {
+                    let is_false = val_str.as_deref().is_some_and(|trimmed| {
+                        matches!(
+                            trimmed.to_ascii_lowercase().as_str(),
+                            "false" | "off" | "0" | "no" | "f" | "n"
+                        )
+                    });
+                    force_array = !is_false;
                 }
             }
         }
@@ -115,8 +157,12 @@ impl AstVisitor {
             has_where,
             is_query,
             freeze,
+            format,
             on_error,
             reject_limit,
+            header,
+            force_array,
+            where_system_columns,
             query_stmt,
         }))
     }
@@ -160,6 +206,7 @@ impl AstVisitor {
             ast::ExplainStmt::Merge(n) => Self::extract_merge_dml(n).into_iter().collect(),
             ast::ExplainStmt::Execute(_) => vec![StatementFact::Execute],
             ast::ExplainStmt::Select(n) => Self::extract_select_facts(n),
+            ast::ExplainStmt::Refresh(n) => Self::extract_refresh(n).into_iter().collect(),
             ast::ExplainStmt::CompoundSelect(_)
             | ast::ExplainStmt::ParenSelect(_)
             | ast::ExplainStmt::Table(_)
@@ -202,11 +249,29 @@ impl AstVisitor {
         let name = prepare
             .name()
             .and_then(|n| Self::first_non_trivia_ident(n.syntax()))?;
-        let stmt = prepare
-            .stmt()
-            .map(|ps| Self::extract_preparable_stmt(&ps))
-            .unwrap_or_default();
-        Some(StatementFact::Prepare(PrepareFact { name, stmt }))
+        let (stmt, query_relations, query_columns) = match prepare.stmt() {
+            Some(ps) => {
+                let stmt = Self::extract_preparable_stmt(&ps);
+                let (query_relations, query_columns) = match &ps {
+                    ast::PreparableStmt::Select(_)
+                    | ast::PreparableStmt::CompoundSelect(_)
+                    | ast::PreparableStmt::ParenSelect(_)
+                    | ast::PreparableStmt::Table(_) => (
+                        Self::extract_view_dependencies(ps.syntax()),
+                        Self::extract_view_column_dependencies(ps.syntax()),
+                    ),
+                    _ => (Vec::new(), Vec::new()),
+                };
+                (stmt, query_relations, query_columns)
+            }
+            None => (Vec::new(), Vec::new(), Vec::new()),
+        };
+        Some(StatementFact::Prepare(PrepareFact {
+            name,
+            stmt,
+            query_relations,
+            query_columns,
+        }))
     }
 
     pub(super) fn extract_deallocate(deallocate: &ast::Deallocate) -> Option<StatementFact> {

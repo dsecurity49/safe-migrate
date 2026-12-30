@@ -25,11 +25,15 @@ pub(crate) enum ExtractedDoKind {
     Commit { and_chain: bool },
     /// PL/pgSQL `ROLLBACK [AND [NO] CHAIN]`.
     Rollback { and_chain: bool },
+    /// Dynamic `EXECUTE` using unquoted `||` concatenation or `format('%s', ...)`.
+    UnsafeDynamicExecute { detail: String },
 }
 
 pub(crate) struct ExtractedDoItem {
     pub kind: ExtractedDoKind,
     pub is_conditional: bool,
+    pub handler_for_scope: Option<usize>,
+    pub exception_scopes: Vec<usize>,
     pub source_range: TextRange,
 }
 
@@ -105,15 +109,29 @@ pub(crate) fn extract_do_block(do_node: &ast::Do) -> Option<DoBlockExtraction> {
         has_exception_handler: false,
         has_opaque_plpgsql: false,
     };
-    extract_plpgsql(&plpgsql, &|r| r, false, 0, &mut out);
+    let mut next_scope_id = 1usize;
+    extract_plpgsql(
+        &plpgsql,
+        &|r| r,
+        false,
+        None,
+        &[],
+        0,
+        &mut next_scope_id,
+        &mut out,
+    );
     Some(out)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn extract_plpgsql(
     plpgsql: &ParsedDoPlpgsql,
     parent_map: &dyn Fn(TextRange) -> TextRange,
     is_conditional: bool,
+    handler_for_scope: Option<usize>,
+    exception_scopes: &[usize],
     depth: usize,
+    next_scope_id: &mut usize,
     out: &mut DoBlockExtraction,
 ) {
     if depth > MAX_NESTING_DEPTH {
@@ -128,14 +146,27 @@ fn extract_plpgsql(
         out.has_opaque_plpgsql = true;
         return;
     };
-    visit_block(&block, &map_range, is_conditional, depth, out);
+    visit_block(
+        &block,
+        &map_range,
+        is_conditional,
+        handler_for_scope,
+        exception_scopes,
+        depth,
+        next_scope_id,
+        out,
+    );
 }
 
+#[allow(clippy::too_many_arguments)]
 fn visit_block(
     block: &ast::PlpgsqlBlock,
     map_range: &dyn Fn(TextRange) -> TextRange,
     is_conditional: bool,
+    handler_for_scope: Option<usize>,
+    exception_scopes: &[usize],
     depth: usize,
+    next_scope_id: &mut usize,
     out: &mut DoBlockExtraction,
 ) {
     if let Some(declare) = block.declare_section() {
@@ -153,48 +184,104 @@ fn visit_block(
             }
         }
     }
+    let block_scope_id = block.exception().map(|_| {
+        let id = *next_scope_id;
+        *next_scope_id += 1;
+        id
+    });
     if let Some(body) = block.body() {
-        visit_body(&body, map_range, is_conditional, depth, out);
+        let mut body_scopes = exception_scopes.to_vec();
+        if let Some(scope_id) = block_scope_id {
+            body_scopes.push(scope_id);
+        }
+        visit_body(
+            &body,
+            map_range,
+            is_conditional,
+            handler_for_scope,
+            &body_scopes,
+            depth,
+            next_scope_id,
+            out,
+        );
     }
     if let Some(exception) = block.exception() {
+        let scope_id = block_scope_id.expect("block_scope_id allocated for exception");
         out.has_exception_handler = true;
         out.has_opaque_plpgsql = true;
         for handler in exception.handlers() {
             if let Some(body) = handler.body() {
-                visit_body(&body, map_range, true, depth, out);
+                visit_body(
+                    &body,
+                    map_range,
+                    true,
+                    Some(scope_id),
+                    exception_scopes,
+                    depth,
+                    next_scope_id,
+                    out,
+                );
             }
         }
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn visit_body(
     body: &ast::PlpgsqlBody,
     map_range: &dyn Fn(TextRange) -> TextRange,
     is_conditional: bool,
+    handler_for_scope: Option<usize>,
+    exception_scopes: &[usize],
     depth: usize,
+    next_scope_id: &mut usize,
     out: &mut DoBlockExtraction,
 ) {
     for stmt in body.stmts() {
-        visit_stmt(&stmt, map_range, is_conditional, depth, out);
+        visit_stmt(
+            &stmt,
+            map_range,
+            is_conditional,
+            handler_for_scope,
+            exception_scopes,
+            depth,
+            next_scope_id,
+            out,
+        );
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn visit_stmt(
     stmt: &ast::PlpgsqlStmt,
     map_range: &dyn Fn(TextRange) -> TextRange,
     is_conditional: bool,
+    handler_for_scope: Option<usize>,
+    exception_scopes: &[usize],
     depth: usize,
+    next_scope_id: &mut usize,
     out: &mut DoBlockExtraction,
 ) {
     match stmt {
         ast::PlpgsqlStmt::PlpgsqlBlock(block) => {
-            visit_block(block, map_range, is_conditional, depth, out);
+            visit_block(
+                block,
+                map_range,
+                is_conditional,
+                handler_for_scope,
+                exception_scopes,
+                depth,
+                next_scope_id,
+                out,
+            );
         }
         ast::PlpgsqlStmt::PlpgsqlExecSqlStmt(exec) => {
             if let Some(sql_stmt) = exec.stmt() {
                 out.items.push(ExtractedDoItem {
                     kind: ExtractedDoKind::Stmt(sql_stmt),
                     is_conditional,
+                    handler_for_scope,
+                    exception_scopes: exception_scopes.to_vec(),
                     source_range: map_range(trimmed_range(exec.syntax())),
                 });
             }
@@ -204,6 +291,8 @@ fn visit_stmt(
                 out.items.push(ExtractedDoItem {
                     kind: ExtractedDoKind::Stmt(ast::Stmt::Call(call)),
                     is_conditional,
+                    handler_for_scope,
+                    exception_scopes: exception_scopes.to_vec(),
                     source_range: map_range(trimmed_range(call_stmt.syntax())),
                 });
             }
@@ -218,6 +307,8 @@ fn visit_stmt(
                 out.items.push(ExtractedDoItem {
                     kind: ExtractedDoKind::Stmt(sql_stmt),
                     is_conditional,
+                    handler_for_scope,
+                    exception_scopes: exception_scopes.to_vec(),
                     source_range: map_range(trimmed_range(perform.syntax())),
                 });
             }
@@ -228,6 +319,8 @@ fn visit_stmt(
                     and_chain: matches!(commit.chain_clause(), Some(ast::ChainClause::AndChain(_))),
                 },
                 is_conditional,
+                handler_for_scope,
+                exception_scopes: exception_scopes.to_vec(),
                 source_range: map_range(trimmed_range(commit.syntax())),
             });
         }
@@ -240,6 +333,8 @@ fn visit_stmt(
                     ),
                 },
                 is_conditional,
+                handler_for_scope,
+                exception_scopes: exception_scopes.to_vec(),
                 source_range: map_range(trimmed_range(rollback.syntax())),
             });
         }
@@ -247,7 +342,16 @@ fn visit_stmt(
             if let Some(inner_do) = nested_do.do_()
                 && let Some(inner_plpgsql) = ParsedDoPlpgsql::from_do(&inner_do)
             {
-                extract_plpgsql(&inner_plpgsql, map_range, is_conditional, depth + 1, out);
+                extract_plpgsql(
+                    &inner_plpgsql,
+                    map_range,
+                    is_conditional,
+                    handler_for_scope,
+                    exception_scopes,
+                    depth + 1,
+                    next_scope_id,
+                    out,
+                );
             } else {
                 out.has_opaque_plpgsql = true;
             }
@@ -267,7 +371,10 @@ fn visit_stmt(
                                     &inner_plpgsql,
                                     &inner_map,
                                     is_conditional,
+                                    handler_for_scope,
+                                    exception_scopes,
                                     depth + 1,
+                                    next_scope_id,
                                     out,
                                 );
                             } else {
@@ -278,6 +385,8 @@ fn visit_stmt(
                             out.items.push(ExtractedDoItem {
                                 kind: ExtractedDoKind::Stmt(inner_stmt),
                                 is_conditional,
+                                handler_for_scope,
+                                exception_scopes: exception_scopes.to_vec(),
                                 source_range: range,
                             });
                         }
@@ -285,73 +394,192 @@ fn visit_stmt(
                     return;
                 }
             }
+            if let Some(query) = dyn_exec.query()
+                && let Some(detail) = detect_unsafe_dynamic_execute(&query)
+            {
+                out.items.push(ExtractedDoItem {
+                    kind: ExtractedDoKind::UnsafeDynamicExecute { detail },
+                    is_conditional,
+                    handler_for_scope,
+                    exception_scopes: exception_scopes.to_vec(),
+                    source_range: map_range(trimmed_range(dyn_exec.syntax())),
+                });
+            }
             out.has_opaque_plpgsql = true;
         }
         ast::PlpgsqlStmt::PlpgsqlIfStmt(if_stmt) => {
             out.has_opaque_plpgsql = true;
             if let Some(body) = if_stmt.then_body() {
-                visit_body(&body, map_range, true, depth, out);
+                visit_body(
+                    &body,
+                    map_range,
+                    true,
+                    handler_for_scope,
+                    exception_scopes,
+                    depth,
+                    next_scope_id,
+                    out,
+                );
             }
             for elsif in if_stmt.elsifs() {
                 if let Some(body) = elsif.body() {
-                    visit_body(&body, map_range, true, depth, out);
+                    visit_body(
+                        &body,
+                        map_range,
+                        true,
+                        handler_for_scope,
+                        exception_scopes,
+                        depth,
+                        next_scope_id,
+                        out,
+                    );
                 }
             }
             if let Some(body) = if_stmt.else_clause().and_then(|e| e.body()) {
-                visit_body(&body, map_range, true, depth, out);
+                visit_body(
+                    &body,
+                    map_range,
+                    true,
+                    handler_for_scope,
+                    exception_scopes,
+                    depth,
+                    next_scope_id,
+                    out,
+                );
             }
         }
         ast::PlpgsqlStmt::PlpgsqlCaseStmt(case_stmt) => {
             out.has_opaque_plpgsql = true;
             for when in case_stmt.whens() {
                 if let Some(body) = when.body() {
-                    visit_body(&body, map_range, true, depth, out);
+                    visit_body(
+                        &body,
+                        map_range,
+                        true,
+                        handler_for_scope,
+                        exception_scopes,
+                        depth,
+                        next_scope_id,
+                        out,
+                    );
                 }
             }
             if let Some(body) = case_stmt.else_clause().and_then(|e| e.body()) {
-                visit_body(&body, map_range, true, depth, out);
+                visit_body(
+                    &body,
+                    map_range,
+                    true,
+                    handler_for_scope,
+                    exception_scopes,
+                    depth,
+                    next_scope_id,
+                    out,
+                );
             }
         }
         ast::PlpgsqlStmt::PlpgsqlLoopStmt(s) => {
             out.has_opaque_plpgsql = true;
             if let Some(body) = s.body() {
-                visit_body(&body, map_range, true, depth, out);
+                visit_body(
+                    &body,
+                    map_range,
+                    true,
+                    handler_for_scope,
+                    exception_scopes,
+                    depth,
+                    next_scope_id,
+                    out,
+                );
             }
         }
         ast::PlpgsqlStmt::PlpgsqlWhileStmt(s) => {
             out.has_opaque_plpgsql = true;
             if let Some(body) = s.body() {
-                visit_body(&body, map_range, true, depth, out);
+                visit_body(
+                    &body,
+                    map_range,
+                    true,
+                    handler_for_scope,
+                    exception_scopes,
+                    depth,
+                    next_scope_id,
+                    out,
+                );
             }
         }
         ast::PlpgsqlStmt::PlpgsqlForIStmt(s) => {
             out.has_opaque_plpgsql = true;
             if let Some(body) = s.body() {
-                visit_body(&body, map_range, true, depth, out);
+                visit_body(
+                    &body,
+                    map_range,
+                    true,
+                    handler_for_scope,
+                    exception_scopes,
+                    depth,
+                    next_scope_id,
+                    out,
+                );
             }
         }
         ast::PlpgsqlStmt::PlpgsqlForQueryStmt(s) => {
             out.has_opaque_plpgsql = true;
             if let Some(body) = s.body() {
-                visit_body(&body, map_range, true, depth, out);
+                visit_body(
+                    &body,
+                    map_range,
+                    true,
+                    handler_for_scope,
+                    exception_scopes,
+                    depth,
+                    next_scope_id,
+                    out,
+                );
             }
         }
         ast::PlpgsqlStmt::PlpgsqlForCursorStmt(s) => {
             out.has_opaque_plpgsql = true;
             if let Some(body) = s.body() {
-                visit_body(&body, map_range, true, depth, out);
+                visit_body(
+                    &body,
+                    map_range,
+                    true,
+                    handler_for_scope,
+                    exception_scopes,
+                    depth,
+                    next_scope_id,
+                    out,
+                );
             }
         }
         ast::PlpgsqlStmt::PlpgsqlForDynStmt(s) => {
             out.has_opaque_plpgsql = true;
             if let Some(body) = s.body() {
-                visit_body(&body, map_range, true, depth, out);
+                visit_body(
+                    &body,
+                    map_range,
+                    true,
+                    handler_for_scope,
+                    exception_scopes,
+                    depth,
+                    next_scope_id,
+                    out,
+                );
             }
         }
         ast::PlpgsqlStmt::PlpgsqlForEachStmt(s) => {
             out.has_opaque_plpgsql = true;
             if let Some(body) = s.body() {
-                visit_body(&body, map_range, true, depth, out);
+                visit_body(
+                    &body,
+                    map_range,
+                    true,
+                    handler_for_scope,
+                    exception_scopes,
+                    depth,
+                    next_scope_id,
+                    out,
+                );
             }
         }
         ast::PlpgsqlStmt::PlpgsqlNullStmt(_) => {}
@@ -432,6 +660,138 @@ fn static_string_literal(expr: &ast::PlpgsqlExpr) -> Option<DecodedText> {
         return None;
     }
     lit.decoded_value()
+}
+
+fn format_string_has_percent_s(fmt: &str) -> bool {
+    let bytes = fmt.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            i += 1;
+            if i >= bytes.len() {
+                break;
+            }
+            if bytes[i] == b'%' {
+                i += 1;
+                continue;
+            }
+            while i < bytes.len()
+                && (bytes[i].is_ascii_digit() || matches!(bytes[i], b'$' | b'-' | b'*'))
+            {
+                i += 1;
+            }
+            if i < bytes.len() && bytes[i] == b's' {
+                return true;
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
+fn call_expr_fn_name(call: &ast::CallExpr) -> Option<String> {
+    let lhs = call.expr()?;
+    let raw = lhs.syntax().text().to_string();
+    let trimmed = raw.trim();
+    let base = trimmed.rsplit('.').next().unwrap_or(trimmed).trim();
+    let unquoted = base.trim_matches('"');
+    if unquoted.is_empty() {
+        None
+    } else {
+        Some(unquoted.to_ascii_lowercase())
+    }
+}
+
+fn is_concat_bin_expr(bin: &ast::BinExpr) -> bool {
+    matches!(
+        bin.op(),
+        Some(ast::BinOp::CustomOp(op)) if op.operator_text() == "||"
+    )
+}
+
+fn detect_unsafe_format_call(call: &ast::CallExpr) -> Option<String> {
+    if call_expr_fn_name(call).as_deref() != Some("format") {
+        return None;
+    }
+    let first_arg = call.arg_list()?.args().next()?.expr()?;
+    let ast::Expr::Literal(lit) = first_arg else {
+        return Some(
+            "Dynamic EXECUTE uses format() with a non-literal template string whose placeholders cannot be verified as `%I` or `%L`"
+                .to_string(),
+        );
+    };
+    let decoded = lit.decoded_value()?;
+    if format_string_has_percent_s(decoded.text()) {
+        Some(
+            "Dynamic EXECUTE uses format() with unquoted `%s` specifier instead of `%I` or `%L`"
+                .to_string(),
+        )
+    } else {
+        None
+    }
+}
+
+fn expr_is_safe_concat_operand(expr: &ast::Expr) -> bool {
+    match expr {
+        ast::Expr::Literal(_) => true,
+        ast::Expr::ParenExpr(p) => p.expr().is_some_and(|e| expr_is_safe_concat_operand(&e)),
+        ast::Expr::CastExpr(c) => c.expr().is_some_and(|e| expr_is_safe_concat_operand(&e)),
+        ast::Expr::CallExpr(call) => {
+            let Some(name) = call_expr_fn_name(call) else {
+                return false;
+            };
+            match name.as_str() {
+                "quote_ident" | "quote_literal" | "quote_nullable" => true,
+                "format" => detect_unsafe_format_call(call).is_none(),
+                _ => false,
+            }
+        }
+        ast::Expr::BinExpr(bin) if is_concat_bin_expr(bin) => {
+            bin.lhs().is_some_and(|e| expr_is_safe_concat_operand(&e))
+                && bin.rhs().is_some_and(|e| expr_is_safe_concat_operand(&e))
+        }
+        _ => false,
+    }
+}
+
+fn detect_unsafe_in_children(node: &SyntaxNode) -> Option<String> {
+    for child in node.children() {
+        if let Some(expr) = ast::Expr::cast(child.clone()) {
+            if let Some(detail) = detect_unsafe_expr(&expr) {
+                return Some(detail);
+            }
+        } else if let Some(detail) = detect_unsafe_in_children(&child) {
+            return Some(detail);
+        }
+    }
+    None
+}
+
+fn detect_unsafe_expr(expr: &ast::Expr) -> Option<String> {
+    match expr {
+        ast::Expr::BinExpr(bin) if is_concat_bin_expr(bin) => {
+            if !expr_is_safe_concat_operand(expr) {
+                return Some(
+                    "Dynamic EXECUTE builds SQL via `||` string concatenation without quote_ident/quote_literal"
+                        .to_string(),
+                );
+            }
+            None
+        }
+        ast::Expr::CallExpr(call) => {
+            if let Some(detail) = detect_unsafe_format_call(call) {
+                return Some(detail);
+            }
+            detect_unsafe_in_children(call.syntax())
+        }
+        _ => detect_unsafe_in_children(expr.syntax()),
+    }
+}
+
+fn detect_unsafe_dynamic_execute(expr: &ast::PlpgsqlExpr) -> Option<String> {
+    let target = expr.target_list()?.targets().next()?;
+    let root = target.expr()?;
+    detect_unsafe_expr(&root)
 }
 
 fn trimmed_range(node: &SyntaxNode) -> TextRange {

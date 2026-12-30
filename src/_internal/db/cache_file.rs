@@ -29,11 +29,64 @@ pub(crate) fn read_cache_bytes(cache_path: &Path) -> Result<Vec<u8>> {
     read_cache_bytes_with_limit(cache_path, MAX_CACHE_FILE_BYTES)
 }
 
-fn read_cache_bytes_with_limit(cache_path: &Path, max_bytes: u64) -> Result<Vec<u8>> {
-    let file = File::open(cache_path)
+const MAX_INITIAL_READ_CAPACITY: u64 = 1024 * 1024;
+
+#[cfg(unix)]
+fn open_cache_file_no_follow(cache_path: &Path) -> Result<File> {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    // Open atomically with O_NOFOLLOW | O_NONBLOCK so a symlink swap cannot
+    // race the check and a FIFO cannot block before the regular-file check.
+    match std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(cache_path)
+    {
+        Ok(file) => Ok(file),
+        Err(err)
+            if err.raw_os_error() == Some(libc::ELOOP)
+                || std::fs::symlink_metadata(cache_path)
+                    .is_ok_and(|meta| meta.file_type().is_symlink()) =>
+        {
+            bail!(
+                "Refusing to read cache file through symlink: {}",
+                cache_path.display()
+            );
+        }
+        Err(err) => {
+            Err(err).with_context(|| format!("Failed to read cache file: {}", cache_path.display()))
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn open_cache_file_no_follow(cache_path: &Path) -> Result<File> {
+    let link_metadata = std::fs::symlink_metadata(cache_path)
         .with_context(|| format!("Failed to read cache file: {}", cache_path.display()))?;
-    let initial_size = file.metadata().map(|metadata| metadata.len()).unwrap_or(0);
-    let initial_capacity = initial_size.min(max_bytes) as usize;
+    if link_metadata.file_type().is_symlink() {
+        bail!(
+            "Refusing to read cache file through symlink: {}",
+            cache_path.display()
+        );
+    }
+    if !link_metadata.file_type().is_file() {
+        bail!("Cache path is not a regular file: {}", cache_path.display());
+    }
+    File::open(cache_path)
+        .with_context(|| format!("Failed to read cache file: {}", cache_path.display()))
+}
+
+fn read_cache_bytes_with_limit(cache_path: &Path, max_bytes: u64) -> Result<Vec<u8>> {
+    let file = open_cache_file_no_follow(cache_path)?;
+    let metadata = file
+        .metadata()
+        .with_context(|| format!("Failed to inspect cache file: {}", cache_path.display()))?;
+    if !metadata.is_file() {
+        bail!("Cache path is not a regular file: {}", cache_path.display());
+    }
+    // Cap upfront allocation so a sparse file cannot force a 64 MiB allocation
+    // before any bytes are read.
+    let initial_capacity = metadata.len().min(max_bytes).min(MAX_INITIAL_READ_CAPACITY) as usize;
     let mut bytes = Vec::with_capacity(initial_capacity);
     file.take(max_bytes.saturating_add(1))
         .read_to_end(&mut bytes)
@@ -110,14 +163,14 @@ pub(crate) fn validate_cache_encryption_configuration(encryption_enabled: bool) 
 pub(crate) fn unprotect_cache_bytes(
     cache_bytes: Vec<u8>,
     encryption_enabled: bool,
-) -> Result<Vec<u8>> {
+) -> Result<Zeroizing<Vec<u8>>> {
     if !is_encrypted_cache_bytes(&cache_bytes) {
         if encryption_enabled {
             bail!(
                 "Cache file is not encrypted, but cache_encryption = true. Run `safe-migrate sync` to create an encrypted cache."
             );
         }
-        return Ok(cache_bytes);
+        return Ok(Zeroizing::new(cache_bytes));
     }
 
     if !encryption_enabled {
@@ -134,7 +187,7 @@ pub(crate) fn unprotect_cache_bytes(
 pub(crate) fn unprotect_cache_bytes_with_key(
     cache_bytes: Vec<u8>,
     key: &[u8; 32],
-) -> Result<Vec<u8>> {
+) -> Result<Zeroizing<Vec<u8>>> {
     if !is_encrypted_cache_bytes(&cache_bytes) {
         bail!("Cache file is not encrypted, but an encryption key was provided");
     }
@@ -143,7 +196,10 @@ pub(crate) fn unprotect_cache_bytes_with_key(
     decrypt_cache_bytes(cache_bytes, &cipher)
 }
 
-fn decrypt_cache_bytes(cache_bytes: Vec<u8>, cipher: &XChaCha20Poly1305) -> Result<Vec<u8>> {
+fn decrypt_cache_bytes(
+    cache_bytes: Vec<u8>,
+    cipher: &XChaCha20Poly1305,
+) -> Result<Zeroizing<Vec<u8>>> {
     let nonce_end = ENCRYPTED_CACHE_MAGIC.len() + NONCE_LENGTH;
     if cache_bytes.len() <= nonce_end {
         bail!("Encrypted cache file is truncated");
@@ -153,6 +209,7 @@ fn decrypt_cache_bytes(cache_bytes: Vec<u8>, cipher: &XChaCha20Poly1305) -> Resu
         .map_err(|_| anyhow!("Encrypted cache has an invalid nonce"))?;
     cipher
         .decrypt(&nonce, &cache_bytes[nonce_end..])
+        .map(Zeroizing::new)
         .map_err(|_| anyhow!("Failed to decrypt cache: key is incorrect or the file was modified"))
 }
 
@@ -227,7 +284,9 @@ mod tests {
             let encrypted = protect_cache_bytes(plaintext.clone(), true).unwrap();
             assert_ne!(encrypted, plaintext);
             assert_eq!(
-                unprotect_cache_bytes(encrypted.clone(), true).unwrap(),
+                unprotect_cache_bytes(encrypted.clone(), true)
+                    .unwrap()
+                    .as_slice(),
                 plaintext
             );
 
@@ -259,7 +318,9 @@ mod tests {
         let encrypted = protect_cache_bytes_with_key(plaintext.clone(), &key).unwrap();
 
         assert_eq!(
-            unprotect_cache_bytes_with_key(encrypted, &key).unwrap(),
+            unprotect_cache_bytes_with_key(encrypted, &key)
+                .unwrap()
+                .as_slice(),
             plaintext
         );
     }
@@ -277,5 +338,22 @@ mod tests {
         let error = validate_cache_encryption_configuration(true).unwrap_err();
         assert!(error.to_string().contains("64 hexadecimal characters"));
         assert!(validate_cache_encryption_configuration(false).is_ok());
+    }
+
+    #[test]
+    fn cache_file_reader_rejects_directories_and_symlinks() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir_err = read_cache_bytes_with_limit(dir.path(), 1024).unwrap_err();
+        assert!(dir_err.to_string().contains("not a regular file"));
+
+        #[cfg(unix)]
+        {
+            let target = dir.path().join("real.cache");
+            std::fs::write(&target, b"cache").unwrap();
+            let link = dir.path().join("link.cache");
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+            let link_err = read_cache_bytes_with_limit(&link, 1024).unwrap_err();
+            assert!(link_err.to_string().contains("symlink"));
+        }
     }
 }

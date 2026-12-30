@@ -10,6 +10,17 @@ impl LocalState {
         self.statement_undo_log.is_some() || !self.transactions.is_empty()
     }
 
+    pub(crate) fn record_table_rewrite_statement(&mut self, id: ObjectId) {
+        if let std::collections::hash_map::Entry::Vacant(entry) =
+            self.table_rewrite_statements.entry(id.clone())
+        {
+            entry.insert(self.current_statement_seq);
+            if self.records_undo() {
+                self.push_undo(StateChange::TableRewriteStatement { id });
+            }
+        }
+    }
+
     pub(super) fn push_undo(&mut self, change: StateChange) {
         // A statement journal takes precedence so a failing transaction-control
         // statement cannot rewrite an enclosing frame's undo history.
@@ -65,7 +76,7 @@ impl AnalysisState {
         if !self.local.records_undo() {
             return;
         }
-        let previous = self.local.schemas.get(name).cloned();
+        let previous = self.local.schemas.get(name).cloned().map(Box::new);
         self.local.push_undo(StateChange::SchemaSnapshot {
             name: name.to_string(),
             previous,
@@ -308,12 +319,14 @@ impl AnalysisState {
             return;
         }
         self.local
-            .push_undo(StateChange::NonTablePrivilegesSnapshot {
-                schemas: self.local.schema_privileges.clone(),
-                functions: self.local.function_privileges.clone(),
-                types: self.local.type_privileges.clone(),
-                sequences: self.local.sequence_privileges.clone(),
-            });
+            .push_undo(StateChange::NonTablePrivilegesSnapshot(Box::new(
+                crate::_internal::analysis::transaction::NonTablePrivilegesSnapshot {
+                    schemas: self.local.schema_privileges.clone(),
+                    functions: self.local.function_privileges.clone(),
+                    types: self.local.type_privileges.clone(),
+                    sequences: self.local.sequence_privileges.clone(),
+                },
+            )));
     }
 
     pub(super) fn snapshot_casts(&mut self) {
@@ -329,7 +342,7 @@ impl AnalysisState {
         if !self.local.records_undo() {
             return;
         }
-        let previous = self.local.types.get(id).cloned();
+        let previous = self.local.types.get(id).cloned().map(Box::new);
         self.local.push_undo(StateChange::TypeSnapshot {
             id: id.clone(),
             previous,
@@ -359,7 +372,7 @@ impl AnalysisState {
         if !self.local.records_undo() {
             return;
         }
-        let previous = self.local.sequences.get(id).cloned();
+        let previous = self.local.sequences.get(id).cloned().map(Box::new);
         self.local.push_undo(StateChange::SequenceSnapshot {
             id: id.clone(),
             previous,
@@ -370,7 +383,7 @@ impl AnalysisState {
         if !self.local.records_undo() {
             return;
         }
-        let previous = self.local.extensions.get(name).cloned();
+        let previous = self.local.extensions.get(name).cloned().map(Box::new);
         self.local.push_undo(StateChange::ExtensionSnapshot {
             name: name.to_string(),
             previous,
@@ -678,7 +691,7 @@ impl AnalysisState {
         if !self.local.records_undo() {
             return;
         }
-        let previous = self.local.functions.get(id).cloned();
+        let previous = self.local.functions.get(id).cloned().map(Box::new);
         self.local.push_undo(StateChange::FunctionSnapshot {
             id: id.clone(),
             previous,
@@ -699,7 +712,7 @@ impl AnalysisState {
         if !self.local.records_undo() {
             return;
         }
-        let previous = self.local.publications.get(name).cloned();
+        let previous = self.local.publications.get(name).cloned().map(Box::new);
         self.local.push_undo(StateChange::PublicationSnapshot {
             id: ObjectId::new("", name),
             previous,
@@ -710,7 +723,7 @@ impl AnalysisState {
         if !self.local.records_undo() {
             return;
         }
-        let previous = self.local.subscriptions.get(name).cloned();
+        let previous = self.local.subscriptions.get(name).cloned().map(Box::new);
         let previous_baseline_name = self.local.subscription_baseline_names.get(name).cloned();
         self.local.push_undo(StateChange::SubscriptionSnapshot {
             id: ObjectId::new("", name),
@@ -723,7 +736,7 @@ impl AnalysisState {
         if !self.local.records_undo() {
             return;
         }
-        let previous = self.local.roles.get(id).cloned();
+        let previous = self.local.roles.get(id).cloned().map(Box::new);
         self.local.push_undo(StateChange::RoleSnapshot {
             id: id.clone(),
             previous,
@@ -747,7 +760,7 @@ impl AnalysisState {
         if !self.local.records_undo() {
             return;
         }
-        let previous = self.local.triggers.get(id).cloned();
+        let previous = self.local.triggers.get(id).cloned().map(Box::new);
         self.local.push_undo(StateChange::TriggerSnapshot {
             id: id.clone(),
             previous,
@@ -759,7 +772,7 @@ impl AnalysisState {
             return;
         }
         let key = (table_id.clone(), name.to_string());
-        let previous = self.local.constraints.get(&key).cloned();
+        let previous = self.local.constraints.get(&key).cloned().map(Box::new);
         self.local.push_undo(StateChange::ConstraintSnapshot {
             table_id: table_id.clone(),
             name: name.to_string(),
@@ -771,18 +784,21 @@ impl AnalysisState {
         if !self.local.records_undo() {
             return;
         }
-        self.local.push_undo(StateChange::RoleContextSnapshot {
-            current_role: self.local.current_role.clone(),
-            current_role_known: self.local.current_role_known,
-            persistent_current_role: self.local.persistent_current_role.clone(),
-            persistent_current_role_known: self.local.persistent_current_role_known,
-            session_role: self.local.session_role.clone(),
-            session_role_known: self.local.session_role_known,
-            persistent_session_role: self.local.persistent_session_role.clone(),
-            persistent_session_role_known: self.local.persistent_session_role_known,
-            authenticated_role: self.local.authenticated_role.clone(),
-            authenticated_role_known: self.local.authenticated_role_known,
-        });
+        self.local
+            .push_undo(StateChange::RoleContextSnapshot(Box::new(
+                crate::_internal::analysis::transaction::RoleContextSnapshot {
+                    current_role: self.local.current_role.clone(),
+                    current_role_known: self.local.current_role_known,
+                    persistent_current_role: self.local.persistent_current_role.clone(),
+                    persistent_current_role_known: self.local.persistent_current_role_known,
+                    session_role: self.local.session_role.clone(),
+                    session_role_known: self.local.session_role_known,
+                    persistent_session_role: self.local.persistent_session_role.clone(),
+                    persistent_session_role_known: self.local.persistent_session_role_known,
+                    authenticated_role: self.local.authenticated_role.clone(),
+                    authenticated_role_known: self.local.authenticated_role_known,
+                },
+            )));
     }
 
     pub(super) fn snapshot_temp_namespace(&mut self) {
@@ -817,14 +833,22 @@ impl AnalysisState {
         }
         let lock_timeout = self.local.lock_timeout.clone();
         let statement_timeout = self.local.statement_timeout.clone();
+        let idle_in_transaction_session_timeout =
+            self.local.idle_in_transaction_session_timeout.clone();
+        let transaction_timeout = self.local.transaction_timeout.clone();
         let check_function_bodies = self.local.check_function_bodies.clone();
         let timezone_is_utc = self.local.timezone_is_utc.clone();
-        self.local.push_undo(StateChange::TimeoutSettingsSnapshot {
-            lock_timeout,
-            statement_timeout,
-            check_function_bodies,
-            timezone_is_utc,
-        });
+        self.local
+            .push_undo(StateChange::TimeoutSettingsSnapshot(Box::new(
+                crate::_internal::analysis::transaction::TimeoutSettingsSnapshot {
+                    lock_timeout,
+                    statement_timeout,
+                    idle_in_transaction_session_timeout,
+                    transaction_timeout,
+                    check_function_bodies,
+                    timezone_is_utc,
+                },
+            )));
     }
 
     pub(super) fn snapshot_generation_counter(&mut self) {

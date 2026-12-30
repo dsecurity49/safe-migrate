@@ -718,6 +718,7 @@ fn cached_publication_and_subscription_actions_update_exact_state() {
             ]),
             params: Vec::new(),
             generation: 0,
+            all_sequences: false,
         },
     );
     cache.subscriptions.insert(
@@ -880,6 +881,7 @@ fn cached_publication_parent_edits_are_tainted_without_inheritance_catalogs() {
             ]),
             params: Vec::new(),
             generation: 0,
+            all_sequences: false,
         },
     );
 
@@ -1430,4 +1432,48 @@ fn dropping_a_column_from_a_baseline_relation_removes_it() {
         })
         .unwrap_or_default();
     assert_eq!(columns, ["id"], "baseline column must be gone");
+}
+
+#[test]
+fn drop_schema_restrict_blocks_on_extended_statistics_and_cascade_removes_them() {
+    let engine = setup_engine();
+    let mut state = setup_state();
+    let setup_v = engine
+        .analyze(
+            "CREATE SCHEMA stats_only;
+             CREATE TABLE public.metrics (a int, b int);
+             CREATE STATISTICS stats_only.m_ab ON a, b FROM public.metrics;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        !setup_v.iter().any(|v| v.rule_id == "chain-conflict"),
+        "setup should succeed: {setup_v:#?}"
+    );
+
+    let mut restrict_state = state.clone();
+    let v_restrict = engine
+        .analyze("DROP SCHEMA stats_only;", &mut restrict_state)
+        .unwrap();
+    assert!(
+        v_restrict.iter().any(|v| v.rule_id == "chain-conflict"),
+        "DROP SCHEMA RESTRICT must conflict when schema holds extended statistics for another schema's table: {v_restrict:#?}"
+    );
+
+    let v_cascade = engine
+        .analyze("DROP SCHEMA stats_only CASCADE;", &mut state)
+        .unwrap();
+    assert!(
+        !v_cascade.iter().any(|v| v.rule_id == "chain-conflict"),
+        "DROP SCHEMA CASCADE should succeed: {v_cascade:#?}"
+    );
+    let Some(RelationOverlay::Present(metrics)) =
+        state.local.relations.get(&object_id("public", "metrics"))
+    else {
+        panic!("public.metrics must remain present");
+    };
+    assert!(
+        metrics.extended_statistics.is_empty(),
+        "DROP SCHEMA CASCADE must remove extended statistics belonging to the dropped schema"
+    );
 }

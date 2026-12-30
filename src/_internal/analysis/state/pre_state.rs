@@ -154,34 +154,38 @@ impl RelationColumnProvenance {
                 }
             }
             Some(previous_columns) => {
-                let removed: Vec<(usize, &String)> = previous_columns
+                let removed: Vec<&String> = previous_columns
                     .iter()
-                    .enumerate()
-                    .filter(|(_, name)| !next_columns.contains(name))
+                    .filter(|name| !next_columns.contains(name))
                     .collect();
-                let added: Vec<(usize, &String)> = next_columns
+                let added: Vec<&String> = next_columns
                     .iter()
-                    .enumerate()
-                    .filter(|(_, name)| !previous_columns.contains(name))
+                    .filter(|name| !previous_columns.contains(name))
                     .collect();
 
-                let renamed = removed.len() == 1 && added.len() == 1 && removed[0].0 == added[0].0;
-                if renamed {
-                    let was_created = self.created.remove(removed[0].1).unwrap_or(false);
-                    self.created.insert(added[0].1.clone(), was_created);
-                } else {
-                    for (_, name) in removed {
-                        self.dropped
-                            .insert(name.clone(), self.created.remove(name).unwrap_or(false));
-                    }
-                    for (_, name) in added {
-                        self.created.insert(name.clone(), true);
-                    }
+                for name in removed {
+                    self.dropped
+                        .insert(name.clone(), self.created.remove(name).unwrap_or(false));
+                }
+                for name in added {
+                    self.created.insert(name.clone(), true);
                 }
             }
         }
 
         self.present = Some(next_columns);
+    }
+
+    fn apply_rename(&mut self, old_name: &str, new_name: &str) {
+        let was_created = self.created.remove(old_name).unwrap_or(false);
+        self.created.insert(new_name.to_string(), was_created);
+        if let Some(present) = self.present.as_mut() {
+            for name in present.iter_mut() {
+                if name == old_name {
+                    *name = new_name.to_string();
+                }
+            }
+        }
     }
 
     fn was_created(&self, column: &str) -> bool {
@@ -226,6 +230,16 @@ impl AnalysisState {
                         let moved = relations.remove(old_id).unwrap_or_default();
                         relations.insert(new_id.clone(), moved);
                     }
+                    StateChange::ColumnRename {
+                        table_id: renamed_table,
+                        old_name,
+                        new_name,
+                    } => {
+                        relations
+                            .entry(renamed_table.clone())
+                            .or_default()
+                            .apply_rename(old_name, new_name);
+                    }
                     _ => {}
                 }
             }
@@ -263,6 +277,7 @@ impl AnalysisState {
             constraints,
             baseline_foreign_keys,
             baseline_constraints,
+            foreign_key_targets,
         } = pre_state;
 
         sync_selected_map(
@@ -443,7 +458,10 @@ impl AnalysisState {
         }
 
         match &reads.constraints {
-            ReadScope::None => baseline_constraints.clear(),
+            ReadScope::None => {
+                baseline_constraints.clear();
+                foreign_key_targets.clear();
+            }
             ReadScope::Selected(pairs) => {
                 baseline_constraints.clear();
                 baseline_constraints.extend(
@@ -452,8 +470,36 @@ impl AnalysisState {
                         .filter(|pair| self.baseline_constraints.contains(*pair))
                         .cloned(),
                 );
+                foreign_key_targets.clear();
+                for edge in self.local.graph.edges() {
+                    if let DependencyKind::ForeignKey {
+                        constraint_name: Some(name),
+                        ..
+                    } = &edge.kind
+                    {
+                        let key = (edge.dependent.clone(), name.clone());
+                        if pairs.contains(&key) {
+                            foreign_key_targets.insert(key, edge.referenced.clone());
+                        }
+                    }
+                }
             }
-            ReadScope::All => baseline_constraints.clone_from(&self.baseline_constraints),
+            ReadScope::All => {
+                baseline_constraints.clone_from(&self.baseline_constraints);
+                foreign_key_targets.clear();
+                for edge in self.local.graph.edges() {
+                    if let DependencyKind::ForeignKey {
+                        constraint_name: Some(name),
+                        ..
+                    } = &edge.kind
+                    {
+                        foreign_key_targets.insert(
+                            (edge.dependent.clone(), name.clone()),
+                            edge.referenced.clone(),
+                        );
+                    }
+                }
+            }
         }
     }
 }

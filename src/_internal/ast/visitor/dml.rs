@@ -249,6 +249,53 @@ impl AstVisitor {
         })
     }
 
+    fn select_variant_constant_limit(variant: &ast::SelectVariant) -> Option<u64> {
+        match variant {
+            ast::SelectVariant::Select(sel) => Self::select_constant_limit(sel),
+            ast::SelectVariant::ParenSelect(ps) => {
+                for tail in ps.tail_clauses() {
+                    if let Some(n) = Self::tail_clause_constant_limit(&tail) {
+                        return Some(n);
+                    }
+                }
+                ps.select()
+                    .and_then(|inner| Self::select_variant_constant_limit(&inner))
+            }
+            ast::SelectVariant::CompoundSelect(cs) => {
+                for tail in cs.tail_clauses() {
+                    if let Some(n) = Self::tail_clause_constant_limit(&tail) {
+                        return Some(n);
+                    }
+                }
+                None
+            }
+            _ => None,
+        }
+    }
+
+    fn tail_clause_constant_limit(tail: &ast::SelectTailClause) -> Option<u64> {
+        match tail {
+            ast::SelectTailClause::LimitClause(lc) => {
+                if let Some(ast::LimitValue::Expr(expr)) = lc.limit_value() {
+                    Self::parse_constant_u64_expr(&expr)
+                } else {
+                    None
+                }
+            }
+            ast::SelectTailClause::FetchClause(fc) => {
+                if !Self::fetch_clause_has_with_ties(fc) {
+                    fc.syntax()
+                        .children()
+                        .find_map(ast::Expr::cast)
+                        .and_then(|e| Self::parse_constant_u64_expr(&e))
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
+    }
+
     fn select_constant_limit(sel: &ast::Select) -> Option<u64> {
         for tail in sel.tail_clauses() {
             match tail {
@@ -301,22 +348,32 @@ impl AstVisitor {
         false
     }
 
+    /// Returns true when an `OFFSET` clause's expression is not literal `0`.
+    fn offset_clause_is_nonzero(oc: &ast::OffsetClause) -> bool {
+        oc.syntax()
+            .children()
+            .find_map(ast::Expr::cast)
+            .is_none_or(|e| Self::parse_constant_u64_expr(&e) != Some(0))
+    }
+
     /// Returns true when a `SELECT` query has an `OFFSET` clause whose expression is not literal `0`.
     fn select_has_nonzero_offset(sel: &ast::Select) -> bool {
-        let check_offset = |oc: ast::OffsetClause| -> bool {
-            oc.syntax()
-                .children()
-                .find_map(ast::Expr::cast)
-                .is_none_or(|e| Self::parse_constant_u64_expr(&e) != Some(0))
-        };
         for tail in sel.tail_clauses() {
             if let ast::SelectTailClause::OffsetClause(oc) = tail
-                && check_offset(oc)
+                && Self::offset_clause_is_nonzero(&oc)
             {
                 return true;
             }
         }
         false
+    }
+
+    /// Returns true when any `OFFSET` clause inside a DML statement (CTEs, `INSERT ... SELECT`,
+    /// `FROM`/`USING`, or `WHERE` subqueries) has a non-zero offset.
+    fn syntax_has_nonzero_offset(node: &squawk_syntax::SyntaxNode) -> bool {
+        node.descendants()
+            .filter_map(ast::OffsetClause::cast)
+            .any(|oc| Self::offset_clause_is_nonzero(&oc))
     }
 
     /// Returns true when a `SELECT` can still emit a summary row on empty input (such as
@@ -656,9 +713,6 @@ impl AstVisitor {
                 }
             }
             Some(ast::InsertSource::SelectVariant(variant)) => {
-                if matches!(variant, ast::SelectVariant::CompoundSelect(_)) {
-                    return DmlInsertSourceFact::Other;
-                }
                 let mut source_relations = Vec::new();
                 Self::collect_select_variant_sources(
                     &variant,
@@ -666,6 +720,9 @@ impl AstVisitor {
                     &cte_sources,
                     &mut source_relations,
                 );
+                let has_grouping_or_distinct =
+                    Self::select_variant_has_grouping_or_distinct(&variant);
+                let limit = Self::select_variant_constant_limit(&variant);
                 if source_relations.is_empty() {
                     DmlInsertSourceFact::Other
                 } else {
@@ -676,12 +733,49 @@ impl AstVisitor {
                         source_relations,
                         has_where: false,
                         where_expr_ir: None,
-                        limit: None,
-                        has_grouping_or_distinct: false,
+                        limit,
+                        has_grouping_or_distinct,
                     }
                 }
             }
             _ => DmlInsertSourceFact::Other,
+        }
+    }
+
+    fn select_variant_has_grouping_or_distinct(variant: &ast::SelectVariant) -> bool {
+        match variant {
+            ast::SelectVariant::CompoundSelect(cs) => {
+                let op_deduplicates = !matches!(
+                    cs.op(),
+                    Some(ast::CompoundOp::Union(u))
+                        if matches!(u.all_or_distinct(), Some(ast::AllOrDistinct::All(_)))
+                );
+                op_deduplicates
+                    || cs
+                        .lhs()
+                        .as_ref()
+                        .is_some_and(Self::select_variant_has_grouping_or_distinct)
+                    || cs
+                        .rhs()
+                        .as_ref()
+                        .is_some_and(Self::select_variant_has_grouping_or_distinct)
+            }
+            ast::SelectVariant::ParenSelect(ps) => ps
+                .select()
+                .as_ref()
+                .is_some_and(Self::select_variant_has_grouping_or_distinct),
+            ast::SelectVariant::Select(sel) => {
+                let has_distinct = Self::select_has_distinct(sel);
+                let has_join = sel.from_clause().is_some_and(|fc| {
+                    fc.items().count() > 1
+                        || fc
+                            .syntax()
+                            .descendants()
+                            .any(|n| ast::JoinExpr::can_cast(n.kind()))
+                });
+                sel.group_by_clause().is_some() || has_distinct || has_join
+            }
+            _ => false,
         }
     }
 
@@ -834,6 +928,46 @@ impl AstVisitor {
                 };
                 if !relations.contains(&rel_fact) {
                     relations.push(rel_fact);
+                }
+            } else if matches!(field.base(), Some(ast::Expr::NameRef(_)))
+                && let Some(ret_clause) = field
+                    .syntax()
+                    .ancestors()
+                    .find_map(ast::ReturningClause::cast)
+            {
+                let mut old_alias = "old".to_string();
+                let mut new_alias = "new".to_string();
+                if let Some(opt_list) = ret_clause.returning_option_list() {
+                    for opt in opt_list.returning_options() {
+                        match opt {
+                            ast::ReturningOption::ReturningOld(ro) => {
+                                if let Some(tok) = ro.name().and_then(|n| n.syntax().first_token())
+                                {
+                                    old_alias = Self::resolve_identifier_token(tok.text());
+                                }
+                            }
+                            ast::ReturningOption::ReturningNew(rn) => {
+                                if let Some(tok) = rn.name().and_then(|n| n.syntax().first_token())
+                                {
+                                    new_alias = Self::resolve_identifier_token(tok.text());
+                                }
+                            }
+                        }
+                    }
+                }
+                if (qualifier == old_alias || qualifier == new_alias)
+                    && let Some(col_name) = field
+                        .field()
+                        .and_then(|f| f.syntax().first_token())
+                        .map(|t| Self::resolve_identifier_token(t.text()))
+                {
+                    let rel_fact = RoutineRelationReferenceFact {
+                        relation: rel_qname.clone(),
+                        column: Some(col_name),
+                    };
+                    if !relations.contains(&rel_fact) {
+                        relations.push(rel_fact);
+                    }
                 }
             }
         }
@@ -1238,6 +1372,7 @@ impl AstVisitor {
             multi_table_scope: false,
             has_returning: insert.returning_clause().is_some(),
             has_merge_not_matched_by_source: false,
+            has_nonzero_offset: Self::syntax_has_nonzero_offset(insert.syntax()),
             cte_dml_facts,
         }))
     }
@@ -1353,6 +1488,7 @@ impl AstVisitor {
             multi_table_scope,
             has_returning: update.returning_clause().is_some(),
             has_merge_not_matched_by_source: false,
+            has_nonzero_offset: Self::syntax_has_nonzero_offset(update.syntax()),
             cte_dml_facts,
         }))
     }
@@ -1467,6 +1603,7 @@ impl AstVisitor {
             multi_table_scope,
             has_returning: delete.returning_clause().is_some(),
             has_merge_not_matched_by_source: false,
+            has_nonzero_offset: Self::syntax_has_nonzero_offset(delete.syntax()),
             cte_dml_facts,
         }))
     }
@@ -1661,10 +1798,12 @@ impl AstVisitor {
                 Self::extract_merge_using_source_fact(&item, merge.with_clause(), &cte_names)
             });
 
-        let where_expr_ir = merge
+        let on_expr = merge
             .using_on_clause()
             .and_then(|u| u.on_clause())
-            .and_then(|on_c| on_c.expr())
+            .and_then(|on_c| on_c.expr());
+        let where_is_const_false = Self::expr_is_const_false(on_expr.clone());
+        let where_expr_ir = on_expr
             .map(ExprVisitor::convert)
             .map(|ir| ir.normalize_target_qualifier(&target_alias));
 
@@ -1680,7 +1819,7 @@ impl AstVisitor {
             assignments: Vec::new(),
             merge_actions,
             has_where: true,
-            where_is_const_false: false,
+            where_is_const_false,
             where_expr_ir,
             has_from_or_using: true,
             predicate_target_columns,
@@ -1688,6 +1827,7 @@ impl AstVisitor {
             multi_table_scope: true,
             has_returning: merge.returning_clause().is_some(),
             has_merge_not_matched_by_source,
+            has_nonzero_offset: Self::syntax_has_nonzero_offset(merge.syntax()),
             cte_dml_facts,
         }))
     }

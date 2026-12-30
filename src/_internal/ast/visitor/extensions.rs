@@ -9,18 +9,31 @@ impl AstVisitor {
     /// Extracts a `CREATE EXTENSION` statement, including its target schema, version, and `CASCADE` flag.
     pub(super) fn extract_create_extension(node: &ast::CreateExtension) -> Option<StatementFact> {
         let name = Self::extension_name(node.extension()?.ident_token()?)?;
-        let schema = node
-            .extension_schema()
-            .and_then(|schema| schema.schema_ref())
-            .map(|schema| Self::resolve_schema_ref(&schema));
-        let version = Self::extension_version(node.extension_version_clause());
+        let mut schema = None;
+        let mut version = None;
+        let mut cascade = false;
+        for option in node.options() {
+            match option {
+                ast::CreateExtensionOption::ExtensionSchema(ext_schema) => {
+                    schema = ext_schema
+                        .schema_ref()
+                        .map(|schema| Self::resolve_schema_ref(&schema));
+                }
+                ast::CreateExtensionOption::ExtensionVersionClause(ext_version) => {
+                    version = Self::extension_version(Some(ext_version));
+                }
+                ast::CreateExtensionOption::ExtensionCascade(_) => {
+                    cascade = true;
+                }
+            }
+        }
         Some(StatementFact::CreateExtension(
             crate::_internal::analysis::facts::CreateExtensionFact {
                 name,
                 if_not_exists: node.if_not_exists().is_some(),
                 schema,
                 version,
-                cascade: node.cascade_token().is_some(),
+                cascade,
             },
         ))
     }
@@ -151,16 +164,21 @@ impl AstVisitor {
             ),
             ast::ExtensionMemberObject::ObjectType(ty) => Self::named_extension_member(
                 ExtensionMemberKind::Type,
-                ty.type_name_ref()
-                    .and_then(|name| name.path_ref())
-                    .and_then(|path| Self::path_ref_to_qualified_name(&path)),
+                ty.ty().and_then(|ty| match ty {
+                    ast::Type::PathType(path_type) => path_type
+                        .path_ref()
+                        .and_then(|path| Self::path_ref_to_qualified_name(&path)),
+                    _ => None,
+                }),
             ),
             ast::ExtensionMemberObject::ObjectDomain(domain) => Self::named_extension_member(
                 ExtensionMemberKind::Type,
-                domain
-                    .domain_ref()
-                    .and_then(|domain| domain.path_ref())
-                    .and_then(|path| Self::path_ref_to_qualified_name(&path)),
+                domain.ty().and_then(|ty| match ty {
+                    ast::Type::PathType(path_type) => path_type
+                        .path_ref()
+                        .and_then(|path| Self::path_ref_to_qualified_name(&path)),
+                    _ => None,
+                }),
             ),
             ast::ExtensionMemberObject::ObjectSchema(schema) => {
                 ExtensionMemberFact::Schema(Self::resolve_schema_ref(&schema.schema_ref()?))

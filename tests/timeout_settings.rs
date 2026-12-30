@@ -978,3 +978,143 @@ $$;";
         "SET LOCAL timeouts inside DO block must satisfy inner CREATE TABLE ... PARTITION OF without outer duplicate check: {do_outcome:#?}"
     );
 }
+
+#[test]
+fn require_transaction_timeout_skips_when_pg_version_is_unknown() {
+    use safe_migrate::_internal::ast::identifiers::ObjectId;
+    use safe_migrate::_internal::model::relation::{Persistence, RelationKind, RelationState};
+    let mut cache = crate::common::synced_cache();
+    cache.pg_version_num = None;
+    cache.insert_baseline(
+        ObjectId::new("public", "orders"),
+        RelationState::new(
+            ObjectId::new("public", "orders"),
+            ObjectId::new("public", "postgres"),
+            0,
+            Some(100_000),
+            RelationKind::Table,
+            Persistence::Permanent,
+            0,
+        ),
+    );
+    let mut cfg = Config::default();
+    cfg.rules.insert(
+        "require-transaction-timeout".to_string(),
+        RuleConfig::new().disabled(false),
+    );
+    let engine = SafeMigrateEngine::new(cfg);
+    let mut state = AnalysisState::new(cache);
+    let v = engine
+        .analyze(
+            "SET lock_timeout = '2s'; SET statement_timeout = '30s'; ALTER TABLE public.orders ADD COLUMN note text;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        !v.iter().any(|x| x.rule_id == "require-transaction-timeout"),
+        "require-transaction-timeout must not fire when PG version is unknown (e.g. --no-cache): {v:#?}"
+    );
+}
+
+#[test]
+fn same_transaction_create_table_and_index_no_cache_has_zero_timeout_or_lock_false_positives() {
+    let engine = SafeMigrateEngine::new(Config::default());
+
+    // Inside BEGIN...COMMIT, a table created in the same uncommitted transaction is
+    // invisible to other sessions, so indexing it requires neither timeouts nor lock-risk.
+    let mut state = AnalysisState::new(DbCache::new());
+    let findings = engine
+        .analyze(
+            "BEGIN;
+             CREATE TABLE new_items (id int PRIMARY KEY, code text);
+             CREATE INDEX idx_new_items_code ON new_items (code);
+             COMMIT;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        findings
+            .iter()
+            .all(|v| v.tier == ViolationTier::Tier3 && v.rule_id == "missing-idempotency"),
+        "same-transaction CREATE TABLE + CREATE INDEX in --no-cache mode must emit zero timeout/lock/blocking findings: {findings:#?}"
+    );
+
+    // With IF NOT EXISTS in --no-cache mode, the table may already exist in the live
+    // database, so safe-migrate must conservatively keep timeout and concurrency checks.
+    let mut idempotent_state = AnalysisState::new(DbCache::new());
+    let idempotent_findings = engine
+        .analyze(
+            "BEGIN;
+             CREATE TABLE IF NOT EXISTS new_items (id int PRIMARY KEY, code text);
+             CREATE INDEX IF NOT EXISTS idx_new_items_code ON new_items (code);
+             COMMIT;",
+            &mut idempotent_state,
+        )
+        .unwrap();
+    assert!(
+        idempotent_findings
+            .iter()
+            .any(|v| v.rule_id == "require-lock-timeout")
+            && idempotent_findings
+                .iter()
+                .any(|v| v.rule_id == "require-concurrent-index"),
+        "IF NOT EXISTS without a baseline cannot prove session-private creation: {idempotent_findings:#?}"
+    );
+
+    // Outside a transaction, CREATE INDEX runs on a committed table and still requires timeouts.
+    let mut committed_state = AnalysisState::new(DbCache::new());
+    let committed_findings = engine
+        .analyze(
+            "CREATE TABLE new_items (id int PRIMARY KEY, code text);
+             CREATE INDEX idx_new_items_code ON new_items (code);",
+            &mut committed_state,
+        )
+        .unwrap();
+    assert!(
+        committed_findings
+            .iter()
+            .any(|v| v.rule_id == "require-lock-timeout"),
+        "autocommit CREATE INDEX on committed table must still emit require-lock-timeout: {committed_findings:#?}"
+    );
+
+    // Adding a foreign key to an existing external table inside the same transaction still
+    // locks the referenced table and must retain timeout and lock checks.
+    let mut fk_state = AnalysisState::new(DbCache::new());
+    let fk_findings = engine
+        .analyze(
+            "BEGIN;
+             CREATE TABLE new_orders (id int PRIMARY KEY, user_id int);
+             ALTER TABLE new_orders ADD CONSTRAINT fk_user FOREIGN KEY (user_id) REFERENCES existing_users (id);
+             COMMIT;",
+            &mut fk_state,
+        )
+        .unwrap();
+    assert!(
+        fk_findings
+            .iter()
+            .any(|v| v.rule_id == "require-lock-timeout"),
+        "FK referencing an external table inside BEGIN must still emit require-lock-timeout: {fk_findings:#?}"
+    );
+
+    // CREATE TABLE referencing external tables via PARTITION OF or AS SELECT inside BEGIN
+    // still locks or reads those external tables and must retain timeout checks.
+    for (label, sql) in [
+        (
+            "PARTITION OF",
+            "BEGIN; CREATE TABLE child PARTITION OF existing_parent FOR VALUES FROM (1) TO (10); COMMIT;",
+        ),
+        (
+            "AS SELECT",
+            "BEGIN; CREATE TABLE copy_t AS SELECT * FROM existing_parent; COMMIT;",
+        ),
+    ] {
+        let mut ext_state = AnalysisState::new(DbCache::new());
+        let ext_findings = engine.analyze(sql, &mut ext_state).unwrap();
+        assert!(
+            ext_findings
+                .iter()
+                .any(|v| v.rule_id == "require-lock-timeout"),
+            "CREATE TABLE ... {label} referencing an external table inside BEGIN must emit require-lock-timeout: {ext_findings:#?}"
+        );
+    }
+}

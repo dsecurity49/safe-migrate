@@ -356,6 +356,15 @@ const TYPES: &[(&str, &str, TypeCategory, bool, Option<i32>, bool, bool)] = &[
         false,
     ),
     (
+        "oid8",
+        "oid8",
+        TypeCategory::Numeric,
+        false,
+        Some(64),
+        false,
+        false,
+    ),
+    (
         "path",
         "path",
         TypeCategory::Geometric,
@@ -484,6 +493,15 @@ const TYPES: &[(&str, &str, TypeCategory, bool, Option<i32>, bool, bool)] = &[
     (
         "regconfig",
         "regconfig",
+        TypeCategory::Numeric,
+        false,
+        Some(32),
+        false,
+        false,
+    ),
+    (
+        "regdatabase",
+        "regdatabase",
         TypeCategory::Numeric,
         false,
         Some(32),

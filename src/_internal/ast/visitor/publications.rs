@@ -136,6 +136,25 @@ impl AstVisitor {
         }
     }
 
+    fn quote_except_ident(ident: &str) -> String {
+        if ident.contains('.') || ident.contains('"') {
+            format!("\"{}\"", ident.replace("\"", "\"\""))
+        } else {
+            ident.to_string()
+        }
+    }
+
+    fn format_except_table_name(name: &QualifiedName) -> String {
+        match &name.schema {
+            Some(schema) => format!(
+                "{}.{}",
+                Self::quote_except_ident(&schema.resolve()),
+                Self::quote_except_ident(&name.name.resolve())
+            ),
+            None => Self::quote_except_ident(&name.name.resolve()),
+        }
+    }
+
     /// Extracts a `CREATE PUBLICATION` statement.
     pub(super) fn extract_create_publication(
         node: &squawk_syntax::ast::CreatePublication,
@@ -144,22 +163,36 @@ impl AstVisitor {
             .publication()
             .map(|publication| Self::resolve_ast_identifier(&publication))
             .unwrap_or_default();
+        let mut all_sequences = false;
         let scope = match node.publication_for_clause() {
             Some(ast::PublicationForClause::ForAllPublicationObjects(all_objects)) => {
-                crate::_internal::analysis::facts::PublicationScope::AllTables {
-                    except: all_objects
-                        .except_table_clause()
-                        .map(|clause| {
-                            clause
-                                .except_table_names()
-                                .filter_map(|name| name.table_relation_name())
-                                .filter_map(|name| name.table_name_ref())
-                                .filter_map(|name| name.path_ref())
-                                .filter_map(|path| Self::path_ref_to_qualified_name(&path))
-                                .map(|name| name.name.resolve())
-                                .collect()
-                        })
-                        .unwrap_or_default(),
+                let mut has_all_tables = false;
+                let mut except = Vec::new();
+                for obj in all_objects.all_publication_objects() {
+                    match obj {
+                        ast::AllPublicationObject::AllPublicationTables(tables) => {
+                            has_all_tables = true;
+                            if let Some(clause) = tables.except_table_clause() {
+                                except.extend(
+                                    clause
+                                        .except_table_names()
+                                        .filter_map(|name| name.table_relation_name())
+                                        .filter_map(|name| name.table_name_ref())
+                                        .filter_map(|name| name.path_ref())
+                                        .filter_map(|path| Self::path_ref_to_qualified_name(&path))
+                                        .map(|name| Self::format_except_table_name(&name)),
+                                );
+                            }
+                        }
+                        ast::AllPublicationObject::AllPublicationSequences(_) => {
+                            all_sequences = true;
+                        }
+                    }
+                }
+                if has_all_tables {
+                    crate::_internal::analysis::facts::PublicationScope::AllTables { except }
+                } else {
+                    crate::_internal::analysis::facts::PublicationScope::Explicit(Vec::new())
                 }
             }
             Some(ast::PublicationForClause::ForPublicationObjects(objects)) => {
@@ -179,6 +212,7 @@ impl AstVisitor {
             crate::_internal::analysis::facts::CreatePublicationFact {
                 name,
                 scope,
+                all_sequences,
                 params,
             },
         ))
@@ -217,22 +251,35 @@ impl AstVisitor {
                 )
             }
             ast::AlterPublicationAction::SetAllPublicationObjectList(action) => {
-                let except = action
-                    .except_table_clause()
-                    .map(|clause| {
-                        clause
-                            .except_table_names()
-                            .filter_map(|name| name.table_relation_name())
-                            .filter_map(|name| name.table_name_ref())
-                            .filter_map(|name| name.path_ref())
-                            .filter_map(|path| Self::path_ref_to_qualified_name(&path))
-                            .map(|name| name.name.resolve())
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                crate::_internal::analysis::facts::AlterPublicationActionFact::SetObjects(
-                    crate::_internal::analysis::facts::PublicationScope::AllTables { except },
-                )
+                let mut all_tables = false;
+                let mut all_sequences = false;
+                let mut except = Vec::new();
+                for obj in action.all_publication_objects() {
+                    match obj {
+                        ast::AllPublicationObject::AllPublicationTables(tables) => {
+                            all_tables = true;
+                            if let Some(clause) = tables.except_table_clause() {
+                                except.extend(
+                                    clause
+                                        .except_table_names()
+                                        .filter_map(|name| name.table_relation_name())
+                                        .filter_map(|name| name.table_name_ref())
+                                        .filter_map(|name| name.path_ref())
+                                        .filter_map(|path| Self::path_ref_to_qualified_name(&path))
+                                        .map(|name| Self::format_except_table_name(&name)),
+                                );
+                            }
+                        }
+                        ast::AllPublicationObject::AllPublicationSequences(_) => {
+                            all_sequences = true;
+                        }
+                    }
+                }
+                crate::_internal::analysis::facts::AlterPublicationActionFact::SetAll {
+                    all_tables,
+                    except,
+                    all_sequences,
+                }
             }
             ast::AlterPublicationAction::SetOptions(action) => {
                 crate::_internal::analysis::facts::AlterPublicationActionFact::SetOptions(
@@ -386,6 +433,9 @@ impl AstVisitor {
                             .and_then(|params| params.attribute_list()),
                     ),
                 )
+            }
+            ast::AlterSubscriptionAction::RefreshSequences(_) => {
+                crate::_internal::analysis::facts::AlterSubscriptionActionFact::RefreshSequences
             }
             ast::AlterSubscriptionAction::EnableSubscription(_) => {
                 crate::_internal::analysis::facts::AlterSubscriptionActionFact::SetEnabled(true)

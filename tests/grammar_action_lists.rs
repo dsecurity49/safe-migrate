@@ -22,12 +22,17 @@ enum Handling {
 const CLASSIFIED: &[(&str, Handling)] = &[
     // Statement-level ALTER lists. Each must either apply all of its
     // elements or be left unmodelled.
+    ("AlterDefaultPrivileges", Handling::AllActionsApplied),
+    ("AlterIndex", Handling::AllActionsApplied),
     ("AlterTable", Handling::AllActionsApplied),
+    ("AlterView", Handling::AllActionsApplied),
     ("AlterForeignTable", Handling::AllActionsApplied),
     ("AlterMaterializedView", Handling::AllActionsApplied),
-    ("AlterSequence", Handling::AllActionsApplied),
     ("AlterServer", Handling::Unmodelled),
     ("AlterTypeAttributeActionList", Handling::AllActionsApplied),
+    ("CreateExtension", Handling::AllActionsApplied),
+    ("Declare", Handling::Unmodelled),
+    ("Truncate", Handling::AllActionsApplied),
     // PL/pgSQL bodies are opaque, so their internal statements are never read.
     ("PlpgsqlExpr", Handling::Unmodelled),
     ("PlpgsqlForCursorStmt", Handling::Unmodelled),
@@ -55,15 +60,14 @@ const CLASSIFIED: &[(&str, Handling)] = &[
 /// The `squawk-syntax` version this build is locked to. The census describes
 /// the grammar that this build actually compiles, so the resolved package —
 /// not a copy found on disk — is the source of truth.
-const PINNED_SQUAWK_VERSION: &str = "2.72.0";
+const PINNED_SQUAWK_VERSION: &str = "2.75.0";
 
 /// The direct Squawk crates that share a release version. `squawk-rowan` is
 /// the syntax tree layer; a split here mixes incompatible node and range types.
-const PINNED_SQUAWK_CRATES: [&str; 5] = [
+const PINNED_SQUAWK_CRATES: [&str; 4] = [
     "squawk-syntax",
     "squawk-lexer",
     "squawk-parser",
-    "squawk-linter",
     "squawk-rowan",
 ];
 
@@ -118,6 +122,13 @@ fn pinned_squawk_crates_share_one_version() {
              re-audit the extraction surface."
         );
     }
+    let packages = metadata["packages"]
+        .as_array()
+        .expect("metadata lists packages");
+    assert!(
+        !packages.iter().any(|p| p["name"] == "squawk-linter"),
+        "squawk-linter should not be pulled into the dependency graph"
+    );
 }
 
 /// Whether a production body carries a repeatable list, in either spelling:

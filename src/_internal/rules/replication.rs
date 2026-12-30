@@ -125,21 +125,37 @@ fn partition_ancestors(state: &AnalysisState, table_id: &ObjectId) -> Vec<Object
     ancestors
 }
 
+pub(crate) fn except_entry_matches_table(
+    state: &AnalysisState,
+    entry: &str,
+    tid: &ObjectId,
+) -> bool {
+    let (schema_part, (tbl, _)) =
+        crate::_internal::analysis::expr_ir::ExprIr::split_qualified_ident(entry);
+    match schema_part {
+        Some((sch, _)) => tid.schema == sch && tid.name == tbl,
+        None => {
+            let qname = crate::_internal::ast::identifiers::QualifiedName::new(
+                None,
+                crate::_internal::ast::identifiers::Ident::new(tbl, true),
+            );
+            let resolved_entry = state.resolve_relation_id(&qname);
+            state.local.graph.resolve_rename(&resolved_entry) == tid
+        }
+    }
+}
+
 fn except_matches_table(
+    state: &AnalysisState,
     except: &[String],
     resolved: &ObjectId,
     ancestors: &[ObjectId],
-    current_schema: &str,
 ) -> bool {
-    let matches_one = |tid: &ObjectId, entry: &str| -> bool {
-        if let Some((sch, tbl)) = entry.split_once('.') {
-            tid.schema == sch.trim_matches('"') && tid.name == tbl.trim_matches('"')
-        } else {
-            tid.schema == current_schema && tid.name == entry.trim_matches('"')
-        }
-    };
     except.iter().any(|entry| {
-        matches_one(resolved, entry) || ancestors.iter().any(|anc| matches_one(anc, entry))
+        except_entry_matches_table(state, entry, resolved)
+            || ancestors
+                .iter()
+                .any(|anc| except_entry_matches_table(state, entry, anc))
     })
 }
 
@@ -154,7 +170,7 @@ fn publication_includes_table(
     let ancestors = partition_ancestors(state, resolved);
     match &publication.scope {
         PublicationScope::AllTables { except } => {
-            !except_matches_table(except, resolved, &ancestors, current_schema)
+            !except_matches_table(state, except, resolved, &ancestors)
         }
         PublicationScope::Explicit(objects) => objects.iter().any(|obj| match obj {
             PublicationObjectFact::Table {
@@ -287,10 +303,12 @@ fn effective_replica_identity_columns(
     rel: &RelationState,
 ) -> Option<BTreeSet<String>> {
     match rel.replica_identity.as_deref() {
-        Some("f") | Some("FULL") => None,
-        Some("n") | Some("NOTHING") | Some("i") | Some("INDEX") | Some("USING INDEX") => {
-            Some(BTreeSet::new())
-        }
+        // Bare `"i"`/`"INDEX"` means an index-backed replica identity whose backing index name
+        // is not recorded; treat its columns as unknown rather than NOTHING.
+        // Bare `"USING INDEX"` (no index name) is written by `clear_index_settings` when the
+        // backing replica-identity index is dropped, leaving no usable identity (SQLSTATE 55000).
+        Some("f") | Some("FULL") | Some("i") | Some("INDEX") => None,
+        Some("n") | Some("NOTHING") | Some("USING INDEX") => Some(BTreeSet::new()),
         Some(s) if s.starts_with("USING INDEX ") => {
             let idx_name = s.trim_start_matches("USING INDEX ").trim();
             let mut cols = BTreeSet::new();
@@ -378,6 +396,27 @@ pub(crate) fn row_filter_columns(rf: &PublicationRowFilter, table_name: &str) ->
         }
     }
     cols
+}
+
+fn row_filter_might_reference_column(
+    rf: &PublicationRowFilter,
+    table_name: &str,
+    column_name: &str,
+) -> bool {
+    match rf {
+        PublicationRowFilter::Parsed(_) => row_filter_columns(rf, table_name).contains(column_name),
+        PublicationRowFilter::CatalogSql(sql) => {
+            match ExprVisitor::parse_expression_preserving_partials(sql) {
+                Some(ir) => {
+                    let mut cols = BTreeSet::new();
+                    collect_expr_ir_columns(&ir, table_name, &mut cols);
+                    cols.contains(column_name)
+                }
+                // Conservative fallback: an unparseable catalog row filter may reference the column.
+                None => true,
+            }
+        }
+    }
 }
 
 fn sub_bool_opt(params: Option<&[AttributeFact]>, name: &str) -> Option<bool> {
@@ -1178,6 +1217,7 @@ impl ReplicatedTableBreakingDdlRule {
         col: &str,
     ) -> bool {
         let resolved = state.local.graph.resolve_rename(table_id);
+        let ancestors = partition_ancestors(state, resolved);
         let current_schema = state.creation_schema().unwrap_or("public");
         pubs.iter().any(|p| match &p.scope {
             PublicationScope::AllTables { .. } => true,
@@ -1195,14 +1235,35 @@ impl ReplicatedTableBreakingDdlRule {
                     *include_partitions,
                     publication_publishes_via_partition_root(p),
                     resolved,
-                ) =>
+                ) || ancestors.iter().any(|anc| {
+                    let anc_resolved = state.local.graph.resolve_rename(anc);
+                    (!*only || *include_partitions || publication_publishes_via_partition_root(p))
+                        && table_matches_pub_object(
+                            state,
+                            name,
+                            false,
+                            *include_partitions,
+                            publication_publishes_via_partition_root(p),
+                            anc_resolved,
+                        )
+                }) =>
                 {
                     columns
                         .as_ref()
                         .is_none_or(|cols| cols.iter().any(|c| c == col))
                 }
-                PublicationObjectFact::SchemaTables { schema, .. } => &resolved.schema == schema,
-                PublicationObjectFact::CurrentSchemaShorthand => resolved.schema == current_schema,
+                PublicationObjectFact::SchemaTables { schema, .. } => {
+                    &resolved.schema == schema
+                        || ancestors
+                            .iter()
+                            .any(|anc| &state.local.graph.resolve_rename(anc).schema == schema)
+                }
+                PublicationObjectFact::CurrentSchemaShorthand => {
+                    resolved.schema == current_schema
+                        || ancestors.iter().any(|anc| {
+                            state.local.graph.resolve_rename(anc).schema == current_schema
+                        })
+                }
                 _ => false,
             }),
         })
@@ -1302,17 +1363,41 @@ impl Rule for ReplicatedTableBreakingDdlRule {
                             continue;
                         }
                         let pubs = table_publications(state, pre, &tid);
-                        if pubs.iter().any(|p| publication_publishes_op(p, "truncate")) {
+                        let trunc_pubs: Vec<_> = pubs
+                            .into_iter()
+                            .filter(|p| publication_publishes_op(p, "truncate"))
+                            .collect();
+                        if !trunc_pubs.is_empty() {
+                            let is_direct_leaf =
+                                tid == target.id && !partition_ancestors(state, &tid).is_empty();
+                            let via_root = is_direct_leaf
+                                && trunc_pubs
+                                    .iter()
+                                    .any(|p| publication_publishes_via_partition_root(p));
+                            let (tier, reason) = if via_root {
+                                (
+                                    ViolationTier::Tier2,
+                                    format!(
+                                        "TRUNCATE on leaf partition '{}' is not replicated because publication has publish_via_partition_root = true, causing silent publisher/subscriber data divergence.",
+                                        tid
+                                    ),
+                                )
+                            } else {
+                                (
+                                    ViolationTier::Tier2,
+                                    format!(
+                                        "TRUNCATE on published table '{}' replicates TRUNCATE to logical replication subscribers (which fails if subscribers have un-truncated FK dependents).",
+                                        tid
+                                    ),
+                                )
+                            };
                             out.push(Violation {
                                 source_range: None,
                                 rule_id: Self::ID,
                                 object_kind: ObjectKind::Table,
                                 object_name: tid.to_string(),
-                                tier: ViolationTier::Tier2,
-                                reason: format!(
-                                    "TRUNCATE on published table '{}' replicates TRUNCATE to logical replication subscribers (which fails if subscribers have un-truncated FK dependents).",
-                                    tid
-                                ),
+                                tier,
+                                reason,
                                 recipe: Self::RECIPE,
                                 dedup_key: Some(format!("{}_truncate_{}", Self::ID, tid)),
                                 sql: None,
@@ -2100,7 +2185,13 @@ impl Rule for PublicationRowFilterEvictionRule {
                                     let resolved_obj = state.local.graph.resolve_rename(&obj_tid);
                                     if resolved_obj == state.local.graph.resolve_rename(tid) {
                                         found_obj = true;
-                                        if row_filter.is_some() {
+                                        if row_filter.as_ref().is_some_and(|rf| {
+                                            row_filter_might_reference_column(
+                                                rf,
+                                                &resolved_obj.name,
+                                                name,
+                                            )
+                                        }) {
                                             has_row_filter = true;
                                         }
                                     }
@@ -3024,7 +3115,7 @@ pub(crate) struct UnreplicatedSequenceWarningRule;
 
 impl UnreplicatedSequenceWarningRule {
     const ID: &'static str = "unreplicated-sequence-warning";
-    const RECIPE: &'static str = "PostgreSQL (< 19) does not replicate sequence state over logical replication. Plan explicit `setval()` / sequence synchronization during cutover.";
+    const RECIPE: &'static str = "PostgreSQL logical replication does not synchronize sequence state unless PostgreSQL 19+ FOR ALL SEQUENCES is configured. Plan explicit `setval()` / sequence synchronization during cutover (or add FOR ALL SEQUENCES on PG 19+).";
 
     fn table_has_owned_sequence(pre: &PreState, table_id: &ObjectId) -> bool {
         let Some(rel) = pre.relations.get(table_id) else {
@@ -3051,10 +3142,9 @@ impl UnreplicatedSequenceWarningRule {
         match scope {
             PublicationScope::AllTables { except } => {
                 for (tid, rel) in &pre.relations {
+                    let ancestors = partition_ancestors(state, tid);
                     if is_replicated_table_candidate(rel)
-                        && !except
-                            .iter()
-                            .any(|e| e == &tid.name || e == &tid.to_string())
+                        && !except_matches_table(state, except, tid, &ancestors)
                     {
                         tables.push(tid.clone());
                     }
@@ -3094,6 +3184,17 @@ impl UnreplicatedSequenceWarningRule {
         tables.sort_by(|a, b| a.cmp_identity(b));
         tables.dedup();
         tables
+    }
+
+    fn has_unreplicated_seq_publication(
+        state: &AnalysisState,
+        pre: &PreState,
+        table_id: &ObjectId,
+    ) -> bool {
+        let is_pg19_plus = state.pg_version().conservative_num() >= 190_000;
+        table_publications(state, pre, table_id)
+            .into_iter()
+            .any(|pub_state| !(is_pg19_plus && pub_state.all_sequences))
     }
 
     fn emit_for_tables(pub_name: &str, pre: &PreState, tables: Vec<ObjectId>) -> Vec<Violation> {
@@ -3177,9 +3278,7 @@ impl Rule for UnreplicatedSequenceWarningRule {
             return Vec::new();
         }
         let state = context.state();
-        if state.pg_version().conservative_num() >= 190_000 {
-            return Vec::new();
-        }
+        let is_pg19_plus = state.pg_version().conservative_num() >= 190_000;
         let pre = context.pre_state();
         match context.mutation() {
             Mutation::CreateTable(ct) => {
@@ -3213,7 +3312,7 @@ impl Rule for UnreplicatedSequenceWarningRule {
                     return Vec::new();
                 }
                 let check_tid = ct.partition_of.as_ref().unwrap_or(&ct.id);
-                if table_publications(state, pre, check_tid).is_empty() {
+                if !Self::has_unreplicated_seq_publication(state, pre, check_tid) {
                     return Vec::new();
                 }
                 seq_cols
@@ -3238,7 +3337,7 @@ impl Rule for UnreplicatedSequenceWarningRule {
                 let Some((ref tid, ref col_name)) = cs.owned_by else {
                     return Vec::new();
                 };
-                if table_publications(state, pre, tid).is_empty() {
+                if !Self::has_unreplicated_seq_publication(state, pre, tid) {
                     return Vec::new();
                 }
                 vec![Violation {
@@ -3266,7 +3365,7 @@ impl Rule for UnreplicatedSequenceWarningRule {
                 let Some((tid, col_name)) = owned else {
                     return Vec::new();
                 };
-                if table_publications(state, pre, tid).is_empty() {
+                if !Self::has_unreplicated_seq_publication(state, pre, tid) {
                     return Vec::new();
                 }
                 vec![Violation {
@@ -3317,7 +3416,7 @@ impl Rule for UnreplicatedSequenceWarningRule {
                     AlterTableActionMutation::AddIdentity { column, .. } => column.as_str(),
                     _ => return Vec::new(),
                 };
-                if table_publications(state, pre, &alter.id).is_empty() {
+                if !Self::has_unreplicated_seq_publication(state, pre, &alter.id) {
                     return Vec::new();
                 }
                 vec![Violation {
@@ -3336,10 +3435,26 @@ impl Rule for UnreplicatedSequenceWarningRule {
                 }]
             }
             Mutation::CreatePublication(p) => {
+                if is_pg19_plus && p.all_sequences {
+                    return Vec::new();
+                }
                 let tables = Self::collect_scope_tables(state, pre, &p.scope);
                 Self::emit_for_tables(&p.name, pre, tables)
             }
             Mutation::AlterPublication(p) => {
+                let pub_replicates_sequences = is_pg19_plus
+                    && match state.local.publications.get(&p.name) {
+                        Some(
+                            crate::_internal::model::replication::PublicationOverlay::Present(ps),
+                        ) => ps.all_sequences,
+                        _ => pre
+                            .publications
+                            .get(&p.name)
+                            .is_some_and(|ps| ps.all_sequences),
+                    };
+                if pub_replicates_sequences {
+                    return Vec::new();
+                }
                 let tables = match &p.action {
                     AlterPublicationActionFact::AddObjects(objs) => Self::collect_scope_tables(
                         state,
@@ -3355,5 +3470,90 @@ impl Rule for UnreplicatedSequenceWarningRule {
             }
             _ => Vec::new(),
         }
+    }
+}
+
+// ============================================================================
+// 10. failover-slot-wal-retention (opt-in)
+// ============================================================================
+pub(crate) struct FailoverSlotWalRetentionRule;
+
+impl FailoverSlotWalRetentionRule {
+    fn enables_failover(params: &[crate::_internal::analysis::facts::AttributeFact]) -> bool {
+        params.iter().rev().find_map(|p| {
+            if !p.key().eq_ignore_ascii_case("failover") {
+                return None;
+            }
+            match p.value.as_deref() {
+                None => Some(true),
+                Some(v) => Some(matches!(
+                    v.trim().to_ascii_lowercase().as_str(),
+                    "true" | "t" | "1" | "on" | "yes"
+                )),
+            }
+        }) == Some(true)
+    }
+}
+
+impl Rule for FailoverSlotWalRetentionRule {
+    fn id(&self) -> &'static str {
+        "failover-slot-wal-retention"
+    }
+
+    fn default_tier(&self) -> ViolationTier {
+        ViolationTier::Tier2
+    }
+
+    fn recipe(&self) -> &'static str {
+        "Ensure max_slot_wal_keep_size and synchronized_standby_slots are configured before enabling failover = true on a logical replication subscription so lagging standbys cannot exhaust primary WAL disk."
+    }
+
+    fn evaluates_when_unresolved(&self, _transition: &TransitionRecord<'_>) -> bool {
+        true
+    }
+
+    fn is_relevant_to(&self, mutation: &Mutation) -> bool {
+        matches!(
+            mutation,
+            Mutation::CreateSubscription(_) | Mutation::AlterSubscription(_)
+        )
+    }
+
+    fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
+        if context.result().is_conflict() || context.result().is_noop() {
+            return Vec::new();
+        }
+        let (sub_name, params) = match context.mutation() {
+            Mutation::CreateSubscription(cs) => {
+                let Some(params) = cs.params.as_deref() else {
+                    return Vec::new();
+                };
+                (cs.name.as_deref().unwrap_or("<subscription>"), params)
+            }
+            Mutation::AlterSubscription(asub) => {
+                let Some(params) = asub.action.params() else {
+                    return Vec::new();
+                };
+                (asub.name.as_str(), params)
+            }
+            _ => return Vec::new(),
+        };
+        if !Self::enables_failover(params) {
+            return Vec::new();
+        }
+        vec![Violation {
+            source_range: None,
+            rule_id: self.id(),
+            object_kind: ObjectKind::Subscription,
+            object_name: sub_name.to_string(),
+            tier: self.default_tier(),
+            reason: format!(
+                "Enabling failover = true on subscription '{}' retains primary WAL until synchronized standby failover slots advance, risking disk exhaustion if a standby falls behind",
+                sub_name
+            ),
+            recipe: self.recipe(),
+            dedup_key: Some(format!("{}_{}", self.id(), sub_name)),
+            sql: None,
+        }]
     }
 }

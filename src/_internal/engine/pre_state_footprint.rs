@@ -115,6 +115,9 @@ pub(crate) fn for_mutation(
                     }
                 }
             }
+            for fk in &create.foreign_keys {
+                reads.relations.insert(fk.to_table.clone());
+            }
         }
         Mutation::AlterTable(alter) => {
             reads.relations.insert(alter.id.clone());
@@ -145,8 +148,11 @@ pub(crate) fn for_mutation(
                 } => {
                     add_relation_ri_footprint(state, &alter.id, &mut reads);
                 }
-                AlterTableActionMutation::AddPrimaryKeyConstraint { .. } => {
+                AlterTableActionMutation::AddPrimaryKeyConstraint { using_index, .. } => {
                     add_relation_ri_footprint(state, &alter.id, &mut reads);
+                    if using_index.is_some() {
+                        reads.constraints.require_all();
+                    }
                 }
                 AlterTableActionMutation::SetReplicaIdentity { .. } => {
                     add_relation_ri_footprint(state, &alter.id, &mut reads);
@@ -161,8 +167,11 @@ pub(crate) fn for_mutation(
                         add_relation_ri_footprint(state, &child, &mut reads);
                     }
                 }
-                AlterTableActionMutation::SetType { .. }
-                | AlterTableActionMutation::RenameColumn { .. } => {
+                AlterTableActionMutation::SetType { .. } => {
+                    reads.publication_rel_columns.require_all();
+                    add_relation_ri_footprint(state, &alter.id, &mut reads);
+                }
+                AlterTableActionMutation::RenameColumn { .. } => {
                     reads.publication_rel_columns.require_all();
                 }
                 AlterTableActionMutation::AlterConstraint {
@@ -198,7 +207,10 @@ pub(crate) fn for_mutation(
                         reads.relations.insert(t.id.clone());
                     }
                 }
-                AlterTableActionMutation::SetNotNull { .. } => {
+                AlterTableActionMutation::SetNotNull { .. }
+                | AlterTableActionMutation::AddNotNullConstraint {
+                    not_valid: false, ..
+                } => {
                     for (table_id, name) in state.local.constraints.keys() {
                         if table_id == &alter.id {
                             reads.constraints.insert((table_id.clone(), name.clone()));
@@ -207,6 +219,17 @@ pub(crate) fn for_mutation(
                 }
                 AlterTableActionMutation::DropConstraint { name, .. } => {
                     reads.constraints.insert((alter.id.clone(), name.clone()));
+                    for edge in state.local.graph.edges() {
+                        if edge.dependent == alter.id
+                            && let crate::_internal::analysis::graph::DependencyKind::ForeignKey {
+                                constraint_name: Some(ecname),
+                                ..
+                            } = &edge.kind
+                            && ecname == name
+                        {
+                            reads.relations.insert(edge.referenced.clone());
+                        }
+                    }
                     add_relation_ri_footprint(state, &alter.id, &mut reads);
                     for child in state.local.graph.partition_descendants(&alter.id) {
                         add_relation_ri_footprint(state, &child, &mut reads);
@@ -217,6 +240,8 @@ pub(crate) fn for_mutation(
         }
         Mutation::CreateIndex(create) => {
             reads.relations.insert(create.table.clone());
+            reads.indexes.require_all();
+            reads.constraints.require_all();
         }
         Mutation::RefreshMaterializedView(refresh) => {
             reads.relations.insert(refresh.id.clone());
@@ -227,7 +252,7 @@ pub(crate) fn for_mutation(
         Mutation::DropTable(drop) => {
             reads.publications.require_all();
             for id in &drop.ids {
-                reads.relations.insert(id.clone());
+                add_relation_ri_footprint(state, id, &mut reads);
             }
             if let Some(closure) = cascade {
                 reads.baseline_foreign_keys =
@@ -445,6 +470,17 @@ pub(crate) fn for_mutation(
         Mutation::ChangeRelationOwner { id, .. } | Mutation::SetColumnDefault { id, .. } => {
             reads.relations.insert(id.clone());
         }
+        Mutation::CreateMaterializedView(mv) => {
+            for dep in &mv.depends_on {
+                reads.relations.insert(dep.clone());
+            }
+        }
+        Mutation::DropOwned(_) => {
+            reads.relations.require_all();
+        }
+        Mutation::SetReloptions { id, .. } | Mutation::ResetReloptions { id, .. } => {
+            reads.relations.insert(id.clone());
+        }
         Mutation::AlterViewFamily(alter) => {
             reads.relations.insert(alter.id.clone());
             for action in &alter.actions {
@@ -469,18 +505,14 @@ pub(crate) fn for_mutation(
         | Mutation::AlterSchema(_)
         | Mutation::DropSchema(_)
         | Mutation::CreateView(_)
-        | Mutation::CreateMaterializedView(_)
         | Mutation::AlterDefaultPrivileges(_)
         | Mutation::ReassignOwned(_)
-        | Mutation::DropOwned(_)
         | Mutation::CreateExtension(_)
         | Mutation::CreateDomain(_)
         | Mutation::CreateType(_)
         | Mutation::RenameType(_)
         | Mutation::RenameDomain(_)
         | Mutation::AlterIndexAllInTablespace(_)
-        | Mutation::SetReloptions { .. }
-        | Mutation::ResetReloptions { .. }
         | Mutation::CommentOnRelation { .. }
         | Mutation::CommentOnColumn { .. }
         | Mutation::CommentOnSchema { .. }
@@ -527,6 +559,11 @@ pub(crate) fn for_mutation(
             table_id: Some(id),
             ..
         }
+        | Mutation::Repack {
+            concurrently: false,
+            table_id: Some(id),
+            ..
+        }
         | Mutation::Cluster(crate::_internal::analysis::mutations::ClusterMutation {
             table: Some(id),
             ..
@@ -569,7 +606,11 @@ pub(crate) fn for_mutation(
                 }
             }
         }
-        Mutation::LockTable(_) | Mutation::Vacuum { .. } => {}
+        Mutation::LockTable(_)
+        | Mutation::Vacuum { .. }
+        | Mutation::Repack { .. }
+        | Mutation::Wait
+        | Mutation::ValidateGuc { .. } => {}
         Mutation::CreatePublication(p) => {
             add_publication_scope_footprint(state, &p.scope, &mut reads);
         }

@@ -66,17 +66,9 @@ impl AstVisitor {
         };
         let of_type = node
             .of_type()
-            .and_then(|of_type| of_type.ty())
-            .and_then(|ty| match ty {
-                ast::Type::PathType(path_type)
-                    if path_type.arg_list().is_none() && path_type.setof_token().is_none() =>
-                {
-                    path_type
-                        .path_ref()
-                        .and_then(|path| Self::path_ref_to_qualified_name(&path))
-                }
-                _ => None,
-            });
+            .and_then(|of_type| of_type.type_name_ref())
+            .and_then(|name| name.path_ref())
+            .and_then(|path| Self::path_ref_to_qualified_name(&path));
         if node.of_type().is_some() && of_type.is_none() {
             return None;
         }
@@ -208,27 +200,37 @@ impl AstVisitor {
             Some(squawk_syntax::ast::Persistence::Unlogged(_)) => PersistenceFact::Unlogged,
             _ => PersistenceFact::Permanent,
         };
-        let select_source = node.from_clause().and_then(|from| {
-            let mut items = from.items();
-            let item = items.next()?;
-            if items.next().is_some() {
-                return None;
-            }
-            let ast::FromListItem::FromItem(ast::FromItem::RelationFromItem(relation)) = item
-            else {
-                return None;
-            };
-            if relation.tablesample_clause().is_some() {
-                return None;
-            }
-            relation
-                .relation_name_ref()?
-                .path_ref()
-                .and_then(|path| Self::path_ref_to_qualified_name(&path))
-        });
+        let (select_source, source_binding) = node
+            .from_clause()
+            .and_then(|from| {
+                let mut items = from.items();
+                let item = items.next()?;
+                if items.next().is_some() {
+                    return None;
+                }
+                let ast::FromListItem::FromItem(ast::FromItem::RelationFromItem(relation)) = item
+                else {
+                    return None;
+                };
+                if relation.tablesample_clause().is_some() {
+                    return None;
+                }
+                let qname = relation
+                    .relation_name_ref()?
+                    .path_ref()
+                    .and_then(|path| Self::path_ref_to_qualified_name(&path))?;
+                let binding = relation
+                    .alias()
+                    .and_then(|a| a.name())
+                    .and_then(|n| n.syntax().first_token())
+                    .map(|tok| Self::resolve_identifier_token(tok.text()))
+                    .unwrap_or_else(|| qname.name.resolve());
+                Some((qname, binding))
+            })
+            .map_or((None, None), |(q, b)| (Some(q), Some(b)));
         let select_outputs = node
             .select_clause()
-            .and_then(|select| Self::extract_select_outputs(&select));
+            .and_then(|select| Self::extract_select_outputs(&select, source_binding.as_deref()));
         let select_projection_complete = select_source.is_some() && select_outputs.is_some();
         Some(StatementFact::CreateTable {
             name: Self::path_to_qualified_name(&name)?,
@@ -324,7 +326,7 @@ impl AstVisitor {
             targets,
             cascade: Self::is_cascade(node.drop_behavior()),
             restart_identity: matches!(
-                node.identity_action(),
+                node.identity_actions().last(),
                 Some(ast::IdentityAction::RestartIdentity(_))
             ),
         })
@@ -400,9 +402,11 @@ impl AstVisitor {
                         let ColumnConstraint::CheckConstraint(check) = constraint else {
                             continue;
                         };
-                        let (columns, columns_complete) = check
+                        let expr = check
                             .expr()
-                            .map(crate::_internal::analysis::expr_visitor::ExprVisitor::convert)
+                            .map(crate::_internal::analysis::expr_visitor::ExprVisitor::convert);
+                        let (columns, columns_complete) = expr
+                            .clone()
                             .map(Self::expr_columns_with_completeness)
                             .unwrap_or((Vec::new(), false));
                         let not_enforced = check
@@ -423,6 +427,7 @@ impl AstVisitor {
                                 .map(|token| Self::resolve_identifier_token(token.text())),
                             name_hint: Some(column_name.clone()),
                             definition: check.expr()?.syntax().text().to_string(),
+                            expr,
                             columns,
                             columns_complete,
                             no_inherit,
@@ -785,9 +790,11 @@ impl AstVisitor {
                 }),
             }),
             TableConstraint::CheckConstraint(check) => {
-                let (columns, columns_complete) = check
+                let expr = check
                     .expr()
-                    .map(crate::_internal::analysis::expr_visitor::ExprVisitor::convert)
+                    .map(crate::_internal::analysis::expr_visitor::ExprVisitor::convert);
+                let (columns, columns_complete) = expr
+                    .clone()
                     .map(Self::expr_columns_with_completeness)
                     .unwrap_or((Vec::new(), false));
                 let not_enforced = check
@@ -808,6 +815,7 @@ impl AstVisitor {
                         .map(|token| Self::resolve_identifier_token(token.text())),
                     name_hint: (columns_complete && columns.len() == 1).then(|| columns[0].clone()),
                     definition: check.expr()?.syntax().text().to_string(),
+                    expr,
                     columns,
                     columns_complete,
                     no_inherit,
@@ -837,7 +845,7 @@ impl AstVisitor {
             }
             TableConstraint::ExcludeConstraint(exclude) => {
                 let mut columns_complete = true;
-                let columns = exclude
+                let columns: Vec<String> = exclude
                     .constraint_exclusion_list()
                     .map(|list| {
                         list.constraint_exclusions()
@@ -852,14 +860,48 @@ impl AstVisitor {
                         columns_complete = false;
                         Vec::new()
                     });
+                let mut referenced_columns = Vec::new();
+                if let Some(where_clause) = exclude.where_condition_clause() {
+                    if let Some(expr) = where_clause.expr() {
+                        let (where_cols, complete) = Self::expr_columns_with_completeness(
+                            crate::_internal::analysis::expr_visitor::ExprVisitor::convert(expr),
+                        );
+                        columns_complete &= complete;
+                        for col in where_cols {
+                            if !columns.contains(&col) && !referenced_columns.contains(&col) {
+                                referenced_columns.push(col);
+                            }
+                        }
+                    } else {
+                        columns_complete = false;
+                    }
+                }
+                if let Some(inc) = exclude.constraint_include_clause() {
+                    for col_name in Self::extract_column_ref_list(inc.column_ref_list()) {
+                        if !columns.contains(&col_name) && !referenced_columns.contains(&col_name) {
+                            referenced_columns.push(col_name);
+                        }
+                    }
+                }
+                let using_method = exclude
+                    .constraint_index_method()
+                    .and_then(|um| um.access_method_ref())
+                    .and_then(|nr| nr.ident_token())
+                    .map(|t| Self::resolve_identifier_token(t.text()));
+                let not_enforced = exclude
+                    .constraint_options()
+                    .any(|option| matches!(option, ast::ConstraintOption::NotEnforced(_)));
                 Some(TableConstraintFact::Exclude {
                     constraint_name: exclude
                         .constraint_name_clause()
                         .and_then(|clause| clause.constraint_name())
                         .and_then(|name| name.ident_token())
                         .map(|token| Self::resolve_identifier_token(token.text())),
+                    using_method,
                     columns,
+                    referenced_columns,
                     columns_complete,
+                    not_enforced,
                 })
             }
             _ => None,
@@ -907,6 +949,30 @@ impl AstVisitor {
                                 if matches!(ou.ref_action(), Some(ast::RefAction::Cascade(_)))
                         )
                     });
+                    let has_explicit_on_delete = rc
+                        .referential_actions()
+                        .any(|a| matches!(a, ast::ReferentialAction::OnDeleteAction(_)));
+                    let on_delete_restrict = rc.referential_actions().any(|a| {
+                        matches!(
+                            a,
+                            ast::ReferentialAction::OnDeleteAction(od)
+                                if matches!(od.ref_action(), Some(ast::RefAction::Restrict(_)))
+                        )
+                    });
+                    let on_update_restrict = rc.referential_actions().any(|a| {
+                        matches!(
+                            a,
+                            ast::ReferentialAction::OnUpdateAction(ou)
+                                if matches!(ou.ref_action(), Some(ast::RefAction::Restrict(_)))
+                        )
+                    });
+                    let is_deferrable = rc.constraint_options().any(|option| {
+                        matches!(
+                            option,
+                            ast::ConstraintOption::DeferrableConstraintOption(_)
+                                | ast::ConstraintOption::InitiallyDeferredConstraintOption(_)
+                        )
+                    });
                     let not_enforced = rc
                         .constraint_options()
                         .any(|option| matches!(option, ast::ConstraintOption::NotEnforced(_)));
@@ -929,6 +995,10 @@ impl AstVisitor {
                             .unwrap_or_default(),
                         on_delete_cascade,
                         on_update_cascade,
+                        has_explicit_on_delete,
+                        on_delete_restrict,
+                        on_update_restrict,
+                        is_deferrable,
                         unsupported_period_action: None,
                         not_enforced,
                         has_enforced_clause,
@@ -971,6 +1041,30 @@ impl AstVisitor {
                         if matches!(ou.ref_action(), Some(ast::RefAction::Cascade(_)))
                 )
             });
+            let has_explicit_on_delete = fkc
+                .referential_actions()
+                .any(|a| matches!(a, ast::ReferentialAction::OnDeleteAction(_)));
+            let on_delete_restrict = fkc.referential_actions().any(|a| {
+                matches!(
+                    a,
+                    ast::ReferentialAction::OnDeleteAction(od)
+                        if matches!(od.ref_action(), Some(ast::RefAction::Restrict(_)))
+                )
+            });
+            let on_update_restrict = fkc.referential_actions().any(|a| {
+                matches!(
+                    a,
+                    ast::ReferentialAction::OnUpdateAction(ou)
+                        if matches!(ou.ref_action(), Some(ast::RefAction::Restrict(_)))
+                )
+            });
+            let is_deferrable = fkc.constraint_options().any(|option| {
+                matches!(
+                    option,
+                    ast::ConstraintOption::DeferrableConstraintOption(_)
+                        | ast::ConstraintOption::InitiallyDeferredConstraintOption(_)
+                )
+            });
             let not_enforced = fkc
                 .constraint_options()
                 .any(|option| matches!(option, ast::ConstraintOption::NotEnforced(_)));
@@ -986,6 +1080,10 @@ impl AstVisitor {
                 to_columns,
                 on_delete_cascade,
                 on_update_cascade,
+                has_explicit_on_delete,
+                on_delete_restrict,
+                on_update_restrict,
+                is_deferrable,
                 unsupported_period_action,
                 not_enforced,
                 has_enforced_clause,

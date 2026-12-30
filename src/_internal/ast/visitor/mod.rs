@@ -388,7 +388,6 @@ impl AstVisitor {
     }
 
     pub(crate) fn extract(stmt: &Stmt) -> Option<StatementFact> {
-        let syntax = stmt.syntax();
         match stmt {
             Stmt::CreateTable(node) => return Self::extract_create_table(node),
             Stmt::CreateTableAs(node) => return Self::extract_create_table_as(node),
@@ -519,6 +518,96 @@ impl AstVisitor {
                     invalid_option,
                 });
             }
+            Stmt::Repack(node) => {
+                let relations = node
+                    .table_and_columns_list()
+                    .map(|list| {
+                        list.table_and_columnss()
+                            .filter_map(|tc| {
+                                tc.table_relation_name()
+                                    .and_then(|rn| rn.table_name_ref())
+                                    .and_then(|tr| tr.path_ref())
+                                    .and_then(|path| Self::path_ref_to_qualified_name(&path))
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let mut concurrently = false;
+                let mut invalid_option: Option<String> = None;
+                if let Some(opt_list) = node.option_item_list() {
+                    for opt in opt_list.option_items() {
+                        let opt_name = opt
+                            .option_item_key()
+                            .and_then(|k| k.ident_token())
+                            .map(|t| Self::resolve_identifier_token(t.text()))
+                            .or_else(|| {
+                                opt.syntax()
+                                    .descendants_with_tokens()
+                                    .filter_map(|e| e.into_token())
+                                    .find(|t| !t.kind().is_trivia())
+                                    .map(|t| Self::resolve_identifier_token(t.text()))
+                            });
+                        let Some(opt_name) = opt_name else {
+                            continue;
+                        };
+                        let low = opt_name.to_ascii_lowercase();
+                        let known = matches!(
+                            low.as_str(),
+                            "concurrently" | "verbose" | "analyze" | "analyse"
+                        );
+                        if !known && invalid_option.is_none() {
+                            invalid_option = Some(opt_name);
+                        } else if low == "concurrently" {
+                            let val_text = opt.option_item_value().and_then(|v| {
+                                v.syntax()
+                                    .descendants_with_tokens()
+                                    .filter_map(|e| e.into_token())
+                                    .find(|t| !t.kind().is_trivia())
+                                    .map(|t| t.text().to_string())
+                            });
+                            match val_text {
+                                None => concurrently = true,
+                                Some(val) => {
+                                    match crate::_internal::analysis::settings::parse_guc_boolean(
+                                        &val,
+                                    ) {
+                                        Some(b) => concurrently = b,
+                                        None => {
+                                            if invalid_option.is_none() {
+                                                invalid_option =
+                                                    Some(format!("concurrently {val}"));
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                let using_index = node.using_index().and_then(|u| {
+                    u.index_ref().map(|n| {
+                        let quoted = n.syntax().first_token().is_some_and(|t| {
+                            let text = t.text();
+                            text.starts_with('"')
+                                || text.starts_with("U&\"")
+                                || text.starts_with("u&\"")
+                        });
+                        QualifiedName::new(
+                            None,
+                            Ident::new(Self::resolve_ast_identifier(&n), quoted),
+                        )
+                    })
+                });
+                return Some(StatementFact::Repack {
+                    relations,
+                    concurrently,
+                    using_index,
+                    invalid_option,
+                });
+            }
+            Stmt::Wait(_) => {
+                return Some(StatementFact::Wait);
+            }
             Stmt::Reindex(node) => return Self::extract_reindex_fact(node),
             Stmt::Insert(node) => return Self::extract_insert_dml(node),
             Stmt::Update(node) => return Self::extract_update_dml(node),
@@ -529,525 +618,304 @@ impl AstVisitor {
             Stmt::Explain(node) => return Self::extract_explain(node),
             Stmt::Prepare(node) => return Self::extract_prepare(node),
             Stmt::Deallocate(node) => return Self::extract_deallocate(node),
-            _ => {}
-        }
 
-        if let Some(node) = ast::CreateSchema::cast(syntax.clone()) {
-            return Self::extract_create_schema(&node);
-        }
-        if let Some(node) = ast::AlterSchema::cast(syntax.clone()) {
-            return Self::extract_alter_schema(&node);
-        }
-        if let Some(node) = ast::DropSchema::cast(syntax.clone()) {
-            return Self::extract_drop_schema(&node);
-        }
+            Stmt::CreateSchema(node) => return Self::extract_create_schema(node),
+            Stmt::AlterSchema(node) => return Self::extract_alter_schema(node),
+            Stmt::DropSchema(node) => return Self::extract_drop_schema(node),
 
-        if let Some(node) = ast::AlterView::cast(syntax.clone()) {
-            return Self::extract_alter_view(&node);
-        }
-        if let Some(node) = ast::AlterMaterializedView::cast(syntax.clone()) {
-            return Self::extract_alter_materialized_view(&node);
-        }
-        if let Some(node) = ast::Refresh::cast(syntax.clone()) {
-            return Self::extract_refresh(&node);
-        }
-
-        if let Some(node) = CreateSequence::cast(syntax.clone()) {
-            return Self::extract_create_sequence(&node);
-        }
-        if let Some(node) = AlterSequence::cast(syntax.clone()) {
-            return Self::extract_alter_sequence(&node);
-        }
-        if let Some(node) = DropSequence::cast(syntax.clone()) {
-            return Self::extract_drop_sequence(&node);
-        }
-        if let Some(node) = ast::CreateExtension::cast(syntax.clone()) {
-            return Self::extract_create_extension(&node);
-        }
-        if let Some(node) = ast::AlterExtension::cast(syntax.clone()) {
-            return Self::extract_alter_extension(&node);
-        }
-        if let Some(node) = ast::DropExtension::cast(syntax.clone()) {
-            return Self::extract_drop_extension(&node);
-        }
-        if let Some(node) = CreateType::cast(syntax.clone()) {
-            return Self::extract_create_type(&node);
-        }
-        if let Some(node) = AlterType::cast(syntax.clone()) {
-            return Self::extract_alter_type(&node);
-        }
-        if let Some(node) = CreateDomain::cast(syntax.clone()) {
-            return Self::extract_create_domain(&node);
-        }
-        if let Some(node) = AlterDomain::cast(syntax.clone()) {
-            return Self::extract_alter_domain(&node);
-        }
-        if let Some(node) = DropType::cast(syntax.clone()) {
-            return Self::extract_drop_type(&node);
-        }
-        if let Some(node) = DropDomain::cast(syntax.clone()) {
-            return Self::extract_drop_domain(&node);
-        }
-        if let Some(node) = CreatePolicy::cast(syntax.clone()) {
-            return Self::extract_create_policy(&node);
-        }
-        if let Some(node) = ast::AlterPolicy::cast(syntax.clone()) {
-            return Self::extract_alter_policy(&node);
-        }
-        if let Some(node) = DropPolicy::cast(syntax.clone()) {
-            return Self::extract_drop_policy(&node);
-        }
-        if let Some(node) = ast::CreateRule::cast(syntax.clone()) {
-            return Self::extract_create_rule(&node);
-        }
-        if let Some(node) = ast::AlterRule::cast(syntax.clone()) {
-            return Self::extract_alter_rule(&node);
-        }
-        if let Some(node) = ast::DropRule::cast(syntax.clone()) {
-            return Self::extract_drop_rule(&node);
-        }
-        if let Some(node) = CreateTrigger::cast(syntax.clone()) {
-            return Self::extract_create_trigger(&node);
-        }
-        if let Some(node) = DropTrigger::cast(syntax.clone()) {
-            return Self::extract_drop_trigger(&node);
-        }
-        if let Some(node) = AlterTrigger::cast(syntax.clone()) {
-            return Self::extract_alter_trigger(&node);
-        }
-        if let Some(comment) = ast::CommentOn::cast(syntax.clone()) {
-            if let Some(obj) = comment.comment_object() {
-                let target_path = match obj {
-                    ast::CommentObject::ObjectTable(o) => {
-                        o.syntax().descendants().find_map(ast::PathRef::cast)
-                    }
-                    ast::CommentObject::ObjectView(o) => {
-                        o.syntax().descendants().find_map(ast::PathRef::cast)
-                    }
-                    ast::CommentObject::ObjectMaterializedView(o) => {
-                        o.syntax().descendants().find_map(ast::PathRef::cast)
-                    }
-                    ast::CommentObject::ObjectIndex(o) => {
-                        o.syntax().descendants().find_map(ast::PathRef::cast)
-                    }
-                    ast::CommentObject::ObjectSequence(o) => {
-                        o.syntax().descendants().find_map(ast::PathRef::cast)
-                    }
-                    ast::CommentObject::ObjectColumn(o) => {
-                        let mut parts: Vec<Ident> = Vec::new();
-                        let mut past_kw = false;
-                        for elem in o.syntax().descendants_with_tokens() {
-                            if let Some(tok) = elem.into_token() {
-                                if tok.kind() == SyntaxKind::COLUMN_KW {
-                                    past_kw = true;
-                                    continue;
-                                }
-                                if !past_kw
-                                    || tok.kind() == SyntaxKind::WHITESPACE
-                                    || tok.kind() == SyntaxKind::DOT
-                                {
-                                    continue;
-                                }
-                                if tok.kind() == SyntaxKind::IDENT || tok.kind().is_keyword() {
-                                    parts.push(Self::identifier_from_token(tok.text()));
-                                }
-                            }
-                        }
-                        if parts.len() == 2 {
-                            let column = parts[1].resolve();
-                            let relation = QualifiedName::new(None, parts[0].clone());
-                            return Some(StatementFact::CommentOnColumn { relation, column });
-                        } else if parts.len() >= 3 {
-                            let column = parts[parts.len() - 1].resolve();
-                            let table = parts[parts.len() - 2].clone();
-                            let schema = parts[parts.len() - 3].clone();
-                            let relation = QualifiedName::new(Some(schema), table);
-                            return Some(StatementFact::CommentOnColumn { relation, column });
-                        }
-                        None
-                    }
-                    ast::CommentObject::ObjectSchema(o) => {
-                        let mut past_kw = false;
-                        for elem in o.syntax().descendants_with_tokens() {
-                            if let Some(tok) = elem.into_token() {
-                                if tok.kind() == SyntaxKind::SCHEMA_KW {
-                                    past_kw = true;
-                                    continue;
-                                }
-                                if !past_kw || tok.kind() == SyntaxKind::WHITESPACE {
-                                    continue;
-                                }
-                                let schema = Self::resolve_identifier_token(tok.text());
-                                return Some(StatementFact::CommentOnSchema { schema });
-                            }
-                        }
-                        None
-                    }
-                    ast::CommentObject::ObjectType(o) => {
-                        let ty = o
-                            .type_name_ref()
-                            .map(|r| r.syntax().text().to_string().trim().to_string())
-                            .unwrap_or_default();
-                        if !ty.is_empty() {
-                            return Some(StatementFact::CommentOnType { ty });
-                        }
-                        None
-                    }
-                    ast::CommentObject::ObjectConstraint(o) => {
-                        if let Some(c_ref) = o.constraint_name_ref() {
-                            let constraint = Self::resolve_identifier_token(
-                                c_ref.syntax().text().to_string().trim(),
-                            );
-                            let table = o
-                                .table_name_ref()
-                                .and_then(|t| t.path_ref())
-                                .and_then(|p| Self::path_ref_to_qualified_name(&p));
-                            let domain = o
-                                .domain_ref()
-                                .map(|d| d.syntax().text().to_string().trim().to_string())
-                                .filter(|s| !s.is_empty());
-                            if !constraint.is_empty() && (table.is_some() || domain.is_some()) {
-                                return Some(StatementFact::CommentOnConstraint {
-                                    table,
-                                    domain,
-                                    constraint,
-                                });
-                            }
-                        }
-                        None
-                    }
-                    ast::CommentObject::ObjectFunction(o) => {
-                        if let Some(sig) = o.function_sig()
-                            && let Some(path) = sig.function_name_ref().and_then(|r| r.path_ref())
-                            && let Some(name) = Self::path_ref_to_qualified_name(&path)
-                        {
-                            let arg_types = sig.param_list().map(|pl| {
-                                pl.params()
-                                    .filter_map(|p| {
-                                        p.func_type().map(|t| {
-                                            t.syntax().text().to_string().trim().to_string()
-                                        })
-                                    })
-                                    .collect::<Vec<_>>()
-                            });
-                            return Some(StatementFact::CommentOnFunction { name, arg_types });
-                        }
-                        None
-                    }
-                    _ => None,
-                };
-                if let Some(path) = target_path
-                    && let Some(target) = Self::path_ref_to_qualified_name(&path)
-                {
-                    return Some(StatementFact::CommentOnRelation { target });
-                }
+            Stmt::AlterView(node) => return Self::extract_alter_view(node),
+            Stmt::AlterMaterializedView(node) => {
+                return Self::extract_alter_materialized_view(node);
             }
-            return Some(StatementFact::SchemaNeutralNoop);
-        }
+            Stmt::Refresh(node) => return Self::extract_refresh(node),
 
-        if let Some(node) = ast::PrepareTransaction::cast(syntax.clone()) {
-            let name = node
-                .literal()
-                .and_then(|literal| Self::resolve_string_literal(&literal))
-                .unwrap_or_default();
-            return Some(StatementFact::PrepareTransaction { name });
-        }
-        if let Some(node) = ast::SetTransaction::cast(syntax.clone()) {
-            let read_only = if node.session_characteristics().is_some() {
-                None
-            } else {
-                Self::extract_tx_read_only(node.syntax())
-            };
-            return Some(StatementFact::SetTransaction { read_only });
-        }
-        if let Some(node) = ast::Discard::cast(syntax.clone()) {
-            let all = node.discard_target().is_some_and(|t| {
-                t.syntax()
-                    .descendants_with_tokens()
-                    .filter_map(|e| e.into_token())
-                    .any(|tok| tok.kind() == SyntaxKind::ALL_KW)
-            });
-            return Some(StatementFact::Discard { all });
-        }
-        if ast::SetConstraints::cast(syntax.clone()).is_some() {
-            return Some(StatementFact::SetConstraints);
-        }
+            Stmt::CreateSequence(node) => return Self::extract_create_sequence(node),
+            Stmt::AlterSequence(node) => return Self::extract_alter_sequence(node),
+            Stmt::DropSequence(node) => return Self::extract_drop_sequence(node),
+            Stmt::CreateExtension(node) => return Self::extract_create_extension(node),
+            Stmt::AlterExtension(node) => return Self::extract_alter_extension(node),
+            Stmt::DropExtension(node) => return Self::extract_drop_extension(node),
+            Stmt::CreateType(node) => return Self::extract_create_type(node),
+            Stmt::AlterType(node) => return Self::extract_alter_type(node),
+            Stmt::CreateDomain(node) => return Self::extract_create_domain(node),
+            Stmt::AlterDomain(node) => return Self::extract_alter_domain(node),
+            Stmt::DropType(node) => return Self::extract_drop_type(node),
+            Stmt::DropDomain(node) => return Self::extract_drop_domain(node),
+            Stmt::CreatePolicy(node) => return Self::extract_create_policy(node),
+            Stmt::AlterPolicy(node) => return Self::extract_alter_policy(node),
+            Stmt::DropPolicy(node) => return Self::extract_drop_policy(node),
+            Stmt::CreateRule(node) => return Self::extract_create_rule(node),
+            Stmt::AlterRule(node) => return Self::extract_alter_rule(node),
+            Stmt::DropRule(node) => return Self::extract_drop_rule(node),
+            Stmt::CreateTrigger(node) => return Self::extract_create_trigger(node),
+            Stmt::DropTrigger(node) => return Self::extract_drop_trigger(node),
+            Stmt::AlterTrigger(node) => return Self::extract_alter_trigger(node),
+            Stmt::CommentOn(comment) => {
+                if let Some(obj) = comment.comment_object() {
+                    let target_path = match obj {
+                        ast::CommentObject::ObjectTable(o) => {
+                            o.syntax().descendants().find_map(ast::PathRef::cast)
+                        }
+                        ast::CommentObject::ObjectView(o) => {
+                            o.syntax().descendants().find_map(ast::PathRef::cast)
+                        }
+                        ast::CommentObject::ObjectMaterializedView(o) => {
+                            o.syntax().descendants().find_map(ast::PathRef::cast)
+                        }
+                        ast::CommentObject::ObjectIndex(o) => {
+                            o.syntax().descendants().find_map(ast::PathRef::cast)
+                        }
+                        ast::CommentObject::ObjectSequence(o) => {
+                            o.syntax().descendants().find_map(ast::PathRef::cast)
+                        }
+                        ast::CommentObject::ObjectColumn(o) => {
+                            let mut parts: Vec<Ident> = Vec::new();
+                            let mut past_kw = false;
+                            for elem in o.syntax().descendants_with_tokens() {
+                                if let Some(tok) = elem.into_token() {
+                                    if tok.kind() == SyntaxKind::COLUMN_KW {
+                                        past_kw = true;
+                                        continue;
+                                    }
+                                    if !past_kw
+                                        || tok.kind().is_trivia()
+                                        || tok.kind() == SyntaxKind::DOT
+                                    {
+                                        continue;
+                                    }
+                                    if tok.kind() == SyntaxKind::IDENT || tok.kind().is_keyword() {
+                                        parts.push(Self::identifier_from_token(tok.text()));
+                                    }
+                                }
+                            }
+                            if parts.len() == 2 {
+                                let column = parts[1].resolve();
+                                let relation = QualifiedName::new(None, parts[0].clone());
+                                return Some(StatementFact::CommentOnColumn { relation, column });
+                            } else if parts.len() >= 3 {
+                                let column = parts[parts.len() - 1].resolve();
+                                let table = parts[parts.len() - 2].clone();
+                                let schema = parts[parts.len() - 3].clone();
+                                let relation = QualifiedName::new(Some(schema), table);
+                                return Some(StatementFact::CommentOnColumn { relation, column });
+                            }
+                            None
+                        }
+                        ast::CommentObject::ObjectSchema(o) => {
+                            let mut past_kw = false;
+                            for elem in o.syntax().descendants_with_tokens() {
+                                if let Some(tok) = elem.into_token() {
+                                    if tok.kind() == SyntaxKind::SCHEMA_KW {
+                                        past_kw = true;
+                                        continue;
+                                    }
+                                    if !past_kw || tok.kind().is_trivia() {
+                                        continue;
+                                    }
+                                    let schema = Self::resolve_identifier_token(tok.text());
+                                    return Some(StatementFact::CommentOnSchema { schema });
+                                }
+                            }
+                            None
+                        }
+                        ast::CommentObject::ObjectType(o) => {
+                            let ty = o
+                                .ty()
+                                .map(|r| r.syntax().text().to_string().trim().to_string())
+                                .unwrap_or_default();
+                            if !ty.is_empty() {
+                                return Some(StatementFact::CommentOnType { ty });
+                            }
+                            None
+                        }
+                        ast::CommentObject::ObjectConstraint(o) => {
+                            if let Some(c_ref) = o.constraint_name_ref() {
+                                let constraint = Self::resolve_identifier_token(
+                                    c_ref.syntax().text().to_string().trim(),
+                                );
+                                let table = o
+                                    .table_name_ref()
+                                    .and_then(|t| t.path_ref())
+                                    .and_then(|p| Self::path_ref_to_qualified_name(&p));
+                                let domain = o
+                                    .domain_ref()
+                                    .map(|d| d.syntax().text().to_string().trim().to_string())
+                                    .filter(|s| !s.is_empty());
+                                if !constraint.is_empty() && (table.is_some() || domain.is_some()) {
+                                    return Some(StatementFact::CommentOnConstraint {
+                                        table,
+                                        domain,
+                                        constraint,
+                                    });
+                                }
+                            }
+                            None
+                        }
+                        ast::CommentObject::ObjectFunction(o) => {
+                            if let Some(sig) = o.function_sig()
+                                && let Some(path) =
+                                    sig.function_name_ref().and_then(|r| r.path_ref())
+                                && let Some(name) = Self::path_ref_to_qualified_name(&path)
+                            {
+                                let arg_types = sig.param_list().map(|pl| {
+                                    pl.params()
+                                        .filter_map(|p| {
+                                            p.func_type().map(|t| {
+                                                t.syntax().text().to_string().trim().to_string()
+                                            })
+                                        })
+                                        .collect::<Vec<_>>()
+                                });
+                                return Some(StatementFact::CommentOnFunction { name, arg_types });
+                            }
+                            None
+                        }
+                        _ => None,
+                    };
+                    if let Some(path) = target_path
+                        && let Some(target) = Self::path_ref_to_qualified_name(&path)
+                    {
+                        return Some(StatementFact::CommentOnRelation { target });
+                    }
+                }
+                return Some(StatementFact::SchemaNeutralNoop);
+            }
 
-        if let Some(node) = ast::CreateFunction::cast(syntax.clone()) {
-            return Self::extract_create_function(&node);
-        }
-        if let Some(node) = ast::AlterFunction::cast(syntax.clone()) {
-            return Self::extract_alter_function(&node);
-        }
-        if let Some(node) = ast::DropFunction::cast(syntax.clone()) {
-            return Self::extract_drop_function(&node);
-        }
-        if let Some(node) = ast::CreateProcedure::cast(syntax.clone()) {
-            return Self::extract_create_procedure(&node);
-        }
-        if let Some(node) = ast::AlterProcedure::cast(syntax.clone()) {
-            return Self::extract_alter_procedure(&node);
-        }
-        if let Some(node) = ast::DropProcedure::cast(syntax.clone()) {
-            return Self::extract_drop_procedure(&node);
-        }
-        if let Some(node) = ast::CreateAggregate::cast(syntax.clone()) {
-            return Self::extract_create_aggregate(&node);
-        }
-        if let Some(node) = ast::AlterAggregate::cast(syntax.clone()) {
-            return Self::extract_alter_aggregate(&node);
-        }
-        if let Some(node) = ast::DropAggregate::cast(syntax.clone()) {
-            return Self::extract_drop_aggregate(&node);
-        }
-        if let Some(node) = ast::AlterRoutine::cast(syntax.clone()) {
-            return Self::extract_alter_routine(&node);
-        }
-        if let Some(node) = ast::DropRoutine::cast(syntax.clone()) {
-            return Self::extract_drop_routine(&node);
-        }
-        if let Some(node) = ast::CreatePublication::cast(syntax.clone()) {
-            return Self::extract_create_publication(&node);
-        }
-        if let Some(node) = ast::AlterPublication::cast(syntax.clone()) {
-            return Self::extract_alter_publication(&node);
-        }
-        if let Some(node) = ast::DropPublication::cast(syntax.clone()) {
-            return Self::extract_drop_publication(&node);
-        }
-        if let Some(node) = ast::CreateSubscription::cast(syntax.clone()) {
-            return Self::extract_create_subscription(&node);
-        }
-        if let Some(node) = ast::AlterSubscription::cast(syntax.clone()) {
-            return Self::extract_alter_subscription(&node);
-        }
-        if let Some(node) = ast::DropSubscription::cast(syntax.clone()) {
-            return Self::extract_drop_subscription(&node);
-        }
-        if let Some(node) = ast::CreateRole::cast(syntax.clone()) {
-            return Self::extract_create_role(&node);
-        }
-        if let Some(node) = ast::CreateGroup::cast(syntax.clone()) {
-            return Self::extract_create_group(&node);
-        }
-        if let Some(node) = ast::AlterRole::cast(syntax.clone()) {
-            return Self::extract_alter_role(&node);
-        }
-        if let Some(node) = ast::AlterUser::cast(syntax.clone()) {
-            return Self::extract_alter_user(&node);
-        }
-        if let Some(node) = ast::AlterGroup::cast(syntax.clone()) {
-            return Self::extract_alter_group(&node);
-        }
-        if let Some(node) = ast::DropRole::cast(syntax.clone()) {
-            return Self::extract_drop_role(&node);
-        }
-        if let Some(node) = ast::DropUser::cast(syntax.clone()) {
-            return Self::extract_drop_user(&node);
-        }
-        if let Some(node) = ast::DropGroup::cast(syntax.clone()) {
-            return Self::extract_drop_group(&node);
-        }
-        if let Some(node) = ast::AlterDefaultPrivileges::cast(syntax.clone()) {
-            return Self::extract_alter_default_privileges(&node);
-        }
-        if let Some(node) = ast::Reassign::cast(syntax.clone()) {
-            return Self::extract_reassign(&node);
-        }
-        if let Some(node) = ast::DropOwned::cast(syntax.clone()) {
-            return Self::extract_drop_owned(&node);
-        }
-        if let Some(node) = CreateDatabase::cast(syntax.clone()) {
-            return Self::extract_create_database(&node);
-        }
-        if let Some(node) = ast::AlterDatabase::cast(syntax.clone()) {
-            return Self::extract_alter_database(&node);
-        }
-        if let Some(node) = ast::DropDatabase::cast(syntax.clone()) {
-            return Self::extract_drop_database(&node);
-        }
-        if let Some(node) = ast::CreateCast::cast(syntax.clone()) {
-            return Self::extract_create_cast(&node);
-        }
-        if let Some(node) = ast::DropCast::cast(syntax.clone()) {
-            return Self::extract_drop_cast(&node);
-        }
-        if let Some(node) = ast::CreateStatistics::cast(syntax.clone()) {
-            return Self::extract_create_statistics(&node);
-        }
-        if let Some(node) = ast::AlterStatistics::cast(syntax.clone()) {
-            return Self::extract_alter_statistics(&node);
-        }
-        if let Some(node) = ast::DropStatistics::cast(syntax.clone()) {
-            return Self::extract_drop_statistics(&node);
-        }
-        if let Some(node) = ast::Analyze::cast(syntax.clone()) {
-            return Self::extract_analyze(&node);
-        }
-        if let Some(node) = ast::CreateEventTrigger::cast(syntax.clone()) {
-            return Self::extract_create_event_trigger(&node);
-        }
-        if let Some(node) = ast::AlterEventTrigger::cast(syntax.clone()) {
-            return Self::extract_alter_event_trigger(&node);
-        }
-        if let Some(node) = ast::DropEventTrigger::cast(syntax.clone()) {
-            return Self::extract_drop_event_trigger(&node);
-        }
-        if let Some(node) = ast::CreateAccessMethod::cast(syntax.clone()) {
-            return Self::extract_create_access_method(&node);
-        }
-        if let Some(node) = ast::DropAccessMethod::cast(syntax.clone()) {
-            return Self::extract_drop_access_method(&node);
-        }
-        if let Some(node) = ast::CreateTablespace::cast(syntax.clone()) {
-            return Self::extract_create_tablespace(&node);
-        }
-        if let Some(node) = ast::AlterTablespace::cast(syntax.clone()) {
-            return Self::extract_alter_tablespace(&node);
-        }
-        if let Some(node) = ast::DropTablespace::cast(syntax.clone()) {
-            return Self::extract_drop_tablespace(&node);
-        }
-        if let Some(node) = ast::Cluster::cast(syntax.clone()) {
-            return Self::extract_cluster(&node);
-        }
-        if let Some(node) = ast::AlterSystem::cast(syntax.clone()) {
-            return Self::extract_alter_system(&node);
-        }
-        if let Some(node) = ast::CreateForeignDataWrapper::cast(syntax.clone()) {
-            return Self::extract_create_foreign_data_wrapper(&node);
-        }
-        if let Some(node) = ast::AlterForeignDataWrapper::cast(syntax.clone()) {
-            return Self::extract_alter_foreign_data_wrapper(&node);
-        }
-        if let Some(node) = ast::DropForeignDataWrapper::cast(syntax.clone()) {
-            return Self::extract_drop_foreign_data_wrapper(&node);
-        }
-        if let Some(node) = ast::CreateServer::cast(syntax.clone()) {
-            return Self::extract_create_server(&node);
-        }
-        if let Some(node) = ast::AlterServer::cast(syntax.clone()) {
-            return Self::extract_alter_server(&node);
-        }
-        if let Some(node) = ast::DropServer::cast(syntax.clone()) {
-            return Self::extract_drop_server(&node);
-        }
-        if let Some(node) = ast::CreateUserMapping::cast(syntax.clone()) {
-            return Self::extract_create_user_mapping(&node);
-        }
-        if let Some(node) = ast::AlterUserMapping::cast(syntax.clone()) {
-            return Self::extract_alter_user_mapping(&node);
-        }
-        if let Some(node) = ast::DropUserMapping::cast(syntax.clone()) {
-            return Self::extract_drop_user_mapping(&node);
-        }
-        if let Some(node) = ast::CreateForeignTable::cast(syntax.clone()) {
-            return Self::extract_create_foreign_table(&node);
-        }
-        if let Some(node) = ast::AlterForeignTable::cast(syntax.clone()) {
-            return Self::extract_alter_foreign_table(&node);
-        }
-        if let Some(node) = ast::DropForeignTable::cast(syntax.clone()) {
-            return Self::extract_drop_foreign_table(&node);
-        }
-        if let Some(node) = ast::ImportForeignSchema::cast(syntax.clone()) {
-            return Self::extract_import_foreign_schema(&node);
-        }
-        if let Some(node) = ast::CreateLanguage::cast(syntax.clone()) {
-            return Self::extract_create_language(&node);
-        }
-        if let Some(node) = ast::AlterLanguage::cast(syntax.clone()) {
-            return Self::extract_alter_language(&node);
-        }
-        if let Some(node) = ast::DropLanguage::cast(syntax.clone()) {
-            return Self::extract_drop_language(&node);
-        }
-        if let Some(node) = ast::CreateTransform::cast(syntax.clone()) {
-            return Self::extract_create_transform(&node);
-        }
-        if let Some(node) = ast::DropTransform::cast(syntax.clone()) {
-            return Self::extract_drop_transform(&node);
-        }
-        if let Some(node) = ast::CreateOperator::cast(syntax.clone()) {
-            return Self::extract_create_operator(&node);
-        }
-        if let Some(node) = ast::AlterOperator::cast(syntax.clone()) {
-            return Self::extract_alter_operator(&node);
-        }
-        if let Some(node) = ast::DropOperator::cast(syntax.clone()) {
-            return Self::extract_drop_operator(&node);
-        }
-        if let Some(node) = ast::CreateOperatorClass::cast(syntax.clone()) {
-            return Self::extract_create_operator_class(&node);
-        }
-        if let Some(node) = ast::AlterOperatorClass::cast(syntax.clone()) {
-            return Self::extract_alter_operator_class(&node);
-        }
-        if let Some(node) = ast::DropOperatorClass::cast(syntax.clone()) {
-            return Self::extract_drop_operator_class(&node);
-        }
-        if let Some(node) = ast::CreateOperatorFamily::cast(syntax.clone()) {
-            return Self::extract_create_operator_family(&node);
-        }
-        if let Some(node) = ast::AlterOperatorFamily::cast(syntax.clone()) {
-            return Self::extract_alter_operator_family(&node);
-        }
-        if let Some(node) = ast::DropOperatorFamily::cast(syntax.clone()) {
-            return Self::extract_drop_operator_family(&node);
-        }
-        if let Some(node) = ast::CreateCollation::cast(syntax.clone()) {
-            return Self::extract_create_collation(&node);
-        }
-        if let Some(node) = ast::AlterCollation::cast(syntax.clone()) {
-            return Self::extract_alter_collation(&node);
-        }
-        if let Some(node) = ast::DropCollation::cast(syntax.clone()) {
-            return Self::extract_drop_collation(&node);
-        }
-        if let Some(node) = ast::CreateConversion::cast(syntax.clone()) {
-            return Self::extract_create_conversion(&node);
-        }
-        if let Some(node) = ast::AlterConversion::cast(syntax.clone()) {
-            return Self::extract_alter_conversion(&node);
-        }
-        if let Some(node) = ast::DropConversion::cast(syntax.clone()) {
-            return Self::extract_drop_conversion(&node);
-        }
-        if let Some(node) = ast::CreateTextSearchParser::cast(syntax.clone()) {
-            return Self::extract_create_ts_parser(&node);
-        }
-        if let Some(node) = ast::AlterTextSearchParser::cast(syntax.clone()) {
-            return Self::extract_alter_ts_parser(&node);
-        }
-        if let Some(node) = ast::DropTextSearchParser::cast(syntax.clone()) {
-            return Self::extract_drop_ts_parser(&node);
-        }
-        if let Some(node) = ast::CreateTextSearchTemplate::cast(syntax.clone()) {
-            return Self::extract_create_ts_template(&node);
-        }
-        if let Some(node) = ast::AlterTextSearchTemplate::cast(syntax.clone()) {
-            return Self::extract_alter_ts_template(&node);
-        }
-        if let Some(node) = ast::DropTextSearchTemplate::cast(syntax.clone()) {
-            return Self::extract_drop_ts_template(&node);
-        }
-        if let Some(node) = ast::CreateTextSearchDictionary::cast(syntax.clone()) {
-            return Self::extract_create_ts_dictionary(&node);
-        }
-        if let Some(node) = ast::AlterTextSearchDictionary::cast(syntax.clone()) {
-            return Self::extract_alter_ts_dictionary(&node);
-        }
-        if let Some(node) = ast::DropTextSearchDict::cast(syntax.clone()) {
-            return Self::extract_drop_ts_dictionary(&node);
-        }
-        if let Some(node) = ast::CreateTextSearchConfiguration::cast(syntax.clone()) {
-            return Self::extract_create_ts_configuration(&node);
-        }
-        if let Some(node) = ast::AlterTextSearchConfiguration::cast(syntax.clone()) {
-            return Self::extract_alter_ts_configuration(&node);
-        }
-        if let Some(node) = ast::DropTextSearchConfig::cast(syntax.clone()) {
-            return Self::extract_drop_ts_configuration(&node);
+            Stmt::PrepareTransaction(node) => {
+                let name = node
+                    .literal()
+                    .and_then(|literal| Self::resolve_string_literal(&literal))
+                    .unwrap_or_default();
+                return Some(StatementFact::PrepareTransaction { name });
+            }
+            Stmt::SetTransaction(node) => {
+                let read_only = if node.session_characteristics().is_some() {
+                    None
+                } else {
+                    Self::extract_tx_read_only(node.syntax())
+                };
+                return Some(StatementFact::SetTransaction { read_only });
+            }
+            Stmt::Discard(node) => {
+                let all = node.discard_target().is_some_and(|t| {
+                    t.syntax()
+                        .descendants_with_tokens()
+                        .filter_map(|e| e.into_token())
+                        .any(|tok| tok.kind() == SyntaxKind::ALL_KW)
+                });
+                return Some(StatementFact::Discard { all });
+            }
+            Stmt::SetConstraints(_) => return Some(StatementFact::SetConstraints),
+
+            Stmt::CreateFunction(node) => return Self::extract_create_function(node),
+            Stmt::AlterFunction(node) => return Self::extract_alter_function(node),
+            Stmt::DropFunction(node) => return Self::extract_drop_function(node),
+            Stmt::CreateProcedure(node) => return Self::extract_create_procedure(node),
+            Stmt::AlterProcedure(node) => return Self::extract_alter_procedure(node),
+            Stmt::DropProcedure(node) => return Self::extract_drop_procedure(node),
+            Stmt::CreateAggregate(node) => return Self::extract_create_aggregate(node),
+            Stmt::AlterAggregate(node) => return Self::extract_alter_aggregate(node),
+            Stmt::DropAggregate(node) => return Self::extract_drop_aggregate(node),
+            Stmt::AlterRoutine(node) => return Self::extract_alter_routine(node),
+            Stmt::DropRoutine(node) => return Self::extract_drop_routine(node),
+            Stmt::CreatePublication(node) => return Self::extract_create_publication(node),
+            Stmt::AlterPublication(node) => return Self::extract_alter_publication(node),
+            Stmt::DropPublication(node) => return Self::extract_drop_publication(node),
+            Stmt::CreateSubscription(node) => return Self::extract_create_subscription(node),
+            Stmt::AlterSubscription(node) => return Self::extract_alter_subscription(node),
+            Stmt::DropSubscription(node) => return Self::extract_drop_subscription(node),
+            Stmt::CreateRole(node) => return Self::extract_create_role(node),
+            Stmt::CreateGroup(node) => return Self::extract_create_group(node),
+            Stmt::AlterRole(node) => return Self::extract_alter_role(node),
+            Stmt::AlterUser(node) => return Self::extract_alter_user(node),
+            Stmt::AlterGroup(node) => return Self::extract_alter_group(node),
+            Stmt::DropRole(node) => return Self::extract_drop_role(node),
+            Stmt::DropUser(node) => return Self::extract_drop_user(node),
+            Stmt::DropGroup(node) => return Self::extract_drop_group(node),
+            Stmt::AlterDefaultPrivileges(node) => {
+                return Self::extract_alter_default_privileges(node);
+            }
+            Stmt::Reassign(node) => return Self::extract_reassign(node),
+            Stmt::DropOwned(node) => return Self::extract_drop_owned(node),
+            Stmt::CreateDatabase(node) => return Self::extract_create_database(node),
+            Stmt::AlterDatabase(node) => return Self::extract_alter_database(node),
+            Stmt::DropDatabase(node) => return Self::extract_drop_database(node),
+            Stmt::CreateCast(node) => return Self::extract_create_cast(node),
+            Stmt::DropCast(node) => return Self::extract_drop_cast(node),
+            Stmt::CreateStatistics(node) => return Self::extract_create_statistics(node),
+            Stmt::AlterStatistics(node) => return Self::extract_alter_statistics(node),
+            Stmt::DropStatistics(node) => return Self::extract_drop_statistics(node),
+            Stmt::Analyze(node) => return Self::extract_analyze(node),
+            Stmt::CreateEventTrigger(node) => return Self::extract_create_event_trigger(node),
+            Stmt::AlterEventTrigger(node) => return Self::extract_alter_event_trigger(node),
+            Stmt::DropEventTrigger(node) => return Self::extract_drop_event_trigger(node),
+            Stmt::CreateAccessMethod(node) => return Self::extract_create_access_method(node),
+            Stmt::DropAccessMethod(node) => return Self::extract_drop_access_method(node),
+            Stmt::CreateTablespace(node) => return Self::extract_create_tablespace(node),
+            Stmt::AlterTablespace(node) => return Self::extract_alter_tablespace(node),
+            Stmt::DropTablespace(node) => return Self::extract_drop_tablespace(node),
+            Stmt::Cluster(node) => return Self::extract_cluster(node),
+            Stmt::AlterSystem(node) => return Self::extract_alter_system(node),
+            Stmt::CreateForeignDataWrapper(node) => {
+                return Self::extract_create_foreign_data_wrapper(node);
+            }
+            Stmt::AlterForeignDataWrapper(node) => {
+                return Self::extract_alter_foreign_data_wrapper(node);
+            }
+            Stmt::DropForeignDataWrapper(node) => {
+                return Self::extract_drop_foreign_data_wrapper(node);
+            }
+            Stmt::CreateServer(node) => return Self::extract_create_server(node),
+            Stmt::AlterServer(node) => return Self::extract_alter_server(node),
+            Stmt::DropServer(node) => return Self::extract_drop_server(node),
+            Stmt::CreateUserMapping(node) => return Self::extract_create_user_mapping(node),
+            Stmt::AlterUserMapping(node) => return Self::extract_alter_user_mapping(node),
+            Stmt::DropUserMapping(node) => return Self::extract_drop_user_mapping(node),
+            Stmt::CreateForeignTable(node) => return Self::extract_create_foreign_table(node),
+            Stmt::AlterForeignTable(node) => return Self::extract_alter_foreign_table(node),
+            Stmt::DropForeignTable(node) => return Self::extract_drop_foreign_table(node),
+            Stmt::ImportForeignSchema(node) => return Self::extract_import_foreign_schema(node),
+            Stmt::CreateLanguage(node) => return Self::extract_create_language(node),
+            Stmt::AlterLanguage(node) => return Self::extract_alter_language(node),
+            Stmt::DropLanguage(node) => return Self::extract_drop_language(node),
+            Stmt::CreateTransform(node) => return Self::extract_create_transform(node),
+            Stmt::DropTransform(node) => return Self::extract_drop_transform(node),
+            Stmt::CreateOperator(node) => return Self::extract_create_operator(node),
+            Stmt::AlterOperator(node) => return Self::extract_alter_operator(node),
+            Stmt::DropOperator(node) => return Self::extract_drop_operator(node),
+            Stmt::CreateOperatorClass(node) => return Self::extract_create_operator_class(node),
+            Stmt::AlterOperatorClass(node) => return Self::extract_alter_operator_class(node),
+            Stmt::DropOperatorClass(node) => return Self::extract_drop_operator_class(node),
+            Stmt::CreateOperatorFamily(node) => return Self::extract_create_operator_family(node),
+            Stmt::AlterOperatorFamily(node) => return Self::extract_alter_operator_family(node),
+            Stmt::DropOperatorFamily(node) => return Self::extract_drop_operator_family(node),
+            Stmt::CreateCollation(node) => return Self::extract_create_collation(node),
+            Stmt::AlterCollation(node) => return Self::extract_alter_collation(node),
+            Stmt::DropCollation(node) => return Self::extract_drop_collation(node),
+            Stmt::CreateConversion(node) => return Self::extract_create_conversion(node),
+            Stmt::AlterConversion(node) => return Self::extract_alter_conversion(node),
+            Stmt::DropConversion(node) => return Self::extract_drop_conversion(node),
+            Stmt::CreateTextSearchParser(node) => return Self::extract_create_ts_parser(node),
+            Stmt::AlterTextSearchParser(node) => return Self::extract_alter_ts_parser(node),
+            Stmt::DropTextSearchParser(node) => return Self::extract_drop_ts_parser(node),
+            Stmt::CreateTextSearchTemplate(node) => return Self::extract_create_ts_template(node),
+            Stmt::AlterTextSearchTemplate(node) => return Self::extract_alter_ts_template(node),
+            Stmt::DropTextSearchTemplate(node) => return Self::extract_drop_ts_template(node),
+            Stmt::CreateTextSearchDictionary(node) => {
+                return Self::extract_create_ts_dictionary(node);
+            }
+            Stmt::AlterTextSearchDictionary(node) => {
+                return Self::extract_alter_ts_dictionary(node);
+            }
+            Stmt::DropTextSearchDict(node) => return Self::extract_drop_ts_dictionary(node),
+            Stmt::CreateTextSearchConfiguration(node) => {
+                return Self::extract_create_ts_configuration(node);
+            }
+            Stmt::AlterTextSearchConfiguration(node) => {
+                return Self::extract_alter_ts_configuration(node);
+            }
+            Stmt::DropTextSearchConfig(node) => return Self::extract_drop_ts_configuration(node),
+            _ => {}
         }
 
         None
@@ -1204,5 +1072,190 @@ mod squawk_accessor_tests {
                 DmlValueExprFact::StringLiteral("a\nb".into()),
             ]]
         );
+    }
+
+    #[test]
+    fn exclude_constraints_capture_where_predicate_and_include_columns() {
+        let StatementFact::CreateTable {
+            table_constraints, ..
+        } = parse_single_fact(
+            "CREATE TABLE bookings (room int, span int4range, active bool, note text, EXCLUDE USING gist (room WITH =, span WITH &&) INCLUDE (note) WHERE (active));",
+        )
+        else {
+            panic!("expected CreateTable");
+        };
+        let Some(crate::_internal::analysis::facts::TableConstraintFact::Exclude {
+            columns,
+            referenced_columns,
+            columns_complete,
+            ..
+        }) = table_constraints.first()
+        else {
+            panic!("expected Exclude constraint");
+        };
+        assert!(*columns_complete);
+        assert_eq!(columns, &vec!["room".to_string(), "span".to_string()]);
+        assert!(referenced_columns.contains(&"active".to_string()));
+        assert!(referenced_columns.contains(&"note".to_string()));
+
+        let StatementFact::AlterTable { actions, .. } = parse_single_fact(
+            "ALTER TABLE bookings ADD CONSTRAINT no_overlap EXCLUDE USING gist (room WITH =) INCLUDE (note) WHERE (active);",
+        ) else {
+            panic!("expected AlterTable");
+        };
+        let Some(crate::_internal::analysis::facts::AlterTableActionFact::AddExcludeConstraint {
+            columns,
+            referenced_columns,
+            columns_complete,
+            ..
+        }) = actions.first()
+        else {
+            panic!("expected AddExcludeConstraint");
+        };
+        assert!(*columns_complete);
+        assert_eq!(columns, &vec!["room".to_string()]);
+        assert!(referenced_columns.contains(&"active".to_string()));
+        assert!(referenced_columns.contains(&"note".to_string()));
+    }
+
+    #[test]
+    fn views_and_atomic_routines_resolve_three_part_schema_table_column_refs() {
+        let StatementFact::CreateView {
+            column_dependencies,
+            ..
+        } = parse_single_fact(
+            "CREATE VIEW v AS SELECT public.users.id, public.users.email FROM public.users;",
+        )
+        else {
+            panic!("expected CreateView");
+        };
+        let cols: Vec<Option<&str>> = column_dependencies
+            .iter()
+            .filter(|r| r.relation.name.resolve() == "users")
+            .map(|r| r.column.as_deref())
+            .collect();
+        assert!(cols.contains(&Some("id")), "missing id in {cols:?}");
+        assert!(cols.contains(&Some("email")), "missing email in {cols:?}");
+
+        let StatementFact::CreateFunction(func) = parse_single_fact(
+            "CREATE FUNCTION get_user_id() RETURNS int LANGUAGE sql BEGIN ATOMIC SELECT public.users.id FROM public.users; END;",
+        ) else {
+            panic!("expected CreateFunction");
+        };
+        assert!(
+            func.body_dependencies
+                .relations
+                .iter()
+                .any(|r| r.relation.name.resolve() == "users" && r.column.as_deref() == Some("id"))
+        );
+
+        let StatementFact::CreateView {
+            column_dependencies: comp_deps,
+            ..
+        } = parse_single_fact(
+            "CREATE VIEW v_comp AS SELECT u.addr.city, public.orders.meta.tag FROM public.users u JOIN public.orders ON u.id = public.orders.user_id;",
+        )
+        else {
+            panic!("expected CreateView");
+        };
+        assert!(
+            comp_deps.iter().any(|r| {
+                r.relation.name.resolve() == "users" && r.column.as_deref() == Some("addr")
+            }),
+            "missing 2-part composite column addr in {comp_deps:?}"
+        );
+        assert!(
+            comp_deps.iter().any(|r| {
+                r.relation.name.resolve() == "orders" && r.column.as_deref() == Some("meta")
+            }),
+            "missing 3-part composite column meta in {comp_deps:?}"
+        );
+
+        let StatementFact::CreateView {
+            column_dependencies: star_deps,
+            ..
+        } = parse_single_fact(
+            "CREATE VIEW v_star AS SELECT u.*, public.orders.* FROM public.users u JOIN public.orders ON u.id = public.orders.user_id;",
+        )
+        else {
+            panic!("expected CreateView");
+        };
+        assert!(
+            star_deps.iter().any(|r| {
+                r.relation.name.resolve() == "users" && r.column.as_deref() == Some("\0*")
+            }),
+            "missing 2-part wildcard sentinel in {star_deps:?}"
+        );
+        assert!(
+            star_deps.iter().any(|r| {
+                r.relation.name.resolve() == "orders" && r.column.as_deref() == Some("\0*")
+            }),
+            "missing 3-part wildcard sentinel in {star_deps:?}"
+        );
+    }
+
+    #[test]
+    fn compound_insert_select_and_merge_const_false_and_plpgsql_syntax_extract_cleanly() {
+        let StatementFact::Dml(union_all) = parse_single_fact(
+            "INSERT INTO dst SELECT id FROM src_a UNION ALL SELECT id FROM src_b;",
+        ) else {
+            panic!("expected Dml");
+        };
+        let Some(DmlInsertSourceFact::Select {
+            source_relations,
+            has_grouping_or_distinct,
+            ..
+        }) = union_all.insert_source
+        else {
+            panic!("expected Select insert source for UNION ALL");
+        };
+        assert_eq!(source_relations.len(), 2);
+        assert!(!has_grouping_or_distinct);
+
+        let StatementFact::Dml(union_distinct) =
+            parse_single_fact("INSERT INTO dst SELECT id FROM src_a UNION SELECT id FROM src_b;")
+        else {
+            panic!("expected Dml");
+        };
+        let Some(DmlInsertSourceFact::Select {
+            source_relations,
+            has_grouping_or_distinct,
+            ..
+        }) = union_distinct.insert_source
+        else {
+            panic!("expected Select insert source for UNION");
+        };
+        assert_eq!(source_relations.len(), 2);
+        assert!(has_grouping_or_distinct);
+
+        let StatementFact::Dml(merge_false) = parse_single_fact(
+            "MERGE INTO dst USING src ON FALSE WHEN MATCHED THEN UPDATE SET val = 1;",
+        ) else {
+            panic!("expected Dml");
+        };
+        assert!(merge_false.where_is_const_false);
+
+        let StatementFact::CreateFunction(bad_plpgsql) = parse_single_fact(
+            "CREATE FUNCTION broken() RETURNS void LANGUAGE plpgsql AS $$ BEGIN SELECT FROM; END; $$;",
+        ) else {
+            panic!("expected CreateFunction");
+        };
+        assert!(bad_plpgsql.validation_dependencies.has_syntax_error);
+
+        let StatementFact::CreateFunction(good_plpgsql) = parse_single_fact(
+            "CREATE FUNCTION deferred() RETURNS void LANGUAGE plpgsql AS $$ BEGIN PERFORM * FROM future_table; END; $$;",
+        ) else {
+            panic!("expected CreateFunction");
+        };
+        assert!(!good_plpgsql.validation_dependencies.has_syntax_error);
+        assert!(good_plpgsql.validation_dependencies.relations.is_empty());
+
+        let StatementFact::CommentOnColumn { relation, column } =
+            parse_single_fact("COMMENT ON COLUMN /* note */ public.users.id IS 'pk';")
+        else {
+            panic!("expected CommentOnColumn");
+        };
+        assert_eq!(relation.name.resolve(), "users");
+        assert_eq!(column, "id");
     }
 }

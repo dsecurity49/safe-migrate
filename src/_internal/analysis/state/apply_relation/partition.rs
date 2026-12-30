@@ -775,53 +775,96 @@ impl AnalysisState {
                     child_id, child_column.name
                 ));
             }
-            if parent
-                .generated_columns
+            let parent_coll = parent
+                .column_collations
                 .get(&parent_column.name)
-                .map(|value| &value.kind)
-                != child
-                    .generated_columns
-                    .get(&child_column.name)
-                    .map(|value| &value.kind)
-            {
+                .map(String::as_str)
+                .filter(|c| !c.eq_ignore_ascii_case("default"));
+            let child_coll = child
+                .column_collations
+                .get(&child_column.name)
+                .map(String::as_str)
+                .filter(|c| !c.eq_ignore_ascii_case("default"));
+            if match (parent_coll, child_coll) {
+                (Some(p), Some(c)) => !p.eq_ignore_ascii_case(c),
+                (None, None) => false,
+                _ => true,
+            } {
                 return Err(format!(
-                    "partition column '{}.{}' has incompatible generated-column state",
+                    "partition column '{}.{}' has different collation than parent",
                     child_id, child_column.name
                 ));
             }
+            match (
+                parent.generated_columns.get(&parent_column.name),
+                child.generated_columns.get(&child_column.name),
+            ) {
+                (None, None) => {}
+                (Some(p_gen), Some(c_gen)) => {
+                    if p_gen.kind != c_gen.kind {
+                        return Err(format!(
+                            "partition column '{}.{}' has incompatible generated-column state",
+                            child_id, child_column.name
+                        ));
+                    }
+                    if let (Some(p_expr), Some(c_expr)) = (&p_gen.expression, &c_gen.expression)
+                        && Self::normalized_constraint_expression(p_expr)
+                            != Self::normalized_constraint_expression(c_expr)
+                    {
+                        return Err(format!(
+                            "partition column '{}.{}' has different generation expression than parent",
+                            child_id, child_column.name
+                        ));
+                    }
+                }
+                _ => {
+                    return Err(format!(
+                        "partition column '{}.{}' has incompatible generated-column state",
+                        child_id, child_column.name
+                    ));
+                }
+            }
         }
 
-        // Every parent CHECK constraint must exist on the child with the same
-        // expression; a missing definition leaves the answer unprovable.
-        let child_checks: std::collections::HashMap<&str, &ConstraintState> = self
+        // Every parent CHECK constraint must be matched by a child CHECK
+        // constraint with the same expression (PostgreSQL matches by
+        // expression regardless of constraint name); a missing definition
+        // leaves the answer unprovable.
+        let child_checks: Vec<&ConstraintState> = self
             .local
             .constraints
             .values()
             .filter(|constraint| {
                 constraint.table_id == *child_id && constraint.kind == ConstraintKind::Check
             })
-            .map(|constraint| (constraint.name.as_str(), constraint))
             .collect();
         for parent_check in self.local.constraints.values().filter(|constraint| {
             constraint.table_id == *parent_id && constraint.kind == ConstraintKind::Check
         }) {
-            let Some(child_check) = child_checks.get(parent_check.name.as_str()) else {
+            let Some(parent_definition) = parent_check.definition.as_deref() else {
+                return Ok(false);
+            };
+            let parent_norm = Self::normalized_constraint_expression(parent_definition);
+            let mut matched = false;
+            let mut saw_unknown_child_def = false;
+            for child_check in &child_checks {
+                match child_check.definition.as_deref() {
+                    Some(child_def) => {
+                        if Self::normalized_constraint_expression(child_def) == parent_norm {
+                            matched = true;
+                            break;
+                        }
+                    }
+                    None => saw_unknown_child_def = true,
+                }
+            }
+            if !matched {
+                if saw_unknown_child_def {
+                    return Ok(false);
+                }
                 return Err(format!(
                     "partition '{}' is missing parent CHECK constraint '{}'",
                     child_id, parent_check.name
-                ));
-            };
-            let (Some(parent_definition), Some(child_definition)) =
-                (&parent_check.definition, &child_check.definition)
-            else {
-                return Ok(false);
-            };
-            if Self::normalized_constraint_expression(parent_definition)
-                != Self::normalized_constraint_expression(child_definition)
-            {
-                return Err(format!(
-                    "partition CHECK constraint '{}' does not match parent '{}'",
-                    parent_check.name, parent_id
                 ));
             }
         }
@@ -951,6 +994,7 @@ impl AnalysisState {
                     generation,
                     update_of_columns: parent_trigger.update_of_columns.clone(),
                     when_columns: parent_trigger.when_columns.clone(),
+                    is_constraint: parent_trigger.is_constraint,
                 }),
             );
             self.snapshot_relation(child);

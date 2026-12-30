@@ -854,18 +854,18 @@ impl AnalysisState {
         }
         let mut covered_relations = HashSet::new();
         for col_dep in &create.column_dependencies {
+            let resolved_rel = self.local.graph.resolve_rename(&col_dep.relation).clone();
             if let Some(ref col) = col_dep.column
-                && let Some(RelationOverlay::Present(rel)) =
-                    self.local.relations.get(&col_dep.relation)
+                && let Some(RelationOverlay::Present(rel)) = self.local.relations.get(&resolved_rel)
                 && rel.columns_complete
                 && !rel.has_column(col)
             {
                 continue;
             }
-            covered_relations.insert(col_dep.relation.clone());
+            covered_relations.insert(resolved_rel.clone());
             self.local.graph.add_edge(DependencyEdge::new(
                 create.id.clone(),
-                col_dep.relation.clone(),
+                resolved_rel,
                 DependencyKind::ViewDependency {
                     view_generation: generation,
                     referenced_column: col_dep.column.clone(),
@@ -977,25 +977,14 @@ impl AnalysisState {
                 }
             }
         }
-        if let Some(am) = &create.access_method {
-            if let Err(result) = self
+        if let Some(am) = &create.access_method
+            && let Err(result) = self
                 .validate_access_method(am, crate::_internal::db::cache::AccessMethodKind::Table)
-            {
-                return result;
-            }
-            if !self.local.access_methods_authoritative
-                && self.database_default_tablespace.is_some()
-                && !self
-                    .local
-                    .access_methods
-                    .contains_key(&am.to_ascii_lowercase())
-            {
-                return MutationResult::conflict(format!("access method \"{am}\" does not exist"));
-            }
+        {
+            return result;
         }
         if let Some(ts) = &create.tablespace
-            && let Err(result) =
-                self.validate_tablespace(ts, self.database_default_tablespace.is_none())
+            && let Err(result) = self.validate_tablespace(ts, false)
         {
             return result;
         }

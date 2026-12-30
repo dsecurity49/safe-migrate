@@ -328,11 +328,11 @@ fn unsafe_conservative_defaults_are_rejected_at_the_api_boundary() {
     );
     assert!(
         api::Config::default()
-            .with_assumed_postgres_version(189_999)
+            .with_assumed_postgres_version(199_999)
             .validate()
             .is_ok()
     );
-    for unsupported in [0, 130_999, 190_000, u32::MAX] {
+    for unsupported in [0, 130_999, 200_000, u32::MAX] {
         assert_eq!(
             api::Config::default()
                 .with_assumed_postgres_version(unsupported)
@@ -554,4 +554,34 @@ fn demo_baseline_round_trips_through_uncompressed_bytes_with_identical_analysis(
             .collect();
         assert_eq!(mem_rules, disk_rules, "{filename}");
     }
+}
+
+#[test]
+fn rule_catalog_exposes_default_enabled_and_migration_strips_utf8_bom() {
+    let config = api::Config::default();
+    let opt_in = api::rule(&config, "require-primary-key").expect("opt-in rule exists");
+    assert!(!opt_in.default_enabled);
+    assert!(!opt_in.enabled);
+
+    let default_on = api::rule(&config, "blocking-constraint").expect("default rule exists");
+    assert!(default_on.default_enabled);
+    assert!(default_on.enabled);
+
+    let enabled_config = config.with_rule(
+        "require-primary-key",
+        api::RuleConfig::new().disabled(false),
+    );
+    let opt_in_enabled = api::rule(&enabled_config, "require-primary-key").expect("rule exists");
+    assert!(!opt_in_enabled.default_enabled);
+    assert!(opt_in_enabled.enabled);
+
+    let bom_sql = "\u{feff}CREATE TABLE bom_users (id BIGINT PRIMARY KEY);";
+    let outcome = api::analyze(
+        &api::Config::default(),
+        "001_bom.sql",
+        bom_sql,
+        &api::Baseline::unavailable(),
+    )
+    .expect("UTF-8 BOM migration should parse cleanly");
+    assert_eq!(outcome.verdict(), api::Verdict::Safe);
 }

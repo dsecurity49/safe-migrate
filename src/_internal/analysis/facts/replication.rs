@@ -6,6 +6,7 @@ use super::*;
 pub(crate) struct CreatePublicationFact {
     pub name: String,
     pub scope: PublicationScope,
+    pub all_sequences: bool,
     pub params: Vec<AttributeFact>,
 }
 
@@ -48,10 +49,17 @@ pub(crate) struct AlterPublicationFact {
 pub(crate) enum AlterPublicationActionFact {
     AddObjects(Vec<PublicationObjectFact>),
     SetObjects(PublicationScope),
+    SetAll {
+        all_tables: bool,
+        except: Vec<String>,
+        all_sequences: bool,
+    },
     DropObjects(Vec<PublicationObjectFact>),
     SetOptions(Vec<AttributeFact>),
     OwnerChange(RoleFact),
-    Rename { to: String },
+    Rename {
+        to: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -100,6 +108,7 @@ pub(crate) enum AlterSubscriptionActionFact {
         params: Vec<AttributeFact>,
     },
     RefreshPublication(Vec<AttributeFact>),
+    RefreshSequences,
     SetEnabled(bool),
     SetOptions(Vec<AttributeFact>),
     SetServer(Option<String>),

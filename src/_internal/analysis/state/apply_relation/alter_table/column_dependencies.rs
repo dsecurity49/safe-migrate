@@ -179,12 +179,17 @@ impl AnalysisState {
                         columns,
                     } if dependent == &resolved_table => {
                         if columns.iter().any(|column| column == name) {
-                            let is_table_owned_check = self
+                            let is_table_owned_constraint = self
                                 .local
                                 .constraints
                                 .get(&(resolved_table.clone(), constraint_name.clone()))
-                                .is_some_and(|c| c.kind == ConstraintKind::Check);
-                            if !is_table_owned_check {
+                                .is_some_and(|c| {
+                                    matches!(
+                                        c.kind,
+                                        ConstraintKind::Check | ConstraintKind::Exclusion
+                                    )
+                                });
+                            if !is_table_owned_constraint {
                                 known_dependency = true;
                             }
                             drop_column_constraints
@@ -610,35 +615,7 @@ impl AnalysisState {
                 )));
             }
         }
-        let canonical_target_ty =
-            crate::_internal::analysis::resolver::Resolver::normalize_function_arg_type(
-                new_ty,
-                self.builtin_types(),
-            )
-            .render();
-        let base_target_ty = self.unwrap_domain_to_base(canonical_target_ty);
-        let fk_type_family = |raw: &str| -> String {
-            let trimmed = raw
-                .split('(')
-                .next()
-                .unwrap_or(raw)
-                .trim()
-                .to_ascii_lowercase();
-            match trimmed.as_str() {
-                "smallint" | "int2" | "integer" | "int4" | "int" | "bigint" | "int8" => {
-                    "int_family".to_string()
-                }
-                "text" | "varchar" | "character varying" | "bpchar" | "char" | "character"
-                | "name" => "str_family".to_string(),
-                "real" | "float4" | "double precision" | "float8" => "float_family".to_string(),
-                "timestamp"
-                | "timestamp without time zone"
-                | "timestamptz"
-                | "timestamp with time zone" => "ts_family".to_string(),
-                other => other.to_string(),
-            }
-        };
-        let new_fk_family = fk_type_family(&base_target_ty);
+        let new_fk_family = self.fk_comparable_type_family(new_ty);
         for edge in self.local.graph.edges() {
             if !self.dependency_edge_is_current(edge) {
                 continue;
@@ -675,14 +652,7 @@ impl AnalysisState {
                         .get_column(other_col)
                         .and_then(|c| c.data_type.as_deref())
                 {
-                    let other_canonical =
-                        crate::_internal::analysis::resolver::Resolver::normalize_function_arg_type(
-                            other_raw_ty,
-                            self.builtin_types(),
-                        )
-                        .render();
-                    let other_base = self.unwrap_domain_to_base(other_canonical);
-                    let other_family = fk_type_family(&other_base);
+                    let other_family = self.fk_comparable_type_family(other_raw_ty);
                     if !new_fk_family.is_empty()
                         && !other_family.is_empty()
                         && new_fk_family != other_family

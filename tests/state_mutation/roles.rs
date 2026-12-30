@@ -111,6 +111,7 @@ fn table_drop_resolves_unqualified_publication_membership_through_search_path() 
             ]),
             params: Vec::new(),
             generation: 0,
+            all_sequences: false,
         },
     );
     let mut state = crate::_internal::analysis::state::AnalysisState::new(cache);
@@ -2078,4 +2079,314 @@ fn v14_default_acls_grant_option_upgrade_and_revoke_grant_option_for() {
         "base privilege must remain after REVOKE GRANT OPTION FOR"
     );
     assert!(!select_entries[0].is_grantable);
+}
+
+#[test]
+fn set_role_after_drop_role_conflicts_with_complete_role_catalog() {
+    let engine = setup_engine();
+    let mut cache = synced_cache();
+    let existing = object_id("", "existing_role");
+    cache.roles.insert(
+        existing.clone(),
+        RoleState {
+            id: existing,
+            can_login: false,
+            is_superuser: false,
+            inherits: true,
+            member_of: Vec::new(),
+            can_administer_membership: Vec::new(),
+            can_inherit_from: Vec::new(),
+            can_set_role_to: Vec::new(),
+        },
+    );
+    let mut state = AnalysisState::new(cache);
+
+    let v_local = engine
+        .analyze(
+            "CREATE ROLE ch_r2;
+             DROP ROLE ch_r2;
+             SET ROLE ch_r2;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        v_local
+            .iter()
+            .any(|v| v.rule_id == "chain-conflict" && v.reason.contains("ch_r2")),
+        "SET ROLE after DROP ROLE must emit chain-conflict even when roles_known is true: {v_local:#?}"
+    );
+
+    let v_cached = engine
+        .analyze(
+            "DROP ROLE existing_role;
+             SET ROLE existing_role;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        v_cached
+            .iter()
+            .any(|v| v.rule_id == "chain-conflict" && v.reason.contains("existing_role")),
+        "SET ROLE after dropping a baseline role must emit chain-conflict: {v_cached:#?}"
+    );
+}
+
+#[test]
+fn pg16_role_grant_respects_member_noinherit_and_revoke_restrict_checks_delegated_grants() {
+    let mut cache = synced_cache();
+    cache.pg_version_num = Some(160_004);
+    cache.metadata.source_role = Some("postgres".to_string());
+    cache.bootstrap_superuser = Some("postgres".to_string());
+    cache.role_membership_grantors_complete = true;
+    let pg_role = RoleState {
+        id: object_id("", "postgres"),
+        can_login: true,
+        is_superuser: true,
+        inherits: true,
+        member_of: Vec::new(),
+        can_administer_membership: Vec::new(),
+        can_inherit_from: Vec::new(),
+        can_set_role_to: Vec::new(),
+    };
+    cache.roles.insert(pg_role.id.clone(), pg_role);
+
+    let engine = setup_engine();
+    let mut state = AnalysisState::new(cache);
+    let setup = engine
+        .analyze(
+            "CREATE ROLE parent_role;
+             CREATE ROLE child_noinherit NOINHERIT;
+             CREATE ROLE admin_role;
+             CREATE ROLE delegatee_role;
+             GRANT parent_role TO child_noinherit;
+             GRANT parent_role TO admin_role WITH ADMIN OPTION;
+             SET ROLE admin_role;
+             GRANT parent_role TO delegatee_role;
+             RESET ROLE;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        !setup.iter().any(|v| v.rule_id == "chain-conflict"),
+        "setup should succeed: {setup:?}"
+    );
+
+    let child = match state.local.roles.get(&object_id("", "child_noinherit")) {
+        Some(RoleOverlay::Present(role)) => role,
+        other => panic!("expected child_noinherit role, got {other:?}"),
+    };
+    assert!(
+        !child
+            .can_inherit_from
+            .contains(&object_id("", "parent_role")),
+        "PG 16+ GRANT without explicit INHERIT must respect member NOINHERIT"
+    );
+
+    let revoke_admin_restrict = engine
+        .analyze(
+            "REVOKE ADMIN OPTION FOR parent_role FROM admin_role RESTRICT;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        revoke_admin_restrict
+            .iter()
+            .any(|v| v.rule_id == "chain-conflict" && v.reason.contains("dependent privileges")),
+        "REVOKE ADMIN OPTION RESTRICT with delegated grants must conflict: {revoke_admin_restrict:?}"
+    );
+
+    let revoke_full_restrict = engine
+        .analyze("REVOKE parent_role FROM admin_role RESTRICT;", &mut state)
+        .unwrap();
+    assert!(
+        revoke_full_restrict
+            .iter()
+            .any(|v| v.rule_id == "chain-conflict" && v.reason.contains("dependent privileges")),
+        "REVOKE RESTRICT with delegated grants must conflict: {revoke_full_restrict:?}"
+    );
+
+    let revoke_cascade = engine
+        .analyze("REVOKE parent_role FROM admin_role CASCADE;", &mut state)
+        .unwrap();
+    assert!(
+        !revoke_cascade.iter().any(|v| v.rule_id == "chain-conflict"),
+        "REVOKE CASCADE must succeed: {revoke_cascade:?}"
+    );
+}
+
+#[test]
+fn drop_role_rejects_current_user_and_extensibility_or_privilege_dependents() {
+    let mut cache = synced_cache();
+    cache.metadata.source_role = Some("app_admin".to_string());
+    let admin = RoleState {
+        id: object_id("", "app_admin"),
+        can_login: true,
+        is_superuser: true,
+        inherits: true,
+        member_of: Vec::new(),
+        can_administer_membership: Vec::new(),
+        can_inherit_from: Vec::new(),
+        can_set_role_to: Vec::new(),
+    };
+    cache.roles.insert(admin.id.clone(), admin);
+
+    let engine = setup_engine();
+    let mut state = AnalysisState::new(cache);
+
+    let drop_self = engine.analyze("DROP ROLE app_admin;", &mut state).unwrap();
+    assert!(
+        drop_self
+            .iter()
+            .any(|v| v.rule_id == "chain-conflict" && v.reason.contains("current user")),
+        "DROP ROLE on active current_role must conflict: {drop_self:?}"
+    );
+
+    let grant_dep = engine
+        .analyze(
+            "CREATE ROLE grantee_role;
+             CREATE SCHEMA priv_schema;
+             GRANT USAGE ON SCHEMA priv_schema TO grantee_role;
+             DROP ROLE grantee_role;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        grant_dep
+            .iter()
+            .any(|v| v.rule_id == "chain-conflict" && v.reason.contains("depend on it")),
+        "DROP ROLE holding schema privileges must conflict: {grant_dep:?}"
+    );
+
+    let fdw_dep = engine
+        .analyze(
+            "CREATE ROLE fdw_owner;
+             CREATE FOREIGN DATA WRAPPER custom_fdw;
+             ALTER FOREIGN DATA WRAPPER custom_fdw OWNER TO fdw_owner;
+             DROP ROLE fdw_owner;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        fdw_dep
+            .iter()
+            .any(|v| v.rule_id == "chain-conflict" && v.reason.contains("depend on it")),
+        "DROP ROLE owning a foreign-data wrapper must conflict: {fdw_dep:?}"
+    );
+}
+
+#[test]
+fn drop_owned_restrict_blocks_external_dependents_and_cascade_removes_them() {
+    let mut cache = synced_cache();
+    cache.metadata.source_role = Some("owner_a".to_string());
+    let owner_a = RoleState {
+        id: object_id("", "owner_a"),
+        can_login: true,
+        is_superuser: true,
+        inherits: true,
+        member_of: Vec::new(),
+        can_administer_membership: Vec::new(),
+        can_inherit_from: Vec::new(),
+        can_set_role_to: Vec::new(),
+    };
+    cache.roles.insert(owner_a.id.clone(), owner_a);
+    let owner_b = RoleState {
+        id: object_id("", "owner_b"),
+        can_login: true,
+        is_superuser: true,
+        inherits: true,
+        member_of: Vec::new(),
+        can_administer_membership: Vec::new(),
+        can_inherit_from: Vec::new(),
+        can_set_role_to: Vec::new(),
+    };
+    cache.roles.insert(owner_b.id.clone(), owner_b);
+
+    let engine = setup_engine();
+    let mut state = AnalysisState::new(cache);
+    let setup = engine
+        .analyze(
+            "CREATE TYPE owned_enum AS ENUM ('x', 'y');
+             SET ROLE owner_b;
+             CREATE TABLE external_tbl (val owned_enum);
+             RESET ROLE;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        !setup.iter().any(|v| v.rule_id == "chain-conflict"),
+        "setup should succeed: {setup:?}"
+    );
+
+    let restrict_res = engine
+        .analyze("DROP OWNED BY owner_a RESTRICT;", &mut state)
+        .unwrap();
+    assert!(
+        restrict_res.iter().any(|v| v.rule_id == "chain-conflict"),
+        "DROP OWNED RESTRICT with external table depending on owned type must conflict: {restrict_res:?}"
+    );
+
+    let cascade_res = engine
+        .analyze("DROP OWNED BY owner_a CASCADE;", &mut state)
+        .unwrap();
+    assert!(
+        !cascade_res.iter().any(|v| v.rule_id == "chain-conflict"),
+        "DROP OWNED CASCADE should succeed: {cascade_res:?}"
+    );
+    assert!(
+        matches!(
+            state.local.types.get(&object_id("public", "owned_enum")),
+            Some(TypeOverlay::Dropped)
+        ),
+        "owned type should be dropped after DROP OWNED CASCADE"
+    );
+}
+
+#[test]
+fn grant_granted_by_permits_inherited_role_and_rejects_uninherited_role() {
+    let engine = setup_engine();
+    let mut state = setup_state();
+    let setup_v = engine
+        .analyze(
+            "CREATE ROLE team_owner;
+             CREATE ROLE member_role;
+             CREATE ROLE outsider_role;
+             CREATE ROLE grantee_role;
+             GRANT team_owner TO member_role;
+             CREATE TABLE public.docs (id int);
+             ALTER TABLE public.docs OWNER TO team_owner;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        !setup_v.iter().any(|v| v.rule_id == "chain-conflict"),
+        "setup should succeed: {setup_v:#?}"
+    );
+
+    let mut ok_state = state.clone();
+    ok_state.local.current_role = "member_role".to_string();
+    ok_state.local.current_role_known = true;
+    let v_ok = engine
+        .analyze(
+            "GRANT SELECT ON TABLE public.docs TO grantee_role GRANTED BY team_owner;",
+            &mut ok_state,
+        )
+        .unwrap();
+    assert!(
+        !v_ok.iter().any(|v| v.rule_id == "chain-conflict"),
+        "member_role inherits team_owner so GRANTED BY team_owner must succeed: {v_ok:#?}"
+    );
+
+    let mut bad_state = state.clone();
+    bad_state.local.current_role = "outsider_role".to_string();
+    bad_state.local.current_role_known = true;
+    let v_bad = engine
+        .analyze(
+            "GRANT SELECT ON TABLE public.docs TO grantee_role GRANTED BY team_owner;",
+            &mut bad_state,
+        )
+        .unwrap();
+    assert!(
+        v_bad.iter().any(|v| v.rule_id == "chain-conflict"),
+        "outsider_role does not inherit team_owner so GRANTED BY team_owner must conflict: {v_bad:#?}"
+    );
 }

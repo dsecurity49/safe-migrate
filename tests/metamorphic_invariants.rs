@@ -152,6 +152,7 @@ fn cache_with_publication(estimated_rows: u64) -> DbCache {
             }]),
             params: Vec::new(),
             generation: 0,
+            all_sequences: false,
         },
     );
     cache

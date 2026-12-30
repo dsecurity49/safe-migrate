@@ -1,7 +1,7 @@
 //! Interactive and non-interactive project setup (`safe-migrate init`).
 //!
-//! Generates `safe-migrate.toml`, encryption keys (`SAFE_MIGRATE_CACHE_KEY`), `.gitignore` entries,
-//! and GitHub Actions CI workflows (`safe-migrate.yml` and `safe-migrate-baseline.yml`).
+//! Generates cache-encryption keys (`SAFE_MIGRATE_CACHE_KEY`) and GitHub Actions CI workflows
+//! (`safe-migrate.yml` and `safe-migrate-baseline.yml`).
 
 use super::display_path;
 use anyhow::{Context, Result, anyhow};
@@ -351,11 +351,15 @@ fn generate_cache_key() -> Result<Zeroizing<String>> {
 
 fn run_cache_key(store_github_secret: bool) -> Result<()> {
     let key = generate_cache_key()?;
+    let mut stdout = std::io::stdout().lock();
     if store_github_secret {
         set_github_secret("SAFE_MIGRATE_CACHE_KEY", Some(key.as_str()), None)?;
-        println!("Configured SAFE_MIGRATE_CACHE_KEY for the current GitHub repository.");
+        let _ = crate::ignore_broken_pipe(writeln!(
+            stdout,
+            "Configured SAFE_MIGRATE_CACHE_KEY for the current GitHub repository."
+        ))?;
     } else {
-        println!("{}", key.as_str());
+        let _ = crate::ignore_broken_pipe(writeln!(stdout, "{}", key.as_str()))?;
     }
     Ok(())
 }
@@ -376,7 +380,20 @@ fn run_github_actions(
             "Migration path must be a relative repository path without dot or parent segments"
         ));
     }
-    if !migration_path.is_dir() {
+    reject_symlink_components(migration_path)?;
+    let migration_meta = fs::symlink_metadata(migration_path).with_context(|| {
+        format!(
+            "Migration path is not a directory: {}",
+            migration_path.display()
+        )
+    })?;
+    if migration_meta.is_symlink() {
+        return Err(anyhow!(
+            "Refusing to configure workflows for a symbolic link migration path: {}",
+            migration_path.display()
+        ));
+    }
+    if !migration_meta.is_dir() {
         return Err(anyhow!(
             "Migration path is not a directory: {}",
             migration_path.display()
@@ -450,20 +467,46 @@ fn install_github_actions(
         )
     })?;
 
-    println!("Created {}", display_path(&analysis_output));
-    println!("Created {}", display_path(&baseline_output));
+    {
+        let mut stdout = std::io::stdout().lock();
+        let _ = crate::ignore_broken_pipe(writeln!(
+            stdout,
+            "Created {}",
+            display_path(&analysis_output)
+        ))?;
+        let _ = crate::ignore_broken_pipe(writeln!(
+            stdout,
+            "Created {}",
+            display_path(&baseline_output)
+        ))?;
+    }
     if configure_secrets {
         configure_github_secrets()
             .context("Workflow files were created, but secret configuration is incomplete")?;
     } else {
-        println!(
+        let mut stdout = std::io::stdout().lock();
+        let _ = crate::ignore_broken_pipe(writeln!(
+            stdout,
             "Create the {BASELINE_ENVIRONMENT} environment, store SAFE_MIGRATE_DATABASE_URL in it, and store SAFE_MIGRATE_CACHE_KEY as a repository secret."
-        );
-        println!("Or rerun with --force --configure-secrets after creating the environment.");
+        ))?;
+        let _ = crate::ignore_broken_pipe(writeln!(
+            stdout,
+            "Or rerun with --force --configure-secrets after creating the environment."
+        ))?;
     }
-    println!(
-        "Give the baseline runner trusted localhost/Unix-socket access (or TLS remote access with sslmode=require|verify-ca|verify-full) to PostgreSQL, then run Refresh safe-migrate baseline once before enabling the PR check."
-    );
+    {
+        let mut stdout = std::io::stdout().lock();
+        let _ = crate::ignore_broken_pipe(writeln!(
+            stdout,
+            "Give the baseline runner trusted localhost/Unix-socket access (or TLS remote access with sslmode=require|verify-ca|verify-full) to PostgreSQL, then run Refresh safe-migrate baseline once before enabling the PR check."
+        ))?;
+        if Path::new("safe-migrate.toml").is_file() {
+            let _ = crate::ignore_broken_pipe(writeln!(
+                stdout,
+                "Detected safe-migrate.toml; set `config: 'safe-migrate.toml'` (and `config-ref` if needed) in the generated workflows to apply repository settings in CI."
+            ))?;
+        }
+    }
     Ok(())
 }
 
@@ -506,9 +549,13 @@ fn persist_workflow(temporary: tempfile::NamedTempFile, destination: &Path) -> R
 
 fn configure_github_secrets() -> Result<()> {
     warn_if_github_environment_is_unprotected(BASELINE_ENVIRONMENT);
-    println!(
-        "Enter SAFE_MIGRATE_DATABASE_URL for the {BASELINE_ENVIRONMENT} environment when GitHub CLI prompts for it."
-    );
+    {
+        let mut stdout = std::io::stdout().lock();
+        let _ = crate::ignore_broken_pipe(writeln!(
+            stdout,
+            "Enter SAFE_MIGRATE_DATABASE_URL for the {BASELINE_ENVIRONMENT} environment when GitHub CLI prompts for it."
+        ))?;
+    }
     set_github_secret(
         "SAFE_MIGRATE_DATABASE_URL",
         None,
@@ -521,9 +568,13 @@ fn configure_github_secrets() -> Result<()> {
     set_github_secret("SAFE_MIGRATE_CACHE_KEY", Some(key.as_str()), None).context(
         "SAFE_MIGRATE_DATABASE_URL was configured, but SAFE_MIGRATE_CACHE_KEY was not; run `safe-migrate init cache-key --set-github-secret`",
     )?;
-    println!(
-        "Configured the database URL as an environment secret and the generated cache key as a repository secret."
-    );
+    {
+        let mut stdout = std::io::stdout().lock();
+        let _ = crate::ignore_broken_pipe(writeln!(
+            stdout,
+            "Configured the database URL as an environment secret and the generated cache key as a repository secret."
+        ))?;
+    }
     Ok(())
 }
 
@@ -798,5 +849,18 @@ exit 1
             display_path(Path::new("workflow\u{1b}[2J_日本")),
             "workflow\\u{1b}[2J_日本"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_github_actions_rejects_symlink_migration_path() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let real_dir = temp.path().join("real_migrations");
+        let link_dir = temp.path().join("linked_migrations");
+        fs::create_dir_all(&real_dir).expect("create real dir");
+        std::os::unix::fs::symlink(&real_dir, &link_dir).expect("create symlink");
+
+        let err = reject_symlink_components(&link_dir).expect_err("symlink must be rejected");
+        assert!(err.to_string().contains("symbolic link"), "{err}");
     }
 }

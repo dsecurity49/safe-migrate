@@ -41,7 +41,14 @@ printf '%s\n' '#!/bin/sh' 'printf "mock safe-migrate\n"' > "$archive_root/safe-m
 chmod +x "$archive_root/safe-migrate"
 tar -czf "$archive" -C "$archive_root" safe-migrate
 cp "$archive_root/safe-migrate" "$archive_root/safe-migrate.exe"
-(cd "$archive_root" && zip -q "$zip_archive" safe-migrate.exe)
+if command -v zip >/dev/null 2>&1; then
+  (cd "$archive_root" && zip -q "$zip_archive" safe-migrate.exe)
+else
+  python3 -c 'import sys, zipfile
+with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED) as zf:
+    zf.write(sys.argv[2], "safe-migrate.exe")
+' "$zip_archive" "$archive_root/safe-migrate.exe"
+fi
 
 mock_dir="$test_tmp/mock-commands"
 mkdir "$mock_dir"
@@ -165,6 +172,21 @@ done
 if /bin/sh "$repo_root/install.sh" --dry-run --version v1.2.3 \
     --target aarch64-pc-windows-msvc >/dev/null 2>&1; then
   printf '%s\n' 'installer accepted an unpublished target' >&2
+  exit 1
+fi
+
+# Verify installed binary is world-executable (0755, not mktemp's 0700)
+if [ "$(stat -c '%a' "$test_tmp/valid/install/safe-migrate" 2>/dev/null || stat -f '%Lp' "$test_tmp/valid/install/safe-migrate")" != "755" ]; then
+  printf '%s\n' 'installer did not set 0755 permissions on installed binary' >&2
+  exit 1
+fi
+
+# Verify a broken symlink at destination is rejected without --force
+broken_case="$test_tmp/broken-symlink"
+mkdir -p "$broken_case/install"
+ln -s "$broken_case/nonexistent" "$broken_case/install/safe-migrate"
+if PATH="$mock_dir"   MOCK_ARCHIVE="$archive"   MOCK_CHECKSUM_MODE=valid   /bin/sh "$repo_root/install.sh"     --version v0.4.2     --target x86_64-unknown-linux-musl     --install-dir "$broken_case/install"     >"$broken_case/output" 2>&1; then
+  printf '%s\n' 'installer overwrote a broken symlink without --force' >&2
   exit 1
 fi
 

@@ -281,7 +281,74 @@ pub(super) fn load_scoped_external_dependencies(
             SELECT n.nspname, t.typname
             FROM pg_type t
             JOIN pg_namespace n ON n.oid = t.typnamespace
-            WHERE d.classid = 'pg_type'::regclass AND t.oid = d.objid
+            WHERE t.oid = COALESCE(
+                CASE d.classid WHEN 'pg_type'::regclass THEN d.objid END,
+                CASE d.classid
+                    WHEN 'pg_constraint'::regclass
+                        THEN (SELECT NULLIF(contypid, 0::oid) FROM pg_constraint WHERE oid = d.objid)
+                END
+            )
+            UNION ALL
+            SELECT n.nspname, s.stxname
+            FROM pg_statistic_ext s
+            JOIN pg_namespace n ON n.oid = s.stxnamespace
+            WHERE d.classid = 'pg_statistic_ext'::regclass AND s.oid = d.objid
+            UNION ALL
+            SELECT n.nspname, o.oprname
+            FROM pg_operator o
+            JOIN pg_namespace n ON n.oid = o.oprnamespace
+            WHERE d.classid = 'pg_operator'::regclass AND o.oid = d.objid
+            UNION ALL
+            SELECT n.nspname, oc.opcname
+            FROM pg_opclass oc
+            JOIN pg_namespace n ON n.oid = oc.opcnamespace
+            WHERE d.classid = 'pg_opclass'::regclass AND oc.oid = d.objid
+            UNION ALL
+            SELECT n.nspname, ofam.opfname
+            FROM pg_opfamily ofam
+            JOIN pg_namespace n ON n.oid = ofam.opfnamespace
+            WHERE d.classid = 'pg_opfamily'::regclass AND ofam.oid = d.objid
+            UNION ALL
+            SELECT n.nspname, conv.conname
+            FROM pg_conversion conv
+            JOIN pg_namespace n ON n.oid = conv.connamespace
+            WHERE d.classid = 'pg_conversion'::regclass AND conv.oid = d.objid
+            UNION ALL
+            SELECT
+                CASE
+                    WHEN NOT (sn.nspname = ANY($1))
+                         AND sn.nspname NOT LIKE 'pg\_%' ESCAPE '\'
+                         AND sn.nspname <> 'information_schema'
+                    THEN sn.nspname
+                    ELSE tn.nspname
+                END,
+                st.typname || '->' || tt.typname
+            FROM pg_cast ca
+            JOIN pg_type st ON st.oid = ca.castsource
+            JOIN pg_namespace sn ON sn.oid = st.typnamespace
+            JOIN pg_type tt ON tt.oid = ca.casttarget
+            JOIN pg_namespace tn ON tn.oid = tt.typnamespace
+            WHERE d.classid = 'pg_cast'::regclass AND ca.oid = d.objid
+            UNION ALL
+            SELECT n.nspname, cfg.cfgname
+            FROM pg_ts_config cfg
+            JOIN pg_namespace n ON n.oid = cfg.cfgnamespace
+            WHERE d.classid = 'pg_ts_config'::regclass AND cfg.oid = d.objid
+            UNION ALL
+            SELECT n.nspname, dict.dictname
+            FROM pg_ts_dict dict
+            JOIN pg_namespace n ON n.oid = dict.dictnamespace
+            WHERE d.classid = 'pg_ts_dict'::regclass AND dict.oid = d.objid
+            UNION ALL
+            SELECT n.nspname, prs.prsname
+            FROM pg_ts_parser prs
+            JOIN pg_namespace n ON n.oid = prs.prsnamespace
+            WHERE d.classid = 'pg_ts_parser'::regclass AND prs.oid = d.objid
+            UNION ALL
+            SELECT n.nspname, tmpl.tmplname
+            FROM pg_ts_template tmpl
+            JOIN pg_namespace n ON n.oid = tmpl.tmplnamespace
+            WHERE d.classid = 'pg_ts_template'::regclass AND tmpl.oid = d.objid
         ) dep_side ON TRUE
         WHERE (
             dep_side.schema IS NULL

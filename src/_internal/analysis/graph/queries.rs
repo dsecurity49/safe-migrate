@@ -54,6 +54,10 @@ impl DependencyGraph {
                 | DependencyKind::StatisticsUsesRoutine {
                     unresolved_name: Some(reference),
                     ..
+                }
+                | DependencyKind::ColumnDefaultOnRoutine {
+                    unresolved_name: Some(reference),
+                    ..
                 } if reference == name
             )
         })
@@ -75,6 +79,10 @@ impl DependencyGraph {
                     unresolved_name: Some(reference),
                 }
                 | DependencyKind::StatisticsUsesRoutine {
+                    unresolved_name: Some(reference),
+                    ..
+                }
+                | DependencyKind::ColumnDefaultOnRoutine {
                     unresolved_name: Some(reference),
                     ..
                 } if reference == old_name => {
@@ -318,7 +326,11 @@ impl DependencyGraph {
                             | crate::_internal::model::index::IndexKeyKind::Expression(Some(
                                 expr,
                             )) => {
-                                expr.rename_column(old_name, new_name);
+                                expr.rename_column_for_table(
+                                    Some(&edge.referenced.name),
+                                    old_name,
+                                    new_name,
+                                );
                             }
                             crate::_internal::model::index::IndexKeyKind::Expression(None) => {}
                         }
@@ -327,7 +339,11 @@ impl DependencyGraph {
                     | crate::_internal::model::index::IndexPredicate::Catalog(expr) =
                         &mut definition.predicate
                     {
-                        expr.rename_column(old_name, new_name);
+                        expr.rename_column_for_table(
+                            Some(&edge.referenced.name),
+                            old_name,
+                            new_name,
+                        );
                     }
                     for column in dependency_columns.iter_mut() {
                         if column == old_name {
@@ -467,10 +483,10 @@ impl DependencyGraph {
                             index_keys.push(name);
                         }
                         crate::_internal::model::index::IndexKeyKind::CatalogExpression(expr) => {
-                            expr.rename_column(old_name, new_name);
+                            expr.rename_column_for_table(Some(&table_id.name), old_name, new_name);
                         }
                         crate::_internal::model::index::IndexKeyKind::Expression(Some(expr)) => {
-                            expr.rename_column(old_name, new_name);
+                            expr.rename_column_for_table(Some(&table_id.name), old_name, new_name);
                         }
                         crate::_internal::model::index::IndexKeyKind::Expression(None) => {}
                     }
@@ -478,7 +494,7 @@ impl DependencyGraph {
                 match &mut definition.predicate {
                     crate::_internal::model::index::IndexPredicate::Parsed(expr)
                     | crate::_internal::model::index::IndexPredicate::Catalog(expr) => {
-                        expr.rename_column(old_name, new_name);
+                        expr.rename_column_for_table(Some(&table_id.name), old_name, new_name);
                     }
                     crate::_internal::model::index::IndexPredicate::None
                     | crate::_internal::model::index::IndexPredicate::Opaque => {}

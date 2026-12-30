@@ -107,6 +107,7 @@ fn e2e_publication_missing_replica_identity_and_partition_inheritance() {
                 value: Some("insert, update, delete".to_string()),
             }],
             generation: 1,
+            all_sequences: false,
         },
     );
 
@@ -143,6 +144,7 @@ fn e2e_publication_missing_replica_identity_and_partition_inheritance() {
                 value: Some("insert, update, delete".to_string()),
             }],
             generation: 1,
+            all_sequences: false,
         },
     );
     let mut state_full = AnalysisState::new(cache_full);
@@ -191,6 +193,7 @@ fn e2e_current_schema_shorthand_respects_search_path() {
                 value: Some("insert, update, delete".to_string()),
             }],
             generation: 1,
+            all_sequences: false,
         },
     );
     let engine = SafeMigrateEngine::new(Config::default());
@@ -235,6 +238,7 @@ fn e2e_ban_replica_identity_downgrade_and_drop_index_schema_isolation() {
                 value: Some("insert, update, delete".to_string()),
             }],
             generation: 1,
+            all_sequences: false,
         },
     );
 
@@ -303,6 +307,7 @@ fn e2e_replicated_table_breaking_ddl_and_virtual_generated_skip() {
                 value: Some("insert, update, delete".to_string()),
             }],
             generation: 1,
+            all_sequences: false,
         },
     );
     let engine = SafeMigrateEngine::new(Config::default());
@@ -372,6 +377,7 @@ fn e2e_publication_row_filter_eviction_and_v12_3_capability_degradation() {
             }]),
             params: vec![],
             generation: 1,
+            all_sequences: false,
         },
     );
     cache.publication_rel_columns.insert(
@@ -513,6 +519,7 @@ fn e2e_replica_identity_column_mismatch_create_pub_and_alter_table() {
                 value: Some("insert, update, delete".to_string()),
             }],
             generation: 1,
+            all_sequences: false,
         },
     );
     let mut s2 = AnalysisState::new(cache);
@@ -579,6 +586,7 @@ fn e2e_concurrent_subscription_in_transaction_and_uncoordinated_teardown() {
             scope: PublicationScope::AllTables { except: vec![] },
             params: vec![],
             generation: 0,
+            all_sequences: false,
         },
     );
     cache
@@ -647,6 +655,7 @@ fn e2e_unreplicated_sequence_warning_pg17_vs_pg19() {
             scope: PublicationScope::AllTables { except: vec![] },
             params: vec![],
             generation: 1,
+            all_sequences: false,
         },
     );
     let engine = SafeMigrateEngine::new(Config::default());
@@ -664,19 +673,41 @@ fn e2e_unreplicated_sequence_warning_pg17_vs_pg19() {
             "{v17:?}"
         );
 
-    let mut pg19_cache = cache;
-    pg19_cache.pg_version_num = Some(190_000);
-    let mut s_pg19 = AnalysisState::new(pg19_cache);
-    let v19 = engine
+    let mut pg19_no_seq_cache = cache.clone();
+    pg19_no_seq_cache.pg_version_num = Some(190_000);
+    let mut s_pg19_no_seq = AnalysisState::new(pg19_no_seq_cache);
+    let v19_no_seq = engine
         .analyze(
             "ALTER TABLE public.invoices ADD COLUMN seq_no bigserial;",
-            &mut s_pg19,
+            &mut s_pg19_no_seq,
         )
         .unwrap();
     assert!(
-        !v19.iter()
+        v19_no_seq
+            .iter()
             .any(|v| v.rule_id == "unreplicated-sequence-warning"),
-        "PG 19+ replicates sequences, should not warn: {v19:?}"
+        "PG 19+ publication without FOR ALL SEQUENCES must still warn: {v19_no_seq:?}"
+    );
+
+    let mut pg19_all_seq_cache = cache;
+    pg19_all_seq_cache.pg_version_num = Some(190_000);
+    pg19_all_seq_cache
+        .publications
+        .get_mut("pub_inv")
+        .unwrap()
+        .all_sequences = true;
+    let mut s_pg19_all_seq = AnalysisState::new(pg19_all_seq_cache);
+    let v19_all_seq = engine
+        .analyze(
+            "ALTER TABLE public.invoices ADD COLUMN seq_no bigserial;",
+            &mut s_pg19_all_seq,
+        )
+        .unwrap();
+    assert!(
+        !v19_all_seq
+            .iter()
+            .any(|v| v.rule_id == "unreplicated-sequence-warning"),
+        "PG 19+ publication with FOR ALL SEQUENCES replicates sequences and should not warn: {v19_all_seq:?}"
     );
 }
 
@@ -761,6 +792,7 @@ fn e2e_partitioned_parent_dml_missing_leaf_replica_identity() {
                 value: Some("insert, update, delete".to_string()),
             }],
             generation: 1,
+            all_sequences: false,
         },
     );
     let engine = SafeMigrateEngine::new(Config::default());
@@ -818,6 +850,7 @@ fn e2e_ban_downgrade_unique_constraint_backing_replica_identity() {
                 value: Some("insert, update, delete".to_string()),
             }],
             generation: 1,
+            all_sequences: false,
         },
     );
     let engine = SafeMigrateEngine::new(Config::default());
@@ -856,6 +889,7 @@ fn e2e_replicated_nullable_add_column_and_unlogged_skip() {
                 value: Some("insert, update, delete".to_string()),
             }],
             generation: 1,
+            all_sequences: false,
         },
     );
     let engine = SafeMigrateEngine::new(Config::default());
@@ -927,6 +961,7 @@ fn e2e_row_filter_eviction_uses_pre_state_pg14_gate_and_partition_cascade() {
             }]),
             params: vec![],
             generation: 1,
+            all_sequences: false,
         },
     );
     cache.publication_rel_columns.insert(
@@ -1020,6 +1055,7 @@ fn e2e_replica_identity_mismatch_on_alter_pub_set_options_and_drop_pk() {
                 value: Some("insert".to_string()),
             }],
             generation: 1,
+            all_sequences: false,
         },
     );
     let engine = SafeMigrateEngine::new(Config::default());
@@ -1199,6 +1235,7 @@ fn set_type_on_column_list_only_column_is_allowed_while_row_filter_column_halts(
             }]),
             params: vec![],
             generation: 0,
+            all_sequences: false,
         },
     );
     let mut rel_cols = std::collections::BTreeSet::new();
@@ -1249,6 +1286,7 @@ fn set_type_on_column_list_only_column_is_allowed_while_row_filter_column_halts(
             }]),
             params: vec![],
             generation: 0,
+            all_sequences: false,
         },
     );
     let mut only_cols = std::collections::BTreeSet::new();
@@ -1302,6 +1340,7 @@ fn alter_publication_set_table_clears_stale_row_filter_column_dependencies() {
             }]),
             params: vec![],
             generation: 0,
+            all_sequences: false,
         },
     );
     let mut rel_cols = std::collections::BTreeSet::new();
@@ -1339,6 +1378,7 @@ fn drop_publication_warns_for_inactive_persistent_pgoutput_slot() {
             scope: PublicationScope::AllTables { except: vec![] },
             params: vec![],
             generation: 0,
+            all_sequences: false,
         },
     );
     cache
@@ -1362,5 +1402,186 @@ fn drop_publication_warns_for_inactive_persistent_pgoutput_slot() {
             .iter()
             .any(|v| v.rule_id == "subscription-uncoordinated-teardown"),
         "inactive persistent pgoutput slot must trigger subscription-uncoordinated-teardown: {violations:#?}"
+    );
+}
+
+#[test]
+fn truncate_on_leaf_partition_with_publish_via_partition_root_warns_non_replicated() {
+    let engine = SafeMigrateEngine::new(Config::default());
+    let mut state = AnalysisState::new(base_v12_4_cache());
+    engine
+        .analyze(
+            "CREATE TABLE public.events (id bigint, created_at timestamptz) PARTITION BY RANGE (created_at);
+             CREATE TABLE public.events_2025 PARTITION OF public.events FOR VALUES FROM ('2025-01-01') TO ('2026-01-01');
+             CREATE PUBLICATION events_pub FOR TABLE public.events WITH (publish = 'insert, update, delete, truncate', publish_via_partition_root = true);",
+            &mut state,
+        )
+        .unwrap();
+    for name in ["events", "events_2025"] {
+        if let Some(safe_migrate::_internal::model::relation::RelationOverlay::Present(rel)) = state
+            .local
+            .relations
+            .get_mut(&crate::_internal::ast::identifiers::ObjectId::new(
+                "public", name,
+            ))
+        {
+            rel.generation = 0;
+        }
+    }
+    let v = engine
+        .analyze("TRUNCATE public.events_2025;", &mut state)
+        .unwrap();
+    assert!(
+        v.iter()
+            .any(|x| x.rule_id == "replicated-table-breaking-ddl"
+                && x.tier == ViolationTier::Tier2
+                && x.reason.contains("is not replicated")
+                && x.reason.contains("publish_via_partition_root")),
+        "TRUNCATE on leaf partition under publish_via_partition_root must warn that it is not replicated: {v:#?}"
+    );
+}
+
+#[test]
+fn row_filter_eviction_skips_unrelated_column_set_type() {
+    let engine = SafeMigrateEngine::new(Config::default());
+    let mut state = AnalysisState::new(base_v12_4_cache());
+    engine
+        .analyze(
+            "CREATE TABLE public.orders (id bigint PRIMARY KEY, tenant_id integer NOT NULL, notes varchar(50));
+             CREATE PUBLICATION orders_pub FOR TABLE public.orders WHERE (tenant_id = 42);",
+            &mut state,
+        )
+        .unwrap();
+    let v = engine
+        .analyze(
+            "ALTER TABLE public.orders ALTER COLUMN notes TYPE text;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        !v.iter()
+            .any(|x| x.rule_id == "publication-row-filter-eviction"),
+        "ALTER COLUMN TYPE on column not referenced in row filter must not emit publication-row-filter-eviction: {v:#?}"
+    );
+}
+
+#[test]
+fn leaf_partition_column_drop_detects_published_ancestor_partitioned_table() {
+    let engine = SafeMigrateEngine::new(Config::default());
+    let mut cache = base_v12_4_cache();
+    let mut parent = RelationState::new(
+        ObjectId::new("public", "events"),
+        ObjectId::new("public", "postgres"),
+        0,
+        Some(100_000),
+        RelationKind::Table,
+        Persistence::Permanent,
+        0,
+    );
+    parent.partition_type = Some("RANGE".into());
+    parent.columns.push(Column::migration_created(
+        "id".into(),
+        Some("bigint".into()),
+        false,
+        None,
+    ));
+    parent.columns.push(Column::migration_created(
+        "payload".into(),
+        Some("text".into()),
+        true,
+        None,
+    ));
+    let mut leaf = RelationState::new(
+        ObjectId::new("public", "events_2025"),
+        ObjectId::new("public", "postgres"),
+        0,
+        Some(50_000),
+        RelationKind::Table,
+        Persistence::Permanent,
+        0,
+    );
+    leaf.columns.push(Column::migration_created(
+        "id".into(),
+        Some("bigint".into()),
+        false,
+        None,
+    ));
+    leaf.columns.push(Column::migration_created(
+        "payload".into(),
+        Some("text".into()),
+        true,
+        None,
+    ));
+    cache.insert_baseline(ObjectId::new("public", "events"), parent);
+    cache.insert_baseline(ObjectId::new("public", "events_2025"), leaf);
+
+    let mut state = AnalysisState::new(cache);
+    state
+        .local
+        .graph
+        .add_edge(safe_migrate::_internal::analysis::graph::DependencyEdge {
+            dependent: ObjectId::new("public", "events_2025"),
+            referenced: ObjectId::new("public", "events"),
+            kind: safe_migrate::_internal::analysis::graph::DependencyKind::PartitionOf,
+        });
+    engine
+        .analyze(
+            "CREATE PUBLICATION events_pub FOR TABLE public.events (id, payload);",
+            &mut state,
+        )
+        .unwrap();
+    let v = engine
+        .analyze(
+            "ALTER TABLE public.events_2025 ALTER COLUMN payload TYPE varchar(64);",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        v.iter()
+            .any(|x| x.rule_id == "replicated-table-breaking-ddl"),
+        "ALTER COLUMN TYPE on a leaf partition whose partitioned parent is published must trigger replicated-table-breaking-ddl: {v:#?}"
+    );
+}
+
+#[test]
+fn bare_index_replica_identity_is_not_treated_as_nothing() {
+    let engine = SafeMigrateEngine::new(Config::default());
+    let mut cache = base_v12_4_cache();
+    let mut rel = RelationState::new(
+        ObjectId::new("public", "items"),
+        ObjectId::new("public", "postgres"),
+        0,
+        Some(10_000),
+        RelationKind::Table,
+        Persistence::Permanent,
+        0,
+    );
+    rel.columns.push(Column::migration_created(
+        "id".into(),
+        Some("bigint".into()),
+        false,
+        None,
+    ));
+    rel.columns.push(Column::migration_created(
+        "status".into(),
+        Some("text".into()),
+        true,
+        None,
+    ));
+    rel.replica_identity = Some("i".into());
+    cache.insert_baseline(ObjectId::new("public", "items"), rel);
+
+    let mut state = AnalysisState::new(cache);
+    let v = engine
+        .analyze(
+            "CREATE PUBLICATION items_pub FOR TABLE public.items;
+             UPDATE public.items SET status = 'done' WHERE id = 1;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        !v.iter()
+            .any(|x| x.rule_id == "publication-missing-replica-identity"),
+        "Baseline replica_identity = 'i' (USING INDEX) must not be misclassified as REPLICA IDENTITY NOTHING: {v:#?}"
     );
 }

@@ -207,8 +207,38 @@ pub(super) fn load_sequences(
     Ok(sequences)
 }
 
+pub(super) const SEQUENCE_RUNTIME_CHUNK_SIZE: usize = 100;
+
+// Omit the explicit column alias list so PostgreSQL 19's added `page_lsn`
+// output column does not trigger a column-count mismatch.
+pub(super) const PG18_SEQUENCE_RUNTIME_QUERY: &str = "SELECT r.ord, d.last_value, d.is_called
+     FROM unnest($1::text[]) WITH ORDINALITY AS r(relation, ord)
+     CROSS JOIN LATERAL pg_catalog.pg_get_sequence_data(r.relation::regclass) AS d";
+
+pub(super) fn build_legacy_sequence_runtime_queries(ids: &[ObjectId]) -> Vec<(usize, String)> {
+    ids.chunks(SEQUENCE_RUNTIME_CHUNK_SIZE)
+        .enumerate()
+        .map(|(chunk_idx, chunk)| {
+            let base = chunk_idx * SEQUENCE_RUNTIME_CHUNK_SIZE;
+            let selects = chunk
+                .iter()
+                .enumerate()
+                .map(|(offset, id)| {
+                    let relation = format!("{}.{}", quote_ident(&id.schema), quote_ident(&id.name));
+                    format!(
+                        "SELECT {}::bigint AS ord, last_value, is_called FROM {relation}",
+                        base + offset + 1
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(" UNION ALL ");
+            (base, selects)
+        })
+        .collect()
+}
+
 /// Reads sequence runtime values, using `pg_get_sequence_data` on PG18+ and
-/// direct selects on older servers.
+/// chunked direct selects on older servers.
 fn load_sequence_runtimes(
     client: &mut impl GenericClient,
     ids: &[ObjectId],
@@ -218,48 +248,49 @@ fn load_sequence_runtimes(
     if ids.is_empty() {
         return Ok(std::collections::HashMap::new());
     }
-    let rows = if pg_version_num >= 180_000 {
+    let mut runtimes = std::collections::HashMap::new();
+    if pg_version_num >= 180_000 {
         let relations: Vec<String> = ids
             .iter()
             .map(|id| format!("{}.{}", quote_ident(&id.schema), quote_ident(&id.name)))
             .collect();
-        client
-            .query(
-                "SELECT r.ord, d.last_value, d.is_called
-                 FROM unnest($1::text[]) WITH ORDINALITY AS r(relation, ord)
-                 CROSS JOIN LATERAL pg_catalog.pg_get_sequence_data(r.relation::regclass) AS d(last_value, is_called)",
-                &[&relations],
-            )
-            .context("Failed to read sequence runtime data")?
+        let rows = client
+            .query(PG18_SEQUENCE_RUNTIME_QUERY, &[&relations])
+            .context("Failed to read sequence runtime data")?;
+        for row in rows {
+            let index: i64 = row.try_get("ord").context("sequence runtime index")?;
+            let index = index
+                .checked_sub(1)
+                .context("sequence runtime index out of range")? as usize;
+            let id = ids
+                .get(index)
+                .context("sequence runtime index out of range")?;
+            let last_value: Option<i64> =
+                row.try_get("last_value").context("sequence last value")?;
+            let is_called: Option<bool> = row.try_get("is_called").context("sequence is_called")?;
+            runtimes.insert(id.clone(), sequence_runtime(last_value, is_called));
+        }
     } else {
-        let selects = ids
-            .iter()
-            .enumerate()
-            .map(|(index, id)| {
-                let relation = format!("{}.{}", quote_ident(&id.schema), quote_ident(&id.name));
-                format!(
-                    "SELECT {}::bigint AS ord, last_value, is_called FROM {relation}",
-                    index + 1
-                )
-            })
-            .collect::<Vec<_>>()
-            .join(" UNION ALL ");
-        client
-            .query(&selects, &[])
-            .context("Failed to read sequence runtime data")?
-    };
-    let mut runtimes = std::collections::HashMap::new();
-    for row in rows {
-        let index: i64 = row.try_get("ord").context("sequence runtime index")?;
-        let index = index
-            .checked_sub(1)
-            .context("sequence runtime index out of range")? as usize;
-        let id = ids
-            .get(index)
-            .context("sequence runtime index out of range")?;
-        let last_value: Option<i64> = row.try_get("last_value").context("sequence last value")?;
-        let is_called: Option<bool> = row.try_get("is_called").context("sequence is_called")?;
-        runtimes.insert(id.clone(), sequence_runtime(last_value, is_called));
+        for (_base, selects) in build_legacy_sequence_runtime_queries(ids) {
+            let rows = client
+                .query(&selects, &[])
+                .context("Failed to read sequence runtime data")?;
+            for row in rows {
+                let index: i64 = row.try_get("ord").context("sequence runtime index")?;
+                let index = index
+                    .checked_sub(1)
+                    .context("sequence runtime index out of range")?
+                    as usize;
+                let id = ids
+                    .get(index)
+                    .context("sequence runtime index out of range")?;
+                let last_value: Option<i64> =
+                    row.try_get("last_value").context("sequence last value")?;
+                let is_called: Option<bool> =
+                    row.try_get("is_called").context("sequence is_called")?;
+                runtimes.insert(id.clone(), sequence_runtime(last_value, is_called));
+            }
+        }
     }
     Ok(runtimes)
 }
@@ -285,7 +316,7 @@ fn sequence_runtime(
     }
 }
 
-fn quote_ident(value: &str) -> String {
+pub(super) fn quote_ident(value: &str) -> String {
     format!("\"{}\"", value.replace('"', "\"\""))
 }
 

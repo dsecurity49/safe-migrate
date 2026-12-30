@@ -1080,3 +1080,77 @@ fn cached_runtime_inside_a_cycling_range_cannot_prove_a_conflict() {
     assert_eq!(state.local.confidence, Confidence::Tainted);
     assert_eq!(present_sequence(&state, &id).parameters.max_value, 40);
 }
+
+#[test]
+fn drop_table_checks_external_column_default_on_owned_sequence() {
+    let engine = setup_engine();
+    let mut state = setup_state();
+    let setup_v = engine
+        .analyze(
+            "CREATE TABLE owner_tbl (id serial);
+             CREATE TABLE consumer_tbl (id int DEFAULT nextval('owner_tbl_id_seq'));",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        !setup_v.iter().any(|v| v.rule_id == "chain-conflict"),
+        "setup should succeed: {setup_v:#?}"
+    );
+
+    let mut restrict_state = state.clone();
+    let restrict_v = engine
+        .analyze("DROP TABLE owner_tbl;", &mut restrict_state)
+        .unwrap();
+    assert!(
+        restrict_v.iter().any(|v| v.rule_id == "chain-conflict"),
+        "DROP TABLE RESTRICT must conflict when another table's default depends on an owned sequence: {restrict_v:#?}"
+    );
+
+    let cascade_v = engine
+        .analyze("DROP TABLE owner_tbl CASCADE;", &mut state)
+        .unwrap();
+    assert!(
+        !cascade_v.iter().any(|v| v.rule_id == "chain-conflict"),
+        "DROP TABLE CASCADE should succeed: {cascade_v:#?}"
+    );
+    let Some(RelationOverlay::Present(consumer)) = state
+        .local
+        .relations
+        .get(&object_id("public", "consumer_tbl"))
+    else {
+        panic!("consumer_tbl must remain present");
+    };
+    let col = consumer.get_column("id").expect("id column");
+    assert!(
+        col.default.is_none() && col.default_expr_text.is_none(),
+        "DROP TABLE CASCADE must clear external column default referencing dropped owned sequence"
+    );
+}
+
+#[test]
+fn alter_sequence_conflict_does_not_partially_mutate_parameters() {
+    let engine = setup_engine();
+    let mut state = setup_state();
+    let setup_v = engine
+        .analyze("CREATE SEQUENCE atom_seq INCREMENT BY 1;", &mut state)
+        .unwrap();
+    assert!(!setup_v.iter().any(|v| v.rule_id == "chain-conflict"));
+
+    let v = engine
+        .analyze(
+            "ALTER SEQUENCE atom_seq INCREMENT BY 5 OWNED BY missing_tbl.id;",
+            &mut state,
+        )
+        .unwrap();
+    assert!(
+        v.iter().any(|x| x.rule_id == "chain-conflict"),
+        "ALTER SEQUENCE with missing OWNED BY table must conflict: {v:#?}"
+    );
+    assert_eq!(
+        present_sequence(&state, &object_id("public", "atom_seq"))
+            .parameters
+            .increment,
+        1,
+        "conflicting ALTER SEQUENCE must not partially mutate increment"
+    );
+}

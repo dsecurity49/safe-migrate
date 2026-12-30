@@ -525,7 +525,8 @@ impl AstVisitor {
     pub(super) fn extract_drop_event_trigger(
         node: &ast::DropEventTrigger,
     ) -> Option<StatementFact> {
-        let name = Self::resolve_identifier_token(node.event_trigger_ref()?.ident_token()?.text());
+        let name =
+            Self::resolve_identifier_token(node.event_trigger_refs().next()?.ident_token()?.text());
         Some(StatementFact::DropEventTrigger(
             crate::_internal::analysis::facts::DropEventTriggerFact {
                 name,
@@ -556,7 +557,8 @@ impl AstVisitor {
     pub(super) fn extract_drop_access_method(
         node: &ast::DropAccessMethod,
     ) -> Option<StatementFact> {
-        let name = Self::resolve_identifier_token(node.access_method_ref()?.ident_token()?.text());
+        let name =
+            Self::resolve_identifier_token(node.access_method_refs().next()?.ident_token()?.text());
         Some(StatementFact::DropAccessMethod(
             crate::_internal::analysis::facts::DropAccessMethodFact {
                 name,

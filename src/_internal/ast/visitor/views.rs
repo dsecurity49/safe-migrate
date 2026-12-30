@@ -9,6 +9,7 @@ impl AstVisitor {
     /// analysing the query, so an expression output cannot be typed offline.
     pub(super) fn extract_select_outputs(
         select: &ast::SelectClause,
+        source_binding: Option<&str>,
     ) -> Option<Vec<crate::_internal::analysis::facts::SelectOutputFact>> {
         select
             .target_list()?
@@ -53,6 +54,34 @@ impl AstVisitor {
                                 },
                             );
                         }
+                        let output_name = explicit_alias.unwrap_or_else(|| source_name.clone());
+                        Some(
+                            crate::_internal::analysis::facts::SelectOutputFact::Column {
+                                source_name,
+                                output_name,
+                            },
+                        )
+                    }
+                    ast::Expr::FieldExpr(fe) => {
+                        // Only treat two-segment `rel.col` / `rel.*` as relation-qualified when
+                        // the qualifier matches the single FROM source binding; otherwise
+                        // `col.field` may be composite field access.
+                        let Some(ast::Expr::NameRef(base_ref)) = fe.base() else {
+                            return None;
+                        };
+                        let qualifier =
+                            Self::resolve_identifier_token(base_ref.syntax().first_token()?.text());
+                        if source_binding != Some(qualifier.as_str()) {
+                            return None;
+                        }
+                        if fe.star_token().is_some() {
+                            return Some(
+                                crate::_internal::analysis::facts::SelectOutputFact::AllColumns,
+                            );
+                        }
+                        let source_name = Self::resolve_identifier_token(
+                            fe.field()?.syntax().first_token()?.text(),
+                        );
                         let output_name = explicit_alias.unwrap_or_else(|| source_name.clone());
                         Some(
                             crate::_internal::analysis::facts::SelectOutputFact::Column {
@@ -362,22 +391,45 @@ impl AstVisitor {
         let Some(expr) = target.expr() else {
             return false;
         };
-        let name = match expr.unparen() {
-            ast::Expr::NameRef(name) => name.syntax().first_token(),
-            // `t.a` and `t.*` address the base relation's columns; PostgreSQL
-            // spells a qualified reference this way.
+        let (name, is_qualified) = match expr.unparen() {
+            ast::Expr::NameRef(name) => (name.syntax().first_token(), false),
+            // `t.a`, `s.t.a`, and `t.*` address the base relation's columns even when
+            // the column shares the table's own name (`t.t`); reject composite field
+            // accesses like `(col).field` or `t.comp.field`.
             ast::Expr::FieldExpr(field) => {
+                let base_matches_relation = match field.base() {
+                    Some(ast::Expr::NameRef(base)) => base
+                        .syntax()
+                        .first_token()
+                        .is_some_and(|t| Self::resolve_identifier_token(t.text()) == whole_row),
+                    Some(ast::Expr::FieldExpr(inner)) => {
+                        matches!(inner.base(), Some(ast::Expr::NameRef(_)))
+                            && inner
+                                .field()
+                                .and_then(|f| f.syntax().first_token())
+                                .is_some_and(|t| {
+                                    Self::resolve_identifier_token(t.text()) == whole_row
+                                })
+                    }
+                    _ => false,
+                };
+                if !base_matches_relation {
+                    return false;
+                }
                 if field.star_token().is_some() {
                     return true;
                 }
-                field.field().and_then(|field| field.syntax().first_token())
+                (
+                    field.field().and_then(|field| field.syntax().first_token()),
+                    true,
+                )
             }
             _ => return false,
         };
         match name {
             Some(token) => {
                 let name = Self::resolve_identifier_token(token.text());
-                !Self::is_system_column(&name) && name != whole_row
+                !Self::is_system_column(&name) && (is_qualified || name != whole_row)
             }
             None => false,
         }
@@ -1140,11 +1192,143 @@ impl AstVisitor {
         visible
     }
 
-    /// Resolves a table or alias qualifier (`alias.col`) by walking outward from the innermost
-    /// enclosing `SELECT` or DML scope up to `root_syntax`.
+    /// Resolves a dotted `FieldExpr` chain (`table.col`, `schema.table.col`, `table.comp.sub`,
+    /// `schema.table.comp.sub`, `table.*`, `schema.table.*`) at its outermost node only.
+    pub(super) fn resolve_field_expr_reference(
+        field: &ast::FieldExpr,
+        root: &squawk_syntax::SyntaxNode,
+    ) -> Option<crate::_internal::analysis::facts::RoutineRelationReferenceFact> {
+        if let Some(parent_field) = field.syntax().parent().and_then(ast::FieldExpr::cast)
+            && parent_field
+                .base()
+                .is_some_and(|b| b.syntax() == field.syntax())
+        {
+            return None;
+        }
+
+        let ends_with_star = field.star_token().is_some();
+        let mut segments = Vec::new();
+        if !ends_with_star {
+            let leaf = field
+                .field()?
+                .syntax()
+                .first_token()
+                .map(|t| Self::resolve_identifier_token(t.text()))?;
+            segments.push(leaf);
+        }
+        let mut current_base = field.base()?;
+        loop {
+            match current_base {
+                ast::Expr::NameRef(name_ref) => {
+                    let seg = name_ref
+                        .syntax()
+                        .first_token()
+                        .map(|t| Self::resolve_identifier_token(t.text()))?;
+                    segments.push(seg);
+                    break;
+                }
+                ast::Expr::FieldExpr(inner) => {
+                    if inner.star_token().is_some() {
+                        return None;
+                    }
+                    let seg = inner
+                        .field()?
+                        .syntax()
+                        .first_token()
+                        .map(|t| Self::resolve_identifier_token(t.text()))?;
+                    segments.push(seg);
+                    current_base = inner.base()?;
+                }
+                _ => return None,
+            }
+        }
+        segments.reverse();
+
+        // Try 3-part `schema.table.col[.sub...]` or `schema.table.*` first.
+        let three_part = if segments.len() >= 3 || (segments.len() == 2 && ends_with_star) {
+            Self::resolve_field_binding_in_scopes(
+                field.syntax(),
+                root,
+                Some(&segments[0]),
+                &segments[1],
+            )
+            .map(|(binding, ctes)| {
+                let col = if segments.len() == 2 && ends_with_star {
+                    "\0*".to_string()
+                } else {
+                    binding.map_column(&segments[2])
+                };
+                (binding, ctes, col)
+            })
+        } else {
+            None
+        };
+
+        // Fall back to 2-part `alias.col[.sub...]` or `alias.*`.
+        let resolved = three_part.or_else(|| {
+            if segments.len() >= 2 || (segments.len() == 1 && ends_with_star) {
+                Self::resolve_field_binding_in_scopes(field.syntax(), root, None, &segments[0]).map(
+                    |(binding, ctes)| {
+                        let col = if segments.len() == 1 && ends_with_star {
+                            "\0*".to_string()
+                        } else {
+                            binding.map_column(&segments[1])
+                        };
+                        (binding, ctes, col)
+                    },
+                )
+            } else {
+                None
+            }
+        });
+
+        let (binding, binding_ctes, col_name) = resolved?;
+        let rel_qname = binding.relation?;
+        if rel_qname.schema.is_none() && binding_ctes.contains(&rel_qname.name.resolve()) {
+            return None;
+        }
+        Some(
+            crate::_internal::analysis::facts::RoutineRelationReferenceFact {
+                relation: rel_qname,
+                column: Some(col_name),
+            },
+        )
+    }
+
+    fn find_matching_scope_binding(
+        bindings: Vec<AggregateBindingFact>,
+        schema: Option<&str>,
+        qualifier: &str,
+    ) -> Option<AggregateBindingFact> {
+        let Some(schema) = schema else {
+            return bindings.into_iter().find(|b| b.alias == qualifier);
+        };
+        let mut fallback = None;
+        for binding in bindings {
+            if binding.alias != qualifier {
+                continue;
+            }
+            if let Some(ref rel) = binding.relation {
+                if rel.name.resolve() != qualifier {
+                    continue;
+                }
+                if rel.schema.as_ref().is_some_and(|s| s.resolve() == schema) {
+                    return Some(binding);
+                }
+                if rel.schema.is_none() && fallback.is_none() {
+                    fallback = Some(binding);
+                }
+            }
+        }
+        fallback
+    }
+
+    /// Resolves a table or alias qualifier (`alias.col` or `schema.table.col`) by walking outward
+    /// from the innermost enclosing `SELECT` or DML scope up to `root_syntax`.
     pub(super) fn resolve_field_binding_in_scopes(
         field_syntax: &squawk_syntax::SyntaxNode,
         root_syntax: &squawk_syntax::SyntaxNode,
+        schema: Option<&str>,
         qualifier: &str,
     ) -> Option<(AggregateBindingFact, std::collections::HashSet<String>)> {
         for anc in field_syntax.ancestors().take_while(|a| a != root_syntax) {
@@ -1163,16 +1347,20 @@ impl AstVisitor {
                         Self::collect_scope_item(&item, &mut scope);
                     }
                 }
-                if let Some(binding) = scope.bindings.into_iter().find(|b| b.alias == qualifier) {
+                if let Some(binding) =
+                    Self::find_matching_scope_binding(scope.bindings, schema, qualifier)
+                {
                     return Some((binding, Self::visible_cte_names_at(anc_sel.syntax())));
                 }
             } else if (ast::Update::can_cast(anc.kind())
                 || ast::Delete::can_cast(anc.kind())
                 || ast::Insert::can_cast(anc.kind())
                 || ast::Merge::can_cast(anc.kind()))
-                && let Some(binding) = Self::collect_dml_target_and_source_bindings(&anc)
-                    .into_iter()
-                    .find(|b| b.alias == qualifier)
+                && let Some(binding) = Self::find_matching_scope_binding(
+                    Self::collect_dml_target_and_source_bindings(&anc),
+                    schema,
+                    qualifier,
+                )
             {
                 return Some((binding, std::collections::HashSet::new()));
             }
@@ -1284,9 +1472,22 @@ impl AstVisitor {
             } else {
                 None
             };
+            let arg_count = if call.within_clause().is_some() {
+                None
+            } else {
+                args_ref.as_ref().and_then(|args| {
+                    let mut count = 0usize;
+                    for arg in args.args() {
+                        arg.expr()?;
+                        count += 1;
+                    }
+                    Some(count)
+                })
+            };
             let reference = crate::_internal::analysis::facts::RoutineReferenceFact {
                 name: qualified,
                 argument_types,
+                arg_count,
                 aggregate_only_clause,
             };
             if !references.contains(&reference) {
@@ -1310,28 +1511,38 @@ impl AstVisitor {
     ) {
         match query {
             Some(ast::SelectVariant::Select(select)) => {
-                let source = select.from_clause().and_then(|from| {
-                    let mut items = from.items();
-                    let item = items.next()?;
-                    if items.next().is_some() {
-                        return None;
-                    }
-                    let ast::FromListItem::FromItem(ast::FromItem::RelationFromItem(relation)) =
-                        item
-                    else {
-                        return None;
-                    };
-                    if relation.tablesample_clause().is_some() {
-                        return None;
-                    }
-                    relation
-                        .relation_name_ref()?
-                        .path_ref()
-                        .and_then(|path| Self::path_ref_to_qualified_name(&path))
+                let (source, source_binding) = select
+                    .from_clause()
+                    .and_then(|from| {
+                        let mut items = from.items();
+                        let item = items.next()?;
+                        if items.next().is_some() {
+                            return None;
+                        }
+                        let ast::FromListItem::FromItem(ast::FromItem::RelationFromItem(relation)) =
+                            item
+                        else {
+                            return None;
+                        };
+                        if relation.tablesample_clause().is_some() {
+                            return None;
+                        }
+                        let qname = relation
+                            .relation_name_ref()?
+                            .path_ref()
+                            .and_then(|path| Self::path_ref_to_qualified_name(&path))?;
+                        let binding = relation
+                            .alias()
+                            .and_then(|a| a.name())
+                            .and_then(|n| n.syntax().first_token())
+                            .map(|tok| Self::resolve_identifier_token(tok.text()))
+                            .unwrap_or_else(|| qname.name.resolve());
+                        Some((qname, binding))
+                    })
+                    .map_or((None, None), |(q, b)| (Some(q), Some(b)));
+                let outputs = select.select_clause().and_then(|clause| {
+                    Self::extract_select_outputs(&clause, source_binding.as_deref())
                 });
-                let outputs = select
-                    .select_clause()
-                    .and_then(|clause| Self::extract_select_outputs(&clause));
                 (source, outputs)
             }
             _ => (None, None),
@@ -1341,7 +1552,11 @@ impl AstVisitor {
     /// Extracts an `ALTER VIEW` statement.
     pub(super) fn extract_alter_view(node: &ast::AlterView) -> Option<StatementFact> {
         let path = node.view_ref()?.path_ref()?;
-        let action_node = node.action()?;
+        let mut actions = node.actions();
+        let action_node = actions.next()?;
+        if actions.next().is_some() {
+            return None;
+        }
         Some(StatementFact::AlterView {
             name: Self::path_ref_to_qualified_name(&path)?,
             action: Self::extract_alter_view_action(action_node)?,
@@ -1740,43 +1955,10 @@ impl AstVisitor {
                 {
                     continue;
                 }
-                let Some(ast::Expr::NameRef(base_name)) = field.base() else {
-                    continue;
-                };
-                let Some(qualifier) = base_name
-                    .syntax()
-                    .first_token()
-                    .map(|t| Self::resolve_identifier_token(t.text()))
-                else {
-                    continue;
-                };
-                if let Some((binding, binding_ctes)) =
-                    Self::resolve_field_binding_in_scopes(field.syntax(), syntax, &qualifier)
-                    && let Some(ref rel_qname) = binding.relation
+                if let Some(rel_fact) = Self::resolve_field_expr_reference(&field, syntax)
+                    && !relations.contains(&rel_fact)
                 {
-                    if rel_qname.schema.is_none()
-                        && binding_ctes.contains(&rel_qname.name.resolve())
-                    {
-                        continue;
-                    }
-                    let col_opt = if field.star_token().is_some() {
-                        Some("\0*".to_string())
-                    } else {
-                        field
-                            .field()
-                            .and_then(|f| f.syntax().first_token())
-                            .map(|t| binding.map_column(&Self::resolve_identifier_token(t.text())))
-                    };
-                    if let Some(col_name) = col_opt {
-                        let rel_fact =
-                            crate::_internal::analysis::facts::RoutineRelationReferenceFact {
-                                relation: rel_qname.clone(),
-                                column: Some(col_name),
-                            };
-                        if !relations.contains(&rel_fact) {
-                            relations.push(rel_fact);
-                        }
-                    }
+                    relations.push(rel_fact);
                 }
             }
             let enclosing_bindings =

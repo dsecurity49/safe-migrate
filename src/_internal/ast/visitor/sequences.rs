@@ -23,6 +23,50 @@ impl AstVisitor {
         })
     }
 
+    pub(super) fn extract_alter_sequence_option(
+        option: ast::SequenceOption,
+    ) -> Option<crate::_internal::analysis::facts::SequenceOptionFact> {
+        use crate::_internal::analysis::facts::SequenceOptionFact as OptionFact;
+        let integer = |expr: ast::Expr| Self::resolve_i64_expr(&expr);
+        match option {
+            ast::SequenceOption::OptionAsType(o) => {
+                Some(OptionFact::As(o.ty()?.syntax().text().to_string()))
+            }
+            ast::SequenceOption::OptionCache(o) => Some(OptionFact::Cache(integer(o.expr()?)?)),
+            ast::SequenceOption::OptionCycle(_) => Some(OptionFact::Cycle(true)),
+            ast::SequenceOption::OptionNoCycle(_) => Some(OptionFact::Cycle(false)),
+            ast::SequenceOption::OptionIncrement(o) => {
+                Some(OptionFact::Increment(integer(o.expr()?)?))
+            }
+            ast::SequenceOption::OptionMaxValue(o) => {
+                Some(OptionFact::MaxValue(Some(integer(o.expr()?)?)))
+            }
+            ast::SequenceOption::OptionNoMaxValue(_) => Some(OptionFact::MaxValue(None)),
+            ast::SequenceOption::OptionMinValue(o) => {
+                Some(OptionFact::MinValue(Some(integer(o.expr()?)?)))
+            }
+            ast::SequenceOption::OptionNoMinValue(_) => Some(OptionFact::MinValue(None)),
+            ast::SequenceOption::OptionStart(o) => Some(OptionFact::Start(integer(o.expr()?)?)),
+            ast::SequenceOption::OptionRestart(o) => Some(OptionFact::Restart(match o.expr() {
+                Some(expr) => Some(integer(expr)?),
+                None => None,
+            })),
+            ast::SequenceOption::OptionOwnedBy(o) => match o.owned_by_target() {
+                Some(ast::OwnedByTarget::OwnedByNone(_)) => Some(OptionFact::OwnedBy(None)),
+                Some(_) => Some(OptionFact::OwnedBy(Some(Self::extract_owned_by(&o)?))),
+                None => None,
+            },
+            ast::SequenceOption::OptionSequenceName(o) => {
+                let path = o.sequence()?.path()?;
+                Some(OptionFact::SequenceName(
+                    Self::path_to_qualified_name(&path)?.name.resolve(),
+                ))
+            }
+            ast::SequenceOption::OptionLogged(_) => Some(OptionFact::Logged(true)),
+            ast::SequenceOption::OptionUnlogged(_) => Some(OptionFact::Logged(false)),
+        }
+    }
+
     /// Extract sequence options and the single identity action.
     pub(super) fn extract_alter_sequence(node: &AlterSequence) -> Option<StatementFact> {
         let path = node.sequence_ref()?.path_ref()?;
@@ -35,92 +79,99 @@ impl AstVisitor {
 
         let mut options = Vec::new();
         let mut action: Option<AlterSequenceActionFact> = None;
-        for entry in node.actions() {
-            let singular = match entry {
-                ast::AlterSequenceAction::OwnerTo(owner) => Some(AlterSequenceActionFact::OwnerTo(
-                    Self::extract_role(&owner.role_ref()?),
-                )),
+        let mut has_sequence_options = false;
+        if let Some(entry) = node.action() {
+            match entry {
                 ast::AlterSequenceAction::SequenceRenameTo(rename) => {
                     let new_name = Self::path_to_qualified_name(&rename.sequence()?.path()?)?;
-                    Some(AlterSequenceActionFact::RenameTo(new_name.name))
+                    action = Some(AlterSequenceActionFact::RenameTo(new_name.name));
                 }
                 ast::AlterSequenceAction::SetSchema(set_schema) => {
                     let token = set_schema.schema_ref()?.syntax().first_token()?;
-                    Some(AlterSequenceActionFact::SetSchema(
+                    action = Some(AlterSequenceActionFact::SetSchema(
                         Self::resolve_identifier_token(token.text()),
-                    ))
+                    ));
                 }
-                ast::AlterSequenceAction::SetLogged(_) => {
-                    options.push(OptionFact::Logged(true));
-                    None
+                ast::AlterSequenceAction::AlterSequenceCmdList(cmds) => {
+                    for cmd in cmds.alter_sequence_cmds() {
+                        match cmd {
+                            ast::AlterSequenceCmd::OwnerTo(owner) => {
+                                let singular = AlterSequenceActionFact::OwnerTo(
+                                    Self::extract_role(&owner.role_ref()?),
+                                );
+                                // PostgreSQL parses ownership, rename, and schema changes as
+                                // their own statement kinds, so a statement carrying two of
+                                // them is not a form it accepts.
+                                if action.replace(singular).is_some() {
+                                    return None;
+                                }
+                            }
+                            ast::AlterSequenceCmd::SetLogged(_) => {
+                                options.push(OptionFact::Logged(true));
+                            }
+                            ast::AlterSequenceCmd::SetUnlogged(_) => {
+                                options.push(OptionFact::Logged(false));
+                            }
+                        }
+                    }
                 }
-                ast::AlterSequenceAction::SetUnlogged(_) => {
-                    options.push(OptionFact::Logged(false));
-                    None
+                ast::AlterSequenceAction::AlterSequenceOptions(seq_opts) => {
+                    has_sequence_options = true;
+                    for option in seq_opts.sequence_options() {
+                        let option = match option {
+                            ast::SequenceOption::OptionAsType(o) => {
+                                OptionFact::As(o.ty()?.syntax().text().to_string())
+                            }
+                            ast::SequenceOption::OptionCache(o) => {
+                                OptionFact::Cache(integer(o.expr()?)?)
+                            }
+                            ast::SequenceOption::OptionCycle(_) => OptionFact::Cycle(true),
+                            ast::SequenceOption::OptionNoCycle(_) => OptionFact::Cycle(false),
+                            ast::SequenceOption::OptionIncrement(o) => {
+                                OptionFact::Increment(integer(o.expr()?)?)
+                            }
+                            ast::SequenceOption::OptionMaxValue(o) => {
+                                OptionFact::MaxValue(Some(integer(o.expr()?)?))
+                            }
+                            ast::SequenceOption::OptionNoMaxValue(_) => OptionFact::MaxValue(None),
+                            ast::SequenceOption::OptionMinValue(o) => {
+                                OptionFact::MinValue(Some(integer(o.expr()?)?))
+                            }
+                            ast::SequenceOption::OptionNoMinValue(_) => OptionFact::MinValue(None),
+                            ast::SequenceOption::OptionStart(o) => {
+                                OptionFact::Start(integer(o.expr()?)?)
+                            }
+                            ast::SequenceOption::OptionRestart(o) => {
+                                OptionFact::Restart(match o.expr() {
+                                    Some(expr) => Some(integer(expr)?),
+                                    None => None,
+                                })
+                            }
+                            ast::SequenceOption::OptionLogged(_) => OptionFact::Logged(true),
+                            ast::SequenceOption::OptionUnlogged(_) => OptionFact::Logged(false),
+                            ast::SequenceOption::OptionOwnedBy(o) => match o.owned_by_target() {
+                                Some(ast::OwnedByTarget::OwnedByNone(_)) => {
+                                    OptionFact::OwnedBy(None)
+                                }
+                                Some(_) => OptionFact::OwnedBy(Some(Self::extract_owned_by(&o)?)),
+                                None => return None,
+                            },
+                            ast::SequenceOption::OptionSequenceName(o) => OptionFact::SequenceName(
+                                Self::path_to_qualified_name(&o.sequence()?.path()?)?
+                                    .name
+                                    .resolve(),
+                            ),
+                        };
+                        options.push(option);
+                    }
                 }
-                ast::AlterSequenceAction::SequenceOption(option) => {
-                    let option = match option {
-                        ast::SequenceOption::OptionAsType(o) => {
-                            OptionFact::As(o.ty()?.syntax().text().to_string())
-                        }
-                        ast::SequenceOption::OptionCache(o) => {
-                            OptionFact::Cache(integer(o.expr()?)?)
-                        }
-                        ast::SequenceOption::OptionCycle(_) => OptionFact::Cycle(true),
-                        ast::SequenceOption::OptionNoCycle(_) => OptionFact::Cycle(false),
-                        ast::SequenceOption::OptionIncrement(o) => {
-                            OptionFact::Increment(integer(o.expr()?)?)
-                        }
-                        ast::SequenceOption::OptionMaxValue(o) => {
-                            OptionFact::MaxValue(Some(integer(o.expr()?)?))
-                        }
-                        ast::SequenceOption::OptionNoMaxValue(_) => OptionFact::MaxValue(None),
-                        ast::SequenceOption::OptionMinValue(o) => {
-                            OptionFact::MinValue(Some(integer(o.expr()?)?))
-                        }
-                        ast::SequenceOption::OptionNoMinValue(_) => OptionFact::MinValue(None),
-                        ast::SequenceOption::OptionStart(o) => {
-                            OptionFact::Start(integer(o.expr()?)?)
-                        }
-                        ast::SequenceOption::OptionRestart(o) => {
-                            OptionFact::Restart(match o.expr() {
-                                Some(expr) => Some(integer(expr)?),
-                                None => None,
-                            })
-                        }
-                        ast::SequenceOption::OptionLogged(_) => OptionFact::Logged(true),
-                        ast::SequenceOption::OptionUnlogged(_) => OptionFact::Logged(false),
-                        ast::SequenceOption::OptionOwnedBy(o) => match o.owned_by_target() {
-                            Some(ast::OwnedByTarget::OwnedByNone(_)) => OptionFact::OwnedBy(None),
-                            Some(_) => OptionFact::OwnedBy(Some(Self::extract_owned_by(&o)?)),
-                            None => return None,
-                        },
-                        ast::SequenceOption::OptionSequenceName(o) => OptionFact::SequenceName(
-                            Self::path_to_qualified_name(&o.sequence()?.path()?)?
-                                .name
-                                .resolve(),
-                        ),
-                    };
-                    options.push(option);
-                    None
-                }
-            };
-            if let Some(singular) = singular {
-                // PostgreSQL parses ownership, rename, and schema changes as
-                // their own statement kinds, so a statement carrying two of
-                // them is not a form it accepts.
-                if action.is_some() {
-                    return None;
-                }
-                action = Some(singular);
             }
         }
 
-        // PostgreSQL gives `OWNER TO`, `RENAME TO`, and `SET SCHEMA` their own
-        // statement kinds, each of which ends at its own name; a parameter
-        // option in the same statement is a syntax error rather than an
-        // ordering choice.
-        if action.is_some() && !options.is_empty() {
+        // PostgreSQL allows `OWNER TO` alongside `SET LOGGED`/`SET UNLOGGED`
+        // via comma-separated table commands, but rejects mixing `OWNER TO`,
+        // `RENAME TO`, or `SET SCHEMA` with sequence parameter options.
+        if action.is_some() && has_sequence_options {
             return None;
         }
 

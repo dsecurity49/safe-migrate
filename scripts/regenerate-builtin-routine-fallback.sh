@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Regenerate src/_internal/model/builtin_routine.rs from a live PostgreSQL server.
+# Verify the pg_catalog routine snapshot query against a live PostgreSQL server.
 #
 # Usage: DATABASE_URL=postgres://... scripts/regenerate-builtin-routine-fallback.sh
 set -euo pipefail
@@ -11,11 +11,10 @@ if [[ -z "${DATABASE_URL:-}" ]]; then
   exit 1
 fi
 
-psql "$DATABASE_URL" -X -A -t -c "
-  SELECT DISTINCT p.proname
+routine_count="$(psql "$DATABASE_URL" -X -A -t -c "
+  SELECT COUNT(DISTINCT p.proname)
   FROM pg_catalog.pg_proc p
   JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
-  WHERE n.nspname = 'pg_catalog'
-  ORDER BY 1;" >/dev/null
+  WHERE n.nspname = 'pg_catalog';")"
 
-echo "Verified pg_catalog routine snapshot query against $DATABASE_URL"
+echo "Verified pg_catalog routine snapshot query (${routine_count} distinct routines)"

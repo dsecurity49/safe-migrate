@@ -61,14 +61,42 @@ impl AstVisitor {
 
                 if matches!(
                     setting_name.as_str(),
+                    "standard_conforming_strings" | "escape_string_warning" | "io_workers"
+                ) {
+                    let value = match sc.config_assignment() {
+                        Some(ast::ConfigAssignment::ToConfigValue(assignment))
+                            if assignment.default_token().is_none() =>
+                        {
+                            assignment.config_values().next().and_then(|v| match v {
+                                ast::ConfigValue::ConfigValueName(name) => name
+                                    .syntax()
+                                    .first_token()
+                                    .map(|token| Self::resolve_identifier_token(token.text())),
+                                ast::ConfigValue::Literal(literal) => {
+                                    Self::resolve_string_literal(&literal)
+                                        .or_else(|| Some(literal.syntax().text().to_string()))
+                                }
+                                ast::ConfigValue::PrefixExpr(expr) => {
+                                    Some(expr.syntax().text().to_string())
+                                }
+                            })
+                        }
+                        _ => None,
+                    };
+                    return Some(StatementFact::ValidateGuc {
+                        name: setting_name,
+                        value,
+                    });
+                }
+
+                if matches!(
+                    setting_name.as_str(),
                     "application_name"
                         | "work_mem"
                         | "maintenance_work_mem"
                         | "synchronous_commit"
-                        | "idle_in_transaction_session_timeout"
                         | "client_min_messages"
                         | "extra_float_digits"
-                        | "standard_conforming_strings"
                 ) {
                     return Some(StatementFact::SchemaNeutralNoop);
                 }
@@ -76,6 +104,8 @@ impl AstVisitor {
                 let timeout_setting = match setting_name.as_str() {
                     "lock_timeout" => TimeoutSetting::Lock,
                     "statement_timeout" => TimeoutSetting::Statement,
+                    "idle_in_transaction_session_timeout" => TimeoutSetting::IdleInTransaction,
+                    "transaction_timeout" => TimeoutSetting::Transaction,
                     "check_function_bodies" => TimeoutSetting::CheckFunctionBodies,
                     "timezone" | "time zone" => TimeoutSetting::TimeZone,
                     _ => return None,
@@ -330,6 +360,28 @@ impl AstVisitor {
                     local,
                 })
             }
+            "idle_in_transaction_session_timeout" => {
+                let value = match crate::_internal::analysis::settings::parse_timeout_ms(&val_str) {
+                    Ok(ms) => TimeoutSettingValue::Milliseconds(ms),
+                    Err(err) => TimeoutSettingValue::Invalid(err),
+                };
+                Some(StatementFact::SetTimeout {
+                    setting: TimeoutSetting::IdleInTransaction,
+                    value,
+                    local,
+                })
+            }
+            "transaction_timeout" => {
+                let value = match crate::_internal::analysis::settings::parse_timeout_ms(&val_str) {
+                    Ok(ms) => TimeoutSettingValue::Milliseconds(ms),
+                    Err(err) => TimeoutSettingValue::Invalid(err),
+                };
+                Some(StatementFact::SetTimeout {
+                    setting: TimeoutSetting::Transaction,
+                    value,
+                    local,
+                })
+            }
             "check_function_bodies" => {
                 let value = match crate::_internal::analysis::settings::parse_guc_boolean(&val_str)
                 {
@@ -373,6 +425,10 @@ impl AstVisitor {
                     "search_path" => ResetSettingTarget::SearchPath,
                     "lock_timeout" => ResetSettingTarget::LockTimeout,
                     "statement_timeout" => ResetSettingTarget::StatementTimeout,
+                    "idle_in_transaction_session_timeout" => {
+                        ResetSettingTarget::IdleInTransactionSessionTimeout
+                    }
+                    "transaction_timeout" => ResetSettingTarget::TransactionTimeout,
                     "check_function_bodies" => ResetSettingTarget::CheckFunctionBodies,
                     "timezone" | "time zone" => ResetSettingTarget::TimeZone,
                     "role" => {
@@ -400,6 +456,13 @@ impl AstVisitor {
             ResetTarget::ResetTimeZone(_) => ResetSettingTarget::TimeZone,
             ResetTarget::ResetTransactionIsolation(_) => {
                 return Some(StatementFact::SchemaNeutralNoop);
+            }
+            ResetTarget::SessionAuthorization(_) => {
+                return Some(StatementFact::SetRole {
+                    role: None,
+                    local: false,
+                    is_session_auth: true,
+                });
             }
         };
         Some(StatementFact::ResetSettings { target })

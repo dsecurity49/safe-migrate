@@ -162,6 +162,12 @@ impl AnalysisState {
                 fact.name, dep_transforms[0].0
             ));
         }
+        if !dep_functions.is_empty() {
+            let res = self.drop_routine_ids(&dep_functions, true);
+            if !matches!(res, MutationResult::Applied | MutationResult::NoOp) {
+                return res;
+            }
+        }
         if !dep_transforms.is_empty() {
             self.snapshot_transforms();
             for key in dep_transforms {
@@ -186,9 +192,8 @@ impl AnalysisState {
                 fact.language
             ));
         }
-        if (self.database_default_tablespace.is_some()
-            || (self.baseline_is_available()
-                && self.baseline_has_coverage(crate::_internal::db::cache::CatalogFamily::Types)))
+        if self.baseline_is_available()
+            && self.baseline_has_coverage(crate::_internal::db::cache::CatalogFamily::Types)
             && !self.declared_type_resolves(&fact.type_name)
         {
             return MutationResult::conflict(format!("type \"{}\" does not exist", fact.type_name));

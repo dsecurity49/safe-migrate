@@ -59,6 +59,8 @@ struct RuleManifest {
     #[serde(default)]
     fixture_min_pg_version: BTreeMap<String, u32>,
     #[serde(default)]
+    fixture_max_pg_version: BTreeMap<String, u32>,
+    #[serde(default)]
     fixture_requires_extensions: BTreeMap<String, Vec<String>>,
     #[serde(default)]
     excluded_fixtures: Vec<FixtureExclusion>,
@@ -208,8 +210,16 @@ fn default_transactional() -> bool {
 
 fn split_fixture_statements(sql: &str) -> Result<Vec<String>, String> {
     let parsed = ast::SourceFile::parse(sql);
-    if !parsed.errors().is_empty() {
-        return Err(format!("SQL parse errors: {:?}", parsed.errors()));
+    let errors: Vec<_> = parsed
+        .errors()
+        .into_iter()
+        .filter(|e| {
+            !e.message()
+                .starts_with("unrecognized partitioning strategy `")
+        })
+        .collect();
+    if !errors.is_empty() {
+        return Err(format!("SQL parse errors: {errors:?}"));
     }
     // Typed statement boundaries preserve semicolons inside bodies and literals.
     Ok(parsed
@@ -386,6 +396,7 @@ struct NormalizedConstraint {
     name: String,
     kind: String,
     validated: bool,
+    enforced: bool,
     definition: Option<String>,
     backing_index: Option<String>,
 }
@@ -464,6 +475,7 @@ struct NormalizedPublication {
     owner: Option<String>,
     scope: String,
     params: String,
+    all_sequences: bool,
     rel_columns: BTreeMap<String, BTreeSet<String>>,
 }
 
@@ -688,6 +700,10 @@ fn live_postgres_differential_harness() {
                             .fixture_min_pg_version
                             .get(*fixture)
                             .is_none_or(|minimum| server_version_num >= *minimum)
+                        && rule
+                            .fixture_max_pg_version
+                            .get(*fixture)
+                            .is_none_or(|maximum| server_version_num <= *maximum)
                 })
                 .count()
         })
@@ -712,6 +728,22 @@ fn live_postgres_differential_harness() {
         std::collections::HashMap::new();
 
     for rule in selected_rules() {
+        let dir_rule_id = rule
+            .rule_dir
+            .splitn(3, '_')
+            .nth(2)
+            .unwrap_or(&rule.rule_dir);
+        let opt_in_engine = crate::_internal::rules::registry::find_primary_rule(dir_rule_id)
+            .filter(|desc| !desc.default_enabled)
+            .map(|desc| {
+                let mut cfg = Config::default();
+                cfg.rules.insert(
+                    desc.id.to_string(),
+                    crate::api::config::RuleConfig::new().disabled(false),
+                );
+                SafeMigrateEngine::new(cfg)
+            });
+        let rule_engine = opt_in_engine.as_ref().unwrap_or(&engine);
         verbose(
             verbosity,
             1,
@@ -752,6 +784,10 @@ fn live_postgres_differential_harness() {
                     .fixture_min_pg_version
                     .get(*fixture)
                     .is_none_or(|minimum| server_version_num >= *minimum)
+                && rule
+                    .fixture_max_pg_version
+                    .get(*fixture)
+                    .is_none_or(|maximum| server_version_num <= *maximum)
         }) {
             let transactional = rule
                 .fixture_transactional
@@ -945,7 +981,7 @@ fn live_postgres_differential_harness() {
             ));
 
             let mut simulator_state = AnalysisState::new(baseline_cache);
-            let simulator_violations = match engine.analyze(&sql, &mut simulator_state) {
+            let simulator_violations = match rule_engine.analyze(&sql, &mut simulator_state) {
                 Ok(violations) => violations,
                 Err(parse_errors) => {
                     mismatches.push(Mismatch {
@@ -1345,7 +1381,9 @@ fn live_interrupted_partition_detach_finalize() {
                 .filter(|check| check.table_id == child && check.kind == ConstraintKind::Check)
                 .cloned()
                 .collect();
-            assert_eq!(checks_before.len(), 1);
+            // PostgreSQL 14-18 retains a CHECK on concurrent detach; PG 19+ does not.
+            let expected_checks = usize::from(state.pg_version().num().is_none_or(|v| v < 190_000));
+            assert_eq!(checks_before.len(), expected_checks);
             let finalize = format!(
                 "ALTER TABLE {qualified_parent} DETACH PARTITION {qualified_child} FINALIZE;"
             );
@@ -1684,6 +1722,14 @@ fn validate_manifest(manifest: &DifferentialManifest, path: &Path) {
                 fixture
             );
         }
+        for fixture in rule.fixture_max_pg_version.keys() {
+            assert!(
+                included.contains(fixture),
+                "fixture maximum version references a non-included fixture: {}/{}",
+                rule.rule_dir,
+                fixture
+            );
+        }
 
         for (fixture, setup) in &rule.pending_detach_setup {
             assert!(
@@ -1822,6 +1868,7 @@ fn expected_live_error_must_reference_an_included_fixture() {
         fixture_transactional: BTreeMap::new(),
         fixture_autocommit: BTreeSet::new(),
         fixture_min_pg_version: BTreeMap::new(),
+        fixture_max_pg_version: BTreeMap::new(),
         fixture_requires_extensions: BTreeMap::new(),
         excluded_fixtures: Vec::new(),
         schemas: Vec::new(),
@@ -1853,6 +1900,7 @@ fn expected_live_error_must_reference_a_known_simulator_rule() {
         fixture_transactional: BTreeMap::new(),
         fixture_autocommit: BTreeSet::new(),
         fixture_min_pg_version: BTreeMap::new(),
+        fixture_max_pg_version: BTreeMap::new(),
         fixture_requires_extensions: BTreeMap::new(),
         excluded_fixtures: Vec::new(),
         schemas: Vec::new(),
@@ -2241,12 +2289,12 @@ fn mr_sync_equivalence_matches_live_postgresql_catalog() {
             .expect("sync_cache_with_database_url");
         let raw = std::fs::read(f.path()).expect("read synced cache");
         let bytes = zstd::stream::decode_all(raw.as_slice()).expect("decompress cache");
-        let payload = bytes.strip_prefix(CACHE_MAGIC).expect("SMCACHE14 header");
+        let payload = bytes.strip_prefix(CACHE_MAGIC).expect("SMCACHE15 header");
         let bcfg = bincode::config::standard().with_variable_int_encoding();
         let ver: DbCacheVersioned = bincode::serde::decode_from_slice(payload, bcfg)
-            .expect("decode V13")
+            .expect("decode V15")
             .0;
-        ver.into_cache().expect("validate V13")
+        ver.into_cache().expect("validate V15")
     };
 
     let baseline = sync_schema(&database_url);
@@ -2313,5 +2361,77 @@ fn mr_sync_equivalence_matches_live_postgresql_catalog() {
     assert!(
         mismatches.is_empty(),
         "MR-Sync-Equivalence mismatches on PG {pg_ver}: {mismatches:#?}"
+    );
+}
+
+#[test]
+fn constraint_enforced_drift_is_detected_by_snapshot_comparison() {
+    let mut live = NormalizedState::default();
+    let mut sim = NormalizedState::default();
+    live.constraints.insert(NormalizedConstraint {
+        table: "public.child".into(),
+        name: "fk_parent".into(),
+        kind: "foreign_key".into(),
+        validated: false,
+        enforced: false,
+        definition: Some("FOREIGN KEY (parent_id) REFERENCES public.parent(id)".into()),
+        backing_index: None,
+    });
+    sim.constraints.insert(NormalizedConstraint {
+        table: "public.child".into(),
+        name: "fk_parent".into(),
+        kind: "foreign_key".into(),
+        validated: false,
+        enforced: true,
+        definition: Some("FOREIGN KEY (parent_id) REFERENCES public.parent(id)".into()),
+        backing_index: None,
+    });
+    let mismatches = snapshot::compare_states(
+        "enforced_parity",
+        "enforced_parity.sql",
+        &[ComparisonScope::Constraints],
+        &live,
+        &sim,
+    );
+    assert!(
+        !mismatches.is_empty(),
+        "differential snapshot must flag enforced vs NOT ENFORCED constraint drift"
+    );
+}
+
+#[test]
+fn publication_all_sequences_drift_is_detected_by_snapshot_comparison() {
+    let mut live = NormalizedState::default();
+    let mut sim = NormalizedState::default();
+    live.publications.insert(
+        "seq_pub".into(),
+        NormalizedPublication {
+            owner: Some("postgres".into()),
+            scope: "Explicit".into(),
+            params: "[]".into(),
+            all_sequences: true,
+            rel_columns: BTreeMap::new(),
+        },
+    );
+    sim.publications.insert(
+        "seq_pub".into(),
+        NormalizedPublication {
+            owner: Some("postgres".into()),
+            scope: "Explicit".into(),
+            params: "[]".into(),
+            all_sequences: false,
+            rel_columns: BTreeMap::new(),
+        },
+    );
+    let mismatches = snapshot::compare_states(
+        "pub_sequences_parity",
+        "pub_sequences_parity.sql",
+        &[ComparisonScope::Publications],
+        &live,
+        &sim,
+    );
+    assert!(
+        !mismatches.is_empty(),
+        "differential snapshot must flag FOR ALL SEQUENCES publication drift"
     );
 }

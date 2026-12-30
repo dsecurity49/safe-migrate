@@ -218,9 +218,13 @@ impl AstVisitor {
     /// Extracts a `DROP TYPE` statement.
     pub(super) fn extract_drop_type(node: &DropType) -> Option<StatementFact> {
         let names: Vec<QualifiedName> = node
-            .type_name_refs()
-            .filter_map(|p| p.path_ref())
-            .filter_map(|p| Self::path_ref_to_qualified_name(&p))
+            .types()
+            .filter_map(|ty| match ty {
+                ast::Type::PathType(pt) => pt
+                    .path_ref()
+                    .and_then(|p| Self::path_ref_to_qualified_name(&p)),
+                _ => None,
+            })
             .collect();
 
         Some(StatementFact::DropType {
@@ -233,9 +237,13 @@ impl AstVisitor {
     /// Extracts a `DROP DOMAIN` statement.
     pub(super) fn extract_drop_domain(node: &DropDomain) -> Option<StatementFact> {
         let names: Vec<QualifiedName> = node
-            .domain_refs()
-            .filter_map(|p| p.path_ref())
-            .filter_map(|p| Self::path_ref_to_qualified_name(&p))
+            .types()
+            .filter_map(|ty| match ty {
+                ast::Type::PathType(pt) => pt
+                    .path_ref()
+                    .and_then(|p| Self::path_ref_to_qualified_name(&p)),
+                _ => None,
+            })
             .collect();
 
         Some(StatementFact::DropDomain {

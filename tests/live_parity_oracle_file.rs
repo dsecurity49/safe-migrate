@@ -358,6 +358,13 @@ fn partition_bounds_parity_oracle_impl(force_live: bool) {
             "live parity test requires the disposable database 'safe_migrate'"
         );
         let mut client = config.connect(postgres::NoTls).unwrap();
+        let server_version_num: u32 = client
+            .query_one("SHOW server_version_num", &[])
+            .expect("query server_version_num")
+            .get::<_, String>(0)
+            .parse()
+            .expect("numeric server_version_num");
+        let retains_detach_check = server_version_num < 190_000;
         let mut fresh_entries: BTreeMap<String, String> = BTreeMap::new();
 
         for (columns, keys, strategy, bound) in verified {
@@ -386,20 +393,30 @@ fn partition_bounds_parity_oracle_impl(force_live: bool) {
                 panic!("PG rejected verified bound {bound} for ({columns}): {e}");
             }
             let row = client
-                .query_one(
+                .query_opt(
                     "SELECT pg_get_constraintdef(oid) \
                      FROM pg_constraint \
                      WHERE conrelid = 'oracle_child'::regclass AND contype = 'c'",
                     &[],
                 )
-                .expect("expected a retained CHECK after DETACH CONCURRENTLY");
-            let def: String = row.get(0);
-            let check_expr = def
-                .strip_prefix("CHECK ")
-                .expect("pg_get_constraintdef must start with CHECK")
-                .to_string();
-            let key = cache_key(columns, keys, strategy, bound);
-            fresh_entries.insert(key, check_expr);
+                .expect("query retained CHECK after DETACH CONCURRENTLY");
+            if retains_detach_check {
+                let def: String = row
+                    .expect("expected a retained CHECK after DETACH CONCURRENTLY")
+                    .get(0);
+                let check_expr = def
+                    .strip_prefix("CHECK ")
+                    .expect("pg_get_constraintdef must start with CHECK")
+                    .to_string();
+                let key = cache_key(columns, keys, strategy, bound);
+                fresh_entries.insert(key, check_expr);
+            } else {
+                assert!(
+                    row.is_none(),
+                    "PG 19+ DETACH CONCURRENTLY should not add a retained CHECK, got {:?}",
+                    row.map(|r| r.get::<_, String>(0))
+                );
+            }
         }
 
         // taint_only: assert PG accepts the DDL (valid type+bound) even though
@@ -474,6 +491,10 @@ fn partition_bounds_parity_oracle_impl(force_live: bool) {
                      (SQLSTATE 55000) but succeeded — PG behaviour has changed; review policy"
                 ),
             }
+        }
+
+        if !retains_detach_check {
+            return;
         }
 
         // Write the fresh cache atomically (rebuild from scratch every live run

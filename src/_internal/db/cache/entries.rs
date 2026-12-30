@@ -329,6 +329,8 @@ pub(crate) struct ForeignDataWrapperCache {
     pub owner: Option<String>,
     pub handler: Option<ObjectId>,
     pub validator: Option<ObjectId>,
+    #[serde(default)]
+    pub connection_handler: Option<ObjectId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

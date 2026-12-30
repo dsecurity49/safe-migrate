@@ -82,7 +82,7 @@ enum RetainedCheckSynthesis {
 
 /// Split `input` on `separator` at the top nesting level of `()`, `[]`, `{}`
 /// and single-quoted SQL string literals (with doubled-quote handling).
-fn split_top_level(input: &str, separator: char) -> Vec<&str> {
+pub(crate) fn split_top_level(input: &str, separator: char) -> Vec<&str> {
     let mut parts = Vec::new();
     let mut start = 0usize;
     let mut depth: i32 = 0;
@@ -114,6 +114,29 @@ fn split_top_level(input: &str, separator: char) -> Vec<&str> {
     parts
 }
 
+/// Splits a SQL literal at the first `::` cast operator outside single quotes.
+fn split_sql_cast(raw: &str) -> (&str, Option<&str>) {
+    let bytes = raw.as_bytes();
+    let mut in_quote = false;
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\'' {
+            if in_quote && i + 1 < bytes.len() && bytes[i + 1] == b'\'' {
+                i += 2;
+                continue;
+            }
+            in_quote = !in_quote;
+            i += 1;
+            continue;
+        }
+        if !in_quote && bytes[i] == b':' && i + 1 < bytes.len() && bytes[i + 1] == b':' {
+            return (&raw[..i], Some(&raw[i + 2..]));
+        }
+        i += 1;
+    }
+    (raw, None)
+}
+
 /// Return the SQL string value of a bound/constraint literal token, unwrapping
 /// a leading `'...'` (doubled quotes) and any `::type` suffix. Bare tokens
 /// (numbers, booleans, identifiers) pass through unchanged.
@@ -122,7 +145,7 @@ fn decode_sql_literal(raw: &str) -> Option<String> {
     if raw.is_empty() {
         return None;
     }
-    let raw = raw.split("::").next().unwrap_or(raw).trim();
+    let raw = split_sql_cast(raw).0.trim();
     if let Some(inner) = raw.strip_prefix('\'') {
         let mut value = String::new();
         let mut chars = inner.char_indices().peekable();
@@ -151,14 +174,13 @@ fn decode_sql_literal(raw: &str) -> Option<String> {
 /// elements carry homogeneous `::type` casts that cast is used; otherwise the
 /// key column type applies. Mixed casts conservatively fail (`None`).
 fn array_element_type(elements: &[&str], fallback: &str) -> Option<String> {
-    let first_cast = elements
-        .first()?
-        .split("::")
-        .nth(1)
-        .map(str::trim)
-        .map(str::to_owned);
+    let first_cast = split_sql_cast(elements.first()?)
+        .1
+        .map(|s| split_sql_cast(s).0.trim().to_owned());
     for element in elements.iter().skip(1) {
-        let cast = element.split("::").nth(1).map(str::trim).map(str::to_owned);
+        let cast = split_sql_cast(element)
+            .1
+            .map(|s| split_sql_cast(s).0.trim().to_owned());
         if cast != first_cast {
             return None;
         }
@@ -645,13 +667,312 @@ fn classify_partition_key_numeric(ty: &str) -> Option<bool> {
 
 #[cfg(test)]
 fn compare_bound_datum(a: &BoundDatum, b: &BoundDatum) -> Option<std::cmp::Ordering> {
-    compare_bound_datum_typed(a, b, None)
+    compare_bound_datum_typed(a, b, None, false)
+}
+
+fn parse_uuid_bound(raw: &str) -> Option<u128> {
+    let trimmed = raw.trim();
+    let trimmed = match (trimmed.starts_with('{'), trimmed.ends_with('}')) {
+        (true, true) => &trimmed[1..trimmed.len() - 1],
+        (false, false) => trimmed,
+        _ => return None,
+    };
+    let mut hex = String::with_capacity(32);
+    for ch in trimmed.chars() {
+        if ch == '-' {
+            continue;
+        }
+        if !ch.is_ascii_hexdigit() {
+            return None;
+        }
+        hex.push(ch);
+    }
+    if hex.len() != 32 {
+        return None;
+    }
+    u128::from_str_radix(&hex, 16).ok()
+}
+
+fn parse_inet_bound(raw: &str) -> Option<(u8, u128, u8, u128)> {
+    let trimmed = raw.trim();
+    let (addr_str, prefix_opt) = match trimmed.split_once('/') {
+        Some((a, p)) => (a.trim(), Some(p.trim().parse::<u8>().ok()?)),
+        None => (trimmed, None),
+    };
+    let ip: std::net::IpAddr = addr_str.parse().ok()?;
+    match ip {
+        std::net::IpAddr::V4(v4) => {
+            let bits = u32::from(v4);
+            let prefix = prefix_opt.unwrap_or(32);
+            if prefix > 32 {
+                return None;
+            }
+            let mask = if prefix == 0 {
+                0
+            } else {
+                u32::MAX << (32 - prefix)
+            };
+            Some((0, u128::from(bits & mask), prefix, u128::from(bits)))
+        }
+        std::net::IpAddr::V6(v6) => {
+            let bits = u128::from(v6);
+            let prefix = prefix_opt.unwrap_or(128);
+            if prefix > 128 {
+                return None;
+            }
+            let mask = if prefix == 0 {
+                0
+            } else {
+                u128::MAX << (128 - prefix)
+            };
+            Some((1, bits & mask, prefix, bits))
+        }
+    }
+}
+
+fn days_from_civil(year: i64, month: u8, day: u8) -> Option<i64> {
+    // PostgreSQL's date range is 4713 BC .. 5874897 AD; bounding year also prevents i64 overflow.
+    if !(-4713..=5_874_897).contains(&year)
+        || !(1..=12).contains(&month)
+        || !(1..=31).contains(&day)
+    {
+        return None;
+    }
+    let is_leap = (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0);
+    let max_day = match month {
+        2 => {
+            if is_leap {
+                29
+            } else {
+                28
+            }
+        }
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    };
+    if day > max_day {
+        return None;
+    }
+    let y = year - if month <= 2 { 1 } else { 0 };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = (y - era * 400) as u64;
+    let m = month as u64;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + (day as u64) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    Some(era * 146_097 + doe as i64 - 719_468)
+}
+
+fn parse_iso_date_bound(raw: &str) -> Option<i64> {
+    let trimmed = raw.trim();
+    let mut parts = trimmed.split('-');
+    let year: i64 = parts.next()?.parse().ok()?;
+    let month: u8 = parts.next()?.parse().ok()?;
+    let day: u8 = parts.next()?.parse().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    days_from_civil(year, month, day)
+}
+
+fn parse_time_micros(raw: &str) -> Option<i64> {
+    let trimmed = raw.trim();
+    let (hms, frac) = match trimmed.split_once('.') {
+        Some((l, r)) => (l, Some(r)),
+        None => (trimmed, None),
+    };
+    let mut parts = hms.split(':');
+    let h: i64 = parts.next()?.parse().ok()?;
+    let m: i64 = parts.next()?.parse().ok()?;
+    let s: i64 = match parts.next() {
+        Some(sec) => sec.parse().ok()?,
+        None => 0,
+    };
+    if parts.next().is_some()
+        || !(0..=24).contains(&h)
+        || !(0..=59).contains(&m)
+        || !(0..=59).contains(&s)
+    {
+        return None;
+    }
+    if h == 24 && (m != 0 || s != 0) {
+        return None;
+    }
+    let micros: i64 = match frac {
+        None => 0,
+        Some(f) if !f.is_empty() && f.bytes().all(|b| b.is_ascii_digit()) => {
+            let bytes = f.as_bytes();
+            let mut val: i64 = 0;
+            for i in 0..6 {
+                val = val * 10 + i64::from(bytes.get(i).map_or(0, |b| b - b'0'));
+            }
+            // PostgreSQL rounds fractional seconds beyond microseconds half-up.
+            if bytes.get(6).is_some_and(|&b| b >= b'5') {
+                val += 1;
+            }
+            val
+        }
+        Some(_) => return None,
+    };
+    let total = ((h * 3600 + m * 60 + s) * 1_000_000) + micros;
+    if total > 24 * 3600 * 1_000_000 {
+        return None;
+    }
+    Some(total)
+}
+
+/// Splits a leading `YYYY-MM-DD` date prefix when followed directly by a timezone
+/// suffix such as `+00`, `-05:00`, `Z`, or `UTC` (accepted by PostgreSQL `timestamptz_in`).
+fn split_date_and_attached_tz(trimmed: &str) -> Option<(&str, &str)> {
+    let bytes = trimmed.as_bytes();
+    let mut i = 0usize;
+    let year_start = i;
+    while i < bytes.len() && bytes[i].is_ascii_digit() {
+        i += 1;
+    }
+    if i == year_start || i >= bytes.len() || bytes[i] != b'-' {
+        return None;
+    }
+    i += 1;
+    let month_start = i;
+    while i < bytes.len() && bytes[i].is_ascii_digit() {
+        i += 1;
+    }
+    if i == month_start || i >= bytes.len() || bytes[i] != b'-' {
+        return None;
+    }
+    i += 1;
+    let day_start = i;
+    while i < bytes.len() && bytes[i].is_ascii_digit() {
+        i += 1;
+    }
+    if i == day_start || i >= bytes.len() {
+        return None;
+    }
+    let rest = trimmed[i..].trim();
+    if rest.starts_with(['+', '-', 'Z', 'z']) || rest.eq_ignore_ascii_case("utc") {
+        Some((&trimmed[..i], rest))
+    } else {
+        None
+    }
+}
+
+/// Parses an ISO timestamp literal into `(micros_since_epoch, has_explicit_tz)`.
+fn parse_iso_timestamp_bound(raw: &str) -> Option<(i128, bool)> {
+    let trimmed = raw.trim();
+    let sep = trimmed.find(['T', 't', ' ']);
+    let (date_str, rest) = match sep {
+        Some(idx) => (&trimmed[..idx], trimmed[idx + 1..].trim()),
+        None => split_date_and_attached_tz(trimmed).unwrap_or((trimmed, "")),
+    };
+    let days = parse_iso_date_bound(date_str)?;
+    if rest.is_empty() {
+        return Some((i128::from(days) * 86_400_000_000, false));
+    }
+    let (time_str, tz_offset_secs, has_tz) = if let Some(t) = rest.strip_suffix(['Z', 'z']) {
+        (t, 0i64, true)
+    } else if rest.len() >= 3 && rest.as_bytes()[rest.len() - 3..].eq_ignore_ascii_case(b"utc") {
+        (rest[..rest.len() - 3].trim_end(), 0i64, true)
+    } else if let Some(pos) = rest.rfind(['+', '-']) {
+        let sign = if rest.as_bytes()[pos] == b'+' {
+            1i64
+        } else {
+            -1i64
+        };
+        let tz_part = &rest[pos + 1..];
+        let (tz_h, tz_m, tz_s): (i64, i64, i64) =
+            if tz_part.len() == 4 && tz_part.bytes().all(|b| b.is_ascii_digit()) {
+                (tz_part[..2].parse().ok()?, tz_part[2..].parse().ok()?, 0)
+            } else {
+                let mut tz_chunks = tz_part.split(':');
+                let h = tz_chunks.next()?.parse().ok()?;
+                let m = match tz_chunks.next() {
+                    Some(m) => m.parse().ok()?,
+                    None => 0,
+                };
+                let s = match tz_chunks.next() {
+                    Some(s) => s.parse().ok()?,
+                    None => 0,
+                };
+                if tz_chunks.next().is_some() {
+                    return None;
+                }
+                (h, m, s)
+            };
+        if !(0..=15).contains(&tz_h) || !(0..=59).contains(&tz_m) || !(0..=59).contains(&tz_s) {
+            return None;
+        }
+        (&rest[..pos], sign * (tz_h * 3600 + tz_m * 60 + tz_s), true)
+    } else {
+        (rest, 0i64, false)
+    };
+    let time_us = if has_tz && time_str.trim().is_empty() {
+        0
+    } else {
+        parse_time_micros(time_str)?
+    };
+    let total_us = i128::from(days) * 86_400_000_000 + i128::from(time_us)
+        - i128::from(tz_offset_secs) * 1_000_000;
+    Some((total_us, has_tz))
+}
+
+/// PostgreSQL bounds timezone displacements strictly below 16 hours (`MAX_TZDISP_HOUR = 15`),
+/// so mixed tz/no-tz `timestamptz` literals separated by more than 16 hours have a timezone-invariant order.
+const MAX_PG_TZ_DISPLACEMENT_US: u128 = 16 * 3600 * 1_000_000;
+
+fn compare_non_numeric_bound_values(
+    key_type: Option<&str>,
+    sa: &str,
+    sb: &str,
+    timezone_is_utc: bool,
+) -> Option<std::cmp::Ordering> {
+    let norm = key_type
+        .map(|raw| {
+            let lower = raw.trim().to_ascii_lowercase();
+            let stripped = lower.strip_prefix("pg_catalog.").unwrap_or(&lower);
+            stripped
+                .split('(')
+                .next()
+                .unwrap_or(stripped)
+                .trim()
+                .to_string()
+        })
+        .unwrap_or_default();
+    match norm.as_str() {
+        "uuid" => Some(parse_uuid_bound(sa)?.cmp(&parse_uuid_bound(sb)?)),
+        "inet" | "cidr" => Some(parse_inet_bound(sa)?.cmp(&parse_inet_bound(sb)?)),
+        "date" => Some(parse_iso_date_bound(sa)?.cmp(&parse_iso_date_bound(sb)?)),
+        "timestamp" | "timestamp without time zone" => {
+            let (ta, has_tz_a) = parse_iso_timestamp_bound(sa)?;
+            let (tb, has_tz_b) = parse_iso_timestamp_bound(sb)?;
+            if has_tz_a || has_tz_b {
+                return None;
+            }
+            Some(ta.cmp(&tb))
+        }
+        "timestamptz" | "timestamp with time zone" => {
+            let (ta, has_tz_a) = parse_iso_timestamp_bound(sa)?;
+            let (tb, has_tz_b) = parse_iso_timestamp_bound(sb)?;
+            if has_tz_a != has_tz_b
+                && !timezone_is_utc
+                && ta.abs_diff(tb) <= MAX_PG_TZ_DISPLACEMENT_US
+            {
+                return None;
+            }
+            Some(ta.cmp(&tb))
+        }
+        "time" | "time without time zone" => {
+            Some(parse_time_micros(sa)?.cmp(&parse_time_micros(sb)?))
+        }
+        "timetz" | "time with time zone" => None,
+        _ => Some(sa.cmp(sb)),
+    }
 }
 
 fn compare_bound_datum_typed(
     a: &BoundDatum,
     b: &BoundDatum,
     key_type: Option<&str>,
+    timezone_is_utc: bool,
 ) -> Option<std::cmp::Ordering> {
     use std::cmp::Ordering;
     match (&a.kind, &b.kind) {
@@ -668,22 +989,28 @@ fn compare_bound_datum_typed(
                 Int(i128),
                 Text(String),
             }
-            fn decode_literal(expr: &squawk_syntax::ast::Expr) -> Option<DecodedBound> {
+            enum DecodedExpr {
+                Int(i128),
+                Float(f64),
+                Numeric(String),
+                Text(String),
+            }
+            fn decode_expr(expr: &squawk_syntax::ast::Expr) -> Option<DecodedExpr> {
                 use squawk_syntax::ast::AstNode;
                 match expr {
                     squawk_syntax::ast::Expr::Literal(lit) => {
                         if let Some(v) = lit.integer_value_u64() {
-                            return Some(DecodedBound::Int(i128::from(v)));
+                            return Some(DecodedExpr::Int(i128::from(v)));
                         }
                         if lit.is_string()
                             && let Some(text) = lit.string_value()
                         {
-                            return Some(DecodedBound::Text(text));
+                            return Some(DecodedExpr::Text(text));
                         }
                         let text = lit.syntax().text().to_string();
                         let trimmed = text.trim();
                         if trimmed.parse::<f64>().is_ok() {
-                            return Some(DecodedBound::Text(trimmed.to_string()));
+                            return Some(DecodedExpr::Numeric(trimmed.to_string()));
                         }
                         None
                     }
@@ -695,10 +1022,10 @@ fn compare_bound_datum_typed(
                         if let Some(v) = lit.integer_value_u64() {
                             return match pe.op() {
                                 Some(squawk_syntax::ast::PrefixOp::Minus(_)) => {
-                                    Some(DecodedBound::Int(-i128::from(v)))
+                                    Some(DecodedExpr::Int(-i128::from(v)))
                                 }
                                 Some(squawk_syntax::ast::PrefixOp::Plus(_)) => {
-                                    Some(DecodedBound::Int(i128::from(v)))
+                                    Some(DecodedExpr::Int(i128::from(v)))
                                 }
                                 _ => None,
                             };
@@ -708,21 +1035,100 @@ fn compare_bound_datum_typed(
                         if trimmed.parse::<f64>().is_ok() {
                             return match pe.op() {
                                 Some(squawk_syntax::ast::PrefixOp::Minus(_)) => {
-                                    Some(DecodedBound::Text(format!("-{trimmed}")))
+                                    Some(DecodedExpr::Numeric(format!("-{trimmed}")))
                                 }
                                 Some(squawk_syntax::ast::PrefixOp::Plus(_)) => {
-                                    Some(DecodedBound::Text(trimmed.to_string()))
+                                    Some(DecodedExpr::Numeric(trimmed.to_string()))
                                 }
                                 _ => None,
                             };
                         }
                         None
                     }
+                    squawk_syntax::ast::Expr::CastExpr(cast) => {
+                        let inner = cast.expr()?.unparen();
+                        let target_raw = cast.ty()?.syntax().text().to_string();
+                        let target = target_raw
+                            .trim()
+                            .to_ascii_lowercase()
+                            .split_whitespace()
+                            .collect::<Vec<_>>()
+                            .join(" ");
+                        let target = target.strip_prefix("pg_catalog.").unwrap_or(&target);
+                        let base = decode_expr(&inner)?;
+                        match target {
+                            "int" | "int2" | "int4" | "int8" | "integer" | "smallint"
+                            | "bigint" => match base {
+                                DecodedExpr::Int(v) => Some(DecodedExpr::Int(v)),
+                                // PG float->int uses rint() (IEEE-754 round-half-to-even).
+                                DecodedExpr::Float(f) if f.is_finite() => {
+                                    let r = f.round_ties_even();
+                                    (-9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0)
+                                        .contains(&r)
+                                        .then_some(DecodedExpr::Int(r as i128))
+                                }
+                                // PG numeric->int uses exact decimal round-half-away-from-zero.
+                                DecodedExpr::Numeric(s) => {
+                                    round_decimal_str_to_i64(&s).map(DecodedExpr::Int)
+                                }
+                                // PG rejects fractional text literals like '2.5'::int.
+                                DecodedExpr::Text(s) => {
+                                    s.trim().parse::<i128>().ok().map(DecodedExpr::Int)
+                                }
+                                _ => None,
+                            },
+                            "float4" | "float8" | "real" | "double precision" => match base {
+                                DecodedExpr::Int(v) => Some(DecodedExpr::Float(v as f64)),
+                                DecodedExpr::Float(f) => Some(DecodedExpr::Float(f)),
+                                DecodedExpr::Numeric(s) | DecodedExpr::Text(s) => s
+                                    .trim()
+                                    .parse::<f64>()
+                                    .ok()
+                                    .filter(|f| f.is_finite())
+                                    .map(DecodedExpr::Float),
+                            },
+                            "numeric" | "decimal" => match base {
+                                DecodedExpr::Int(v) => Some(DecodedExpr::Int(v)),
+                                DecodedExpr::Float(f) if f.is_finite() => {
+                                    Some(DecodedExpr::Numeric(f.to_string()))
+                                }
+                                DecodedExpr::Numeric(s) | DecodedExpr::Text(s) => {
+                                    let t = s.trim();
+                                    if t.parse::<f64>().is_ok() {
+                                        Some(DecodedExpr::Numeric(t.to_string()))
+                                    } else {
+                                        None
+                                    }
+                                }
+                                _ => None,
+                            },
+                            "text"
+                            | "varchar"
+                            | "character varying"
+                            | "date"
+                            | "timestamp"
+                            | "timestamp without time zone"
+                            | "timestamptz"
+                            | "timestamp with time zone"
+                            | "time"
+                            | "time without time zone"
+                            | "timetz"
+                            | "time with time zone"
+                            | "uuid"
+                            | "inet"
+                            | "cidr" => match base {
+                                DecodedExpr::Text(s) => Some(DecodedExpr::Text(s)),
+                                DecodedExpr::Int(_)
+                                | DecodedExpr::Float(_)
+                                | DecodedExpr::Numeric(_) => None,
+                            },
+                            _ => None,
+                        }
+                    }
                     _ => None,
                 }
             }
             fn decode_bound(raw: &str) -> Option<DecodedBound> {
-                use squawk_syntax::ast::AstNode;
                 let parsed = squawk_syntax::SourceFile::parse(&format!("SELECT {raw}"));
                 let top_expr = parsed
                     .errors()
@@ -743,68 +1149,10 @@ fn compare_bound_datum_typed(
                         Some(expr)
                     })
                     .flatten()?;
-                match top_expr {
-                    squawk_syntax::ast::Expr::CastExpr(cast) => {
-                        let inner = cast.expr()?.unparen();
-                        let target_raw = cast.ty()?.syntax().text().to_string();
-                        let target = target_raw
-                            .trim()
-                            .to_ascii_lowercase()
-                            .split_whitespace()
-                            .collect::<Vec<_>>()
-                            .join(" ");
-                        let target = target.strip_prefix("pg_catalog.").unwrap_or(&target);
-                        let base = decode_literal(&inner)?;
-                        match target {
-                            "int" | "int2" | "int4" | "int8" | "integer" | "smallint"
-                            | "bigint" => match base {
-                                DecodedBound::Int(v) => Some(DecodedBound::Int(v)),
-                                DecodedBound::Text(s) => {
-                                    let t = s.trim();
-                                    if let Ok(v) = t.parse::<i128>() {
-                                        Some(DecodedBound::Int(v))
-                                    } else if let Ok(f) = t.parse::<f64>()
-                                        && f.is_finite()
-                                    {
-                                        Some(DecodedBound::Int(f.round() as i128))
-                                    } else {
-                                        None
-                                    }
-                                }
-                            },
-                            "numeric" | "decimal" => match base {
-                                DecodedBound::Int(v) => Some(DecodedBound::Int(v)),
-                                DecodedBound::Text(s) => {
-                                    let t = s.trim();
-                                    if t.parse::<f64>().is_ok() {
-                                        Some(DecodedBound::Text(t.to_string()))
-                                    } else {
-                                        None
-                                    }
-                                }
-                            },
-                            "text"
-                            | "varchar"
-                            | "character varying"
-                            | "date"
-                            | "timestamp"
-                            | "timestamp without time zone"
-                            | "timestamptz"
-                            | "timestamp with time zone"
-                            | "time"
-                            | "time without time zone"
-                            | "timetz"
-                            | "time with time zone"
-                            | "uuid"
-                            | "inet"
-                            | "cidr" => match base {
-                                DecodedBound::Text(s) => Some(DecodedBound::Text(s)),
-                                DecodedBound::Int(_) => None,
-                            },
-                            _ => None,
-                        }
-                    }
-                    other => decode_literal(&other),
+                match decode_expr(&top_expr)? {
+                    DecodedExpr::Int(v) => Some(DecodedBound::Int(v)),
+                    DecodedExpr::Float(f) => Some(DecodedBound::Text(f.to_string())),
+                    DecodedExpr::Numeric(s) | DecodedExpr::Text(s) => Some(DecodedBound::Text(s)),
                 }
             }
             let numeric_key = key_type.and_then(classify_partition_key_numeric);
@@ -821,8 +1169,7 @@ fn compare_bound_datum_typed(
                         }
                     }
                     Some(false) => {
-                        // Non-numeric keys (text, date, timestamp, etc.) must never use numeric ordering.
-                        Some(sa.cmp(&sb))
+                        compare_non_numeric_bound_values(key_type, &sa, &sb, timezone_is_utc)
                     }
                     None => {
                         let lex_ord = sa.cmp(&sb);
@@ -874,13 +1221,14 @@ fn compare_bound_tuples(
     a: &[BoundDatum],
     b: &[BoundDatum],
     key_types: &[Option<String>],
+    timezone_is_utc: bool,
 ) -> Option<std::cmp::Ordering> {
     if a.len() != b.len() || a.is_empty() {
         return None;
     }
     for (idx, (x, y)) in a.iter().zip(b.iter()).enumerate() {
         let key_ty = key_types.get(idx).and_then(|t| t.as_deref());
-        let ord = compare_bound_datum_typed(x, y, key_ty)?;
+        let ord = compare_bound_datum_typed(x, y, key_ty, timezone_is_utc)?;
         if ord != std::cmp::Ordering::Equal {
             return Some(ord);
         }
@@ -901,7 +1249,111 @@ fn gcd_i64(mut a: i64, mut b: i64) -> i64 {
     a.abs()
 }
 
+/// Rounds a PostgreSQL decimal `numeric` literal to an `i64` using exact decimal
+/// round-half-away-from-zero without passing through lossy `f64` conversion.
+fn round_decimal_str_to_i64(s: &str) -> Option<i128> {
+    let t = s.trim();
+    if t.is_empty() {
+        return None;
+    }
+    let (neg, rest) = if let Some(r) = t.strip_prefix('-') {
+        (true, r)
+    } else if let Some(r) = t.strip_prefix('+') {
+        (false, r)
+    } else {
+        (false, t)
+    };
+    let (mantissa, exp): (&str, i32) = match rest.find(['e', 'E']) {
+        Some(idx) => {
+            let exp_val = rest[idx + 1..].parse::<i32>().ok()?;
+            (&rest[..idx], exp_val)
+        }
+        None => (rest, 0),
+    };
+    let (int_str, frac_str) = match mantissa.split_once('.') {
+        Some((i, f)) => (i, f),
+        None => (mantissa, ""),
+    };
+    if (int_str.is_empty() && frac_str.is_empty())
+        || !int_str.bytes().all(|b| b.is_ascii_digit())
+        || !frac_str.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let digits: Vec<u8> = int_str
+        .bytes()
+        .chain(frac_str.bytes())
+        .map(|b| b - b'0')
+        .collect();
+    let decimal_pos = i64::try_from(int_str.len()).ok()? + i64::from(exp);
+    let first_nonzero = digits.iter().position(|&d| d != 0);
+    let Some(fnz) = first_nonzero else {
+        return Some(0);
+    };
+    let sig_digits = &digits[fnz..];
+    let int_len = decimal_pos - i64::try_from(fnz).ok()?;
+    if int_len > 20 {
+        return None;
+    }
+    let mut mag: i128 = 0;
+    let round_up = if int_len <= 0 {
+        int_len == 0 && sig_digits[0] >= 5
+    } else {
+        let ilen = usize::try_from(int_len).ok()?;
+        for i in 0..ilen {
+            let d = sig_digits.get(i).copied().unwrap_or(0);
+            mag = mag.checked_mul(10)?.checked_add(i128::from(d))?;
+        }
+        sig_digits.get(ilen).copied().unwrap_or(0) >= 5
+    };
+    if round_up {
+        mag = mag.checked_add(1)?;
+    }
+    let signed = if neg { -mag } else { mag };
+    i64::try_from(signed).ok()?;
+    Some(signed)
+}
+
 impl AnalysisState {
+    /// Classifies a column type into its PostgreSQL foreign-key equality-comparable
+    /// family after canonicalizing aliases and unwrapping domains.
+    pub(super) fn fk_comparable_type_family(&self, ty: &str) -> &'static str {
+        let canon = crate::_internal::analysis::resolver::Resolver::normalize_function_arg_type(
+            ty,
+            self.builtin_types(),
+        )
+        .render();
+        let base = self.unwrap_domain_to_base(canon);
+        let short = base
+            .strip_prefix("pg_catalog.")
+            .unwrap_or(&base)
+            .split('(')
+            .next()
+            .unwrap_or(&base)
+            .trim();
+        match short {
+            "int2" | "int4" | "int8" | "smallint" | "integer" | "bigint" | "numeric"
+            | "decimal" | "float4" | "float8" | "real" | "double precision" => "numeric",
+            "text" | "varchar" | "bpchar" | "character varying" | "character" | "char" | "name" => {
+                "string"
+            }
+            "bool" | "boolean" => "boolean",
+            "uuid" => "uuid",
+            "date"
+            | "timestamp"
+            | "timestamp without time zone"
+            | "timestamptz"
+            | "timestamp with time zone" => "datetime",
+            "time" | "time without time zone" => "time",
+            "timetz" | "time with time zone" => "timetz",
+            "bytea" => "bytea",
+            "json" => "json",
+            "jsonb" => "jsonb",
+            "inet" | "cidr" => "net",
+            _ => "",
+        }
+    }
+
     /// Resolves declared column data types for each partition key position on `parent_id`,
     /// returning an empty vec when keys are expression-based, collated, or unknown.
     fn partition_key_types(&self, parent_id: &ObjectId) -> Vec<Option<String>> {
@@ -983,7 +1435,14 @@ impl AnalysisState {
             let mut comparable = true;
             for i in 0..ranges.len() {
                 for j in (i + 1)..ranges.len() {
-                    if compare_bound_tuples(&ranges[i].1, &ranges[j].1, &key_types).is_none() {
+                    if compare_bound_tuples(
+                        &ranges[i].1,
+                        &ranges[j].1,
+                        &key_types,
+                        self.effective_timezone_is_utc(),
+                    )
+                    .is_none()
+                    {
                         comparable = false;
                         break;
                     }
@@ -993,12 +1452,18 @@ impl AnalysisState {
                 return Ok(None);
             }
             ranges.sort_by(|a, b| {
-                compare_bound_tuples(&a.1, &b.1, &key_types).unwrap_or(std::cmp::Ordering::Equal)
+                compare_bound_tuples(&a.1, &b.1, &key_types, self.effective_timezone_is_utc())
+                    .unwrap_or(std::cmp::Ordering::Equal)
             });
             for window in ranges.windows(2) {
                 let (_, _, prev_to) = &window[0];
                 let (next_id, next_from, _) = &window[1];
-                match compare_bound_tuples(prev_to, next_from, &key_types) {
+                match compare_bound_tuples(
+                    prev_to,
+                    next_from,
+                    &key_types,
+                    self.effective_timezone_is_utc(),
+                ) {
                     Some(std::cmp::Ordering::Equal) => {}
                     Some(_) => {
                         return Err(MutationResult::conflict(format!(
@@ -1043,8 +1508,12 @@ impl AnalysisState {
                 };
                 for v in vals {
                     if !all_vals.iter().any(|existing| {
-                        compare_bound_datum_typed(existing, &v, first_key_type)
-                            == Some(std::cmp::Ordering::Equal)
+                        compare_bound_datum_typed(
+                            existing,
+                            &v,
+                            first_key_type,
+                            self.effective_timezone_is_utc(),
+                        ) == Some(std::cmp::Ordering::Equal)
                     }) {
                         all_vals.push(v);
                     }
@@ -1130,7 +1599,8 @@ impl AnalysisState {
                     }
                 }
                 (TypedBound::FromTo { from, to }, s) if s.contains("RANGE") => {
-                    if let Some(ord) = compare_bound_tuples(from, to, &key_types)
+                    if let Some(ord) =
+                        compare_bound_tuples(from, to, &key_types, self.effective_timezone_is_utc())
                         && ord != std::cmp::Ordering::Less
                     {
                         return Err(MutationResult::conflict(format!(
@@ -1171,8 +1641,18 @@ impl AnalysisState {
                             )));
                         }
                         match (
-                            compare_bound_tuples(tf, src_from, &key_types),
-                            compare_bound_tuples(tt, src_to, &key_types),
+                            compare_bound_tuples(
+                                tf,
+                                src_from,
+                                &key_types,
+                                self.effective_timezone_is_utc(),
+                            ),
+                            compare_bound_tuples(
+                                tt,
+                                src_to,
+                                &key_types,
+                                self.effective_timezone_is_utc(),
+                            ),
                         ) {
                             (Some(lo), Some(hi)) => {
                                 if lo == std::cmp::Ordering::Less
@@ -1191,15 +1671,32 @@ impl AnalysisState {
                     }
                     (TypedBound::In(src_vals), TypedBound::In(t_vals)) => {
                         for tv in t_vals {
-                            let in_src = src_vals.iter().any(|sv| {
-                                compare_bound_datum_typed(sv, tv, first_key_type)
-                                    == Some(std::cmp::Ordering::Equal)
-                            });
-                            if !in_src {
-                                return Err(MutationResult::conflict(format!(
-                                    "partition bound of '{}' contains value '{}' not in split partition '{}'",
-                                    t.id, tv.text, source_id
-                                )));
+                            let mut matched = false;
+                            let mut saw_unknown = false;
+                            for sv in src_vals {
+                                match compare_bound_datum_typed(
+                                    sv,
+                                    tv,
+                                    first_key_type,
+                                    self.effective_timezone_is_utc(),
+                                ) {
+                                    Some(std::cmp::Ordering::Equal) => {
+                                        matched = true;
+                                        break;
+                                    }
+                                    Some(_) => {}
+                                    None => saw_unknown = true,
+                                }
+                            }
+                            if !matched {
+                                if saw_unknown {
+                                    all_modeled = false;
+                                } else {
+                                    return Err(MutationResult::conflict(format!(
+                                        "partition bound of '{}' contains value '{}' not in split partition '{}'",
+                                        t.id, tv.text, source_id
+                                    )));
+                                }
                             }
                         }
                     }
@@ -1219,8 +1716,8 @@ impl AnalysisState {
                         TypedBound::FromTo { from: f1, to: t1 },
                         TypedBound::FromTo { from: f2, to: t2 },
                     ) => match (
-                        compare_bound_tuples(f1, t2, &key_types),
-                        compare_bound_tuples(f2, t1, &key_types),
+                        compare_bound_tuples(f1, t2, &key_types, self.effective_timezone_is_utc()),
+                        compare_bound_tuples(f2, t1, &key_types, self.effective_timezone_is_utc()),
                     ) {
                         (Some(o1), Some(o2)) => {
                             if o1 == std::cmp::Ordering::Less && o2 == std::cmp::Ordering::Less {
@@ -1237,8 +1734,12 @@ impl AnalysisState {
                     (TypedBound::In(v1), TypedBound::In(v2))
                         if v1.iter().any(|a| {
                             v2.iter().any(|b| {
-                                compare_bound_datum_typed(a, b, first_key_type)
-                                    == Some(std::cmp::Ordering::Equal)
+                                compare_bound_datum_typed(
+                                    a,
+                                    b,
+                                    first_key_type,
+                                    self.effective_timezone_is_utc(),
+                                ) == Some(std::cmp::Ordering::Equal)
                             })
                         }) =>
                     {
@@ -1260,7 +1761,10 @@ impl AnalysisState {
             .iter()
             .filter(|e| {
                 self.dependency_edge_is_current(e)
-                    && matches!(e.kind, DependencyKind::PartitionOf)
+                    && matches!(
+                        e.kind,
+                        DependencyKind::PartitionOf | DependencyKind::PartitionDetachPending
+                    )
                     && e.referenced == *parent_id
                     && e.dependent != *source_id
             })
@@ -1280,8 +1784,8 @@ impl AnalysisState {
                         TypedBound::FromTo { from: f1, to: t1 },
                         TypedBound::FromTo { from: f2, to: t2 },
                     ) => match (
-                        compare_bound_tuples(f1, t2, &key_types),
-                        compare_bound_tuples(f2, t1, &key_types),
+                        compare_bound_tuples(f1, t2, &key_types, self.effective_timezone_is_utc()),
+                        compare_bound_tuples(f2, t1, &key_types, self.effective_timezone_is_utc()),
                     ) {
                         (Some(o1), Some(o2)) => {
                             if o1 == std::cmp::Ordering::Less && o2 == std::cmp::Ordering::Less {
@@ -1298,8 +1802,12 @@ impl AnalysisState {
                     (TypedBound::In(v1), TypedBound::In(v2))
                         if v1.iter().any(|a| {
                             v2.iter().any(|b| {
-                                compare_bound_datum_typed(a, b, first_key_type)
-                                    == Some(std::cmp::Ordering::Equal)
+                                compare_bound_datum_typed(
+                                    a,
+                                    b,
+                                    first_key_type,
+                                    self.effective_timezone_is_utc(),
+                                ) == Some(std::cmp::Ordering::Equal)
                             })
                         }) =>
                     {
@@ -1339,8 +1847,13 @@ impl AnalysisState {
                         let mut comparable = true;
                         for i in 0..ranges.len() {
                             for j in (i + 1)..ranges.len() {
-                                if compare_bound_tuples(ranges[i].1, ranges[j].1, &key_types)
-                                    .is_none()
+                                if compare_bound_tuples(
+                                    ranges[i].1,
+                                    ranges[j].1,
+                                    &key_types,
+                                    self.effective_timezone_is_utc(),
+                                )
+                                .is_none()
                                 {
                                     comparable = false;
                                     break;
@@ -1351,11 +1864,21 @@ impl AnalysisState {
                             all_modeled = false;
                         } else {
                             ranges.sort_by(|a, b| {
-                                compare_bound_tuples(a.1, b.1, &key_types)
-                                    .unwrap_or(std::cmp::Ordering::Equal)
+                                compare_bound_tuples(
+                                    a.1,
+                                    b.1,
+                                    &key_types,
+                                    self.effective_timezone_is_utc(),
+                                )
+                                .unwrap_or(std::cmp::Ordering::Equal)
                             });
                             if let Some((first_id, first_from, _)) = ranges.first() {
-                                match compare_bound_tuples(first_from, src_from, &key_types) {
+                                match compare_bound_tuples(
+                                    first_from,
+                                    src_from,
+                                    &key_types,
+                                    self.effective_timezone_is_utc(),
+                                ) {
                                     Some(std::cmp::Ordering::Equal) => {}
                                     Some(_) => {
                                         return Err(MutationResult::conflict(format!(
@@ -1369,7 +1892,12 @@ impl AnalysisState {
                             for window in ranges.windows(2) {
                                 let (_, _, prev_to) = window[0];
                                 let (next_id, next_from, _) = window[1];
-                                match compare_bound_tuples(prev_to, next_from, &key_types) {
+                                match compare_bound_tuples(
+                                    prev_to,
+                                    next_from,
+                                    &key_types,
+                                    self.effective_timezone_is_utc(),
+                                ) {
                                     Some(std::cmp::Ordering::Equal) => {}
                                     Some(_) => {
                                         return Err(MutationResult::conflict(format!(
@@ -1381,7 +1909,12 @@ impl AnalysisState {
                                 }
                             }
                             if let Some((last_id, _, last_to)) = ranges.last() {
-                                match compare_bound_tuples(last_to, src_to, &key_types) {
+                                match compare_bound_tuples(
+                                    last_to,
+                                    src_to,
+                                    &key_types,
+                                    self.effective_timezone_is_utc(),
+                                ) {
                                     Some(std::cmp::Ordering::Equal) => {}
                                     Some(_) => {
                                         return Err(MutationResult::conflict(format!(
@@ -1411,7 +1944,12 @@ impl AnalysisState {
                             let mut matched = false;
                             let mut uncertain = false;
                             for tv in &all_target_vals {
-                                match compare_bound_datum_typed(sv, tv, first_key_type) {
+                                match compare_bound_datum_typed(
+                                    sv,
+                                    tv,
+                                    first_key_type,
+                                    self.effective_timezone_is_utc(),
+                                ) {
                                     Some(std::cmp::Ordering::Equal) => {
                                         matched = true;
                                         break;
@@ -1442,22 +1980,25 @@ impl AnalysisState {
 
     /// Validates a partition bound specification against the parent's partitioning strategy
     /// and existing sibling partitions (`ERR-1` .. `ERR-5`).
+    /// Returns `Ok(true)` when a bound comparison could not be proven (e.g.
+    /// timezone-dependent `timestamptz` literals), signaling the caller to taint.
     pub(super) fn validate_partition_bound_for_parent(
         &self,
         parent_id: &ObjectId,
         child_id: &ObjectId,
         bound_str: &str,
-    ) -> Result<(), MutationResult> {
+    ) -> Result<bool, MutationResult> {
         let Some(RelationOverlay::Present(parent)) = self.local.relations.get(parent_id) else {
-            return Ok(());
+            return Ok(false);
         };
         let Some(strategy) = parent.partition_type.as_deref() else {
-            return Ok(());
+            return Ok(false);
         };
         let strategy_upper = strategy.to_ascii_uppercase();
         let Some(parsed) = parse_typed_bound(bound_str) else {
-            return Ok(());
+            return Ok(false);
         };
+        let mut incomparable = false;
 
         // ERR-2: Strategy mismatch
         match (&parsed, strategy_upper.as_str()) {
@@ -1498,14 +2039,17 @@ impl AnalysisState {
         let first_key_type = key_types.first().and_then(|t| t.as_deref());
 
         // ERR-3: Reversed or empty RANGE bound
-        if let TypedBound::FromTo { from, to } = &parsed
-            && let Some(ord) = compare_bound_tuples(from, to, &key_types)
-            && ord != std::cmp::Ordering::Less
-        {
-            return Err(MutationResult::conflict(format!(
-                "empty range bound specified for partition '{}'",
-                child_id
-            )));
+        if let TypedBound::FromTo { from, to } = &parsed {
+            match compare_bound_tuples(from, to, &key_types, self.effective_timezone_is_utc()) {
+                Some(ord) if ord != std::cmp::Ordering::Less => {
+                    return Err(MutationResult::conflict(format!(
+                        "empty range bound specified for partition '{}'",
+                        child_id
+                    )));
+                }
+                None => incomparable = true,
+                _ => {}
+            }
         }
 
         // ERR-5: Invalid HASH modulus / remainder
@@ -1536,7 +2080,10 @@ impl AnalysisState {
             .iter()
             .filter(|e| {
                 self.dependency_edge_is_current(e)
-                    && matches!(e.kind, DependencyKind::PartitionOf)
+                    && matches!(
+                        e.kind,
+                        DependencyKind::PartitionOf | DependencyKind::PartitionDetachPending
+                    )
                     && e.referenced == *parent_id
                     && e.dependent != *child_id
             })
@@ -1557,30 +2104,53 @@ impl AnalysisState {
                     TypedBound::FromTo { from: f1, to: t1 },
                     TypedBound::FromTo { from: f2, to: t2 },
                 ) => {
-                    if let (Some(o1), Some(o2)) = (
-                        compare_bound_tuples(f1, t2, &key_types),
-                        compare_bound_tuples(f2, t1, &key_types),
-                    ) && o1 == std::cmp::Ordering::Less
-                        && o2 == std::cmp::Ordering::Less
-                    {
-                        return Err(MutationResult::conflict(format!(
-                            "partition '{}' would overlap partition '{}'",
-                            child_id, sib_id
-                        )));
+                    match (
+                        compare_bound_tuples(f1, t2, &key_types, self.effective_timezone_is_utc()),
+                        compare_bound_tuples(f2, t1, &key_types, self.effective_timezone_is_utc()),
+                    ) {
+                        (Some(o1), Some(o2))
+                            if o1 == std::cmp::Ordering::Less && o2 == std::cmp::Ordering::Less =>
+                        {
+                            return Err(MutationResult::conflict(format!(
+                                "partition '{}' would overlap partition '{}'",
+                                child_id, sib_id
+                            )));
+                        }
+                        (None, _) | (_, None) => incomparable = true,
+                        _ => {}
                     }
                 }
                 (TypedBound::In(vals1), TypedBound::In(vals2)) => {
-                    let overlaps = vals1.iter().any(|v1| {
-                        vals2.iter().any(|v2| {
-                            compare_bound_datum_typed(v1, v2, first_key_type)
-                                == Some(std::cmp::Ordering::Equal)
-                        })
-                    });
+                    let mut list_incomparable = false;
+                    let mut overlaps = false;
+                    for v1 in vals1 {
+                        for v2 in vals2 {
+                            match compare_bound_datum_typed(
+                                v1,
+                                v2,
+                                first_key_type,
+                                self.effective_timezone_is_utc(),
+                            ) {
+                                Some(std::cmp::Ordering::Equal) => {
+                                    overlaps = true;
+                                    break;
+                                }
+                                None => list_incomparable = true,
+                                _ => {}
+                            }
+                        }
+                        if overlaps {
+                            break;
+                        }
+                    }
                     if overlaps {
                         return Err(MutationResult::conflict(format!(
                             "partition '{}' would overlap partition '{}'",
                             child_id, sib_id
                         )));
+                    }
+                    if list_incomparable {
+                        incomparable = true;
                     }
                 }
                 (
@@ -1611,7 +2181,7 @@ impl AnalysisState {
                 _ => {}
             }
         }
-        Ok(())
+        Ok(incomparable)
     }
 }
 
@@ -1633,9 +2203,7 @@ fn alter_table_action_permits(
     match action {
         Action::AddColumn { .. } | Action::DropColumn { .. } | Action::SetType { .. } => table_like,
         Action::RenameColumn { .. } => table_like || view || matview,
-        Action::AddForeignKey { .. }
-        | Action::AddCheckConstraint { .. }
-        | Action::AddExcludeConstraint { .. }
+        Action::AddCheckConstraint { .. }
         | Action::DropConstraint { .. }
         | Action::ValidateConstraint { .. }
         | Action::InheritTable { .. }
@@ -1649,10 +2217,10 @@ fn alter_table_action_permits(
         | Action::DisableTrigger { .. }
         | Action::EnableTrigger { .. }
         | Action::SetTriggerMode { .. } => table_like,
-        Action::AddUniqueConstraint { using_index, .. }
-        | Action::AddPrimaryKeyConstraint { using_index, .. } => {
-            table || partitioned_table || (using_index.is_none() && foreign)
-        }
+        Action::AddForeignKey { .. }
+        | Action::AddExcludeConstraint { .. }
+        | Action::AddUniqueConstraint { .. }
+        | Action::AddPrimaryKeyConstraint { .. } => table || partitioned_table,
         Action::SetDefault { .. } => table || partitioned_table || view || foreign,
         Action::AddIdentity { .. }
         | Action::DropIdentity { .. }

@@ -10,7 +10,6 @@ use crate::_internal::analysis::mutations::{
     AlterPublicationMutation, AlterSubscriptionMutation, CreatePublicationMutation,
     CreateSubscriptionMutation, DropPublicationMutation, DropSubscriptionMutation, Mutation,
 };
-use crate::_internal::analysis::namespace::SearchPathEntry;
 use crate::_internal::analysis::state::AnalysisState;
 use crate::_internal::ast::identifiers::{Ident, QualifiedName};
 
@@ -41,16 +40,20 @@ impl Resolver {
                     row_filter: row_filter.clone(),
                 }
             }
-            PublicationObjectFact::CurrentSchemaShorthand => PublicationObjectFact::SchemaTables {
-                schema: state
-                    .local
-                    .search_path
-                    .first()
-                    .and_then(SearchPathEntry::name)
-                    .map(str::to_string)
-                    .unwrap_or_else(|| "public".to_string()),
-                row_filter: None,
-            },
+            PublicationObjectFact::CurrentSchemaShorthand => {
+                // PostgreSQL CURRENT_SCHEMA returns the first existing schema in search_path
+                // (including an explicitly listed pg_catalog); stop if an unresolved entry
+                // comes first rather than skipping past a schema that may exist on the server.
+                match state.local.search_path.first() {
+                    Some(crate::_internal::analysis::namespace::SearchPathEntry::Schema(
+                        schema,
+                    )) => PublicationObjectFact::SchemaTables {
+                        schema: schema.clone(),
+                        row_filter: None,
+                    },
+                    _ => PublicationObjectFact::Unknown,
+                }
+            }
             other => other.clone(),
         }
     }
@@ -136,6 +139,7 @@ impl Resolver {
         Mutation::CreatePublication(CreatePublicationMutation {
             name: fact.name.clone(),
             scope: Self::resolve_publication_scope(&fact.scope, state),
+            all_sequences: fact.all_sequences,
             params: fact.params.clone(),
         })
     }

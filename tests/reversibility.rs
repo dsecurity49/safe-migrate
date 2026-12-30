@@ -528,4 +528,40 @@ mod reversibility_tests {
             "text -> varchar(50) should be flagged as irreversible (lossy narrowing)"
         );
     }
+
+    #[test]
+    fn drop_default_on_not_null_column_without_default_is_ignored() {
+        let engine = setup_engine();
+        let mut cache = crate::common::synced_cache();
+        let tid = object_id("public", "items");
+        let mut rel = RelationState::new(
+            tid.clone(),
+            object_id("public", "postgres"),
+            0,
+            Some(500),
+            RelationKind::Table,
+            Persistence::Permanent,
+            0,
+        );
+        rel.apply_column_action(
+            &safe_migrate::_internal::model::relation::ColumnAction::Add {
+                name: "code".to_string(),
+                data_type: Some("text".to_string()),
+                not_null: true,
+                default: None,
+            },
+        );
+        cache.insert_baseline(tid, rel);
+        let mut state = AnalysisState::new(cache);
+        let v = engine
+            .analyze(
+                "ALTER TABLE public.items ALTER COLUMN code DROP DEFAULT;",
+                &mut state,
+            )
+            .unwrap();
+        assert!(
+            !v.iter().any(|x| x.rule_id == "irreversible-migration"),
+            "DROP DEFAULT on a NOT NULL column with no existing default is a no-op and must not fire irreversible-migration: {v:#?}"
+        );
+    }
 }

@@ -289,15 +289,15 @@ pub(crate) struct DbCache {
 // this: bincode carries no field names, so bytes are laid out exactly as the
 // current definitions describe. The header encodes the same number, and the
 // magic must stay one digit wide or the fixed-size prefix read breaks.
-pub(crate) const CACHE_FORMAT_VERSION: u32 = 14;
+pub(crate) const CACHE_FORMAT_VERSION: u32 = 15;
 
-/// Current durable cache header. V14 extends V13 with synced cluster objects
-/// (`pg_am`, `pg_tablespace`, `pg_event_trigger`, `pg_default_acl`) and
-/// non-table privilege matrices (schemas, routines, types, sequences).
-pub(crate) const CACHE_MAGIC: &[u8] = b"SMCACHE14";
+/// Current durable cache header. V15 extends V14 with PostgreSQL 19.0
+/// catalog metadata (`pg_publication.puballsequences`, `pg_publication_rel.prexcept`,
+/// `pg_subscription` PG 19 fields/server target, and `pg_foreign_data_wrapper.fdwconnection`).
+pub(crate) const CACHE_MAGIC: &[u8] = b"SMCACHE15";
 pub(crate) const MAX_CACHE_DECODE_BYTES: usize = 256 * 1024 * 1024;
 pub(crate) const MIN_POSTGRES_VERSION_NUM: u32 = 140_000;
-pub(crate) const MAX_POSTGRES_VERSION_NUM: u32 = 189_999;
+pub(crate) const MAX_POSTGRES_VERSION_NUM: u32 = 199_999;
 
 pub(crate) fn is_supported_postgres_version(version: u32) -> bool {
     (MIN_POSTGRES_VERSION_NUM..=MAX_POSTGRES_VERSION_NUM).contains(&version)
@@ -346,14 +346,15 @@ pub(crate) enum DbCacheVersioned {
     V12_4,
     V12_5,
     V13,
-    V14(Box<DbCache>),
+    V14,
+    V15(Box<DbCache>),
 }
 
 impl DbCacheVersioned {
     /// The variant this build writes. Naming it in one place keeps a format
     /// bump from silently leaving a writer or a fixture on a stale layout.
     pub(crate) fn current(cache: DbCache) -> Self {
-        DbCacheVersioned::V14(Box::new(cache))
+        DbCacheVersioned::V15(Box::new(cache))
     }
 
     /// Returns the numeric schema-cache format version tag for this serialized payload.
@@ -377,7 +378,8 @@ impl DbCacheVersioned {
             | DbCacheVersioned::V12_4
             | DbCacheVersioned::V12_5 => 12,
             DbCacheVersioned::V13 => 13,
-            DbCacheVersioned::V14(_) => 14,
+            DbCacheVersioned::V14 => 14,
+            DbCacheVersioned::V15(_) => 15,
         }
     }
 
@@ -392,8 +394,9 @@ impl DbCacheVersioned {
         }
     }
 
-    /// Validates and unwraps the current cache payload or rejects retired cache versions.
-    pub(crate) fn into_cache(self) -> Result<DbCache, String> {
+    /// Validates and unwraps the current cache payload into a [`ValidatedDbCache`],
+    /// or rejects retired cache versions.
+    pub(crate) fn into_validated_cache(self) -> Result<ValidatedDbCache, String> {
         match self {
             DbCacheVersioned::V1
             | DbCacheVersioned::V2
@@ -412,15 +415,42 @@ impl DbCacheVersioned {
             | DbCacheVersioned::V12_3
             | DbCacheVersioned::V12_4
             | DbCacheVersioned::V12_5
-            | DbCacheVersioned::V13 => Err(
+            | DbCacheVersioned::V13
+            | DbCacheVersioned::V14 => Err(
                 "This cache format is unsupported. Run `safe-migrate sync` to rebuild it."
                     .to_string(),
             ),
-            DbCacheVersioned::V14(c) => {
-                c.validate_semantics()?;
-                Ok(*c)
-            }
+            DbCacheVersioned::V15(c) => ValidatedDbCache::try_new(*c),
         }
+    }
+
+    /// Validates and unwraps the current cache payload or rejects retired cache versions.
+    #[cfg(test)]
+    pub(crate) fn into_cache(self) -> Result<DbCache, String> {
+        self.into_validated_cache()
+            .map(ValidatedDbCache::into_inner)
+    }
+}
+
+/// A [`DbCache`] that has already passed [`DbCache::validate_semantics`].
+///
+/// Carrying the validation invariant in the type system lets sync writers and
+/// state hydration skip redundant full-catalog re-validation.
+#[derive(Debug, Clone)]
+pub(crate) struct ValidatedDbCache(DbCache);
+
+impl ValidatedDbCache {
+    pub(crate) fn try_new(cache: DbCache) -> Result<Self, String> {
+        cache.validate_semantics()?;
+        Ok(Self(cache))
+    }
+
+    pub(crate) fn into_inner(self) -> DbCache {
+        self.0
+    }
+
+    pub(crate) fn as_cache(&self) -> &DbCache {
+        &self.0
     }
 }
 
@@ -507,6 +537,8 @@ impl DbCache {
         self.relations.insert(id, state);
     }
 
+    #[cfg(test)]
+    #[allow(dead_code)]
     pub(crate) fn baseline_relations(&self) -> impl Iterator<Item = (&ObjectId, &RelationState)> {
         self.relations.iter()
     }
