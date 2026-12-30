@@ -32,8 +32,8 @@ pub(crate) enum ExtractedDoKind {
 pub(crate) struct ExtractedDoItem {
     pub kind: ExtractedDoKind,
     pub is_conditional: bool,
-    pub is_exception_handler: bool,
-    pub covered_by_exception_handler: bool,
+    pub handler_for_scope: Option<usize>,
+    pub exception_scopes: Vec<usize>,
     pub source_range: TextRange,
 }
 
@@ -109,17 +109,29 @@ pub(crate) fn extract_do_block(do_node: &ast::Do) -> Option<DoBlockExtraction> {
         has_exception_handler: false,
         has_opaque_plpgsql: false,
     };
-    extract_plpgsql(&plpgsql, &|r| r, false, false, false, 0, &mut out);
+    let mut next_scope_id = 1usize;
+    extract_plpgsql(
+        &plpgsql,
+        &|r| r,
+        false,
+        None,
+        &[],
+        0,
+        &mut next_scope_id,
+        &mut out,
+    );
     Some(out)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn extract_plpgsql(
     plpgsql: &ParsedDoPlpgsql,
     parent_map: &dyn Fn(TextRange) -> TextRange,
     is_conditional: bool,
-    is_exception_handler: bool,
-    covered_by_exception_handler: bool,
+    handler_for_scope: Option<usize>,
+    exception_scopes: &[usize],
     depth: usize,
+    next_scope_id: &mut usize,
     out: &mut DoBlockExtraction,
 ) {
     if depth > MAX_NESTING_DEPTH {
@@ -138,20 +150,23 @@ fn extract_plpgsql(
         &block,
         &map_range,
         is_conditional,
-        is_exception_handler,
-        covered_by_exception_handler,
+        handler_for_scope,
+        exception_scopes,
         depth,
+        next_scope_id,
         out,
     );
 }
 
+#[allow(clippy::too_many_arguments)]
 fn visit_block(
     block: &ast::PlpgsqlBlock,
     map_range: &dyn Fn(TextRange) -> TextRange,
     is_conditional: bool,
-    is_exception_handler: bool,
-    covered_by_exception_handler: bool,
+    handler_for_scope: Option<usize>,
+    exception_scopes: &[usize],
     depth: usize,
+    next_scope_id: &mut usize,
     out: &mut DoBlockExtraction,
 ) {
     if let Some(declare) = block.declare_section() {
@@ -169,19 +184,29 @@ fn visit_block(
             }
         }
     }
-    let block_has_exception = block.exception().is_some();
+    let block_scope_id = block.exception().map(|_| {
+        let id = *next_scope_id;
+        *next_scope_id += 1;
+        id
+    });
     if let Some(body) = block.body() {
+        let mut body_scopes = exception_scopes.to_vec();
+        if let Some(scope_id) = block_scope_id {
+            body_scopes.push(scope_id);
+        }
         visit_body(
             &body,
             map_range,
             is_conditional,
-            is_exception_handler,
-            covered_by_exception_handler || block_has_exception,
+            handler_for_scope,
+            &body_scopes,
             depth,
+            next_scope_id,
             out,
         );
     }
     if let Some(exception) = block.exception() {
+        let scope_id = block_scope_id.expect("block_scope_id allocated for exception");
         out.has_exception_handler = true;
         out.has_opaque_plpgsql = true;
         for handler in exception.handlers() {
@@ -190,9 +215,10 @@ fn visit_block(
                     &body,
                     map_range,
                     true,
-                    true,
-                    covered_by_exception_handler,
+                    Some(scope_id),
+                    exception_scopes,
                     depth,
+                    next_scope_id,
                     out,
                 );
             }
@@ -200,13 +226,15 @@ fn visit_block(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn visit_body(
     body: &ast::PlpgsqlBody,
     map_range: &dyn Fn(TextRange) -> TextRange,
     is_conditional: bool,
-    is_exception_handler: bool,
-    covered_by_exception_handler: bool,
+    handler_for_scope: Option<usize>,
+    exception_scopes: &[usize],
     depth: usize,
+    next_scope_id: &mut usize,
     out: &mut DoBlockExtraction,
 ) {
     for stmt in body.stmts() {
@@ -214,21 +242,24 @@ fn visit_body(
             &stmt,
             map_range,
             is_conditional,
-            is_exception_handler,
-            covered_by_exception_handler,
+            handler_for_scope,
+            exception_scopes,
             depth,
+            next_scope_id,
             out,
         );
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn visit_stmt(
     stmt: &ast::PlpgsqlStmt,
     map_range: &dyn Fn(TextRange) -> TextRange,
     is_conditional: bool,
-    is_exception_handler: bool,
-    covered_by_exception_handler: bool,
+    handler_for_scope: Option<usize>,
+    exception_scopes: &[usize],
     depth: usize,
+    next_scope_id: &mut usize,
     out: &mut DoBlockExtraction,
 ) {
     match stmt {
@@ -237,9 +268,10 @@ fn visit_stmt(
                 block,
                 map_range,
                 is_conditional,
-                is_exception_handler,
-                covered_by_exception_handler,
+                handler_for_scope,
+                exception_scopes,
                 depth,
+                next_scope_id,
                 out,
             );
         }
@@ -248,8 +280,8 @@ fn visit_stmt(
                 out.items.push(ExtractedDoItem {
                     kind: ExtractedDoKind::Stmt(sql_stmt),
                     is_conditional,
-                    is_exception_handler,
-                    covered_by_exception_handler,
+                    handler_for_scope,
+                    exception_scopes: exception_scopes.to_vec(),
                     source_range: map_range(trimmed_range(exec.syntax())),
                 });
             }
@@ -259,8 +291,8 @@ fn visit_stmt(
                 out.items.push(ExtractedDoItem {
                     kind: ExtractedDoKind::Stmt(ast::Stmt::Call(call)),
                     is_conditional,
-                    is_exception_handler,
-                    covered_by_exception_handler,
+                    handler_for_scope,
+                    exception_scopes: exception_scopes.to_vec(),
                     source_range: map_range(trimmed_range(call_stmt.syntax())),
                 });
             }
@@ -275,8 +307,8 @@ fn visit_stmt(
                 out.items.push(ExtractedDoItem {
                     kind: ExtractedDoKind::Stmt(sql_stmt),
                     is_conditional,
-                    is_exception_handler,
-                    covered_by_exception_handler,
+                    handler_for_scope,
+                    exception_scopes: exception_scopes.to_vec(),
                     source_range: map_range(trimmed_range(perform.syntax())),
                 });
             }
@@ -287,8 +319,8 @@ fn visit_stmt(
                     and_chain: matches!(commit.chain_clause(), Some(ast::ChainClause::AndChain(_))),
                 },
                 is_conditional,
-                is_exception_handler,
-                covered_by_exception_handler,
+                handler_for_scope,
+                exception_scopes: exception_scopes.to_vec(),
                 source_range: map_range(trimmed_range(commit.syntax())),
             });
         }
@@ -301,8 +333,8 @@ fn visit_stmt(
                     ),
                 },
                 is_conditional,
-                is_exception_handler,
-                covered_by_exception_handler,
+                handler_for_scope,
+                exception_scopes: exception_scopes.to_vec(),
                 source_range: map_range(trimmed_range(rollback.syntax())),
             });
         }
@@ -314,9 +346,10 @@ fn visit_stmt(
                     &inner_plpgsql,
                     map_range,
                     is_conditional,
-                    is_exception_handler,
-                    covered_by_exception_handler,
+                    handler_for_scope,
+                    exception_scopes,
                     depth + 1,
+                    next_scope_id,
                     out,
                 );
             } else {
@@ -338,9 +371,10 @@ fn visit_stmt(
                                     &inner_plpgsql,
                                     &inner_map,
                                     is_conditional,
-                                    is_exception_handler,
-                                    covered_by_exception_handler,
+                                    handler_for_scope,
+                                    exception_scopes,
                                     depth + 1,
+                                    next_scope_id,
                                     out,
                                 );
                             } else {
@@ -351,8 +385,8 @@ fn visit_stmt(
                             out.items.push(ExtractedDoItem {
                                 kind: ExtractedDoKind::Stmt(inner_stmt),
                                 is_conditional,
-                                is_exception_handler,
-                                covered_by_exception_handler,
+                                handler_for_scope,
+                                exception_scopes: exception_scopes.to_vec(),
                                 source_range: range,
                             });
                         }
@@ -366,8 +400,8 @@ fn visit_stmt(
                 out.items.push(ExtractedDoItem {
                     kind: ExtractedDoKind::UnsafeDynamicExecute { detail },
                     is_conditional,
-                    is_exception_handler,
-                    covered_by_exception_handler,
+                    handler_for_scope,
+                    exception_scopes: exception_scopes.to_vec(),
                     source_range: map_range(trimmed_range(dyn_exec.syntax())),
                 });
             }
@@ -380,9 +414,10 @@ fn visit_stmt(
                     &body,
                     map_range,
                     true,
-                    is_exception_handler,
-                    covered_by_exception_handler,
+                    handler_for_scope,
+                    exception_scopes,
                     depth,
+                    next_scope_id,
                     out,
                 );
             }
@@ -392,9 +427,10 @@ fn visit_stmt(
                         &body,
                         map_range,
                         true,
-                        is_exception_handler,
-                        covered_by_exception_handler,
+                        handler_for_scope,
+                        exception_scopes,
                         depth,
+                        next_scope_id,
                         out,
                     );
                 }
@@ -404,9 +440,10 @@ fn visit_stmt(
                     &body,
                     map_range,
                     true,
-                    is_exception_handler,
-                    covered_by_exception_handler,
+                    handler_for_scope,
+                    exception_scopes,
                     depth,
+                    next_scope_id,
                     out,
                 );
             }
@@ -419,9 +456,10 @@ fn visit_stmt(
                         &body,
                         map_range,
                         true,
-                        is_exception_handler,
-                        covered_by_exception_handler,
+                        handler_for_scope,
+                        exception_scopes,
                         depth,
+                        next_scope_id,
                         out,
                     );
                 }
@@ -431,9 +469,10 @@ fn visit_stmt(
                     &body,
                     map_range,
                     true,
-                    is_exception_handler,
-                    covered_by_exception_handler,
+                    handler_for_scope,
+                    exception_scopes,
                     depth,
+                    next_scope_id,
                     out,
                 );
             }
@@ -445,9 +484,10 @@ fn visit_stmt(
                     &body,
                     map_range,
                     true,
-                    is_exception_handler,
-                    covered_by_exception_handler,
+                    handler_for_scope,
+                    exception_scopes,
                     depth,
+                    next_scope_id,
                     out,
                 );
             }
@@ -459,9 +499,10 @@ fn visit_stmt(
                     &body,
                     map_range,
                     true,
-                    is_exception_handler,
-                    covered_by_exception_handler,
+                    handler_for_scope,
+                    exception_scopes,
                     depth,
+                    next_scope_id,
                     out,
                 );
             }
@@ -473,9 +514,10 @@ fn visit_stmt(
                     &body,
                     map_range,
                     true,
-                    is_exception_handler,
-                    covered_by_exception_handler,
+                    handler_for_scope,
+                    exception_scopes,
                     depth,
+                    next_scope_id,
                     out,
                 );
             }
@@ -487,9 +529,10 @@ fn visit_stmt(
                     &body,
                     map_range,
                     true,
-                    is_exception_handler,
-                    covered_by_exception_handler,
+                    handler_for_scope,
+                    exception_scopes,
                     depth,
+                    next_scope_id,
                     out,
                 );
             }
@@ -501,9 +544,10 @@ fn visit_stmt(
                     &body,
                     map_range,
                     true,
-                    is_exception_handler,
-                    covered_by_exception_handler,
+                    handler_for_scope,
+                    exception_scopes,
                     depth,
+                    next_scope_id,
                     out,
                 );
             }
@@ -515,9 +559,10 @@ fn visit_stmt(
                     &body,
                     map_range,
                     true,
-                    is_exception_handler,
-                    covered_by_exception_handler,
+                    handler_for_scope,
+                    exception_scopes,
                     depth,
+                    next_scope_id,
                     out,
                 );
             }
@@ -529,9 +574,10 @@ fn visit_stmt(
                     &body,
                     map_range,
                     true,
-                    is_exception_handler,
-                    covered_by_exception_handler,
+                    handler_for_scope,
+                    exception_scopes,
                     depth,
+                    next_scope_id,
                     out,
                 );
             }
@@ -708,10 +754,21 @@ fn expr_is_safe_concat_operand(expr: &ast::Expr) -> bool {
     }
 }
 
+fn detect_unsafe_in_children(node: &SyntaxNode) -> Option<String> {
+    for child in node.children() {
+        if let Some(expr) = ast::Expr::cast(child.clone()) {
+            if let Some(detail) = detect_unsafe_expr(&expr) {
+                return Some(detail);
+            }
+        } else if let Some(detail) = detect_unsafe_in_children(&child) {
+            return Some(detail);
+        }
+    }
+    None
+}
+
 fn detect_unsafe_expr(expr: &ast::Expr) -> Option<String> {
     match expr {
-        ast::Expr::ParenExpr(p) => p.expr().and_then(|e| detect_unsafe_expr(&e)),
-        ast::Expr::CastExpr(c) => c.expr().and_then(|e| detect_unsafe_expr(&e)),
         ast::Expr::BinExpr(bin) if is_concat_bin_expr(bin) => {
             if !expr_is_safe_concat_operand(expr) {
                 return Some(
@@ -725,18 +782,9 @@ fn detect_unsafe_expr(expr: &ast::Expr) -> Option<String> {
             if let Some(detail) = detect_unsafe_format_call(call) {
                 return Some(detail);
             }
-            if let Some(args) = call.arg_list() {
-                for arg in args.args() {
-                    if let Some(e) = arg.expr()
-                        && let Some(detail) = detect_unsafe_expr(&e)
-                    {
-                        return Some(detail);
-                    }
-                }
-            }
-            None
+            detect_unsafe_in_children(call.syntax())
         }
-        _ => None,
+        _ => detect_unsafe_in_children(expr.syntax()),
     }
 }
 

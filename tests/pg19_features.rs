@@ -531,9 +531,9 @@ fn publication_all_tables_except_preserves_explicit_schema() {
     );
     assert!(
         crate::_internal::rules::replication::except_entry_matches_table(
+            &state,
             "\"my.audit\".\"ev.1\"",
             &ObjectId::new("my.audit", "ev.1"),
-            "public",
         ),
         "dotted quoted schema.table must match via quote-aware splitting"
     );

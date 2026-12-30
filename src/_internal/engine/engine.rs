@@ -1068,8 +1068,8 @@ impl SafeMigrateEngine {
                 is_conditional: bool,
                 conditional_group_start: bool,
                 conditional_group_end: bool,
-                is_exception_handler: bool,
-                covered_by_exception_handler: bool,
+                handler_for_scope: Option<usize>,
+                exception_scopes: Vec<usize>,
                 is_synthetic_outer_commit: bool,
                 inner_stmt_start: bool,
                 is_inner_tx_commit: bool,
@@ -1083,8 +1083,8 @@ impl SafeMigrateEngine {
                         is_conditional: false,
                         conditional_group_start: false,
                         conditional_group_end: false,
-                        is_exception_handler: false,
-                        covered_by_exception_handler: false,
+                        handler_for_scope: None,
+                        exception_scopes: Vec::new(),
                         is_synthetic_outer_commit: false,
                         inner_stmt_start: false,
                         is_inner_tx_commit: false,
@@ -1365,8 +1365,8 @@ impl SafeMigrateEngine {
                                     is_conditional: is_cond,
                                     conditional_group_start: is_cond && idx == 0,
                                     conditional_group_end: is_cond && idx + 1 == len,
-                                    is_exception_handler: item.is_exception_handler,
-                                    covered_by_exception_handler: item.covered_by_exception_handler,
+                                    handler_for_scope: item.handler_for_scope,
+                                    exception_scopes: item.exception_scopes.clone(),
                                     is_synthetic_outer_commit: false,
                                     inner_stmt_start: idx == 0,
                                     is_inner_tx_commit: is_inner_commit,
@@ -1467,28 +1467,21 @@ impl SafeMigrateEngine {
             let mut embedded_ctx_active = false;
             let mut conditional_checkpoint: Option<StatementCheckpoint> = None;
             let mut skip_conditional_group = false;
-            let mut skip_until_exception_handler = false;
+            let mut skip_until_exception_scope: Option<usize> = None;
+            let mut active_exception_handler_scope: Option<usize> = None;
+            let mut exception_checkpoints: Vec<(usize, StatementCheckpoint)> = Vec::new();
             let mut cond_group_violations_len: usize = 0;
             let mut cond_group_warned_keys: HashSet<String> = HashSet::new();
             let mut stmt_acquires_access_exclusive = false;
             let mut stmt_has_session_private_only = false;
             let mut stmt_has_non_session_private = false;
             for (mutation_idx, mut mutation) in mutations.into_iter().enumerate() {
-                let meta_is_cond = do_mutation_meta
+                let meta_handler_for_scope = do_mutation_meta
                     .get(mutation_idx)
-                    .is_some_and(|m| m.is_conditional);
-                let meta_cond_start = do_mutation_meta
+                    .and_then(|m| m.handler_for_scope);
+                let meta_exception_scopes: &[usize] = do_mutation_meta
                     .get(mutation_idx)
-                    .is_some_and(|m| m.conditional_group_start);
-                let meta_cond_end = do_mutation_meta
-                    .get(mutation_idx)
-                    .is_some_and(|m| m.conditional_group_end);
-                let meta_is_exception_handler = do_mutation_meta
-                    .get(mutation_idx)
-                    .is_some_and(|m| m.is_exception_handler);
-                let meta_covered_by_exception_handler = do_mutation_meta
-                    .get(mutation_idx)
-                    .is_some_and(|m| m.covered_by_exception_handler);
+                    .map_or(&[], |m| m.exception_scopes.as_slice());
                 let meta_is_synthetic_outer_commit = do_mutation_meta
                     .get(mutation_idx)
                     .is_some_and(|m| m.is_synthetic_outer_commit);
@@ -1498,11 +1491,47 @@ impl SafeMigrateEngine {
                 let meta_source_range = do_mutation_meta
                     .get(mutation_idx)
                     .and_then(|m| m.source_range);
-                if skip_until_exception_handler {
-                    if meta_is_exception_handler {
-                        skip_until_exception_handler = false;
+                if let Some(target_scope) = skip_until_exception_scope {
+                    if meta_handler_for_scope == Some(target_scope) {
+                        skip_until_exception_scope = None;
+                        active_exception_handler_scope = Some(target_scope);
                     } else if !meta_is_synthetic_outer_commit {
                         continue;
+                    }
+                }
+                if active_exception_handler_scope.is_some()
+                    && meta_handler_for_scope != active_exception_handler_scope
+                {
+                    active_exception_handler_scope = None;
+                }
+                let in_triggered_handler = active_exception_handler_scope.is_some()
+                    && meta_handler_for_scope == active_exception_handler_scope;
+                let meta_is_cond = !in_triggered_handler
+                    && do_mutation_meta
+                        .get(mutation_idx)
+                        .is_some_and(|m| m.is_conditional);
+                let meta_cond_start = !in_triggered_handler
+                    && do_mutation_meta
+                        .get(mutation_idx)
+                        .is_some_and(|m| m.conditional_group_start);
+                let meta_cond_end = !in_triggered_handler
+                    && do_mutation_meta
+                        .get(mutation_idx)
+                        .is_some_and(|m| m.conditional_group_end);
+                // Maintain per-block exception checkpoints so nested BEGIN..EXCEPTION
+                // rollback only reverts work inside the failing block.
+                while let Some((top_scope, _)) = exception_checkpoints.last() {
+                    if meta_exception_scopes.contains(top_scope) {
+                        break;
+                    }
+                    exception_checkpoints.pop();
+                }
+                for &scope_id in meta_exception_scopes {
+                    if !exception_checkpoints.iter().any(|(id, _)| *id == scope_id) {
+                        exception_checkpoints.push((
+                            scope_id,
+                            StatementCheckpoint::capture(state, &[], true, true),
+                        ));
                     }
                 }
                 if let Some(meta) = do_mutation_meta.get(mutation_idx) {
@@ -1641,27 +1670,46 @@ impl SafeMigrateEngine {
                         skip_conditional_group = !meta_cond_end;
                         continue;
                     }
+                    let catching_scope = meta_exception_scopes.last().copied();
                     let transaction_aborted = state.transaction_is_aborted();
-                    if let Err(error) = statement_checkpoint.restore(state) {
-                        return Err(vec![format!(
-                            "failed to restore PostgreSQL statement atomicity: {error}"
-                        )]);
-                    }
-                    state.local.current_statement_seq = prev_statement_seq;
-                    if meta_covered_by_exception_handler {
+                    if let Some(scope_id) = catching_scope {
+                        let mut scope_cp = None;
+                        while let Some((id, cp)) = exception_checkpoints.pop() {
+                            if id == scope_id {
+                                scope_cp = Some(cp);
+                                break;
+                            }
+                        }
+                        if let Some(mut cp) = scope_cp {
+                            if let Err(error) = cp.restore(state) {
+                                return Err(vec![format!(
+                                    "failed to restore DO exception subtransaction: {error}"
+                                )]);
+                            }
+                        } else if let Err(error) = statement_checkpoint.restore(state) {
+                            return Err(vec![format!(
+                                "failed to restore PostgreSQL statement atomicity: {error}"
+                            )]);
+                        }
                         state.local.transaction_aborted = false;
-                    } else if transaction_aborted && state.in_transaction() {
-                        state.mark_transaction_aborted();
-                    }
-                    if matches!(&stmt, squawk_syntax::ast::Stmt::Do(_)) {
-                        let _ = state.apply(
-                            &Mutation::Opaque(
-                                crate::_internal::analysis::mutations::OpaqueMutation::DoBlock,
-                            ),
-                            None,
-                        );
-                    }
-                    if !meta_covered_by_exception_handler {
+                    } else {
+                        if let Err(error) = statement_checkpoint.restore(state) {
+                            return Err(vec![format!(
+                                "failed to restore PostgreSQL statement atomicity: {error}"
+                            )]);
+                        }
+                        state.local.current_statement_seq = prev_statement_seq;
+                        if transaction_aborted && state.in_transaction() {
+                            state.mark_transaction_aborted();
+                        }
+                        if matches!(&stmt, squawk_syntax::ast::Stmt::Do(_)) {
+                            let _ = state.apply(
+                                &Mutation::Opaque(
+                                    crate::_internal::analysis::mutations::OpaqueMutation::DoBlock,
+                                ),
+                                None,
+                            );
+                        }
                         statement_violations.clear();
                         statement_warned_keys.clear();
                     }
@@ -1904,10 +1952,12 @@ impl SafeMigrateEngine {
                 }
 
                 if statement_failed {
-                    if meta_covered_by_exception_handler && !meta_is_exception_handler {
-                        // A caught error in a DO block transfers control to the EXCEPTION
-                        // handler rather than terminating evaluation before handler statements.
-                        skip_until_exception_handler = true;
+                    if let Some(scope_id) = meta_exception_scopes.last().copied() {
+                        // A caught error in a DO block transfers control to the innermost
+                        // enclosing EXCEPTION handler (including from a nested handler to
+                        // an outer handler).
+                        skip_until_exception_scope = Some(scope_id);
+                        active_exception_handler_scope = None;
                         statement_failed = false;
                         if !started_in_transaction && !state.in_transaction() {
                             let _ = state.apply(&Mutation::BeginTransaction, None);

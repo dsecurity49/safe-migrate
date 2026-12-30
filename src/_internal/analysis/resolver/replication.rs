@@ -40,18 +40,20 @@ impl Resolver {
                     row_filter: row_filter.clone(),
                 }
             }
-            PublicationObjectFact::CurrentSchemaShorthand => PublicationObjectFact::SchemaTables {
-                // PostgreSQL CURRENT_SCHEMA returns the first existing schema in search_path,
-                // including an explicitly listed pg_catalog.
-                schema: state
-                    .local
-                    .search_path
-                    .iter()
-                    .find_map(|entry| entry.searched_schema())
-                    .map(str::to_string)
-                    .unwrap_or_else(|| "public".to_string()),
-                row_filter: None,
-            },
+            PublicationObjectFact::CurrentSchemaShorthand => {
+                // PostgreSQL CURRENT_SCHEMA returns the first existing schema in search_path
+                // (including an explicitly listed pg_catalog); stop if an unresolved entry
+                // comes first rather than skipping past a schema that may exist on the server.
+                match state.local.search_path.first() {
+                    Some(crate::_internal::analysis::namespace::SearchPathEntry::Schema(
+                        schema,
+                    )) => PublicationObjectFact::SchemaTables {
+                        schema: schema.clone(),
+                        row_filter: None,
+                    },
+                    _ => PublicationObjectFact::Unknown,
+                }
+            }
             other => other.clone(),
         }
     }

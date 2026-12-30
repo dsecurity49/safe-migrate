@@ -79,6 +79,7 @@ impl AstVisitor {
 
         let mut options = Vec::new();
         let mut action: Option<AlterSequenceActionFact> = None;
+        let mut has_sequence_options = false;
         if let Some(entry) = node.action() {
             match entry {
                 ast::AlterSequenceAction::SequenceRenameTo(rename) => {
@@ -115,6 +116,7 @@ impl AstVisitor {
                     }
                 }
                 ast::AlterSequenceAction::AlterSequenceOptions(seq_opts) => {
+                    has_sequence_options = true;
                     for option in seq_opts.sequence_options() {
                         let option = match option {
                             ast::SequenceOption::OptionAsType(o) => {
@@ -166,11 +168,10 @@ impl AstVisitor {
             }
         }
 
-        // PostgreSQL gives `OWNER TO`, `RENAME TO`, and `SET SCHEMA` their own
-        // statement kinds, each of which ends at its own name; a parameter
-        // option in the same statement is a syntax error rather than an
-        // ordering choice.
-        if action.is_some() && !options.is_empty() {
+        // PostgreSQL allows `OWNER TO` alongside `SET LOGGED`/`SET UNLOGGED`
+        // via comma-separated table commands, but rejects mixing `OWNER TO`,
+        // `RENAME TO`, or `SET SCHEMA` with sequence parameter options.
+        if action.is_some() && has_sequence_options {
             return None;
         }
 

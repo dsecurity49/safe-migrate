@@ -800,21 +800,24 @@ fn parse_time_micros(raw: &str) -> Option<i64> {
     let micros: i64 = match frac {
         None => 0,
         Some(f) if !f.is_empty() && f.bytes().all(|b| b.is_ascii_digit()) => {
-            let mut scaled = String::with_capacity(6);
-            for ch in f.chars().take(6) {
-                scaled.push(ch);
+            let bytes = f.as_bytes();
+            let mut val: i64 = 0;
+            for i in 0..6 {
+                val = val * 10 + i64::from(bytes.get(i).map_or(0, |b| b - b'0'));
             }
-            while scaled.len() < 6 {
-                scaled.push('0');
+            // PostgreSQL rounds fractional seconds beyond microseconds half-up.
+            if bytes.get(6).is_some_and(|&b| b >= b'5') {
+                val += 1;
             }
-            scaled.parse().ok()?
+            val
         }
         Some(_) => return None,
     };
-    if h == 24 && micros != 0 {
+    let total = ((h * 3600 + m * 60 + s) * 1_000_000) + micros;
+    if total > 24 * 3600 * 1_000_000 {
         return None;
     }
-    Some(((h * 3600 + m * 60 + s) * 1_000_000) + micros)
+    Some(total)
 }
 
 /// Splits a leading `YYYY-MM-DD` date prefix when followed directly by a timezone
@@ -1064,21 +1067,9 @@ fn compare_bound_datum_typed(
                                         .contains(&r)
                                         .then_some(DecodedExpr::Int(r as i128))
                                 }
-                                // PG numeric->int uses round-half-away-from-zero.
+                                // PG numeric->int uses exact decimal round-half-away-from-zero.
                                 DecodedExpr::Numeric(s) => {
-                                    let t = s.trim();
-                                    if let Ok(v) = t.parse::<i128>() {
-                                        Some(DecodedExpr::Int(v))
-                                    } else if let Ok(f) = t.parse::<f64>()
-                                        && f.is_finite()
-                                    {
-                                        let r = f.round();
-                                        (-9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0)
-                                            .contains(&r)
-                                            .then_some(DecodedExpr::Int(r as i128))
-                                    } else {
-                                        None
-                                    }
+                                    round_decimal_str_to_i64(&s).map(DecodedExpr::Int)
                                 }
                                 // PG rejects fractional text literals like '2.5'::int.
                                 DecodedExpr::Text(s) => {
@@ -1256,6 +1247,71 @@ fn gcd_i64(mut a: i64, mut b: i64) -> i64 {
         a = t;
     }
     a.abs()
+}
+
+/// Rounds a PostgreSQL decimal `numeric` literal to an `i64` using exact decimal
+/// round-half-away-from-zero without passing through lossy `f64` conversion.
+fn round_decimal_str_to_i64(s: &str) -> Option<i128> {
+    let t = s.trim();
+    if t.is_empty() {
+        return None;
+    }
+    let (neg, rest) = if let Some(r) = t.strip_prefix('-') {
+        (true, r)
+    } else if let Some(r) = t.strip_prefix('+') {
+        (false, r)
+    } else {
+        (false, t)
+    };
+    let (mantissa, exp): (&str, i32) = match rest.find(['e', 'E']) {
+        Some(idx) => {
+            let exp_val = rest[idx + 1..].parse::<i32>().ok()?;
+            (&rest[..idx], exp_val)
+        }
+        None => (rest, 0),
+    };
+    let (int_str, frac_str) = match mantissa.split_once('.') {
+        Some((i, f)) => (i, f),
+        None => (mantissa, ""),
+    };
+    if (int_str.is_empty() && frac_str.is_empty())
+        || !int_str.bytes().all(|b| b.is_ascii_digit())
+        || !frac_str.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let digits: Vec<u8> = int_str
+        .bytes()
+        .chain(frac_str.bytes())
+        .map(|b| b - b'0')
+        .collect();
+    let decimal_pos = i64::try_from(int_str.len()).ok()? + i64::from(exp);
+    let first_nonzero = digits.iter().position(|&d| d != 0);
+    let Some(fnz) = first_nonzero else {
+        return Some(0);
+    };
+    let sig_digits = &digits[fnz..];
+    let int_len = decimal_pos - i64::try_from(fnz).ok()?;
+    if int_len > 20 {
+        return None;
+    }
+    let mut mag: i128 = 0;
+    let round_up = if int_len <= 0 {
+        int_len == 0 && sig_digits[0] >= 5
+    } else {
+        let ilen = usize::try_from(int_len).ok()?;
+        for i in 0..ilen {
+            let d = sig_digits.get(i).copied().unwrap_or(0);
+            mag = mag.checked_mul(10)?.checked_add(i128::from(d))?;
+        }
+        sig_digits.get(ilen).copied().unwrap_or(0) >= 5
+    };
+    if round_up {
+        mag = mag.checked_add(1)?;
+    }
+    let signed = if neg { -mag } else { mag };
+    i64::try_from(signed).ok()?;
+    Some(signed)
 }
 
 impl AnalysisState {
@@ -1615,19 +1671,32 @@ impl AnalysisState {
                     }
                     (TypedBound::In(src_vals), TypedBound::In(t_vals)) => {
                         for tv in t_vals {
-                            let in_src = src_vals.iter().any(|sv| {
-                                compare_bound_datum_typed(
+                            let mut matched = false;
+                            let mut saw_unknown = false;
+                            for sv in src_vals {
+                                match compare_bound_datum_typed(
                                     sv,
                                     tv,
                                     first_key_type,
                                     self.effective_timezone_is_utc(),
-                                ) == Some(std::cmp::Ordering::Equal)
-                            });
-                            if !in_src {
-                                return Err(MutationResult::conflict(format!(
-                                    "partition bound of '{}' contains value '{}' not in split partition '{}'",
-                                    t.id, tv.text, source_id
-                                )));
+                                ) {
+                                    Some(std::cmp::Ordering::Equal) => {
+                                        matched = true;
+                                        break;
+                                    }
+                                    Some(_) => {}
+                                    None => saw_unknown = true,
+                                }
+                            }
+                            if !matched {
+                                if saw_unknown {
+                                    all_modeled = false;
+                                } else {
+                                    return Err(MutationResult::conflict(format!(
+                                        "partition bound of '{}' contains value '{}' not in split partition '{}'",
+                                        t.id, tv.text, source_id
+                                    )));
+                                }
                             }
                         }
                     }

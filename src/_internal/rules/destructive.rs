@@ -1080,9 +1080,9 @@ impl Rule for ReversibilityRule {
                                     except,
                                 } => !except.iter().any(|entry| {
                                     crate::_internal::rules::replication::except_entry_matches_table(
+                                        state,
                                         entry,
                                         &a.id,
-                                        state.creation_schema().unwrap_or("public"),
                                     )
                                 }),
                                 crate::_internal::analysis::facts::PublicationScope::Explicit(

@@ -1688,7 +1688,25 @@ impl AnalysisState {
                                 continue;
                             };
                             for parent in parents {
-                                if role.can_administer_membership.contains(parent)
+                                let still_admin = match resolved_grantor.as_ref() {
+                                    Some(grantor) => self.membership_admin_from_other_record(
+                                        member,
+                                        parent,
+                                        self.membership_record_index(member, parent, grantor),
+                                    ),
+                                    None => {
+                                        self.local
+                                            .role_membership_grantors
+                                            .iter()
+                                            .filter(|r| {
+                                                &r.member == member && &r.role == parent && r.admin
+                                            })
+                                            .count()
+                                            >= 2
+                                    }
+                                };
+                                if !still_admin
+                                    && role.can_administer_membership.contains(parent)
                                     && self
                                         .local
                                         .role_membership_grantors

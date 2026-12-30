@@ -1236,9 +1236,9 @@ impl AnalysisState {
                 crate::_internal::analysis::facts::PublicationScope::AllTables { except } => {
                     !except.iter().any(|ex| {
                         crate::_internal::rules::replication::except_entry_matches_table(
+                            self,
                             ex,
                             resolved_target,
-                            self.creation_schema().unwrap_or("public"),
                         )
                     })
                 }

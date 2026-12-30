@@ -9,6 +9,7 @@ impl AstVisitor {
     /// analysing the query, so an expression output cannot be typed offline.
     pub(super) fn extract_select_outputs(
         select: &ast::SelectClause,
+        source_binding: Option<&str>,
     ) -> Option<Vec<crate::_internal::analysis::facts::SelectOutputFact>> {
         select
             .target_list()?
@@ -62,12 +63,15 @@ impl AstVisitor {
                         )
                     }
                     ast::Expr::FieldExpr(fe) => {
-                        // Only treat two-segment `rel.col` / `rel.*` as relation-qualified;
-                        // three-segment `a.b.c` is ambiguous with composite `t.comp.field`
-                        // without FROM-clause resolution.
-                        let is_relation_qualified =
-                            matches!(fe.base(), Some(ast::Expr::NameRef(_)));
-                        if !is_relation_qualified {
+                        // Only treat two-segment `rel.col` / `rel.*` as relation-qualified when
+                        // the qualifier matches the single FROM source binding; otherwise
+                        // `col.field` may be composite field access.
+                        let Some(ast::Expr::NameRef(base_ref)) = fe.base() else {
+                            return None;
+                        };
+                        let qualifier =
+                            Self::resolve_identifier_token(base_ref.syntax().first_token()?.text());
+                        if source_binding != Some(qualifier.as_str()) {
                             return None;
                         }
                         if fe.star_token().is_some() {
@@ -1507,28 +1511,38 @@ impl AstVisitor {
     ) {
         match query {
             Some(ast::SelectVariant::Select(select)) => {
-                let source = select.from_clause().and_then(|from| {
-                    let mut items = from.items();
-                    let item = items.next()?;
-                    if items.next().is_some() {
-                        return None;
-                    }
-                    let ast::FromListItem::FromItem(ast::FromItem::RelationFromItem(relation)) =
-                        item
-                    else {
-                        return None;
-                    };
-                    if relation.tablesample_clause().is_some() {
-                        return None;
-                    }
-                    relation
-                        .relation_name_ref()?
-                        .path_ref()
-                        .and_then(|path| Self::path_ref_to_qualified_name(&path))
+                let (source, source_binding) = select
+                    .from_clause()
+                    .and_then(|from| {
+                        let mut items = from.items();
+                        let item = items.next()?;
+                        if items.next().is_some() {
+                            return None;
+                        }
+                        let ast::FromListItem::FromItem(ast::FromItem::RelationFromItem(relation)) =
+                            item
+                        else {
+                            return None;
+                        };
+                        if relation.tablesample_clause().is_some() {
+                            return None;
+                        }
+                        let qname = relation
+                            .relation_name_ref()?
+                            .path_ref()
+                            .and_then(|path| Self::path_ref_to_qualified_name(&path))?;
+                        let binding = relation
+                            .alias()
+                            .and_then(|a| a.name())
+                            .and_then(|n| n.syntax().first_token())
+                            .map(|tok| Self::resolve_identifier_token(tok.text()))
+                            .unwrap_or_else(|| qname.name.resolve());
+                        Some((qname, binding))
+                    })
+                    .map_or((None, None), |(q, b)| (Some(q), Some(b)));
+                let outputs = select.select_clause().and_then(|clause| {
+                    Self::extract_select_outputs(&clause, source_binding.as_deref())
                 });
-                let outputs = select
-                    .select_clause()
-                    .and_then(|clause| Self::extract_select_outputs(&clause));
                 (source, outputs)
             }
             _ => (None, None),

@@ -2895,10 +2895,36 @@ impl AnalysisState {
                                 child.apply_column_action(&ColumnAction::Drop {
                                     name: name.clone(),
                                 });
+                                for gen_col in &cascade_generated_columns {
+                                    if !child.has_column(gen_col) {
+                                        continue;
+                                    }
+                                    let drop_gen = if let Some(prov) =
+                                        child.column_inheritance.get_mut(gen_col)
+                                    {
+                                        prov.parent_count = prov.parent_count.saturating_sub(1);
+                                        prov.parent_count == 0 && !prov.is_local
+                                    } else {
+                                        true
+                                    };
+                                    if drop_gen {
+                                        child.apply_column_action(&ColumnAction::Drop {
+                                            name: gen_col.clone(),
+                                        });
+                                    }
+                                }
                             }
                         }
                         if should_drop {
                             self.drop_not_null_constraint(&inh, name);
+                            for gen_col in &cascade_generated_columns {
+                                if !matches!(
+                                    self.local.relations.get(&inh),
+                                    Some(RelationOverlay::Present(c)) if c.has_column(gen_col)
+                                ) {
+                                    self.drop_not_null_constraint(&inh, gen_col);
+                                }
+                            }
                             dropped_inh_nodes.insert(inh.clone());
                             for next in direct_inh_children(self, &inh) {
                                 inh_queue.push_back(next);

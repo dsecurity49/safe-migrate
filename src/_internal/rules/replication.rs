@@ -126,29 +126,36 @@ fn partition_ancestors(state: &AnalysisState, table_id: &ObjectId) -> Vec<Object
 }
 
 pub(crate) fn except_entry_matches_table(
+    state: &AnalysisState,
     entry: &str,
     tid: &ObjectId,
-    current_schema: &str,
 ) -> bool {
     let (schema_part, (tbl, _)) =
         crate::_internal::analysis::expr_ir::ExprIr::split_qualified_ident(entry);
     match schema_part {
         Some((sch, _)) => tid.schema == sch && tid.name == tbl,
-        None => tid.schema == current_schema && tid.name == tbl,
+        None => {
+            let qname = crate::_internal::ast::identifiers::QualifiedName::new(
+                None,
+                crate::_internal::ast::identifiers::Ident::new(tbl, true),
+            );
+            let resolved_entry = state.resolve_relation_id(&qname);
+            state.local.graph.resolve_rename(&resolved_entry) == tid
+        }
     }
 }
 
 fn except_matches_table(
+    state: &AnalysisState,
     except: &[String],
     resolved: &ObjectId,
     ancestors: &[ObjectId],
-    current_schema: &str,
 ) -> bool {
     except.iter().any(|entry| {
-        except_entry_matches_table(entry, resolved, current_schema)
+        except_entry_matches_table(state, entry, resolved)
             || ancestors
                 .iter()
-                .any(|anc| except_entry_matches_table(entry, anc, current_schema))
+                .any(|anc| except_entry_matches_table(state, entry, anc))
     })
 }
 
@@ -163,7 +170,7 @@ fn publication_includes_table(
     let ancestors = partition_ancestors(state, resolved);
     match &publication.scope {
         PublicationScope::AllTables { except } => {
-            !except_matches_table(except, resolved, &ancestors, current_schema)
+            !except_matches_table(state, except, resolved, &ancestors)
         }
         PublicationScope::Explicit(objects) => objects.iter().any(|obj| match obj {
             PublicationObjectFact::Table {
@@ -3137,7 +3144,7 @@ impl UnreplicatedSequenceWarningRule {
                 for (tid, rel) in &pre.relations {
                     let ancestors = partition_ancestors(state, tid);
                     if is_replicated_table_candidate(rel)
-                        && !except_matches_table(except, tid, &ancestors, current_schema)
+                        && !except_matches_table(state, except, tid, &ancestors)
                     {
                         tables.push(tid.clone());
                     }

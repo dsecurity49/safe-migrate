@@ -200,27 +200,37 @@ impl AstVisitor {
             Some(squawk_syntax::ast::Persistence::Unlogged(_)) => PersistenceFact::Unlogged,
             _ => PersistenceFact::Permanent,
         };
-        let select_source = node.from_clause().and_then(|from| {
-            let mut items = from.items();
-            let item = items.next()?;
-            if items.next().is_some() {
-                return None;
-            }
-            let ast::FromListItem::FromItem(ast::FromItem::RelationFromItem(relation)) = item
-            else {
-                return None;
-            };
-            if relation.tablesample_clause().is_some() {
-                return None;
-            }
-            relation
-                .relation_name_ref()?
-                .path_ref()
-                .and_then(|path| Self::path_ref_to_qualified_name(&path))
-        });
+        let (select_source, source_binding) = node
+            .from_clause()
+            .and_then(|from| {
+                let mut items = from.items();
+                let item = items.next()?;
+                if items.next().is_some() {
+                    return None;
+                }
+                let ast::FromListItem::FromItem(ast::FromItem::RelationFromItem(relation)) = item
+                else {
+                    return None;
+                };
+                if relation.tablesample_clause().is_some() {
+                    return None;
+                }
+                let qname = relation
+                    .relation_name_ref()?
+                    .path_ref()
+                    .and_then(|path| Self::path_ref_to_qualified_name(&path))?;
+                let binding = relation
+                    .alias()
+                    .and_then(|a| a.name())
+                    .and_then(|n| n.syntax().first_token())
+                    .map(|tok| Self::resolve_identifier_token(tok.text()))
+                    .unwrap_or_else(|| qname.name.resolve());
+                Some((qname, binding))
+            })
+            .map_or((None, None), |(q, b)| (Some(q), Some(b)));
         let select_outputs = node
             .select_clause()
-            .and_then(|select| Self::extract_select_outputs(&select));
+            .and_then(|select| Self::extract_select_outputs(&select, source_binding.as_deref()));
         let select_projection_complete = select_source.is_some() && select_outputs.is_some();
         Some(StatementFact::CreateTable {
             name: Self::path_to_qualified_name(&name)?,
