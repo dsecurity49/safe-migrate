@@ -1692,31 +1692,31 @@ fn merge_partitions_validates_range_contiguity_list_union_hash_rejection_and_lif
     let engine = setup_engine();
 
     // PG 14-19 reject MERGE PARTITIONS with a syntax error (reverted before PG 19 GA)
-    let mut pg18_cache = synced_cache();
-    pg18_cache.pg_version_num = Some(190_000);
-    let mut pg18_state = AnalysisState::new(pg18_cache);
+    let mut pg19_cache = synced_cache();
+    pg19_cache.pg_version_num = Some(190_000);
+    let mut pg19_state = AnalysisState::new(pg19_cache);
     engine
         .analyze(
             "CREATE TABLE rp(id int) PARTITION BY RANGE (id);
              CREATE TABLE rp1 PARTITION OF rp FOR VALUES FROM (1) TO (10);
              CREATE TABLE rp2 PARTITION OF rp FOR VALUES FROM (10) TO (20);",
-            &mut pg18_state,
+            &mut pg19_state,
         )
         .unwrap();
-    let err18 = engine
+    let err19 = engine
         .analyze(
             "ALTER TABLE rp MERGE PARTITIONS (rp1, rp2) INTO rp12;",
-            &mut pg18_state,
+            &mut pg19_state,
         )
-        .expect_err("PG 18 must reject MERGE PARTITIONS with a syntax error");
+        .expect_err("PG 19 must reject MERGE PARTITIONS with a syntax error");
     assert!(
-        err18
+        err19
             .iter()
             .any(|e| e.contains("not supported in PostgreSQL 14-19")),
-        "unexpected PG 18 error: {err18:#?}"
+        "unexpected PG 19 error: {err19:#?}"
     );
 
-    // PG 19+ RANGE contiguity, lifecycle, and ROLLBACK
+    // PG 20+ RANGE contiguity, lifecycle, and ROLLBACK
     let mut cache = synced_cache();
     cache.pg_version_num = Some(200_000);
     let mut state = AnalysisState::new(cache);

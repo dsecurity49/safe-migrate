@@ -2218,16 +2218,19 @@ fn static_validation_rejects_invalid_reloptions_tablespaces_constraints_comments
     {
         let mut state = AnalysisState::new(cache.clone());
         state.baseline_available = true;
-        let full = format!(
-            "{setup_sql}\nALTER TABLE orders ADD CONSTRAINT ck_def CHECK (amount >= 0) DEFERRABLE;"
-        );
+        engine
+            .analyze(setup_sql, &mut state)
+            .expect("setup_sql must parse and analyze cleanly");
         let err = engine
-            .analyze(&full, &mut state)
+            .analyze(
+                "ALTER TABLE orders ADD CONSTRAINT ck_def CHECK (amount >= 0) DEFERRABLE;",
+                &mut state,
+            )
             .expect_err("expected parse error for DEFERRABLE CHECK constraint");
         assert!(
             err.iter().any(|m| {
                 let lower = m.to_ascii_lowercase();
-                lower.contains("deferrable") || lower.contains("check") || lower.contains("syntax")
+                lower.contains("deferrable") || lower.contains("check")
             }),
             "expected DEFERRABLE CHECK parse error message, got: {err:#?}"
         );
