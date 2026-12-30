@@ -72,13 +72,13 @@ jobs:
 
       - name: Install cargo-zigbuild
         if: matrix.build-tool == 'cargo-zigbuild'
-        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
+        uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037 # v2.91.10
         with:
           tool: cargo-zigbuild
 
       - name: Build and package binary
         id: package
-        uses: taiki-e/upload-rust-binary-action@f0d45ae91ee7b8ee928de7a9d04d893a08bcbec6 # v1.30.2
+        uses: taiki-e/upload-rust-binary-action@9c415d4c67bf4e6c1b9887d871740f1a1414200d # v1.31.0
         with:
           bin: safe-migrate
           target: ${{ matrix.build-target || matrix.target }}
@@ -221,7 +221,7 @@ jobs:
           esac
 
       - name: Upload assets to a draft release
-        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
+        uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
         with:
           draft: true
           generate_release_notes: true
