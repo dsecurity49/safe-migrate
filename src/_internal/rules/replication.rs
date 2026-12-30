@@ -296,10 +296,12 @@ fn effective_replica_identity_columns(
     rel: &RelationState,
 ) -> Option<BTreeSet<String>> {
     match rel.replica_identity.as_deref() {
-        // Bare `"i"`/`"INDEX"`/`"USING INDEX"` means an index-backed replica identity whose
-        // backing index name is not recorded; treat its columns as unknown rather than NOTHING.
-        Some("f") | Some("FULL") | Some("i") | Some("INDEX") | Some("USING INDEX") => None,
-        Some("n") | Some("NOTHING") => Some(BTreeSet::new()),
+        // Bare `"i"`/`"INDEX"` means an index-backed replica identity whose backing index name
+        // is not recorded; treat its columns as unknown rather than NOTHING.
+        // Bare `"USING INDEX"` (no index name) is written by `clear_index_settings` when the
+        // backing replica-identity index is dropped, leaving no usable identity (SQLSTATE 55000).
+        Some("f") | Some("FULL") | Some("i") | Some("INDEX") => None,
+        Some("n") | Some("NOTHING") | Some("USING INDEX") => Some(BTreeSet::new()),
         Some(s) if s.starts_with("USING INDEX ") => {
             let idx_name = s.trim_start_matches("USING INDEX ").trim();
             let mut cols = BTreeSet::new();
@@ -387,6 +389,27 @@ pub(crate) fn row_filter_columns(rf: &PublicationRowFilter, table_name: &str) ->
         }
     }
     cols
+}
+
+fn row_filter_might_reference_column(
+    rf: &PublicationRowFilter,
+    table_name: &str,
+    column_name: &str,
+) -> bool {
+    match rf {
+        PublicationRowFilter::Parsed(_) => row_filter_columns(rf, table_name).contains(column_name),
+        PublicationRowFilter::CatalogSql(sql) => {
+            match ExprVisitor::parse_expression_preserving_partials(sql) {
+                Some(ir) => {
+                    let mut cols = BTreeSet::new();
+                    collect_expr_ir_columns(&ir, table_name, &mut cols);
+                    cols.contains(column_name)
+                }
+                // Conservative fallback: an unparseable catalog row filter may reference the column.
+                None => true,
+            }
+        }
+    }
 }
 
 fn sub_bool_opt(params: Option<&[AttributeFact]>, name: &str) -> Option<bool> {
@@ -2156,8 +2179,11 @@ impl Rule for PublicationRowFilterEvictionRule {
                                     if resolved_obj == state.local.graph.resolve_rename(tid) {
                                         found_obj = true;
                                         if row_filter.as_ref().is_some_and(|rf| {
-                                            row_filter_columns(rf, &resolved_obj.name)
-                                                .contains(name)
+                                            row_filter_might_reference_column(
+                                                rf,
+                                                &resolved_obj.name,
+                                                name,
+                                            )
                                         }) {
                                             has_row_filter = true;
                                         }

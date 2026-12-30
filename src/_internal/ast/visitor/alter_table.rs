@@ -1556,9 +1556,7 @@ impl AstVisitor {
                     }
                 }
                 let using_method = exclusion
-                    .syntax()
-                    .children()
-                    .find_map(ast::UsingMethod::cast)
+                    .constraint_index_method()
                     .and_then(|um| um.access_method_ref())
                     .and_then(|nr| nr.ident_token())
                     .map(|t| Self::resolve_identifier_token(t.text()));

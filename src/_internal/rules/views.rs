@@ -234,7 +234,6 @@ impl Rule for CreateMaterializedViewWithDataRule {
             return Vec::new();
         }
 
-        let baseline_available = context.state().baseline_is_available();
         let mut max_rows: u64 = 0;
         let mut any_unknown = false;
         let mut any_baseline_source = false;
@@ -285,7 +284,7 @@ impl Rule for CreateMaterializedViewWithDataRule {
             "CREATE MATERIALIZED VIEW {} WITH DATA executes the backing query inline during the migration (source relation ~{} rows)",
             mv.id, max_rows
         );
-        if any_unknown && !baseline_available {
+        if any_unknown {
             reason.push_str(crate::_internal::rules::UNKNOWN_ROW_COUNT_SUFFIX);
         }
 

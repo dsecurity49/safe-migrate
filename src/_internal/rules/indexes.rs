@@ -1278,7 +1278,7 @@ impl Rule for RequireBtreeGistExtensionRule {
                 };
                 if !using_method
                     .as_deref()
-                    .is_none_or(|m| m.eq_ignore_ascii_case("gist"))
+                    .is_some_and(|m| m.eq_ignore_ascii_case("gist"))
                 {
                     return Vec::new();
                 }
@@ -1323,7 +1323,7 @@ impl Rule for RequireBtreeGistExtensionRule {
                     } = tc
                         && using_method
                             .as_deref()
-                            .is_none_or(|m| m.eq_ignore_ascii_case("gist"))
+                            .is_some_and(|m| m.eq_ignore_ascii_case("gist"))
                     {
                         let scalar_cols: Vec<&str> = columns
                             .iter()

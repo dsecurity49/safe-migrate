@@ -642,9 +642,6 @@ impl SecurityDefinerWithoutSearchPathRule {
 
     fn is_safe_pinned_search_path(raw: &str) -> bool {
         let trimmed = raw.trim().trim_matches('\'').trim();
-        if trimmed.is_empty() || trimmed == r#""""# {
-            return true;
-        }
         let entries: Vec<String> = trimmed
             .split(',')
             .map(|entry| {
@@ -657,9 +654,6 @@ impl SecurityDefinerWithoutSearchPathRule {
             })
             .filter(|s| !s.is_empty())
             .collect();
-        if entries.is_empty() {
-            return true;
-        }
         for (idx, schema) in entries.iter().enumerate() {
             if schema == "public" || schema == "$user" {
                 return false;

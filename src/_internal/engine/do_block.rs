@@ -669,7 +669,10 @@ fn detect_unsafe_format_call(call: &ast::CallExpr) -> Option<String> {
     }
     let first_arg = call.arg_list()?.args().next()?.expr()?;
     let ast::Expr::Literal(lit) = first_arg else {
-        return None;
+        return Some(
+            "Dynamic EXECUTE uses format() with a non-literal template string whose placeholders cannot be verified as `%I` or `%L`"
+                .to_string(),
+        );
     };
     let decoded = lit.decoded_value()?;
     if format_string_has_percent_s(decoded.text()) {

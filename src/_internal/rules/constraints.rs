@@ -351,6 +351,8 @@ impl Rule for BlockingConstraintRule {
                                 ),
                                 Some(
                                     crate::_internal::analysis::facts::LockModeFact::AccessExclusive
+                                        | crate::_internal::analysis::facts::LockModeFact::Exclusive
+                                        | crate::_internal::analysis::facts::LockModeFact::ShareRowExclusive
                                         | crate::_internal::analysis::facts::LockModeFact::Share
                                 )
                             ))

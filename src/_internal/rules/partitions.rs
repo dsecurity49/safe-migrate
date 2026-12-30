@@ -81,11 +81,9 @@ impl Rule for PartitionLockRule {
             }
             AlterTableActionMutation::DetachPartition { child, mode } => {
                 if *mode == crate::_internal::analysis::facts::DetachPartitionMode::Concurrently {
-                    let has_default = context
-                        .state()
-                        .default_partitions_of(&alter.id)
-                        .iter()
-                        .any(|d| d != child);
+                    // PostgreSQL rejects DETACH PARTITION ... CONCURRENTLY whenever any DEFAULT
+                    // partition exists on the parent, including when detaching the DEFAULT itself.
+                    let has_default = !context.state().default_partitions_of(&alter.id).is_empty();
                     if has_default {
                         vec![Violation {
                             source_range: None,
