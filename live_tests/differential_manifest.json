@@ -3878,6 +3878,7 @@
     {
       "rule_dir": "rule_60_nulls-not-distinct-nullable",
       "enabled": true,
+      "transactional": false,
       "schemas": [
         "sm_core",
         "public",
