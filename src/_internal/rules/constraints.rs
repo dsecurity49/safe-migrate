@@ -1428,17 +1428,19 @@ impl Rule for NullsNotDistinctNullableRule {
         if context.result().is_noop() || context.result().is_conflict() {
             return Vec::new();
         }
-        let (table_id, obj_kind, obj_name, cols): (
+        let (table_id, obj_kind, obj_name, cols, predicate): (
             &crate::_internal::ast::identifiers::ObjectId,
             ObjectKind,
             String,
             &[String],
+            Option<&crate::_internal::model::index::IndexPredicate>,
         ) = match context.mutation() {
             Mutation::CreateIndex(c) if c.unique && c.nulls_not_distinct => (
                 &c.table,
                 ObjectKind::Index,
                 c.id.to_string(),
                 &c.key_columns,
+                Some(&c.predicate),
             ),
             Mutation::AlterTable(alter) => match &alter.action {
                 AlterTableActionMutation::AddUniqueConstraint {
@@ -1446,7 +1448,13 @@ impl Rule for NullsNotDistinctNullableRule {
                     nulls_not_distinct: true,
                     using_index: None,
                     ..
-                } => (&alter.id, ObjectKind::Table, alter.id.to_string(), columns),
+                } => (
+                    &alter.id,
+                    ObjectKind::Table,
+                    alter.id.to_string(),
+                    columns,
+                    None,
+                ),
                 _ => return Vec::new(),
             },
             _ => return Vec::new(),
@@ -1463,9 +1471,16 @@ impl Rule for NullsNotDistinctNullableRule {
         let nullable_cols: Vec<&str> = cols
             .iter()
             .filter(|col| {
-                rel.get_column(col)
-                    .map(|c| c.is_nullable)
-                    .unwrap_or(!rel.columns_complete)
+                let excluded_by_predicate = matches!(
+                    predicate,
+                    Some(crate::_internal::model::index::IndexPredicate::Parsed(expr))
+                        if expr_guarantees_col_not_null(expr, col)
+                );
+                !excluded_by_predicate
+                    && rel
+                        .get_column(col)
+                        .map(|c| c.is_nullable)
+                        .unwrap_or(!rel.columns_complete)
             })
             .map(String::as_str)
             .collect();
@@ -1490,6 +1505,33 @@ impl Rule for NullsNotDistinctNullableRule {
     }
 }
 
+fn expr_guarantees_col_not_null(
+    expr: &crate::_internal::analysis::expr_ir::ExprIr,
+    col: &str,
+) -> bool {
+    use crate::_internal::analysis::expr_ir::ExprIr;
+    let matches_col = |arg: &ExprIr| match arg {
+        ExprIr::ColumnRef(raw) => {
+            let (_, (ident, _)) = ExprIr::split_qualified_ident(raw);
+            ident == col
+        }
+        _ => false,
+    };
+    match expr {
+        ExprIr::BinaryOp { left, op, right } if op.eq_ignore_ascii_case("AND") => {
+            expr_guarantees_col_not_null(left, col) || expr_guarantees_col_not_null(right, col)
+        }
+        ExprIr::FunctionCall { name, args } if name == "<notnull>" && args.len() == 1 => {
+            matches_col(&args[0])
+        }
+        ExprIr::UnaryOp { op, expr } if op.eq_ignore_ascii_case("NOT") => matches!(
+            expr.as_ref(),
+            ExprIr::FunctionCall { name, args } if name == "<isnull>" && args.len() == 1 && matches_col(&args[0])
+        ),
+        _ => false,
+    }
+}
+
 pub(crate) struct FkRestrictSqlstateChangeRule;
 
 impl Rule for FkRestrictSqlstateChangeRule {
@@ -1510,13 +1552,15 @@ impl Rule for FkRestrictSqlstateChangeRule {
             Mutation::CreateTable(c) => c
                 .foreign_keys
                 .iter()
-                .any(|fk| fk.on_delete_restrict || fk.on_update_restrict),
+                .any(|fk| !fk.not_enforced && (fk.on_delete_restrict || fk.on_update_restrict)),
             Mutation::AlterTable(alter) => matches!(
                 &alter.action,
                 AlterTableActionMutation::AddForeignKey {
+                    not_enforced: false,
                     on_delete_restrict: true,
                     ..
                 } | AlterTableActionMutation::AddForeignKey {
+                    not_enforced: false,
                     on_update_restrict: true,
                     ..
                 }
@@ -1541,7 +1585,7 @@ impl Rule for FkRestrictSqlstateChangeRule {
             Mutation::CreateTable(c) => c
                 .foreign_keys
                 .iter()
-                .filter(|fk| fk.on_delete_restrict || fk.on_update_restrict)
+                .filter(|fk| !fk.not_enforced && (fk.on_delete_restrict || fk.on_update_restrict))
                 .map(|fk| Violation {
                     source_range: None,
                     rule_id: self.id(),
@@ -1560,10 +1604,12 @@ impl Rule for FkRestrictSqlstateChangeRule {
             Mutation::AlterTable(alter) => {
                 if let AlterTableActionMutation::AddForeignKey {
                     to_table,
+                    not_enforced,
                     on_delete_restrict,
                     on_update_restrict,
                     ..
                 } = &alter.action
+                    && !*not_enforced
                     && (*on_delete_restrict || *on_update_restrict)
                 {
                     vec![Violation {

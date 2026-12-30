@@ -495,7 +495,8 @@ fn is_wide_btree_type(raw: &str) -> bool {
         "text" | "jsonb" | "json" | "bytea" | "xml" => true,
         "varchar" | "character varying" => match varchar_length_bound(raw) {
             None => true,
-            Some(len) => len > 2000,
+            // varchar(n) counts characters, while UTF-8 can take up to 4 bytes per char.
+            Some(len) => len.saturating_mul(4) > 2000,
         },
         _ => false,
     }
@@ -814,7 +815,11 @@ impl Rule for BtreeIndexRowSizeRule {
             return Vec::new();
         };
         let mut violations = Vec::new();
-        for (_idx, col_name) in plain_key_columns_with_slot(create) {
+        for col_name in plain_key_columns_with_slot(create)
+            .into_iter()
+            .map(|(_, c)| c)
+            .chain(create.included_columns.iter().map(String::as_str))
+        {
             if let Some(ty) = rel
                 .get_column(col_name)
                 .and_then(|c| c.data_type.as_deref())
@@ -910,13 +915,26 @@ impl Rule for IndexBlocksHotUpdatesRule {
             .flatten()
             .collect();
 
-        let non_pk_cols: Vec<&str> = create
+        let mut seen = std::collections::HashSet::new();
+        let mut non_pk_cols: Vec<String> = Vec::new();
+        for col in create
             .key_columns
             .iter()
             .chain(create.included_columns.iter())
-            .filter(|c| !pk_cols.contains(c.as_str()))
-            .map(String::as_str)
-            .collect();
+        {
+            if !pk_cols.contains(col.as_str()) && seen.insert(col.clone()) {
+                non_pk_cols.push(col.clone());
+            }
+        }
+        for expr in create.key_expressions.iter().flatten() {
+            if let Some(cols) = expr.referenced_columns() {
+                for col in cols {
+                    if !pk_cols.contains(col.as_str()) && seen.insert(col.clone()) {
+                        non_pk_cols.push(col);
+                    }
+                }
+            }
+        }
         if non_pk_cols.is_empty() {
             return Vec::new();
         }
@@ -1017,9 +1035,49 @@ impl Rule for RedundantIndexPrefixRule {
                 continue;
             }
             let new_cols: Vec<&str> = create.key_columns.iter().map(String::as_str).collect();
+            let prefix_len = existing_cols.len().min(new_cols.len());
+            let keys_compatible = (0..prefix_len).all(|i| {
+                if existing_cols[i] != new_cols[i] {
+                    return false;
+                }
+                let opclass_ok = match create.key_opclasses.get(i).and_then(Option::as_ref) {
+                    None => matches!(
+                        definition.keys[i].opclass,
+                        crate::_internal::model::index::KeyOpclass::Default(_)
+                    ),
+                    Some(written) => matches!(
+                        &definition.keys[i].opclass,
+                        crate::_internal::model::index::KeyOpclass::Explicit(resolved)
+                            if resolved.name == written.name
+                    ),
+                };
+                let collation_ok = match create.key_collations.get(i).and_then(Option::as_ref) {
+                    None => matches!(
+                        definition.keys[i].collation,
+                        crate::_internal::model::index::KeyCollation::NotCollatable
+                            | crate::_internal::model::index::KeyCollation::Derived
+                    ),
+                    Some(written) => matches!(
+                        &definition.keys[i].collation,
+                        crate::_internal::model::index::KeyCollation::Resolved(resolved)
+                            if resolved.name == written.name
+                    ),
+                };
+                opclass_ok && collation_ok
+            });
+            if !keys_compatible {
+                continue;
+            }
+            let existing_included = definition.included_column_names();
+            let existing_covers_new_included = create.included_columns.iter().all(|inc| {
+                existing_cols.contains(&inc.as_str()) || existing_included.contains(inc)
+            });
+            let new_covers_existing_included = existing_included.iter().all(|inc| {
+                new_cols.contains(&inc.as_str()) || create.included_columns.contains(inc)
+            });
             if !create.unique
                 && existing_cols.len() >= new_cols.len()
-                && existing_cols[..new_cols.len()] == new_cols[..]
+                && existing_covers_new_included
             {
                 violations.push(Violation {
                     source_range: None,
@@ -1041,7 +1099,7 @@ impl Rule for RedundantIndexPrefixRule {
                 });
             } else if !definition.unique
                 && new_cols.len() > existing_cols.len()
-                && new_cols[..existing_cols.len()] == existing_cols[..]
+                && new_covers_existing_included
             {
                 violations.push(Violation {
                     source_range: None,

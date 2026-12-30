@@ -2409,7 +2409,7 @@ impl Rule for BanAlterExtensionRule {
     }
 
     fn evaluate(&self, context: &RuleContext<'_>) -> Vec<Violation> {
-        if context.result().is_conflict() {
+        if context.result().is_noop() || context.result().is_conflict() {
             return Vec::new();
         }
         let Mutation::AlterExtension(a) = context.mutation() else {

@@ -223,7 +223,7 @@ impl AnalysisState {
                 MutationResult::Applied
             }
             AlterExtensionActionMutation::Update { version } => {
-                if version == &extension.version {
+                if version.is_some() && version == &extension.version {
                     return MutationResult::NoOp;
                 }
                 self.snapshot_extension(&alter.name);
