@@ -51,9 +51,11 @@ impl AstVisitor {
                 Some(expr) => Some(integer(expr)?),
                 None => None,
             })),
-            ast::SequenceOption::OptionOwnedBy(o) => {
-                Some(OptionFact::OwnedBy(Self::extract_owned_by(&o)))
-            }
+            ast::SequenceOption::OptionOwnedBy(o) => match o.owned_by_target() {
+                Some(ast::OwnedByTarget::OwnedByNone(_)) => Some(OptionFact::OwnedBy(None)),
+                Some(_) => Some(OptionFact::OwnedBy(Some(Self::extract_owned_by(&o)?))),
+                None => None,
+            },
             ast::SequenceOption::OptionSequenceName(o) => {
                 let path = o.sequence()?.path()?;
                 Some(OptionFact::SequenceName(

@@ -324,6 +324,11 @@ impl ExprIr {
                     }
                 })
             }
+            Self::FunctionCall { name, args }
+                if matches!(name.as_str(), "<isnull>" | "<notnull>") && args.is_empty() =>
+            {
+                true
+            }
             Self::FunctionCall { name, args } => {
                 is_sentinel(name) || args.iter().any(Self::contains_opaque)
             }

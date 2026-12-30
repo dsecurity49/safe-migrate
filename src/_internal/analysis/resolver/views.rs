@@ -479,10 +479,7 @@ impl Resolver {
                                 arity_compatible(&same_schema[0]).then(|| same_schema[0].clone())
                             } else if name.inferred_schema {
                                 state
-                                    .unique_routine_named(&ObjectId::new(
-                                        name.schema.clone(),
-                                        name.name.clone(),
-                                    ))
+                                    .unique_routine_named(&name)
                                     .filter(arity_compatible)
                             } else {
                                 None

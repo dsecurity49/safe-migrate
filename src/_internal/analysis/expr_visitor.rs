@@ -92,17 +92,6 @@ impl ExprVisitor {
             if let Some(parent) = name.syntax().parent()
                 && let Some(field) = FieldExpr::cast(parent)
             {
-                let is_outer_field_base = field
-                    .syntax()
-                    .parent()
-                    .and_then(FieldExpr::cast)
-                    .is_some_and(|outer| {
-                        outer.base().is_some_and(|b| b.syntax() == field.syntax())
-                    });
-                if is_outer_field_base {
-                    // `name` is the schema or table segment inside `schema.table.col`.
-                    continue;
-                }
                 let qualified_table = match field.base() {
                     Some(Expr::NameRef(base)) => {
                         crate::_internal::ast::visitor::AstVisitor::resolve_name_ref(&base) == table
@@ -115,6 +104,18 @@ impl ExprVisitor {
                 let is_field = field
                     .field()
                     .is_some_and(|field| field.syntax() == name.syntax());
+                let is_outer_field_base = field
+                    .syntax()
+                    .parent()
+                    .and_then(FieldExpr::cast)
+                    .is_some_and(|outer| {
+                        outer.base().is_some_and(|b| b.syntax() == field.syntax())
+                    });
+                // Skip schema/table segments inside `schema.table.col`, while still allowing
+                // column segments of composite accesses (`table.col.field` / `schema.table.col.field`).
+                if is_outer_field_base && !(is_field && qualified_table) {
+                    continue;
+                }
                 if (is_field && !qualified_table) || (!is_field && qualified_table) {
                     continue;
                 }

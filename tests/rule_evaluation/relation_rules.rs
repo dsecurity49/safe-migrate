@@ -2332,6 +2332,7 @@ fn domain_rewrite_rls_gin_and_partition_edge_guards() {
     let assert_conflict = |sql: &str, needle: &str| {
         let mut state = AnalysisState::new(cache.clone());
         state.baseline_available = true;
+        state.local.access_methods_authoritative = true;
         let v = engine
             .analyze(&format!("{setup}\n{sql}"), &mut state)
             .unwrap();

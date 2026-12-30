@@ -524,6 +524,11 @@ impl AnalysisState {
             let Some(role) = self.present_role(&curr) else {
                 continue;
             };
+            // On PostgreSQL < 16, NOINHERIT on a role blocks automatic privilege inheritance
+            // across all its memberships.
+            if self.pg_version().conservative_num() < 160_000 && !role.inherits {
+                continue;
+            }
             for parent in &role.can_inherit_from {
                 if parent.name == target_name {
                     return true;

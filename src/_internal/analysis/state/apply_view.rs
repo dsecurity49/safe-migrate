@@ -977,21 +977,11 @@ impl AnalysisState {
                 }
             }
         }
-        if let Some(am) = &create.access_method {
-            if let Err(result) = self
+        if let Some(am) = &create.access_method
+            && let Err(result) = self
                 .validate_access_method(am, crate::_internal::db::cache::AccessMethodKind::Table)
-            {
-                return result;
-            }
-            if !self.local.access_methods_authoritative
-                && self.baseline_is_available()
-                && !self
-                    .local
-                    .access_methods
-                    .contains_key(&am.to_ascii_lowercase())
-            {
-                return MutationResult::conflict(format!("access method \"{am}\" does not exist"));
-            }
+        {
+            return result;
         }
         if let Some(ts) = &create.tablespace
             && let Err(result) = self.validate_tablespace(ts, false)

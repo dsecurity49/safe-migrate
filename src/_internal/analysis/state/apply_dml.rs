@@ -1344,13 +1344,20 @@ impl AnalysisState {
                 ..
             }) = &dml.insert_source
             {
-                for src_name in source_relations {
-                    let src_id = self.resolve_relation_id(src_name);
-                    if let Some(RelationOverlay::Present(src_rel)) =
-                        self.local.relations.get(&src_id)
-                        && let Some(conflict) = self.check_tx_added_enum_in_expr(src_rel, where_ir)
-                    {
+                if source_relations.is_empty() {
+                    if let Some(conflict) = self.check_tx_added_enum_in_expr(&rel, where_ir) {
                         return conflict;
+                    }
+                } else {
+                    for src_name in source_relations {
+                        let src_id = self.resolve_relation_id(src_name);
+                        if let Some(RelationOverlay::Present(src_rel)) =
+                            self.local.relations.get(&src_id)
+                            && let Some(conflict) =
+                                self.check_tx_added_enum_in_expr(src_rel, where_ir)
+                        {
+                            return conflict;
+                        }
                     }
                 }
             }

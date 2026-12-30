@@ -446,6 +446,23 @@ impl AnalysisState {
         ) {
             return result;
         }
+        if self.local.extensions.values().any(|overlay| {
+            matches!(
+                overlay,
+                crate::_internal::model::extension::ExtensionOverlay::Present(ext)
+                    if ext.members.iter().any(|m| {
+                        m.kind
+                            == crate::_internal::model::extension::ExtensionMemberKind::Unmodeled(
+                                "pg_opfamily".to_string(),
+                            )
+                    })
+            )
+        }) {
+            self.taint(
+                EvidenceCode::CatalogCoverageIncomplete,
+                crate::_internal::analysis::evidence::EvidenceScope::Chain,
+            );
+        }
         let has_classes = self
             .local
             .opclasses
@@ -617,6 +634,23 @@ impl AnalysisState {
             "operator class",
         ) {
             return result;
+        }
+        if self.local.extensions.values().any(|overlay| {
+            matches!(
+                overlay,
+                crate::_internal::model::extension::ExtensionOverlay::Present(ext)
+                    if ext.members.iter().any(|m| {
+                        m.kind
+                            == crate::_internal::model::extension::ExtensionMemberKind::Unmodeled(
+                                "pg_opclass".to_string(),
+                            )
+                    })
+            )
+        }) {
+            self.taint(
+                EvidenceCode::CatalogCoverageIncomplete,
+                crate::_internal::analysis::evidence::EvidenceScope::Chain,
+            );
         }
         let updated = self
             .local

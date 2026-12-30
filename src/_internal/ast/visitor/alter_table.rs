@@ -1133,12 +1133,9 @@ impl AstVisitor {
                             );
                         }
                         ast::SetGeneratedOption::SetSequenceOption(seq_opt) => {
-                            if let Some(opt) = seq_opt
-                                .sequence_option()
-                                .and_then(Self::extract_alter_sequence_option)
-                            {
-                                sequence_options.push(opt);
-                            }
+                            let opt =
+                                Self::extract_alter_sequence_option(seq_opt.sequence_option()?)?;
+                            sequence_options.push(opt);
                         }
                     }
                 }

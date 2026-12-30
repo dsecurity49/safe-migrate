@@ -62,14 +62,11 @@ impl AstVisitor {
                         )
                     }
                     ast::Expr::FieldExpr(fe) => {
-                        let is_relation_qualified = match fe.base() {
-                            Some(ast::Expr::NameRef(_)) => true,
-                            Some(ast::Expr::FieldExpr(inner)) => {
-                                matches!(inner.base(), Some(ast::Expr::NameRef(_)))
-                                    && inner.field().is_some()
-                            }
-                            _ => false,
-                        };
+                        // Only treat two-segment `rel.col` / `rel.*` as relation-qualified;
+                        // three-segment `a.b.c` is ambiguous with composite `t.comp.field`
+                        // without FROM-clause resolution.
+                        let is_relation_qualified =
+                            matches!(fe.base(), Some(ast::Expr::NameRef(_)));
                         if !is_relation_qualified {
                             return None;
                         }

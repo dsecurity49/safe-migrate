@@ -249,6 +249,53 @@ impl AstVisitor {
         })
     }
 
+    fn select_variant_constant_limit(variant: &ast::SelectVariant) -> Option<u64> {
+        match variant {
+            ast::SelectVariant::Select(sel) => Self::select_constant_limit(sel),
+            ast::SelectVariant::ParenSelect(ps) => {
+                for tail in ps.tail_clauses() {
+                    if let Some(n) = Self::tail_clause_constant_limit(&tail) {
+                        return Some(n);
+                    }
+                }
+                ps.select()
+                    .and_then(|inner| Self::select_variant_constant_limit(&inner))
+            }
+            ast::SelectVariant::CompoundSelect(cs) => {
+                for tail in cs.tail_clauses() {
+                    if let Some(n) = Self::tail_clause_constant_limit(&tail) {
+                        return Some(n);
+                    }
+                }
+                None
+            }
+            _ => None,
+        }
+    }
+
+    fn tail_clause_constant_limit(tail: &ast::SelectTailClause) -> Option<u64> {
+        match tail {
+            ast::SelectTailClause::LimitClause(lc) => {
+                if let Some(ast::LimitValue::Expr(expr)) = lc.limit_value() {
+                    Self::parse_constant_u64_expr(&expr)
+                } else {
+                    None
+                }
+            }
+            ast::SelectTailClause::FetchClause(fc) => {
+                if !Self::fetch_clause_has_with_ties(fc) {
+                    fc.syntax()
+                        .children()
+                        .find_map(ast::Expr::cast)
+                        .and_then(|e| Self::parse_constant_u64_expr(&e))
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
+    }
+
     fn select_constant_limit(sel: &ast::Select) -> Option<u64> {
         for tail in sel.tail_clauses() {
             match tail {
@@ -675,6 +722,7 @@ impl AstVisitor {
                 );
                 let has_grouping_or_distinct =
                     Self::select_variant_has_grouping_or_distinct(&variant);
+                let limit = Self::select_variant_constant_limit(&variant);
                 if source_relations.is_empty() {
                     DmlInsertSourceFact::Other
                 } else {
@@ -685,7 +733,7 @@ impl AstVisitor {
                         source_relations,
                         has_where: false,
                         where_expr_ir: None,
-                        limit: None,
+                        limit,
                         has_grouping_or_distinct,
                     }
                 }

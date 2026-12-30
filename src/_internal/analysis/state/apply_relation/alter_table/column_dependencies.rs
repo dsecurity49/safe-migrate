@@ -653,10 +653,17 @@ impl AnalysisState {
                         .and_then(|c| c.data_type.as_deref())
                 {
                     let other_family = self.fk_comparable_type_family(other_raw_ty);
-                    if !new_fk_family.is_empty()
-                        && !other_family.is_empty()
-                        && new_fk_family != other_family
-                    {
+                    let lhs_cmp = if new_fk_family.is_empty() {
+                        new_ty.trim().to_ascii_lowercase()
+                    } else {
+                        new_fk_family.to_string()
+                    };
+                    let rhs_cmp = if other_family.is_empty() {
+                        other_raw_ty.trim().to_ascii_lowercase()
+                    } else {
+                        other_family.to_string()
+                    };
+                    if !lhs_cmp.is_empty() && !rhs_cmp.is_empty() && lhs_cmp != rhs_cmp {
                         return Some(MutationResult::conflict(format!(
                             "foreign key constraint cannot be implemented between \"{new_ty}\" and \"{other_raw_ty}\""
                         )));

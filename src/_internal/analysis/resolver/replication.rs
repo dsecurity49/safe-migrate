@@ -41,8 +41,13 @@ impl Resolver {
                 }
             }
             PublicationObjectFact::CurrentSchemaShorthand => PublicationObjectFact::SchemaTables {
+                // PostgreSQL CURRENT_SCHEMA returns the first existing schema in search_path,
+                // including an explicitly listed pg_catalog.
                 schema: state
-                    .creation_schema()
+                    .local
+                    .search_path
+                    .iter()
+                    .find_map(|entry| entry.searched_schema())
                     .map(str::to_string)
                     .unwrap_or_else(|| "public".to_string()),
                 row_filter: None,

@@ -15,7 +15,9 @@ impl LocalState {
             self.table_rewrite_statements.entry(id.clone())
         {
             entry.insert(self.current_statement_seq);
-            self.push_undo(StateChange::TableRewriteStatement { id });
+            if self.records_undo() {
+                self.push_undo(StateChange::TableRewriteStatement { id });
+            }
         }
     }
 
