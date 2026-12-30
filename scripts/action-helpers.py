@@ -496,14 +496,20 @@ def cmd_restore_artifact(argv: list) -> int:
                     "Add 'actions: read' to your workflow permissions to enable artifact fallback.",
                     file=sys.stderr,
                 )
+                if candidates:
+                    break
                 return 1
             print(
                 f"GitHub API returned HTTP {err.code} while querying baseline artifacts.",
                 file=sys.stderr,
             )
+            if candidates:
+                break
             return 1
         except Exception as err:
             print(f"Failed to query durable baseline artifacts: {err}", file=sys.stderr)
+            if candidates:
+                break
             return 1
 
         for artifact in payload.get("artifacts", []):

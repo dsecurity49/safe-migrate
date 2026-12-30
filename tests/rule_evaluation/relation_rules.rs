@@ -2221,9 +2221,15 @@ fn static_validation_rejects_invalid_reloptions_tablespaces_constraints_comments
         let full = format!(
             "{setup_sql}\nALTER TABLE orders ADD CONSTRAINT ck_def CHECK (amount >= 0) DEFERRABLE;"
         );
+        let err = engine
+            .analyze(&full, &mut state)
+            .expect_err("expected parse error for DEFERRABLE CHECK constraint");
         assert!(
-            engine.analyze(&full, &mut state).is_err(),
-            "expected parse error for DEFERRABLE CHECK constraint"
+            err.iter().any(|m| {
+                let lower = m.to_ascii_lowercase();
+                lower.contains("deferrable") || lower.contains("check") || lower.contains("syntax")
+            }),
+            "expected DEFERRABLE CHECK parse error message, got: {err:#?}"
         );
     }
     assert_conflicts(
@@ -3403,6 +3409,20 @@ fn refresh_matview_concurrently_on_unpopulated_view_emits_tier1() {
     );
     mv.is_populated = Some(false);
     cache.insert_baseline(object_id("public", "mv_summary"), mv);
+    let mut uniq_def = safe_migrate::_internal::model::index::IndexDefinition::new(vec![
+        safe_migrate::_internal::model::index::IndexKey::column("id"),
+    ]);
+    uniq_def.unique = true;
+    cache
+        .indexes
+        .push(safe_migrate::_internal::db::cache::IndexCache {
+            index_id: object_id("public", "mv_summary_id_uidx"),
+            table_id: object_id("public", "mv_summary"),
+            definition: uniq_def,
+            dependency_columns: vec!["id".into()],
+            dependency_columns_known: true,
+            is_immediate: true,
+        });
     let mut state = AnalysisState::new(cache);
     let v = engine
         .analyze(
@@ -3411,8 +3431,9 @@ fn refresh_matview_concurrently_on_unpopulated_view_emits_tier1() {
         )
         .unwrap();
     assert!(
-        v.iter()
-            .any(|x| x.rule_id == "blocking-mat-view-refresh" && x.tier == ViolationTier::Tier1),
-        "REFRESH MATERIALIZED VIEW CONCURRENTLY on unpopulated view must emit Tier1: {v:#?}"
+        v.iter().any(|x| x.rule_id == "blocking-mat-view-refresh"
+            && x.tier == ViolationTier::Tier1
+            && x.reason.contains("unpopulated")),
+        "REFRESH MATERIALIZED VIEW CONCURRENTLY on unpopulated view with a unique index must emit Tier1 for unpopulated status: {v:#?}"
     );
 }

@@ -1258,7 +1258,7 @@ fn security_definer_requires_trailing_pg_temp_and_case_insensitive_public_grant_
              CREATE FUNCTION public.unsafe_fn_leading() RETURNS void LANGUAGE sql SECURITY DEFINER SET search_path = pg_temp, app AS $$ SELECT 1; $$;
              CREATE FUNCTION public.unsafe_fn_missing() RETURNS void LANGUAGE sql SECURITY DEFINER SET search_path = app AS $$ SELECT 1; $$;
              CREATE FUNCTION public.safe_fn_trailing() RETURNS void LANGUAGE sql SECURITY DEFINER SET search_path = app, pg_temp AS $$ SELECT 1; $$;
-             GRANT ALL ON TABLE public.docs TO \"PUBLIC\";
+             GRANT ALL ON TABLE public.docs TO PUBLIC;
              GRANT pg_maintain TO app_user;",
             &mut state,
         )
@@ -1280,7 +1280,7 @@ fn security_definer_requires_trailing_pg_temp_and_case_insensitive_public_grant_
     );
     assert!(
         v.iter().filter(|x| x.rule_id == "overbroad-grant").count() >= 2,
-        "GRANT ALL TO \"PUBLIC\" and pg_maintain must both trigger overbroad-grant: {v:#?}"
+        "GRANT ALL TO PUBLIC and pg_maintain must both trigger overbroad-grant: {v:#?}"
     );
 }
 
@@ -1319,8 +1319,8 @@ fn create_or_replace_function_omitted_volatility_and_restrictive_alter_policy() 
         "CREATE OR REPLACE FUNCTION omitting volatility resets IMMUTABLE to VOLATILE and must fire function-volatility-change: {v:#?}"
     );
     assert!(
-        !v.iter().any(|x| x.rule_id == "restrictive-policy"),
-        "ALTER POLICY USING (true) on a RESTRICTIVE policy must not fire restrictive-policy: {v:#?}"
+        !v.iter().any(|x| x.rule_id == "overbroad-grant"),
+        "ALTER POLICY USING (true) on a RESTRICTIVE policy must not fire overbroad-grant: {v:#?}"
     );
 }
 

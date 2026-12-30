@@ -149,9 +149,9 @@ fn eval_pg_versions(directives: &FixtureDirectives, default_ver: u32) -> Vec<u32
         return vec![default_ver];
     }
     let min_v = directives.pg_min.unwrap_or(140_000);
-    let max_v = directives.pg_max.unwrap_or(180_000);
+    let max_v = directives.pg_max.unwrap_or(190_000);
     let mut versions = Vec::new();
-    for major in 14u32..=18 {
+    for major in 14u32..=19 {
         let v = major * 10_000;
         if v >= min_v && v <= max_v {
             versions.push(v);

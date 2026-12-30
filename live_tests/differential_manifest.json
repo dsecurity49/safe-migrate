@@ -3892,19 +3892,15 @@
         "relations",
         "indexes"
       ],
-      "fixtures": [],
-      "excluded_fixtures": [
-        {
-          "fixture": "001_nulls_not_distinct_nullable.sql",
-          "reason": "NULLS NOT DISTINCT requires PostgreSQL 15+ and is not supported on PG 14.",
-          "kind": "environment_dependency"
-        },
-        {
-          "fixture": "safe_001_nulls_not_distinct_not_null.sql",
-          "reason": "NULLS NOT DISTINCT requires PostgreSQL 15+ and is not supported on PG 14.",
-          "kind": "environment_dependency"
-        }
-      ]
+      "fixtures": [
+        "001_nulls_not_distinct_nullable.sql",
+        "safe_001_nulls_not_distinct_not_null.sql"
+      ],
+      "excluded_fixtures": [],
+      "fixture_min_pg_version": {
+        "001_nulls_not_distinct_nullable.sql": 150000,
+        "safe_001_nulls_not_distinct_not_null.sql": 150000
+      }
     },
     {
       "rule_dir": "rule_61_volatile-check-constraint",
@@ -3997,17 +3993,13 @@
         "relations"
       ],
       "fixtures": [
-        "001_missing_transaction_timeout.sql"
+        "001_missing_transaction_timeout.sql",
+        "safe_001_with_transaction_timeout.sql"
       ],
-      "excluded_fixtures": [
-        {
-          "fixture": "safe_001_with_transaction_timeout.sql",
-          "reason": "SET transaction_timeout requires PostgreSQL 17+.",
-          "kind": "environment_dependency"
-        }
-      ],
+      "excluded_fixtures": [],
       "fixture_min_pg_version": {
-        "001_missing_transaction_timeout.sql": 180000
+        "001_missing_transaction_timeout.sql": 170000,
+        "safe_001_with_transaction_timeout.sql": 170000
       }
     },
     {

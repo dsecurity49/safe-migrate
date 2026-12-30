@@ -2292,9 +2292,9 @@ fn mr_sync_equivalence_matches_live_postgresql_catalog() {
         let payload = bytes.strip_prefix(CACHE_MAGIC).expect("SMCACHE15 header");
         let bcfg = bincode::config::standard().with_variable_int_encoding();
         let ver: DbCacheVersioned = bincode::serde::decode_from_slice(payload, bcfg)
-            .expect("decode V13")
+            .expect("decode V15")
             .0;
-        ver.into_cache().expect("validate V13")
+        ver.into_cache().expect("validate V15")
     };
 
     let baseline = sync_schema(&database_url);

@@ -1430,6 +1430,7 @@ fn drop_column_cascades_exclusion_constraint_referenced_in_where_and_include() {
 
     // Inline CREATE TABLE EXCLUDE constraint
     let mut create_state = setup_state();
+    let inline_table = object_id("public", "reservations_inline");
     engine
         .analyze(
             "CREATE TABLE reservations_inline (
@@ -1437,12 +1438,23 @@ fn drop_column_cascades_exclusion_constraint_referenced_in_where_and_include() {
                 extra text,
                 active boolean,
                 EXCLUDE USING gist (period WITH &&) INCLUDE (extra) WHERE (active)
-             );
-             ALTER TABLE reservations_inline DROP COLUMN active CASCADE;",
+             );",
             &mut create_state,
         )
         .unwrap();
-    let inline_table = object_id("public", "reservations_inline");
+    assert!(
+        create_state.local.constraints.contains_key(&(
+            inline_table.clone(),
+            "reservations_inline_period_excl".to_string()
+        )),
+        "inline EXCLUDE constraint must exist before DROP COLUMN CASCADE"
+    );
+    engine
+        .analyze(
+            "ALTER TABLE reservations_inline DROP COLUMN active CASCADE;",
+            &mut create_state,
+        )
+        .unwrap();
     assert!(
         !create_state
             .local
@@ -1453,6 +1465,7 @@ fn drop_column_cascades_exclusion_constraint_referenced_in_where_and_include() {
 
     // ALTER TABLE ADD CONSTRAINT EXCLUDE
     let mut alter_state = setup_state();
+    let alter_table = object_id("public", "reservations_alter");
     engine
         .analyze(
             "CREATE TABLE reservations_alter (
@@ -1462,12 +1475,23 @@ fn drop_column_cascades_exclusion_constraint_referenced_in_where_and_include() {
              );
              ALTER TABLE reservations_alter
                 ADD CONSTRAINT reservations_alter_excl
-                EXCLUDE USING gist (period WITH &&) INCLUDE (extra) WHERE (active);
-             ALTER TABLE reservations_alter DROP COLUMN extra CASCADE;",
+                EXCLUDE USING gist (period WITH &&) INCLUDE (extra) WHERE (active);",
             &mut alter_state,
         )
         .unwrap();
-    let alter_table = object_id("public", "reservations_alter");
+    assert!(
+        alter_state
+            .local
+            .constraints
+            .contains_key(&(alter_table.clone(), "reservations_alter_excl".to_string())),
+        "altered EXCLUDE constraint must exist before DROP COLUMN CASCADE"
+    );
+    engine
+        .analyze(
+            "ALTER TABLE reservations_alter DROP COLUMN extra CASCADE;",
+            &mut alter_state,
+        )
+        .unwrap();
     assert!(
         !alter_state
             .local
@@ -2288,12 +2312,14 @@ fn quoted_immutable_system_user_function_allowed_in_generated_column() {
 fn drop_column_cascade_cleans_descendant_policies_relation_triggers_and_generated_not_null() {
     let engine = setup_engine();
     let mut state = setup_state();
+    state.pg_version_num = Some(180_000);
     let setup = "
         CREATE FUNCTION noop_trig() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$;
         CREATE TABLE parent_c (
             id int,
             val int,
-            gen_val int GENERATED ALWAYS AS (val + 1) STORED NOT NULL
+            gen_val int GENERATED ALWAYS AS (val + 1) STORED,
+            NOT NULL gen_val
         ) PARTITION BY RANGE (id);
         CREATE TABLE child_c PARTITION OF parent_c FOR VALUES FROM (0) TO (100);
         CREATE POLICY child_pol ON child_c FOR SELECT USING (val > 0);
@@ -2303,6 +2329,14 @@ fn drop_column_cascade_cleans_descendant_policies_relation_triggers_and_generate
     assert!(
         !v_setup.iter().any(|x| x.rule_id == "chain-conflict"),
         "setup should succeed: {v_setup:#?}"
+    );
+    let parent_id = object_id("public", "parent_c");
+    assert!(
+        state.local.constraints.iter().any(|((tid, cname), c)| {
+            *tid == parent_id && c.kind == ConstraintKind::NotNull && cname.contains("gen_val")
+        }),
+        "NotNull constraint for generated column must exist before DROP COLUMN CASCADE: {:?}",
+        state.local.constraints
     );
 
     let v_drop = engine
@@ -2336,7 +2370,6 @@ fn drop_column_cascade_cleans_descendant_policies_relation_triggers_and_generate
     );
 
     // NotNull constraint on the cascaded generated column must be removed.
-    let parent_id = object_id("public", "parent_c");
     assert!(
         !state.local.constraints.iter().any(|((tid, cname), c)| {
             *tid == parent_id && c.kind == ConstraintKind::NotNull && cname.contains("gen_val")

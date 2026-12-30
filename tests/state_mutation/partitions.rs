@@ -2444,18 +2444,33 @@ fn partition_bound_comparison_handles_timestamptz_inet_uuid_and_quoted_casts() {
         "retained CHECK must preserve 'a::b' literal: {retained:?}"
     );
 
-    // IEEE-754 round-half-to-even: '2.5'::int rounds to 2, not 3, so FROM ('2.5'::int) TO (3) is valid.
+    // PG float8->int uses IEEE-754 round-half-to-even (2.5::float8::int == 2),
+    // while numeric->int uses round-half-away-from-zero (2.5::int == 3).
     let mut round_state = setup_state();
     let round_v = engine
         .analyze(
             "CREATE TABLE nums (n int) PARTITION BY RANGE (n);
-             CREATE TABLE nums_p1 PARTITION OF nums FOR VALUES FROM ('2.5'::int) TO (3);",
+             CREATE TABLE nums_p1 PARTITION OF nums FOR VALUES FROM (2.5::float8::int) TO (3);",
             &mut round_state,
         )
         .unwrap();
     assert!(
         !round_v.iter().any(|v| v.rule_id == "chain-conflict"),
-        "PG IEEE-754 round-half-to-even rounds 2.5 to 2 so [2, 3) is non-empty: {round_v:#?}"
+        "PG float8->int rounds 2.5 to 2 so [2, 3) is non-empty: {round_v:#?}"
+    );
+    let mut numeric_round_state = setup_state();
+    let numeric_round_v = engine
+        .analyze(
+            "CREATE TABLE nums_num (n int) PARTITION BY RANGE (n);
+             CREATE TABLE nums_num_p1 PARTITION OF nums_num FOR VALUES FROM (2.5::int) TO (3);",
+            &mut numeric_round_state,
+        )
+        .unwrap();
+    assert!(
+        numeric_round_v
+            .iter()
+            .any(|v| v.rule_id == "chain-conflict"),
+        "PG numeric->int rounds 2.5 to 3 so [3, 3) must conflict as an empty range: {numeric_round_v:#?}"
     );
 
     // Out-of-range date year literals must fail closed without integer overflow or panic.

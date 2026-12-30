@@ -1437,11 +1437,6 @@ impl AnalysisState {
         }
     }
 
-    /// Construct state from a cache after validating its cross-record
-    /// invariants, preserving the requested baseline-availability flag.
-    ///
-    /// An unavailable baseline is a synthetic empty cache with no coverage, so
-    /// validating it would reject the very state `--no-cache` asks for.
     /// Construct state from a [`crate::_internal::db::cache::ValidatedDbCache`]
     /// without re-running semantic validation.
     pub(crate) fn with_validated_baseline(

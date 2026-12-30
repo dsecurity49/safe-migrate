@@ -1009,8 +1009,7 @@ pub(super) fn load_inheritances(
         .collect()
 }
 
-/// Parse a PostgreSQL text-formatted array literal (`{1,2,3}`, `[0:2]={a,b}`, or `{"a,b","c\"d"}`) into element strings.
-/// Parse a PostgreSQL text-formatted array literal using `pg_type.typdelim` (`;` for `box`, `,` for most types).
+/// Parse a PostgreSQL text-formatted array literal (`{1,2,3}`, `[0:2]={a,b}`, or `{"a,b","c\"d"}`) using `pg_type.typdelim` (`;` for `box`, `,` for most types).
 pub(crate) fn parse_pg_array_text_with_delim(raw: &str, delim: char) -> Vec<String> {
     let mut trimmed = raw.trim();
     if trimmed.starts_with('[')
