@@ -99,7 +99,7 @@ impl AnalysisState {
             if let Some(RelationOverlay::Present(relation)) = self.local.relations.get_mut(table) {
                 relation.apply_column_action(&action);
             }
-            if needs_rename {
+            if needs_rename && self.local.records_undo() {
                 self.local.push_undo(
                     crate::_internal::analysis::transaction::StateChange::ColumnRename {
                         table_id: table.clone(),

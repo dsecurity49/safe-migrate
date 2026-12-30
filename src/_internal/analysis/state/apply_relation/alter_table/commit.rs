@@ -112,7 +112,9 @@ impl AnalysisState {
         }
         // Phase 1 already renamed `from` -> `to` on `alter.id`, so Phase 5's
         // `rename_relations_column_metadata_batch` only records undo entries for descendants.
-        if let AlterTableActionMutation::RenameColumn { from, to } = &alter.action {
+        if let AlterTableActionMutation::RenameColumn { from, to } = &alter.action
+            && self.local.records_undo()
+        {
             self.local.push_undo(
                 crate::_internal::analysis::transaction::StateChange::ColumnRename {
                     table_id: alter.id.clone(),

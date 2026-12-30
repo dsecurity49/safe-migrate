@@ -1059,7 +1059,10 @@ fn compare_bound_datum_typed(
                                 DecodedExpr::Int(v) => Some(DecodedExpr::Int(v)),
                                 // PG float->int uses rint() (IEEE-754 round-half-to-even).
                                 DecodedExpr::Float(f) if f.is_finite() => {
-                                    Some(DecodedExpr::Int(f.round_ties_even() as i128))
+                                    let r = f.round_ties_even();
+                                    (-9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0)
+                                        .contains(&r)
+                                        .then_some(DecodedExpr::Int(r as i128))
                                 }
                                 // PG numeric->int uses round-half-away-from-zero.
                                 DecodedExpr::Numeric(s) => {
@@ -1069,7 +1072,10 @@ fn compare_bound_datum_typed(
                                     } else if let Ok(f) = t.parse::<f64>()
                                         && f.is_finite()
                                     {
-                                        Some(DecodedExpr::Int(f.round() as i128))
+                                        let r = f.round();
+                                        (-9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0)
+                                            .contains(&r)
+                                            .then_some(DecodedExpr::Int(r as i128))
                                     } else {
                                         None
                                     }
