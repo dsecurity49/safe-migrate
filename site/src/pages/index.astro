@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import CodeBlock from '../components/CodeBlock.astro';
 import BaseLayout from '../layouts/BaseLayout.astro';
-import { REPO_URL, withBase } from '../lib/paths';
+import { REPO_URL, absoluteUrl, withBase } from '../lib/paths';
 
 interface HeroWorkbenchData {
   pg_version: number;
@@ -45,7 +45,21 @@ const clientPayload = JSON.stringify({
   baseUrl,
   stops: heroData.stops,
   scenarios: heroData.scenarios,
-});
+}).replace(/</g, "\\u003c");
+
+const jsonLd = JSON.stringify({
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  name: "safe-migrate",
+  applicationCategory: "DeveloperApplication",
+  operatingSystem: "Linux, macOS, Windows",
+  softwareVersion: "0.18.0",
+  license: "https://opensource.org/licenses/MIT",
+  url: absoluteUrl("/"),
+  codeRepository: REPO_URL,
+  description:
+    "PostgreSQL 14-19 migration linter and transactional catalog simulator distributed as a single static Rust binary.",
+}).replace(/</g, "\\u003c");
 
 const defaultScenario = heroData.scenarios[0];
 const defaultRun = defaultScenario.runs.demo_10m;
@@ -138,6 +152,7 @@ const grantFullStatsSql = `GRANT pg_read_all_data TO safe_migrate_ro; -- or per-
   headerVariant="home"
   canonicalPath="/"
 >
+  <script slot="head" type="application/ld+json" set:html={jsonLd} />
   <section class="container hero">
     <h1>Catch locking PostgreSQL migrations before they hit production.</h1>
     <p class="hero-lead">

@@ -53,7 +53,7 @@ const bootstrapPayload = JSON.stringify({
   repoUrl: REPO_URL,
   scenarios: scenariosMap,
   rules: rulesMap,
-});
+}).replace(/</g, "\\u003c");
 ---
 
 <BaseLayout
