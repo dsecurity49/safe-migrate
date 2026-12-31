@@ -1,0 +1,24 @@
+[package]
+name = "safe-migrate-wasm"
+version = "0.18.0"
+edition = "2024"
+rust-version = "1.100"
+description = "WebAssembly browser bindings for the safe-migrate PostgreSQL migration linter"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+safe-migrate = { path = "../..", default-features = false }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+toml = "1.2"
+wasm-bindgen = "0.2"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true

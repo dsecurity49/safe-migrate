@@ -1,5 +1,6 @@
 # Build output
 /target
+/crates/*/target/
 
 # Local scratch workspace: audit reports, investigation notes, repro SQL.
 # Tracked here rather than left to per-clone local excludes so every

@@ -2092,6 +2092,119 @@ fn regenerate_demo_cache() {
     write_cache_file(&demo_cache, build_demo_cache());
 }
 
+#[cfg(test)]
+fn build_hero_demo_cache(
+    orders_rows: u64,
+    users_rows: u64,
+) -> safe_migrate::_internal::db::cache::DbCache {
+    use safe_migrate::_internal::db::cache::IndexCache;
+    use safe_migrate::_internal::model::column::Column;
+    use safe_migrate::_internal::model::index::{IndexDefinition, IndexPredicate, index_keys};
+
+    let mut cache = build_demo_cache();
+    // Leave pg_version_num unset so the browser playground's PG 14-19 selector
+    // controls `assume_pg_version` without duplicating presets per PG major.
+    cache.pg_version_num = None;
+    cache.metadata.created_at_unix_secs = Some(1_796_981_770);
+
+    let users_id = ObjectId::new("public", "users");
+    if let Some(users) = cache.relations.get_mut(&users_id) {
+        users.estimated_rows = Some(users_rows);
+    }
+
+    let orders_id = ObjectId::new("public", "orders");
+    if let Some(orders) = cache.relations.get_mut(&orders_id) {
+        orders.estimated_rows = Some(orders_rows);
+        // Add an unindexed `status` column for the unindexed-DML hero scenario.
+        orders.columns.insert(
+            2,
+            Column::migration_created("status".to_string(), Some("text".to_string()), false, None),
+        );
+    }
+
+    let btree_pk = |index_name: &str, table_id: &ObjectId, col: &str| IndexCache {
+        index_id: ObjectId::new("public", index_name),
+        table_id: table_id.clone(),
+        definition: IndexDefinition {
+            method: Some("btree".into()),
+            keys: index_keys(vec![col.to_string()]),
+            included: index_keys(Vec::new()),
+            expression_keys: 0,
+            unique: true,
+            nulls_not_distinct: Some(false),
+            predicate: IndexPredicate::None,
+            unestablished: false,
+            valid: true,
+            ready: true,
+            live: true,
+        },
+        dependency_columns: vec![col.to_string()],
+        dependency_columns_known: true,
+        is_immediate: true,
+    };
+
+    cache.indexes.push(btree_pk("users_pkey", &users_id, "id"));
+    cache
+        .indexes
+        .push(btree_pk("users_email_idx", &users_id, "email"));
+    cache
+        .indexes
+        .push(btree_pk("orders_pkey", &orders_id, "id"));
+
+    cache
+}
+
+#[test]
+#[ignore = "run explicitly when bumping cache format to refresh crates/safe-migrate-wasm/presets/*.smcache15"]
+fn regenerate_wasm_presets() {
+    use safe_migrate::_internal::db::cache::{CACHE_MAGIC, DbCacheVersioned, ValidatedDbCache};
+    use safe_migrate::api::{Baseline, Config};
+
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let presets_dir = root
+        .join("crates")
+        .join("safe-migrate-wasm")
+        .join("presets");
+    std::fs::create_dir_all(&presets_dir).expect("create wasm presets directory");
+
+    let codec = bincode::config::standard().with_variable_int_encoding();
+    let stops: &[(&str, u64, u64)] = &[
+        ("demo_50.smcache15", 50, 50),
+        ("demo_1k.smcache15", 1_000, 500),
+        ("demo_50k.smcache15", 50_000, 25_000),
+        ("demo_100k.smcache15", 100_000, 50_000),
+        ("demo_1m.smcache15", 1_000_000, 250_000),
+        ("demo_10m.smcache15", 10_000_000, 500_000),
+    ];
+
+    for (filename, orders_rows, users_rows) in stops {
+        let cache = build_hero_demo_cache(*orders_rows, *users_rows);
+        ValidatedDbCache::try_new(cache.clone()).expect("hero demo cache must validate");
+        let versioned = DbCacheVersioned::current(cache);
+        let mut bytes = Vec::from(CACHE_MAGIC);
+        let payload =
+            bincode::serde::encode_to_vec(&versioned, codec).expect("encode SMCACHE15 preset");
+        bytes.extend_from_slice(&payload);
+        let baseline = Baseline::from_uncompressed_bytes(&bytes)
+            .expect("generated SMCACHE15 preset must decode cleanly");
+        assert!(baseline.is_available());
+        std::fs::write(presets_dir.join(filename), &bytes).expect("write hero preset");
+        eprintln!("wrote {filename}: {} bytes", bytes.len());
+    }
+
+    let live_cache_path = root.join("live_tests").join(".safe-migrate.cache");
+    let rules_baseline = Baseline::load(&live_cache_path, &Config::default())
+        .expect("load live_tests/.safe-migrate.cache");
+    let rules_bytes = rules_baseline
+        .to_uncompressed_bytes()
+        .expect("serialize live_tests baseline as uncompressed SMCACHE15");
+    Baseline::from_uncompressed_bytes(&rules_bytes)
+        .expect("rules_catalog SMCACHE15 preset must decode cleanly");
+    std::fs::write(presets_dir.join("rules_catalog.smcache15"), &rules_bytes)
+        .expect("write rules_catalog preset");
+    eprintln!("wrote rules_catalog.smcache15: {} bytes", rules_bytes.len());
+}
+
 #[test]
 fn demo_cache_and_migrations_match_documented_verdicts() {
     let demo_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
