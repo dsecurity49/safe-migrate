@@ -1,0 +1,426 @@
+---
+import BaseLayout from '../../layouts/BaseLayout.astro';
+import { withBase } from '../../lib/paths';
+import { rulesCatalog, tierMeta } from '../../lib/rules';
+
+const { counts, categories, rules, secondary_rules } = rulesCatalog;
+---
+
+<BaseLayout
+  title={`Rules Reference (${counts.total} rules) — safe-migrate`}
+  description={`Complete catalog of all ${counts.total} PostgreSQL 14–19 migration rules (${counts.default_enabled} default-on, ${counts.opt_in} opt-in) and ${counts.secondary} secondary finding IDs in safe-migrate.`}
+  headerVariant="docs"
+  canonicalPath="/rules/"
+>
+  <div class="container rules-page">
+    <header class="rules-header">
+      <p class="mono meta-strip">
+        {counts.total} primary rules · {counts.default_enabled} default-on · {counts.opt_in} opt-in ·{' '}
+        <a href="#secondary-findings">{counts.secondary} secondary finding IDs</a>
+      </p>
+      <h1>Rules Reference</h1>
+      <p class="rules-lead">
+        Generated directly from <code>safe-migrate rules --json</code> and paired{' '}
+        <code>live_tests/</code> SQL fixtures. Every rule opens in the browser Playground against
+        the real catalog snapshot.
+      </p>
+    </header>
+
+    <section class="filter-bar" aria-label="Filter rules">
+      <div class="filter-top">
+        <input
+          id="rule-filter-input"
+          type="search"
+          placeholder="Filter by rule ID, title, or impact..."
+          autocomplete="off"
+          aria-label="Filter rules by ID, title, or impact"
+        />
+        <div class="filter-selects">
+          <select id="tier-filter" aria-label="Filter by severity tier">
+            <option value="all">All tiers</option>
+            <option value="Tier1">Tier 1 (HALT)</option>
+            <option value="Tier2">Tier 2 (WARN)</option>
+            <option value="Tier3">Tier 3 (SAFE)</option>
+          </select>
+          <select id="default-filter" aria-label="Filter by default status">
+            <option value="all">All defaults</option>
+            <option value="default-on">Default-on ({counts.default_enabled})</option>
+            <option value="opt-in">Opt-in ({counts.opt_in})</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="category-pills" role="group" aria-label="Filter by category">
+        <button type="button" class="pill is-active" data-category="all">
+          All ({counts.total})
+        </button>
+        {categories.map((cat) => (
+          <button type="button" class="pill" data-category={cat.slug}>
+            {cat.label} ({cat.count})
+          </button>
+        ))}
+      </div>
+
+      <p id="rule-filter-count" class="mono filter-count" aria-live="polite">
+        Showing {counts.total} of {counts.total} primary rules
+      </p>
+    </section>
+
+    <ul id="rules-list" class="rules-list">
+      {rules.map((rule) => {
+        const tier = tierMeta(rule.default_tier);
+        const searchText = `${rule.id} ${rule.title} ${rule.summary} ${rule.impact} ${rule.category_label}`.toLowerCase();
+        return (
+          <li
+            class="rule-row"
+            data-rule-item
+            data-search={searchText}
+            data-category={rule.category_slug}
+            data-tier={rule.default_tier}
+            data-default={rule.default_enabled ? 'default-on' : 'opt-in'}
+          >
+            <a href={withBase(`/rules/${rule.id}/`)} class="rule-link">
+              <div class="rule-row-top">
+                <span class="mono rule-id">{rule.id}</span>
+                <div class="rule-badges">
+                  <span class={`badge ${tier.badgeClass}`}>{tier.label}</span>
+                  <span class="status-chip mono">
+                    {rule.default_enabled ? 'default-on' : 'opt-in'}
+                  </span>
+                  <span class="impact-chip mono">{rule.impact}</span>
+                </div>
+              </div>
+              <div class="rule-title">{rule.title}</div>
+              <p class="rule-summary">{rule.summary}</p>
+            </a>
+          </li>
+        );
+      })}
+    </ul>
+
+    <section id="secondary-findings" class="secondary-section">
+      <h2>Secondary Finding IDs ({counts.secondary})</h2>
+      <p class="secondary-lead">
+        Auxiliary IDs emitted alongside primary rules in JSON, Markdown, and CLI reports. They
+        inherit configuration from their parent rule (or top-level{' '}
+        <code>allow_inline_suppressions</code>).
+      </p>
+
+      <div class="table-wrap">
+        <table class="secondary-table">
+          <thead>
+            <tr>
+              <th>Finding ID</th>
+              <th>Title</th>
+              <th>Parent / Trigger</th>
+              <th>When emitted</th>
+            </tr>
+          </thead>
+          <tbody>
+            {secondary_rules.map((sec) => (
+              <tr id={sec.id}>
+                <td class="mono">{sec.id}</td>
+                <td>{sec.title}</td>
+                <td class="mono">
+                  {sec.parent_rule ? (
+                    <a href={withBase(`/rules/${sec.parent_rule}/`)}>{sec.parent_rule}</a>
+                  ) : (
+                    <span>allow_inline_suppressions</span>
+                  )}
+                </td>
+                <td>{sec.description}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+</BaseLayout>
+
+<style>
+  .rules-page {
+    padding: 36px 20px 64px;
+  }
+
+  .rules-header {
+    margin-bottom: 28px;
+  }
+
+  .meta-strip {
+    font-size: 0.8rem;
+    color: var(--text-muted);
+    margin: 0 0 10px;
+  }
+
+  h1 {
+    margin: 0 0 10px;
+    font-size: clamp(1.75rem, 3.2vw, 2.35rem);
+    letter-spacing: -0.02em;
+  }
+
+  .rules-lead {
+    margin: 0;
+    color: var(--text-secondary);
+    max-width: 72ch;
+  }
+
+  .filter-bar {
+    background: var(--surface-1);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-md);
+    padding: 16px;
+    margin-bottom: 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .filter-top {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+
+  .filter-top input {
+    flex: 1 1 260px;
+    min-height: 40px;
+    padding: 8px 12px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-control);
+    background: var(--surface-2);
+    color: var(--text-primary);
+    font-family: var(--font-sans);
+    font-size: 0.92rem;
+  }
+
+  .filter-selects {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .filter-selects select {
+    min-height: 40px;
+    padding: 6px 10px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-control);
+    background: var(--surface-2);
+    color: var(--text-primary);
+    font-family: var(--font-sans);
+    font-size: 0.88rem;
+  }
+
+  .category-pills {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .pill {
+    font-family: var(--font-sans);
+    font-size: 0.8rem;
+    font-weight: 500;
+    color: var(--text-secondary);
+    background: var(--surface-2);
+    border: 1px solid var(--border-subtle);
+    border-radius: 999px;
+    padding: 5px 12px;
+    cursor: pointer;
+    transition: none;
+  }
+
+  .pill:hover {
+    border-color: var(--border-control);
+    color: var(--text-primary);
+  }
+
+  .pill.is-active {
+    background: var(--accent);
+    color: var(--accent-fg);
+    border-color: var(--accent);
+    font-weight: 600;
+  }
+
+  .filter-count {
+    margin: 0;
+    font-size: 0.78rem;
+    color: var(--text-muted);
+  }
+
+  .rules-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+    gap: 12px;
+  }
+
+  .rule-row {
+    display: flex;
+  }
+
+  .rule-row[hidden] {
+    display: none;
+  }
+
+  .rule-link {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    width: 100%;
+    padding: 14px 16px;
+    background: var(--surface-1);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-md);
+    color: var(--text-primary);
+    text-decoration: none;
+  }
+
+  .rule-link:hover {
+    border-color: var(--accent);
+    text-decoration: none;
+  }
+
+  .rule-row-top {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .rule-id {
+    font-size: 0.82rem;
+    font-weight: 600;
+    color: var(--accent);
+  }
+
+  .rule-badges {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    align-items: center;
+  }
+
+  .status-chip,
+  .impact-chip {
+    font-size: 0.72rem;
+    color: var(--text-muted);
+    background: var(--surface-2);
+    border: 1px solid var(--border-subtle);
+    border-radius: 4px;
+    padding: 2px 6px;
+  }
+
+  .rule-title {
+    font-weight: 600;
+    font-size: 0.96rem;
+    color: var(--text-primary);
+  }
+
+  .rule-summary {
+    margin: 0;
+    font-size: 0.85rem;
+    color: var(--text-secondary);
+    line-height: 1.48;
+  }
+
+  .secondary-section {
+    margin-top: 56px;
+    padding-top: 32px;
+    border-top: 1px solid var(--border-subtle);
+  }
+
+  .secondary-section h2 {
+    margin: 0 0 8px;
+    font-size: 1.35rem;
+  }
+
+  .secondary-lead {
+    margin: 0 0 18px;
+    color: var(--text-secondary);
+    max-width: 72ch;
+  }
+
+  .table-wrap {
+    overflow-x: auto;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-md);
+    background: var(--surface-1);
+  }
+
+  .secondary-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.88rem;
+  }
+
+  .secondary-table th,
+  .secondary-table td {
+    text-align: left;
+    padding: 12px 14px;
+    border-bottom: 1px solid var(--border-subtle);
+    vertical-align: top;
+  }
+
+  .secondary-table th {
+    background: var(--surface-2);
+    color: var(--text-secondary);
+    font-weight: 600;
+    font-size: 0.8rem;
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+  }
+
+  .secondary-table tr:last-child td {
+    border-bottom: none;
+  }
+</style>
+
+<script>
+  const input = document.getElementById('rule-filter-input') as HTMLInputElement | null;
+  const tierSelect = document.getElementById('tier-filter') as HTMLSelectElement | null;
+  const defaultSelect = document.getElementById('default-filter') as HTMLSelectElement | null;
+  const pills = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-category].pill'));
+  const items = Array.from(document.querySelectorAll<HTMLLIElement>('[data-rule-item]'));
+  const countEl = document.getElementById('rule-filter-count');
+
+  let activeCategory = 'all';
+
+  function applyFilters() {
+    const query = (input?.value || '').trim().toLowerCase();
+    const tier = tierSelect?.value || 'all';
+    const def = defaultSelect?.value || 'all';
+    let shown = 0;
+
+    for (const item of items) {
+      const matchQuery = !query || (item.dataset.search || '').includes(query);
+      const matchCat = activeCategory === 'all' || item.dataset.category === activeCategory;
+      const matchTier = tier === 'all' || item.dataset.tier === tier;
+      const matchDef = def === 'all' || item.dataset.default === def;
+      const visible = matchQuery && matchCat && matchTier && matchDef;
+      item.hidden = !visible;
+      if (visible) shown += 1;
+    }
+
+    if (countEl) {
+      countEl.textContent = `Showing ${shown} of ${items.length} primary rules`;
+    }
+  }
+
+  input?.addEventListener('input', applyFilters);
+  tierSelect?.addEventListener('change', applyFilters);
+  defaultSelect?.addEventListener('change', applyFilters);
+
+  for (const pill of pills) {
+    pill.addEventListener('click', () => {
+      activeCategory = pill.dataset.category || 'all';
+      for (const p of pills) {
+        p.classList.toggle('is-active', p === pill);
+      }
+      applyFilters();
+    });
+  }
+</script>

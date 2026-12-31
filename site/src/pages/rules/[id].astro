@@ -1,0 +1,296 @@
+---
+import CodeBlock from '../../components/CodeBlock.astro';
+import BaseLayout from '../../layouts/BaseLayout.astro';
+import { REPO_URL, withBase } from '../../lib/paths';
+import { type PrimaryRule, buildPrComment, rulesCatalog, tierMeta } from '../../lib/rules';
+
+export function getStaticPaths() {
+  return rulesCatalog.rules.map((rule) => ({
+    params: { id: rule.id },
+    props: { rule },
+  }));
+}
+
+interface Props {
+  rule: PrimaryRule;
+}
+
+const { rule } = Astro.props;
+const tier = tierMeta(rule.default_tier);
+const prComment = buildPrComment(rule);
+const playgroundHref = withBase(`/playground/?rule=${encodeURIComponent(rule.id)}&preset=rules_catalog`);
+const related = rulesCatalog.rules
+  .filter((other) => other.category_slug === rule.category_slug && other.id !== rule.id)
+  .slice(0, 6);
+const fixtureBaseUrl = rule.fixture_dir
+  ? `${REPO_URL}/blob/main/live_tests/${rule.fixture_dir}`
+  : null;
+---
+
+<BaseLayout
+  title={`${rule.id} — ${rule.title} | safe-migrate`}
+  description={rule.summary}
+  headerVariant="docs"
+  canonicalPath={`/rules/${rule.id}/`}
+  markdownTwinPath={`/rules/${rule.id}.md`}
+>
+  <article class="container rule-detail">
+    <nav class="breadcrumb mono" aria-label="Breadcrumb">
+      <a href={withBase('/rules/')}>Rules</a>
+      <span aria-hidden="true">/</span>
+      <span>{rule.id}</span>
+    </nav>
+
+    <div class="meta-strip mono">
+      <span class={`badge ${tier.badgeClass}`}>{tier.label} · {tier.tierLabel}</span>
+      <span class="meta-sep">·</span>
+      <span>{rule.default_enabled ? 'default-on' : 'opt-in'}</span>
+      <span class="meta-sep">·</span>
+      <span>impact: {rule.impact}</span>
+      <span class="meta-sep">·</span>
+      <span>{rule.category_label}</span>
+    </div>
+
+    <h1>{rule.title}</h1>
+    <p class="thesis">{rule.summary}</p>
+
+    <div class="action-bar">
+      <a class="btn btn-primary" href={playgroundHref}>Open in Playground →</a>
+      <button
+        type="button"
+        class="control-btn"
+        data-copy-payload={rule.safe_sql}
+        data-copy-label="Copy fix SQL"
+      >
+        Copy fix SQL
+      </button>
+      <button
+        type="button"
+        class="control-btn"
+        data-copy-payload={prComment}
+        data-copy-label="Copy PR Comment"
+      >
+        Copy PR Comment
+      </button>
+    </div>
+
+    <section class="diff-grid" aria-label="Unsafe and safe SQL examples">
+      <div class="diff-col">
+        <div class="diff-heading">
+          <span class={`badge ${tier.badgeClass}`}>Breaks prod</span>
+          {fixtureBaseUrl && rule.unsafe_file && (
+            <a
+              class="mono fixture-link"
+              href={`${fixtureBaseUrl}/${rule.unsafe_file}`}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              {rule.unsafe_file}
+            </a>
+          )}
+        </div>
+        <CodeBlock code={rule.unsafe_sql} lang="sql" label="Unsafe SQL" />
+      </div>
+
+      <div class="diff-col">
+        <div class="diff-heading">
+          <span class="badge badge-safe">Safe rewrite</span>
+          {fixtureBaseUrl && rule.safe_file && (
+            <a
+              class="mono fixture-link"
+              href={`${fixtureBaseUrl}/${rule.safe_file}`}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              {rule.safe_file}
+            </a>
+          )}
+        </div>
+        <CodeBlock code={rule.safe_sql} lang="sql" label="Safe SQL" />
+      </div>
+    </section>
+
+    <section class="detail-section">
+      <h2>Remediation</h2>
+      <p class="recipe-text">{rule.recipe}</p>
+    </section>
+
+    <section class="detail-section">
+      <h2>Configuration (<code>safe-migrate.toml</code>)</h2>
+      <p class="config-note">
+        {rule.default_enabled
+          ? 'Enabled by default. Override thresholds or disable explicitly in safe-migrate.toml:'
+          : 'Opt-in rule (disabled by default). Enable it explicitly in safe-migrate.toml:'}
+      </p>
+      <CodeBlock code={rule.toml_snippet} lang="toml" label="safe-migrate.toml" />
+    </section>
+
+    {related.length > 0 && (
+      <section class="detail-section">
+        <h2>Related rules in {rule.category_label}</h2>
+        <ul class="related-list">
+          {related.map((item) => {
+            const itemTier = tierMeta(item.default_tier);
+            return (
+              <li>
+                <a href={withBase(`/rules/${item.id}/`)}>
+                  <span class={`badge ${itemTier.badgeClass}`}>{itemTier.label}</span>
+                  <span class="mono">{item.id}</span>
+                  <span class="related-title">{item.title}</span>
+                </a>
+              </li>
+            );
+          })}
+        </ul>
+      </section>
+    )}
+  </article>
+</BaseLayout>
+
+<style>
+  .rule-detail {
+    padding: 32px 20px 64px;
+  }
+
+  .breadcrumb {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 0.82rem;
+    color: var(--text-muted);
+    margin-bottom: 14px;
+  }
+
+  .meta-strip {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    font-size: 0.8rem;
+    color: var(--text-secondary);
+    margin-bottom: 14px;
+  }
+
+  .meta-sep {
+    color: var(--text-muted);
+  }
+
+  h1 {
+    margin: 0 0 10px;
+    font-size: clamp(1.65rem, 3vw, 2.25rem);
+    letter-spacing: -0.02em;
+  }
+
+  .thesis {
+    margin: 0 0 22px;
+    font-size: 1.04rem;
+    color: var(--text-secondary);
+    max-width: 72ch;
+  }
+
+  .action-bar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    margin-bottom: 28px;
+  }
+
+  .diff-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px;
+    margin-bottom: 36px;
+  }
+
+  .diff-col {
+    min-width: 0;
+  }
+
+  .diff-heading {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 6px;
+  }
+
+  .fixture-link {
+    font-size: 0.76rem;
+    color: var(--text-muted);
+  }
+
+  .detail-section {
+    margin-top: 32px;
+    padding-top: 24px;
+    border-top: 1px solid var(--border-subtle);
+  }
+
+  .detail-section h2 {
+    margin: 0 0 10px;
+    font-size: 1.18rem;
+  }
+
+  .recipe-text,
+  .config-note {
+    margin: 0 0 12px;
+    color: var(--text-secondary);
+    max-width: 74ch;
+  }
+
+  .related-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+    gap: 8px;
+  }
+
+  .related-list a {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 12px;
+    background: var(--surface-1);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
+    color: var(--text-primary);
+    text-decoration: none;
+    font-size: 0.85rem;
+  }
+
+  .related-list a:hover {
+    border-color: var(--accent);
+    text-decoration: none;
+  }
+
+  .related-title {
+    color: var(--text-secondary);
+  }
+
+  @media (max-width: 768px) {
+    .diff-grid {
+      grid-template-columns: 1fr;
+    }
+  }
+</style>
+
+<script>
+  document.addEventListener('click', async (event) => {
+    const target = event.target as HTMLElement | null;
+    const btn = target?.closest<HTMLButtonElement>('[data-copy-payload]');
+    if (!btn) return;
+    const payload = btn.dataset.copyPayload || '';
+    const originalLabel = btn.dataset.copyLabel || btn.textContent || 'Copy';
+    try {
+      await navigator.clipboard.writeText(payload);
+      btn.textContent = 'Copied';
+      window.setTimeout(() => {
+        btn.textContent = originalLabel;
+      }, 1200);
+    } catch {
+      btn.textContent = 'Copy failed';
+    }
+  });
+</script>

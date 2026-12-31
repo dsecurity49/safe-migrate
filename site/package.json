@@ -4,8 +4,9 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "astro dev",
-    "build": "astro build && pagefind --site dist",
+    "generate:rules": "node scripts/generate-rules.mjs",
+    "dev": "node scripts/generate-rules.mjs && astro dev",
+    "build": "node scripts/generate-rules.mjs && astro build && pagefind --site dist",
     "preview": "astro preview",
     "test:paths": "node scripts/check-paths.mjs"
   },
