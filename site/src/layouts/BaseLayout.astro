@@ -1,0 +1,199 @@
+---
+import '@fontsource-variable/inter';
+import '@fontsource-variable/jetbrains-mono';
+import '../styles/tokens.css';
+import '../styles/global.css';
+import SearchModal from '../components/SearchModal.astro';
+import { REPO_URL, absoluteUrl, withBase } from '../lib/paths';
+
+interface Props {
+  title: string;
+  description: string;
+  headerVariant?: 'home' | 'docs';
+  canonicalPath?: string;
+  markdownTwinPath?: string;
+  allowInlineStyles?: boolean;
+  pagefindIgnore?: boolean;
+}
+
+const {
+  title,
+  description,
+  headerVariant = 'docs',
+  canonicalPath = Astro.url.pathname,
+  markdownTwinPath,
+  allowInlineStyles = true,
+  pagefindIgnore = false,
+} = Astro.props;
+
+const canonicalUrl = absoluteUrl(canonicalPath);
+const currentPath = Astro.url.pathname;
+
+const navItems = [
+  { label: 'Playground', href: withBase('/playground/') },
+  { label: 'Rules', href: withBase('/rules/') },
+  { label: 'Guides', href: withBase('/guides/ci-setup/') },
+  { label: 'Compare', href: withBase('/compare/') },
+];
+
+const cspDirectives = [
+  "default-src 'self'",
+  "script-src 'self' 'wasm-unsafe-eval'",
+  allowInlineStyles ? "style-src 'self' 'unsafe-inline'" : "style-src 'self'",
+  "img-src 'self' data:",
+  "font-src 'self'",
+  "connect-src 'self'",
+  "worker-src 'self' blob:",
+  "object-src 'none'",
+  "base-uri 'self'",
+].join('; ');
+---
+
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta http-equiv="Content-Security-Policy" content={cspDirectives} />
+    <title>{title}</title>
+    <meta name="description" content={description} />
+    <link rel="canonical" href={canonicalUrl} />
+    <meta property="og:title" content={title} />
+    <meta property="og:description" content={description} />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content={canonicalUrl} />
+    <meta name="twitter:card" content="summary" />
+    {markdownTwinPath && (
+      <link rel="alternate" type="text/markdown" href={withBase(markdownTwinPath)} />
+    )}
+    <link rel="alternate" type="text/plain" title="llms.txt" href={withBase('/llms.txt')} />
+    <slot name="head" />
+  </head>
+  <body>
+    <a class="skip-link" href="#main-content">Skip to main content</a>
+
+    <header class="site-header" data-variant={headerVariant} id="site-header">
+      <div class="container header-inner">
+        <a class="brand" href={withBase('/')}>
+          <span>safe-migrate</span>
+          <span class="brand-version">v0.18.0</span>
+        </a>
+
+        <nav class="nav-links" aria-label="Primary navigation">
+          {navItems.map((item) => (
+            <a
+              href={item.href}
+              aria-current={currentPath.startsWith(item.href) ? 'page' : undefined}
+            >
+              {item.label}
+            </a>
+          ))}
+          <a href={REPO_URL} target="_blank" rel="noopener noreferrer">
+            GitHub
+          </a>
+        </nav>
+
+        <div class="header-actions">
+          <button
+            type="button"
+            id="search-open-btn"
+            class="control-btn"
+            aria-label="Open search (Command K)"
+          >
+            <span>Search</span>
+            <kbd class="kbd">⌘K</kbd>
+          </button>
+          <button
+            type="button"
+            id="theme-toggle-btn"
+            class="control-btn"
+            aria-label="Toggle color theme"
+            aria-pressed="false"
+          >
+            Light
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <main id="main-content" data-pagefind-body={pagefindIgnore ? undefined : ''}>
+      <slot />
+    </main>
+
+    <footer class="site-footer">
+      <div class="container footer-inner">
+        <span>safe-migrate · PostgreSQL 14–19 migration linter · MIT / Apache-2.0</span>
+        <div class="footer-links">
+          <a href={withBase('/playground/')}>Playground</a>
+          <a href={withBase('/rules/')}>Rules</a>
+          <a href={withBase('/guides/ci-setup/')}>CI Setup</a>
+          <a href={withBase('/compare/')}>Compare</a>
+          <a href={withBase('/llms.txt')}>llms.txt</a>
+          <a href={REPO_URL} target="_blank" rel="noopener noreferrer">GitHub</a>
+        </div>
+      </div>
+    </footer>
+
+    <SearchModal />
+
+    <script>
+      const THEME_KEY = 'safe-migrate-theme';
+      const root = document.documentElement;
+      const themeBtn = document.getElementById('theme-toggle-btn');
+
+      function applyTheme(theme: 'dark' | 'light') {
+        if (theme === 'light') {
+          root.setAttribute('data-theme', 'light');
+        } else {
+          root.removeAttribute('data-theme');
+        }
+        if (themeBtn) {
+          themeBtn.textContent = theme === 'light' ? 'Dark' : 'Light';
+          themeBtn.setAttribute('aria-pressed', String(theme === 'light'));
+        }
+      }
+
+      try {
+        const saved = localStorage.getItem(THEME_KEY);
+        if (saved === 'light' || saved === 'dark') {
+          applyTheme(saved);
+        } else if (window.matchMedia('(prefers-color-scheme: light)').matches) {
+          applyTheme('light');
+        } else {
+          applyTheme('dark');
+        }
+      } catch {
+        applyTheme('dark');
+      }
+
+      themeBtn?.addEventListener('click', () => {
+        const next = root.getAttribute('data-theme') === 'light' ? 'dark' : 'light';
+        applyTheme(next);
+        try {
+          localStorage.setItem(THEME_KEY, next);
+        } catch {
+          // Ignore storage quota / privacy mode restrictions.
+        }
+      });
+
+      // Auto-hide header on scroll down on the Home variant only.
+      const header = document.getElementById('site-header');
+      if (header?.dataset.variant === 'home') {
+        let lastY = window.scrollY;
+        window.addEventListener(
+          'scroll',
+          () => {
+            const currentY = window.scrollY;
+            if (currentY > 96 && currentY > lastY) {
+              header.classList.add('is-hidden');
+            } else {
+              header.classList.remove('is-hidden');
+            }
+            lastY = currentY;
+          },
+          { passive: true },
+        );
+      }
+    </script>
+  </body>
+</html>

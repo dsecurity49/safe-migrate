@@ -1,0 +1,46 @@
+---
+import BaseLayout from '../layouts/BaseLayout.astro';
+import { withBase } from '../lib/paths';
+---
+
+<BaseLayout
+  title="Page not found — safe-migrate"
+  description="The requested safe-migrate documentation page could not be found."
+  headerVariant="docs"
+  canonicalPath="/404.html"
+  pagefindIgnore={true}
+>
+  <section class="container not-found">
+    <p class="mono status-code">404</p>
+    <h1>Page not found</h1>
+    <p>
+      The route you requested does not exist under <code>/safe-migrate/</code>. Use
+      <kbd class="kbd">⌘K</kbd> to search all 81 rules and guides, or head back to the home page.
+    </p>
+    <p>
+      <a class="btn btn-primary" href={withBase('/')}>Return home</a>
+    </p>
+  </section>
+</BaseLayout>
+
+<style>
+  .not-found {
+    padding: 72px 20px;
+    max-width: 600px;
+  }
+
+  .status-code {
+    font-size: 0.9rem;
+    color: var(--status-halt);
+    margin: 0 0 8px;
+  }
+
+  h1 {
+    margin: 0 0 12px;
+    font-size: 2rem;
+  }
+
+  p {
+    color: var(--text-secondary);
+  }
+</style>

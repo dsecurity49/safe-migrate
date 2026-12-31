@@ -1,0 +1,277 @@
+---
+import { withBase } from '../lib/paths';
+
+const pagefindBase = withBase('/');
+---
+
+<dialog
+  id="search-modal"
+  class="search-dialog"
+  aria-label="Search documentation and rules"
+  data-base-url={pagefindBase}
+>
+  <div class="search-shell">
+    <div class="search-input-row">
+      <input
+        id="search-input"
+        type="search"
+        placeholder="Search 81 rules, guides, CLI flags..."
+        autocomplete="off"
+        spellcheck="false"
+        aria-label="Search safe-migrate documentation"
+      />
+      <button type="button" id="search-close" class="control-btn" aria-label="Close search">
+        Esc
+      </button>
+    </div>
+    <div id="search-status" class="search-status" aria-live="polite">
+      Type to search rules and guides.
+    </div>
+    <ul id="search-results" class="search-results" role="listbox"></ul>
+  </div>
+</dialog>
+
+<style>
+  .search-dialog {
+    padding: 0;
+    border: 1px solid var(--border-control);
+    border-radius: var(--radius-lg);
+    background: var(--surface-1);
+    color: var(--text-primary);
+    width: min(640px, calc(100vw - 24px));
+    max-height: min(76vh, 620px);
+    box-shadow: 0 24px 64px rgba(0, 0, 0, 0.5);
+  }
+
+  .search-dialog::backdrop {
+    background: rgba(8, 10, 14, 0.72);
+  }
+
+  .search-shell {
+    display: flex;
+    flex-direction: column;
+    max-height: min(76vh, 620px);
+  }
+
+  .search-input-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 12px;
+    border-bottom: 1px solid var(--border-subtle);
+    background: var(--surface-2);
+  }
+
+  .search-input-row input {
+    flex: 1;
+    min-height: 40px;
+    padding: 8px 12px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-control);
+    background: var(--surface-1);
+    color: var(--text-primary);
+    font-family: var(--font-sans);
+    font-size: 0.95rem;
+  }
+
+  .search-status {
+    padding: 8px 14px;
+    font-size: 0.8rem;
+    color: var(--text-muted);
+    border-bottom: 1px solid var(--border-subtle);
+  }
+
+  .search-results {
+    list-style: none;
+    margin: 0;
+    padding: 8px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .search-results :global(a.search-hit) {
+    display: block;
+    padding: 10px 12px;
+    border-radius: var(--radius-sm);
+    border: 1px solid transparent;
+    color: var(--text-primary);
+    text-decoration: none;
+  }
+
+  .search-results :global(a.search-hit:hover),
+  .search-results :global(a.search-hit:focus-visible) {
+    background: var(--surface-2);
+    border-color: var(--border-control);
+    text-decoration: none;
+  }
+
+  .search-results :global(.search-hit-title) {
+    font-weight: 600;
+    font-size: 0.92rem;
+    color: var(--text-primary);
+    display: block;
+  }
+
+  .search-results :global(.search-hit-url) {
+    font-family: var(--font-mono);
+    font-size: 0.75rem;
+    color: var(--text-muted);
+    display: block;
+    margin-top: 2px;
+  }
+
+  .search-results :global(.search-hit-excerpt) {
+    font-size: 0.84rem;
+    color: var(--text-secondary);
+    display: block;
+    margin-top: 4px;
+  }
+</style>
+
+<script>
+  const dialog = document.getElementById('search-modal') as HTMLDialogElement | null;
+  const input = document.getElementById('search-input') as HTMLInputElement | null;
+  const statusEl = document.getElementById('search-status');
+  const resultsEl = document.getElementById('search-results');
+  const closeBtn = document.getElementById('search-close');
+  const openBtn = document.getElementById('search-open-btn');
+
+  let pagefindApi: any = null;
+  let loadAttempted = false;
+
+  async function ensurePagefind() {
+    if (pagefindApi || loadAttempted) return pagefindApi;
+    loadAttempted = true;
+    const baseUrl = dialog?.dataset.baseUrl || '/safe-migrate/';
+    try {
+      const mod = await import(/* @vite-ignore */ `${baseUrl}pagefind/pagefind.js`);
+      if (typeof mod.options === 'function') {
+        await mod.options({
+          baseUrl,
+          basePath: `${baseUrl}pagefind/`,
+        });
+      }
+      if (typeof mod.init === 'function') {
+        await mod.init();
+      }
+      pagefindApi = mod;
+    } catch {
+      pagefindApi = null;
+    }
+    return pagefindApi;
+  }
+
+  function clearResults() {
+    if (resultsEl) {
+      while (resultsEl.firstChild) {
+        resultsEl.removeChild(resultsEl.firstChild);
+      }
+    }
+  }
+
+  function stripHtmlTags(raw: string): string {
+    const tmp = document.createElement('div');
+    tmp.textContent = raw.replace(/<[^>]+>/g, '');
+    return tmp.textContent || '';
+  }
+
+  function openSearch() {
+    if (!dialog) return;
+    if (!dialog.open) {
+      dialog.showModal();
+    }
+    input?.focus();
+    void ensurePagefind();
+  }
+
+  function closeSearch() {
+    if (dialog?.open) {
+      dialog.close();
+    }
+  }
+
+  openBtn?.addEventListener('click', openSearch);
+  closeBtn?.addEventListener('click', closeSearch);
+
+  dialog?.addEventListener('click', (event) => {
+    if (event.target === dialog) {
+      closeSearch();
+    }
+  });
+
+  document.addEventListener('keydown', (event) => {
+    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+      event.preventDefault();
+      if (dialog?.open) {
+        closeSearch();
+      } else {
+        openSearch();
+      }
+    }
+  });
+
+  let searchSeq = 0;
+
+  input?.addEventListener('input', async () => {
+    const query = input.value.trim();
+    const seq = ++searchSeq;
+    clearResults();
+
+    if (!query) {
+      if (statusEl) statusEl.textContent = 'Type to search rules and guides.';
+      return;
+    }
+
+    const pf = await ensurePagefind();
+    if (seq !== searchSeq) return;
+
+    if (!pf) {
+      if (statusEl) {
+        statusEl.textContent = 'Search index is built during production build (`npm run build`).';
+      }
+      return;
+    }
+
+    if (statusEl) statusEl.textContent = 'Searching...';
+    const response = await pf.search(query);
+    if (seq !== searchSeq) return;
+
+    const hits = await Promise.all(response.results.slice(0, 10).map((r: any) => r.data()));
+    if (seq !== searchSeq) return;
+
+    clearResults();
+    if (hits.length === 0) {
+      if (statusEl) statusEl.textContent = `No matches for "${query}".`;
+      return;
+    }
+
+    if (statusEl) {
+      statusEl.textContent = `${response.results.length} result${response.results.length === 1 ? '' : 's'} for "${query}"`;
+    }
+
+    for (const hit of hits) {
+      const li = document.createElement('li');
+      const link = document.createElement('a');
+      link.className = 'search-hit';
+      link.href = hit.url;
+
+      const title = document.createElement('span');
+      title.className = 'search-hit-title';
+      title.textContent = hit.meta?.title || hit.url;
+
+      const url = document.createElement('span');
+      url.className = 'search-hit-url';
+      url.textContent = hit.url;
+
+      const excerpt = document.createElement('span');
+      excerpt.className = 'search-hit-excerpt';
+      excerpt.textContent = stripHtmlTags(hit.excerpt || '');
+
+      link.append(title, url, excerpt);
+      li.appendChild(link);
+      resultsEl?.appendChild(li);
+    }
+  });
+</script>

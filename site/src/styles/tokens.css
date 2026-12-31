@@ -1,0 +1,66 @@
+/*
+ * Deep Ink Slate (default dark) & Warm Paper Slate (light)
+ * Every text and status token clears WCAG 2.2 SC 1.4.3 (>= 4.5:1) on --surface-2.
+ * --border-control clears WCAG 2.2 SC 1.4.11 (>= 3.0:1) on --surface-2.
+ */
+
+:root {
+  color-scheme: dark;
+
+  --bg: #0c0e12;
+  --surface-1: #13161c;
+  --surface-2: #1b2028;
+  --border-subtle: #262c36;
+  --border-control: #667285;
+
+  --text-primary: #f1f3f5;
+  --text-secondary: #b4bcc8;
+  --text-muted: #8e98a8;
+
+  --accent: #60a5fa;
+  --accent-fg: #0c0e12;
+
+  --status-safe: #34d399;
+  --status-warn: #fbbf24;
+  --status-halt: #f87171;
+
+  --status-safe-bg: rgba(52, 211, 153, 0.12);
+  --status-warn-bg: rgba(251, 191, 36, 0.12);
+  --status-halt-bg: rgba(248, 113, 113, 0.14);
+
+  --font-sans: 'Inter Variable', 'Inter', system-ui, -apple-system, sans-serif;
+  --font-mono: 'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+
+  --max-width: 1120px;
+  --header-home-h: 52px;
+  --header-docs-h: 48px;
+}
+
+[data-theme='light'] {
+  color-scheme: light;
+
+  --bg: #f8f9fa;
+  --surface-1: #ffffff;
+  --surface-2: #eff1f4;
+  --border-subtle: #dce0e6;
+  --border-control: #737c8c;
+
+  --text-primary: #111318;
+  --text-secondary: #3e4552;
+  --text-muted: #555e6d;
+
+  --accent: #1d4ed8;
+  --accent-fg: #ffffff;
+
+  --status-safe: #047857;
+  --status-warn: #92400e;
+  --status-halt: #b91c1c;
+
+  --status-safe-bg: rgba(4, 120, 87, 0.08);
+  --status-warn-bg: rgba(146, 64, 14, 0.09);
+  --status-halt-bg: rgba(185, 28, 28, 0.09);
+}

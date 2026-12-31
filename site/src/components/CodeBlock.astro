@@ -1,0 +1,62 @@
+---
+interface Props {
+  code: string;
+  lang?: string;
+  label?: string;
+}
+
+const { code, lang = 'sql', label } = Astro.props;
+const displayLabel = label ?? lang.toUpperCase();
+---
+
+<div class="code-block" data-wrap="false">
+  <div class="code-bar">
+    <span>{displayLabel}</span>
+    <div class="code-bar-actions">
+      <button type="button" class="code-action-btn" data-code-wrap aria-pressed="false">
+        Wrap
+      </button>
+      <button type="button" class="code-action-btn" data-code-copy>
+        Copy
+      </button>
+    </div>
+  </div>
+  <div class="code-scroll">
+    <pre><code data-lang={lang}>{code}</code></pre>
+  </div>
+</div>
+
+<script>
+  document.addEventListener('click', async (event) => {
+    const target = event.target as HTMLElement | null;
+    if (!target) return;
+
+    const wrapBtn = target.closest('[data-code-wrap]') as HTMLButtonElement | null;
+    if (wrapBtn) {
+      const block = wrapBtn.closest('.code-block') as HTMLElement | null;
+      if (!block) return;
+      const next = block.dataset.wrap !== 'true';
+      block.dataset.wrap = String(next);
+      wrapBtn.setAttribute('aria-pressed', String(next));
+      wrapBtn.textContent = next ? 'No wrap' : 'Wrap';
+      return;
+    }
+
+    const copyBtn = target.closest('[data-code-copy]') as HTMLButtonElement | null;
+    if (copyBtn) {
+      const block = copyBtn.closest('.code-block');
+      const codeEl = block?.querySelector('pre code');
+      if (!codeEl) return;
+      try {
+        await navigator.clipboard.writeText(codeEl.textContent || '');
+        const prev = copyBtn.textContent;
+        copyBtn.textContent = 'Copied';
+        window.setTimeout(() => {
+          copyBtn.textContent = prev || 'Copy';
+        }, 1200);
+      } catch {
+        copyBtn.textContent = 'Copy failed';
+      }
+    }
+  });
+</script>
