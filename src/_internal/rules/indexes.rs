@@ -562,7 +562,7 @@ impl Rule for InvalidIndexIfNotExistsRule {
     }
 
     fn recipe(&self) -> &'static str {
-        "DROP INDEX CONCURRENTLY the INVALID index first, then recreate it with CREATE INDEX CONCURRENTLY; IF NOT EXISTS silently skips INVALID indexes."
+        "DROP INDEX CONCURRENTLY the INVALID index and recreate it with CREATE INDEX CONCURRENTLY (on partitioned tables, create child indexes concurrently and attach them with ALTER INDEX ... ATTACH PARTITION); IF NOT EXISTS silently skips INVALID indexes."
     }
 
     fn required_capabilities(&self) -> &'static [RuleCapability] {
@@ -857,7 +857,7 @@ impl Rule for IndexBlocksHotUpdatesRule {
     }
 
     fn recipe(&self) -> &'static str {
-        "Ensure the indexed column(s) are not updated frequently; indexing mutable columns prevents PostgreSQL Heap-Only Tuple (HOT) updates and increases table/index bloat."
+        "Ensure the indexed column(s) are not updated frequently; indexes on mutable columns prevent PostgreSQL Heap-Only Tuple (HOT) updates (BRIN is exempt on PostgreSQL 16+) and increase table/index bloat."
     }
 
     fn is_relevant_to(&self, mutation: &Mutation) -> bool {
@@ -871,6 +871,14 @@ impl Rule for IndexBlocksHotUpdatesRule {
         let Mutation::CreateIndex(create) = context.mutation() else {
             return Vec::new();
         };
+        if create
+            .using_method
+            .as_deref()
+            .is_some_and(|m| m.eq_ignore_ascii_case("brin"))
+            && context.state().pg_version().conservative_num() >= 160_000
+        {
+            return Vec::new();
+        }
         let Some(rel) = context.pre_state().relations.get(&create.table) else {
             return Vec::new();
         };

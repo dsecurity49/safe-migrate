@@ -190,7 +190,7 @@ pub(crate) static PRIMARY_RULES: &[RuleDescriptor] = &[
         "create-table-as-select",
         "Create table as select",
         "Flags potentially expensive CTAS operations.",
-        "rewrite",
+        "performance",
         CreateTableAsSelectRule
     ),
     descriptor!(
@@ -236,7 +236,7 @@ pub(crate) static PRIMARY_RULES: &[RuleDescriptor] = &[
     descriptor!(
         "require-lock-timeout",
         "Require lock timeout",
-        "Flags potentially slow statements without an effective lock timeout.",
+        "Flags statements that acquire blocking locks without an effective lock_timeout.",
         "locking",
         RequireLockTimeoutRule
     ),
@@ -393,7 +393,7 @@ pub(crate) static PRIMARY_RULES: &[RuleDescriptor] = &[
     descriptor!(
         "unbounded-dml",
         "Unbounded DML",
-        "Flags UPDATE and DELETE statements without a WHERE clause.",
+        "Flags unbounded UPDATE, DELETE, and INSERT ... SELECT statements without a WHERE clause.",
         "locking",
         UnboundedDmlRule,
         WITH_ROW_THRESHOLDS
@@ -531,8 +531,8 @@ pub(crate) static PRIMARY_RULES: &[RuleDescriptor] = &[
     ),
     descriptor!(
         "volatile-check-constraint",
-        "Volatile function in CHECK constraint",
-        "Flags CHECK constraints calling volatile or time-dependent functions.",
+        "Non-immutable function in CHECK constraint",
+        "Flags CHECK constraints calling STABLE or VOLATILE functions (such as now() or random()).",
         "correctness",
         VolatileCheckConstraintRule
     ),
@@ -594,15 +594,15 @@ pub(crate) static PRIMARY_RULES: &[RuleDescriptor] = &[
     ),
     opt_in_descriptor!(
         "pgvector-hnsw-params",
-        "HNSW index without explicit parameters",
-        "Flags pgvector HNSW indexes created without explicit m and ef_construction parameters.",
+        "pgvector HNSW/IVFFlat index without explicit parameters",
+        "Flags pgvector HNSW (m, ef_construction) or IVFFlat (lists) indexes created without explicit parameters.",
         "performance",
         PgvectorHnswParamsRule
     ),
     opt_in_descriptor!(
         "require-btree-gist-extension",
-        "EXCLUDE USING gist without btree_gist",
-        "Flags GiST exclusion constraints on scalar columns when btree_gist is not installed.",
+        "GiST index or exclusion constraint without btree_gist",
+        "Flags GiST indexes and EXCLUDE USING gist constraints on scalar columns when btree_gist is not installed.",
         "correctness",
         RequireBtreeGistExtensionRule
     ),

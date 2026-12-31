@@ -1,3 +1,4 @@
+-- expect: invalid-index-if-not-exists
 -- ON ONLY creates an INVALID parent index when partitions exist; IF NOT EXISTS silently skips it.
 CREATE TABLE public.invalid_idx_parent (id integer) PARTITION BY LIST (id);
 CREATE TABLE public.invalid_idx_part PARTITION OF public.invalid_idx_parent FOR VALUES IN (1);

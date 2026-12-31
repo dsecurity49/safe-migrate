@@ -2288,7 +2288,7 @@ pub(crate) struct ReplicaIdentityColumnMismatchRule;
 
 impl ReplicaIdentityColumnMismatchRule {
     const ID: &'static str = "replica-identity-column-mismatch";
-    const RECIPE: &'static str = "Ensure every REPLICA IDENTITY column is included in the publication's column list and every publication row-filter column is part of the table's REPLICA IDENTITY.";
+    const RECIPE: &'static str = "For publications publishing UPDATE or DELETE (PostgreSQL 15+), ensure every REPLICA IDENTITY column is included in the publication's column list and every row-filter column is part of the table's REPLICA IDENTITY (INSERT-only publications are exempt).";
 
     fn check_ri_against_pub_object(
         pub_name: &str,
@@ -2638,7 +2638,7 @@ pub(crate) struct UnboundedReplicaIdentityFullRule;
 
 impl UnboundedReplicaIdentityFullRule {
     const ID: &'static str = "unbounded-replica-identity-full";
-    const RECIPE: &'static str = "Prefer `REPLICA IDENTITY DEFAULT` (with a primary key) or `REPLICA IDENTITY USING INDEX <idx>` instead of `FULL` on large tables to avoid full-tuple WAL amplification and subscriber sequential scans.";
+    const RECIPE: &'static str = "Prefer REPLICA IDENTITY DEFAULT (with a primary key) or REPLICA IDENTITY USING INDEX <idx> instead of FULL on large tables to avoid full-tuple WAL amplification (PostgreSQL 16+ subscribers can use B-tree indexes, but publisher WAL bloat still applies).";
 }
 
 impl Rule for UnboundedReplicaIdentityFullRule {
@@ -2972,7 +2972,7 @@ pub(crate) struct SubscriptionUncoordinatedTeardownRule;
 
 impl SubscriptionUncoordinatedTeardownRule {
     const ID: &'static str = "subscription-uncoordinated-teardown";
-    const RECIPE: &'static str = "Drop or alter downstream subscriptions / logical replication slots before dropping the upstream publication.";
+    const RECIPE: &'static str = "Drop or alter downstream subscriptions before dropping the upstream publication so subscribers do not stall on missing publications, and remove unused replication slots separately if disconnected.";
 }
 
 impl Rule for SubscriptionUncoordinatedTeardownRule {

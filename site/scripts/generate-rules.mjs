@@ -98,9 +98,92 @@ function runRulesJson() {
   return JSON.parse(stdout);
 }
 
+const CURATED_FIXTURE_FILES = {
+  'blocking-partition-mutation': { safeFile: 'safe_012_detach_concurrently.sql' },
+  'concurrent-in-transaction': { safeFile: 'safe_003_create_concurrently.sql' },
+};
+
+const CURATED_DOC_EXAMPLES = {
+  'irreversible-migration': {
+    safeSql: '-- Keep the column during rollout, stop reading/writing it in app code,\n-- then drop it in a separate follow-up migration after verification.\nALTER TABLE orders ALTER COLUMN legacy_code DROP NOT NULL;',
+  },
+  'table-lock': {
+    safeSql: '-- Avoid explicit LOCK TABLE in ACCESS EXCLUSIVE mode; rely on row-level\n-- locks or set a bounded lock_timeout before DDL.\nSET lock_timeout = \'2s\';\nSELECT id FROM test_table WHERE id = 1 FOR UPDATE;',
+  },
+  'drop-database': {
+    safeSql: '-- Drop databases out-of-band during planned decommission, not inside\n-- application schema migrations.\nSELECT current_database();',
+  },
+  'create-table-as-select': {
+    safeSql: 'CREATE TABLE orders_archive (LIKE orders INCLUDING DEFAULTS);\n-- Backfill in bounded primary-key batches outside the DDL transaction:\nINSERT INTO orders_archive SELECT * FROM orders WHERE id > 0 AND id <= 5000;',
+  },
+  'lock-risk': {
+    safeSql: 'SET lock_timeout = \'2s\';\nALTER TABLE parent ADD CONSTRAINT chk_positive CHECK (id > 0) NOT VALID;\nALTER TABLE parent VALIDATE CONSTRAINT chk_positive;',
+  },
+  'restrictive-policy': {
+    safeSql: '-- Ensure at least one intentional permissive policy grants baseline access\n-- before layering a narrower RESTRICTIVE policy for the target role.\nCREATE POLICY p_tenant_allow ON test_table AS PERMISSIVE FOR SELECT TO app_user USING (tenant_id = current_setting(\'app.tenant_id\')::int);\nCREATE POLICY p_active_only ON test_table AS RESTRICTIVE FOR SELECT TO app_user USING (deleted_at IS NULL);',
+  },
+  'disable-trigger': {
+    safeSql: '-- Keep triggers enabled during migrations; scope bulk backfills with a\n-- guarded condition inside the trigger instead of DISABLE TRIGGER ALL.\nALTER TABLE test_table ENABLE TRIGGER USER;',
+  },
+  'broken-compute': {
+    safeSql: '-- Update dependent triggers, views, or generated columns before changing\n-- or dropping a referenced function signature.\nCREATE OR REPLACE FUNCTION calc_total(a integer, b integer) RETURNS integer\nLANGUAGE sql IMMUTABLE AS $$ SELECT a + b $$;',
+  },
+  'function-volatility-change': {
+    safeSql: '-- Keep IMMUTABLE functions stable for existing expression indexes;\n-- introduce a new versioned function if volatility must change.\nCREATE OR REPLACE FUNCTION normalize_code_v2(v text) RETURNS text\nLANGUAGE sql STABLE AS $$ SELECT lower(v) $$;',
+  },
+  'alter-type-add-value-txn': {
+    unsafeSql: 'BEGIN;\nALTER TYPE my_enum ADD VALUE \'d\';\nINSERT INTO test_table (status) VALUES (\'d\'); -- SQLSTATE 55P04 on PG 12-19\nCOMMIT;',
+    safeSql: '-- Commit ADD VALUE before referencing the new enum label in DML/defaults:\nALTER TYPE my_enum ADD VALUE IF NOT EXISTS \'d\';',
+  },
+  'unindexed-fk-cascade-scan': {
+    safeSql: 'CREATE INDEX CONCURRENTLY idx_cascade_child_parent_id ON cascade_child (parent_id);\nDELETE FROM test_table WHERE id = 1;',
+  },
+  'dml-after-access-exclusive-lock': {
+    safeSql: '-- Split DDL and data backfill into separate transactions so locks are not held across DML:\nSET lock_timeout = \'2s\';\nALTER TABLE test_table ADD COLUMN note text;',
+  },
+  'subscription-uncoordinated-teardown': {
+    safeSql: '-- On the subscriber cluster first, drop or alter the subscription:\n-- DROP SUBSCRIPTION sub_app;\n-- Then drop the upstream publication on the publisher:\nDROP PUBLICATION pub_app;',
+  },
+  'missing-fk-index': {
+    safeSql: 'CREATE TABLE child_orders (\n  id integer PRIMARY KEY,\n  parent_id integer NOT NULL REFERENCES parent_accounts(id)\n);\nCREATE INDEX idx_child_orders_parent_id ON child_orders (parent_id);',
+  },
+  'drop-generated-expression': {
+    safeSql: '-- On PG 18+, DROP EXPRESSION only applies to STORED generated columns and takes ACCESS EXCLUSIVE.\nSET lock_timeout = \'2s\';\nALTER TABLE test_table ADD COLUMN notes_manual text;',
+  },
+  'nulls-not-distinct-nullable': {
+    safeSql: '-- PostgreSQL 15+ NULLS NOT DISTINCT treats multiple NULLs as duplicates;\n-- pair it with NOT NULL or verify existing rows contain at most one NULL.\nCREATE TABLE emails (id integer PRIMARY KEY, email text NOT NULL UNIQUE);',
+  },
+  'fk-restrict-sqlstate-change': {
+    safeSql: '-- On PostgreSQL 18+, ON DELETE RESTRICT raises SQLSTATE 23001 instead of 23503.\n-- Use ON DELETE NO ACTION if callers match 23503, or handle both SQLSTATEs.\nALTER TABLE child_orders ADD CONSTRAINT fk_parent FOREIGN KEY (parent_id) REFERENCES parent_accounts(id) ON DELETE NO ACTION NOT VALID;',
+  },
+  'btree-index-row-size': {
+    safeSql: '-- Index a bounded prefix/hash expression or use GIN tsvector instead of indexing unbounded text in B-tree:\nCREATE INDEX CONCURRENTLY idx_articles_body_fts ON articles USING gin (to_tsvector(\'english\', body));',
+  },
+  'require-explicit-fk-on-delete': {
+    safeSql: 'ALTER TABLE child_orders\n  ADD CONSTRAINT fk_child_parent\n  FOREIGN KEY (parent_id) REFERENCES parent_accounts(id)\n  ON DELETE RESTRICT NOT VALID;',
+  },
+  'rls-default-deny': {
+    safeSql: 'ALTER TABLE accounts ENABLE ROW LEVEL SECURITY;\nCREATE POLICY accounts_all_tenant ON accounts FOR ALL TO app_user\n  USING (tenant_id = current_setting(\'app.tenant_id\')::int)\n  WITH CHECK (tenant_id = current_setting(\'app.tenant_id\')::int);',
+  },
+  'quadratic-offset-backfill': {
+    safeSql: '-- Use keyset pagination instead of OFFSET for O(N) backfills:\nUPDATE orders SET status = \'migrated\'\nWHERE id IN (SELECT id FROM orders WHERE id > $last_id ORDER BY id LIMIT 1000);',
+  },
+  'blocking-mat-view-refresh': {
+    unsafeSql: 'REFRESH MATERIALIZED VIEW daily_sales_summary;',
+    safeSql: 'CREATE UNIQUE INDEX CONCURRENTLY idx_daily_sales_summary_id ON daily_sales_summary (id);\nREFRESH MATERIALIZED VIEW CONCURRENTLY daily_sales_summary;',
+  },
+  'pgvector-hnsw-params': {
+    unsafeSql: 'CREATE TABLE public.embeddings (id integer PRIMARY KEY, vec vector(1536));\nCREATE INDEX idx_embeddings_vec ON public.embeddings USING hnsw (vec vector_l2_ops);',
+    safeSql: 'CREATE TABLE public.embeddings (id integer PRIMARY KEY, vec vector(1536));\nCREATE INDEX CONCURRENTLY idx_embeddings_vec ON public.embeddings USING hnsw (vec vector_l2_ops) WITH (m = 16, ef_construction = 64);',
+  },
+  'create-trigger-on-hot-table': {
+    safeSql: 'SET lock_timeout = \'2s\';\nCREATE TRIGGER audit_orders AFTER INSERT ON orders\n  FOR EACH ROW EXECUTE FUNCTION log_order_change();',
+  },
+};
+
 function cleanFixtureSql(raw) {
   const directiveRe =
-    /^--\s*(expect|forbid|require-pg|skip-pg|config|framework|assume-in-transaction|strict-lock-timeout)\s*:/i;
+    /^--\s*(expect|forbid|require-pg|skip-pg|pg-version|pg-min|config|framework|assume-in-transaction|strict-lock-timeout|opt-in rule|safe)\s*:/i;
   const lines = raw.replace(/\r\n/g, '\n').split('\n');
   const filtered = lines.filter((line) => !directiveRe.test(line.trim()));
   return filtered.join('\n').trim();
@@ -120,19 +203,24 @@ function indexLiveTestDirs() {
       .filter((f) => f.endsWith('.sql'))
       .sort();
 
-    const unsafeFile = files.find((f) => !f.startsWith('safe_')) ?? null;
-    const safeFile = files.find((f) => f.startsWith('safe_')) ?? null;
+    const fileOverride = CURATED_FIXTURE_FILES[ruleId] ?? {};
+    const docOverride = CURATED_DOC_EXAMPLES[ruleId] ?? {};
+    const unsafeFile = fileOverride.unsafeFile ?? files.find((f) => !f.startsWith('safe_')) ?? null;
+    const safeFile = fileOverride.safeFile ?? files.find((f) => f.startsWith('safe_')) ?? null;
+
+    const rawUnsafe = unsafeFile
+      ? cleanFixtureSql(fs.readFileSync(path.join(dirPath, unsafeFile), 'utf8'))
+      : null;
+    const rawSafe = safeFile
+      ? cleanFixtureSql(fs.readFileSync(path.join(dirPath, safeFile), 'utf8'))
+      : null;
 
     map.set(ruleId, {
       dir: entry.name,
       unsafeFile,
       safeFile,
-      unsafeSql: unsafeFile
-        ? cleanFixtureSql(fs.readFileSync(path.join(dirPath, unsafeFile), 'utf8'))
-        : null,
-      safeSql: safeFile
-        ? cleanFixtureSql(fs.readFileSync(path.join(dirPath, safeFile), 'utf8'))
-        : null,
+      unsafeSql: docOverride.unsafeSql ?? rawUnsafe,
+      safeSql: docOverride.safeSql ?? rawSafe,
     });
   }
   return map;
@@ -169,7 +257,7 @@ function buildTomlSnippet(rule) {
   if (rule.default_enabled) {
     lines.push('disabled = false  # set to true to disable this rule');
   } else {
-    lines.push('disabled = false  # opt-in rule; set to false to enable');
+    lines.push('disabled = false  # opt-in rule; include this block to enable');
   }
   if (rule.supported_configuration_fields.includes('tier1_threshold_rows')) {
     const t1 = rule.effective?.tier1_threshold_rows ?? 100000;

@@ -20,7 +20,7 @@ impl Rule for FunctionVolatilityRule {
         ViolationTier::Tier2
     }
     fn recipe(&self) -> &'static str {
-        "Changing a function's volatility (e.g., IMMUTABLE -> VOLATILE) can invalidate existing indexes or change query plan stability."
+        "Changing a function's volatility (for example, IMMUTABLE to STABLE or VOLATILE) does not automatically invalidate existing expression indexes or generated columns, silently breaking the optimizer contract and risking wrong query results or corrupt index lookups."
     }
 
     fn required_capabilities(&self) -> &'static [RuleCapability] {
