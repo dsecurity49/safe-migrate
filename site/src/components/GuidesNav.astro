@@ -1,0 +1,21 @@
+---
+import { withBase } from '../lib/paths';
+
+const currentPath = Astro.url.pathname;
+
+const links = [
+  { label: 'CI Setup', href: withBase('/guides/ci-setup/') },
+  { label: 'Local & AI Agents', href: withBase('/guides/local-and-ai-agents/') },
+  { label: 'Frameworks', href: withBase('/guides/frameworks/') },
+  { label: 'Configuration', href: withBase('/guides/configuration/') },
+  { label: 'Security', href: withBase('/guides/security/') },
+];
+---
+
+<nav class="docs-subnav" aria-label="Guide sections">
+  {links.map((item) => (
+    <a href={item.href} aria-current={currentPath === item.href ? 'page' : undefined}>
+      {item.label}
+    </a>
+  ))}
+</nav>

@@ -1,0 +1,77 @@
+---
+import GuidesNav from '../../components/GuidesNav.astro';
+import BaseLayout from '../../layouts/BaseLayout.astro';
+import { withBase } from '../../lib/paths';
+import '../../styles/docs.css';
+---
+
+<BaseLayout
+  title="Security & Zero-Trust Cache — safe-migrate"
+  description="How safe-migrate isolates production database credentials from pull requests using XChaCha20-Poly1305 encrypted SMCACHE15 caches, O_NOFOLLOW, and SLSA attestations."
+  headerVariant="docs"
+  canonicalPath="/guides/security/"
+  markdownTwinPath="/guides/security.md"
+>
+  <article class="container docs-page">
+    <GuidesNav />
+
+    <h1>Security &amp; Zero-Trust Cache Architecture</h1>
+    <p class="docs-lead">
+      <code>safe-migrate</code> never executes migration SQL and never requires production database
+      credentials in pull-request CI jobs.
+    </p>
+
+    <h2>Split Trust Boundary in CI</h2>
+    <ul>
+      <li>
+        <strong>Trusted sync job (<code>safe-migrate-baseline</code> environment):</strong> Runs on
+        a schedule or protected branch with a read-only PostgreSQL role
+        (<code>SAFE_MIGRATE_DATABASE_URL</code>) and encrypts the synchronized{' '}
+        <code>SMCACHE15</code> catalog snapshot with <code>XChaCha20-Poly1305</code> using{' '}
+        <code>SAFE_MIGRATE_CACHE_KEY</code>.
+      </li>
+      <li>
+        <strong>Untrusted PR gate job:</strong> Receives <em>only</em>{' '}
+        <code>SAFE_MIGRATE_CACHE_KEY</code>, decrypts the catalog snapshot offline, reads{' '}
+        <code>safe-migrate.toml</code> from a trusted base ref (<code>config-ref: origin/main</code>
+        via <code>git cat-file blob</code>), and analyzes the PR's SQL in memory.
+      </li>
+      <li>
+        <strong>Fork PR isolation:</strong> Fork PRs never receive repository secrets. Never use{' '}
+        <code>pull_request_target</code> to expose <code>SAFE_MIGRATE_CACHE_KEY</code> or{' '}
+        <code>SAFE_MIGRATE_DATABASE_URL</code> to untrusted code.
+      </li>
+    </ul>
+
+    <h2>Local &amp; Binary Hardening</h2>
+    <ul>
+      <li>
+        <strong><code>XChaCha20-Poly1305</code> AEAD encryption:</strong> Authenticated encryption
+        with a 256-bit key (64 hex characters) prevents tampering and protects schema metadata at
+        rest in GitHub Actions caches and artifacts.
+      </li>
+      <li>
+        <strong><code>O_NOFOLLOW</code> &amp; symlink containment:</strong> Cache reads, writes,
+        and migration discovery reject symlink traversal attacks.
+      </li>
+      <li>
+        <strong>Audit-visible suppression governance:</strong>{' '}
+        <code>allow_inline_suppressions = false</code> by default. Inline SQL comments cannot
+        silently bypass Tier 1 rules; exemptions must be reviewed in <code>safe-migrate.toml</code>.
+      </li>
+      <li>
+        <strong>Zero SQL execution:</strong> Analysis is 100% static AST + transactional catalog
+        simulation — untrusted SQL can never run arbitrary queries or DDL during linting.
+      </li>
+      <li>
+        <strong>Release verification:</strong> Official GitHub Releases publish SHA-256 checksums
+        and SLSA build provenance attestations.
+      </li>
+    </ul>
+
+    <p>
+      For least-privilege PostgreSQL <code>CREATE ROLE</code> and <code>GRANT</code> SQL, see the{' '}
+      <a href={withBase('/guides/ci-setup/')}>CI Setup guide</a>.
+    </p>
+  </article>
+</BaseLayout>

@@ -1,0 +1,50 @@
+---
+import BaseLayout from '../../layouts/BaseLayout.astro';
+import { withBase } from '../../lib/paths';
+import '../../styles/docs.css';
+---
+
+<BaseLayout
+  title="safe-migrate vs pgfence — PostgreSQL Migration Linting"
+  description="Honest December 2026 comparison of safe-migrate and pgfence for PostgreSQL migration safety."
+  headerVariant="docs"
+  canonicalPath="/vs/pgfence/"
+  markdownTwinPath="/vs/pgfence.md"
+>
+  <article class="container docs-page">
+    <p class="mono" style="font-size: 0.78rem; color: var(--text-muted); margin: 0 0 10px;">
+      Fact-checked December 2026 · <a href={withBase('/compare/')}>All comparisons</a>
+    </p>
+    <h1>safe-migrate vs pgfence</h1>
+    <p class="docs-lead">
+      pgfence brings strong TypeScript/Node ergonomics — auto-fix patches, ORM migration extraction,
+      LSP/VS Code support, SARIF output, and live PostgreSQL tracing. <code>safe-migrate</code>{' '}
+      focuses on zero-Docker static catalog simulation with encrypted offline CI caches.
+    </p>
+
+    <div class="two-col">
+      <section class="panel-card">
+        <h3>Choose safe-migrate when</h3>
+        <ul>
+          <li>You want a single static Rust binary with zero Node.js runtime or Docker containers in CI.</li>
+          <li>You want PR jobs completely isolated from production database credentials via encrypted <code>SMCACHE15</code> snapshots.</li>
+          <li>You need deep PG 14–19 catalog dependency analysis (views, triggers, RLS policies, publications/subscriptions, partitioned-parent DML) without executing SQL.</li>
+        </ul>
+      </section>
+
+      <section class="panel-card">
+        <h3>Choose pgfence when</h3>
+        <ul>
+          <li>You want automatic SQL rewrites via <code>pgfence --fix</code> or ORM extraction for TypeORM, Knex, Kysely, and Sequelize.</li>
+          <li>You need native SARIF output for GitHub Code Scanning or a VS Code / LSP editor extension.</li>
+          <li>You want live lock tracing via <code>pgfence trace</code> against a real PostgreSQL instance.</li>
+        </ul>
+      </section>
+    </div>
+
+    <p>
+      Next: explore <a href={withBase('/guides/ci-setup/')}>Zero-Trust CI Setup</a> or browse all{' '}
+      <a href={withBase('/rules/')}>81 rules</a>.
+    </p>
+  </article>
+</BaseLayout>

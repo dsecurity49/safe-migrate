@@ -1,0 +1,230 @@
+---
+import CodeBlock from '../../components/CodeBlock.astro';
+import GuidesNav from '../../components/GuidesNav.astro';
+import BaseLayout from '../../layouts/BaseLayout.astro';
+import { absoluteUrl } from '../../lib/paths';
+import '../../styles/docs.css';
+
+const llmsUrl = absoluteUrl('/llms.txt');
+
+const localWorkflowSql = `# Sync once from local/staging PostgreSQL
+safe-migrate sync --out .safe-migrate.cache
+
+# Inspect cache contents as JSON
+safe-migrate cache inspect --cache .safe-migrate.cache --json
+
+# Lint an entire migration chain with auto-detected layout
+safe-migrate lint-chain -d migrations --cache .safe-migrate.cache
+
+# Interactive terminal report viewer
+safe-migrate lint -f migrations/0042_add_idx.sql -i
+
+# Write JSON + Markdown reports to a directory
+safe-migrate lint-chain -d migrations --report-dir ./safe-migrate-reports
+
+# Try the zero-database demo shipped in the repo
+safe-migrate lint --cache examples/demo/.safe-migrate.cache \\
+  --config examples/demo/safe-migrate.toml \\
+  --file examples/demo/002_blocking_index.sql`;
+
+const claudePostToolHook = `{
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash -c 'f=$(jq -r .tool_input.file_path); [[ \"$f\" == *.sql ]] || exit 0; out=$(safe-migrate lint -f \"$f\" 2>&1); rc=$?; if [ $rc -eq 2 ]; then echo \"$out\" >&2; exit 2; fi; exit 0'"
+          }
+        ]
+      }
+    ]
+  }
+}`;
+
+const claudePreToolHook = `{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash -c 'f=$(jq -r .tool_input.file_path); [[ \"$f\" == *.sql ]] || exit 0; tmp=$(mktemp); trap \"rm -f $tmp\" EXIT; jq -r .tool_input.content > \"$tmp\"; out=$(safe-migrate lint -f \"$tmp\" 2>&1); rc=$?; if [ $rc -eq 2 ]; then jq -n --arg r \"$out\" \"{hookSpecificOutput:{hookEventName:\\\"PreToolUse\\\",permissionDecision:\\\"deny\\\",permissionDecisionReason:$r}}\"; exit 0; fi; exit 0'"
+          }
+        ]
+      }
+    ]
+  }
+}`;
+
+const cursorRule = `---
+description: Run safe-migrate on PostgreSQL migration files before finishing SQL edits
+globs: migrations/**/*.sql, prisma/migrations/**/*.sql, supabase/migrations/**/*.sql
+alwaysApply: false
+---
+
+Before finalizing any PostgreSQL migration SQL file, run:
+
+\`\`\`bash
+safe-migrate lint -f <path/to/migration.sql>
+\`\`\`
+
+If exit code is 2 (HALT), rewrite the migration using the reported recipe (for example CONCURRENTLY, NOT VALID + VALIDATE, or bounded lock_timeout/statement_timeout) and re-run until exit code is 0.`;
+
+const copilotInstructions = `---
+applyTo: "**/migrations/**/*.sql"
+---
+
+When creating or modifying PostgreSQL migration SQL files:
+1. Run \`safe-migrate lint -f <file>\` (or \`safe-migrate lint-chain -d <dir>\`).
+2. Fix all Tier 1 (HALT) findings using the remediation recipe printed by safe-migrate.
+3. Never add inline suppression comments; configure explicit rule overrides in \`safe-migrate.toml\`.`;
+
+const agentsMd = `## PostgreSQL Migrations
+
+- Always run \`safe-migrate lint -f <file>\` after editing any \`.sql\` migration file.
+- Exit code \`2\` indicates a Tier 1 HALT (blocking production hazard); rewrite the SQL and re-run.
+- Exit code \`1\` indicates a local operational error (missing binary or unreadable cache); resolve or report rather than silently skipping.
+- Do not add inline suppression comments (\`allow_inline_suppressions = false\` by default).`;
+
+const setupPrompt = `Read ${llmsUrl}. Install safe-migrate if missing, configure safe-migrate.toml with auto_sync = true and the matching framework preset for this repo, and wire the appropriate local agent hook (Claude Code PostToolUse/PreToolUse failing open on exit 1, top-level .cursor/rules/safe-migrate.mdc for Cursor, .github/instructions/migrations.instructions.md for Copilot, or AGENTS.md).`;
+---
+
+<BaseLayout
+  title="Local Workflow & AI Agents — safe-migrate"
+  description="Use safe-migrate locally with auto_sync, interactive TUI, lint-chain, and verified Claude Code, Cursor, Copilot, and AGENTS.md hooks."
+  headerVariant="docs"
+  canonicalPath="/guides/local-and-ai-agents/"
+  markdownTwinPath="/guides/local-and-ai-agents.md"
+>
+  <article class="container docs-page">
+    <GuidesNav />
+
+    <h1>Local Workflow &amp; AI Agents</h1>
+    <p class="docs-lead">
+      Run <code>safe-migrate</code> locally in milliseconds with automatic baseline refresh,
+      interactive TUI review, and verified fail-open hooks for coding agents.
+    </p>
+
+    <div class="prompt-strip">
+      <p class="prompt-strip-copy">
+        Setting up local <code>auto_sync</code> and agent hooks across multiple files?
+      </p>
+      <button
+        type="button"
+        id="local-copy-prompt"
+        class="control-btn"
+        data-prompt={setupPrompt}
+      >
+        Copy setup prompt
+      </button>
+    </div>
+
+    <h2>Local CLI Workflow</h2>
+    <p>
+      Set <code>auto_sync = true</code> in <code>safe-migrate.toml</code> to refresh stale local
+      caches automatically before linting. Output streams cleanly through pipes (broken-pipe safe
+      for <code>| head</code>), supports NUL-delimited file lists (<code>--file-list-nul</code>),
+      and ships a zero-database demo under <code>examples/demo/</code>.
+    </p>
+    <CodeBlock code={localWorkflowSql} lang="bash" label="Common local commands" />
+
+    <h2>Coding Agent Hooks (4-Tab Setup)</h2>
+    <div class="tab-bar" role="tablist" aria-label="Coding agent hook setup">
+      <button type="button" class="tab-btn" role="tab" aria-selected="true" data-agent-tab="claude">
+        Claude Code
+      </button>
+      <button type="button" class="tab-btn" role="tab" aria-selected="false" data-agent-tab="cursor">
+        Cursor (.mdc)
+      </button>
+      <button type="button" class="tab-btn" role="tab" aria-selected="false" data-agent-tab="copilot">
+        GitHub Copilot
+      </button>
+      <button type="button" class="tab-btn" role="tab" aria-selected="false" data-agent-tab="agents">
+        AGENTS.md
+      </button>
+    </div>
+
+    <div class="tab-panel" data-agent-panel="claude">
+      <p>
+        Claude Code uses different protocols for <code>PostToolUse</code> (stderr feedback + exit{' '}
+        <code>2</code>) and <code>PreToolUse</code> (stdout JSON{' '}
+        <code>hookSpecificOutput.permissionDecision: "deny"</code> + exit <code>0</code>). Both
+        examples explicitly check <code>$rc -eq 2</code> and fail open (<code>exit 0</code>) on
+        exit <code>1</code> operational errors so a missing local cache never traps an edit loop.
+      </p>
+      <CodeBlock
+        code={claudePostToolHook}
+        lang="json"
+        label=".claude/settings.json — PostToolUse (lint after Edit/Write)"
+      />
+      <CodeBlock
+        code={claudePreToolHook}
+        lang="json"
+        label=".claude/settings.json — PreToolUse (block unsafe Write before disk)"
+      />
+    </div>
+
+    <div class="tab-panel" data-agent-panel="cursor" hidden>
+      <div class="callout callout-warn">
+        <p class="callout-title">Cursor file placement gotcha</p>
+        <p>
+          Place rules at the top level as <code>.cursor/rules/safe-migrate.mdc</code> using
+          comma-space <code>globs:</code> syntax. Plain <code>.md</code> files in{' '}
+          <code>.cursor/rules/</code> are ignored by Cursor's Editor UI, while <code>.mdc</code>{' '}
+          files nested inside subfolders are ignored by Cursor's Terminal UI.
+        </p>
+      </div>
+      <CodeBlock
+        code={cursorRule}
+        lang="markdown"
+        label=".cursor/rules/safe-migrate.mdc"
+      />
+    </div>
+
+    <div class="tab-panel" data-agent-panel="copilot" hidden>
+      <CodeBlock
+        code={copilotInstructions}
+        lang="markdown"
+        label=".github/instructions/migrations.instructions.md"
+      />
+    </div>
+
+    <div class="tab-panel" data-agent-panel="agents" hidden>
+      <CodeBlock code={agentsMd} lang="markdown" label="AGENTS.md" />
+    </div>
+  </article>
+</BaseLayout>
+
+<script>
+  const tabs = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-agent-tab]'));
+  const panels = Array.from(document.querySelectorAll<HTMLElement>('[data-agent-panel]'));
+  const promptBtn = document.getElementById('local-copy-prompt') as HTMLButtonElement | null;
+
+  for (const tab of tabs) {
+    tab.addEventListener('click', () => {
+      const target = tab.dataset.agentTab || 'claude';
+      for (const t of tabs) {
+        t.setAttribute('aria-selected', String(t === tab));
+      }
+      for (const p of panels) {
+        p.hidden = p.dataset.agentPanel !== target;
+      }
+    });
+  }
+
+  promptBtn?.addEventListener('click', async () => {
+    const text = promptBtn.dataset.prompt || '';
+    try {
+      await navigator.clipboard.writeText(text);
+      promptBtn.textContent = 'Copied';
+      window.setTimeout(() => {
+        promptBtn.textContent = 'Copy setup prompt';
+      }, 1200);
+    } catch {
+      promptBtn.textContent = 'Copy failed';
+    }
+  });
+</script>

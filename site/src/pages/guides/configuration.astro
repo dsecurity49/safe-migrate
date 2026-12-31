@@ -1,0 +1,131 @@
+---
+import CodeBlock from '../../components/CodeBlock.astro';
+import GuidesNav from '../../components/GuidesNav.astro';
+import BaseLayout from '../../layouts/BaseLayout.astro';
+import { withBase } from '../../lib/paths';
+import '../../styles/docs.css';
+
+const fullToml = `tier1_threshold_rows = 100000
+tier2_threshold_rows = 10000
+stale_stats_days = 7
+default_rows = 10000
+toast_width_threshold_bytes = 2048
+
+auto_sync = false
+cache_encryption = true
+allow_inline_suppressions = false
+strict_lock_timeout = false
+
+# Optional overrides
+# framework = "prisma"
+# assume_in_transaction = true
+# assume_pg_version = 160000
+# schemas = ["public", "billing"]
+
+[rules.blocking-constraint]
+tier1_threshold_rows = 50000
+
+[rules.require-primary-key]
+disabled = false  # enable an opt-in rule`;
+---
+
+<BaseLayout
+  title="Configuration & CLI Contract — safe-migrate"
+  description="Complete safe-migrate.toml reference, exit code contract (0, 1, 2), and JSON v3 schema overview."
+  headerVariant="docs"
+  canonicalPath="/guides/configuration/"
+  markdownTwinPath="/guides/configuration.md"
+>
+  <article class="container docs-page">
+    <GuidesNav />
+
+    <h1>Configuration &amp; CLI Contract</h1>
+    <p class="docs-lead">
+      All policy overrides live in <code>safe-migrate.toml</code>. Inline SQL suppression comments
+      are rejected by default (<code>allow_inline_suppressions = false</code>) so every exemption
+      appears in a code-reviewed config diff.
+    </p>
+
+    <h2><code>safe-migrate.toml</code> Reference</h2>
+    <CodeBlock code={fullToml} lang="toml" label="safe-migrate.toml" />
+
+    <div class="data-table-wrap">
+      <table class="data-table">
+        <thead>
+          <tr>
+            <th>Key</th>
+            <th>Default</th>
+            <th>Purpose</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td class="mono">tier1_threshold_rows</td>
+            <td class="mono">100000</td>
+            <td>Row count above which size-aware rules escalate to Tier 1 (<code>HALT</code>).</td>
+          </tr>
+          <tr>
+            <td class="mono">tier2_threshold_rows</td>
+            <td class="mono">10000</td>
+            <td>Row count above which size-aware rules emit Tier 2 (<code>WARN</code>).</td>
+          </tr>
+          <tr>
+            <td class="mono">stale_stats_days</td>
+            <td class="mono">7</td>
+            <td>Maximum baseline age before marking confidence <code>Tainted</code>.</td>
+          </tr>
+          <tr>
+            <td class="mono">cache_encryption</td>
+            <td class="mono">false</td>
+            <td>Require XChaCha20-Poly1305 encryption via <code>SAFE_MIGRATE_CACHE_KEY</code>.</td>
+          </tr>
+          <tr>
+            <td class="mono">allow_inline_suppressions</td>
+            <td class="mono">false</td>
+            <td>When <code>false</code>, inline suppression comments trigger a Tier 1 <code>inline-suppression-disabled</code> HALT.</td>
+          </tr>
+          <tr>
+            <td class="mono">assume_pg_version</td>
+            <td class="mono">unset</td>
+            <td>PostgreSQL 14–19 server version number used only when no cache provides one.</td>
+          </tr>
+          <tr>
+            <td class="mono">[rules.&lt;id&gt;]</td>
+            <td class="mono">per-rule</td>
+            <td>Enable opt-in rules, disable default rules, or override per-rule row thresholds. See <a href={withBase('/rules/')}>Rules Reference</a>.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>Exit Codes &amp; 4-Verdict Contract</h2>
+    <div class="data-table-wrap">
+      <table class="data-table">
+        <thead>
+          <tr>
+            <th>Exit code</th>
+            <th>Verdict</th>
+            <th>Meaning</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td class="mono">0</td>
+            <td><span class="badge badge-safe">SAFE</span> · <span class="badge badge-warn">CAUTIOUS</span> · <span class="badge badge-warn">SAFE WITH RISK</span></td>
+            <td>Completed with zero blocking Tier 1 findings (or <code>advisory: true</code>).</td>
+          </tr>
+          <tr>
+            <td class="mono">1</td>
+            <td class="mono">Operational error</td>
+            <td>Invalid config, missing/corrupt cache, unreadable SQL, or sync failure.</td>
+          </tr>
+          <tr>
+            <td class="mono">2</td>
+            <td><span class="badge badge-halt">HALT</span></td>
+            <td>One or more blocking Tier 1 findings detected.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </article>
+</BaseLayout>

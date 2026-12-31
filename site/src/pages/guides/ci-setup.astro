@@ -1,0 +1,356 @@
+---
+import CodeBlock from '../../components/CodeBlock.astro';
+import GuidesNav from '../../components/GuidesNav.astro';
+import BaseLayout from '../../layouts/BaseLayout.astro';
+import { loadActionMeta } from '../../lib/action-meta';
+import { absoluteUrl } from '../../lib/paths';
+import '../../styles/docs.css';
+
+const { inputs, outputs } = loadActionMeta();
+const llmsUrl = absoluteUrl('/llms.txt');
+
+const tier1Workflow = `name: Migration Safety Preview
+on:
+  pull_request:
+  merge_group:
+
+permissions:
+  contents: read
+
+jobs:
+  safe-migrate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dsecurity49/safe-migrate@v0.18.0
+        with:
+          path: migrations
+          no-cache: 'true'
+          changed-only: 'true'
+          advisory: 'true'`;
+
+const tier2Workflow = `name: Migration Safety (Private Plaintext Cache)
+on:
+  pull_request:
+  merge_group:
+
+permissions:
+  contents: read
+
+jobs:
+  safe-migrate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dsecurity49/safe-migrate@v0.18.0
+        with:
+          path: migrations
+          cache: .safe-migrate.cache
+          encrypted-cache: 'false'
+          changed-only: 'true'`;
+
+const tier3SyncWorkflow = `name: Sync Production Schema Baseline
+on:
+  schedule:
+    - cron: '0 */6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  sync-baseline:
+    runs-on: ubuntu-latest
+    environment: safe-migrate-baseline
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dsecurity49/safe-migrate@v0.18.0
+        with:
+          sync: 'true'
+          baseline: production
+          encrypted-cache: 'true'
+        env:
+          DATABASE_URL: \${{ secrets.SAFE_MIGRATE_DATABASE_URL }}
+          SAFE_MIGRATE_CACHE_KEY: \${{ secrets.SAFE_MIGRATE_CACHE_KEY }}`;
+
+const tier3PrWorkflow = `name: Migration Safety Gate
+on:
+  pull_request:
+  merge_group:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  safe-migrate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: dsecurity49/safe-migrate@v0.18.0
+        with:
+          path: migrations
+          baseline: production
+          config: safe-migrate.toml
+          config-ref: origin/main
+          changed-only: 'true'
+          advisory: 'false'
+        env:
+          SAFE_MIGRATE_CACHE_KEY: \${{ secrets.SAFE_MIGRATE_CACHE_KEY }}`;
+
+const tierAGrantSql = `CREATE ROLE safe_migrate_ro LOGIN PASSWORD 'replace-with-strong-password';
+GRANT CONNECT ON DATABASE app TO safe_migrate_ro;
+GRANT USAGE ON SCHEMA public TO safe_migrate_ro;`;
+
+const tierBGrantSql = `GRANT pg_read_all_data TO safe_migrate_ro; -- or per-table GRANT SELECT
+-- Optional if using RLS and you want pg_stats on RLS-enabled tables:
+-- ALTER ROLE safe_migrate_ro BYPASSRLS;`;
+
+const prompts = {
+  preview: `Read ${llmsUrl}. Inspect this repository's PostgreSQL migration directory and framework, generate a minimal safe-migrate.toml, and add a GitHub Actions workflow using dsecurity49/safe-migrate@v0.18.0 in 15-second preview mode (no-cache: 'true', changed-only: 'true', advisory: 'true', supporting pull_request and merge_group).`,
+  private: `Read ${llmsUrl}. Inspect this repository's PostgreSQL migration directory and framework, generate safe-migrate.toml, and add a GitHub Actions workflow using dsecurity49/safe-migrate@v0.18.0 against a checked-in plaintext .safe-migrate.cache (encrypted-cache: 'false', changed-only: 'true', supporting pull_request and merge_group).`,
+  zerotrust: `Read ${llmsUrl}. Inspect this repository's PostgreSQL migration directory and framework, generate safe-migrate.toml, and wire the two-workflow Zero-Trust GitHub Actions setup: (1) a protected safe-migrate-baseline sync workflow using SAFE_MIGRATE_DATABASE_URL + SAFE_MIGRATE_CACHE_KEY, and (2) an untrusted PR gate workflow using only SAFE_MIGRATE_CACHE_KEY with config-ref: origin/main, changed-only: 'true', and merge_group support.`,
+};
+---
+
+<BaseLayout
+  title="CI Setup & GitHub Actions — safe-migrate"
+  description="Configure safe-migrate in GitHub Actions with Zero-Trust encrypted schema caches, least-privilege PostgreSQL roles, and a 3-step Day-1 rollout."
+  headerVariant="docs"
+  canonicalPath="/guides/ci-setup/"
+  markdownTwinPath="/guides/ci-setup.md"
+>
+  <article class="container docs-page">
+    <GuidesNav />
+
+    <h1>CI Setup &amp; GitHub Actions</h1>
+    <p class="docs-lead">
+      Start with a 15-second no-database preview, then move to an encrypted offline schema cache so
+      pull requests never touch production database credentials.
+    </p>
+
+    <h2>Choose your CI tier</h2>
+    <div class="tab-bar" role="tablist" aria-label="CI setup tier">
+      <button
+        type="button"
+        class="tab-btn"
+        role="tab"
+        aria-selected="true"
+        data-ci-tab="preview"
+      >
+        1. 15-Second Preview (No DB)
+      </button>
+      <button
+        type="button"
+        class="tab-btn"
+        role="tab"
+        aria-selected="false"
+        data-ci-tab="private"
+      >
+        2. Simple Private Repo
+      </button>
+      <button
+        type="button"
+        class="tab-btn"
+        role="tab"
+        aria-selected="false"
+        data-ci-tab="zerotrust"
+      >
+        3. Production Zero-Trust
+      </button>
+    </div>
+
+    <div class="prompt-strip">
+      <p class="prompt-strip-copy">
+        Automating workflow wiring in an editor? Copy a tailored prompt for the active CI tier.
+      </p>
+      <button
+        type="button"
+        id="ci-copy-prompt"
+        class="control-btn"
+        data-prompts={JSON.stringify(prompts)}
+      >
+        Copy setup prompt
+      </button>
+    </div>
+
+    <div class="tab-panel" data-ci-panel="preview">
+      <p>
+        Runs in 15 seconds with zero secrets and zero database connectivity. Sets{' '}
+        <code>no-cache: 'true'</code> and <code>advisory: 'true'</code> so teams can inspect
+        findings before enabling catalog-backed blocking.
+      </p>
+      <CodeBlock code={tier1Workflow} lang="yaml" label=".github/workflows/safe-migrate.yml" />
+    </div>
+
+    <div class="tab-panel" data-ci-panel="private" hidden>
+      <p>
+        For private repositories where committing a refreshed plaintext <code>.safe-migrate.cache</code>{' '}
+        is acceptable. Set <code>encrypted-cache: 'false'</code> explicitly.
+      </p>
+      <CodeBlock code={tier2Workflow} lang="yaml" label=".github/workflows/safe-migrate.yml" />
+    </div>
+
+    <div class="tab-panel" data-ci-panel="zerotrust" hidden>
+      <p>
+        Splits trusted baseline synchronization (<code>safe-migrate-baseline</code> environment
+        holding <code>SAFE_MIGRATE_DATABASE_URL</code>) from untrusted PR analysis (which only
+        receives <code>SAFE_MIGRATE_CACHE_KEY</code> and reads <code>safe-migrate.toml</code> from{' '}
+        <code>origin/main</code> via <code>config-ref</code>). Bootstrap both workflows in one
+        command:
+      </p>
+      <CodeBlock
+        code="safe-migrate init github-actions --path migrations --configure-secrets"
+        lang="bash"
+        label="Bootstrap Zero-Trust workflows"
+      />
+      <CodeBlock
+        code={tier3SyncWorkflow}
+        lang="yaml"
+        label=".github/workflows/safe-migrate-sync.yml (trusted)"
+      />
+      <CodeBlock
+        code={tier3PrWorkflow}
+        lang="yaml"
+        label=".github/workflows/safe-migrate.yml (PR gate)"
+      />
+    </div>
+
+    <h2>3-Step Zero-Breakage Day-1 Rollout</h2>
+    <ol>
+      <li>
+        <strong>Week 1 — Advisory visibility:</strong> Enable <code>advisory: 'true'</code> and{' '}
+        <code>changed-only: 'true'</code>. PR reports post on every migration change while exiting{' '}
+        <code>0</code> so merges are never blocked.
+      </li>
+      <li>
+        <strong>Week 2 — Connect encrypted baseline:</strong> Run{' '}
+        <code>safe-migrate init github-actions --path migrations --configure-secrets</code> to
+        refresh the encrypted <code>SMCACHE15</code> baseline on a schedule.
+      </li>
+      <li>
+        <strong>Week 3 — Enforce required check:</strong> Flip <code>advisory: 'false'</code> and
+        mark the workflow as a required status check. Do <strong>not</strong> attach{' '}
+        <code>paths:</code> filters to a required check; keep <code>changed-only: 'true'</code> so
+        non-migration PRs pass immediately without deadlocking branch protection.
+      </li>
+    </ol>
+
+    <h2>Least-Privilege PostgreSQL Role for <code>sync</code></h2>
+    <p>
+      Choose the minimal privilege tier your rules need. Neither tier grants write access.
+    </p>
+    <h3>Tier A — Catalog-only (zero <code>SELECT</code> on user tables)</h3>
+    <p>
+      Populates <code>pg_class.reltuples</code>, <code>pg_stat_user_tables</code> analyze timestamps
+      (<code>PUBLIC</code>-readable), indexes, views, triggers, constraints, policies, publications,
+      roles, and <code>pg_depend</code>. Column statistics (<code>pg_stats</code>) silently return 0
+      rows, and <code>pg_subscription</code> / <code>pg_replication_slots</code> /{' '}
+      <code>pg_user_mappings</code> gracefully skip on <code>42501</code>.
+    </p>
+    <CodeBlock code={tierAGrantSql} lang="sql" label="Tier A: Catalog-only role" />
+
+    <h3>Tier B — Full column statistics (<code>pg_stats</code>, PG 14+)</h3>
+    <p>
+      Unlocks <code>CAPABILITY_COLUMN_STATS</code> (<code>null_frac</code>,{' '}
+      <code>n_distinct</code>, MCVs, histograms) and sequence runtime values. Note:{' '}
+      <code>pg_read_all_stats</code> adds nothing once <code>pg_read_all_data</code> is granted.
+      RLS-enabled tables still filter <code>pg_stats</code> without <code>BYPASSRLS</code>.
+    </p>
+    <CodeBlock code={tierBGrantSql} lang="sql" label="Tier B: Full column statistics" />
+
+    <div class="callout callout-warn">
+      <p class="callout-title">Fork PRs, <code>merge_group</code>, and runner requirements</p>
+      <p>
+        Fork PRs never receive <code>SAFE_MIGRATE_CACHE_KEY</code> or{' '}
+        <code>SAFE_MIGRATE_DATABASE_URL</code>; never use <code>pull_request_target</code> to expose
+        secrets to untrusted forks. Include <code>merge_group:</code> alongside{' '}
+        <code>pull_request:</code> so GitHub Merge Queue checks run cleanly. GitHub Actions runners
+        must be version <code>&gt;= 2.327.1</code> (Node 24). Upgrading from Cache V14 to V15
+        requires re-running <code>safe-migrate sync</code> once.
+      </p>
+    </div>
+
+    <h2>Action Inputs ({inputs.length})</h2>
+    <p>Generated directly from <code>action.yml</code> at build time.</p>
+    <div class="data-table-wrap">
+      <table class="data-table">
+        <thead>
+          <tr>
+            <th>Input</th>
+            <th>Default</th>
+            <th>Description</th>
+          </tr>
+        </thead>
+        <tbody>
+          {inputs.map((inp) => (
+            <tr>
+              <td class="mono">{inp.name}</td>
+              <td class="mono">{inp.defaultValue === '' ? '""' : inp.defaultValue}</td>
+              <td>{inp.description}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+
+    <h2>Action Outputs ({outputs.length})</h2>
+    <div class="data-table-wrap">
+      <table class="data-table">
+        <thead>
+          <tr>
+            <th>Output</th>
+            <th>Description</th>
+          </tr>
+        </thead>
+        <tbody>
+          {outputs.map((out) => (
+            <tr>
+              <td class="mono">{out.name}</td>
+              <td>{out.description}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  </article>
+</BaseLayout>
+
+<script>
+  const tabs = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-ci-tab]'));
+  const panels = Array.from(document.querySelectorAll<HTMLElement>('[data-ci-panel]'));
+  const promptBtn = document.getElementById('ci-copy-prompt') as HTMLButtonElement | null;
+
+  let activeTier = 'preview';
+  const promptMap: Record<string, string> = promptBtn?.dataset.prompts
+    ? JSON.parse(promptBtn.dataset.prompts)
+    : {};
+
+  for (const tab of tabs) {
+    tab.addEventListener('click', () => {
+      activeTier = tab.dataset.ciTab || 'preview';
+      for (const t of tabs) {
+        t.setAttribute('aria-selected', String(t === tab));
+      }
+      for (const p of panels) {
+        p.hidden = p.dataset.ciPanel !== activeTier;
+      }
+    });
+  }
+
+  promptBtn?.addEventListener('click', async () => {
+    const text = promptMap[activeTier] || promptMap.preview || '';
+    try {
+      await navigator.clipboard.writeText(text);
+      promptBtn.textContent = 'Copied';
+      window.setTimeout(() => {
+        promptBtn.textContent = 'Copy setup prompt';
+      }, 1200);
+    } catch {
+      promptBtn.textContent = 'Copy failed';
+    }
+  });
+</script>

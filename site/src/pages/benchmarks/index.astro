@@ -1,0 +1,101 @@
+---
+import BaseLayout from '../../layouts/BaseLayout.astro';
+import { loadBenchmarkResults } from '../../lib/action-meta';
+import { REPO_URL, withBase } from '../../lib/paths';
+import '../../styles/docs.css';
+
+const results = loadBenchmarkResults();
+const corpusUrl = `${REPO_URL}/tree/main/site/benchmarks`;
+---
+
+<BaseLayout
+  title="Open Detection Benchmarks — safe-migrate"
+  description="Reproducible 250–500 scenario PostgreSQL migration safety detection benchmark corpus with open SQL cases, seed scripts, and multi-tool runners."
+  headerVariant="docs"
+  canonicalPath="/benchmarks/"
+  markdownTwinPath="/benchmarks.md"
+>
+  <article class="container docs-page">
+    <h1>Open Detection Benchmarks</h1>
+    <p class="docs-lead">
+      Every detection number on this page is generated directly from the open-authority SQL
+      benchmark corpus in <code>site/benchmarks/</code> — seed schema, 250–500 dangerous and safe
+      migration cases, and multi-tool runner scripts included so anyone can audit and reproduce
+      every result independently.
+    </p>
+
+    {results ? (
+      <>
+        <p class="mono" style="font-size: 0.82rem; color: var(--text-muted);">
+          Generated {results.generated_at} · PostgreSQL {results.pg_version} · {results.total_cases} scenarios
+        </p>
+
+        <div class="data-table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Tool</th>
+                <th>Guarantee class</th>
+                <th>True positives</th>
+                <th>False positives</th>
+                <th>False negatives</th>
+              </tr>
+            </thead>
+            <tbody>
+              {results.tools.map((row) => (
+                <tr>
+                  <td>
+                    <strong>{row.tool}</strong> <span class="mono">{row.version}</span>
+                  </td>
+                  <td class="mono">{row.guarantee_class}</td>
+                  <td class="mono">{row.true_positives}</td>
+                  <td class="mono">{row.false_positives}</td>
+                  <td class="mono">{row.false_negatives}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </>
+    ) : (
+      <div class="callout">
+        <p class="callout-title">Corpus run publishing next</p>
+        <p>
+          This page reads <code>site/benchmarks/results.json</code> at build time and stays gated
+          until the 250–500 scenario multi-tool run is committed. Internal Rust micro-benchmarks
+          are intentionally excluded here; only reproducible detection accuracy across the three
+          guarantee classes (<em>Static no-DB</em>, <em>Schema-cached static</em>, and{' '}
+          <em>Live execution</em>) will appear on this page.
+        </p>
+      </div>
+    )}
+
+    <h2>Open Audit Layout</h2>
+    <ul>
+      <li>
+        <a href={`${corpusUrl}/seed`} target="_blank" rel="noopener noreferrer">
+          <code>site/benchmarks/seed/</code>
+        </a>{' '}
+        — shared PostgreSQL schema and data seeding SQL
+      </li>
+      <li>
+        <a href={`${corpusUrl}/cases`} target="_blank" rel="noopener noreferrer">
+          <code>site/benchmarks/cases/</code>
+        </a>{' '}
+        — 250–500 real-world dangerous and safe migration SQL scenarios
+      </li>
+      <li>
+        <a href={`${corpusUrl}/scripts`} target="_blank" rel="noopener noreferrer">
+          <code>site/benchmarks/scripts/</code>
+        </a>{' '}
+        — reproducible runner scripts for <code>safe-migrate</code>, Squawk, Eugene, pgfence, and
+        MigrationPilot
+      </li>
+    </ul>
+
+    <p>
+      In the meantime, see the qualitative <a href={withBase('/compare/')}>tool comparison</a> or
+      browse all <a href={withBase('/rules/')}>81 rules</a>.
+    </p>
+  </article>
+</BaseLayout>
