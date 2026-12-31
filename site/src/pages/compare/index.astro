@@ -6,20 +6,17 @@ import '../../styles/docs.css';
 
 <BaseLayout
   title="Compare safe-migrate vs Atlas, Squawk, pgfence & MigrationPilot"
-  description="Honest late-2026 comparison of PostgreSQL migration linters: where safe-migrate wins and where Atlas, Squawk, pgfence, or MigrationPilot are the better choice."
+  description="Honest side-by-side comparison of PostgreSQL migration linters: where safe-migrate fits best and where Atlas, Squawk, pgfence, or MigrationPilot are stronger."
   headerVariant="docs"
   canonicalPath="/compare/"
   markdownTwinPath="/compare.md"
 >
   <article class="container docs-page">
-    <p class="mono" style="font-size: 0.78rem; color: var(--text-muted); margin: 0 0 10px;">
-      Fact-checked December 2026 · Honest trade-off matrix
-    </p>
     <h1>How safe-migrate compares</h1>
     <p class="docs-lead">
-      Different PostgreSQL migration safety tools optimize for different trust boundaries and
-      runtimes. Below is where <code>safe-migrate</code> genuinely wins — and where competing tools
-      are stronger today.
+      Every PostgreSQL migration linter makes a different trade-off between speed, accuracy, and
+      whether CI needs a live database. Here is where <code>safe-migrate</code> fits best, and
+      where another tool is probably a better pick for your team.
     </p>
 
     <div class="data-table-wrap">
@@ -35,35 +32,35 @@ import '../../styles/docs.css';
         </thead>
         <tbody>
           <tr>
-            <td><strong>Runtime</strong></td>
-            <td>Single Rust binary (0 Docker/Node)</td>
+            <td>Runtime</td>
+            <td>Single Rust binary</td>
             <td>Rust binary + npm</td>
             <td>Node / TypeScript</td>
             <td>Node + PGlite (PG 18)</td>
           </tr>
           <tr>
-            <td><strong>Real catalog without prod DB in PRs</strong></td>
-            <td>Yes (encrypted SMCACHE15)</td>
+            <td>Real schema without prod DB in PRs</td>
+            <td>Yes (encrypted cache)</td>
             <td>No (AST only)</td>
             <td>Optional live PG trace</td>
             <td>Optional live PG / PGlite</td>
           </tr>
           <tr>
-            <td><strong>Transactional catalog simulation</strong></td>
-            <td>Yes (PG 14–19, savepoints, <code>pg_depend</code>)</td>
+            <td>Transactional simulation</td>
+            <td>PG 14-19, savepoints, <code>pg_depend</code></td>
             <td>Single-file AST</td>
             <td>AST + live trace</td>
             <td>AST + PGlite execution</td>
           </tr>
           <tr>
-            <td><strong>Auto-fix patches</strong></td>
+            <td>Auto-fix patches</td>
             <td>No (text recipes only)</td>
             <td>Yes (quick fixes)</td>
             <td>Yes (<code>--fix</code>)</td>
             <td>Yes (20 rules)</td>
           </tr>
           <tr>
-            <td><strong>IDE LSP / MCP / SARIF</strong></td>
+            <td>IDE LSP / MCP / SARIF</td>
             <td>CLI, TUI, JSON v3, Markdown</td>
             <td>LSP / VS Code</td>
             <td>LSP, VS Code, SARIF</td>
@@ -75,59 +72,52 @@ import '../../styles/docs.css';
 
     <div class="two-col">
       <section class="panel-card">
-        <h3>Where safe-migrate wins</h3>
+        <h3>Where safe-migrate fits best</h3>
         <ul>
           <li>
-            <strong>Zero-trust encrypted offline CI cache:</strong> Splits trusted baseline sync
-            from untrusted PR lint — zero production DB credentials in PR jobs.
+            You want row-count-aware checks in PRs without putting production database credentials
+            in PR jobs. A scheduled sync job writes an encrypted snapshot, and PR jobs lint offline.
           </li>
           <li>
-            <strong>Transactional PG 14–19 catalog simulation:</strong> Single static Rust binary
-            modeling savepoints, <code>SET ROLE</code>, <code>pg_depend</code> views/triggers/FKs,
-            RLS policy column deps, logical replication/CDC, and partitioned-parent DML.
+            You need cross-object awareness across PostgreSQL 14 to 19 (views, triggers, foreign
+            keys, RLS policies, logical replication, partitioned tables, and savepoints) from one
+            static binary.
           </li>
           <li>
-            <strong>Audit-visible suppression governance:</strong> Inline SQL suppressions fail
-            closed by default (<code>inline-suppression-disabled</code>), keeping exemptions in
-            PR-reviewed config diffs without a paid tier.
+            Inline ignore comments are off by default, so anyone skipping a blocking rule has to
+            add it to <code>safe-migrate.toml</code> where reviewers can see it in the diff.
           </li>
         </ul>
       </section>
 
       <section class="panel-card">
-        <h3>Where competitors win today</h3>
+        <h3>Where other tools are stronger today</h3>
         <ul>
           <li>
-            <strong>Auto-fix patches:</strong> MigrationPilot (20 rules), <code>pgfence --fix</code>,
-            and Squawk quick fixes rewrite SQL automatically; <code>safe-migrate</code> outputs
-            text recipes.
+            If you want automated SQL rewrites, Squawk, pgfence (<code>--fix</code>), and
+            MigrationPilot all ship auto-fixes. <code>safe-migrate</code> prints recipes but does
+            not edit your SQL.
           </li>
           <li>
-            <strong>Live SQL execution:</strong> MigrationPilot (PGlite PG 18),{' '}
-            <code>pgfence trace</code>, and Eugene trace execute SQL directly;{' '}
-            <code>safe-migrate</code> never executes SQL, so dynamic <code>DO $$</code> blocks stay{' '}
-            <code>Tainted</code>.
+            If you run heavy dynamic <code>DO $$</code> or PL/pgSQL migrations and want to execute
+            them against a real engine, MigrationPilot (PGlite) or pgfence trace will catch runtime
+            behavior that static analysis marks as <code>Tainted</code>.
           </li>
           <li>
-            <strong>IDE / MCP / SARIF ecosystem:</strong> pgfence &amp; Squawk ship LSP/VS Code
-            extensions, MigrationPilot ships a 7-tool MCP server, and pgfence/MigrationPilot emit
-            SARIF for GitHub Code Scanning.
+            If IDE diagnostics, MCP servers, or GitHub Code Scanning SARIF uploads are top
+            priorities, Squawk, pgfence, and MigrationPilot already ship those integrations.
           </li>
         </ul>
       </section>
     </div>
 
-    <h2>Head-to-Head Guides</h2>
-    <ul>
-      <li><a href={withBase('/vs/atlas/')}>safe-migrate vs Atlas</a></li>
-      <li><a href={withBase('/vs/squawk/')}>safe-migrate vs Squawk</a></li>
-      <li><a href={withBase('/vs/pgfence/')}>safe-migrate vs pgfence</a></li>
-      <li><a href={withBase('/vs/migrationpilot/')}>safe-migrate vs MigrationPilot</a></li>
-    </ul>
-
+    <h2>Tool-by-tool breakdowns</h2>
     <p>
-      Looking for empirical detection accuracy across 250–500 real migration scenarios? See the{' '}
-      <a href={withBase('/benchmarks/')}>Open Detection Benchmarks</a>.
+      Checked against current releases as of December 2026:
+      <a href={withBase('/vs/squawk/')}>vs Squawk</a>,{' '}
+      <a href={withBase('/vs/atlas/')}>vs Atlas</a>,{' '}
+      <a href={withBase('/vs/pgfence/')}>vs pgfence</a>, and{' '}
+      <a href={withBase('/vs/migrationpilot/')}>vs MigrationPilot</a>.
     </p>
   </article>
 </BaseLayout>

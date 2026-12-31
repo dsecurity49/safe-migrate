@@ -1,0 +1,286 @@
+interface ViolationSummary {
+  rule_id: string;
+  tier: string;
+  certainty: string;
+  reason: string;
+  recipe?: string | null;
+  line?: number | null;
+}
+
+interface NotEvaluatedItem {
+  label: string;
+  reason: string;
+}
+
+interface RunSnapshot {
+  verdict: string;
+  confidence: string;
+  should_halt: boolean;
+  exit_code: number;
+  recommendation: string;
+  violations: ViolationSummary[];
+  not_evaluated: NotEvaluatedItem[];
+  markdown: string;
+}
+
+interface ScenarioOutput {
+  id: string;
+  label: string;
+  filename: string;
+  caption: string;
+  sql: string;
+  runs: Record<string, RunSnapshot>;
+}
+
+interface HeroPayload {
+  baseUrl: string;
+  stops: Array<{ id: string; label: string; rows: number | null }>;
+  scenarios: ScenarioOutput[];
+}
+
+function clearEl(el: HTMLElement) {
+  while (el.firstChild) el.removeChild(el.firstChild);
+}
+
+function verdictBadgeClass(verdict: string): string {
+  const upper = verdict.toUpperCase();
+  if (upper === 'HALT') return 'badge badge-halt';
+  if (upper === 'SAFE') return 'badge badge-safe';
+  return 'badge badge-warn';
+}
+
+function tierBadgeClass(tier: string): string {
+  if (tier === 'Tier1') return 'badge badge-halt';
+  if (tier === 'Tier2') return 'badge badge-warn';
+  return 'badge badge-safe';
+}
+
+function initInstallBar() {
+  const STORAGE_KEY = 'safe-migrate-install-tab';
+  const tabs = document.querySelectorAll<HTMLButtonElement>('[data-install-tab]');
+  const codeEl = document.getElementById('install-cmd-code') as HTMLElement | null;
+  const noteEl = document.getElementById('install-cmd-note') as HTMLElement | null;
+  const copyBtn = document.getElementById('install-copy-btn') as HTMLButtonElement | null;
+  if (!tabs.length || !codeEl) return;
+
+  function selectTab(id: string) {
+    let matched: HTMLButtonElement | null = null;
+    tabs.forEach((btn) => {
+      const isActive = btn.getAttribute('data-install-tab') === id;
+      btn.setAttribute('aria-selected', isActive ? 'true' : 'false');
+      if (isActive) matched = btn;
+    });
+    const target = matched || tabs[0];
+    const cmd = target.getAttribute('data-cmd') || '';
+    const note = target.getAttribute('data-note') || '';
+    codeEl!.textContent = cmd;
+    if (noteEl) noteEl.textContent = note;
+    try {
+      localStorage.setItem(STORAGE_KEY, target.getAttribute('data-install-tab') || 'npx');
+    } catch {
+      // Ignore storage failures in private browsing.
+    }
+  }
+
+  let initial = 'npx';
+  try {
+    const saved = localStorage.getItem(STORAGE_KEY);
+    if (saved) initial = saved;
+  } catch {
+    // Default to npx.
+  }
+  selectTab(initial);
+
+  tabs.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      selectTab(btn.getAttribute('data-install-tab') || 'npx');
+    });
+  });
+
+  copyBtn?.addEventListener('click', async () => {
+    const text = codeEl.textContent || '';
+    try {
+      await navigator.clipboard.writeText(text);
+      copyBtn.textContent = 'Copied';
+      setTimeout(() => {
+        copyBtn.textContent = 'Copy';
+      }, 1400);
+    } catch {
+      copyBtn.textContent = 'Failed';
+      setTimeout(() => {
+        copyBtn.textContent = 'Copy';
+      }, 1400);
+    }
+  });
+}
+
+function initCiTabs() {
+  const tabs = document.querySelectorAll<HTMLButtonElement>('[data-home-ci-tab]');
+  const panels = document.querySelectorAll<HTMLElement>('[data-home-ci-panel]');
+  if (!tabs.length) return;
+
+  tabs.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const target = btn.getAttribute('data-home-ci-tab');
+      tabs.forEach((b) =>
+        b.setAttribute(
+          'aria-selected',
+          b.getAttribute('data-home-ci-tab') === target ? 'true' : 'false'
+        )
+      );
+      panels.forEach((p) => {
+        p.hidden = p.getAttribute('data-home-ci-panel') !== target;
+      });
+    });
+  });
+}
+
+function initHeroWorkbench() {
+  const dataEl = document.getElementById('hero-workbench-data');
+  if (!dataEl) return;
+
+  const data = JSON.parse(dataEl.textContent || '{}') as HeroPayload;
+  if (!Array.isArray(data.scenarios) || data.scenarios.length === 0) return;
+
+  const scenarioBtns = document.querySelectorAll<HTMLButtonElement>('[data-wb-scenario]');
+  const stopBtns = document.querySelectorAll<HTMLButtonElement>('[data-wb-stop]');
+  const sqlCodeEl = document.getElementById('wb-sql-code') as HTMLElement | null;
+  const filenameEl = document.getElementById('wb-filename') as HTMLElement | null;
+  const captionEl = document.getElementById('wb-caption') as HTMLElement | null;
+  const verdictBadgeEl = document.getElementById('wb-verdict-badge') as HTMLElement | null;
+  const metaEl = document.getElementById('wb-meta') as HTMLElement | null;
+  const findingsHost = document.getElementById('wb-findings') as HTMLElement | null;
+  const rawToggleBtn = document.getElementById('wb-raw-toggle') as HTMLButtonElement | null;
+  const rawWrap = document.getElementById('wb-raw-wrap') as HTMLElement | null;
+  const rawPre = document.getElementById('wb-raw-pre') as HTMLElement | null;
+  const openPlaygroundLink = document.getElementById('wb-open-playground') as HTMLAnchorElement | null;
+
+  let activeScenarioId = data.scenarios[0].id;
+  let activeStopId = 'demo_10m';
+  let showRaw = false;
+
+  function render() {
+    const scenario = data.scenarios.find((s) => s.id === activeScenarioId) || data.scenarios[0];
+    const run = scenario.runs[activeStopId] || scenario.runs.demo_10m;
+
+    scenarioBtns.forEach((btn) => {
+      btn.setAttribute(
+        'aria-selected',
+        btn.getAttribute('data-wb-scenario') === scenario.id ? 'true' : 'false'
+      );
+    });
+    stopBtns.forEach((btn) => {
+      btn.setAttribute(
+        'aria-pressed',
+        btn.getAttribute('data-wb-stop') === activeStopId ? 'true' : 'false'
+      );
+    });
+
+    if (sqlCodeEl) sqlCodeEl.textContent = scenario.sql;
+    if (filenameEl) filenameEl.textContent = scenario.filename;
+    if (captionEl) captionEl.textContent = scenario.caption;
+
+    if (verdictBadgeEl) {
+      verdictBadgeEl.className = verdictBadgeClass(run.verdict);
+      verdictBadgeEl.textContent = run.verdict;
+    }
+
+    if (metaEl) {
+      const stopLabel =
+        data.stops.find((s) => s.id === activeStopId)?.label || activeStopId;
+      metaEl.textContent = `exit ${run.exit_code} · ${stopLabel} · confidence ${run.confidence}`;
+    }
+
+    if (openPlaygroundLink) {
+      openPlaygroundLink.href = `${data.baseUrl}playground/?scenario=${encodeURIComponent(
+        scenario.id
+      )}&preset=${encodeURIComponent(activeStopId)}`;
+    }
+
+    if (rawPre) {
+      rawPre.textContent = run.markdown;
+    }
+    if (rawWrap) {
+      rawWrap.hidden = !showRaw;
+    }
+    if (rawToggleBtn) {
+      rawToggleBtn.textContent = showRaw ? 'Hide raw PR output' : 'Show raw PR output';
+    }
+
+    if (findingsHost) {
+      clearEl(findingsHost);
+
+      if (run.violations.length === 0 && run.not_evaluated.length === 0) {
+        const ok = document.createElement('p');
+        ok.className = 'wb-clean';
+        ok.textContent = 'No blocking issues at this table size.';
+        findingsHost.appendChild(ok);
+      }
+
+      if (run.violations.length > 0) {
+        const list = document.createElement('div');
+        list.className = 'wb-list';
+        for (const v of run.violations.slice(0, 4)) {
+          const item = document.createElement('div');
+          item.className = 'wb-item';
+
+          const row = document.createElement('div');
+          row.className = 'wb-item-head';
+
+          const tier = document.createElement('span');
+          tier.className = tierBadgeClass(v.tier);
+          tier.textContent = v.tier;
+          row.appendChild(tier);
+
+          const ruleLink = document.createElement('a');
+          ruleLink.className = 'mono wb-rule-link';
+          ruleLink.href = `${data.baseUrl}rules/${v.rule_id}/`;
+          ruleLink.textContent = v.rule_id;
+          row.appendChild(ruleLink);
+
+          item.appendChild(row);
+
+          const reason = document.createElement('p');
+          reason.className = 'wb-reason';
+          reason.textContent = v.reason;
+          item.appendChild(reason);
+
+          list.appendChild(item);
+        }
+        findingsHost.appendChild(list);
+      }
+
+      if (run.not_evaluated.length > 0) {
+        const ne = document.createElement('p');
+        ne.className = 'wb-noteval';
+        ne.textContent = `${run.not_evaluated.length} catalog checks skipped without a schema cache (switch to a row-count preset to evaluate them).`;
+        findingsHost.appendChild(ne);
+      }
+    }
+  }
+
+  scenarioBtns.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      activeScenarioId = btn.getAttribute('data-wb-scenario') || activeScenarioId;
+      render();
+    });
+  });
+
+  stopBtns.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      activeStopId = btn.getAttribute('data-wb-stop') || activeStopId;
+      render();
+    });
+  });
+
+  rawToggleBtn?.addEventListener('click', () => {
+    showRaw = !showRaw;
+    render();
+  });
+
+  render();
+}
+
+initInstallBar();
+initHeroWorkbench();
+initCiTabs();

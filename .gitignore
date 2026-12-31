@@ -55,3 +55,5 @@ __pycache__/
 /site/dist/
 /site/.astro/
 /site/src/data/rules-catalog.json
+/site/src/data/hero-workbench.json
+/site/public/wasm/

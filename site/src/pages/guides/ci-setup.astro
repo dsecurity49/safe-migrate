@@ -110,15 +110,15 @@ const tierBGrantSql = `GRANT pg_read_all_data TO safe_migrate_ro; -- or per-tabl
 -- ALTER ROLE safe_migrate_ro BYPASSRLS;`;
 
 const prompts = {
-  preview: `Read ${llmsUrl}. Inspect this repository's PostgreSQL migration directory and framework, generate a minimal safe-migrate.toml, and add a GitHub Actions workflow using dsecurity49/safe-migrate@v0.18.0 in 15-second preview mode (no-cache: 'true', changed-only: 'true', advisory: 'true', supporting pull_request and merge_group).`,
-  private: `Read ${llmsUrl}. Inspect this repository's PostgreSQL migration directory and framework, generate safe-migrate.toml, and add a GitHub Actions workflow using dsecurity49/safe-migrate@v0.18.0 against a checked-in plaintext .safe-migrate.cache (encrypted-cache: 'false', changed-only: 'true', supporting pull_request and merge_group).`,
-  zerotrust: `Read ${llmsUrl}. Inspect this repository's PostgreSQL migration directory and framework, generate safe-migrate.toml, and wire the two-workflow Zero-Trust GitHub Actions setup: (1) a protected safe-migrate-baseline sync workflow using SAFE_MIGRATE_DATABASE_URL + SAFE_MIGRATE_CACHE_KEY, and (2) an untrusted PR gate workflow using only SAFE_MIGRATE_CACHE_KEY with config-ref: origin/main, changed-only: 'true', and merge_group support.`,
+  preview: `Read ${llmsUrl}. Inspect my migration directory, generate safe-migrate.toml with the right framework preset, and add a GitHub Actions workflow using dsecurity49/safe-migrate@v0.18.0 with no-cache: 'true', changed-only: 'true', advisory: 'true', and both pull_request and merge_group triggers.`,
+  private: `Read ${llmsUrl}. Inspect my migration directory, generate safe-migrate.toml, and configure a private-repo GitHub Actions workflow using dsecurity49/safe-migrate@v0.18.0 with cache: .safe-migrate.cache, encrypted-cache: 'false', and changed-only: 'true'.`,
+  zerotrust: `Read ${llmsUrl}. Inspect my migration directory, generate safe-migrate.toml, and configure the split zero-trust GitHub Actions workflows: a scheduled safe-migrate-baseline sync job (SAFE_MIGRATE_DATABASE_URL + SAFE_MIGRATE_CACHE_KEY) and a PR gate job (SAFE_MIGRATE_CACHE_KEY only, config-ref: origin/main, changed-only: 'true', pull_request + merge_group).`,
 };
 ---
 
 <BaseLayout
-  title="CI Setup & GitHub Actions — safe-migrate"
-  description="Configure safe-migrate in GitHub Actions with Zero-Trust encrypted schema caches, least-privilege PostgreSQL roles, and a 3-step Day-1 rollout."
+  title="GitHub Actions & CI Setup | safe-migrate"
+  description="Roll out safe-migrate in GitHub Actions: 15-second preview, encrypted baseline sync, least-privilege PostgreSQL grants, and full action.yml reference."
   headerVariant="docs"
   canonicalPath="/guides/ci-setup/"
   markdownTwinPath="/guides/ci-setup.md"
@@ -126,14 +126,14 @@ const prompts = {
   <article class="container docs-page">
     <GuidesNav />
 
-    <h1>CI Setup &amp; GitHub Actions</h1>
+    <h1>GitHub Actions &amp; CI Setup</h1>
     <p class="docs-lead">
-      Start with a 15-second no-database preview, then move to an encrypted offline schema cache so
-      pull requests never touch production database credentials.
+      Start with a 15-second advisory check that needs no database at all. Once the team likes the
+      output, add the encrypted baseline sync so PRs get row-count checks without touching prod
+      credentials.
     </p>
 
-    <h2>Choose your CI tier</h2>
-    <div class="tab-bar" role="tablist" aria-label="CI setup tier">
+    <div class="tab-bar" role="tablist" aria-label="CI setup tiers">
       <button
         type="button"
         class="tab-btn"
@@ -165,7 +165,7 @@ const prompts = {
 
     <div class="prompt-strip">
       <p class="prompt-strip-copy">
-        Automating workflow wiring in an editor? Copy a tailored prompt for the active CI tier.
+        Wiring this up with a coding agent? Copy a setup prompt for the selected tier.
       </p>
       <button
         type="button"
@@ -179,33 +179,32 @@ const prompts = {
 
     <div class="tab-panel" data-ci-panel="preview">
       <p>
-        Runs in 15 seconds with zero secrets and zero database connectivity. Sets{' '}
-        <code>no-cache: 'true'</code> and <code>advisory: 'true'</code> so teams can inspect
-        findings before enabling catalog-backed blocking.
+        Needs no secrets and no database connection. Setting <code>no-cache: 'true'</code> and{' '}
+        <code>advisory: 'true'</code> posts findings on PRs while always exiting <code>0</code>.
       </p>
       <CodeBlock code={tier1Workflow} lang="yaml" label=".github/workflows/safe-migrate.yml" />
     </div>
 
     <div class="tab-panel" data-ci-panel="private" hidden>
       <p>
-        For private repositories where committing a refreshed plaintext <code>.safe-migrate.cache</code>{' '}
-        is acceptable. Set <code>encrypted-cache: 'false'</code> explicitly.
+        Works for private repositories where committing a plaintext <code>.safe-migrate.cache</code>{' '}
+        is fine. Set <code>encrypted-cache: 'false'</code> explicitly.
       </p>
       <CodeBlock code={tier2Workflow} lang="yaml" label=".github/workflows/safe-migrate.yml" />
     </div>
 
     <div class="tab-panel" data-ci-panel="zerotrust" hidden>
       <p>
-        Splits trusted baseline synchronization (<code>safe-migrate-baseline</code> environment
-        holding <code>SAFE_MIGRATE_DATABASE_URL</code>) from untrusted PR analysis (which only
-        receives <code>SAFE_MIGRATE_CACHE_KEY</code> and reads <code>safe-migrate.toml</code> from{' '}
-        <code>origin/main</code> via <code>config-ref</code>). Bootstrap both workflows in one
-        command:
+        Keeps database credentials out of pull requests. A scheduled job in the{' '}
+        <code>safe-migrate-baseline</code> environment refreshes the encrypted snapshot, and PR
+        jobs only receive <code>SAFE_MIGRATE_CACHE_KEY</code> while reading{' '}
+        <code>safe-migrate.toml</code> from <code>origin/main</code>. Generate both workflows in
+        one command:
       </p>
       <CodeBlock
         code="safe-migrate init github-actions --path migrations --configure-secrets"
         lang="bash"
-        label="Bootstrap Zero-Trust workflows"
+        label="Bootstrap split workflows"
       />
       <CodeBlock
         code={tier3SyncWorkflow}
@@ -219,105 +218,124 @@ const prompts = {
       />
     </div>
 
-    <h2>3-Step Zero-Breakage Day-1 Rollout</h2>
+    <h2>3-week rollout without breaking merges</h2>
     <ol>
       <li>
-        <strong>Week 1 — Advisory visibility:</strong> Enable <code>advisory: 'true'</code> and{' '}
-        <code>changed-only: 'true'</code>. PR reports post on every migration change while exiting{' '}
-        <code>0</code> so merges are never blocked.
+        Week 1: turn on <code>advisory: 'true'</code> and <code>changed-only: 'true'</code>. PRs
+        get comments on migration changes, exit <code>0</code>, and never block merges.
       </li>
       <li>
-        <strong>Week 2 — Connect encrypted baseline:</strong> Run{' '}
-        <code>safe-migrate init github-actions --path migrations --configure-secrets</code> to
-        refresh the encrypted <code>SMCACHE15</code> baseline on a schedule.
+        Week 2: run{' '}
+        <code>safe-migrate init github-actions --path migrations --configure-secrets</code> so the
+        encrypted <code>SMCACHE15</code> baseline refreshes on a schedule.
       </li>
       <li>
-        <strong>Week 3 — Enforce required check:</strong> Flip <code>advisory: 'false'</code> and
-        mark the workflow as a required status check. Do <strong>not</strong> attach{' '}
-        <code>paths:</code> filters to a required check; keep <code>changed-only: 'true'</code> so
-        non-migration PRs pass immediately without deadlocking branch protection.
+        Week 3: switch <code>advisory: 'false'</code> and mark the job as a required check. Avoid{' '}
+        <code>paths:</code> filters on a required check; keep <code>changed-only: 'true'</code> so
+        non-migration PRs pass right away instead of hanging branch protection.
       </li>
     </ol>
 
-    <h2>Least-Privilege PostgreSQL Role for <code>sync</code></h2>
+    <h2>Least-privilege PostgreSQL role for <code>sync</code></h2>
+    <p>Neither tier grants write access. Pick the smallest set of grants your rules need.</p>
+    <h3>Catalog-only (no <code>SELECT</code> on user tables)</h3>
     <p>
-      Choose the minimal privilege tier your rules need. Neither tier grants write access.
+      Covers table row counts (<code>pg_class.reltuples</code>), analyze timestamps, indexes,
+      views, triggers, constraints, RLS policies, publications, roles, and <code>pg_depend</code>.
+      <code>pg_stats</code> returns zero rows and restricted replication views skip cleanly on{' '}
+      <code>42501</code>.
     </p>
-    <h3>Tier A — Catalog-only (zero <code>SELECT</code> on user tables)</h3>
-    <p>
-      Populates <code>pg_class.reltuples</code>, <code>pg_stat_user_tables</code> analyze timestamps
-      (<code>PUBLIC</code>-readable), indexes, views, triggers, constraints, policies, publications,
-      roles, and <code>pg_depend</code>. Column statistics (<code>pg_stats</code>) silently return 0
-      rows, and <code>pg_subscription</code> / <code>pg_replication_slots</code> /{' '}
-      <code>pg_user_mappings</code> gracefully skip on <code>42501</code>.
-    </p>
-    <CodeBlock code={tierAGrantSql} lang="sql" label="Tier A: Catalog-only role" />
+    <CodeBlock code={tierAGrantSql} lang="sql" label="Catalog-only role" />
 
-    <h3>Tier B — Full column statistics (<code>pg_stats</code>, PG 14+)</h3>
+    <h3>Full column statistics (<code>pg_stats</code>, PG 14+)</h3>
     <p>
-      Unlocks <code>CAPABILITY_COLUMN_STATS</code> (<code>null_frac</code>,{' '}
-      <code>n_distinct</code>, MCVs, histograms) and sequence runtime values. Note:{' '}
-      <code>pg_read_all_stats</code> adds nothing once <code>pg_read_all_data</code> is granted.
-      RLS-enabled tables still filter <code>pg_stats</code> without <code>BYPASSRLS</code>.
+      Adds column stats (<code>null_frac</code>, <code>n_distinct</code>, MCVs, histograms) and
+      sequence runtime values. Once <code>pg_read_all_data</code> is granted,{' '}
+      <code>pg_read_all_stats</code> is unnecessary. RLS-enabled tables still filter{' '}
+      <code>pg_stats</code> unless you also grant <code>BYPASSRLS</code>.
     </p>
-    <CodeBlock code={tierBGrantSql} lang="sql" label="Tier B: Full column statistics" />
+    <CodeBlock code={tierBGrantSql} lang="sql" label="Full column statistics" />
 
     <div class="callout callout-warn">
       <p class="callout-title">Fork PRs, <code>merge_group</code>, and runner requirements</p>
       <p>
         Fork PRs never receive <code>SAFE_MIGRATE_CACHE_KEY</code> or{' '}
-        <code>SAFE_MIGRATE_DATABASE_URL</code>; never use <code>pull_request_target</code> to expose
-        secrets to untrusted forks. Include <code>merge_group:</code> alongside{' '}
-        <code>pull_request:</code> so GitHub Merge Queue checks run cleanly. GitHub Actions runners
-        must be version <code>&gt;= 2.327.1</code> (Node 24). Upgrading from Cache V14 to V15
-        requires re-running <code>safe-migrate sync</code> once.
+        <code>SAFE_MIGRATE_DATABASE_URL</code>; do not use <code>pull_request_target</code> to
+        expose secrets to untrusted forks. Keep <code>merge_group:</code> alongside{' '}
+        <code>pull_request:</code> if you use GitHub Merge Queue. Runners must be version{' '}
+        <code>&gt;= 2.327.1</code> (Node 24). Upgrading from Cache V14 to V15 requires running{' '}
+        <code>safe-migrate sync</code> once.
       </p>
     </div>
 
-    <h2>Action Inputs ({inputs.length})</h2>
-    <p>Generated directly from <code>action.yml</code> at build time.</p>
-    <div class="data-table-wrap">
-      <table class="data-table">
-        <thead>
-          <tr>
-            <th>Input</th>
-            <th>Default</th>
-            <th>Description</th>
-          </tr>
-        </thead>
-        <tbody>
-          {inputs.map((inp) => (
+    <details class="ref-details">
+      <summary>
+        Full <code>action.yml</code> reference ({inputs.length} inputs, {outputs.length} outputs)
+      </summary>
+      <h3>Inputs</h3>
+      <div class="data-table-wrap">
+        <table class="data-table">
+          <thead>
             <tr>
-              <td class="mono">{inp.name}</td>
-              <td class="mono">{inp.defaultValue === '' ? '""' : inp.defaultValue}</td>
-              <td>{inp.description}</td>
+              <th>Input</th>
+              <th>Default</th>
+              <th>Description</th>
             </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
+          </thead>
+          <tbody>
+            {inputs.map((inp) => (
+              <tr>
+                <td class="mono">{inp.name}</td>
+                <td class="mono">{inp.defaultValue === '' ? '""' : inp.defaultValue}</td>
+                <td>{inp.description}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
 
-    <h2>Action Outputs ({outputs.length})</h2>
-    <div class="data-table-wrap">
-      <table class="data-table">
-        <thead>
-          <tr>
-            <th>Output</th>
-            <th>Description</th>
-          </tr>
-        </thead>
-        <tbody>
-          {outputs.map((out) => (
+      <h3>Outputs</h3>
+      <div class="data-table-wrap">
+        <table class="data-table">
+          <thead>
             <tr>
-              <td class="mono">{out.name}</td>
-              <td>{out.description}</td>
+              <th>Output</th>
+              <th>Description</th>
             </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
+          </thead>
+          <tbody>
+            {outputs.map((out) => (
+              <tr>
+                <td class="mono">{out.name}</td>
+                <td>{out.description}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </details>
   </article>
 </BaseLayout>
+
+<style>
+  .ref-details {
+    margin-top: 22px;
+    padding: 12px 14px;
+    background: var(--surface-1);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-md);
+  }
+
+  .ref-details summary {
+    cursor: pointer;
+    font-weight: 500;
+    color: var(--text-primary);
+  }
+
+  .ref-details h3 {
+    margin-top: 16px;
+  }
+</style>
 
 <script>
   const tabs = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-ci-tab]'));

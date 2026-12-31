@@ -5,37 +5,37 @@ import '../../styles/docs.css';
 ---
 
 <BaseLayout
-  title="safe-migrate vs Atlas — PostgreSQL Migration Linting"
-  description="Honest December 2026 comparison of safe-migrate and Atlas migrate lint for PostgreSQL schema migrations."
+  title="safe-migrate vs Atlas | PostgreSQL Migration Linting"
+  description="Honest comparison of safe-migrate and Atlas migrate lint for PostgreSQL schema migrations."
   headerVariant="docs"
   canonicalPath="/vs/atlas/"
   markdownTwinPath="/vs/atlas.md"
 >
   <article class="container docs-page">
     <p class="mono" style="font-size: 0.78rem; color: var(--text-muted); margin: 0 0 10px;">
-      Fact-checked December 2026 · <a href={withBase('/compare/')}>All comparisons</a>
+      Updated December 2026 · <a href={withBase('/compare/')}>All comparisons</a>
     </p>
     <h1>safe-migrate vs Atlas</h1>
     <p class="docs-lead">
       Atlas is a full schema-as-code platform with declarative HCL/SQL diffing and a dev-database
-      runner. <code>safe-migrate</code> is a focused, open-source (MIT / Apache-2.0) PostgreSQL
-      migration linter built around offline encrypted catalog snapshots.
+      runner. <code>safe-migrate</code> is a focused open-source (MIT / Apache-2.0) PostgreSQL
+      linter built around offline encrypted schema snapshots.
     </p>
 
     <div class="two-col">
       <section class="panel-card">
-        <h3>Choose safe-migrate when</h3>
+        <h3>Pick safe-migrate if</h3>
         <ul>
-          <li>You want a single static Rust binary with zero Docker dev-database containers in CI.</li>
-          <li>You need real production table sizes, indexes, views, triggers, RLS, and replication state without giving PR jobs database credentials.</li>
-          <li>You want open-source (MIT / Apache-2.0) governance including audit-visible suppression controls without an Org/Cloud license.</li>
+          <li>You want a single static Rust binary with no Docker dev-database containers in CI.</li>
+          <li>You want checks against real production table sizes, indexes, views, triggers, RLS, and replication state without giving PR jobs database credentials.</li>
+          <li>You want open-source rule exemption controls in <code>safe-migrate.toml</code> without an Org or Cloud license.</li>
         </ul>
       </section>
 
       <section class="panel-card">
-        <h3>Choose Atlas when</h3>
+        <h3>Pick Atlas if</h3>
         <ul>
-          <li>You want declarative schema-as-code diff generation across multiple database engines (PostgreSQL, MySQL, SQLite, SQL Server).</li>
+          <li>You want declarative schema-as-code diff generation across PostgreSQL, MySQL, SQLite, and SQL Server.</li>
           <li>You want an integrated migration runner, schema registry, and managed cloud workflow.</li>
           <li>You already run ephemeral dev-database containers in CI to execute migrations live.</li>
         </ul>
@@ -43,8 +43,8 @@ import '../../styles/docs.css';
     </div>
 
     <p>
-      Next: explore <a href={withBase('/guides/ci-setup/')}>Zero-Trust CI Setup</a> or browse all{' '}
-      <a href={withBase('/rules/')}>81 rules</a>.
+      Next: <a href={withBase('/guides/ci-setup/')}>CI Setup guide</a> or{' '}
+      <a href={withBase('/rules/')}>browse all 81 rules</a>.
     </p>
   </article>
 </BaseLayout>

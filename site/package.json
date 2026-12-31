@@ -5,14 +5,22 @@
   "type": "module",
   "scripts": {
     "generate:rules": "node scripts/generate-rules.mjs",
-    "dev": "node scripts/generate-rules.mjs && astro dev",
-    "build": "node scripts/generate-rules.mjs && astro build && pagefind --site dist",
+    "generate:hero": "node scripts/generate-hero-data.mjs",
+    "dev": "node scripts/generate-rules.mjs && node scripts/generate-hero-data.mjs && astro dev",
+    "build": "node scripts/generate-rules.mjs && node scripts/generate-hero-data.mjs && astro build && pagefind --site dist",
     "preview": "astro preview",
-    "test:paths": "node scripts/check-paths.mjs"
+    "test:paths": "node scripts/check-paths.mjs",
+    "test:share": "node scripts/check-share.mjs"
   },
   "dependencies": {
+    "@codemirror/commands": "^6.10.3",
+    "@codemirror/lang-sql": "^6.10.0",
+    "@codemirror/language": "^6.12.3",
+    "@codemirror/state": "^6.6.0",
+    "@codemirror/view": "^6.41.0",
     "@fontsource-variable/inter": "^5.2.5",
     "@fontsource-variable/jetbrains-mono": "^5.2.5",
+    "@lezer/highlight": "^1.2.3",
     "astro": "5.7.14"
   },
   "devDependencies": {

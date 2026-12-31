@@ -5,6 +5,9 @@ export default defineConfig({
   base: '/safe-migrate',
   trailingSlash: 'always',
   output: 'static',
+  devToolbar: {
+    enabled: false,
+  },
   build: {
     format: 'directory',
   },

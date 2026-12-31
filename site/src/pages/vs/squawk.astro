@@ -5,45 +5,46 @@ import '../../styles/docs.css';
 ---
 
 <BaseLayout
-  title="safe-migrate vs Squawk — PostgreSQL Migration Linting"
-  description="Honest December 2026 comparison of safe-migrate and Squawk for PostgreSQL migrations."
+  title="safe-migrate vs Squawk | PostgreSQL Migration Linting"
+  description="Honest comparison of safe-migrate and Squawk for PostgreSQL migrations."
   headerVariant="docs"
   canonicalPath="/vs/squawk/"
   markdownTwinPath="/vs/squawk.md"
 >
   <article class="container docs-page">
     <p class="mono" style="font-size: 0.78rem; color: var(--text-muted); margin: 0 0 10px;">
-      Fact-checked December 2026 · <a href={withBase('/compare/')}>All comparisons</a>
+      Updated December 2026 · <a href={withBase('/compare/')}>All comparisons</a>
     </p>
     <h1>safe-migrate vs Squawk</h1>
     <p class="docs-lead">
-      <code>safe-migrate</code> uses Squawk's excellent <code>squawk-syntax</code> Rust parser
-      under the hood, then layers a full transactional PostgreSQL 14–19 catalog simulator and
-      encrypted schema cache on top.
+      <code>safe-migrate</code> actually uses Squawk's <code>squawk-syntax</code> Rust parser under
+      the hood. The main difference is what happens after parsing: Squawk checks each file
+      statelessly, while <code>safe-migrate</code> simulates PostgreSQL 14 to 19 catalog state
+      against an encrypted snapshot of your schema.
     </p>
 
     <div class="two-col">
       <section class="panel-card">
-        <h3>Choose safe-migrate when</h3>
+        <h3>Pick safe-migrate if</h3>
         <ul>
           <li>You want row-count-aware verdicts so a 50-row table passes while a 10M-row table halts.</li>
-          <li>You need cross-object catalog simulation: existing column types, indexes, views, triggers, FKs, RLS policies, and logical replication/CDC.</li>
-          <li>You want multi-file chain simulation (<code>lint-chain</code>) and audit-visible suppression governance (<code>allow_inline_suppressions = false</code>).</li>
+          <li>You need catalog checks across existing indexes, views, triggers, foreign keys, RLS policies, and logical replication.</li>
+          <li>You want multi-file chain analysis (<code>lint-chain</code>) and config-reviewed rule overrides instead of inline ignore comments.</li>
         </ul>
       </section>
 
       <section class="panel-card">
-        <h3>Choose Squawk when</h3>
+        <h3>Pick Squawk if</h3>
         <ul>
           <li>You want an IDE Language Server (LSP) and VS Code extension with inline quick fixes right inside your editor.</li>
-          <li>You only need fast, stateless AST linting without synchronizing a schema baseline.</li>
+          <li>You only need fast syntax checks without syncing a schema baseline.</li>
         </ul>
       </section>
     </div>
 
     <p>
-      Next: explore <a href={withBase('/guides/ci-setup/')}>Zero-Trust CI Setup</a> or browse all{' '}
-      <a href={withBase('/rules/')}>81 rules</a>.
+      Next: <a href={withBase('/guides/ci-setup/')}>CI Setup guide</a> or{' '}
+      <a href={withBase('/rules/')}>browse all 81 rules</a>.
     </p>
   </article>
 </BaseLayout>
