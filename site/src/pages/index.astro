@@ -54,7 +54,7 @@ const jsonLd = JSON.stringify({
   applicationCategory: "DeveloperApplication",
   operatingSystem: "Linux, macOS, Windows",
   softwareVersion: "0.18.0",
-  license: "https://opensource.org/licenses/MIT",
+  license: ["https://opensource.org/licenses/MIT", "https://www.apache.org/licenses/LICENSE-2.0"],
   url: absoluteUrl("/"),
   codeRepository: REPO_URL,
   description:
@@ -283,7 +283,7 @@ const grantFullStatsSql = `GRANT pg_read_all_data TO safe_migrate_ro; -- or per-
 
         <div class="wb-footer">
           <div class="wb-footer-actions">
-            <button type="button" id="wb-raw-toggle" class="control-btn">Show raw Markdown output</button>
+            <button type="button" id="wb-raw-toggle" class="control-btn">Show raw PR output</button>
             <a
               id="wb-open-playground"
               class="control-btn"
@@ -548,15 +548,6 @@ const grantFullStatsSql = `GRANT pg_read_all_data TO safe_migrate_ro; -- or per-
   .why-section,
   .ci-section {
     padding: 46px 20px;
-  }
-
-  .section-eyebrow {
-    display: inline-block;
-    font-size: 0.72rem;
-    font-weight: 600;
-    letter-spacing: 0.1em;
-    color: var(--accent);
-    margin-bottom: 8px;
   }
 
   .section-head {
@@ -948,15 +939,6 @@ const grantFullStatsSql = `GRANT pg_read_all_data TO safe_migrate_ro; -- or per-
   .why-layer-core::before {
     background: var(--mantle-ochre);
     opacity: 0.82;
-  }
-
-  .why-depth-tag {
-    display: inline-block;
-    font-size: 0.68rem;
-    font-weight: 600;
-    letter-spacing: 0.08em;
-    color: var(--text-muted);
-    margin-bottom: 8px;
   }
 
   .why-col h3 {

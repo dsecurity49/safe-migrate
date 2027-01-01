@@ -140,22 +140,6 @@ kbd,
   color: var(--strata-3-ink);
 }
 
-/* Carved topographic strata seam divider */
-.strata-seam {
-  display: block;
-  width: 100%;
-  height: 36px;
-  overflow: hidden;
-  line-height: 0;
-  pointer-events: none;
-}
-
-.strata-seam svg {
-  display: block;
-  width: 100%;
-  height: 100%;
-}
-
 .skip-link {
   position: absolute;
   left: -9999px;
@@ -199,10 +183,6 @@ kbd,
 
 .site-header[data-variant='docs'] {
   height: var(--header-docs-h);
-}
-
-.site-header.is-hidden {
-  transform: translateY(-100%);
 }
 
 .header-inner {

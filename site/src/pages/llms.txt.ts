@@ -42,7 +42,7 @@ export const GET: APIRoute = () => {
     '',
     '- [GitHub Actions & CI Setup](guides/ci-setup.md): 15-second preview, private repo cache, split zero-trust encrypted baseline sync, least-privilege PostgreSQL grants, and full action.yml reference.',
     '- [Local Workflow & AI Agents](guides/local-and-ai-agents.md): Local auto_sync, interactive TUI, lint-chain, and verified fail-open hooks for Claude Code, Cursor, GitHub Copilot, and AGENTS.md.',
-    '- [Frameworks & Migration Layouts](guides/frameworks.md): All 11 framework presets and 7 auto-detected directory layouts.',
+    '- [Frameworks & Migration Layouts](guides/frameworks.md): All 11 framework presets and 8 auto-detected directory layouts.',
     '- [Configuration & Exit Codes](guides/configuration.md): safe-migrate.toml keys, exit code contract (0, 1, 2), and 4-verdict model.',
     '- [Security & Encrypted Cache](guides/security.md): Split CI trust boundary, opt-in XChaCha20-Poly1305 encryption, symlink rejection, and SLSA attestations.',
     '',

@@ -389,6 +389,30 @@ const { counts, categories, rules, secondary_rules } = rulesCatalog;
 
   let activeCategory = 'all';
 
+  const params = new URLSearchParams(window.location.search);
+  if (input && params.get('q')) input.value = params.get('q') || '';
+  const initTier = params.get('tier');
+  if (tierSelect && initTier && Array.from(tierSelect.options).some((o) => o.value === initTier)) {
+    tierSelect.value = initTier;
+  }
+  const initDefault = params.get('default');
+  if (
+    defaultSelect &&
+    initDefault &&
+    Array.from(defaultSelect.options).some((o) => o.value === initDefault)
+  ) {
+    defaultSelect.value = initDefault;
+  }
+  const initCat = params.get('category');
+  if (initCat && pills.some((p) => p.dataset.category === initCat)) {
+    activeCategory = initCat;
+    for (const p of pills) {
+      const active = p.dataset.category === activeCategory;
+      p.classList.toggle('is-active', active);
+      p.setAttribute('aria-pressed', active ? 'true' : 'false');
+    }
+  }
+
   function applyFilters() {
     const query = (input?.value || '').trim().toLowerCase();
     const tier = tierSelect?.value || 'all';
@@ -406,9 +430,28 @@ const { counts, categories, rules, secondary_rules } = rulesCatalog;
     }
 
     if (countEl) {
-      countEl.textContent = `Showing ${shown} of ${items.length} primary rules`;
+      countEl.textContent =
+        shown === 0
+          ? 'No rules match the current filters. Try clearing your search or selecting All categories.'
+          : `Showing ${shown} of ${items.length} primary rules`;
+    }
+
+    const nextParams = new URLSearchParams();
+    if (query) nextParams.set('q', input?.value.trim() || '');
+    if (activeCategory !== 'all') nextParams.set('category', activeCategory);
+    if (tier !== 'all') nextParams.set('tier', tier);
+    if (def !== 'all') nextParams.set('default', def);
+    const qs = nextParams.toString();
+    const hash = window.location.hash || '';
+    const nextUrl = qs ? `${window.location.pathname}?${qs}${hash}` : `${window.location.pathname}${hash}`;
+    try {
+      window.history.replaceState(null, '', nextUrl);
+    } catch {
+      // Ignore history API restrictions in sandboxed or file origins.
     }
   }
+
+  applyFilters();
 
   input?.addEventListener('input', applyFilters);
   tierSelect?.addEventListener('change', applyFilters);

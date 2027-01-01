@@ -142,7 +142,7 @@
     "how_to_fix": [
       "For CHECK and FOREIGN KEY, add them with NOT VALID (fast metadata lock with lock_timeout), then run VALIDATE CONSTRAINT in a separate transaction (only takes SHARE UPDATE EXCLUSIVE).",
       "For UNIQUE or PRIMARY KEY, build the index first with CREATE UNIQUE INDEX CONCURRENTLY, then attach it via ADD CONSTRAINT ... USING INDEX.",
-      "For SET NOT NULL, add CHECK (col IS NOT NULL) NOT VALID, validate it, then run SET NOT NULL (PG 12+ skips the table scan)."
+      "For SET NOT NULL on PG 18+, use ALTER TABLE ... ADD CONSTRAINT ... NOT NULL col NOT VALID followed by VALIDATE CONSTRAINT in a separate transaction. On PG 12-17, add CHECK (col IS NOT NULL) NOT VALID, validate it, then run SET NOT NULL (Postgres skips the table scan)."
     ],
     "unsafe_sql": "ALTER TABLE orders\n  ADD CONSTRAINT chk_orders_total_positive CHECK (total_cents > 0);",
     "safe_sql": "SET lock_timeout = '2s';\nALTER TABLE orders\n  ADD CONSTRAINT chk_orders_total_positive CHECK (total_cents > 0) NOT VALID;\n\n-- Run in a separate transaction (takes SHARE UPDATE EXCLUSIVE, allows reads/writes):\nALTER TABLE orders VALIDATE CONSTRAINT chk_orders_total_positive;"
@@ -165,7 +165,7 @@
   },
   "require-concurrent-reindex": {
     "overview": "Plain REINDEX grabs a SHARE lock on the table (blocking writes) and ACCESS EXCLUSIVE on each index while rebuilding it.",
-    "why_it_breaks": "Plain REINDEX TABLE holds SHARE on the table (blocking all writes) and ACCESS EXCLUSIVE on each index as it rebuilds (blocking reads that use that index). On large tables, that stalls live traffic for minutes. REINDEX CONCURRENTLY builds replacement indexes alongside the old ones and swaps them with brief metadata locks.",
+    "why_it_breaks": "Plain REINDEX TABLE holds SHARE on the table (blocking all writes) and ACCESS EXCLUSIVE on each index as it rebuilds. Because the planner takes ACCESS SHARE on every index of a table when planning queries, new SELECTs also stall behind the rebuild. REINDEX CONCURRENTLY builds replacement indexes alongside the old ones and swaps them with brief metadata locks.",
     "when_it_fires": [
       "Triggers on REINDEX INDEX, REINDEX TABLE, or REINDEX SCHEMA targeting existing baseline objects without CONCURRENTLY.",
       "Tier 1 (HALT) at or above tier1_threshold_rows (default 100,000 rows), Tier 2 (WARN) at or above tier2_threshold_rows (default 10,000 rows)."
@@ -213,15 +213,15 @@
       "Tier 1 (HALT) at or above tier1_threshold_rows (default 100,000 rows), Tier 2 (WARN) at or above tier2_threshold_rows (default 10,000 rows)."
     ],
     "how_to_fix": [
-      "Add at least one UNIQUE index on non-nullable columns of the materialized view (with no WHERE clause).",
+      "Add at least one UNIQUE index on one or more plain columns of the materialized view (no expressions and no WHERE clause; nullable columns are allowed, though duplicate keys still conflict).",
       "Switch to REFRESH MATERIALIZED VIEW CONCURRENTLY so Postgres computes the diff in the background while readers keep using the old snapshot."
     ],
     "unsafe_sql": "REFRESH MATERIALIZED VIEW daily_sales_summary;",
-    "safe_sql": "CREATE UNIQUE INDEX CONCURRENTLY idx_daily_sales_summary_id\n  ON daily_sales_summary (day, store_id);\nREFRESH MATERIALIZED VIEW CONCURRENTLY daily_sales_summary;"
+    "safe_sql": "-- Run outside a transaction block:\nCREATE UNIQUE INDEX CONCURRENTLY idx_daily_sales_summary_id\n  ON daily_sales_summary (day, store_id);\nREFRESH MATERIALIZED VIEW CONCURRENTLY daily_sales_summary;"
   },
   "blocking-partition-mutation": {
     "overview": "Non-concurrent DETACH PARTITION locks the entire parent table, and ATTACH PARTITION scans the child under ACCESS EXCLUSIVE unless pre-validated.",
-    "why_it_breaks": "DETACH PARTITION without CONCURRENTLY grabs ACCESS EXCLUSIVE on the parent table, blocking reads and writes across every partition. ATTACH PARTITION scans the entire child partition while holding ACCESS EXCLUSIVE on the child (and SHARE UPDATE EXCLUSIVE on the parent) unless a validated CHECK constraint already proves the rows fit the partition bounds.",
+    "why_it_breaks": "DETACH PARTITION without CONCURRENTLY grabs ACCESS EXCLUSIVE on the parent table, blocking reads and writes across every partition. ATTACH PARTITION scans the child table while holding ACCESS EXCLUSIVE on it (and on any DEFAULT partition if one exists, plus SHARE UPDATE EXCLUSIVE on the parent) unless a validated CHECK constraint already proves the rows fit the partition bounds.",
     "when_it_fires": [
       "Triggers on DETACH PARTITION without CONCURRENTLY, and on ATTACH PARTITION when the child table lacks a matching validated CHECK constraint.",
       "Tier 1 (HALT) at or above tier1_threshold_rows (default 100,000 rows), Tier 2 (WARN) at or above tier2_threshold_rows (default 10,000 rows)."
@@ -511,7 +511,7 @@
       "Or batch the work by primary-key range (WHERE id > $last AND id <= $next AND ...) so each batch uses the primary key."
     ],
     "unsafe_sql": "-- external_ref has no index on orders:\nDELETE FROM orders WHERE external_ref = 'legacy_batch_9';",
-    "safe_sql": "-- Build the supporting index concurrently first, then run the DML:\nCREATE INDEX CONCURRENTLY idx_orders_external_ref ON orders (external_ref);\nDELETE FROM orders WHERE external_ref = 'legacy_batch_9';"
+    "safe_sql": "-- Run outside a transaction block:\n-- Build the supporting index concurrently first, then run the DML:\nCREATE INDEX CONCURRENTLY idx_orders_external_ref ON orders (external_ref);\nDELETE FROM orders WHERE external_ref = 'legacy_batch_9';"
   },
   "unindexed-fk-cascade-scan": {
     "overview": "Deleting a parent row (or updating its key) triggers a full sequential scan on every referencing child table that lacks an FK index.",
@@ -525,7 +525,7 @@
       "For composite foreign keys, make sure the index leads with the same columns in the same order."
     ],
     "unsafe_sql": "-- order_items(order_id) references orders(id) but has no index on order_id:\nDELETE FROM orders WHERE id = 1001;",
-    "safe_sql": "CREATE INDEX CONCURRENTLY idx_order_items_order_id ON order_items (order_id);\nDELETE FROM orders WHERE id = 1001;"
+    "safe_sql": "-- Run outside a transaction block:\nCREATE INDEX CONCURRENTLY idx_order_items_order_id ON order_items (order_id);\nDELETE FROM orders WHERE id = 1001;"
   },
   "cascading-delete-blast-radius": {
     "overview": "A single DELETE on a parent table can fan out via ON DELETE CASCADE into millions of child deletions in one transaction.",
@@ -581,7 +581,7 @@
       "Only reach for REPLICA IDENTITY FULL on small tables where extra WAL doesn't matter."
     ],
     "unsafe_sql": "-- audit_events is in publication app_pub and has no primary key:\nDELETE FROM audit_events WHERE created_at < '2025-01-01';",
-    "safe_sql": "CREATE UNIQUE INDEX CONCURRENTLY idx_audit_events_pk ON audit_events (event_id);\nALTER TABLE audit_events REPLICA IDENTITY USING INDEX idx_audit_events_pk;\nDELETE FROM audit_events WHERE created_at < '2025-01-01';"
+    "safe_sql": "-- Run outside a transaction block:\nCREATE UNIQUE INDEX CONCURRENTLY idx_audit_events_pk ON audit_events (event_id);\nALTER TABLE audit_events REPLICA IDENTITY USING INDEX idx_audit_events_pk;\nDELETE FROM audit_events WHERE created_at < '2025-01-01';"
   },
   "ban-replica-identity-downgrade": {
     "overview": "Dropping a primary key or setting REPLICA IDENTITY NOTHING on a published table breaks logical replication immediately.",
@@ -599,7 +599,7 @@
   },
   "replicated-table-breaking-ddl": {
     "overview": "Logical replication doesn't replicate DDL, so adding a column on the publisher before subscribers have it crashes the apply worker, and renaming published tables or columns breaks replication matching.",
-    "why_it_breaks": "Because logical replication maps incoming row changes by table and column name, running ADD COLUMN on the publisher before adding that column on every subscriber crashes the subscriber apply worker with 'missing replicated columns' and stalls replication lag. Renaming a published table or column breaks matching the same way; dropping a column on the publisher doesn't crash the subscriber on its own unless the subscriber column is NOT NULL without a default, but still leaves downstream schemas out of sync.",
+    "why_it_breaks": "Because logical replication maps incoming row changes by table and column name, running ADD COLUMN on the publisher before adding that column on every subscriber crashes the subscriber apply worker with 'is missing replicated column: \"<col>\"' and stalls replication lag. Renaming a published table or column breaks matching the same way; dropping a column on the publisher doesn't crash the subscriber on its own unless the subscriber column is NOT NULL without a default, but still leaves downstream schemas out of sync.",
     "when_it_fires": [
       "Triggers on breaking DDL (ADD COLUMN, DROP TABLE, RENAME, DROP COLUMN, type changes) targeting a table in an active logical publication.",
       "Always Tier 1 (HALT) and enabled by default."
@@ -707,7 +707,7 @@
       "Recreate it cleanly with CREATE INDEX CONCURRENTLY outside a transaction block (on partitioned tables, build child indexes concurrently and attach via ALTER INDEX ... ATTACH PARTITION)."
     ],
     "unsafe_sql": "-- idx_orders_email is currently INVALID in pg_index:\nCREATE INDEX CONCURRENTLY IF NOT EXISTS idx_orders_email ON orders (customer_email);",
-    "safe_sql": "-- Drop the INVALID index first, then rebuild it cleanly:\nDROP INDEX CONCURRENTLY IF EXISTS idx_orders_email;\nCREATE INDEX CONCURRENTLY idx_orders_email ON orders (customer_email);"
+    "safe_sql": "-- Run outside a transaction block:\n-- Drop the INVALID index first, then rebuild it cleanly:\nDROP INDEX CONCURRENTLY IF EXISTS idx_orders_email;\nCREATE INDEX CONCURRENTLY idx_orders_email ON orders (customer_email);"
   },
   "missing-fk-index": {
     "overview": "Postgres doesn't auto-index foreign keys, so missing an index on the child column causes sequential scans whenever parent rows are deleted.",
@@ -749,7 +749,7 @@
       "If NULL means 'unset' and multiple rows can be unset, use a partial unique index (WHERE col IS NOT NULL) instead."
     ],
     "unsafe_sql": "CREATE UNIQUE INDEX CONCURRENTLY idx_users_external_id\n  ON users (external_id) NULLS NOT DISTINCT;",
-    "safe_sql": "-- Option A: partial unique index on non-null values (fast, non-blocking):\nCREATE UNIQUE INDEX CONCURRENTLY idx_users_external_id_not_null\n  ON users (external_id)\n  WHERE external_id IS NOT NULL;\n\n-- Option B: if every row needs a value, backfill NULLs in batches first, then add NOT NULL + UNIQUE:\n-- UPDATE users SET external_id = gen_random_uuid()::text WHERE external_id IS NULL AND id BETWEEN 1 AND 10000;\n-- ALTER TABLE users ADD CONSTRAINT users_external_id_not_null CHECK (external_id IS NOT NULL) NOT VALID;"
+    "safe_sql": "-- Run outside a transaction block:\n-- Option A: partial unique index on non-null values (fast, non-blocking):\nCREATE UNIQUE INDEX CONCURRENTLY idx_users_external_id_not_null\n  ON users (external_id)\n  WHERE external_id IS NOT NULL;\n\n-- Option B: if every row needs a value, backfill NULLs in batches first, then add NOT NULL + UNIQUE:\n-- UPDATE users SET external_id = gen_random_uuid()::text WHERE external_id IS NULL AND id BETWEEN 1 AND 10000;\n-- ALTER TABLE users ADD CONSTRAINT users_external_id_not_null CHECK (external_id IS NOT NULL) NOT VALID;"
   },
   "volatile-check-constraint": {
     "overview": "Putting now() or random() inside a CHECK constraint works today and then breaks pg_restore or unrelated row updates months later.",
@@ -819,7 +819,7 @@
       "Keep names under 63 bytes so Postgres doesn't silently chop them off."
     ],
     "unsafe_sql": "CREATE INDEX CONCURRENTLY ON orders (customer_id, created_at);",
-    "safe_sql": "CREATE INDEX CONCURRENTLY idx_orders_customer_created\n  ON orders (customer_id, created_at);"
+    "safe_sql": "-- Run outside a transaction block:\nCREATE INDEX CONCURRENTLY idx_orders_customer_created\n  ON orders (customer_id, created_at);"
   },
   "prefer-jsonb-path-ops": {
     "overview": "If you only run @>, @?, or @@ queries on a JSONB GIN index, jsonb_path_ops is usually 2x-3x smaller and faster than the default operator class.",
@@ -833,7 +833,7 @@
       "If so, add jsonb_path_ops: CREATE INDEX ... USING gin (payload jsonb_path_ops)."
     ],
     "unsafe_sql": "CREATE INDEX CONCURRENTLY idx_events_payload_gin\n  ON events USING gin (payload);",
-    "safe_sql": "CREATE INDEX CONCURRENTLY idx_events_payload_gin\n  ON events USING gin (payload jsonb_path_ops);"
+    "safe_sql": "-- Run outside a transaction block:\nCREATE INDEX CONCURRENTLY idx_events_payload_gin\n  ON events USING gin (payload jsonb_path_ops);"
   },
   "btree-index-row-size": {
     "overview": "B-tree indexing unbounded text, bytea, or jsonb works fine in dev and crashes in prod the moment a row exceeds ~2,704 bytes.",
@@ -847,7 +847,7 @@
       "If you need B-tree, index a bounded hash/prefix expression (like md5(body) or left(title, 256)) or add a length CHECK constraint."
     ],
     "unsafe_sql": "CREATE INDEX CONCURRENTLY idx_articles_body ON articles (body);",
-    "safe_sql": "-- Use GIN tsvector for text search (or a hash index for exact equality):\nCREATE INDEX CONCURRENTLY idx_articles_body_fts\n  ON articles USING gin (to_tsvector('english', body));"
+    "safe_sql": "-- Run outside a transaction block:\n-- Use GIN tsvector for text search (or a hash index for exact equality):\nCREATE INDEX CONCURRENTLY idx_articles_body_fts\n  ON articles USING gin (to_tsvector('english', body));"
   },
   "index-blocks-hot-updates": {
     "overview": "Indexing a column you update constantly turns off Postgres HOT updates and speeds up table and index bloat.",
@@ -861,7 +861,7 @@
       "On PG 16+, consider a BRIN index for append-only or time-correlated columns (preserves HOT updates), or scope the index with a partial WHERE clause."
     ],
     "unsafe_sql": "CREATE INDEX CONCURRENTLY idx_orders_updated_at ON orders (updated_at);",
-    "safe_sql": "-- On PG 16+, BRIN indexes on correlated columns preserve HOT updates:\nCREATE INDEX CONCURRENTLY idx_orders_updated_at_brin\n  ON orders USING brin (updated_at);"
+    "safe_sql": "-- Run outside a transaction block:\n-- On PG 16+, BRIN indexes on correlated columns preserve HOT updates:\nCREATE INDEX CONCURRENTLY idx_orders_updated_at_brin\n  ON orders USING brin (updated_at);"
   },
   "redundant-index-prefix": {
     "overview": "A B-tree index on (a) is redundant if you already have a B-tree index on (a, b), so it just burns RAM and slows down writes.",
@@ -875,7 +875,7 @@
       "If you're replacing a narrower index with a wider one, build the wider one concurrently and drop the old narrower one concurrently."
     ],
     "unsafe_sql": "-- idx_orders_tenant_created ON orders (tenant_id, created_at) already exists:\nCREATE INDEX CONCURRENTLY idx_orders_tenant ON orders (tenant_id);",
-    "safe_sql": "-- Reuse the existing (tenant_id, created_at) index, or index a distinct lookup pattern:\nCREATE INDEX CONCURRENTLY idx_orders_status_created ON orders (status, created_at);"
+    "safe_sql": "-- Run outside a transaction block:\n-- Reuse the existing (tenant_id, created_at) index, or index a distinct lookup pattern:\nCREATE INDEX CONCURRENTLY idx_orders_status_created ON orders (status, created_at);"
   },
   "pgvector-hnsw-params": {
     "overview": "Creating a pgvector HNSW or IVFFlat index without explicit WITH parameters relies on library defaults that rarely fit your corpus, and setting ef_construction < 2 * m fails at CREATE INDEX time.",
@@ -889,7 +889,7 @@
       "For IVFFlat, pass WITH (lists = ...) sized to your row count (roughly rows / 1000 up to 1M rows, or sqrt(rows) above 1M) after loading representative data."
     ],
     "unsafe_sql": "CREATE INDEX CONCURRENTLY idx_documents_embedding\n  ON documents USING hnsw (embedding vector_cosine_ops);",
-    "safe_sql": "CREATE INDEX CONCURRENTLY idx_documents_embedding\n  ON documents USING hnsw (embedding vector_cosine_ops)\n  WITH (m = 16, ef_construction = 64);"
+    "safe_sql": "-- Run outside a transaction block:\nCREATE INDEX CONCURRENTLY idx_documents_embedding\n  ON documents USING hnsw (embedding vector_cosine_ops)\n  WITH (m = 16, ef_construction = 64);"
   },
   "require-btree-gist-extension": {
     "overview": "GiST indexes and EXCLUDE USING gist constraints on scalar columns like int or uuid fail at runtime unless btree_gist is installed.",
@@ -935,7 +935,7 @@
   },
   "rls-default-deny": {
     "overview": "Enabling or forcing Row Level Security without a PERMISSIVE policy locks out every app role immediately.",
-    "why_it_breaks": "As soon as ENABLE ROW LEVEL SECURITY commits with zero permissive policies, Postgres flips into default-deny mode: non-owner roles without BYPASSRLS (and non-superusers) immediately see zero rows and fail on writes. The table owner still bypasses RLS unless FORCE ROW LEVEL SECURITY is also enabled, so production app roles are the ones locked out immediately.",
+    "why_it_breaks": "As soon as ENABLE ROW LEVEL SECURITY commits with zero permissive policies, Postgres flips into default-deny mode: non-owner roles without BYPASSRLS (and non-superusers) see zero rows on SELECT, UPDATE and DELETE silently affect zero rows, and INSERT (or any write failing WITH CHECK) errors. The table owner still bypasses RLS unless FORCE ROW LEVEL SECURITY is also enabled, so production app roles are hit immediately.",
     "when_it_fires": [
       "Triggers when ENABLE ROW LEVEL SECURITY or FORCE ROW LEVEL SECURITY commits on a table with no PERMISSIVE policy in the baseline or same transaction.",
       "Always Tier 1 (HALT) and enabled by default."

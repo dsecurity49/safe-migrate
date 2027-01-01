@@ -96,8 +96,6 @@
   --brand: oklch(0.705 0.138 32);
   --brand-hover: oklch(0.755 0.138 34);
   --brand-fg: oklch(0.14 0.012 34);
-  --brand-bevel: oklch(0.45 0.115 30);
-  --btn-bevel: oklch(0.10 0.01 226);
 
   /* SQL syntax tokens inside recessed dark wells */
   --syn-kw: oklch(0.77 0.115 34);
@@ -227,8 +225,6 @@
   --brand: oklch(0.47 0.138 32);
   --brand-hover: oklch(0.44 0.138 32);
   --brand-fg: oklch(0.975 0.008 78);
-  --brand-bevel: oklch(0.36 0.115 30);
-  --btn-bevel: oklch(0.76 0.015 74);
 
   --bg: var(--strata-0);
   --surface-1: var(--surface-raised);
