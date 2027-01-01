@@ -107,12 +107,7 @@ export function loadActionMeta(): ActionMeta {
   return { inputs, outputs };
 }
 
-export interface BenchmarkToolRow {
-  tool: string;
-  version: string;
-  guarantee_class: string;
-  scoring_rule: string;
-  wall_seconds: number;
+export interface BenchmarkGateMetrics {
   evaluated: number;
   errors: number;
   true_positives: number;
@@ -121,13 +116,25 @@ export interface BenchmarkToolRow {
   true_negatives: number;
   precision_pct: number;
   recall_pct: number;
+  corpus_recall_pct: number;
   f1_pct: number;
   avg_ms: number;
+}
+
+export interface BenchmarkToolRow extends BenchmarkGateMetrics {
+  tool: string;
+  version: string;
+  guarantee_class: string;
+  scoring_rule: string;
+  any_finding_scoring_rule: string;
+  wall_seconds: number;
+  any_finding: BenchmarkGateMetrics;
 }
 
 export interface BenchmarkPgRun {
   pg_major: number;
   pg_version: string;
+  sync_ms: number;
   total_cases: number;
   unsafe_cases: number;
   safe_cases: number;

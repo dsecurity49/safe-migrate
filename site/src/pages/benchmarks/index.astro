@@ -10,7 +10,7 @@ const corpusUrl = `${REPO_URL}/tree/main/site/benchmarks`;
 
 <BaseLayout
   title="Open Detection Benchmarks — safe-migrate"
-  description="Reproducible 300-case PostgreSQL 15, 18, and 19 migration safety detection benchmark corpus comparing safe-migrate, Squawk, Eugene, pgfence, and MigrationPilot."
+  description="Reproducible 300-case PostgreSQL 15, 18, and 19 migration safety detection benchmark corpus comparing safe-migrate, Squawk, Eugene, pgfence, and MigrationPilot under symmetric Blocking-only and Any-finding gates."
   headerVariant="docs"
   canonicalPath="/benchmarks/"
   markdownTwinPath="/benchmarks.md"
@@ -20,15 +20,15 @@ const corpusUrl = `${REPO_URL}/tree/main/site/benchmarks`;
     <p class="docs-lead">
       Every detection number on this page is machine-generated from the open 300-case SQL benchmark
       corpus in <code>site/benchmarks/</code> and executed against live{' '}
-      <strong>PostgreSQL 15, 18, and 19</strong> clusters. Seed schema, all 300 SQL files, binary
-      installers, and the multi-tool runner are committed so anyone can audit and reproduce every
-      number locally.
+      <strong>PostgreSQL 15, 18, and 19</strong> clusters. Each tool is scored symmetrically under
+      two gates from the exact same run: <strong>Blocking-only</strong> (default CI fail gate) and{' '}
+      <strong>Any-finding</strong> (warnings, advisories, and errors combined).
     </p>
 
     {results && (
       <>
         <p class="mono" style="font-size: 0.82rem; color: var(--text-muted);">
-          Generated {results.generated_at} · {results.corpus_total_cases} total SQL cases · PG{' '}
+          Generated {results.generated_at} · {results.corpus_total_cases} unique SQL cases · PG{' '}
           {results.by_pg_version.map((r) => r.pg_version).join(' / ')}
         </p>
 
@@ -37,7 +37,7 @@ const corpusUrl = `${REPO_URL}/tree/main/site/benchmarks`;
             <h2>
               PostgreSQL {run.pg_major}{' '}
               <span class="mono" style="font-size: 0.85em; font-weight: 400; color: var(--text-muted);">
-                ({run.pg_version} · {run.total_cases} cases: {run.unsafe_cases} unsafe, {run.safe_cases} safe)
+                ({run.pg_version} · {run.total_cases} cases: {run.unsafe_cases} unsafe, {run.safe_cases} safe · safe-migrate sync {run.sync_ms.toFixed(1)}ms)
               </span>
             </h2>
             <div class="data-table-wrap">
@@ -46,14 +46,13 @@ const corpusUrl = `${REPO_URL}/tree/main/site/benchmarks`;
                   <tr>
                     <th>Tool</th>
                     <th>Class</th>
-                    <th>TP</th>
-                    <th>FP</th>
-                    <th>FN</th>
-                    <th>TN</th>
                     <th>Err</th>
-                    <th>Precision</th>
-                    <th>Recall</th>
-                    <th>F1</th>
+                    <th>Block P</th>
+                    <th>Block R</th>
+                    <th>Block F1</th>
+                    <th>Any P</th>
+                    <th>Any R</th>
+                    <th>Any F1</th>
                     <th>Wall</th>
                   </tr>
                 </thead>
@@ -67,14 +66,13 @@ const corpusUrl = `${REPO_URL}/tree/main/site/benchmarks`;
                         </span>
                       </td>
                       <td class="mono" style="font-size: 0.82em;">{row.guarantee_class}</td>
-                      <td class="mono">{row.true_positives}</td>
-                      <td class="mono">{row.false_positives}</td>
-                      <td class="mono">{row.false_negatives}</td>
-                      <td class="mono">{row.true_negatives}</td>
                       <td class="mono">{row.errors}</td>
                       <td class="mono">{row.precision_pct.toFixed(1)}%</td>
                       <td class="mono">{row.recall_pct.toFixed(1)}%</td>
                       <td class="mono"><strong>{row.f1_pct.toFixed(1)}%</strong></td>
+                      <td class="mono">{row.any_finding.precision_pct.toFixed(1)}%</td>
+                      <td class="mono">{row.any_finding.recall_pct.toFixed(1)}%</td>
+                      <td class="mono"><strong>{row.any_finding.f1_pct.toFixed(1)}%</strong></td>
                       <td class="mono">{row.wall_seconds.toFixed(1)}s</td>
                     </tr>
                   ))}
@@ -84,40 +82,75 @@ const corpusUrl = `${REPO_URL}/tree/main/site/benchmarks`;
           </section>
         ))}
 
-        <h2>Methodology & Honest Caveats</h2>
+        <h2>Methodology &amp; Honest Caveats</h2>
         <ul>
           <li>
             <strong>Same schema, three real servers:</strong> All tools are evaluated against the
             same <code>seed/schema.sql</code> (~700k rows across 11 tables, partitioned{' '}
             <code>events</code>, views, materialized views, triggers, RLS, and logical replication
-            publications) running on PostgreSQL 15.20, 18.7, and 19.0.
+            publications) running on PostgreSQL 15.20, 18.7, and 19.0. All 300 SQL files are
+            verified unique by <code>generate-corpus.py</code> (204 unsafe, 96 safe).
           </li>
           <li>
-            <strong>Strongest native mode per tool:</strong> <code>safe-migrate (cached)</code>{' '}
-            syncs once from live PG and lints offline; <code>pgfence</code> and{' '}
-            <code>MigrationPilot</code> receive live <code>--db-url</code> /{' '}
-            <code>--database-url</code>; <code>Eugene (trace)</code> executes against an isolated
-            database clone reset after any <code>COMMIT</code> case.
+            <strong>Symmetric dual-gate scoring:</strong> Every tool is scored twice on the same
+            JSON output:
+            <ul>
+              <li>
+                <strong>Blocking-only (default CI gate):</strong> <code>safe-migrate</code>{' '}
+                <code>verdict == HALT</code> (Tier 1 only); <code>pgfence</code>{' '}
+                <code>HIGH</code>/<code>CRITICAL</code> risk or policy error (matching{' '}
+                <code>--ci --max-risk high</code>); <code>MigrationPilot</code>{' '}
+                <code>criticalCount &gt; 0</code> (default <code>--fail-on critical</code>);{' '}
+                <code>Squawk</code> any default diagnostic; <code>Eugene</code>{' '}
+                <code>passed_all_checks == false</code>.
+              </li>
+              <li>
+                <strong>Any-finding (warnings + errors):</strong> <code>safe-migrate</code>{' '}
+                <code>summary.total &gt; 0</code> (Tier 1, Tier 2, or Tier 3);{' '}
+                <code>pgfence</code> any lock check or policy warning/error;{' '}
+                <code>MigrationPilot</code> <code>totalViolations &gt; 0</code> (matching{' '}
+                <code>--fail-on warning</code>); <code>Squawk</code> and <code>Eugene</code>{' '}
+                unchanged.
+              </li>
+            </ul>
+          </li>
+          <li>
+            <strong>Timing and DB connection caveats:</strong> <code>safe-migrate (cached)</code>{' '}
+            wall time measures offline linting against the synced cache and excludes the one-time{' '}
+            <code>safe-migrate sync</code> step (reported per PG version in the headings above,
+            ~96–115ms). <code>pgfence</code> and <code>MigrationPilot</code> reconnect per file via{' '}
+            <code>--db-url</code> / <code>--database-url</code> (MigrationPilot&apos;s{' '}
+            <code>--offline</code> flag disables <code>--database-url</code>, so it runs in DB-aware
+            mode without <code>--offline</code>). <code>Eugene (trace)</code> executes against an
+            isolated database clone reset after any transaction-terminating statement.
           </li>
           <li>
             <strong>Parse and execution errors (<code>Err</code>):</strong> Counted separately from
-            FP/FN. <code>Eugene (trace)</code> executes inside a transaction, so non-transactional
+            FP/FN in <code>Recall</code> (<code>TP / (TP + FN)</code>); corpus-wide recall including
+            errors (<code>TP / unsafe_cases</code>) is also stored in <code>results.json</code>.{' '}
+            <code>Eugene (trace)</code> executes inside a transaction, so non-transactional
             statements (<code>CONCURRENTLY</code>, <code>VACUUM</code>, <code>DROP DATABASE</code>)
-            register as execution errors. <code>MigrationPilot</code> records 4 parser errors on PG
-            18 and 6 on PG 19 for newer syntax (<code>NOT NULL NOT VALID</code>,{' '}
+            register as 61–62 execution errors. <code>MigrationPilot</code> records 4 parser errors
+            on PG 18 and 6 on PG 19 for newer syntax (<code>NOT NULL NOT VALID</code>,{' '}
             <code>VIRTUAL</code> generated columns, <code>FOR ALL SEQUENCES</code>).
           </li>
           <li>
-            <strong>Why <code>safe-migrate (cached)</code> has higher FP than static:</strong>{' '}
-            <code>orders</code> and <code>payments</code> belong to <code>app_pub</code>, so
-            schema-aware analysis flags <code>ADD COLUMN</code> on those tables as a logical
-            replication hazard (<code>replicated-table-breaking-ddl</code>) alongside missing
-            timeouts on non-table DDL.
+            <strong>Why <code>safe-migrate (static)</code> has 35–36% Blocking Recall but 97% Any-finding Recall:</strong>{' '}
+            Without a schema cache, <code>safe-migrate --no-cache</code> intentionally downgrades
+            size-dependent rules to Tier 2 (<code>CAUTIOUS</code>) warnings instead of hard{' '}
+            <code>HALT</code> blocks.
           </li>
           <li>
-            <strong>Why Squawk has 43-49 FPs:</strong> Squawk&apos;s default{' '}
-            <code>prefer-robust-stmts</code> rule warns on safe migrations that omit{' '}
-            <code>IF NOT EXISTS</code>, including <code>CREATE INDEX CONCURRENTLY</code>.
+            <strong>False-positive trade-offs:</strong> Under Any-finding,{' '}
+            <code>safe-migrate (cached)</code> flags <code>ADD COLUMN</code> on published tables
+            (<code>orders</code>, <code>payments</code> in <code>app_pub</code>) and missing
+            timeouts on non-table DDL; <code>pgfence</code> emits policy warnings such as{' '}
+            <code>missing-application-name</code> and <code>missing-idle-timeout</code>;{' '}
+            <code>Squawk</code>&apos;s default <code>prefer-robust-stmts</code> warns on safe{' '}
+            <code>CREATE INDEX CONCURRENTLY</code> controls that omit <code>IF NOT EXISTS</code>{' '}
+            (omitted intentionally because both <code>safe-migrate</code> and <code>pgfence</code>{' '}
+            flag <code>CONCURRENTLY IF NOT EXISTS</code> as unsafe for masking <code>INVALID</code>{' '}
+            indexes).
           </li>
         </ul>
       </>
@@ -151,7 +184,7 @@ const corpusUrl = `${REPO_URL}/tree/main/site/benchmarks`;
         <a href={`${corpusUrl}/results.json`} target="_blank" rel="noopener noreferrer">
           <code>site/benchmarks/results.json</code>
         </a>{' '}
-        (full raw JSON output including per-category breakdowns)
+        (full raw JSON output including per-category breakdowns and corpus-wide recall)
       </li>
     </ul>
 

@@ -1356,7 +1356,7 @@
     "category": "replication_and_partitioning",
     "expected": "unsafe",
     "min_pg": 15,
-    "description": "TRUNCATE on published table orders.",
+    "description": "TRUNCATE CASCADE on published table orders replicates truncation and wipes dependents.",
     "file": "cases/170_pub_truncate_orders.sql"
   },
   {

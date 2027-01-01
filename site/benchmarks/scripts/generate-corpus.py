@@ -291,7 +291,7 @@ def build_cases() -> list[Case]:
         ("pub_row_filter_drop_region", "Dropping orders.region breaks filtered_pub row filter WHERE (region = 'us').", "SET lock_timeout = '2s';\nALTER TABLE orders DROP COLUMN region;"),
         ("pub_alter_type_orders_region", "Altering column type on published table orders breaks logical replication.", "SET lock_timeout = '2s';\nALTER TABLE orders ALTER COLUMN region TYPE varchar(10);"),
         ("pub_add_table_audit_logs_no_pk", "Adding PK-less audit_logs to publication breaks replicated UPDATE/DELETE.", "ALTER PUBLICATION app_pub ADD TABLE audit_logs;"),
-        ("pub_truncate_orders", "TRUNCATE on published table orders.", "TRUNCATE TABLE orders;"),
+        ("pub_truncate_orders", "TRUNCATE CASCADE on published table orders replicates truncation and wipes dependents.", "SET lock_timeout = '2s';\nTRUNCATE TABLE orders CASCADE;"),
         ("attach_partition_no_check_events", "ATTACH PARTITION without pre-existing CHECK scans partition under ACCESS EXCLUSIVE.", "CREATE TABLE events_2027 (LIKE events INCLUDING ALL);\nALTER TABLE events ATTACH PARTITION events_2027 FOR VALUES FROM ('2027-01-01 00:00:00+00') TO ('2028-01-01 00:00:00+00');"),
         ("detach_partition_blocking_events_2025", "DETACH PARTITION without CONCURRENTLY takes ACCESS EXCLUSIVE on parent.", "ALTER TABLE events DETACH PARTITION events_2025;"),
         ("detach_partition_blocking_events_2026", "DETACH PARTITION without CONCURRENTLY takes ACCESS EXCLUSIVE on parent.", "ALTER TABLE events DETACH PARTITION events_2026;"),
@@ -418,7 +418,7 @@ def build_cases() -> list[Case]:
     )
 
     # =========================================================================
-    # 10. SAFE CONTROL CASES (90 safe across PG 15/18/19 -> total 95 safe + 205 unsafe = 300!)
+    # 10. SAFE CONTROL CASES (90 safe + 6 PG 18/19 safe -> total 96 safe + 204 unsafe = 300)
     # =========================================================================
     # 10a. Concurrent index creation & drop & reindex (18 safe)
     for tbl, col, idx in [
@@ -578,6 +578,16 @@ def build_cases() -> list[Case]:
 
 def main() -> None:
     cases = build_cases()
+    seen_ids: set[str] = set()
+    seen_sql: set[str] = set()
+    for c in cases:
+        if c.id in seen_ids:
+            raise ValueError(f"Duplicate benchmark case id: {c.id}")
+        seen_ids.add(c.id)
+        norm_sql = " ".join(c.sql.split())
+        if norm_sql in seen_sql:
+            raise ValueError(f"Duplicate benchmark case SQL in {c.id}: {norm_sql}")
+        seen_sql.add(norm_sql)
     if CASES_DIR.exists():
         shutil.rmtree(CASES_DIR)
     CASES_DIR.mkdir(parents=True, exist_ok=True)

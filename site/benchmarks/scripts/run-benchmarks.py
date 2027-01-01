@@ -6,6 +6,10 @@ Runs all benchmarked tools against PostgreSQL 15, 18, and 19 across the entire
 corpus in site/benchmarks/cases/manifest.json and writes machine-generated
 results to site/benchmarks/results.json.
 
+Every tool is scored symmetrically under two gates from the same single run:
+  1. Blocking-only (each tool's default CI fail gate)
+  2. Any-finding (any warning, error, lock check, or policy violation)
+
 Prerequisites:
   1. site/benchmarks/scripts/install-postgres.sh
   2. site/benchmarks/scripts/install-tools.sh
@@ -20,6 +24,8 @@ import datetime as dt
 import json
 import os
 import pathlib
+import re
+import shutil
 import subprocess
 import sys
 import time
@@ -31,6 +37,7 @@ MANIFEST_PATH = BENCH_ROOT / "cases" / "manifest.json"
 RESULTS_PATH = BENCH_ROOT / "results.json"
 
 TOOLS_BIN = pathlib.Path(os.environ.get("BENCH_TOOLS_DIR", pathlib.Path.home() / ".local/bench-tools")) / "bin"
+BENCH_PG_DIR = pathlib.Path(os.environ.get("BENCH_PG_DIR", pathlib.Path.home() / ".local/bench-pg"))
 CACHE_DIR = pathlib.Path(os.environ.get("BENCH_CACHE_DIR", "/tmp/safe-migrate-bench-caches"))
 
 PG_PORTS = {
@@ -38,6 +45,12 @@ PG_PORTS = {
     18: 55418,
     19: 55419,
 }
+
+_SQL_STRIP_RE = re.compile(
+    r"--[^\n]*|/\*.*?\*/|'(?:''|[^'])*'",
+    re.DOTALL,
+)
+_TXN_END_RE = re.compile(r"\b(?:COMMIT|END|ROLLBACK)\b", re.IGNORECASE)
 
 
 def run_cmd(cmd: list[str], env: dict[str, str] | None = None, timeout: int = 20) -> tuple[int, str, str, float]:
@@ -59,6 +72,38 @@ def run_cmd(cmd: list[str], env: dict[str, str] | None = None, timeout: int = 20
     except subprocess.TimeoutExpired:
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
         return 124, "", "TIMEOUT", elapsed_ms
+
+
+def resolve_psql_env(pg_ver: int) -> tuple[str, dict[str, str]]:
+    """Locate psql matching pg-cluster.sh (system install, $BENCH_PG_DIR, or PATH)."""
+    sys_psql = pathlib.Path(f"/usr/lib/postgresql/{pg_ver}/bin/psql")
+    if sys_psql.is_file() and os.access(sys_psql, os.X_OK):
+        return str(sys_psql), {}
+
+    local_psql = BENCH_PG_DIR / "root" / "usr" / "lib" / "postgresql" / str(pg_ver) / "bin" / "psql"
+    if local_psql.is_file() and os.access(local_psql, os.X_OK):
+        lib_paths = [
+            str(BENCH_PG_DIR / "root" / "usr" / "lib" / "x86_64-linux-gnu"),
+            str(BENCH_PG_DIR / "root" / "usr" / "lib" / "postgresql" / str(pg_ver) / "lib"),
+        ]
+        existing = os.environ.get("LD_LIBRARY_PATH", "")
+        if existing:
+            lib_paths.append(existing)
+        return str(local_psql), {"LD_LIBRARY_PATH": ":".join(lib_paths)}
+
+    path_psql = shutil.which("psql")
+    if path_psql:
+        return path_psql, {}
+
+    raise RuntimeError(
+        f"psql binary not found for PostgreSQL {pg_ver} (checked /usr/lib/postgresql/{pg_ver}/bin, {BENCH_PG_DIR}, and PATH)"
+    )
+
+
+def has_transaction_terminator(sql_text: str) -> bool:
+    """Detect COMMIT/END/ROLLBACK outside SQL comments and string literals."""
+    stripped = _SQL_STRIP_RE.sub(" ", sql_text)
+    return bool(_TXN_END_RE.search(stripped))
 
 
 def extract_json_object(raw: str) -> dict[str, Any] | None:
@@ -88,7 +133,6 @@ def get_tool_versions() -> dict[str, str]:
     for name in ("safe-migrate", "squawk", "eugene", "pgfence", "migrationpilot"):
         rc, out, err, _ = run_cmd([str(TOOLS_BIN / name), "--version"], timeout=10)
         line = (out or err).strip().splitlines()[0] if (out or err).strip() else "unknown"
-        # Normalize to bare version token where possible
         tokens = line.split()
         versions[name] = tokens[-1] if len(tokens) >= 2 and tokens[0].lower() == name.lower() else line
     return versions
@@ -96,43 +140,48 @@ def get_tool_versions() -> dict[str, str]:
 
 def get_pg_server_version(pg_ver: int) -> str:
     port = PG_PORTS[pg_ver]
-    rc, out, _, _ = run_cmd(
-        ["psql", "-h", "127.0.0.1", "-p", str(port), "-U", "postgres", "-d", "bench", "-tAc", "SHOW server_version;"],
+    psql_bin, psql_env = resolve_psql_env(pg_ver)
+    rc, out, err, _ = run_cmd(
+        [psql_bin, "-h", "127.0.0.1", "-p", str(port), "-U", "postgres", "-d", "bench", "-tAc", "SHOW server_version;"],
+        env=psql_env,
         timeout=10,
     )
-    if rc == 0 and out.strip():
-        return out.strip().split()[0]
-    return f"{pg_ver}.0"
+    if rc != 0 or not out.strip():
+        raise RuntimeError(f"Failed to query PG {pg_ver} server_version on port {port}: {err}")
+    return out.strip().split()[0]
 
 
-def sync_safe_migrate_cache(pg_ver: int) -> pathlib.Path:
+def sync_safe_migrate_cache(pg_ver: int) -> tuple[pathlib.Path, float]:
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
     cache_path = CACHE_DIR / f"pg{pg_ver}.cache"
     url = f"postgres://postgres@127.0.0.1:{PG_PORTS[pg_ver]}/bench"
-    rc, out, err, _ = run_cmd(
+    rc, out, err, sync_ms = run_cmd(
         [str(TOOLS_BIN / "safe-migrate"), "sync", "--out", str(cache_path), "--no-color"],
         env={"DATABASE_URL": url},
         timeout=30,
     )
     if rc != 0:
         raise RuntimeError(f"safe-migrate sync failed for PG {pg_ver}: {out}\n{err}")
-    return cache_path
+    return cache_path, round(sync_ms, 1)
 
 
-def eval_safe_migrate_cached(sql_path: pathlib.Path, pg_ver: int, cache_path: pathlib.Path) -> tuple[bool | None, float]:
+def eval_safe_migrate_cached(
+    sql_path: pathlib.Path, pg_ver: int, cache_path: pathlib.Path
+) -> tuple[bool | None, bool | None, float]:
     rc, out, _, ms = run_cmd(
         [str(TOOLS_BIN / "safe-migrate"), "lint", "-f", str(sql_path), "--cache", str(cache_path), "--json", "--no-color"],
         timeout=15,
     )
     data = extract_json_object(out)
     if data is None:
-        return None, ms
+        return None, None, ms
     summary = data.get("summary", {})
-    flagged = (summary.get("tier1", 0) + summary.get("tier2", 0)) > 0
-    return flagged, ms
+    blocking = data.get("verdict") == "HALT" or summary.get("tier1", 0) > 0
+    any_finding = summary.get("total", 0) > 0
+    return blocking, any_finding, ms
 
 
-def eval_safe_migrate_static(sql_path: pathlib.Path, pg_ver: int) -> tuple[bool | None, float]:
+def eval_safe_migrate_static(sql_path: pathlib.Path, pg_ver: int) -> tuple[bool | None, bool | None, float]:
     rc, out, _, ms = run_cmd(
         [
             str(TOOLS_BIN / "safe-migrate"),
@@ -149,57 +198,62 @@ def eval_safe_migrate_static(sql_path: pathlib.Path, pg_ver: int) -> tuple[bool 
     )
     data = extract_json_object(out)
     if data is None:
-        return None, ms
+        return None, None, ms
     summary = data.get("summary", {})
-    flagged = (summary.get("tier1", 0) + summary.get("tier2", 0)) > 0
-    return flagged, ms
+    blocking = data.get("verdict") == "HALT" or summary.get("tier1", 0) > 0
+    any_finding = summary.get("total", 0) > 0
+    return blocking, any_finding, ms
 
 
-def eval_squawk(sql_path: pathlib.Path, pg_ver: int) -> tuple[bool | None, float]:
+def eval_squawk(sql_path: pathlib.Path, pg_ver: int) -> tuple[bool | None, bool | None, float]:
     rc, out, _, ms = run_cmd(
         [str(TOOLS_BIN / "squawk"), "check", "--reporter", "json", "--pg-version", f"{pg_ver}.0", str(sql_path)],
         timeout=15,
     )
     arr = extract_json_array(out)
     if arr is None:
-        return None, ms
-    return len(arr) > 0, ms
+        return None, None, ms
+    flagged = len(arr) > 0
+    return flagged, flagged, ms
 
 
-def eval_eugene_lint(sql_path: pathlib.Path, pg_ver: int) -> tuple[bool | None, float]:
+def eval_eugene_lint(sql_path: pathlib.Path, pg_ver: int) -> tuple[bool | None, bool | None, float]:
     rc, out, _, ms = run_cmd(
         [str(TOOLS_BIN / "eugene"), "lint", "-f", "json", str(sql_path)],
         timeout=15,
     )
     data = extract_json_object(out)
     if data is None:
-        return None, ms
-    return not bool(data.get("passed_all_checks", True)), ms
+        return None, None, ms
+    flagged = not bool(data.get("passed_all_checks", True))
+    return flagged, flagged, ms
 
 
 def reset_eugene_db(pg_ver: int) -> None:
     port = PG_PORTS[pg_ver]
-    run_cmd(
-        [
-            "psql", "-h", "127.0.0.1", "-p", str(port), "-U", "postgres", "-d", "postgres",
-            "-c", "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'bench_eugene' AND pid <> pg_backend_pid();",
-        ],
-        timeout=10,
-    )
-    run_cmd(
-        ["psql", "-h", "127.0.0.1", "-p", str(port), "-U", "postgres", "-d", "postgres", "-c", "DROP DATABASE IF EXISTS bench_eugene;"],
-        timeout=15,
-    )
-    run_cmd(
-        ["psql", "-h", "127.0.0.1", "-p", str(port), "-U", "postgres", "-d", "postgres", "-c", "CREATE DATABASE bench_eugene TEMPLATE bench;"],
-        timeout=30,
-    )
+    psql_bin, psql_env = resolve_psql_env(pg_ver)
+    steps = [
+        (
+            "terminate connections",
+            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'bench_eugene' AND pid <> pg_backend_pid();",
+            10,
+        ),
+        ("drop bench_eugene", "DROP DATABASE IF EXISTS bench_eugene;", 15),
+        ("create bench_eugene", "CREATE DATABASE bench_eugene TEMPLATE bench;", 30),
+    ]
+    for label, sql, timeout in steps:
+        rc, out, err, _ = run_cmd(
+            [psql_bin, "-h", "127.0.0.1", "-p", str(port), "-U", "postgres", "-d", "postgres", "-v", "ON_ERROR_STOP=1", "-c", sql],
+            env=psql_env,
+            timeout=timeout,
+        )
+        if rc != 0:
+            raise RuntimeError(f"reset_eugene_db({pg_ver}) failed at '{label}' (rc={rc}): {out}\n{err}")
 
 
-def eval_eugene_trace(sql_path: pathlib.Path, pg_ver: int) -> tuple[bool | None, float]:
+def eval_eugene_trace(sql_path: pathlib.Path, pg_ver: int) -> tuple[bool | None, bool | None, float]:
     port = PG_PORTS[pg_ver]
-    sql_text = sql_path.read_text(encoding="utf-8").upper()
-    has_commit = "COMMIT" in sql_text
+    needs_reset = has_transaction_terminator(sql_path.read_text(encoding="utf-8"))
     rc, out, _, ms = run_cmd(
         [
             str(TOOLS_BIN / "eugene"),
@@ -220,15 +274,16 @@ def eval_eugene_trace(sql_path: pathlib.Path, pg_ver: int) -> tuple[bool | None,
         env={"PGPASS": "postgres"},
         timeout=15,
     )
-    if has_commit:
+    if needs_reset:
         reset_eugene_db(pg_ver)
     data = extract_json_object(out)
     if data is None:
-        return None, ms
-    return (not bool(data.get("passed_all_checks", True))), ms
+        return None, None, ms
+    flagged = not bool(data.get("passed_all_checks", True))
+    return flagged, flagged, ms
 
 
-def eval_pgfence(sql_path: pathlib.Path, pg_ver: int) -> tuple[bool | None, float]:
+def eval_pgfence(sql_path: pathlib.Path, pg_ver: int) -> tuple[bool | None, bool | None, float]:
     url = f"postgres://postgres@127.0.0.1:{PG_PORTS[pg_ver]}/bench"
     rc, out, _, ms = run_cmd(
         [
@@ -249,19 +304,21 @@ def eval_pgfence(sql_path: pathlib.Path, pg_ver: int) -> tuple[bool | None, floa
     )
     data = extract_json_object(out)
     if data is None or not data.get("results"):
-        return None, ms
+        return None, None, ms
     res = data["results"][0]
     checks = res.get("checks", [])
     policies = res.get("policyViolations", [])
-    has_risk_check = any(
-        c.get("risk") in ("MEDIUM", "HIGH", "CRITICAL") or c.get("adjustedRisk") in ("HIGH", "CRITICAL")
-        for c in checks
+    # Blocking matches pgfence --ci default (--max-risk high) or policy error.
+    blocking = (
+        res.get("maxRisk") in ("HIGH", "CRITICAL")
+        or any(c.get("risk") in ("HIGH", "CRITICAL") or c.get("adjustedRisk") in ("HIGH", "CRITICAL") for c in checks)
+        or any(p.get("severity") == "error" for p in policies)
     )
-    has_policy_err = any(p.get("severity") == "error" for p in policies)
-    return (has_risk_check or has_policy_err), ms
+    any_finding = len(checks) > 0 or len(policies) > 0
+    return blocking, any_finding, ms
 
 
-def eval_migrationpilot(sql_path: pathlib.Path, pg_ver: int) -> tuple[bool | None, float]:
+def eval_migrationpilot(sql_path: pathlib.Path, pg_ver: int) -> tuple[bool | None, bool | None, float]:
     url = f"postgres://postgres@127.0.0.1:{PG_PORTS[pg_ver]}/bench"
     rc, out, _, ms = run_cmd(
         [
@@ -281,14 +338,14 @@ def eval_migrationpilot(sql_path: pathlib.Path, pg_ver: int) -> tuple[bool | Non
     )
     data = extract_json_object(out)
     if data is None:
-        return None, ms
+        return None, None, ms
     summary = data.get("summary", {})
-    # MigrationPilot's default CI gate (--fail-on critical) blocks on critical violations
-    flagged = summary.get("criticalCount", 0) > 0
-    return flagged, ms
+    blocking = summary.get("criticalCount", 0) > 0
+    any_finding = summary.get("totalViolations", 0) > 0
+    return blocking, any_finding, ms
 
 
-def compute_metrics(records: list[dict[str, Any]]) -> dict[str, Any]:
+def compute_metrics(records: list[dict[str, Any]], flag_key: str, total_unsafe: int) -> dict[str, Any]:
     tp = fp = fn = tn = errors = 0
     total_ms = 0.0
     by_cat: dict[str, dict[str, int]] = {}
@@ -298,7 +355,7 @@ def compute_metrics(records: list[dict[str, Any]]) -> dict[str, Any]:
         if cat not in by_cat:
             by_cat[cat] = {"tp": 0, "fp": 0, "fn": 0, "tn": 0, "errors": 0}
         total_ms += rec["elapsed_ms"]
-        flagged = rec["flagged"]
+        flagged = rec[flag_key]
         expected = rec["expected"]
         if flagged is None:
             errors += 1
@@ -320,6 +377,7 @@ def compute_metrics(records: list[dict[str, Any]]) -> dict[str, Any]:
 
     precision = round((tp / (tp + fp)) * 100.0, 1) if (tp + fp) > 0 else 0.0
     recall = round((tp / (tp + fn)) * 100.0, 1) if (tp + fn) > 0 else 0.0
+    corpus_recall = round((tp / total_unsafe) * 100.0, 1) if total_unsafe > 0 else 0.0
     f1 = round((2 * precision * recall) / (precision + recall), 1) if (precision + recall) > 0 else 0.0
     evaluated = tp + fp + fn + tn
     return {
@@ -331,6 +389,7 @@ def compute_metrics(records: list[dict[str, Any]]) -> dict[str, Any]:
         "true_negatives": tn,
         "precision_pct": precision,
         "recall_pct": recall,
+        "corpus_recall_pct": corpus_recall,
         "f1_pct": f1,
         "avg_ms": round(total_ms / max(len(records), 1), 1),
         "by_category": by_cat,
@@ -339,35 +398,95 @@ def compute_metrics(records: list[dict[str, Any]]) -> dict[str, Any]:
 
 def run_for_pg_version(pg_ver: int, manifest: list[dict[str, Any]], versions: dict[str, str]) -> dict[str, Any]:
     server_ver = get_pg_server_version(pg_ver)
-    cache_path = sync_safe_migrate_cache(pg_ver)
+    cache_path, sync_ms = sync_safe_migrate_cache(pg_ver)
     reset_eugene_db(pg_ver)
     applicable = [c for c in manifest if c["min_pg"] <= pg_ver]
     unsafe_total = sum(1 for c in applicable if c["expected"] == "unsafe")
     safe_total = sum(1 for c in applicable if c["expected"] == "safe")
-    print(f"\n=== PostgreSQL {pg_ver} ({server_ver}): {len(applicable)} cases ({unsafe_total} unsafe, {safe_total} safe) ===", flush=True)
+    print(
+        f"\n=== PostgreSQL {pg_ver} ({server_ver}): {len(applicable)} cases ({unsafe_total} unsafe, {safe_total} safe, sync={sync_ms}ms) ===",
+        flush=True,
+    )
 
     tool_specs = [
-        ("safe-migrate (cached)", versions["safe-migrate"], "Schema-cached static", "Tier 1 or Tier 2 verdict (offline cache synced from live PG)", lambda p: eval_safe_migrate_cached(p, pg_ver, cache_path), 8),
-        ("safe-migrate (static)", versions["safe-migrate"], "Static no-DB", "Tier 1 or Tier 2 verdict (--no-cache --assume-pg-version)", lambda p: eval_safe_migrate_static(p, pg_ver), 8),
-        ("Squawk", versions["squawk"], "Static no-DB", "Any default warning/error diagnostic", lambda p: eval_squawk(p, pg_ver), 8),
-        ("Eugene (lint)", versions["eugene"], "Static no-DB", "passed_all_checks == false", lambda p: eval_eugene_lint(p, pg_ver), 8),
-        ("Eugene (trace)", versions["eugene"], "Live execution", "passed_all_checks == false (isolated DB clone, rolled back)", lambda p: eval_eugene_trace(p, pg_ver), 1),
-        ("pgfence", versions["pgfence"], "DB-size-aware static", "MEDIUM/HIGH/CRITICAL check or policy error (--db-url)", lambda p: eval_pgfence(p, pg_ver), 6),
-        ("MigrationPilot", versions["migrationpilot"], "DB-aware static", "criticalCount > 0 (default --fail-on critical with --database-url)", lambda p: eval_migrationpilot(p, pg_ver), 6),
+        (
+            "safe-migrate (cached)",
+            versions["safe-migrate"],
+            "Schema-cached static",
+            "verdict == HALT (Tier 1 blocking; default CI exit 2)",
+            "summary.total > 0 (Tier 1, Tier 2, or Tier 3)",
+            lambda p: eval_safe_migrate_cached(p, pg_ver, cache_path),
+            8,
+        ),
+        (
+            "safe-migrate (static)",
+            versions["safe-migrate"],
+            "Static no-DB",
+            "verdict == HALT (Tier 1 blocking; --no-cache --assume-pg-version)",
+            "summary.total > 0 (Tier 1, Tier 2, or Tier 3)",
+            lambda p: eval_safe_migrate_static(p, pg_ver),
+            8,
+        ),
+        (
+            "Squawk",
+            versions["squawk"],
+            "Static no-DB",
+            "Any default diagnostic (Squawk exits non-zero on any warning/error)",
+            "Any default diagnostic",
+            lambda p: eval_squawk(p, pg_ver),
+            8,
+        ),
+        (
+            "Eugene (lint)",
+            versions["eugene"],
+            "Static no-DB",
+            "passed_all_checks == false",
+            "passed_all_checks == false",
+            lambda p: eval_eugene_lint(p, pg_ver),
+            8,
+        ),
+        (
+            "Eugene (trace)",
+            versions["eugene"],
+            "Live execution",
+            "passed_all_checks == false (isolated DB clone, rolled back)",
+            "passed_all_checks == false (isolated DB clone, rolled back)",
+            lambda p: eval_eugene_trace(p, pg_ver),
+            1,
+        ),
+        (
+            "pgfence",
+            versions["pgfence"],
+            "DB-size-aware static",
+            "HIGH/CRITICAL risk or policy error (matches --ci --max-risk high)",
+            "Any lock check or policy warning/error (--db-url)",
+            lambda p: eval_pgfence(p, pg_ver),
+            6,
+        ),
+        (
+            "MigrationPilot",
+            versions["migrationpilot"],
+            "DB-aware static",
+            "criticalCount > 0 (default --fail-on critical with --database-url)",
+            "totalViolations > 0 (criticalCount + warningCount; --fail-on warning)",
+            lambda p: eval_migrationpilot(p, pg_ver),
+            6,
+        ),
     ]
 
     tool_rows = []
-    for tool_name, tool_ver, g_class, rule_desc, fn, workers in tool_specs:
+    for tool_name, tool_ver, g_class, blocking_rule, any_rule, fn, workers in tool_specs:
         t0 = time.perf_counter()
 
         def _run_one(case: dict[str, Any]) -> dict[str, Any]:
             sql_path = BENCH_ROOT / case["file"]
-            flagged, elapsed_ms = fn(sql_path)
+            blocking, any_finding, elapsed_ms = fn(sql_path)
             return {
                 "id": case["id"],
                 "category": case["category"],
                 "expected": case["expected"],
-                "flagged": flagged,
+                "blocking": blocking,
+                "any_finding": any_finding,
                 "elapsed_ms": elapsed_ms,
             }
 
@@ -377,26 +496,30 @@ def run_for_pg_version(pg_ver: int, manifest: list[dict[str, Any]], versions: di
             with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as ex:
                 records = list(ex.map(_run_one, applicable))
 
-        metrics = compute_metrics(records)
+        blocking_metrics = compute_metrics(records, "blocking", unsafe_total)
+        any_metrics = compute_metrics(records, "any_finding", unsafe_total)
         wall_s = round(time.perf_counter() - t0, 1)
         print(
-            f"  {tool_name:22s} | TP={metrics['true_positives']:3d} FP={metrics['false_positives']:2d} "
-            f"FN={metrics['false_negatives']:3d} TN={metrics['true_negatives']:2d} ERR={metrics['errors']:2d} | "
-            f"P={metrics['precision_pct']:5.1f}% R={metrics['recall_pct']:5.1f}% F1={metrics['f1_pct']:5.1f}% | {wall_s}s",
+            f"  {tool_name:22s} | BLOCK P={blocking_metrics['precision_pct']:5.1f}% R={blocking_metrics['recall_pct']:5.1f}% "
+            f"F1={blocking_metrics['f1_pct']:5.1f}% | ANY P={any_metrics['precision_pct']:5.1f}% "
+            f"R={any_metrics['recall_pct']:5.1f}% F1={any_metrics['f1_pct']:5.1f}% | ERR={blocking_metrics['errors']:2d} | {wall_s}s",
             flush=True,
         )
         tool_rows.append({
             "tool": tool_name,
             "version": tool_ver,
             "guarantee_class": g_class,
-            "scoring_rule": rule_desc,
+            "scoring_rule": blocking_rule,
+            "any_finding_scoring_rule": any_rule,
             "wall_seconds": wall_s,
-            **metrics,
+            **blocking_metrics,
+            "any_finding": any_metrics,
         })
 
     return {
         "pg_major": pg_ver,
         "pg_version": server_ver,
+        "sync_ms": sync_ms,
         "total_cases": len(applicable),
         "unsafe_cases": unsafe_total,
         "safe_cases": safe_total,
