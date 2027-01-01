@@ -278,7 +278,27 @@ const grantFullStatsSql = `GRANT pg_read_all_data TO safe_migrate_ro; -- or per-
 
           <div class="wb-slider-wrap">
             <div class="wb-slider-head">
-              <label for="wb-row-slider" class="wb-slider-label">Table size</label>
+              <div class="wb-slider-label-group">
+                <label for="wb-row-slider" class="wb-slider-label">Table size</label>
+                <button
+                  type="button"
+                  id="wb-sound-toggle"
+                  class="wb-sound-btn"
+                  aria-pressed="true"
+                  aria-label="Slider click sound"
+                  title="Toggle slider click sound"
+                >
+                  <svg class="wb-sound-on" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+                    <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
+                  </svg>
+                  <svg class="wb-sound-off" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+                    <line x1="22" y1="9" x2="16" y2="15" />
+                    <line x1="16" y1="9" x2="22" y2="15" />
+                  </svg>
+                </button>
+              </div>
               <span id="wb-slider-value" class="mono wb-slider-value">10M rows</span>
             </div>
             <input
@@ -724,12 +744,58 @@ const grantFullStatsSql = `GRANT pg_read_all_data TO safe_migrate_ro; -- or per-
     gap: 8px;
   }
 
+  .wb-slider-label-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+
   .wb-slider-label {
     font-size: 0.74rem;
     font-weight: 600;
     letter-spacing: 0.08em;
     text-transform: uppercase;
     color: var(--text-muted);
+  }
+
+  .wb-sound-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    border-radius: var(--radius-sm);
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--text-muted);
+    cursor: pointer;
+    transition: color 120ms ease, background-color 120ms ease, border-color 120ms ease;
+  }
+
+  .wb-sound-btn:hover {
+    color: var(--text-primary);
+    background: var(--surface-hover);
+    border-color: var(--border-subtle);
+  }
+
+  .wb-sound-btn .wb-sound-off {
+    display: none;
+  }
+
+  .wb-sound-btn[aria-pressed='false'] .wb-sound-on {
+    display: none;
+  }
+
+  .wb-sound-btn[aria-pressed='false'] .wb-sound-off {
+    display: block;
+  }
+
+  @media (pointer: coarse) {
+    .wb-sound-btn {
+      width: 36px;
+      height: 36px;
+    }
   }
 
   .wb-slider-value {

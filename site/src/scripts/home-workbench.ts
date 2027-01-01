@@ -154,6 +154,7 @@ function initHeroWorkbench() {
   const stopBtns = document.querySelectorAll<HTMLButtonElement>('[data-wb-stop]');
   const rowSlider = document.getElementById('wb-row-slider') as HTMLInputElement | null;
   const sliderValueEl = document.getElementById('wb-slider-value') as HTMLElement | null;
+  const soundToggleBtn = document.getElementById('wb-sound-toggle') as HTMLButtonElement | null;
   const sqlCodeEl = document.getElementById('wb-sql-code') as HTMLElement | null;
   const filenameEl = document.getElementById('wb-filename') as HTMLElement | null;
   const captionEl = document.getElementById('wb-caption') as HTMLElement | null;
@@ -305,19 +306,120 @@ function initHeroWorkbench() {
     render();
   });
 
+  const SOUND_KEY = 'safe-migrate-wb-sound';
+  const prefersReducedMotion =
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  let soundEnabled = !prefersReducedMotion;
+  try {
+    const savedSound = localStorage.getItem(SOUND_KEY);
+    if (savedSound === 'off') soundEnabled = false;
+    else if (savedSound === 'on') soundEnabled = true;
+  } catch {
+    // Ignore storage access errors in private browsing.
+  }
+
+  let audioCtx: AudioContext | null = null;
+
+  function syncSoundButton() {
+    if (!soundToggleBtn) return;
+    soundToggleBtn.setAttribute('aria-pressed', soundEnabled ? 'true' : 'false');
+    soundToggleBtn.setAttribute(
+      'aria-label',
+      soundEnabled ? 'Mute slider click sound' : 'Unmute slider click sound'
+    );
+  }
+  syncSoundButton();
+
+  function playDetentFeedback(stopIndex: number) {
+    if (!prefersReducedMotion && typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+      try {
+        navigator.vibrate(10);
+      } catch {
+        // Ignore vibrate restrictions.
+      }
+    }
+
+    if (!soundEnabled || typeof window === 'undefined') return;
+    const AudioCtor =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtor) return;
+
+    try {
+      if (!audioCtx) {
+        audioCtx = new AudioCtor();
+      }
+      if (audioCtx.state === 'suspended') {
+        audioCtx.resume().catch(() => {});
+      }
+
+      const now = audioCtx.currentTime;
+      const maxIdx = Math.max(1, data.stops.length - 1);
+      const ratio = Math.min(1, Math.max(0, stopIndex / maxIdx));
+      const startFreq = 620 - ratio * 260;
+      const endFreq = 240 - ratio * 110;
+
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(startFreq, now);
+      osc.frequency.exponentialRampToValueAtTime(endFreq, now + 0.016);
+
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.linearRampToValueAtTime(0.045, now + 0.002);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.018);
+
+      osc.connect(gain);
+      gain.connect(audioCtx.destination);
+      osc.start(now);
+      osc.stop(now + 0.02);
+    } catch {
+      // Ignore Web Audio failures on restricted environments.
+    }
+  }
+
+  soundToggleBtn?.addEventListener('click', () => {
+    soundEnabled = !soundEnabled;
+    syncSoundButton();
+    try {
+      localStorage.setItem(SOUND_KEY, soundEnabled ? 'on' : 'off');
+    } catch {
+      // Ignore storage access errors.
+    }
+    if (soundEnabled) {
+      const idx = Math.max(0, data.stops.findIndex((s) => s.id === activeStopId));
+      playDetentFeedback(idx);
+    }
+  });
+
+  window.addEventListener('pagehide', (event) => {
+    if (event.persisted || !audioCtx) return;
+    audioCtx.close().catch(() => {});
+    audioCtx = null;
+  });
+
   rowSlider?.addEventListener('input', () => {
     const idx = Number(rowSlider.value);
     const stop = data.stops[idx];
-    if (stop) {
+    if (stop && stop.id !== activeStopId) {
       activeStopId = stop.id;
+      playDetentFeedback(idx);
       render();
     }
   });
 
   stopBtns.forEach((btn) => {
     btn.addEventListener('click', () => {
-      activeStopId = btn.getAttribute('data-wb-stop') || activeStopId;
-      render();
+      const nextId = btn.getAttribute('data-wb-stop') || activeStopId;
+      if (nextId !== activeStopId) {
+        activeStopId = nextId;
+        const idx = Math.max(0, data.stops.findIndex((s) => s.id === activeStopId));
+        playDetentFeedback(idx);
+        render();
+      }
     });
   });
 
