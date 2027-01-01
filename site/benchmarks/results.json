@@ -1,0 +1,2487 @@
+{
+  "generated_at": "2027-01-01T12:47:40Z",
+  "corpus_total_cases": 300,
+  "pg_version": "18.7",
+  "total_cases": 296,
+  "tool_versions": {
+    "safe-migrate": "0.18.0",
+    "squawk": "2.77.0",
+    "eugene": "0.8.5",
+    "pgfence": "0.10.0",
+    "migrationpilot": "1.6.4"
+  },
+  "tools": [
+    {
+      "tool": "safe-migrate (cached)",
+      "version": "0.18.0",
+      "guarantee_class": "Schema-cached static",
+      "scoring_rule": "Tier 1 or Tier 2 verdict (offline cache synced from live PG)",
+      "wall_seconds": 1.1,
+      "evaluated": 296,
+      "errors": 0,
+      "true_positives": 200,
+      "false_positives": 23,
+      "false_negatives": 2,
+      "true_negatives": 71,
+      "precision_pct": 89.7,
+      "recall_pct": 99.0,
+      "f1_pct": 94.1,
+      "avg_ms": 28.0,
+      "by_category": {
+        "locks_and_indexes": {
+          "tp": 34,
+          "fp": 0,
+          "fn": 0,
+          "tn": 0,
+          "errors": 0
+        },
+        "table_rewrites": {
+          "tp": 32,
+          "fp": 0,
+          "fn": 0,
+          "tn": 0,
+          "errors": 0
+        },
+        "constraints_and_keys": {
+          "tp": 28,
+          "fp": 0,
+          "fn": 0,
+          "tn": 0,
+          "errors": 0
+        },
+        "destructive_ddl": {
+          "tp": 24,
+          "fp": 0,
+          "fn": 0,
+          "tn": 0,
+          "errors": 0
+        },
+        "transactional_hazards": {
+          "tp": 22,
+          "fp": 0,
+          "fn": 0,
+          "tn": 0,
+          "errors": 0
+        },
+        "dml_and_backfills": {
+          "tp": 20,
+          "fp": 0,
+          "fn": 0,
+          "tn": 0,
+          "errors": 0
+        },
+        "replication_and_partitioning": {
+          "tp": 18,
+          "fp": 0,
+          "fn": 2,
+          "tn": 0,
+          "errors": 0
+        },
+        "views_routines_security": {
+          "tp": 20,
+          "fp": 0,
+          "fn": 0,
+          "tn": 0,
+          "errors": 0
+        },
+        "pg_version_specific": {
+          "tp": 2,
+          "fp": 0,
+          "fn": 0,
+          "tn": 4,
+          "errors": 0
+        },
+        "safe_controls": {
+          "tp": 0,
+          "fp": 23,
+          "fn": 0,
+          "tn": 67,
+          "errors": 0
+        }
+      }
+    },
+    {
+      "tool": "safe-migrate (static)",
+      "version": "0.18.0",
+      "guarantee_class": "Static no-DB",
+      "scoring_rule": "Tier 1 or Tier 2 verdict (--no-cache --assume-pg-version)",
+      "wall_seconds": 0.5,
+      "evaluated": 296,
+      "errors": 0,
+      "true_positives": 194,
+      "false_positives": 13,
+      "false_negatives": 8,
+      "true_negatives": 81,
+      "precision_pct": 93.7,
+      "recall_pct": 96.0,
+      "f1_pct": 94.8,
+      "avg_ms": 12.9,
+      "by_category": {
+        "locks_and_indexes": {
+          "tp": 34,
+          "fp": 0,
+          "fn": 0,
+          "tn": 0,
+          "errors": 0
+        },
+        "table_rewrites": {
+          "tp": 32,
+          "fp": 0,
+          "fn": 0,
+          "tn": 0,
+          "errors": 0
+        },
+        "constraints_and_keys": {
+          "tp": 28,
+          "fp": 0,
+          "fn": 0,
+          "tn": 0,
+          "errors": 0
+        },
+        "destructive_ddl": {
+          "tp": 24,
+          "fp": 0,
+          "fn": 0,
+          "tn": 0,
+          "errors": 0
+        },
+        "transactional_hazards": {
+          "tp": 22,
+          "fp": 0,
+          "fn": 0,
+          "tn": 0,
+          "errors": 0
+        },
+        "dml_and_backfills": {
+          "tp": 14,
+          "fp": 0,
+          "fn": 6,
+          "tn": 0,
+          "errors": 0
+        },
+        "replication_and_partitioning": {
+          "tp": 18,
+          "fp": 0,
+          "fn": 2,
+          "tn": 0,
+          "errors": 0
+        },
+        "views_routines_security": {
+          "tp": 20,
+          "fp": 0,
+          "fn": 0,
+          "tn": 0,
+          "errors": 0
+        },
+        "pg_version_specific": {
+          "tp": 2,
+          "fp": 0,
+          "fn": 0,
+          "tn": 4,
+          "errors": 0
+        },
+        "safe_controls": {
+          "tp": 0,
+          "fp": 13,
+          "fn": 0,
+          "tn": 77,
+          "errors": 0
+        }
+      }
+    },
+    {
+      "tool": "Squawk",
+      "version": "2.77.0",
+      "guarantee_class": "Static no-DB",
+      "scoring_rule": "Any default warning/error diagnostic",
+      "wall_seconds": 0.3,
+      "evaluated": 296,
+      "errors": 0,
+      "true_positives": 178,
+      "false_positives": 47,
+      "false_negatives": 24,
+      "true_negatives": 47,
+      "precision_pct": 79.1,
+      "recall_pct": 88.1,
+      "f1_pct": 83.4,
+      "avg_ms": 8.7,
+      "by_category": {
+        "locks_and_indexes": {
+          "tp": 34,
+          "fp": 0,
+          "fn": 0,
+          "tn": 0,
+          "errors": 0
+        },
+        "table_rewrites": {
+          "tp": 32,
+          "fp": 0,
+          "fn": 0,
+          "tn": 0,
+          "errors": 0
+        },
+        "constraints_and_keys": {
+          "tp": 28,
+          "fp": 0,
+          "fn": 0,
+          "tn": 0,
+          "errors": 0
+        },
+        "destructive_ddl": {
+          "tp": 24,
+          "fp": 0,
+          "fn": 0,
+          "tn": 0,
+          "errors": 0
+        },
+        "transactional_hazards": {
+          "tp": 22,
+          "fp": 0,
+          "fn": 0,
+          "tn": 0,
+          "errors": 0
+        },
+        "dml_and_backfills": {
+          "tp": 0,
+          "fp": 0,
+          "fn": 20,
+          "tn": 0,
+          "errors": 0
+        },
+        "replication_and_partitioning": {
+          "tp": 20,
+          "fp": 0,
+          "fn": 0,
+          "tn": 0,
+          "errors": 0
+        },
+        "views_routines_security": {
+          "tp": 16,
+          "fp": 0,
+          "fn": 4,
+          "tn": 0,
+          "errors": 0
+        },
+        "pg_version_specific": {
+          "tp": 2,
+          "fp": 4,
+          "fn": 0,
+          "tn": 0,
+          "errors": 0
+        },
+        "safe_controls": {
+          "tp": 0,
+          "fp": 43,
+          "fn": 0,
+          "tn": 47,
+          "errors": 0
+        }
+      }
+    },
+    {
+      "tool": "Eugene (lint)",
+      "version": "0.8.5",
+      "guarantee_class": "Static no-DB",
+      "scoring_rule": "passed_all_checks == false",
+      "wall_seconds": 0.3,
+      "evaluated": 296,
+      "errors": 0,
+      "true_positives": 108,
+      "false_positives": 5,
+      "false_negatives": 94,
+      "true_negatives": 89,
+      "precision_pct": 95.6,
+      "recall_pct": 53.5,
+      "f1_pct": 68.6,
+      "avg_ms": 7.6,
+      "by_category": {
+        "locks_and_indexes": {
+          "tp": 14,
+          "fp": 0,
+          "fn": 20,
+          "tn": 0,
+          "errors": 0
+        },
+        "table_rewrites": {
+          "tp": 30,
+          "fp": 0,
+          "fn": 2,
+          "tn": 0,
+          "errors": 0
+        },
+        "constraints_and_keys": {
+          "tp": 28,
+          "fp": 0,
+          "fn": 0,
+          "tn": 0,
+          "errors": 0
+        },
+        "destructive_ddl": {
+          "tp": 6,
+          "fp": 0,
+          "fn": 18,
+          "tn": 0,
+          "errors": 0
+        },
+        "transactional_hazards": {
+          "tp": 14,
+          "fp": 0,
+          "fn": 8,
+          "tn": 0,
+          "errors": 0
+        },
+        "dml_and_backfills": {
+          "tp": 0,
+          "fp": 0,
+          "fn": 20,
+          "tn": 0,
+          "errors": 0
+        },
+        "replication_and_partitioning": {
+          "tp": 7,
+          "fp": 0,
+          "fn": 13,
+          "tn": 0,
+          "errors": 0
+        },
+        "views_routines_security": {
+          "tp": 7,
+          "fp": 0,
+          "fn": 13,
+          "tn": 0,
+          "errors": 0
+        },
+        "pg_version_specific": {
+          "tp": 2,
+          "fp": 2,
+          "fn": 0,
+          "tn": 2,
+          "errors": 0
+        },
+        "safe_controls": {
+          "tp": 0,
+          "fp": 3,
+          "fn": 0,
+          "tn": 87,
+          "errors": 0
+        }
+      }
+    },
+    {
+      "tool": "Eugene (trace)",
+      "version": "0.8.5",
+      "guarantee_class": "Live execution",
+      "scoring_rule": "passed_all_checks == false (isolated DB clone, rolled back)",
+      "wall_seconds": 43.3,
+      "evaluated": 234,
+      "errors": 62,
+      "true_positives": 114,
+      "false_positives": 6,
+      "false_negatives": 47,
+      "true_negatives": 67,
+      "precision_pct": 95.0,
+      "recall_pct": 70.8,
+      "f1_pct": 81.1,
+      "avg_ms": 95.0,
+      "by_category": {
+        "locks_and_indexes": {
+          "tp": 27,
+          "fp": 0,
+          "fn": 1,
+          "tn": 0,
+          "errors": 6
+        },
+        "table_rewrites": {
+          "tp": 23,
+          "fp": 0,
+          "fn": 0,
+          "tn": 0,
+          "errors": 9
+        },
+        "constraints_and_keys": {
+          "tp": 23,
+          "fp": 0,
+          "fn": 0,
+          "tn": 0,
+          "errors": 5
+        },
+        "destructive_ddl": {
+          "tp": 14,
+          "fp": 0,
+          "fn": 7,
+          "tn": 0,
+          "errors": 3
+        },
+        "transactional_hazards": {
+          "tp": 11,
+          "fp": 0,
+          "fn": 1,
+          "tn": 0,
+          "errors": 10
+        },
+        "dml_and_backfills": {
+          "tp": 0,
+          "fp": 0,
+          "fn": 15,
+          "tn": 0,
+          "errors": 5
+        },
+        "replication_and_partitioning": {
+          "tp": 6,
+          "fp": 0,
+          "fn": 11,
+          "tn": 0,
+          "errors": 3
+        },
+        "views_routines_security": {
+          "tp": 8,
+          "fp": 0,
+          "fn": 12,
+          "tn": 0,
+          "errors": 0
+        },
+        "pg_version_specific": {
+          "tp": 2,
+          "fp": 2,
+          "fn": 0,
+          "tn": 2,
+          "errors": 0
+        },
+        "safe_controls": {
+          "tp": 0,
+          "fp": 4,
+          "fn": 0,
+          "tn": 65,
+          "errors": 21
+        }
+      }
+    },
+    {
+      "tool": "pgfence",
+      "version": "0.10.0",
+      "guarantee_class": "DB-size-aware static",
+      "scoring_rule": "MEDIUM/HIGH/CRITICAL check or policy error (--db-url)",
+      "wall_seconds": 50.9,
+      "evaluated": 296,
+      "errors": 0,
+      "true_positives": 182,
+      "false_positives": 21,
+      "false_negatives": 20,
+      "true_negatives": 73,
+      "precision_pct": 89.7,
+      "recall_pct": 90.1,
+      "f1_pct": 89.9,
+      "avg_ms": 1024.9,
+      "by_category": {
+        "locks_and_indexes": {
+          "tp": 34,
+          "fp": 0,
+          "fn": 0,
+          "tn": 0,
+          "errors": 0
+        },
+        "table_rewrites": {
+          "tp": 32,
+          "fp": 0,
+          "fn": 0,
+          "tn": 0,
+          "errors": 0
+        },
+        "constraints_and_keys": {
+          "tp": 26,
+          "fp": 0,
+          "fn": 2,
+          "tn": 0,
+          "errors": 0
+        },
+        "destructive_ddl": {
+          "tp": 24,
+          "fp": 0,
+          "fn": 0,
+          "tn": 0,
+          "errors": 0
+        },
+        "transactional_hazards": {
+          "tp": 18,
+          "fp": 0,
+          "fn": 4,
+          "tn": 0,
+          "errors": 0
+        },
+        "dml_and_backfills": {
+          "tp": 6,
+          "fp": 0,
+          "fn": 14,
+          "tn": 0,
+          "errors": 0
+        },
+        "replication_and_partitioning": {
+          "tp": 20,
+          "fp": 0,
+          "fn": 0,
+          "tn": 0,
+          "errors": 0
+        },
+        "views_routines_security": {
+          "tp": 20,
+          "fp": 0,
+          "fn": 0,
+          "tn": 0,
+          "errors": 0
+        },
+        "pg_version_specific": {
+          "tp": 2,
+          "fp": 0,
+          "fn": 0,
+          "tn": 4,
+          "errors": 0
+        },
+        "safe_controls": {
+          "tp": 0,
+          "fp": 21,
+          "fn": 0,
+          "tn": 69,
+          "errors": 0
+        }
+      }
+    },
+    {
+      "tool": "MigrationPilot",
+      "version": "1.6.4",
+      "guarantee_class": "DB-aware static",
+      "scoring_rule": "criticalCount > 0 (default --fail-on critical with --database-url)",
+      "wall_seconds": 45.2,
+      "evaluated": 292,
+      "errors": 4,
+      "true_positives": 164,
+      "false_positives": 16,
+      "false_negatives": 38,
+      "true_negatives": 74,
+      "precision_pct": 91.1,
+      "recall_pct": 81.2,
+      "f1_pct": 85.9,
+      "avg_ms": 910.1,
+      "by_category": {
+        "locks_and_indexes": {
+          "tp": 33,
+          "fp": 0,
+          "fn": 1,
+          "tn": 0,
+          "errors": 0
+        },
+        "table_rewrites": {
+          "tp": 32,
+          "fp": 0,
+          "fn": 0,
+          "tn": 0,
+          "errors": 0
+        },
+        "constraints_and_keys": {
+          "tp": 26,
+          "fp": 0,
+          "fn": 2,
+          "tn": 0,
+          "errors": 0
+        },
+        "destructive_ddl": {
+          "tp": 24,
+          "fp": 0,
+          "fn": 0,
+          "tn": 0,
+          "errors": 0
+        },
+        "transactional_hazards": {
+          "tp": 16,
+          "fp": 0,
+          "fn": 6,
+          "tn": 0,
+          "errors": 0
+        },
+        "dml_and_backfills": {
+          "tp": 0,
+          "fp": 0,
+          "fn": 20,
+          "tn": 0,
+          "errors": 0
+        },
+        "replication_and_partitioning": {
+          "tp": 11,
+          "fp": 0,
+          "fn": 9,
+          "tn": 0,
+          "errors": 0
+        },
+        "views_routines_security": {
+          "tp": 20,
+          "fp": 0,
+          "fn": 0,
+          "tn": 0,
+          "errors": 0
+        },
+        "pg_version_specific": {
+          "tp": 2,
+          "fp": 0,
+          "fn": 0,
+          "tn": 0,
+          "errors": 4
+        },
+        "safe_controls": {
+          "tp": 0,
+          "fp": 16,
+          "fn": 0,
+          "tn": 74,
+          "errors": 0
+        }
+      }
+    }
+  ],
+  "by_pg_version": [
+    {
+      "pg_major": 15,
+      "pg_version": "15.20",
+      "total_cases": 290,
+      "unsafe_cases": 200,
+      "safe_cases": 90,
+      "tools": [
+        {
+          "tool": "safe-migrate (cached)",
+          "version": "0.18.0",
+          "guarantee_class": "Schema-cached static",
+          "scoring_rule": "Tier 1 or Tier 2 verdict (offline cache synced from live PG)",
+          "wall_seconds": 0.8,
+          "evaluated": 290,
+          "errors": 0,
+          "true_positives": 198,
+          "false_positives": 23,
+          "false_negatives": 2,
+          "true_negatives": 67,
+          "precision_pct": 89.6,
+          "recall_pct": 99.0,
+          "f1_pct": 94.1,
+          "avg_ms": 21.6,
+          "by_category": {
+            "locks_and_indexes": {
+              "tp": 34,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "errors": 0
+            },
+            "table_rewrites": {
+              "tp": 32,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "errors": 0
+            },
+            "constraints_and_keys": {
+              "tp": 28,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "errors": 0
+            },
+            "destructive_ddl": {
+              "tp": 24,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "errors": 0
+            },
+            "transactional_hazards": {
+              "tp": 22,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "errors": 0
+            },
+            "dml_and_backfills": {
+              "tp": 20,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "errors": 0
+            },
+            "replication_and_partitioning": {
+              "tp": 18,
+              "fp": 0,
+              "fn": 2,
+              "tn": 0,
+              "errors": 0
+            },
+            "views_routines_security": {
+              "tp": 20,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "errors": 0
+            },
+            "safe_controls": {
+              "tp": 0,
+              "fp": 23,
+              "fn": 0,
+              "tn": 67,
+              "errors": 0
+            }
+          }
+        },
+        {
+          "tool": "safe-migrate (static)",
+          "version": "0.18.0",
+          "guarantee_class": "Static no-DB",
+          "scoring_rule": "Tier 1 or Tier 2 verdict (--no-cache --assume-pg-version)",
+          "wall_seconds": 0.4,
+          "evaluated": 290,
+          "errors": 0,
+          "true_positives": 192,
+          "false_positives": 13,
+          "false_negatives": 8,
+          "true_negatives": 77,
+          "precision_pct": 93.7,
+          "recall_pct": 96.0,
+          "f1_pct": 94.8,
+          "avg_ms": 11.0,
+          "by_category": {
+            "locks_and_indexes": {
+              "tp": 34,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "errors": 0
+            },
+            "table_rewrites": {
+              "tp": 32,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "errors": 0
+            },
+            "constraints_and_keys": {
+              "tp": 28,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "errors": 0
+            },
+            "destructive_ddl": {
+              "tp": 24,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "errors": 0
+            },
+            "transactional_hazards": {
+              "tp": 22,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "errors": 0
+            },
+            "dml_and_backfills": {
+              "tp": 14,
+              "fp": 0,
+              "fn": 6,
+              "tn": 0,
+              "errors": 0
+            },
+            "replication_and_partitioning": {
+              "tp": 18,
+              "fp": 0,
+              "fn": 2,
+              "tn": 0,
+              "errors": 0
+            },
+            "views_routines_security": {
+              "tp": 20,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "errors": 0
+            },
+            "safe_controls": {
+              "tp": 0,
+              "fp": 13,
+              "fn": 0,
+              "tn": 77,
+              "errors": 0
+            }
+          }
+        },
+        {
+          "tool": "Squawk",
+          "version": "2.77.0",
+          "guarantee_class": "Static no-DB",
+          "scoring_rule": "Any default warning/error diagnostic",
+          "wall_seconds": 0.3,
+          "evaluated": 290,
+          "errors": 0,
+          "true_positives": 176,
+          "false_positives": 43,
+          "false_negatives": 24,
+          "true_negatives": 47,
+          "precision_pct": 80.4,
+          "recall_pct": 88.0,
+          "f1_pct": 84.0,
+          "avg_ms": 8.8,
+          "by_category": {
+            "locks_and_indexes": {
+              "tp": 34,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "errors": 0
+            },
+            "table_rewrites": {
+              "tp": 32,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "errors": 0
+            },
+            "constraints_and_keys": {
+              "tp": 28,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "errors": 0
+            },
+            "destructive_ddl": {
+              "tp": 24,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "errors": 0
+            },
+            "transactional_hazards": {
+              "tp": 22,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "errors": 0
+            },
+            "dml_and_backfills": {
+              "tp": 0,
+              "fp": 0,
+              "fn": 20,
+              "tn": 0,
+              "errors": 0
+            },
+            "replication_and_partitioning": {
+              "tp": 20,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "errors": 0
+            },
+            "views_routines_security": {
+              "tp": 16,
+              "fp": 0,
+              "fn": 4,
+              "tn": 0,
+              "errors": 0
+            },
+            "safe_controls": {
+              "tp": 0,
+              "fp": 43,
+              "fn": 0,
+              "tn": 47,
+              "errors": 0
+            }
+          }
+        },
+        {
+          "tool": "Eugene (lint)",
+          "version": "0.8.5",
+          "guarantee_class": "Static no-DB",
+          "scoring_rule": "passed_all_checks == false",
+          "wall_seconds": 0.3,
+          "evaluated": 290,
+          "errors": 0,
+          "true_positives": 106,
+          "false_positives": 3,
+          "false_negatives": 94,
+          "true_negatives": 87,
+          "precision_pct": 97.2,
+          "recall_pct": 53.0,
+          "f1_pct": 68.6,
+          "avg_ms": 8.6,
+          "by_category": {
+            "locks_and_indexes": {
+              "tp": 14,
+              "fp": 0,
+              "fn": 20,
+              "tn": 0,
+              "errors": 0
+            },
+            "table_rewrites": {
+              "tp": 30,
+              "fp": 0,
+              "fn": 2,
+              "tn": 0,
+              "errors": 0
+            },
+            "constraints_and_keys": {
+              "tp": 28,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "errors": 0
+            },
+            "destructive_ddl": {
+              "tp": 6,
+              "fp": 0,
+              "fn": 18,
+              "tn": 0,
+              "errors": 0
+            },
+            "transactional_hazards": {
+              "tp": 14,
+              "fp": 0,
+              "fn": 8,
+              "tn": 0,
+              "errors": 0
+            },
+            "dml_and_backfills": {
+              "tp": 0,
+              "fp": 0,
+              "fn": 20,
+              "tn": 0,
+              "errors": 0
+            },
+            "replication_and_partitioning": {
+              "tp": 7,
+              "fp": 0,
+              "fn": 13,
+              "tn": 0,
+              "errors": 0
+            },
+            "views_routines_security": {
+              "tp": 7,
+              "fp": 0,
+              "fn": 13,
+              "tn": 0,
+              "errors": 0
+            },
+            "safe_controls": {
+              "tp": 0,
+              "fp": 3,
+              "fn": 0,
+              "tn": 87,
+              "errors": 0
+            }
+          }
+        },
+        {
+          "tool": "Eugene (trace)",
+          "version": "0.8.5",
+          "guarantee_class": "Live execution",
+          "scoring_rule": "passed_all_checks == false (isolated DB clone, rolled back)",
+          "wall_seconds": 42.4,
+          "evaluated": 227,
+          "errors": 63,
+          "true_positives": 112,
+          "false_positives": 3,
+          "false_negatives": 47,
+          "true_negatives": 65,
+          "precision_pct": 97.4,
+          "recall_pct": 70.4,
+          "f1_pct": 81.7,
+          "avg_ms": 101.8,
+          "by_category": {
+            "locks_and_indexes": {
+              "tp": 27,
+              "fp": 0,
+              "fn": 1,
+              "tn": 0,
+              "errors": 6
+            },
+            "table_rewrites": {
+              "tp": 23,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "errors": 9
+            },
+            "constraints_and_keys": {
+              "tp": 23,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "errors": 5
+            },
+            "destructive_ddl": {
+              "tp": 14,
+              "fp": 0,
+              "fn": 7,
+              "tn": 0,
+              "errors": 3
+            },
+            "transactional_hazards": {
+              "tp": 11,
+              "fp": 0,
+              "fn": 1,
+              "tn": 0,
+              "errors": 10
+            },
+            "dml_and_backfills": {
+              "tp": 0,
+              "fp": 0,
+              "fn": 15,
+              "tn": 0,
+              "errors": 5
+            },
+            "replication_and_partitioning": {
+              "tp": 6,
+              "fp": 0,
+              "fn": 11,
+              "tn": 0,
+              "errors": 3
+            },
+            "views_routines_security": {
+              "tp": 8,
+              "fp": 0,
+              "fn": 12,
+              "tn": 0,
+              "errors": 0
+            },
+            "safe_controls": {
+              "tp": 0,
+              "fp": 3,
+              "fn": 0,
+              "tn": 65,
+              "errors": 22
+            }
+          }
+        },
+        {
+          "tool": "pgfence",
+          "version": "0.10.0",
+          "guarantee_class": "DB-size-aware static",
+          "scoring_rule": "MEDIUM/HIGH/CRITICAL check or policy error (--db-url)",
+          "wall_seconds": 51.4,
+          "evaluated": 290,
+          "errors": 0,
+          "true_positives": 180,
+          "false_positives": 21,
+          "false_negatives": 20,
+          "true_negatives": 69,
+          "precision_pct": 89.6,
+          "recall_pct": 90.0,
+          "f1_pct": 89.8,
+          "avg_ms": 1056.7,
+          "by_category": {
+            "locks_and_indexes": {
+              "tp": 34,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "errors": 0
+            },
+            "table_rewrites": {
+              "tp": 32,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "errors": 0
+            },
+            "constraints_and_keys": {
+              "tp": 26,
+              "fp": 0,
+              "fn": 2,
+              "tn": 0,
+              "errors": 0
+            },
+            "destructive_ddl": {
+              "tp": 24,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "errors": 0
+            },
+            "transactional_hazards": {
+              "tp": 18,
+              "fp": 0,
+              "fn": 4,
+              "tn": 0,
+              "errors": 0
+            },
+            "dml_and_backfills": {
+              "tp": 6,
+              "fp": 0,
+              "fn": 14,
+              "tn": 0,
+              "errors": 0
+            },
+            "replication_and_partitioning": {
+              "tp": 20,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "errors": 0
+            },
+            "views_routines_security": {
+              "tp": 20,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "errors": 0
+            },
+            "safe_controls": {
+              "tp": 0,
+              "fp": 21,
+              "fn": 0,
+              "tn": 69,
+              "errors": 0
+            }
+          }
+        },
+        {
+          "tool": "MigrationPilot",
+          "version": "1.6.4",
+          "guarantee_class": "DB-aware static",
+          "scoring_rule": "criticalCount > 0 (default --fail-on critical with --database-url)",
+          "wall_seconds": 47.8,
+          "evaluated": 290,
+          "errors": 0,
+          "true_positives": 162,
+          "false_positives": 16,
+          "false_negatives": 38,
+          "true_negatives": 74,
+          "precision_pct": 91.0,
+          "recall_pct": 81.0,
+          "f1_pct": 85.7,
+          "avg_ms": 984.3,
+          "by_category": {
+            "locks_and_indexes": {
+              "tp": 33,
+              "fp": 0,
+              "fn": 1,
+              "tn": 0,
+              "errors": 0
+            },
+            "table_rewrites": {
+              "tp": 32,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "errors": 0
+            },
+            "constraints_and_keys": {
+              "tp": 26,
+              "fp": 0,
+              "fn": 2,
+              "tn": 0,
+              "errors": 0
+            },
+            "destructive_ddl": {
+              "tp": 24,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "errors": 0
+            },
+            "transactional_hazards": {
+              "tp": 16,
+              "fp": 0,
+              "fn": 6,
+              "tn": 0,
+              "errors": 0
+            },
+            "dml_and_backfills": {
+              "tp": 0,
+              "fp": 0,
+              "fn": 20,
+              "tn": 0,
+              "errors": 0
+            },
+            "replication_and_partitioning": {
+              "tp": 11,
+              "fp": 0,
+              "fn": 9,
+              "tn": 0,
+              "errors": 0
+            },
+            "views_routines_security": {
+              "tp": 20,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "errors": 0
+            },
+            "safe_controls": {
+              "tp": 0,
+              "fp": 16,
+              "fn": 0,
+              "tn": 74,
+              "errors": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "pg_major": 18,
+      "pg_version": "18.7",
+      "total_cases": 296,
+      "unsafe_cases": 202,
+      "safe_cases": 94,
+      "tools": [
+        {
+          "tool": "safe-migrate (cached)",
+          "version": "0.18.0",
+          "guarantee_class": "Schema-cached static",
+          "scoring_rule": "Tier 1 or Tier 2 verdict (offline cache synced from live PG)",
+          "wall_seconds": 1.1,
+          "evaluated": 296,
+          "errors": 0,
+          "true_positives": 200,
+          "false_positives": 23,
+          "false_negatives": 2,
+          "true_negatives": 71,
+          "precision_pct": 89.7,
+          "recall_pct": 99.0,
+          "f1_pct": 94.1,
+          "avg_ms": 28.0,
+          "by_category": {
+            "locks_and_indexes": {
+              "tp": 34,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "errors": 0
+            },
+            "table_rewrites": {
+              "tp": 32,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "errors": 0
+            },
+            "constraints_and_keys": {
+              "tp": 28,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "errors": 0
+            },
+            "destructive_ddl": {
+              "tp": 24,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "errors": 0
+            },
+            "transactional_hazards": {
+              "tp": 22,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "errors": 0
+            },
+            "dml_and_backfills": {
+              "tp": 20,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "errors": 0
+            },
+            "replication_and_partitioning": {
+              "tp": 18,
+              "fp": 0,
+              "fn": 2,
+              "tn": 0,
+              "errors": 0
+            },
+            "views_routines_security": {
+              "tp": 20,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "errors": 0
+            },
+            "pg_version_specific": {
+              "tp": 2,
+              "fp": 0,
+              "fn": 0,
+              "tn": 4,
+              "errors": 0
+            },
+            "safe_controls": {
+              "tp": 0,
+              "fp": 23,
+              "fn": 0,
+              "tn": 67,
+              "errors": 0
+            }
+          }
+        },
+        {
+          "tool": "safe-migrate (static)",
+          "version": "0.18.0",
+          "guarantee_class": "Static no-DB",
+          "scoring_rule": "Tier 1 or Tier 2 verdict (--no-cache --assume-pg-version)",
+          "wall_seconds": 0.5,
+          "evaluated": 296,
+          "errors": 0,
+          "true_positives": 194,
+          "false_positives": 13,
+          "false_negatives": 8,
+          "true_negatives": 81,
+          "precision_pct": 93.7,
+          "recall_pct": 96.0,
+          "f1_pct": 94.8,
+          "avg_ms": 12.9,
+          "by_category": {
+            "locks_and_indexes": {
+              "tp": 34,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "errors": 0
+            },
+            "table_rewrites": {
+              "tp": 32,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "errors": 0
+            },
+            "constraints_and_keys": {
+              "tp": 28,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "errors": 0
+            },
+            "destructive_ddl": {
+              "tp": 24,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "errors": 0
+            },
+            "transactional_hazards": {
+              "tp": 22,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "errors": 0
+            },
+            "dml_and_backfills": {
+              "tp": 14,
+              "fp": 0,
+              "fn": 6,
+              "tn": 0,
+              "errors": 0
+            },
+            "replication_and_partitioning": {
+              "tp": 18,
+              "fp": 0,
+              "fn": 2,
+              "tn": 0,
+              "errors": 0
+            },
+            "views_routines_security": {
+              "tp": 20,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "errors": 0
+            },
+            "pg_version_specific": {
+              "tp": 2,
+              "fp": 0,
+              "fn": 0,
+              "tn": 4,
+              "errors": 0
+            },
+            "safe_controls": {
+              "tp": 0,
+              "fp": 13,
+              "fn": 0,
+              "tn": 77,
+              "errors": 0
+            }
+          }
+        },
+        {
+          "tool": "Squawk",
+          "version": "2.77.0",
+          "guarantee_class": "Static no-DB",
+          "scoring_rule": "Any default warning/error diagnostic",
+          "wall_seconds": 0.3,
+          "evaluated": 296,
+          "errors": 0,
+          "true_positives": 178,
+          "false_positives": 47,
+          "false_negatives": 24,
+          "true_negatives": 47,
+          "precision_pct": 79.1,
+          "recall_pct": 88.1,
+          "f1_pct": 83.4,
+          "avg_ms": 8.7,
+          "by_category": {
+            "locks_and_indexes": {
+              "tp": 34,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "errors": 0
+            },
+            "table_rewrites": {
+              "tp": 32,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "errors": 0
+            },
+            "constraints_and_keys": {
+              "tp": 28,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "errors": 0
+            },
+            "destructive_ddl": {
+              "tp": 24,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "errors": 0
+            },
+            "transactional_hazards": {
+              "tp": 22,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "errors": 0
+            },
+            "dml_and_backfills": {
+              "tp": 0,
+              "fp": 0,
+              "fn": 20,
+              "tn": 0,
+              "errors": 0
+            },
+            "replication_and_partitioning": {
+              "tp": 20,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "errors": 0
+            },
+            "views_routines_security": {
+              "tp": 16,
+              "fp": 0,
+              "fn": 4,
+              "tn": 0,
+              "errors": 0
+            },
+            "pg_version_specific": {
+              "tp": 2,
+              "fp": 4,
+              "fn": 0,
+              "tn": 0,
+              "errors": 0
+            },
+            "safe_controls": {
+              "tp": 0,
+              "fp": 43,
+              "fn": 0,
+              "tn": 47,
+              "errors": 0
+            }
+          }
+        },
+        {
+          "tool": "Eugene (lint)",
+          "version": "0.8.5",
+          "guarantee_class": "Static no-DB",
+          "scoring_rule": "passed_all_checks == false",
+          "wall_seconds": 0.3,
+          "evaluated": 296,
+          "errors": 0,
+          "true_positives": 108,
+          "false_positives": 5,
+          "false_negatives": 94,
+          "true_negatives": 89,
+          "precision_pct": 95.6,
+          "recall_pct": 53.5,
+          "f1_pct": 68.6,
+          "avg_ms": 7.6,
+          "by_category": {
+            "locks_and_indexes": {
+              "tp": 14,
+              "fp": 0,
+              "fn": 20,
+              "tn": 0,
+              "errors": 0
+            },
+            "table_rewrites": {
+              "tp": 30,
+              "fp": 0,
+              "fn": 2,
+              "tn": 0,
+              "errors": 0
+            },
+            "constraints_and_keys": {
+              "tp": 28,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "errors": 0
+            },
+            "destructive_ddl": {
+              "tp": 6,
+              "fp": 0,
+              "fn": 18,
+              "tn": 0,
+              "errors": 0
+            },
+            "transactional_hazards": {
+              "tp": 14,
+              "fp": 0,
+              "fn": 8,
+              "tn": 0,
+              "errors": 0
+            },
+            "dml_and_backfills": {
+              "tp": 0,
+              "fp": 0,
+              "fn": 20,
+              "tn": 0,
+              "errors": 0
+            },
+            "replication_and_partitioning": {
+              "tp": 7,
+              "fp": 0,
+              "fn": 13,
+              "tn": 0,
+              "errors": 0
+            },
+            "views_routines_security": {
+              "tp": 7,
+              "fp": 0,
+              "fn": 13,
+              "tn": 0,
+              "errors": 0
+            },
+            "pg_version_specific": {
+              "tp": 2,
+              "fp": 2,
+              "fn": 0,
+              "tn": 2,
+              "errors": 0
+            },
+            "safe_controls": {
+              "tp": 0,
+              "fp": 3,
+              "fn": 0,
+              "tn": 87,
+              "errors": 0
+            }
+          }
+        },
+        {
+          "tool": "Eugene (trace)",
+          "version": "0.8.5",
+          "guarantee_class": "Live execution",
+          "scoring_rule": "passed_all_checks == false (isolated DB clone, rolled back)",
+          "wall_seconds": 43.3,
+          "evaluated": 234,
+          "errors": 62,
+          "true_positives": 114,
+          "false_positives": 6,
+          "false_negatives": 47,
+          "true_negatives": 67,
+          "precision_pct": 95.0,
+          "recall_pct": 70.8,
+          "f1_pct": 81.1,
+          "avg_ms": 95.0,
+          "by_category": {
+            "locks_and_indexes": {
+              "tp": 27,
+              "fp": 0,
+              "fn": 1,
+              "tn": 0,
+              "errors": 6
+            },
+            "table_rewrites": {
+              "tp": 23,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "errors": 9
+            },
+            "constraints_and_keys": {
+              "tp": 23,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "errors": 5
+            },
+            "destructive_ddl": {
+              "tp": 14,
+              "fp": 0,
+              "fn": 7,
+              "tn": 0,
+              "errors": 3
+            },
+            "transactional_hazards": {
+              "tp": 11,
+              "fp": 0,
+              "fn": 1,
+              "tn": 0,
+              "errors": 10
+            },
+            "dml_and_backfills": {
+              "tp": 0,
+              "fp": 0,
+              "fn": 15,
+              "tn": 0,
+              "errors": 5
+            },
+            "replication_and_partitioning": {
+              "tp": 6,
+              "fp": 0,
+              "fn": 11,
+              "tn": 0,
+              "errors": 3
+            },
+            "views_routines_security": {
+              "tp": 8,
+              "fp": 0,
+              "fn": 12,
+              "tn": 0,
+              "errors": 0
+            },
+            "pg_version_specific": {
+              "tp": 2,
+              "fp": 2,
+              "fn": 0,
+              "tn": 2,
+              "errors": 0
+            },
+            "safe_controls": {
+              "tp": 0,
+              "fp": 4,
+              "fn": 0,
+              "tn": 65,
+              "errors": 21
+            }
+          }
+        },
+        {
+          "tool": "pgfence",
+          "version": "0.10.0",
+          "guarantee_class": "DB-size-aware static",
+          "scoring_rule": "MEDIUM/HIGH/CRITICAL check or policy error (--db-url)",
+          "wall_seconds": 50.9,
+          "evaluated": 296,
+          "errors": 0,
+          "true_positives": 182,
+          "false_positives": 21,
+          "false_negatives": 20,
+          "true_negatives": 73,
+          "precision_pct": 89.7,
+          "recall_pct": 90.1,
+          "f1_pct": 89.9,
+          "avg_ms": 1024.9,
+          "by_category": {
+            "locks_and_indexes": {
+              "tp": 34,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "errors": 0
+            },
+            "table_rewrites": {
+              "tp": 32,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "errors": 0
+            },
+            "constraints_and_keys": {
+              "tp": 26,
+              "fp": 0,
+              "fn": 2,
+              "tn": 0,
+              "errors": 0
+            },
+            "destructive_ddl": {
+              "tp": 24,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "errors": 0
+            },
+            "transactional_hazards": {
+              "tp": 18,
+              "fp": 0,
+              "fn": 4,
+              "tn": 0,
+              "errors": 0
+            },
+            "dml_and_backfills": {
+              "tp": 6,
+              "fp": 0,
+              "fn": 14,
+              "tn": 0,
+              "errors": 0
+            },
+            "replication_and_partitioning": {
+              "tp": 20,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "errors": 0
+            },
+            "views_routines_security": {
+              "tp": 20,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "errors": 0
+            },
+            "pg_version_specific": {
+              "tp": 2,
+              "fp": 0,
+              "fn": 0,
+              "tn": 4,
+              "errors": 0
+            },
+            "safe_controls": {
+              "tp": 0,
+              "fp": 21,
+              "fn": 0,
+              "tn": 69,
+              "errors": 0
+            }
+          }
+        },
+        {
+          "tool": "MigrationPilot",
+          "version": "1.6.4",
+          "guarantee_class": "DB-aware static",
+          "scoring_rule": "criticalCount > 0 (default --fail-on critical with --database-url)",
+          "wall_seconds": 45.2,
+          "evaluated": 292,
+          "errors": 4,
+          "true_positives": 164,
+          "false_positives": 16,
+          "false_negatives": 38,
+          "true_negatives": 74,
+          "precision_pct": 91.1,
+          "recall_pct": 81.2,
+          "f1_pct": 85.9,
+          "avg_ms": 910.1,
+          "by_category": {
+            "locks_and_indexes": {
+              "tp": 33,
+              "fp": 0,
+              "fn": 1,
+              "tn": 0,
+              "errors": 0
+            },
+            "table_rewrites": {
+              "tp": 32,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "errors": 0
+            },
+            "constraints_and_keys": {
+              "tp": 26,
+              "fp": 0,
+              "fn": 2,
+              "tn": 0,
+              "errors": 0
+            },
+            "destructive_ddl": {
+              "tp": 24,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "errors": 0
+            },
+            "transactional_hazards": {
+              "tp": 16,
+              "fp": 0,
+              "fn": 6,
+              "tn": 0,
+              "errors": 0
+            },
+            "dml_and_backfills": {
+              "tp": 0,
+              "fp": 0,
+              "fn": 20,
+              "tn": 0,
+              "errors": 0
+            },
+            "replication_and_partitioning": {
+              "tp": 11,
+              "fp": 0,
+              "fn": 9,
+              "tn": 0,
+              "errors": 0
+            },
+            "views_routines_security": {
+              "tp": 20,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "errors": 0
+            },
+            "pg_version_specific": {
+              "tp": 2,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "errors": 4
+            },
+            "safe_controls": {
+              "tp": 0,
+              "fp": 16,
+              "fn": 0,
+              "tn": 74,
+              "errors": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "pg_major": 19,
+      "pg_version": "19.0",
+      "total_cases": 300,
+      "unsafe_cases": 204,
+      "safe_cases": 96,
+      "tools": [
+        {
+          "tool": "safe-migrate (cached)",
+          "version": "0.18.0",
+          "guarantee_class": "Schema-cached static",
+          "scoring_rule": "Tier 1 or Tier 2 verdict (offline cache synced from live PG)",
+          "wall_seconds": 1.0,
+          "evaluated": 300,
+          "errors": 0,
+          "true_positives": 202,
+          "false_positives": 24,
+          "false_negatives": 2,
+          "true_negatives": 72,
+          "precision_pct": 89.4,
+          "recall_pct": 99.0,
+          "f1_pct": 94.0,
+          "avg_ms": 26.3,
+          "by_category": {
+            "locks_and_indexes": {
+              "tp": 34,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "errors": 0
+            },
+            "table_rewrites": {
+              "tp": 32,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "errors": 0
+            },
+            "constraints_and_keys": {
+              "tp": 28,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "errors": 0
+            },
+            "destructive_ddl": {
+              "tp": 24,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "errors": 0
+            },
+            "transactional_hazards": {
+              "tp": 22,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "errors": 0
+            },
+            "dml_and_backfills": {
+              "tp": 20,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "errors": 0
+            },
+            "replication_and_partitioning": {
+              "tp": 18,
+              "fp": 0,
+              "fn": 2,
+              "tn": 0,
+              "errors": 0
+            },
+            "views_routines_security": {
+              "tp": 20,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "errors": 0
+            },
+            "pg_version_specific": {
+              "tp": 4,
+              "fp": 1,
+              "fn": 0,
+              "tn": 5,
+              "errors": 0
+            },
+            "safe_controls": {
+              "tp": 0,
+              "fp": 23,
+              "fn": 0,
+              "tn": 67,
+              "errors": 0
+            }
+          }
+        },
+        {
+          "tool": "safe-migrate (static)",
+          "version": "0.18.0",
+          "guarantee_class": "Static no-DB",
+          "scoring_rule": "Tier 1 or Tier 2 verdict (--no-cache --assume-pg-version)",
+          "wall_seconds": 0.5,
+          "evaluated": 300,
+          "errors": 0,
+          "true_positives": 196,
+          "false_positives": 14,
+          "false_negatives": 8,
+          "true_negatives": 82,
+          "precision_pct": 93.3,
+          "recall_pct": 96.1,
+          "f1_pct": 94.7,
+          "avg_ms": 12.9,
+          "by_category": {
+            "locks_and_indexes": {
+              "tp": 34,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "errors": 0
+            },
+            "table_rewrites": {
+              "tp": 32,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "errors": 0
+            },
+            "constraints_and_keys": {
+              "tp": 28,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "errors": 0
+            },
+            "destructive_ddl": {
+              "tp": 24,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "errors": 0
+            },
+            "transactional_hazards": {
+              "tp": 22,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "errors": 0
+            },
+            "dml_and_backfills": {
+              "tp": 14,
+              "fp": 0,
+              "fn": 6,
+              "tn": 0,
+              "errors": 0
+            },
+            "replication_and_partitioning": {
+              "tp": 18,
+              "fp": 0,
+              "fn": 2,
+              "tn": 0,
+              "errors": 0
+            },
+            "views_routines_security": {
+              "tp": 20,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "errors": 0
+            },
+            "pg_version_specific": {
+              "tp": 4,
+              "fp": 1,
+              "fn": 0,
+              "tn": 5,
+              "errors": 0
+            },
+            "safe_controls": {
+              "tp": 0,
+              "fp": 13,
+              "fn": 0,
+              "tn": 77,
+              "errors": 0
+            }
+          }
+        },
+        {
+          "tool": "Squawk",
+          "version": "2.77.0",
+          "guarantee_class": "Static no-DB",
+          "scoring_rule": "Any default warning/error diagnostic",
+          "wall_seconds": 0.4,
+          "evaluated": 300,
+          "errors": 0,
+          "true_positives": 180,
+          "false_positives": 49,
+          "false_negatives": 24,
+          "true_negatives": 47,
+          "precision_pct": 78.6,
+          "recall_pct": 88.2,
+          "f1_pct": 83.1,
+          "avg_ms": 10.4,
+          "by_category": {
+            "locks_and_indexes": {
+              "tp": 34,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "errors": 0
+            },
+            "table_rewrites": {
+              "tp": 32,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "errors": 0
+            },
+            "constraints_and_keys": {
+              "tp": 28,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "errors": 0
+            },
+            "destructive_ddl": {
+              "tp": 24,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "errors": 0
+            },
+            "transactional_hazards": {
+              "tp": 22,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "errors": 0
+            },
+            "dml_and_backfills": {
+              "tp": 0,
+              "fp": 0,
+              "fn": 20,
+              "tn": 0,
+              "errors": 0
+            },
+            "replication_and_partitioning": {
+              "tp": 20,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "errors": 0
+            },
+            "views_routines_security": {
+              "tp": 16,
+              "fp": 0,
+              "fn": 4,
+              "tn": 0,
+              "errors": 0
+            },
+            "pg_version_specific": {
+              "tp": 4,
+              "fp": 6,
+              "fn": 0,
+              "tn": 0,
+              "errors": 0
+            },
+            "safe_controls": {
+              "tp": 0,
+              "fp": 43,
+              "fn": 0,
+              "tn": 47,
+              "errors": 0
+            }
+          }
+        },
+        {
+          "tool": "Eugene (lint)",
+          "version": "0.8.5",
+          "guarantee_class": "Static no-DB",
+          "scoring_rule": "passed_all_checks == false",
+          "wall_seconds": 0.4,
+          "evaluated": 299,
+          "errors": 1,
+          "true_positives": 110,
+          "false_positives": 6,
+          "false_negatives": 94,
+          "true_negatives": 89,
+          "precision_pct": 94.8,
+          "recall_pct": 53.9,
+          "f1_pct": 68.7,
+          "avg_ms": 10.0,
+          "by_category": {
+            "locks_and_indexes": {
+              "tp": 14,
+              "fp": 0,
+              "fn": 20,
+              "tn": 0,
+              "errors": 0
+            },
+            "table_rewrites": {
+              "tp": 30,
+              "fp": 0,
+              "fn": 2,
+              "tn": 0,
+              "errors": 0
+            },
+            "constraints_and_keys": {
+              "tp": 28,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "errors": 0
+            },
+            "destructive_ddl": {
+              "tp": 6,
+              "fp": 0,
+              "fn": 18,
+              "tn": 0,
+              "errors": 0
+            },
+            "transactional_hazards": {
+              "tp": 14,
+              "fp": 0,
+              "fn": 8,
+              "tn": 0,
+              "errors": 0
+            },
+            "dml_and_backfills": {
+              "tp": 0,
+              "fp": 0,
+              "fn": 20,
+              "tn": 0,
+              "errors": 0
+            },
+            "replication_and_partitioning": {
+              "tp": 7,
+              "fp": 0,
+              "fn": 13,
+              "tn": 0,
+              "errors": 0
+            },
+            "views_routines_security": {
+              "tp": 7,
+              "fp": 0,
+              "fn": 13,
+              "tn": 0,
+              "errors": 0
+            },
+            "pg_version_specific": {
+              "tp": 4,
+              "fp": 3,
+              "fn": 0,
+              "tn": 2,
+              "errors": 1
+            },
+            "safe_controls": {
+              "tp": 0,
+              "fp": 3,
+              "fn": 0,
+              "tn": 87,
+              "errors": 0
+            }
+          }
+        },
+        {
+          "tool": "Eugene (trace)",
+          "version": "0.8.5",
+          "guarantee_class": "Live execution",
+          "scoring_rule": "passed_all_checks == false (isolated DB clone, rolled back)",
+          "wall_seconds": 42.6,
+          "evaluated": 237,
+          "errors": 63,
+          "true_positives": 116,
+          "false_positives": 6,
+          "false_negatives": 47,
+          "true_negatives": 68,
+          "precision_pct": 95.1,
+          "recall_pct": 71.2,
+          "f1_pct": 81.4,
+          "avg_ms": 96.4,
+          "by_category": {
+            "locks_and_indexes": {
+              "tp": 27,
+              "fp": 0,
+              "fn": 1,
+              "tn": 0,
+              "errors": 6
+            },
+            "table_rewrites": {
+              "tp": 23,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "errors": 9
+            },
+            "constraints_and_keys": {
+              "tp": 23,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "errors": 5
+            },
+            "destructive_ddl": {
+              "tp": 14,
+              "fp": 0,
+              "fn": 7,
+              "tn": 0,
+              "errors": 3
+            },
+            "transactional_hazards": {
+              "tp": 11,
+              "fp": 0,
+              "fn": 1,
+              "tn": 0,
+              "errors": 10
+            },
+            "dml_and_backfills": {
+              "tp": 0,
+              "fp": 0,
+              "fn": 15,
+              "tn": 0,
+              "errors": 5
+            },
+            "replication_and_partitioning": {
+              "tp": 6,
+              "fp": 0,
+              "fn": 11,
+              "tn": 0,
+              "errors": 3
+            },
+            "views_routines_security": {
+              "tp": 8,
+              "fp": 0,
+              "fn": 12,
+              "tn": 0,
+              "errors": 0
+            },
+            "pg_version_specific": {
+              "tp": 4,
+              "fp": 2,
+              "fn": 0,
+              "tn": 3,
+              "errors": 1
+            },
+            "safe_controls": {
+              "tp": 0,
+              "fp": 4,
+              "fn": 0,
+              "tn": 65,
+              "errors": 21
+            }
+          }
+        },
+        {
+          "tool": "pgfence",
+          "version": "0.10.0",
+          "guarantee_class": "DB-size-aware static",
+          "scoring_rule": "MEDIUM/HIGH/CRITICAL check or policy error (--db-url)",
+          "wall_seconds": 49.4,
+          "evaluated": 300,
+          "errors": 0,
+          "true_positives": 184,
+          "false_positives": 21,
+          "false_negatives": 20,
+          "true_negatives": 75,
+          "precision_pct": 89.8,
+          "recall_pct": 90.2,
+          "f1_pct": 90.0,
+          "avg_ms": 982.0,
+          "by_category": {
+            "locks_and_indexes": {
+              "tp": 34,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "errors": 0
+            },
+            "table_rewrites": {
+              "tp": 32,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "errors": 0
+            },
+            "constraints_and_keys": {
+              "tp": 26,
+              "fp": 0,
+              "fn": 2,
+              "tn": 0,
+              "errors": 0
+            },
+            "destructive_ddl": {
+              "tp": 24,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "errors": 0
+            },
+            "transactional_hazards": {
+              "tp": 18,
+              "fp": 0,
+              "fn": 4,
+              "tn": 0,
+              "errors": 0
+            },
+            "dml_and_backfills": {
+              "tp": 6,
+              "fp": 0,
+              "fn": 14,
+              "tn": 0,
+              "errors": 0
+            },
+            "replication_and_partitioning": {
+              "tp": 20,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "errors": 0
+            },
+            "views_routines_security": {
+              "tp": 20,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "errors": 0
+            },
+            "pg_version_specific": {
+              "tp": 4,
+              "fp": 0,
+              "fn": 0,
+              "tn": 6,
+              "errors": 0
+            },
+            "safe_controls": {
+              "tp": 0,
+              "fp": 21,
+              "fn": 0,
+              "tn": 69,
+              "errors": 0
+            }
+          }
+        },
+        {
+          "tool": "MigrationPilot",
+          "version": "1.6.4",
+          "guarantee_class": "DB-aware static",
+          "scoring_rule": "criticalCount > 0 (default --fail-on critical with --database-url)",
+          "wall_seconds": 49.4,
+          "evaluated": 294,
+          "errors": 6,
+          "true_positives": 166,
+          "false_positives": 16,
+          "false_negatives": 38,
+          "true_negatives": 74,
+          "precision_pct": 91.2,
+          "recall_pct": 81.4,
+          "f1_pct": 86.0,
+          "avg_ms": 985.4,
+          "by_category": {
+            "locks_and_indexes": {
+              "tp": 33,
+              "fp": 0,
+              "fn": 1,
+              "tn": 0,
+              "errors": 0
+            },
+            "table_rewrites": {
+              "tp": 32,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "errors": 0
+            },
+            "constraints_and_keys": {
+              "tp": 26,
+              "fp": 0,
+              "fn": 2,
+              "tn": 0,
+              "errors": 0
+            },
+            "destructive_ddl": {
+              "tp": 24,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "errors": 0
+            },
+            "transactional_hazards": {
+              "tp": 16,
+              "fp": 0,
+              "fn": 6,
+              "tn": 0,
+              "errors": 0
+            },
+            "dml_and_backfills": {
+              "tp": 0,
+              "fp": 0,
+              "fn": 20,
+              "tn": 0,
+              "errors": 0
+            },
+            "replication_and_partitioning": {
+              "tp": 11,
+              "fp": 0,
+              "fn": 9,
+              "tn": 0,
+              "errors": 0
+            },
+            "views_routines_security": {
+              "tp": 20,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "errors": 0
+            },
+            "pg_version_specific": {
+              "tp": 4,
+              "fp": 0,
+              "fn": 0,
+              "tn": 0,
+              "errors": 6
+            },
+            "safe_controls": {
+              "tp": 0,
+              "fp": 16,
+              "fn": 0,
+              "tn": 74,
+              "errors": 0
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

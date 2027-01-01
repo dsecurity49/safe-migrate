@@ -106,3 +106,46 @@ export function loadActionMeta(): ActionMeta {
 
   return { inputs, outputs };
 }
+
+export interface BenchmarkToolRow {
+  tool: string;
+  version: string;
+  guarantee_class: string;
+  scoring_rule: string;
+  wall_seconds: number;
+  evaluated: number;
+  errors: number;
+  true_positives: number;
+  false_positives: number;
+  false_negatives: number;
+  true_negatives: number;
+  precision_pct: number;
+  recall_pct: number;
+  f1_pct: number;
+  avg_ms: number;
+}
+
+export interface BenchmarkPgRun {
+  pg_major: number;
+  pg_version: string;
+  total_cases: number;
+  unsafe_cases: number;
+  safe_cases: number;
+  tools: BenchmarkToolRow[];
+}
+
+export interface BenchmarkResults {
+  generated_at: string;
+  corpus_total_cases: number;
+  pg_version: string;
+  total_cases: number;
+  tool_versions: Record<string, string>;
+  tools: BenchmarkToolRow[];
+  by_pg_version: BenchmarkPgRun[];
+}
+
+export function loadBenchmarkResults(): BenchmarkResults | null {
+  const resultsPath = path.join(siteDir, 'benchmarks', 'results.json');
+  if (!fs.existsSync(resultsPath)) return null;
+  return JSON.parse(fs.readFileSync(resultsPath, 'utf8')) as BenchmarkResults;
+}

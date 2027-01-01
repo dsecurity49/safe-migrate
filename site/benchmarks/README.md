@@ -1,16 +1,52 @@
-# Open Detection Benchmark Corpus (Planned)
+# Open Detection Benchmark Corpus
 
-This directory is a scaffold for a planned reproducible PostgreSQL migration safety detection benchmark corpus. The `seed/`, `cases/`, and `scripts/` directories are currently placeholder directories (`.gitkeep` only), and no benchmark page is published on the website yet.
+Reproducible 300-case PostgreSQL migration safety detection benchmark corpus evaluated across **PostgreSQL 15.20**, **PostgreSQL 18.7**, and **PostgreSQL 19.0** for `safe-migrate`, `Squawk`, `Eugene` (`lint` and `trace`), `pgfence`, and `MigrationPilot`.
 
-## Planned Layout
+Every SQL migration file, database seed script, tool installer, PostgreSQL cluster script, runner, and machine-generated result file lives in this directory so anyone can audit and reproduce every reported number independently.
 
-- `seed/`: PostgreSQL schema and data seeding SQL for the shared test database (planned).
-- `cases/`: Real-world dangerous and safe SQL migration scenarios (planned, target 250-500 cases).
-- `scripts/`: Reproducible multi-tool runner scripts for `safe-migrate`, `Squawk`, `Eugene`, `pgfence`, and `MigrationPilot` (planned).
-- `results.json`: Machine-generated benchmark output to be committed once the corpus and runners are implemented.
+## Directory Layout
 
-## Scope & Integrity
+- `seed/schema.sql`: Deterministic PostgreSQL schema and realistic seed data (~700k rows across 11 tables, partitioned `events`, views, materialized views, triggers, RLS policies, and logical replication publications). Runs identically on PG 15, 18, and 19.
+- `cases/`: 300 standalone SQL migration files (`001_*.sql` through `300_*.sql`, 204 unsafe + 96 safe controls) plus `cases/manifest.json` with ground-truth labels, categories, and `min_pg` applicability (`15`: 290 cases, `18`: 296 cases, `19`: 300 cases).
+- `scripts/install-postgres.sh`: Installs user-space PostgreSQL 15, 18, and 19 binaries from official PGDG Debian bookworm packages into `$HOME/.local/bench-pg` (reusing system `/usr/lib/postgresql/<ver>` when present) without modifying `/etc`.
+- `scripts/install-tools.sh`: Builds `safe-migrate` (`--release --locked`), downloads prebuilt Linux x64 binaries for `squawk` (`v2.77.0`) and `eugene` (`0.8.5`), ensures Node 22+, and installs `@flvmnt/pgfence` (`0.10.0`) and `migrationpilot` (`1.6.4`) into `$HOME/.local/bench-tools`.
+- `scripts/pg-cluster.sh`: Starts, seeds, and stops ephemeral local PostgreSQL 15 (`55415`), 18 (`55418`), and 19 (`55419`) instances with `wal_level = logical`.
+- `scripts/generate-corpus.py`: Deterministically regenerates `cases/*.sql` and `cases/manifest.json`.
+- `scripts/run-benchmarks.py`: Runs all 7 tool configurations across PostgreSQL 15, 18, and 19 and writes `results.json`.
+- `results.json`: Machine-generated benchmark output consumed by the website at build time.
 
-- Every published benchmark scenario will link directly to its SQL file, seed script, and runner in this directory so anyone can audit and reproduce every reported number.
-- Internal Rust performance/allocation micro-benchmarks (`docs/BENCHMARKS.md`) are intentionally excluded from the website.
-- Benchmark databases are not bundled into `crates/safe-migrate-wasm`; the browser Playground embeds only the Hero row-count stops and the `live_tests/` rules catalog.
+## Reproducing Locally
+
+```sh
+# 1. Install PostgreSQL 15, 18, and 19 binaries (user-space, no /etc edits)
+./site/benchmarks/scripts/install-postgres.sh
+
+# 2. Build safe-migrate (release) and install squawk, eugene, pgfence, migrationpilot
+./site/benchmarks/scripts/install-tools.sh
+
+# 3. Start and seed all three ephemeral PostgreSQL clusters
+./site/benchmarks/scripts/pg-cluster.sh start all
+
+# 4. Run the full 300-case benchmark across PG 15, 18, and 19
+python3 ./site/benchmarks/scripts/run-benchmarks.py 15 18 19
+
+# 5. Stop the ephemeral clusters when finished
+./site/benchmarks/scripts/pg-cluster.sh stop all
+```
+
+## Scoring Rules & Methodology Notes
+
+Every tool is run with its native PostgreSQL version flag and its strongest supported context mode (offline cache synced from live PG for `safe-migrate (cached)`, live `--db-url` / `--database-url` for `pgfence` and `MigrationPilot`, isolated cloned DB `bench_eugene` for `Eugene (trace)`):
+
+- **safe-migrate (cached & static)**: Flagged when `summary.tier1 + summary.tier2 > 0` (blocking or cautious verdict; Tier 3 advisory notes are not counted).
+- **Squawk**: Flagged when `squawk check --reporter json --pg-version <ver>.0` emits any default diagnostic.
+- **Eugene (lint & trace)**: Flagged when `passed_all_checks == false`. `Eugene (trace)` runs against an isolated `bench_eugene` clone of `bench` (reset after any migration containing `COMMIT`) so no state leaks between cases.
+- **pgfence**: Flagged when any check reports `MEDIUM`, `HIGH`, or `CRITICAL` risk (or `HIGH`/`CRITICAL` size-adjusted risk) or any policy violation has severity `error` (ignoring `LOW` style nudges).
+- **MigrationPilot**: Flagged when `summary.criticalCount > 0` (its default `--fail-on critical` CI gate) with `--database-url` enabled.
+
+### Caveats to Read Alongside the Numbers
+
+- **Parse / execution errors (`errors`)** are counted separately from FP/FN and excluded from Precision/Recall denominators. `Eugene (trace)` executes inside a transaction, so commands that PostgreSQL forbids inside a transaction (`CREATE INDEX CONCURRENTLY`, `VACUUM`, `DROP DATABASE`, etc.) record execution errors rather than false positives. `MigrationPilot` records 4 parser errors on PG 18 and 6 on PG 19 for newer PG 18/19 syntax (`NOT NULL NOT VALID`, `VIRTUAL` generated columns, `FOR ALL SEQUENCES`).
+- **`safe-migrate (cached)` false positives (23-24)** include schema-aware flags on `orders` and `payments` because both tables belong to `app_pub` (logical replication), where `ADD COLUMN` before subscriber rollout is flagged as `replicated-table-breaking-ddl`, plus missing timeouts on non-table DDL.
+- **Squawk false positives (43-49)** come largely from `prefer-robust-stmts` flagging safe migrations that omit `IF NOT EXISTS` (including `CREATE INDEX CONCURRENTLY`, where `IF NOT EXISTS` can mask an `INVALID` index).
+- Internal Rust micro-benchmarks (`docs/BENCHMARKS.md`) are intentionally kept separate from this detection benchmark corpus.

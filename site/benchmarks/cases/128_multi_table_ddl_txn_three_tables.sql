@@ -1,0 +1,5 @@
+BEGIN;
+ALTER TABLE users ADD COLUMN x1 text;
+ALTER TABLE orders ADD COLUMN x2 text;
+ALTER TABLE payments ADD COLUMN x3 text;
+COMMIT;

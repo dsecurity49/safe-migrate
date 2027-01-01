@@ -1,0 +1,1 @@
+ALTER TABLE payments ADD COLUMN ledger_seq bigint GENERATED ALWAYS AS IDENTITY;

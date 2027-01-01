@@ -1,0 +1,1 @@
+GRANT SELECT ON TABLE tenant_secrets TO PUBLIC;

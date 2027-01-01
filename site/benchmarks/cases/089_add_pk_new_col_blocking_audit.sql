@@ -1,0 +1,1 @@
+ALTER TABLE audit_logs ADD COLUMN id bigint PRIMARY KEY;

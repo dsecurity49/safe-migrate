@@ -55,6 +55,7 @@ export const GET: APIRoute = () => {
     '- [safe-migrate vs Atlas](vs/atlas.md): Schema-as-code platform vs zero-Docker offline linter.',
     '- [safe-migrate vs pgfence](vs/pgfence.md): Node/TypeScript auto-fix and live tracing vs static Rust binary.',
     '- [safe-migrate vs MigrationPilot](vs/migrationpilot.md): Embedded PGlite execution and MCP vs encrypted offline catalog cache.',
+    '- [Open Detection Benchmarks](benchmarks.md): Reproducible 300-case PostgreSQL 15, 18, and 19 detection benchmark across safe-migrate, Squawk, Eugene, pgfence, and MigrationPilot.',
     '',
     `## Rules Reference (${catalog.counts.total} Primary Rules)`,
     '',

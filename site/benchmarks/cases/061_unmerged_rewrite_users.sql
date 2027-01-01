@@ -1,0 +1,2 @@
+ALTER TABLE users ALTER COLUMN tier TYPE bigint;
+ALTER TABLE users ALTER COLUMN bio TYPE varchar(120);

@@ -17,6 +17,7 @@ const STATIC_PATHS = [
   '/guides/configuration/',
   '/guides/security/',
   '/compare/',
+  '/benchmarks/',
   '/vs/squawk/',
   '/vs/atlas/',
   '/vs/pgfence/',

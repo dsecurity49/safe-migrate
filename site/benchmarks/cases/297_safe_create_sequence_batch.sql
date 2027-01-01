@@ -1,0 +1,1 @@
+CREATE SEQUENCE IF NOT EXISTS batch_job_seq START 1;

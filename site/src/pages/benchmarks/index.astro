@@ -1,0 +1,163 @@
+---
+import BaseLayout from '../../layouts/BaseLayout.astro';
+import { loadBenchmarkResults } from '../../lib/action-meta';
+import { REPO_URL, withBase } from '../../lib/paths';
+import '../../styles/docs.css';
+
+const results = loadBenchmarkResults();
+const corpusUrl = `${REPO_URL}/tree/main/site/benchmarks`;
+---
+
+<BaseLayout
+  title="Open Detection Benchmarks — safe-migrate"
+  description="Reproducible 300-case PostgreSQL 15, 18, and 19 migration safety detection benchmark corpus comparing safe-migrate, Squawk, Eugene, pgfence, and MigrationPilot."
+  headerVariant="docs"
+  canonicalPath="/benchmarks/"
+  markdownTwinPath="/benchmarks.md"
+>
+  <article class="container docs-page">
+    <h1>Open Detection Benchmarks</h1>
+    <p class="docs-lead">
+      Every detection number on this page is machine-generated from the open 300-case SQL benchmark
+      corpus in <code>site/benchmarks/</code> and executed against live{' '}
+      <strong>PostgreSQL 15, 18, and 19</strong> clusters. Seed schema, all 300 SQL files, binary
+      installers, and the multi-tool runner are committed so anyone can audit and reproduce every
+      number locally.
+    </p>
+
+    {results && (
+      <>
+        <p class="mono" style="font-size: 0.82rem; color: var(--text-muted);">
+          Generated {results.generated_at} · {results.corpus_total_cases} total SQL cases · PG{' '}
+          {results.by_pg_version.map((r) => r.pg_version).join(' / ')}
+        </p>
+
+        {results.by_pg_version.map((run) => (
+          <section style="margin-top: 2rem;">
+            <h2>
+              PostgreSQL {run.pg_major}{' '}
+              <span class="mono" style="font-size: 0.85em; font-weight: 400; color: var(--text-muted);">
+                ({run.pg_version} · {run.total_cases} cases: {run.unsafe_cases} unsafe, {run.safe_cases} safe)
+              </span>
+            </h2>
+            <div class="data-table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Tool</th>
+                    <th>Class</th>
+                    <th>TP</th>
+                    <th>FP</th>
+                    <th>FN</th>
+                    <th>TN</th>
+                    <th>Err</th>
+                    <th>Precision</th>
+                    <th>Recall</th>
+                    <th>F1</th>
+                    <th>Wall</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {run.tools.map((row) => (
+                    <tr>
+                      <td>
+                        <strong>{row.tool}</strong>{' '}
+                        <span class="mono" style="font-size: 0.82em; color: var(--text-muted);">
+                          {row.version}
+                        </span>
+                      </td>
+                      <td class="mono" style="font-size: 0.82em;">{row.guarantee_class}</td>
+                      <td class="mono">{row.true_positives}</td>
+                      <td class="mono">{row.false_positives}</td>
+                      <td class="mono">{row.false_negatives}</td>
+                      <td class="mono">{row.true_negatives}</td>
+                      <td class="mono">{row.errors}</td>
+                      <td class="mono">{row.precision_pct.toFixed(1)}%</td>
+                      <td class="mono">{row.recall_pct.toFixed(1)}%</td>
+                      <td class="mono"><strong>{row.f1_pct.toFixed(1)}%</strong></td>
+                      <td class="mono">{row.wall_seconds.toFixed(1)}s</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        ))}
+
+        <h2>Methodology & Honest Caveats</h2>
+        <ul>
+          <li>
+            <strong>Same schema, three real servers:</strong> All tools are evaluated against the
+            same <code>seed/schema.sql</code> (~700k rows across 11 tables, partitioned{' '}
+            <code>events</code>, views, materialized views, triggers, RLS, and logical replication
+            publications) running on PostgreSQL 15.20, 18.7, and 19.0.
+          </li>
+          <li>
+            <strong>Strongest native mode per tool:</strong> <code>safe-migrate (cached)</code>{' '}
+            syncs once from live PG and lints offline; <code>pgfence</code> and{' '}
+            <code>MigrationPilot</code> receive live <code>--db-url</code> /{' '}
+            <code>--database-url</code>; <code>Eugene (trace)</code> executes against an isolated
+            database clone reset after any <code>COMMIT</code> case.
+          </li>
+          <li>
+            <strong>Parse and execution errors (<code>Err</code>):</strong> Counted separately from
+            FP/FN. <code>Eugene (trace)</code> executes inside a transaction, so non-transactional
+            statements (<code>CONCURRENTLY</code>, <code>VACUUM</code>, <code>DROP DATABASE</code>)
+            register as execution errors. <code>MigrationPilot</code> records 4 parser errors on PG
+            18 and 6 on PG 19 for newer syntax (<code>NOT NULL NOT VALID</code>,{' '}
+            <code>VIRTUAL</code> generated columns, <code>FOR ALL SEQUENCES</code>).
+          </li>
+          <li>
+            <strong>Why <code>safe-migrate (cached)</code> has higher FP than static:</strong>{' '}
+            <code>orders</code> and <code>payments</code> belong to <code>app_pub</code>, so
+            schema-aware analysis flags <code>ADD COLUMN</code> on those tables as a logical
+            replication hazard (<code>replicated-table-breaking-ddl</code>) alongside missing
+            timeouts on non-table DDL.
+          </li>
+          <li>
+            <strong>Why Squawk has 43-49 FPs:</strong> Squawk&apos;s default{' '}
+            <code>prefer-robust-stmts</code> rule warns on safe migrations that omit{' '}
+            <code>IF NOT EXISTS</code>, including <code>CREATE INDEX CONCURRENTLY</code>.
+          </li>
+        </ul>
+      </>
+    )}
+
+    <h2>Reproduce Anywhere</h2>
+    <p>
+      Every file used to generate the tables above is committed in the repository:
+    </p>
+    <ul>
+      <li>
+        <a href={`${corpusUrl}/seed/schema.sql`} target="_blank" rel="noopener noreferrer">
+          <code>site/benchmarks/seed/schema.sql</code>
+        </a>{' '}
+        (shared PostgreSQL 15/18/19 schema and deterministic seed data)
+      </li>
+      <li>
+        <a href={`${corpusUrl}/cases`} target="_blank" rel="noopener noreferrer">
+          <code>site/benchmarks/cases/</code>
+        </a>{' '}
+        (300 standalone SQL migration files + <code>manifest.json</code>)
+      </li>
+      <li>
+        <a href={`${corpusUrl}/scripts`} target="_blank" rel="noopener noreferrer">
+          <code>site/benchmarks/scripts/</code>
+        </a>{' '}
+        (<code>install-postgres.sh</code>, <code>install-tools.sh</code>, <code>pg-cluster.sh</code>,{' '}
+        <code>generate-corpus.py</code>, and <code>run-benchmarks.py</code>)
+      </li>
+      <li>
+        <a href={`${corpusUrl}/results.json`} target="_blank" rel="noopener noreferrer">
+          <code>site/benchmarks/results.json</code>
+        </a>{' '}
+        (full raw JSON output including per-category breakdowns)
+      </li>
+    </ul>
+
+    <p>
+      See also the qualitative <a href={withBase('/compare/')}>tool comparison</a> or browse all{' '}
+      <a href={withBase('/rules/')}>81 rules</a>.
+    </p>
+  </article>
+</BaseLayout>
