@@ -255,16 +255,6 @@
   font-size: 0.82em;
 }
 
-/* Inline code pill inside docs prose */
-.docs-page :not(pre) > code {
-  font-size: 0.85em;
-  padding: 1px 5px;
-  background: var(--surface-2);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-sm);
-  color: var(--text-primary);
-}
-
 /* Table scannability: right-aligned tabular numbers, nowrap headers, row highlight & hover */
 .data-table-wrap {
   -webkit-overflow-scrolling: touch;
