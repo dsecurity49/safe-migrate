@@ -84,14 +84,26 @@ fn verdict_label(verdict: Verdict) -> &'static str {
 /// and validate it against the rule catalog.
 pub fn parse_config(config_toml: Option<&str>, pg_version: Option<u32>) -> Result<Config, String> {
     let mut config = match config_toml {
-        Some(raw) if !raw.trim().is_empty() => toml::from_str::<Config>(raw)
-            .map_err(|error| format!("invalid safe-migrate.toml: {error}"))?,
+        Some(raw) if !raw.trim().is_empty() => {
+            let parsed_table: toml::Table = toml::from_str(raw)
+                .map_err(|error| format!("invalid safe-migrate.toml: {error}"))?;
+            let has_explicit_stale_stats = parsed_table.contains_key("stale_stats_days");
+            let mut parsed = toml::from_str::<Config>(raw)
+                .map_err(|error| format!("invalid safe-migrate.toml: {error}"))?;
+            // Keep embedded presets fresh unless the user explicitly sets stale_stats_days.
+            if !has_explicit_stale_stats {
+                parsed = parsed.with_stale_stats_days(36_500);
+            }
+            parsed
+        }
         _ => Config::default().with_stale_stats_days(36_500),
     };
 
     if let Some(version) = pg_version {
         let normalized = normalize_pg_version(version)?;
-        config = config.with_assumed_postgres_version(normalized);
+        if config.assumed_postgres_version().is_none() {
+            config = config.with_assumed_postgres_version(normalized);
+        }
     }
 
     api::validate_config(&config).map_err(|error| error.to_string())?;
@@ -371,5 +383,24 @@ mod tests {
             "pg_version": 17
         }));
         assert_eq!(no_cache_assumed["effective_pg_version"], 170_000);
+    }
+
+    #[test]
+    fn config_toml_preserves_stale_stats_and_explicit_pg_version() {
+        let cfg_without_stale = parse_config(
+            Some("[rules.require-concurrent-index]\ndisabled = true\n"),
+            Some(18),
+        )
+        .expect("config should parse");
+        assert_eq!(cfg_without_stale.stale_stats_days(), 36_500);
+        assert_eq!(cfg_without_stale.assumed_postgres_version(), Some(180_000));
+
+        let cfg_with_explicit = parse_config(
+            Some("stale_stats_days = 14\nassume_pg_version = 150000\n"),
+            Some(18),
+        )
+        .expect("explicit config should parse");
+        assert_eq!(cfg_with_explicit.stale_stats_days(), 14);
+        assert_eq!(cfg_with_explicit.assumed_postgres_version(), Some(150_000));
     }
 }

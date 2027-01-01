@@ -475,6 +475,20 @@ function initPlayground() {
     }
   });
 
+  worker.addEventListener('error', (event) => {
+    event.preventDefault();
+    workerReady = false;
+    setStatus('Analyzer worker crashed; reload to retry');
+    renderError(
+      event.message || 'The WebAssembly analyzer worker encountered an unexpected error.'
+    );
+  });
+
+  worker.addEventListener('messageerror', () => {
+    setStatus('Analyzer worker communication error');
+    renderError('Failed to decode response from the WebAssembly analyzer worker.');
+  });
+
   // Load initial state from #v1: hash or query params
   async function hydrateFromUrl() {
     const hash = window.location.hash;
