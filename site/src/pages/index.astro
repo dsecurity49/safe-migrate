@@ -153,261 +153,416 @@ const grantFullStatsSql = `GRANT pg_read_all_data TO safe_migrate_ro; -- or per-
   canonicalPath="/"
 >
   <script slot="head" type="application/ld+json" set:html={jsonLd} />
-  <section class="container hero">
-    <div class="hero-strata-banner" aria-hidden="true">
-      <svg viewBox="0 0 920 112" preserveAspectRatio="none" class="hero-strata-svg">
-        <defs>
-          <linearGradient id="strata-bg-grad" x1="0%" y1="0%" x2="100%" y2="100%">
-            <stop offset="0%" stop-color="var(--brand)" stop-opacity="0.92" />
-            <stop offset="100%" stop-color="var(--brand-bevel)" stop-opacity="0.96" />
-          </linearGradient>
-        </defs>
-        <rect width="920" height="112" fill="url(#strata-bg-grad)" />
-        <path d="M0,18 C140,42 260,6 410,30 C560,54 710,12 920,38 L920,112 L0,112 Z" fill="var(--strata-3)" fill-opacity="0.14" stroke="var(--strata-3-ink)" stroke-opacity="0.22" stroke-width="1" />
-        <path d="M0,42 C180,18 320,66 490,46 C660,26 780,68 920,44 L920,112 L0,112 Z" fill="var(--strata-3)" fill-opacity="0.20" stroke="var(--strata-3-ink)" stroke-opacity="0.24" stroke-width="1" />
-        <path d="M0,66 C160,92 310,44 510,74 C700,102 810,58 920,76 L920,112 L0,112 Z" fill="var(--strata-3)" fill-opacity="0.28" stroke="var(--strata-3-ink)" stroke-opacity="0.28" stroke-width="1" />
-        <path d="M0,88 C210,72 390,106 590,86 C760,70 845,96 920,90 L920,112 L0,112 Z" fill="var(--strata-3)" fill-opacity="0.42" stroke="var(--strata-3-ink)" stroke-opacity="0.32" stroke-width="1" />
-      </svg>
-      <div class="hero-strata-labels mono">
-        <span>CRUST · STATIC AST</span>
-        <span>MANTLE · CATALOG CACHE</span>
-        <span>CORE · PG 14-19 LOCKS</span>
-      </div>
-    </div>
-    <h1>Catch locking PostgreSQL migrations before they hit production.</h1>
-    <p class="hero-lead">
-      <code>safe-migrate</code> checks your SQL against an encrypted snapshot of your real schema
-      and row counts, so it tells a brief lock on a 50-row table (still needing a{' '}
-      <code>lock_timeout</code> behind active writers) apart from a multi-minute write outage on a
-      10M-row one. It runs as a single Rust binary with no Docker and no production credentials in
-      pull requests.
-    </p>
 
-    <div class="install-box">
-      <div class="install-tabs" role="tablist" aria-label="Install method">
-        {installMethods.map((m, idx) => (
-          <button
-            type="button"
-            class="install-tab"
-            role="tab"
-            aria-selected={idx === 0 ? 'true' : 'false'}
-            data-install-tab={m.id}
-            data-cmd={m.cmd}
-            data-note={m.note}
-          >
-            {m.label}
-          </button>
-        ))}
-      </div>
-      <div class="install-cmd-row">
-        <code id="install-cmd-code" class="mono install-cmd">{installMethods[0].cmd}</code>
-        <button type="button" id="install-copy-btn" class="control-btn">Copy</button>
-      </div>
-      <p id="install-cmd-note" class="install-note">{installMethods[0].note}</p>
-    </div>
+  <section class="hero-band">
+    <div class="container hero">
+      <div class="hero-strata-stage" aria-hidden="true">
+        <svg viewBox="0 0 960 216" preserveAspectRatio="xMidYMid slice" class="hero-strata-svg">
+          <defs>
+            <linearGradient id="sky-atmos" x1="0%" y1="0%" x2="100%" y2="100%">
+              <stop offset="0%" stop-color="#13252c" />
+              <stop offset="48%" stop-color="#1f3b45" />
+              <stop offset="100%" stop-color="#2e525c" />
+            </linearGradient>
+            <radialGradient id="core-molten" cx="76%" cy="88%" r="48%">
+              <stop offset="0%" stop-color="#f2c45a" stop-opacity="0.92" />
+              <stop offset="42%" stop-color="#d97b38" stop-opacity="0.72" />
+              <stop offset="100%" stop-color="#7c3323" stop-opacity="0" />
+            </radialGradient>
+            <linearGradient id="plate-1" x1="0%" y1="0%" x2="100%" y2="100%">
+              <stop offset="0%" stop-color="#d2735c" />
+              <stop offset="100%" stop-color="#b85741" />
+            </linearGradient>
+            <linearGradient id="plate-2" x1="0%" y1="0%" x2="100%" y2="100%">
+              <stop offset="0%" stop-color="#c1624d" />
+              <stop offset="100%" stop-color="#9e4835" />
+            </linearGradient>
+            <linearGradient id="plate-3" x1="0%" y1="0%" x2="100%" y2="100%">
+              <stop offset="0%" stop-color="#ad513d" />
+              <stop offset="100%" stop-color="#873b2b" />
+            </linearGradient>
+            <linearGradient id="plate-4" x1="0%" y1="0%" x2="100%" y2="100%">
+              <stop offset="0%" stop-color="#944130" />
+              <stop offset="100%" stop-color="#6e2e21" />
+            </linearGradient>
+            <linearGradient id="plate-5" x1="0%" y1="0%" x2="100%" y2="100%">
+              <stop offset="0%" stop-color="#773224" />
+              <stop offset="100%" stop-color="#51221a" />
+            </linearGradient>
+            <linearGradient id="plate-6" x1="0%" y1="0%" x2="100%" y2="100%">
+              <stop offset="0%" stop-color="#4e261f" />
+              <stop offset="100%" stop-color="#2c1917" />
+            </linearGradient>
+            <filter id="stratum-drop" x="-10%" y="-15%" width="120%" height="145%">
+              <feDropShadow dx="0" dy="7" stdDeviation="6" flood-color="#120907" flood-opacity="0.58" />
+            </filter>
+            <filter id="mineral-stipple" x="0%" y="0%" width="100%" height="100%">
+              <feTurbulence type="fractalNoise" baseFrequency="0.72" numOctaves="3" stitchTiles="stitch" result="noise" />
+              <feColorMatrix type="saturate" values="0" in="noise" result="gray" />
+              <feComponentTransfer in="gray">
+                <feFuncA type="linear" slope="0.16" />
+              </feComponentTransfer>
+            </filter>
+          </defs>
 
-    <div class="hero-links">
-      <a class="btn btn-primary" href={withBase('/playground/')}>Open Playground</a>
-      <a class="btn" href={withBase('/rules/')}>Browse 81 rules</a>
-      <a class="btn" href={REPO_URL} target="_blank" rel="noopener noreferrer">GitHub</a>
-    </div>
-  </section>
+          <!-- Atmospheric upper horizon (Earth's Layers) -->
+          <rect width="960" height="216" fill="url(#sky-atmos)" />
+          <path d="M0,48 Q420,-6 960,54 L960,216 L0,216 Z" fill="#2c606d" fill-opacity="0.34" />
+          <path d="M0,74 Q440,18 960,76 L960,216 L0,216 Z" fill="#4f8b96" fill-opacity="0.22" />
 
-  <section class="container wb-section" aria-labelledby="wb-heading">
-    <div class="section-head">
-      <h2 id="wb-heading">Same SQL, different table size</h2>
-      <p class="section-sub">
-        Drag the table-size slider below to see how the verdict changes when{' '}
-        <code>safe-migrate</code> has real catalog stats instead of guessing from syntax alone.
+          <!-- Deep molten core cavern glow -->
+          <rect width="960" height="216" fill="url(#core-molten)" />
+
+          <!-- 7 paper-cut 3D terraced STRATUM plates with cast shadows & specular rims -->
+          <path
+            d="M0,36 L340,36 C410,36 445,86 508,92 C580,98 630,30 715,24 L960,18 L960,216 L0,216 Z"
+            fill="url(#plate-6)"
+            filter="url(#stratum-drop)"
+          />
+          <path
+            d="M0,56 L305,56 C380,56 416,112 492,118 C578,125 636,48 732,42 L960,36 L960,216 L0,216 Z"
+            fill="url(#plate-5)"
+            stroke="#f5dfd0"
+            stroke-opacity="0.16"
+            stroke-width="1"
+            filter="url(#stratum-drop)"
+          />
+          <path
+            d="M0,80 L272,80 C348,80 392,138 482,144 C578,150 644,72 748,64 L960,56 L960,216 L0,216 Z"
+            fill="url(#plate-4)"
+            stroke="#f5dfd0"
+            stroke-opacity="0.22"
+            stroke-width="1"
+            filter="url(#stratum-drop)"
+          />
+          <path
+            d="M0,104 L238,104 C318,104 374,162 478,168 C584,174 654,96 768,88 L960,80 L960,216 L0,216 Z"
+            fill="url(#plate-3)"
+            stroke="#f7e3d4"
+            stroke-opacity="0.26"
+            stroke-width="1"
+            filter="url(#stratum-drop)"
+          />
+          <path
+            d="M0,130 L205,130 C288,130 356,184 476,188 C592,192 670,122 792,114 L960,108 L960,216 L0,216 Z"
+            fill="url(#plate-2)"
+            stroke="#fae8da"
+            stroke-opacity="0.32"
+            stroke-width="1.2"
+            filter="url(#stratum-drop)"
+          />
+          <path
+            d="M0,158 L170,158 C258,158 338,200 472,204 C600,208 690,148 820,140 L960,134 L960,216 L0,216 Z"
+            fill="url(#plate-1)"
+            stroke="#fff1e6"
+            stroke-opacity="0.38"
+            stroke-width="1.3"
+            filter="url(#stratum-drop)"
+          />
+          <path
+            d="M620,216 C695,180 778,166 868,164 L960,162 L960,216 Z"
+            fill="#d97b5f"
+            stroke="#fff4eb"
+            stroke-opacity="0.42"
+            stroke-width="1.2"
+            filter="url(#stratum-drop)"
+          />
+
+          <!-- Mineral stoneware grain overlay inside stage -->
+          <rect width="960" height="216" filter="url(#mineral-stipple)" />
+
+          <!-- Earth's Layers scientific cross-section depth probe spine -->
+          <g stroke="#f2ece4" stroke-opacity="0.62" stroke-width="1" fill="none">
+            <line x1="28" y1="22" x2="28" y2="192" />
+            <line x1="22" y1="26" x2="40" y2="26" />
+            <line x1="22" y1="78" x2="40" y2="78" />
+            <line x1="22" y1="132" x2="40" y2="132" />
+            <line x1="22" y1="186" x2="40" y2="186" />
+            <circle cx="28" cy="26" r="2.2" fill="#8ad4df" stroke="none" />
+            <circle cx="28" cy="78" r="2.2" fill="#f2ece4" stroke="none" />
+            <circle cx="28" cy="132" r="2.2" fill="#f2c45a" stroke="none" />
+            <circle cx="28" cy="186" r="2.5" fill="#fff4eb" stroke="none" />
+          </g>
+        </svg>
+
+        <div class="hero-depth-readout mono">
+          <div class="depth-row">
+            <span class="depth-km">0 KM · SURFACE</span>
+            <span class="depth-role">STATIC SQL AST</span>
+          </div>
+          <div class="depth-row">
+            <span class="depth-km">-40 KM · CRUST</span>
+            <span class="depth-role">ENCRYPTED CATALOG CACHE</span>
+          </div>
+          <div class="depth-row">
+            <span class="depth-km">-2,885 KM · MANTLE</span>
+            <span class="depth-role">PG 14-19 LOCK QUEUES</span>
+          </div>
+          <div class="depth-row">
+            <span class="depth-km">-6,370 KM · CORE</span>
+            <span class="depth-role">ZERO-TRUST PR GATE</span>
+          </div>
+        </div>
+
+        <div class="hero-stage-stamp mono">STRATUM CROSS-SECTION · PG 14-19</div>
+      </div>
+
+      <h1>Catch locking PostgreSQL migrations before they hit production.</h1>
+      <p class="hero-lead">
+        <code>safe-migrate</code> checks your SQL against an encrypted snapshot of your real schema
+        and row counts, so it tells a brief lock on a 50-row table (still needing a{' '}
+        <code>lock_timeout</code> behind active writers) apart from a multi-minute write outage on a
+        10M-row one. It runs as a single Rust binary with no Docker and no production credentials in
+        pull requests.
       </p>
-    </div>
 
-    <div class="wb-card">
-      <div class="wb-toolbar">
-        <div class="wb-scenarios" role="tablist" aria-label="Migration scenarios">
-          {heroData.scenarios.map((sc, idx) => (
+      <div class="install-box">
+        <div class="install-tabs" role="tablist" aria-label="Install method">
+          {installMethods.map((m, idx) => (
             <button
               type="button"
-              class="wb-tab"
+              class="install-tab"
               role="tab"
               aria-selected={idx === 0 ? 'true' : 'false'}
-              data-wb-scenario={sc.id}
+              data-install-tab={m.id}
+              data-cmd={m.cmd}
+              data-note={m.note}
             >
-              {sc.label}
+              {m.label}
             </button>
           ))}
         </div>
+        <div class="install-cmd-row">
+          <code id="install-cmd-code" class="mono install-cmd">{installMethods[0].cmd}</code>
+          <button type="button" id="install-copy-btn" class="control-btn">Copy</button>
+        </div>
+        <p id="install-cmd-note" class="install-note">{installMethods[0].note}</p>
+      </div>
 
-        <div class="wb-slider-wrap">
-          <div class="wb-slider-head">
-            <label for="wb-row-slider" class="wb-slider-label">Table size</label>
-            <span id="wb-slider-value" class="mono wb-slider-value">10M rows</span>
-          </div>
-          <input
-            type="range"
-            id="wb-row-slider"
-            class="wb-slider"
-            min="0"
-            max={heroData.stops.length - 1}
-            step="1"
-            value={Math.max(0, heroData.stops.findIndex((s) => s.id === 'demo_10m'))}
-            aria-label="Table size preset"
-            aria-valuetext="10M rows"
-          />
-          <div class="wb-slider-ticks" role="group" aria-label="Table size stops">
-            {heroData.stops.map((st, idx) => (
+      <div class="hero-links">
+        <a class="btn btn-primary" href={withBase('/playground/')}>Open Playground</a>
+        <a class="btn" href={withBase('/rules/')}>Browse 81 rules</a>
+        <a class="btn" href={REPO_URL} target="_blank" rel="noopener noreferrer">GitHub</a>
+      </div>
+    </div>
+  </section>
+
+  <div class="strata-seam seam-to-crust" aria-hidden="true">
+    <svg viewBox="0 0 1440 36" preserveAspectRatio="none">
+      <path d="M0,24 C260,4 540,34 860,16 C1120,2 1310,22 1440,14 L1440,36 L0,36 Z" fill="var(--strata-1)" />
+      <path d="M0,24 C260,4 540,34 860,16 C1120,2 1310,22 1440,14" fill="none" stroke="var(--crust-terracotta)" stroke-opacity="0.38" stroke-width="1.5" />
+    </svg>
+  </div>
+
+  <section class="strata-band-1 wb-band" aria-labelledby="wb-heading">
+    <div class="container wb-section">
+      <div class="section-head">
+        <span class="section-eyebrow mono">01 // CRUST · TABLE-SIZE DEPTH PROBE</span>
+        <h2 id="wb-heading">Same SQL, different table size</h2>
+        <p class="section-sub">
+          Drag the table-size slider below to see how the verdict changes when{' '}
+          <code>safe-migrate</code> has real catalog stats instead of guessing from syntax alone.
+        </p>
+      </div>
+
+      <div class="wb-card">
+        <div class="wb-toolbar">
+          <div class="wb-scenarios" role="tablist" aria-label="Migration scenarios">
+            {heroData.scenarios.map((sc, idx) => (
               <button
                 type="button"
-                class="wb-tick mono"
-                aria-pressed={st.id === 'demo_10m' ? 'true' : 'false'}
-                data-wb-stop={st.id}
-                data-wb-stop-index={idx}
+                class="wb-tab"
+                role="tab"
+                aria-selected={idx === 0 ? 'true' : 'false'}
+                data-wb-scenario={sc.id}
               >
-                {st.label}
+                {sc.label}
               </button>
             ))}
           </div>
-        </div>
-      </div>
 
-      <div class="wb-grid">
-        <div class="wb-sql-pane">
-          <div class="wb-pane-head">
-            <span id="wb-filename" class="mono">{defaultScenario.filename}</span>
-            <span class="mono wb-pg-tag">PG 16</span>
+          <div class="wb-slider-wrap">
+            <div class="wb-slider-head">
+              <label for="wb-row-slider" class="wb-slider-label">Table size</label>
+              <span id="wb-slider-value" class="mono wb-slider-value">10M rows</span>
+            </div>
+            <input
+              type="range"
+              id="wb-row-slider"
+              class="wb-slider"
+              min="0"
+              max={heroData.stops.length - 1}
+              step="1"
+              value={Math.max(0, heroData.stops.findIndex((s) => s.id === 'demo_10m'))}
+              aria-label="Table size preset"
+              aria-valuetext="10M rows"
+            />
+            <div class="wb-slider-ticks" role="group" aria-label="Table size stops">
+              {heroData.stops.map((st, idx) => (
+                <button
+                  type="button"
+                  class="wb-tick mono"
+                  aria-pressed={st.id === 'demo_10m' ? 'true' : 'false'}
+                  data-wb-stop={st.id}
+                  data-wb-stop-index={idx}
+                >
+                  {st.label}
+                </button>
+              ))}
+            </div>
           </div>
-          <pre class="wb-sql-pre"><code id="wb-sql-code">{defaultScenario.sql}</code></pre>
-          <p id="wb-caption" class="wb-caption">{defaultScenario.caption}</p>
         </div>
 
-        <div class="wb-result-pane">
-          <div class="wb-verdict-row">
-            <span id="wb-verdict-badge" class="badge badge-halt">{defaultRun.verdict}</span>
-            <span id="wb-meta" class="mono wb-meta">
-              exit {defaultRun.exit_code} · 10M rows · confidence {defaultRun.confidence}
-            </span>
+        <div class="wb-grid">
+          <div class="wb-sql-pane">
+            <div class="wb-pane-head">
+              <span id="wb-filename" class="mono">{defaultScenario.filename}</span>
+              <span class="mono wb-pg-tag">PG 16</span>
+            </div>
+            <pre class="wb-sql-pre"><code id="wb-sql-code">{defaultScenario.sql}</code></pre>
+            <p id="wb-caption" class="wb-caption">{defaultScenario.caption}</p>
           </div>
-          <div id="wb-findings"></div>
-        </div>
-      </div>
 
-      <div id="wb-raw-wrap" class="wb-raw-wrap" hidden>
-        <pre id="wb-raw-pre" class="wb-raw-pre"></pre>
-      </div>
-
-      <div class="wb-footer">
-        <div class="wb-footer-actions">
-          <button type="button" id="wb-raw-toggle" class="control-btn">Show raw Markdown output</button>
-          <a
-            id="wb-open-playground"
-            class="control-btn"
-            href={withBase('/playground/?scenario=create-index&preset=demo_10m')}
-          >
-            Open in Playground
-          </a>
+          <div class="wb-result-pane">
+            <div class="wb-verdict-row">
+              <span id="wb-verdict-badge" class="badge badge-halt">{defaultRun.verdict}</span>
+              <span id="wb-meta" class="mono wb-meta">
+                exit {defaultRun.exit_code} · 10M rows · confidence {defaultRun.confidence}
+              </span>
+            </div>
+            <div id="wb-findings"></div>
+          </div>
         </div>
-        <span class="wb-demo-note">
-          Prefer your terminal? Run the zero-DB demo in <code>examples/demo/</code>.
-        </span>
+
+        <div id="wb-raw-wrap" class="wb-raw-wrap" hidden>
+          <pre id="wb-raw-pre" class="wb-raw-pre"></pre>
+        </div>
+
+        <div class="wb-footer">
+          <div class="wb-footer-actions">
+            <button type="button" id="wb-raw-toggle" class="control-btn">Show raw Markdown output</button>
+            <a
+              id="wb-open-playground"
+              class="control-btn"
+              href={withBase('/playground/?scenario=create-index&preset=demo_10m')}
+            >
+              Open in Playground
+            </a>
+          </div>
+          <span class="wb-demo-note">
+            Prefer your terminal? Run the zero-DB demo in <code>examples/demo/</code>.
+          </span>
+        </div>
       </div>
     </div>
   </section>
 
-  <section class="container why-section" aria-labelledby="why-heading">
-    <h2 id="why-heading">Why syntax checks alone miss real outages</h2>
-    <div class="why-grid">
-      <div class="why-col">
-        <h3>Follows the transaction</h3>
-        <p>
-          Migrations rarely fail on a single isolated statement. <code>safe-migrate</code> simulates
-          PostgreSQL 14 to 19 state across statements, savepoints, <code>SET ROLE</code>, and
-          multi-file chains so it catches locks and transaction errors in context.
-        </p>
+  <section class="strata-band-2 why-band" aria-labelledby="why-heading">
+    <div class="container why-section">
+      <div class="section-head">
+        <span class="section-eyebrow mono">02 // MANTLE · STRATIFIED ANALYSIS LAYERS</span>
+        <h2 id="why-heading">Why syntax checks alone miss real outages</h2>
       </div>
-      <div class="why-col">
-        <h3>Knows what depends on the table</h3>
-        <p>
-          Because it reads a snapshot of your real catalog, it knows which columns are indexed,
-          which views or triggers depend on a column you are altering, and whether RLS policies or
-          logical replication are active.
-        </p>
+      <div class="why-grid">
+        <article class="why-col why-layer-crust">
+          <span class="why-depth-tag mono">LAYER 01 · TRANSACTION CRUST</span>
+          <h3>Follows the transaction</h3>
+          <p>
+            Migrations rarely fail on a single isolated statement. <code>safe-migrate</code> simulates
+            PostgreSQL 14 to 19 state across statements, savepoints, <code>SET ROLE</code>, and
+            multi-file chains so it catches locks and transaction errors in context.
+          </p>
+        </article>
+        <article class="why-col why-layer-mantle">
+          <span class="why-depth-tag mono">LAYER 02 · CATALOG MANTLE</span>
+          <h3>Knows what depends on the table</h3>
+          <p>
+            Because it reads a snapshot of your real catalog, it knows which columns are indexed,
+            which views or triggers depend on a column you are altering, and whether RLS policies or
+            logical replication are active.
+          </p>
+        </article>
+        <article class="why-col why-layer-core">
+          <span class="why-depth-tag mono">LAYER 03 · VERDICT CORE</span>
+          <h3>Tells you when it is guessing</h3>
+          <p>
+            Every run returns one of four verdicts (<code>HALT</code>, <code>CAUTIOUS</code>,{' '}
+            <code>SAFE WITH RISK</code>, or <code>SAFE</code>) along with an explicit list of checks
+            that could not run when a cache is missing or stale.
+          </p>
+        </article>
       </div>
-      <div class="why-col">
-        <h3>Tells you when it is guessing</h3>
-        <p>
-          Every run returns one of four verdicts (<code>HALT</code>, <code>CAUTIOUS</code>,{' '}
-          <code>SAFE WITH RISK</code>, or <code>SAFE</code>) along with an explicit list of checks
-          that could not run when a cache is missing or stale.
-        </p>
-      </div>
+      <p class="why-more">
+        Curious how this stacks up against Squawk, Atlas, pgfence, or MigrationPilot? Read the{' '}
+        <a href={withBase('/compare/')}>side-by-side comparison</a>.
+      </p>
     </div>
-    <p class="why-more">
-      Curious how this stacks up against Squawk, Atlas, pgfence, or MigrationPilot? Read the{' '}
-      <a href={withBase('/compare/')}>side-by-side comparison</a>.
-    </p>
   </section>
 
-  <section class="container ci-section" aria-labelledby="ci-heading">
-    <div class="section-head">
-      <h2 id="ci-heading">Roll it out in CI without blocking merges on day one</h2>
-      <p class="section-sub">
-        Start in advisory mode on pull requests, add the encrypted baseline sync once the team
-        trusts the output, then flip on blocking checks.
+  <section class="strata-band-0 ci-band" aria-labelledby="ci-heading">
+    <div class="container ci-section">
+      <div class="section-head">
+        <span class="section-eyebrow mono">03 // CORE · BEDROCK CI ROLLOUT</span>
+        <h2 id="ci-heading">Roll it out in CI without blocking merges on day one</h2>
+        <p class="section-sub">
+          Start in advisory mode on pull requests, add the encrypted baseline sync once the team
+          trusts the output, then flip on blocking checks.
+        </p>
+      </div>
+
+      <div class="ci-tabs" role="tablist" aria-label="CI rollout tiers">
+        <button type="button" class="wb-tab" role="tab" aria-selected="true" data-home-ci-tab="preview">
+          1. 15-Second Preview
+        </button>
+        <button type="button" class="wb-tab" role="tab" aria-selected="false" data-home-ci-tab="private">
+          2. Private Repo Cache
+        </button>
+        <button type="button" class="wb-tab" role="tab" aria-selected="false" data-home-ci-tab="prod">
+          3. Production Zero-Trust
+        </button>
+      </div>
+
+      <div data-home-ci-panel="preview">
+        <CodeBlock code={ciPreviewYaml} lang="yaml" label=".github/workflows/safe-migrate-preview.yml" />
+      </div>
+      <div data-home-ci-panel="private" hidden>
+        <CodeBlock code={ciPrivateYaml} lang="yaml" label=".github/workflows/safe-migrate.yml" />
+      </div>
+      <div data-home-ci-panel="prod" hidden>
+        <CodeBlock code={ciProdYaml} lang="bash" label="Bootstrap split sync + PR workflows" />
+        <p class="ci-note">
+          The scheduled sync job holds the read-only DB role in a protected environment and writes an
+          encrypted <code>XChaCha20-Poly1305</code> snapshot. Pull requests only receive the cache
+          decryption key, never database credentials.
+        </p>
+      </div>
+
+      <div class="ci-details-grid">
+        <details class="ci-details">
+          <summary>Preview of the GitHub Actions job summary developers see</summary>
+          <pre class="wb-raw-pre ci-pr-pre">{prPreviewMarkdown}</pre>
+        </details>
+
+        <details class="ci-details">
+          <summary>Least-privilege PostgreSQL role SQL (no SELECT on user tables required)</summary>
+          <p class="ci-note">
+            Catalog-only access is enough for table sizes, indexes, views, triggers, constraints, and
+            RLS policies:
+          </p>
+          <CodeBlock code={grantMinimalSql} lang="sql" label="Minimal catalog-only role" />
+          <p class="ci-note">
+            Add <code>pg_read_all_data</code> only if you also want column statistics from{' '}
+            <code>pg_stats</code>:
+          </p>
+          <CodeBlock code={grantFullStatsSql} lang="sql" label="Optional full column stats (PG 14+)" />
+        </details>
+      </div>
+
+      <p class="why-more">
+        Full walkthroughs: <a href={withBase('/guides/ci-setup/')}>CI Setup guide</a> and{' '}
+        <a href={withBase('/guides/local-and-ai-agents/')}>Local CLI &amp; coding agent hooks</a>.
       </p>
     </div>
-
-    <div class="ci-tabs" role="tablist" aria-label="CI rollout tiers">
-      <button type="button" class="wb-tab" role="tab" aria-selected="true" data-home-ci-tab="preview">
-        1. 15-Second Preview
-      </button>
-      <button type="button" class="wb-tab" role="tab" aria-selected="false" data-home-ci-tab="private">
-        2. Private Repo Cache
-      </button>
-      <button type="button" class="wb-tab" role="tab" aria-selected="false" data-home-ci-tab="prod">
-        3. Production Zero-Trust
-      </button>
-    </div>
-
-    <div data-home-ci-panel="preview">
-      <CodeBlock code={ciPreviewYaml} lang="yaml" label=".github/workflows/safe-migrate-preview.yml" />
-    </div>
-    <div data-home-ci-panel="private" hidden>
-      <CodeBlock code={ciPrivateYaml} lang="yaml" label=".github/workflows/safe-migrate.yml" />
-    </div>
-    <div data-home-ci-panel="prod" hidden>
-      <CodeBlock code={ciProdYaml} lang="bash" label="Bootstrap split sync + PR workflows" />
-      <p class="ci-note">
-        The scheduled sync job holds the read-only DB role in a protected environment and writes an
-        encrypted <code>XChaCha20-Poly1305</code> snapshot. Pull requests only receive the cache
-        decryption key, never database credentials.
-      </p>
-    </div>
-
-    <div class="ci-details-grid">
-      <details class="ci-details">
-        <summary>Preview of the GitHub Actions job summary developers see</summary>
-        <pre class="wb-raw-pre ci-pr-pre">{prPreviewMarkdown}</pre>
-      </details>
-
-      <details class="ci-details">
-        <summary>Least-privilege PostgreSQL role SQL (no SELECT on user tables required)</summary>
-        <p class="ci-note">
-          Catalog-only access is enough for table sizes, indexes, views, triggers, constraints, and
-          RLS policies:
-        </p>
-        <CodeBlock code={grantMinimalSql} lang="sql" label="Minimal catalog-only role" />
-        <p class="ci-note">
-          Add <code>pg_read_all_data</code> only if you also want column statistics from{' '}
-          <code>pg_stats</code>:
-        </p>
-        <CodeBlock code={grantFullStatsSql} lang="sql" label="Optional full column stats (PG 14+)" />
-      </details>
-    </div>
-
-    <p class="why-more">
-      Full walkthroughs: <a href={withBase('/guides/ci-setup/')}>CI Setup guide</a> and{' '}
-      <a href={withBase('/guides/local-and-ai-agents/')}>Local CLI &amp; coding agent hooks</a>.
-    </p>
   </section>
 
   <script type="application/json" id="hero-workbench-data" set:html={clientPayload} />
@@ -415,68 +570,26 @@ const grantFullStatsSql = `GRANT pg_read_all_data TO safe_migrate_ro; -- or per-
 </BaseLayout>
 
 <style>
+  .hero-band {
+    padding: 34px 0 28px;
+  }
+
   .hero {
-    padding: 44px 20px 36px;
-    max-width: 920px;
+    max-width: 960px;
   }
 
-  .hero h1 {
-    margin: 0 0 14px;
-    font-size: clamp(1.95rem, 4.2vw, 2.85rem);
-    line-height: 1.12;
-    letter-spacing: -0.025em;
-    color: var(--text-primary);
-  }
-
-  .hero-lead {
-    margin: 0 0 24px;
-    font-size: 1.06rem;
-    line-height: 1.6;
-    color: var(--text-secondary);
-    max-width: 68ch;
-  }
-
-  .install-box {
-    background: var(--surface-1);
-    border: 1px solid var(--border-subtle);
-    border-radius: var(--radius-md);
-    padding: 12px 14px;
-    margin-bottom: 20px;
-    max-width: 760px;
-  }
-
-  .install-tabs {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 4px;
-    margin-bottom: 10px;
-  }
-
-  .install-tab {
-    min-height: 36px;
-    padding: 4px 10px;
-    border-radius: var(--radius-sm);
-    border: 1px solid transparent;
-    background: transparent;
-    color: var(--text-secondary);
-    font-size: 0.84rem;
-    font-weight: 500;
-    cursor: pointer;
-  }
-
-  .install-tab[aria-selected='true'] {
-    background: var(--surface-2);
-    color: var(--text-primary);
-    border-color: var(--border-control);
-  }
-
-  .hero-strata-banner {
+  /* 3D paper-cut STRATUM geological stage + Earth's Layers cross-section probe */
+  .hero-strata-stage {
     position: relative;
-    height: 76px;
-    border-radius: var(--radius-md);
+    height: 196px;
+    border-radius: var(--radius-lg);
     overflow: hidden;
-    margin-bottom: 22px;
-    border: 1px solid var(--border-subtle);
+    margin-bottom: 26px;
+    border: 1px solid color-mix(in oklch, var(--crust-terracotta) 35%, var(--border-subtle));
+    box-shadow:
+      inset 0 1px 0 rgba(255, 248, 238, 0.24),
+      0 22px 44px -22px rgba(8, 5, 4, 0.72),
+      0 6px 16px -4px rgba(8, 5, 4, 0.42);
   }
 
   .hero-strata-svg {
@@ -485,17 +598,109 @@ const grantFullStatsSql = `GRANT pg_read_all_data TO safe_migrate_ro; -- or per-
     display: block;
   }
 
-  .hero-strata-labels {
+  .hero-depth-readout {
     position: absolute;
-    inset: auto 14px 8px 14px;
+    inset: 14px auto 14px 48px;
     display: flex;
+    flex-direction: column;
     justify-content: space-between;
-    gap: 12px;
-    font-size: 0.68rem;
-    letter-spacing: 0.08em;
-    color: var(--strata-3-ink);
-    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
     pointer-events: none;
+  }
+
+  .depth-row {
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+    line-height: 1.1;
+    text-shadow: 0 1px 3px rgba(8, 5, 4, 0.75);
+  }
+
+  .depth-km {
+    font-size: 0.67rem;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    color: #f2ece4;
+    min-width: 128px;
+  }
+
+  .depth-role {
+    font-size: 0.65rem;
+    letter-spacing: 0.06em;
+    color: rgba(242, 236, 228, 0.82);
+  }
+
+  .hero-stage-stamp {
+    position: absolute;
+    right: 16px;
+    bottom: 12px;
+    font-size: 0.64rem;
+    letter-spacing: 0.1em;
+    color: #fff4eb;
+    background: rgba(20, 15, 13, 0.56);
+    border: 1px solid rgba(255, 244, 235, 0.22);
+    backdrop-filter: blur(6px);
+    padding: 3px 9px;
+    border-radius: var(--radius-sm);
+    pointer-events: none;
+  }
+
+  .hero h1 {
+    margin: 0 0 14px;
+    font-size: clamp(2rem, 4.3vw, 2.95rem);
+    line-height: 1.11;
+    letter-spacing: -0.025em;
+    color: var(--text-primary);
+  }
+
+  .hero-lead {
+    margin: 0 0 26px;
+    font-size: 1.06rem;
+    line-height: 1.62;
+    color: var(--text-secondary);
+    max-width: 68ch;
+  }
+
+  /* Tactile stoneware install card with recessed obsidian command channel */
+  .install-box {
+    background: var(--surface-plate-grad);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-md);
+    box-shadow: var(--shadow-plate);
+    padding: 14px 16px;
+    margin-bottom: 22px;
+    max-width: 780px;
+  }
+
+  .install-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-bottom: 10px;
+  }
+
+  .install-tab {
+    min-height: 34px;
+    padding: 4px 11px;
+    border-radius: var(--radius-sm);
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--text-secondary);
+    font-size: 0.84rem;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+  }
+
+  .install-tab:hover {
+    color: var(--text-primary);
+    background: var(--surface-hover);
+  }
+
+  .install-tab[aria-selected='true'] {
+    background: var(--surface-2);
+    color: var(--text-primary);
+    border-color: var(--border-control);
+    box-shadow: inset 0 1px 0 var(--bevel-top), 0 1px 3px rgba(0, 0, 0, 0.16);
   }
 
   .install-cmd-row {
@@ -503,10 +708,11 @@ const grantFullStatsSql = `GRANT pg_read_all_data TO safe_migrate_ro; -- or per-
     align-items: center;
     justify-content: space-between;
     gap: 10px;
-    padding: 8px 10px;
-    background: var(--surface-2);
-    border: 1px solid var(--border-subtle);
+    padding: 10px 12px;
+    background: var(--surface-well);
+    border: 1px solid var(--line-well);
     border-radius: var(--radius-sm);
+    box-shadow: var(--shadow-well);
     max-width: 100%;
     overflow: hidden;
   }
@@ -515,22 +721,28 @@ const grantFullStatsSql = `GRANT pg_read_all_data TO safe_migrate_ro; -- or per-
     flex: 1 1 auto;
     min-width: 0;
     font-size: 0.84rem;
-    color: var(--text-primary);
+    color: var(--ink-well);
     overflow-x: auto;
     white-space: nowrap;
     scrollbar-width: thin;
   }
 
   @media (max-width: 640px) {
-    .hero-strata-banner {
-      height: 58px;
+    .hero-strata-stage {
+      height: 142px;
     }
 
-    .hero-strata-labels {
+    .hero-depth-readout {
+      inset: 10px auto 10px 36px;
+    }
+
+    .depth-km {
       font-size: 0.6rem;
+      min-width: 108px;
     }
 
-    .hero-strata-labels span:nth-child(2) {
+    .depth-role,
+    .hero-stage-stamp {
       display: none;
     }
 
@@ -552,7 +764,7 @@ const grantFullStatsSql = `GRANT pg_read_all_data TO safe_migrate_ro; -- or per-
   }
 
   .install-note {
-    margin: 8px 0 0;
+    margin: 9px 0 0;
     font-size: 0.82rem;
     color: var(--text-muted);
   }
@@ -563,20 +775,33 @@ const grantFullStatsSql = `GRANT pg_read_all_data TO safe_migrate_ro; -- or per-
     gap: 10px;
   }
 
+  .seam-to-crust {
+    margin-bottom: -1px;
+  }
+
   .wb-section,
   .why-section,
   .ci-section {
-    padding: 36px 20px;
+    padding: 46px 20px;
+  }
+
+  .section-eyebrow {
+    display: inline-block;
+    font-size: 0.72rem;
+    font-weight: 600;
+    letter-spacing: 0.1em;
+    color: var(--accent);
+    margin-bottom: 8px;
   }
 
   .section-head {
-    margin-bottom: 16px;
+    margin-bottom: 20px;
   }
 
   .section-head h2,
   .why-section h2 {
     margin: 0 0 8px;
-    font-size: 1.5rem;
+    font-size: clamp(1.45rem, 2.6vw, 1.8rem);
     letter-spacing: -0.02em;
   }
 
@@ -586,10 +811,12 @@ const grantFullStatsSql = `GRANT pg_read_all_data TO safe_migrate_ro; -- or per-
     max-width: 68ch;
   }
 
+  /* Tactile stoneware workbench instrument panel */
   .wb-card {
-    background: var(--surface-1);
+    background: var(--surface-plate-grad);
     border: 1px solid var(--border-subtle);
-    border-radius: var(--radius-md);
+    border-radius: var(--radius-lg);
+    box-shadow: var(--shadow-plate);
     overflow: hidden;
   }
 
@@ -598,10 +825,11 @@ const grantFullStatsSql = `GRANT pg_read_all_data TO safe_migrate_ro; -- or per-
     flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
-    gap: 10px;
-    padding: 10px 12px;
+    gap: 14px;
+    padding: 14px 16px;
     background: var(--surface-2);
     border-bottom: 1px solid var(--border-subtle);
+    box-shadow: inset 0 1px 0 var(--bevel-top);
   }
 
   .wb-scenarios,
@@ -613,12 +841,12 @@ const grantFullStatsSql = `GRANT pg_read_all_data TO safe_migrate_ro; -- or per-
   }
 
   .ci-tabs {
-    margin-bottom: 12px;
+    margin-bottom: 14px;
   }
 
   .wb-tab {
     min-height: 36px;
-    padding: 4px 12px;
+    padding: 4px 13px;
     border-radius: var(--radius-sm);
     border: 1px solid transparent;
     background: transparent;
@@ -626,18 +854,26 @@ const grantFullStatsSql = `GRANT pg_read_all_data TO safe_migrate_ro; -- or per-
     font-size: 0.86rem;
     font-weight: 500;
     cursor: pointer;
+    transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+  }
+
+  .wb-tab:hover {
+    color: var(--text-primary);
+    background: var(--surface-hover);
   }
 
   .wb-tab[aria-selected='true'] {
-    background: var(--surface-1);
+    background: var(--surface-plate-grad);
     color: var(--text-primary);
     border-color: var(--border-control);
+    box-shadow: inset 0 1px 0 var(--bevel-strong), 0 2px 5px -2px rgba(0, 0, 0, 0.25);
   }
 
+  /* Machined geological depth slider */
   .wb-slider-wrap {
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: 8px;
     min-width: min(100%, 360px);
     flex: 1 1 320px;
     max-width: 480px;
@@ -651,9 +887,9 @@ const grantFullStatsSql = `GRANT pg_read_all_data TO safe_migrate_ro; -- or per-
   }
 
   .wb-slider-label {
-    font-size: 0.76rem;
+    font-size: 0.74rem;
     font-weight: 600;
-    letter-spacing: 0.04em;
+    letter-spacing: 0.08em;
     text-transform: uppercase;
     color: var(--text-muted);
   }
@@ -661,23 +897,25 @@ const grantFullStatsSql = `GRANT pg_read_all_data TO safe_migrate_ro; -- or per-
   .wb-slider-value {
     font-size: 0.78rem;
     font-weight: 600;
-    padding: 2px 8px;
+    padding: 2px 9px;
     border-radius: var(--radius-sm);
-    background: var(--accent);
+    background: var(--btn-primary-grad);
     color: var(--accent-fg);
+    box-shadow: inset 0 1px 0 rgba(255, 245, 235, 0.25), 0 1px 3px rgba(0, 0, 0, 0.22);
   }
 
   .wb-slider {
     -webkit-appearance: none;
     appearance: none;
     width: 100%;
-    height: 6px;
+    height: 8px;
     border-radius: 999px;
     background: linear-gradient(
       90deg,
       var(--accent) var(--slider-pct, 100%),
-      var(--line-subtle) var(--slider-pct, 100%)
+      var(--surface-well) var(--slider-pct, 100%)
     );
+    box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.45), 0 1px 0 var(--bevel-top);
     outline: none;
     cursor: pointer;
   }
@@ -685,22 +923,36 @@ const grantFullStatsSql = `GRANT pg_read_all_data TO safe_migrate_ro; -- or per-
   .wb-slider::-webkit-slider-thumb {
     -webkit-appearance: none;
     appearance: none;
-    width: 18px;
-    height: 18px;
+    width: 22px;
+    height: 22px;
     border-radius: 50%;
-    background: var(--accent);
+    background: radial-gradient(circle at 38% 35%, #fff5ec 0%, var(--accent) 44%, var(--brand-bevel) 100%);
     border: 2px solid var(--surface-1);
-    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+    box-shadow:
+      0 2px 6px rgba(0, 0, 0, 0.48),
+      0 0 0 1px var(--border-control);
     cursor: grab;
+    transition: transform 90ms ease, box-shadow 90ms ease;
+  }
+
+  .wb-slider::-webkit-slider-thumb:hover {
+    transform: scale(1.08);
+  }
+
+  .wb-slider:active::-webkit-slider-thumb {
+    cursor: grabbing;
+    transform: scale(0.98);
   }
 
   .wb-slider::-moz-range-thumb {
-    width: 18px;
-    height: 18px;
+    width: 22px;
+    height: 22px;
     border-radius: 50%;
-    background: var(--accent);
+    background: radial-gradient(circle at 38% 35%, #fff5ec 0%, var(--accent) 44%, var(--brand-bevel) 100%);
     border: 2px solid var(--surface-1);
-    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+    box-shadow:
+      0 2px 6px rgba(0, 0, 0, 0.48),
+      0 0 0 1px var(--border-control);
     cursor: grab;
   }
 
@@ -716,7 +968,8 @@ const grantFullStatsSql = `GRANT pg_read_all_data TO safe_migrate_ro; -- or per-
   }
 
   .wb-tick {
-    padding: 2px 0;
+    position: relative;
+    padding: 8px 0 2px;
     border: none;
     background: transparent;
     color: var(--text-muted);
@@ -726,9 +979,28 @@ const grantFullStatsSql = `GRANT pg_read_all_data TO safe_migrate_ro; -- or per-
     white-space: nowrap;
   }
 
+  .wb-tick::before {
+    content: '';
+    position: absolute;
+    top: 0;
+    left: 50%;
+    width: 1px;
+    height: 5px;
+    background: var(--border-control);
+    opacity: 0.55;
+    transform: translateX(-50%);
+  }
+
   .wb-tick[aria-pressed='true'] {
     color: var(--text-primary);
     font-weight: 700;
+  }
+
+  .wb-tick[aria-pressed='true']::before {
+    height: 7px;
+    width: 2px;
+    background: var(--accent);
+    opacity: 1;
   }
 
   .wb-grid {
@@ -737,7 +1009,7 @@ const grantFullStatsSql = `GRANT pg_read_all_data TO safe_migrate_ro; -- or per-
   }
 
   .wb-sql-pane {
-    padding: 16px;
+    padding: 18px;
     border-right: 1px solid var(--border-subtle);
   }
 
@@ -751,15 +1023,16 @@ const grantFullStatsSql = `GRANT pg_read_all_data TO safe_migrate_ro; -- or per-
 
   .wb-sql-pre {
     margin: 0 0 12px;
-    padding: 12px;
-    background: var(--surface-2);
-    border: 1px solid var(--border-subtle);
+    padding: 14px;
+    background: var(--surface-well);
+    border: 1px solid var(--line-well);
     border-radius: var(--radius-sm);
+    box-shadow: var(--shadow-well);
     font-family: var(--font-mono);
     font-size: 0.85rem;
-    line-height: 1.55;
+    line-height: 1.58;
     overflow-x: auto;
-    color: var(--text-primary);
+    color: var(--ink-well);
   }
 
   .wb-caption {
@@ -769,7 +1042,7 @@ const grantFullStatsSql = `GRANT pg_read_all_data TO safe_migrate_ro; -- or per-
   }
 
   .wb-result-pane {
-    padding: 16px;
+    padding: 18px;
   }
 
   .wb-verdict-row {
@@ -788,14 +1061,16 @@ const grantFullStatsSql = `GRANT pg_read_all_data TO safe_migrate_ro; -- or per-
   #wb-findings :global(.wb-list) {
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: 9px;
   }
 
   #wb-findings :global(.wb-item) {
-    padding: 10px 12px;
+    padding: 11px 13px;
     background: var(--surface-2);
     border: 1px solid var(--border-subtle);
+    border-left: 3px solid var(--accent);
     border-radius: var(--radius-sm);
+    box-shadow: inset 0 1px 0 var(--bevel-top), 0 2px 6px -3px rgba(0, 0, 0, 0.25);
   }
 
   #wb-findings :global(.wb-item-head) {
@@ -834,9 +1109,10 @@ const grantFullStatsSql = `GRANT pg_read_all_data TO safe_migrate_ro; -- or per-
   }
 
   .wb-raw-wrap {
-    padding: 12px 16px;
+    padding: 14px 18px;
     border-top: 1px solid var(--border-subtle);
-    background: var(--surface-2);
+    background: var(--surface-well);
+    box-shadow: var(--shadow-well);
   }
 
   .wb-raw-pre {
@@ -846,7 +1122,7 @@ const grantFullStatsSql = `GRANT pg_read_all_data TO safe_migrate_ro; -- or per-
     line-height: 1.5;
     white-space: pre-wrap;
     word-break: break-word;
-    color: var(--text-primary);
+    color: var(--ink-well);
   }
 
   .wb-footer {
@@ -855,7 +1131,7 @@ const grantFullStatsSql = `GRANT pg_read_all_data TO safe_migrate_ro; -- or per-
     align-items: center;
     justify-content: space-between;
     gap: 10px;
-    padding: 10px 14px;
+    padding: 12px 16px;
     border-top: 1px solid var(--border-subtle);
     background: var(--surface-2);
   }
@@ -872,16 +1148,61 @@ const grantFullStatsSql = `GRANT pg_read_all_data TO safe_migrate_ro; -- or per-
     color: var(--text-muted);
   }
 
+  /* Stratified geological cross-section depth cards */
   .why-grid {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 24px;
+    gap: 20px;
     margin-top: 18px;
+  }
+
+  .why-col {
+    position: relative;
+    background: var(--surface-plate-grad);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-md);
+    box-shadow: var(--shadow-plate);
+    padding: 20px 18px 18px;
+    overflow: hidden;
+    transition: transform 140ms ease, box-shadow 140ms ease;
+  }
+
+  .why-col::before {
+    content: '';
+    position: absolute;
+    inset: 0 0 auto 0;
+    height: 4px;
+  }
+
+  .why-layer-crust::before {
+    background: linear-gradient(90deg, var(--atmos-teal), color-mix(in oklch, var(--atmos-teal) 55%, var(--crust-terracotta)));
+  }
+
+  .why-layer-mantle::before {
+    background: linear-gradient(90deg, var(--crust-terracotta), var(--mantle-ochre));
+  }
+
+  .why-layer-core::before {
+    background: linear-gradient(90deg, var(--mantle-ochre), var(--core-amber));
+  }
+
+  .why-col:hover {
+    transform: translateY(-2px);
+    box-shadow: var(--shadow-plate-hover);
+  }
+
+  .why-depth-tag {
+    display: inline-block;
+    font-size: 0.68rem;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    color: var(--text-muted);
+    margin-bottom: 8px;
   }
 
   .why-col h3 {
     margin: 0 0 8px;
-    font-size: 1.05rem;
+    font-size: 1.06rem;
   }
 
   .why-col p {
@@ -892,7 +1213,7 @@ const grantFullStatsSql = `GRANT pg_read_all_data TO safe_migrate_ro; -- or per-
   }
 
   .why-more {
-    margin: 18px 0 0;
+    margin: 22px 0 0;
     color: var(--text-secondary);
     font-size: 0.94rem;
   }
@@ -906,15 +1227,16 @@ const grantFullStatsSql = `GRANT pg_read_all_data TO safe_migrate_ro; -- or per-
   .ci-details-grid {
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: 12px;
     margin-top: 16px;
   }
 
   .ci-details {
-    background: var(--surface-1);
+    background: var(--surface-plate-grad);
     border: 1px solid var(--border-subtle);
     border-radius: var(--radius-md);
-    padding: 10px 14px;
+    box-shadow: var(--shadow-plate);
+    padding: 12px 16px;
   }
 
   .ci-details summary {
@@ -925,9 +1247,11 @@ const grantFullStatsSql = `GRANT pg_read_all_data TO safe_migrate_ro; -- or per-
 
   .ci-pr-pre {
     margin-top: 12px;
-    padding: 12px;
-    background: var(--surface-2);
+    padding: 14px;
+    background: var(--surface-well);
+    border: 1px solid var(--line-well);
     border-radius: var(--radius-sm);
+    box-shadow: var(--shadow-well);
   }
 
   @media (max-width: 860px) {

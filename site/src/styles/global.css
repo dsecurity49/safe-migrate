@@ -20,6 +20,9 @@ body {
   display: flex;
   flex-direction: column;
   background-color: var(--bg);
+  background-image:
+    radial-gradient(ellipse 90% 420px at 50% -110px, var(--atmos-wash), transparent 72%),
+    radial-gradient(ellipse 65% 360px at 88% 12%, var(--core-glow), transparent 74%);
   color: var(--text-primary);
   overflow-x: clip;
 }
@@ -55,8 +58,8 @@ a:hover {
   text-underline-offset: 3px;
 }
 
-main p a:not(.btn):not(.badge),
-main li a:not(.btn):not(.badge) {
+main p a:not(.btn):not(.badge):not(.control-btn),
+main li a:not(.btn):not(.badge):not(.control-btn) {
   text-decoration: underline;
   text-decoration-thickness: 1px;
   text-underline-offset: 3px;
@@ -79,46 +82,73 @@ kbd,
   font-variant-numeric: tabular-nums slashed-zero;
 }
 
-/* Subtle mineral stipple overlay */
+/* Tactile mineral stoneware / matte paper grain overlay (feTurbulence fractalNoise) */
 .grain-layer {
   position: fixed;
   inset: 0;
   pointer-events: none;
   z-index: 40;
-  opacity: 0.045;
-  filter: invert(1);
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='64' height='64'%3E%3Ccircle cx='8' cy='12' r='0.7' fill='%23000'/%3E%3Ccircle cx='28' cy='6' r='0.5' fill='%23000'/%3E%3Ccircle cx='50' cy='18' r='0.8' fill='%23000'/%3E%3Ccircle cx='18' cy='34' r='0.6' fill='%23000'/%3E%3Ccircle cx='42' cy='30' r='0.5' fill='%23000'/%3E%3Ccircle cx='58' cy='46' r='0.7' fill='%23000'/%3E%3Ccircle cx='12' cy='54' r='0.6' fill='%23000'/%3E%3Ccircle cx='34' cy='52' r='0.8' fill='%23000'/%3E%3C/svg%3E");
+  opacity: 0.095;
+  mix-blend-mode: overlay;
+  background-size: 220px 220px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='220' height='220'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.8' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='220' height='220' filter='url(%23n)' opacity='0.9'/%3E%3C/svg%3E");
 }
 
 [data-theme='light'] .grain-layer {
-  opacity: 0.028;
-  filter: none;
+  opacity: 0.055;
+  mix-blend-mode: multiply;
 }
 
-/* Strata surface band helpers */
+/* Stratified mineral depth bands with organic patina washes */
 .strata-band-0 {
+  position: relative;
   background-color: var(--strata-0);
 }
 
 .strata-band-1 {
+  position: relative;
   background-color: var(--strata-1);
+  background-image: radial-gradient(
+    ellipse 80% 70% at 15% 0%,
+    color-mix(in oklch, var(--crust-terracotta) 10%, transparent),
+    transparent 70%
+  );
+  border-top: 1px solid var(--line-subtle);
+  border-bottom: 1px solid var(--line-subtle);
+  box-shadow: inset 0 1px 0 var(--bevel-top);
 }
 
 .strata-band-2 {
+  position: relative;
   background-color: var(--strata-2);
+  background-image: radial-gradient(
+    ellipse 75% 65% at 85% 15%,
+    color-mix(in oklch, var(--atmos-teal) 10%, transparent),
+    transparent 72%
+  );
+  border-bottom: 1px solid var(--line-subtle);
+  box-shadow: inset 0 1px 0 var(--bevel-top);
 }
 
 .strata-band-3 {
+  position: relative;
   background-color: var(--strata-3);
+  background-image: radial-gradient(
+    ellipse 70% 80% at 50% 100%,
+    var(--core-glow),
+    transparent 70%
+  );
   color: var(--strata-3-ink);
 }
 
+/* Carved topographic strata seam divider */
 .strata-seam {
   display: block;
   width: 100%;
-  height: 28px;
+  height: 36px;
   overflow: hidden;
   line-height: 0;
+  pointer-events: none;
 }
 
 .strata-seam svg {
@@ -151,13 +181,17 @@ kbd,
   padding: 0 20px;
 }
 
-/* Header: sticky mineral bar */
+/* Header: frosted mineral bar with Sediment Orange datum rail */
 .site-header {
   position: sticky;
   top: 0;
   z-index: 100;
-  background-color: var(--bg);
+  background-color: color-mix(in oklch, var(--bg) 88%, transparent);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border-top: 2px solid var(--brand);
   border-bottom: 1px solid var(--border-subtle);
+  box-shadow: var(--shadow-header);
   transition: transform 140ms ease;
 }
 
@@ -209,7 +243,8 @@ kbd,
   color: var(--text-muted);
   background: var(--surface-2);
   border: 1px solid var(--border-subtle);
-  padding: 1px 6px;
+  box-shadow: inset 0 1px 0 var(--bevel-top);
+  padding: 1px 7px;
   border-radius: var(--radius-sm);
 }
 
@@ -228,6 +263,7 @@ kbd,
   display: inline-flex;
   align-items: center;
   border-bottom: 2px solid transparent;
+  transition: color 120ms ease, border-color 120ms ease;
 }
 
 .nav-links a:hover {
@@ -253,27 +289,34 @@ button.mobile-nav-btn {
   display: none;
 }
 
-/* Tactile stamped buttons */
+/* Tactile stamped stoneware buttons */
 .btn,
 .control-btn {
   font-family: var(--font-sans);
   font-size: 0.84rem;
   font-weight: 500;
   color: var(--text-primary);
-  background: var(--surface-1);
+  background: var(--btn-grad);
   border: 1px solid var(--border-control);
   border-radius: var(--radius-sm);
-  box-shadow: 0 2px 0 var(--btn-bevel);
+  box-shadow:
+    inset 0 1px 0 var(--bevel-strong),
+    0 3px 0 var(--btn-bevel),
+    0 4px 10px -4px rgba(0, 0, 0, 0.32);
   min-height: 36px;
   min-width: 36px;
-  padding: 0 12px;
+  padding: 0 13px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 8px;
   cursor: pointer;
   white-space: nowrap;
-  transition: background-color 120ms ease, border-color 120ms ease, transform 80ms ease;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease,
+    box-shadow 90ms ease,
+    transform 80ms ease;
 }
 
 .btn:hover,
@@ -282,19 +325,29 @@ button.mobile-nav-btn {
   background: var(--surface-hover);
   color: var(--text-primary);
   text-decoration: none;
+  transform: translateY(-1px);
+  box-shadow:
+    inset 0 1px 0 var(--bevel-strong),
+    0 4px 0 var(--btn-bevel),
+    0 7px 14px -5px rgba(0, 0, 0, 0.38);
 }
 
 .btn:active,
 .control-btn:active {
-  transform: translateY(1px);
-  box-shadow: 0 1px 0 var(--btn-bevel);
+  transform: translateY(2px);
+  box-shadow:
+    inset 0 1px 2px rgba(0, 0, 0, 0.28),
+    0 1px 0 var(--btn-bevel);
 }
 
 .btn-primary {
-  background: var(--accent);
+  background: var(--btn-primary-grad);
   color: var(--accent-fg);
-  border-color: var(--accent);
-  box-shadow: 0 2px 0 var(--brand-bevel);
+  border-color: color-mix(in oklch, var(--brand) 82%, black 18%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 245, 235, 0.28),
+    0 3px 0 var(--brand-bevel),
+    0 6px 14px -4px rgba(193, 98, 77, 0.38);
   font-weight: 600;
 }
 
@@ -302,10 +355,18 @@ button.mobile-nav-btn {
   background: var(--brand-hover);
   border-color: var(--brand-hover);
   color: var(--accent-fg);
+  transform: translateY(-1px);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 245, 235, 0.34),
+    0 4px 0 var(--brand-bevel),
+    0 9px 18px -4px rgba(193, 98, 77, 0.46);
 }
 
 .btn-primary:active {
-  box-shadow: 0 1px 0 var(--brand-bevel);
+  transform: translateY(2px);
+  box-shadow:
+    inset 0 1px 3px rgba(0, 0, 0, 0.32),
+    0 1px 0 var(--brand-bevel);
 }
 
 button.control-btn.mobile-nav-btn {
@@ -320,6 +381,7 @@ button.control-btn.mobile-nav-btn {
   color: var(--text-muted);
   background: var(--bg);
   border: 1px solid var(--border-subtle);
+  box-shadow: inset 0 -1px 0 var(--bevel-bottom);
   border-radius: var(--radius-sm);
   padding: 1px 5px;
 }
@@ -330,17 +392,18 @@ button.control-btn.mobile-nav-btn {
   }
 }
 
-/* Status badges (mineral-oxide indicators) */
+/* Status badges (tactile mineral-oxide indicators) */
 .badge {
   display: inline-flex;
   align-items: center;
   font-family: var(--font-mono);
   font-size: 0.74rem;
   font-weight: 600;
-  padding: 2px 8px;
+  padding: 2px 9px;
   border-radius: var(--radius-sm);
   border: 1px solid transparent;
-  letter-spacing: 0.03em;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  letter-spacing: 0.04em;
 }
 
 .badge-safe {
@@ -361,12 +424,13 @@ button.control-btn.mobile-nav-btn {
   border-color: var(--oxide-halt);
 }
 
-/* Recessed dark SQL/code well */
+/* Carved recessed dark SQL/code well */
 .code-block {
   background: var(--surface-well);
   color: var(--ink-well);
   border: 1px solid var(--line-well);
   border-radius: var(--radius-md);
+  box-shadow: var(--shadow-well);
   overflow: hidden;
   margin: 16px 0;
 }
@@ -377,9 +441,14 @@ button.control-btn.mobile-nav-btn {
   align-items: center;
   justify-content: space-between;
   gap: 8px 12px;
-  padding: 7px 12px;
-  background: var(--surface-well-bar);
+  padding: 8px 13px;
+  background: linear-gradient(
+    180deg,
+    color-mix(in oklch, var(--surface-well-bar) 100%, white 4%) 0%,
+    var(--surface-well-bar) 100%
+  );
   border-bottom: 1px solid var(--line-well);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
   font-family: var(--font-mono);
   font-size: 0.76rem;
   color: var(--ink-well-muted);
@@ -405,14 +474,20 @@ button.control-btn.mobile-nav-btn {
   background: var(--surface-well);
   border: 1px solid var(--line-well);
   border-radius: var(--radius-sm);
-  padding: 4px 8px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07), 0 1px 0 rgba(0, 0, 0, 0.45);
+  padding: 4px 9px;
   min-height: 28px;
   cursor: pointer;
+  transition: border-color 120ms ease, transform 80ms ease;
 }
 
 .code-action-btn:hover {
   border-color: var(--brand);
   color: var(--ink-well);
+}
+
+.code-action-btn:active {
+  transform: translateY(1px);
 }
 
 .code-scroll {
@@ -452,11 +527,12 @@ button.control-btn.mobile-nav-btn {
   border-left: 1px solid var(--border-control);
   background: var(--bg);
   color: var(--text-primary);
-  box-shadow: -16px 0 40px rgba(0, 0, 0, 0.35);
+  box-shadow: -16px 0 40px rgba(0, 0, 0, 0.42);
 }
 
 .mobile-nav-dialog::backdrop {
-  background: rgba(10, 12, 16, 0.6);
+  background: rgba(10, 12, 16, 0.64);
+  backdrop-filter: blur(4px);
 }
 
 .mobile-nav-shell {
@@ -511,10 +587,16 @@ button.control-btn.mobile-nav-btn {
 
 /* Deep Basalt Bedrock footer */
 .site-footer {
-  background: var(--strata-3);
-  border-top: 1px solid var(--strata-3-line);
-  padding: 32px 0;
-  margin-top: 64px;
+  background-color: var(--strata-3);
+  background-image: radial-gradient(
+    ellipse 60% 100% at 50% 110%,
+    var(--core-glow),
+    transparent 72%
+  );
+  border-top: 2px solid var(--strata-3-line);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  padding: 36px 0;
+  margin-top: 0;
   font-size: 0.84rem;
   color: var(--strata-3-muted);
 }
@@ -545,7 +627,7 @@ button.control-btn.mobile-nav-btn {
 /* Coarse pointer ergonomics: 44x44 touch targets & 16px inputs */
 @media (pointer: coarse) {
   .btn,
-  button.control-btn,
+  .control-btn,
   .code-action-btn {
     min-height: 44px;
     min-width: 44px;
