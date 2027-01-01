@@ -1,0 +1,51 @@
+---
+import BaseLayout from '../layouts/BaseLayout.astro';
+import { withBase } from '../lib/paths';
+---
+
+<BaseLayout
+  title="Page not found | safe-migrate"
+  description="The requested safe-migrate documentation page could not be found."
+  headerVariant="docs"
+  canonicalPath="/404.html"
+  pagefindIgnore={true}
+>
+  <meta slot="head" name="robots" content="noindex" />
+  <section class="container not-found">
+    <p><span class="badge badge-halt mono">404</span></p>
+    <h1>Page not found</h1>
+    <p>
+      The page you requested does not exist. Try searching from the header bar or jump to one of the
+      main sections below.
+    </p>
+    <div class="not-found-actions">
+      <a class="btn btn-primary" href={withBase('/')}>Return home</a>
+      <a class="btn" href={withBase('/rules/')}>Browse 81 rules</a>
+      <a class="btn" href={withBase('/playground/')}>Open Playground</a>
+    </div>
+  </section>
+</BaseLayout>
+
+<style>
+  .not-found {
+    padding: 80px 20px;
+    max-width: 620px;
+  }
+
+  .not-found h1 {
+    margin: 14px 0 12px;
+    font-family: var(--font-display);
+    font-size: 2rem;
+  }
+
+  .not-found p {
+    color: var(--text-secondary);
+    margin: 0 0 22px;
+  }
+
+  .not-found-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+</style>

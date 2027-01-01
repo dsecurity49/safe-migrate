@@ -1,0 +1,56 @@
+---
+import BaseLayout from '../../layouts/BaseLayout.astro';
+import CompareNav from '../../components/CompareNav.astro';
+import HeadToHeadBenchmarks from '../../components/HeadToHeadBenchmarks.astro';
+import { withBase } from '../../lib/paths';
+import '../../styles/docs.css';
+---
+
+<BaseLayout
+  title="safe-migrate vs MigrationPilot | PostgreSQL Migration Linting"
+  description="Honest comparison and 300-case PostgreSQL 15-19 benchmark of safe-migrate and MigrationPilot."
+  headerVariant="docs"
+  canonicalPath="/vs/migrationpilot/"
+  markdownTwinPath="/vs/migrationpilot.md"
+>
+  <article class="container docs-page">
+    <CompareNav />
+    <p class="mono vs-eyebrow">
+      Updated December 2026
+    </p>
+    <h1>safe-migrate vs MigrationPilot</h1>
+    <p class="docs-lead">
+      MigrationPilot brings a broad Node/TypeScript toolkit: auto-fix patches, SARIF output, an MCP
+      server, and in-process PGlite execution. <code>safe-migrate</code> takes the opposite tack: no
+      SQL execution and no Node runtime, just a single Rust binary simulating PG 14 to 19 locks
+      against your synced catalog snapshot.
+    </p>
+
+    <HeadToHeadBenchmarks toolNames={['MigrationPilot']} />
+
+    <div class="two-col">
+      <section class="panel-card">
+        <h3>Pick safe-migrate if</h3>
+        <ul>
+          <li>You need production table row counts, existing indexes, views, triggers, RLS, and logical replication state in PRs without exposing DB credentials.</li>
+          <li>You target PostgreSQL 14 through 19 specifically and want a single static Rust binary with no Node runtime in CI.</li>
+          <li>You want pure static analysis with zero SQL execution and inline ignore comments turned off by default.</li>
+        </ul>
+      </section>
+
+      <section class="panel-card">
+        <h3>Pick MigrationPilot if</h3>
+        <ul>
+          <li>You want auto-fix patches (20 rules), SARIF output for GitHub Code Scanning, or a 7-tool MCP server.</li>
+          <li>You want live SQL execution against embedded PGlite (PG 18), especially for migrations that rely on dynamic <code>DO $$</code> or PL/pgSQL blocks.</li>
+        </ul>
+      </section>
+    </div>
+
+    <nav class="vs-next" aria-label="Related pages">
+      Next: <a href={withBase('/benchmarks/')}>Full 300-case benchmarks</a>,{' '}
+      <a href={withBase('/guides/ci-setup/')}>CI Setup guide</a>, or{' '}
+      <a href={withBase('/rules/')}>browse all 81 rules</a>.
+    </nav>
+  </article>
+</BaseLayout>

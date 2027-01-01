@@ -1,0 +1,77 @@
+---
+import CodeBlock from '../../components/CodeBlock.astro';
+import GuidesNav from '../../components/GuidesNav.astro';
+import BaseLayout from '../../layouts/BaseLayout.astro';
+import '../../styles/docs.css';
+
+const frameworks = [
+  { preset: 'prisma', tx: 'true (multi-statement)', layout: 'prisma/migrations/<ts>_<name>/migration.sql' },
+  { preset: 'drizzle', tx: 'true', layout: 'drizzle/<nnnn>_<name>.sql' },
+  { preset: 'flyway', tx: 'true (except non-tx only)', layout: 'V<ver>__<desc>.sql (version-aware sort)' },
+  { preset: 'liquibase', tx: 'true', layout: 'SQL changelogs / ordered directory' },
+  { preset: 'diesel', tx: 'true', layout: 'migrations/<ts>_<name>/up.sql (ignores down.sql)' },
+  { preset: 'sqlx', tx: 'true', layout: 'migrations/<ts>_<name>.up.sql or .sql' },
+  { preset: 'goose', tx: 'true', layout: 'migrations/<nnnn>_<name>.sql (+goose Up/Down)' },
+  { preset: 'alembic', tx: 'true', layout: 'Rendered SQL scripts (alembic upgrade --sql)' },
+  { preset: 'rails', tx: 'true', layout: 'db/migrate SQL / structure exports' },
+  { preset: 'supabase', tx: 'true', layout: 'supabase/migrations/<ts>_<name>.sql' },
+  { preset: 'golang-migrate', tx: 'false', layout: 'migrations/<nnnn>_<name>.up.sql (ignores .down.sql)' },
+];
+
+const exampleToml = `framework = "prisma"
+# Override implicit transaction assumption if your runner disables tx wrapping:
+# assume_in_transaction = false`;
+---
+
+<BaseLayout
+  title="Frameworks & Migration Layouts | safe-migrate"
+  description="Configure safe-migrate for 11 PostgreSQL migration frameworks including Prisma, Drizzle, Flyway, Diesel, SQLx, Goose, Supabase, and golang-migrate."
+  headerVariant="docs"
+  canonicalPath="/guides/frameworks/"
+  markdownTwinPath="/guides/frameworks.md"
+>
+  <article class="container docs-page">
+    <GuidesNav />
+
+    <h1>Frameworks &amp; Migration Layouts</h1>
+    <p class="docs-lead">
+      Set <code>framework</code> in <code>safe-migrate.toml</code> so <code>safe-migrate</code>{' '}
+      models implicit transaction wrapping accurately (catching <code>CONCURRENTLY</code> and{' '}
+      <code>ALTER TYPE ... ADD VALUE</code> inside framework transactions).
+    </p>
+
+    <CodeBlock code={exampleToml} lang="toml" label="safe-migrate.toml" />
+
+    <h2>Supported Framework Presets (11)</h2>
+    <div class="data-table-wrap">
+      <table class="data-table">
+        <thead>
+          <tr>
+            <th>Preset</th>
+            <th>Implicit transaction</th>
+            <th>Typical layout</th>
+          </tr>
+        </thead>
+        <tbody>
+          {frameworks.map((fw) => (
+            <tr>
+              <td class="mono">{fw.preset}</td>
+              <td class="mono">{fw.tx}</td>
+              <td class="mono">{fw.layout}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+
+    <h2>Auto-Detected Directory Layouts (7)</h2>
+    <p>
+      <code>safe-migrate lint-chain -d &lt;dir&gt;</code> automatically detects and orders flat
+      numeric/timestamped SQL, Flyway <code>V&lt;version&gt;__*.sql</code> (numeric version sort),
+      Prisma <code>&lt;dir&gt;/migration.sql</code>, Diesel <code>&lt;dir&gt;/up.sql</code>,
+      Drizzle, Supabase, and golang-migrate <code>.up.sql</code> directories (skipping rollback
+      files in Diesel, Flyway, and golang-migrate layouts).
+    </p>
+    <GuidesNav variant="pager" />
+  </article>
+</BaseLayout>

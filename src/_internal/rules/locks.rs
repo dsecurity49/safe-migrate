@@ -1765,7 +1765,7 @@ impl Rule for CompoundAlterMixedLocksRule {
     }
 
     fn recipe(&self) -> &'static str {
-        "Split ACCESS EXCLUSIVE subcommands and weaker-lock subcommands (such as VALIDATE CONSTRAINT, ATTACH PARTITION, or SET storage parameters) into separate ALTER TABLE statements so PostgreSQL does not hold ACCESS EXCLUSIVE across the weaker-lock work."
+        "Split ACCESS EXCLUSIVE subcommands and weaker-lock subcommands (such as VALIDATE CONSTRAINT or SET storage parameters) into separate ALTER TABLE statements so PostgreSQL does not hold ACCESS EXCLUSIVE across the weaker-lock work."
     }
 
     fn is_relevant_to(&self, mutation: &Mutation) -> bool {

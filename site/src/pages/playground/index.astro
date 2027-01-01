@@ -1,0 +1,683 @@
+---
+import fs from 'node:fs';
+import path from 'node:path';
+import BaseLayout from '../../layouts/BaseLayout.astro';
+import { REPO_URL, withBase } from '../../lib/paths';
+
+interface HeroData {
+  scenarios: Array<{
+    id: string;
+    label: string;
+    filename: string;
+    sql: string;
+  }>;
+}
+
+interface RulesCatalog {
+  rules: Array<{
+    id: string;
+    title: string;
+    unsafe_sql: string;
+    playground_sql?: string;
+  }>;
+}
+
+const dataDir = path.resolve(process.cwd(), 'src', 'data');
+const heroData = JSON.parse(
+  fs.readFileSync(path.join(dataDir, 'hero-workbench.json'), 'utf8')
+) as HeroData;
+const rulesCatalog = JSON.parse(
+  fs.readFileSync(path.join(dataDir, 'rules-catalog.json'), 'utf8')
+) as RulesCatalog;
+
+const scenariosMap: Record<string, { sql: string; filename: string; defaultPreset: string }> = {};
+for (const sc of heroData.scenarios) {
+  scenariosMap[sc.id] = {
+    sql: sc.sql,
+    filename: sc.filename,
+    defaultPreset: 'demo_10m',
+  };
+}
+
+const rulesMap: Record<string, { sql: string; title: string }> = {};
+for (const rule of rulesCatalog.rules) {
+  rulesMap[rule.id] = {
+    sql: rule.playground_sql || rule.unsafe_sql,
+    title: rule.title,
+  };
+}
+
+const bootstrapPayload = JSON.stringify({
+  baseUrl: import.meta.env.BASE_URL.endsWith('/')
+    ? import.meta.env.BASE_URL
+    : `${import.meta.env.BASE_URL}/`,
+  repoUrl: REPO_URL,
+  scenarios: scenariosMap,
+  rules: rulesMap,
+}).replace(/</g, "\\u003c");
+---
+
+<BaseLayout
+  title="Playground | safe-migrate"
+  description="Test PostgreSQL 14-19 migrations in your browser using the safe-migrate Rust WebAssembly analyzer. Nothing is uploaded."
+  headerVariant="docs"
+  canonicalPath="/playground/"
+  allowInlineStyles={true}
+>
+  <section class="container pg-page">
+    <div class="pg-top">
+      <div>
+        <h1>Playground</h1>
+        <p class="pg-sub">
+          Runs the real Rust analyzer in a local Web Worker. Drop a <code>.sql</code> file or paste
+          a migration below; nothing leaves your browser.
+        </p>
+      </div>
+      <div class="pg-top-actions">
+        <label class="control-btn pg-upload-label">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+            <polyline points="17 8 12 3 7 8" />
+            <line x1="12" y1="3" x2="12" y2="15" />
+          </svg>
+          <span>Load .sql</span>
+          <input id="pg-file-input" class="pg-file-input" type="file" accept=".sql,.txt,text/plain" />
+        </label>
+        <button type="button" id="pg-share-btn" class="control-btn code-action-btn">
+          <svg class="code-icon-copy" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
+            <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
+          </svg>
+          <svg class="code-icon-check" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polyline points="20 6 9 17 4 12" />
+          </svg>
+          <span class="code-action-label">Share URL</span>
+        </button>
+        <a
+          id="pg-issue-link"
+          class="control-btn"
+          href={`${REPO_URL}/issues/new`}
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          <span>Report issue</span>
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M7 17 17 7" />
+            <path d="M8 7h9v9" />
+          </svg>
+        </a>
+      </div>
+    </div>
+
+    <div class="pg-controls">
+      <label class="pg-field">
+        <span class="pg-field-label">Schema preset</span>
+        <select id="pg-preset-select" class="pg-select">
+          <option value="demo_10m" selected>Demo catalog: 10M rows</option>
+          <option value="demo_1m">Demo catalog: 1M rows</option>
+          <option value="demo_100k">Demo catalog: 100k rows</option>
+          <option value="demo_50k">Demo catalog: 50k rows</option>
+          <option value="demo_1k">Demo catalog: 1k rows</option>
+          <option value="demo_50">Demo catalog: 50 rows</option>
+          <option value="rules_catalog">Rules test schema (live_tests)</option>
+          <option value="none">No cache (--no-cache)</option>
+        </select>
+      </label>
+
+      <label class="pg-field">
+        <span class="pg-field-label">PostgreSQL</span>
+        <select id="pg-version-select" class="pg-select">
+          <option value="14">PG 14</option>
+          <option value="15">PG 15</option>
+          <option value="16" selected>PG 16</option>
+          <option value="17">PG 17</option>
+          <option value="18">PG 18</option>
+          <option value="19">PG 19</option>
+        </select>
+      </label>
+
+      <span id="pg-status-line" class="mono pg-status" role="status" aria-live="polite">Loading WASM analyzer...</span>
+    </div>
+
+    <div class="pg-split">
+      <div class="pg-pane">
+        <div id="pg-drop-zone" class="pg-editor-wrap">
+          <div class="pg-pane-bar">
+            <span class="mono pg-pane-title">SQL input (drag &amp; drop .sql supported)</span>
+            <span class="mono pg-pane-hint">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
+                <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+              </svg>
+              <span>0 bytes uploaded</span>
+            </span>
+          </div>
+          <div id="cm-editor-host"></div>
+        </div>
+
+        <details class="pg-config-details">
+          <summary>Optional <code>safe-migrate.toml</code> overrides</summary>
+          <textarea
+            id="pg-config-input"
+            class="pg-config-textarea mono"
+            rows="4"
+            spellcheck="false"
+            placeholder="tier1_threshold_rows = 100000&#10;# framework = &quot;prisma&quot;"
+          ></textarea>
+        </details>
+
+        <div class="pg-cli-strip">
+          <code id="pg-cli-cmd" class="mono pg-cli-code">safe-migrate lint -f migration.sql --cache .safe-migrate.cache</code>
+          <div class="pg-cli-actions">
+            <button type="button" id="pg-copy-cli" class="control-btn code-action-btn"><svg class="code-icon-copy" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" /></svg><svg class="code-icon-check" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12" /></svg><span class="code-action-label">Copy CLI</span></button>
+            <button type="button" id="pg-copy-toml" class="control-btn code-action-btn"><svg class="code-icon-copy" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" /></svg><svg class="code-icon-check" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12" /></svg><span class="code-action-label">Copy toml</span></button>
+          </div>
+        </div>
+      </div>
+
+      <div class="pg-pane pg-output-pane">
+        <div class="pg-output-bar">
+          <div class="pg-tabs" role="tablist" aria-label="Analysis output views">
+            <button
+              type="button"
+              id="pg-tab-verdict"
+              class="pg-tab"
+              role="tab"
+              aria-selected="true"
+              aria-controls="pg-panel-verdict"
+              tabindex="0"
+              data-pg-tab="verdict"
+            >
+              <span>Verdict &amp; Recipe</span>
+              <span id="pg-count-verdict" class="mono pg-tab-count" hidden></span>
+            </button>
+            <button
+              type="button"
+              id="pg-tab-json"
+              class="pg-tab"
+              role="tab"
+              aria-selected="false"
+              aria-controls="pg-panel-json"
+              tabindex="-1"
+              data-pg-tab="json"
+            >
+              JSON v3
+            </button>
+            <button
+              type="button"
+              id="pg-tab-markdown"
+              class="pg-tab"
+              role="tab"
+              aria-selected="false"
+              aria-controls="pg-panel-markdown"
+              tabindex="-1"
+              data-pg-tab="markdown"
+            >
+              Markdown PR
+            </button>
+            <button
+              type="button"
+              id="pg-tab-not-evaluated"
+              class="pg-tab"
+              role="tab"
+              aria-selected="false"
+              aria-controls="pg-panel-not-evaluated"
+              tabindex="-1"
+              data-pg-tab="not-evaluated"
+            >
+              <span>Checks not evaluated</span>
+              <span id="pg-count-noteval" class="mono pg-tab-count" hidden></span>
+            </button>
+          </div>
+        </div>
+
+        <div class="pg-output-body">
+          <div id="pg-panel-verdict" role="tabpanel" aria-labelledby="pg-tab-verdict" data-pg-panel="verdict">
+            <p class="pg-empty">Waiting for analyzer...</p>
+          </div>
+          <div id="pg-panel-json" role="tabpanel" aria-labelledby="pg-tab-json" data-pg-panel="json" hidden></div>
+          <div id="pg-panel-markdown" role="tabpanel" aria-labelledby="pg-tab-markdown" data-pg-panel="markdown" hidden></div>
+          <div id="pg-panel-not-evaluated" role="tabpanel" aria-labelledby="pg-tab-not-evaluated" data-pg-panel="not-evaluated" hidden></div>
+        </div>
+
+        <div class="pg-output-footer">
+          <span class="mono pg-output-footer-hint">Markdown ready for GitHub PR comments</span>
+          <button type="button" id="pg-copy-pr" class="control-btn code-action-btn" disabled><svg class="code-icon-copy" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" /></svg><svg class="code-icon-check" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12" /></svg><span class="code-action-label">Copy PR Comment</span></button>
+        </div>
+      </div>
+    </div>
+
+    <p class="pg-foot">
+      Want to test against your own schema? Run <code>safe-migrate sync</code> locally or check the{' '}
+      <a href={withBase('/rules/')}>81 rules</a>.
+    </p>
+  </section>
+
+  <script type="application/json" id="playground-bootstrap" set:html={bootstrapPayload} />
+  <script src="../../scripts/playground-app.ts"></script>
+</BaseLayout>
+
+<style>
+  .pg-page {
+    padding: 28px 20px 64px;
+  }
+
+  .pg-top {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 16px;
+    margin-bottom: 18px;
+  }
+
+  .pg-top h1 {
+    margin: 0 0 6px;
+    font-size: 1.75rem;
+    letter-spacing: -0.02em;
+  }
+
+  .pg-sub {
+    margin: 0;
+    color: var(--text-secondary);
+    font-size: 0.96rem;
+    max-width: 64ch;
+  }
+
+  .pg-top-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .pg-upload-label {
+    position: relative;
+    cursor: pointer;
+  }
+
+  .pg-upload-label:focus-within {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+
+  .pg-file-input {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+  }
+
+  .pg-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: 12px 16px;
+    padding: 12px 14px;
+    background: var(--surface-1);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-md);
+    margin-bottom: 16px;
+  }
+
+  .pg-field {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .pg-field-label {
+    font-size: 0.76rem;
+    color: var(--text-muted);
+  }
+
+  .pg-select {
+    min-height: 40px;
+    padding: 6px 10px;
+    font-size: 0.92rem;
+    font-family: var(--font-sans);
+    color: var(--text-primary);
+    background: var(--surface-2);
+    border: 1px solid var(--border-control);
+    border-radius: var(--radius-sm);
+  }
+
+  .pg-status {
+    margin-left: auto;
+    font-size: 0.78rem;
+    color: var(--text-muted);
+    align-self: center;
+  }
+
+  .pg-status.is-ready {
+    color: var(--status-safe);
+  }
+
+  .pg-status.is-error {
+    color: var(--status-halt);
+  }
+
+  .pg-split {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 16px;
+    align-items: start;
+  }
+
+  .pg-pane {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    min-width: 0;
+  }
+
+  .pg-editor-wrap {
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-md);
+    overflow: hidden;
+    background: var(--surface-1);
+    transition: border-color 120ms ease, box-shadow 120ms ease;
+  }
+
+  .pg-editor-wrap:focus-within {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 24%, transparent);
+  }
+
+  .pg-editor-wrap.is-dragging {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 30%, transparent);
+  }
+
+  .pg-pane-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    min-height: 44px;
+    padding: 8px 12px;
+    background: var(--surface-2);
+    border-bottom: 1px solid var(--border-subtle);
+    font-size: 0.78rem;
+  }
+
+  .pg-pane-title {
+    color: var(--text-secondary);
+  }
+
+  .pg-pane-hint {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    color: var(--status-safe);
+  }
+
+  .pg-config-details {
+    background: var(--surface-1);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-md);
+    padding: 10px 12px;
+  }
+
+  .pg-config-details summary {
+    cursor: pointer;
+    font-size: 0.88rem;
+    color: var(--text-secondary);
+  }
+
+  .pg-config-textarea {
+    width: 100%;
+    margin-top: 10px;
+    padding: 10px;
+    background: var(--surface-2);
+    color: var(--text-primary);
+    border: 1px solid var(--border-control);
+    border-radius: var(--radius-sm);
+    font-size: 0.85rem;
+    resize: vertical;
+  }
+
+  .pg-cli-strip {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    min-height: 52px;
+    padding: 8px 12px;
+    background: var(--surface-1);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-md);
+  }
+
+  .pg-cli-code {
+    font-size: 0.82rem;
+    color: var(--text-primary);
+    overflow-x: auto;
+  }
+
+  .pg-cli-actions {
+    display: flex;
+    gap: 6px;
+  }
+
+  .pg-output-pane {
+    background: var(--surface-1);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-md);
+    overflow: hidden;
+    gap: 0;
+  }
+
+  .pg-output-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    min-height: 44px;
+    padding: 6px 12px;
+    background: var(--surface-2);
+    border-bottom: 1px solid var(--border-subtle);
+  }
+
+  .pg-output-footer {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    min-height: 52px;
+    padding: 8px 12px;
+    background: var(--surface-2);
+    border-top: 1px solid var(--border-subtle);
+  }
+
+  .pg-output-footer-hint {
+    font-size: 0.76rem;
+    color: var(--text-muted);
+  }
+
+  .pg-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+
+  .pg-tab {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 36px;
+    padding: 4px 10px;
+    border-radius: var(--radius-sm);
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--text-secondary);
+    font-size: 0.84rem;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+  }
+
+  .pg-tab:hover {
+    color: var(--text-primary);
+    background: var(--surface-hover);
+  }
+
+  .pg-tab-count {
+    font-size: 0.72rem;
+    padding: 0 5px;
+    border-radius: 999px;
+    background: var(--surface-hover);
+    color: var(--text-secondary);
+  }
+
+  .pg-tab-count[hidden] {
+    display: none;
+  }
+
+  .pg-tab[aria-selected='true'] {
+    background: var(--surface-1);
+    color: var(--text-primary);
+    border-color: var(--border-control);
+  }
+
+  .pg-output-body {
+    padding: 14px;
+    min-height: 320px;
+    max-height: 580px;
+    overflow: auto;
+  }
+
+  .pg-output-body :global(.pg-verdict-head) {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 10px;
+  }
+
+  .pg-output-body :global(.pg-verdict-meta) {
+    font-size: 0.8rem;
+    color: var(--text-muted);
+  }
+
+  .pg-output-body :global(.pg-rec) {
+    margin: 0 0 14px;
+    color: var(--text-secondary);
+    font-size: 0.92rem;
+  }
+
+  .pg-output-body :global(.pg-empty) {
+    margin: 0;
+    color: var(--text-muted);
+    font-size: 0.9rem;
+  }
+
+  .pg-output-body :global(.pg-error-wrap) {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 10px;
+  }
+
+  .pg-output-body :global(.pg-error) {
+    margin: 0;
+    color: var(--status-halt);
+    font-size: 0.9rem;
+  }
+
+  .pg-output-body :global(.pg-violation-list) {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .pg-output-body :global(.pg-violation-card) {
+    padding: 12px;
+    background: var(--surface-2);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
+  }
+
+  .pg-output-body :global(.pg-violation-top) {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 6px;
+  }
+
+  .pg-output-body :global(.pg-rule-link) {
+    font-size: 0.86rem;
+    color: var(--accent);
+    text-decoration: none;
+  }
+
+  .pg-output-body :global(.pg-rule-link:hover) {
+    text-decoration: underline;
+  }
+
+  .pg-output-body :global(.pg-loc) {
+    margin-left: auto;
+    font-size: 0.78rem;
+    color: var(--text-muted);
+  }
+
+  .pg-output-body :global(.pg-violation-reason) {
+    margin: 0 0 6px;
+    font-size: 0.9rem;
+    color: var(--text-primary);
+  }
+
+  .pg-output-body :global(.pg-violation-recipe) {
+    margin: 0;
+    font-size: 0.86rem;
+    color: var(--text-secondary);
+  }
+
+  .pg-output-body :global(.pg-raw-pre) {
+    margin: 0;
+    font-family: var(--font-mono);
+    font-size: 0.82rem;
+    line-height: 1.5;
+    white-space: pre-wrap;
+    word-break: break-word;
+    color: var(--text-primary);
+  }
+
+  .pg-output-body :global(.pg-noteval-list) {
+    margin: 0;
+    padding-left: 18px;
+    color: var(--text-secondary);
+    font-size: 0.9rem;
+  }
+
+  .pg-foot {
+    margin: 22px 0 0;
+    color: var(--text-muted);
+    font-size: 0.88rem;
+  }
+
+  @media (max-width: 960px) {
+    .pg-split {
+      grid-template-columns: 1fr;
+    }
+
+    .pg-status {
+      margin-left: 0;
+    }
+  }
+
+  @media (pointer: coarse) {
+    .pg-select,
+    .pg-config-textarea {
+      font-size: 16px;
+    }
+  }
+</style>

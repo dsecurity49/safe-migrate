@@ -1,0 +1,410 @@
+---
+import CodeBlock from '../../components/CodeBlock.astro';
+import BaseLayout from '../../layouts/BaseLayout.astro';
+import { REPO_URL, withBase } from '../../lib/paths';
+import { type PrimaryRule, buildPrComment, rulesCatalog, tierMeta } from '../../lib/rules';
+import '../../styles/docs.css';
+
+export function getStaticPaths() {
+  return rulesCatalog.rules.map((rule) => ({
+    params: { id: rule.id },
+    props: { rule },
+  }));
+}
+
+interface Props {
+  rule: PrimaryRule;
+}
+
+const { rule } = Astro.props;
+const tier = tierMeta(rule.default_tier);
+const prComment = buildPrComment(rule);
+const playgroundHref = withBase(`/playground/?rule=${encodeURIComponent(rule.id)}&preset=rules_catalog`);
+const currentIdx = rulesCatalog.rules.findIndex((r) => r.id === rule.id);
+const prevRule = currentIdx > 0 ? rulesCatalog.rules[currentIdx - 1] : null;
+const nextRule =
+  currentIdx >= 0 && currentIdx < rulesCatalog.rules.length - 1
+    ? rulesCatalog.rules[currentIdx + 1]
+    : null;
+const related = rulesCatalog.rules
+  .filter((other) => other.category_slug === rule.category_slug && other.id !== rule.id)
+  .slice(0, 6);
+const fixtureBaseUrl = rule.fixture_dir
+  ? `${REPO_URL}/blob/main/live_tests/${rule.fixture_dir}`
+  : null;
+---
+
+<BaseLayout
+  title={`${rule.id} - ${rule.title} | safe-migrate`}
+  description={rule.overview}
+  headerVariant="docs"
+  canonicalPath={`/rules/${rule.id}/`}
+  markdownTwinPath={`/rules/${rule.id}.md`}
+>
+  <article class="container rule-detail">
+    <nav class="breadcrumb mono" aria-label="Breadcrumb">
+      <a href={withBase('/rules/')}>Rules</a>
+      <span aria-hidden="true">/</span>
+      <a href={withBase(`/rules/?category=${encodeURIComponent(rule.category_slug)}`)}>
+        {rule.category_label}
+      </a>
+      <span aria-hidden="true">/</span>
+      <span>{rule.id}</span>
+    </nav>
+
+    <div class="meta-strip mono">
+      <span class={`badge ${tier.badgeClass}`}>{tier.label} · {tier.tierLabel}</span>
+      <span class="meta-sep">·</span>
+      <span>{rule.default_enabled ? 'default-on' : 'opt-in'}</span>
+      <span class="meta-sep">·</span>
+      <span>impact: {rule.impact}</span>
+      <span class="meta-sep">·</span>
+      <span>{rule.category_label}</span>
+    </div>
+
+    <h1>{rule.title}</h1>
+    <p class="thesis">{rule.overview}</p>
+
+    <div class="action-bar">
+      <a class="btn btn-primary" href={playgroundHref}>
+        <span>Open in Playground</span>
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M5 12h14" />
+          <path d="m12 5 7 7-7 7" />
+        </svg>
+      </a>
+      <button
+        type="button"
+        class="control-btn code-action-btn"
+        data-copy-payload={rule.safe_sql}
+        data-copy-label="Copy fix SQL"
+      >
+        <svg class="code-icon-copy" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" /></svg><svg class="code-icon-check" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12" /></svg>
+        <span class="code-action-label">Copy fix SQL</span>
+      </button>
+      <button
+        type="button"
+        class="control-btn code-action-btn"
+        data-copy-payload={prComment}
+        data-copy-label="Copy PR Comment"
+      >
+        <svg class="code-icon-copy" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" /></svg><svg class="code-icon-check" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12" /></svg>
+        <span class="code-action-label">Copy PR Comment</span>
+      </button>
+    </div>
+
+    <section class="diff-grid" aria-label="Unsafe and safe SQL examples">
+      <div class="diff-col">
+        <div class="diff-heading">
+          <span class={`badge ${tier.badgeClass}`}>Breaks prod</span>
+          <span class="mono diff-caption">Flagged pattern</span>
+        </div>
+        <CodeBlock code={rule.unsafe_sql} lang="sql" label="Unsafe SQL" />
+      </div>
+
+      <div class="diff-col">
+        <div class="diff-heading">
+          <span class="badge badge-safe">Safe rewrite</span>
+          <span class="mono diff-caption">Production-safe alternative</span>
+        </div>
+        <CodeBlock code={rule.safe_sql} lang="sql" label="Safe SQL" />
+      </div>
+    </section>
+
+    <section class="detail-section">
+      <h2>What happens in Postgres</h2>
+      <p class="prose-body">{rule.why_it_breaks}</p>
+    </section>
+
+    <section class="detail-section">
+      <h2>When this rule fires</h2>
+      <ul class="detail-list">
+        {rule.when_it_fires.map((item) => (
+          <li>{item}</li>
+        ))}
+      </ul>
+    </section>
+
+    <section class="detail-section">
+      <h2>How to fix it</h2>
+      <ol class="detail-list detail-steps">
+        {rule.how_to_fix.map((step) => (
+          <li>{step}</li>
+        ))}
+      </ol>
+    </section>
+
+    <section class="detail-section">
+      <h2>Configuration (<code>safe-migrate.toml</code>)</h2>
+      <p class="config-note">
+        {rule.default_enabled
+          ? 'Enabled by default. Override thresholds or disable explicitly in safe-migrate.toml:'
+          : 'Opt-in rule (disabled by default). Enable it explicitly in safe-migrate.toml:'}
+      </p>
+      <CodeBlock code={rule.toml_snippet} lang="toml" label="safe-migrate.toml" />
+      {fixtureBaseUrl && (rule.unsafe_file || rule.safe_file) && (
+        <p class="fixture-footer mono">
+          <span>Regression test fixtures on GitHub:</span>
+          {rule.unsafe_file && (
+            <a
+              href={`${fixtureBaseUrl}/${rule.unsafe_file}`}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              {rule.unsafe_file}
+            </a>
+          )}
+          {rule.unsafe_file && rule.safe_file && <span aria-hidden="true">·</span>}
+          {rule.safe_file && (
+            <a
+              href={`${fixtureBaseUrl}/${rule.safe_file}`}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              {rule.safe_file}
+            </a>
+          )}
+        </p>
+      )}
+    </section>
+
+    {related.length > 0 && (
+      <section class="detail-section">
+        <h2>Related rules in {rule.category_label}</h2>
+        <ul class="related-list">
+          {related.map((item) => {
+            const itemTier = tierMeta(item.default_tier);
+            return (
+              <li>
+                <a href={withBase(`/rules/${item.id}/`)}>
+                  <span class={`badge ${itemTier.badgeClass}`}>{itemTier.label}</span>
+                  <span class="mono">{item.id}</span>
+                  <span class="related-title">{item.title}</span>
+                </a>
+              </li>
+            );
+          })}
+        </ul>
+      </section>
+    )}
+
+    {(prevRule || nextRule) && (
+      <nav class="doc-pager" aria-label="Rule navigation">
+        {prevRule ? (
+          <a class="doc-pager-link" href={withBase(`/rules/${prevRule.id}/`)}>
+            <span class="doc-pager-dir mono">Previous</span>
+            <span class="doc-pager-title mono">{prevRule.id}</span>
+          </a>
+        ) : null}
+        {nextRule && (
+          <a class="doc-pager-link doc-pager-link--next" href={withBase(`/rules/${nextRule.id}/`)}>
+            <span class="doc-pager-dir mono">Next</span>
+            <span class="doc-pager-title mono">{nextRule.id}</span>
+          </a>
+        )}
+      </nav>
+    )}
+  </article>
+</BaseLayout>
+
+<style>
+  .rule-detail {
+    padding: 32px 20px 64px;
+  }
+
+  .breadcrumb {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 0.82rem;
+    color: var(--text-muted);
+    margin-bottom: 14px;
+  }
+
+  .meta-strip {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    font-size: 0.8rem;
+    color: var(--text-secondary);
+    margin-bottom: 14px;
+  }
+
+  .meta-sep {
+    color: var(--text-muted);
+  }
+
+  h1 {
+    margin: 0 0 10px;
+    font-size: clamp(1.65rem, 3vw, 2.25rem);
+    letter-spacing: -0.02em;
+  }
+
+  .thesis {
+    margin: 0 0 22px;
+    font-size: 1.04rem;
+    line-height: 1.6;
+    color: var(--text-secondary);
+    max-width: 72ch;
+  }
+
+  .action-bar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    margin-bottom: 28px;
+  }
+
+  .diff-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px;
+    margin-bottom: 36px;
+  }
+
+  .diff-col {
+    min-width: 0;
+  }
+
+  .diff-heading {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 6px;
+  }
+
+  .diff-caption {
+    font-size: 0.76rem;
+    color: var(--text-muted);
+  }
+
+  .detail-section {
+    margin-top: 32px;
+    padding-top: 24px;
+    border-top: 1px solid var(--border-subtle);
+  }
+
+  .detail-section h2 {
+    margin: 0 0 10px;
+    font-size: 1.18rem;
+  }
+
+  .prose-body,
+  .config-note {
+    margin: 0 0 12px;
+    line-height: 1.65;
+    color: var(--text-secondary);
+    max-width: 74ch;
+  }
+
+  .detail-list {
+    margin: 0;
+    padding-left: 1.25rem;
+    color: var(--text-secondary);
+    max-width: 74ch;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    line-height: 1.6;
+  }
+
+  .fixture-footer {
+    margin: 14px 0 0;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    font-size: 0.78rem;
+    color: var(--text-muted);
+  }
+
+  .related-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr));
+    gap: 8px;
+  }
+
+  .related-list a {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 12px;
+    background: var(--surface-1);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
+    color: var(--text-primary);
+    text-decoration: none;
+    font-size: 0.85rem;
+  }
+
+  .related-list a:hover {
+    border-color: var(--accent);
+    text-decoration: none;
+  }
+
+  .related-title {
+    color: var(--text-secondary);
+  }
+
+  @media (max-width: 768px) {
+    .diff-grid {
+      grid-template-columns: 1fr;
+    }
+  }
+
+  @media (max-width: 640px) {
+    .action-bar {
+      flex-direction: column;
+      align-items: stretch;
+    }
+  }
+</style>
+
+<script>
+  const copyTimers = new WeakMap<HTMLButtonElement, number>();
+
+  document.addEventListener('click', async (event) => {
+    const target = event.target as HTMLElement | null;
+    const btn = target?.closest<HTMLButtonElement>('[data-copy-payload]');
+    if (!btn) return;
+    const payload = btn.dataset.copyPayload || '';
+    const originalLabel = btn.dataset.copyLabel || 'Copy';
+    const labelEl = btn.querySelector('.code-action-label');
+    const prev = copyTimers.get(btn);
+    if (prev) window.clearTimeout(prev);
+
+    const setLabel = (val: string) => {
+      if (labelEl) labelEl.textContent = val;
+      else btn.textContent = val;
+    };
+
+    try {
+      await navigator.clipboard.writeText(payload);
+      btn.dataset.state = 'copied';
+      setLabel('Copied');
+      copyTimers.set(
+        btn,
+        window.setTimeout(() => {
+          delete btn.dataset.state;
+          setLabel(originalLabel);
+        }, 1400)
+      );
+    } catch {
+      btn.dataset.state = 'failed';
+      setLabel('Copy failed');
+      copyTimers.set(
+        btn,
+        window.setTimeout(() => {
+          delete btn.dataset.state;
+          setLabel(originalLabel);
+        }, 1500)
+      );
+    }
+  });
+</script>

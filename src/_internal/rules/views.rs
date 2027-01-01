@@ -17,7 +17,7 @@ impl Rule for MaterializedViewRefreshRule {
         ViolationTier::Tier1
     }
     fn recipe(&self) -> &'static str {
-        "Refreshing a materialized view without CONCURRENTLY prevents reading from it during the refresh."
+        "For populated views, add a UNIQUE index and run REFRESH MATERIALIZED VIEW CONCURRENTLY; for unpopulated (WITH NO DATA) views, run the initial refresh outside the migration pipeline."
     }
 
     fn required_capabilities(&self) -> &'static [RuleCapability] {

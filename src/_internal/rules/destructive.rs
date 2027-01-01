@@ -113,7 +113,7 @@ impl Rule for CascadingDropRule {
 
             if affects_baseline {
                 let mut reason = format!(
-                    "DROP TABLE {} CASCADE silently destroys pre-existing database dependencies",
+                    "DROP TABLE {} CASCADE automatically destroys pre-existing database dependencies (emitting only a NOTICE)",
                     drop.ids
                         .iter()
                         .map(ToString::to_string)
@@ -158,7 +158,7 @@ impl Rule for SizeAwareAddColumnRule {
         ViolationTier::Tier1
     }
     fn recipe(&self) -> &'static str {
-        "Adding a column with a default requires a table rewrite. For PG11+, constant defaults are safe. For volatiles or <PG11, use a multi-step backfill."
+        "On PostgreSQL 11+, adding a column with a non-volatile (IMMUTABLE or STABLE) default avoids a table rewrite. Volatile defaults (such as random() or gen_random_uuid()) still rewrite the table under ACCESS EXCLUSIVE; add the column nullable, backfill in batches, then SET DEFAULT."
     }
 
     fn required_capabilities(&self) -> &'static [RuleCapability] {
@@ -477,7 +477,7 @@ impl Rule for DropDatabaseRule {
         ViolationTier::Tier1
     }
     fn recipe(&self) -> &'static str {
-        "DROP DATABASE is an irreversible, high-blast-radius operation that destroys the entire database context."
+        "Remove DROP DATABASE from migrations and decommission databases out of band after verifying backups and active connections."
     }
 
     fn evaluates_when_unresolved(
@@ -644,7 +644,7 @@ impl Rule for ReversibilityRule {
         ViolationTier::Tier1
     }
     fn recipe(&self) -> &'static str {
-        "This operation is irreversible. Ensure backups are available."
+        "Verify backups before running destructive DDL or TRUNCATE; for drops or renames, stop reading and writing the object in app code first and apply the schema change in a follow-up migration."
     }
     fn evaluates_when_unresolved(
         &self,
@@ -1644,7 +1644,7 @@ impl Rule for GeneralCascadeRule {
         ViolationTier::Tier1
     }
     fn recipe(&self) -> &'static str {
-        "Using CASCADE on DROP operations can silently delete dependent objects. Explicitly drop dependencies to avoid accidental data loss."
+        "Using CASCADE on DROP operations automatically deletes dependent objects without aborting (emitting only a NOTICE). Explicitly drop dependencies to avoid accidental data loss."
     }
 
     fn evaluates_when_unresolved(
@@ -2494,7 +2494,7 @@ impl Rule for DisableAutovacuumRule {
     }
 
     fn recipe(&self) -> &'static str {
-        "Keep autovacuum enabled and tune per-table scale_factor/cost_limit instead of disabling autovacuum."
+        "Keep autovacuum enabled and tune per-table scale_factor/cost_limit instead of disabling autovacuum (PostgreSQL still forces emergency anti-wraparound vacuum, which can stall writes)."
     }
 
     fn required_capabilities(&self) -> &'static [crate::_internal::rules::RuleCapability] {

@@ -1,1 +1,1 @@
-CREATE TABLE tbl_23_unique_001 (id INT, created TIMESTAMP DEFAULT random());
+CREATE TABLE orders_volatile (id INT, risk_score DOUBLE PRECISION DEFAULT random());

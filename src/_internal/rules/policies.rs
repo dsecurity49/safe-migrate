@@ -16,7 +16,7 @@ impl Rule for RestrictivePolicyRule {
         ViolationTier::Tier2
     }
     fn recipe(&self) -> &'static str {
-        "Adding a RESTRICTIVE policy narrows access for all users. This can silently make rows invisible that were previously accessible."
+        "Ensure a PERMISSIVE policy grants baseline access first and verify every application and worker role satisfies the RESTRICTIVE predicate."
     }
 
     fn evaluates_when_unresolved(

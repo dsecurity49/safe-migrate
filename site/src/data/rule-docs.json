@@ -1,0 +1,1146 @@
+{
+  "irreversible-migration": {
+    "overview": "Once you drop a table, drop a column, truncate data, or rename something live traffic still queries, a normal app rollback won't bring it back.",
+    "why_it_breaks": "When Postgres commits a DROP TABLE, DROP COLUMN, or TRUNCATE, the data is gone unless you restore from backup. Dropping or renaming columns that running app containers still read or write also breaks live requests mid-deploy, and on big tables those statements grab ACCESS EXCLUSIVE locks that stall incoming traffic.",
+    "when_it_fires": [
+      "Triggers on DROP TABLE, DROP COLUMN, TRUNCATE, and destructive object drops or renames on existing baseline tables.",
+      "Escalates to Tier 1 (HALT) on baseline tables at or above tier1_threshold_rows (default 100,000 rows) and for high-blast-radius drops.",
+      "Also emits secondary finding IDs backwards-incompatible-rename (for object/column renames) and destructive-object-drop (for views, constraints, or routines)."
+    ],
+    "how_to_fix": [
+      "Stop reading and writing the column or table in app code first and ship that release before touching the schema.",
+      "If you're retiring a column, drop its NOT NULL constraint first so old builds ignore it safely, then drop the column in a follow-up migration after checking backups.",
+      "For renames, do expand-and-contract: add the new column, dual-write and backfill, switch reads, and drop the old column later."
+    ],
+    "unsafe_sql": "ALTER TABLE orders DROP COLUMN legacy_coupon_code;",
+    "safe_sql": "-- Step 1 (this release): stop writing legacy_coupon_code in app code\n-- and relax constraints so old and new builds stay compatible.\nALTER TABLE orders ALTER COLUMN legacy_coupon_code DROP NOT NULL;\n\n-- Step 2 (follow-up migration after deploy + backup verification):\n-- ALTER TABLE orders DROP COLUMN IF EXISTS legacy_coupon_code;"
+  },
+  "table-lock": {
+    "overview": "Explicit LOCK TABLE commands hold a table-wide lock until COMMIT and can freeze traffic behind a lock queue.",
+    "why_it_breaks": "Taking ACCESS EXCLUSIVE, EXCLUSIVE, or SHARE via LOCK TABLE blocks other queries for the rest of the transaction. Even a quick lock request has to wait behind active queries, and every new query arriving behind it queues up too, which can drain your connection pool fast.",
+    "when_it_fires": [
+      "Triggers on explicit LOCK TABLE statements targeting existing tables with blocking lock modes.",
+      "Default-on at Tier 2 (WARN) regardless of table size because lock queuing hits any active table."
+    ],
+    "how_to_fix": [
+      "Use row-level locks (SELECT ... FOR UPDATE) or optimistic concurrency instead of locking the whole table.",
+      "If you genuinely need a table lock, pick the weakest mode that works, set a short lock_timeout, and consider NOWAIT with retries."
+    ],
+    "unsafe_sql": "BEGIN;\nLOCK TABLE invoices IN ACCESS EXCLUSIVE MODE;\nUPDATE invoices SET status = 'archived' WHERE id = 42;\nCOMMIT;",
+    "safe_sql": "BEGIN;\nSET LOCAL lock_timeout = '2s';\nSELECT id FROM invoices WHERE id = 42 FOR UPDATE;\nUPDATE invoices SET status = 'archived' WHERE id = 42;\nCOMMIT;"
+  },
+  "drop-database": {
+    "overview": "DROP DATABASE wipes an entire database in one shot and has no place inside an app migration pipeline.",
+    "why_it_breaks": "DROP DATABASE nukes every schema, table, extension, and row in the target database, cannot run inside a transaction, and cannot be rolled back. One bad env var or connection string in CI and you've wiped a shared or prod database.",
+    "when_it_fires": [
+      "Triggers on any DROP DATABASE statement (with or without IF EXISTS or WITH (FORCE)).",
+      "Always Tier 1 (HALT) and enabled by default."
+    ],
+    "how_to_fix": [
+      "Take DROP DATABASE out of your application migrations completely.",
+      "Handle database teardown out of band with infra tooling or a manual DBA runbook after verifying backups and active connections."
+    ],
+    "unsafe_sql": "DROP DATABASE analytics_prod;",
+    "safe_sql": "-- Decommission databases outside application migration pipelines.\n-- Verify the active database target in migration scripts instead:\nSELECT current_database();"
+  },
+  "drop-schema-cascade": {
+    "overview": "DROP SCHEMA ... CASCADE recursively wipes every object in the schema plus anything outside it that depends on them.",
+    "why_it_breaks": "Tacking CASCADE onto DROP SCHEMA tells Postgres to drop every table, view, function, and type inside the schema, along with foreign keys or views in other schemas that point to them. Postgres prints a NOTICE listing what it dropped, but doesn't prompt or abort, so automated migration runners proceed and destroy those dependents.",
+    "when_it_fires": [
+      "Triggers on any DROP SCHEMA statement that includes CASCADE.",
+      "Always Tier 1 (HALT) and enabled by default."
+    ],
+    "how_to_fix": [
+      "Drop the objects inside the schema explicitly in dependency order so reviewers can see the exact blast radius.",
+      "Run DROP SCHEMA without CASCADE (defaults to RESTRICT) so Postgres aborts if anything unexpected is still left."
+    ],
+    "unsafe_sql": "DROP SCHEMA legacy_billing CASCADE;",
+    "safe_sql": "DROP VIEW IF EXISTS legacy_billing.monthly_totals;\nDROP TABLE IF EXISTS legacy_billing.invoices;\nDROP SCHEMA IF EXISTS legacy_billing RESTRICT;"
+  },
+  "destructive-general-cascade": {
+    "overview": "Adding CASCADE to a view, function, type, or constraint drop automatically destroys every downstream object that depends on it (printing only a NOTICE without prompting or aborting).",
+    "why_it_breaks": "When you drop a non-table object with CASCADE, Postgres automatically drops downstream views, triggers, RLS policies, or constraints without prompting or aborting (printing only a NOTICE listing what was dropped). That hides the real blast radius in PR review and tends to break unrelated queries.",
+    "when_it_fires": [
+      "Triggers on non-table DROP statements (DROP VIEW, DROP FUNCTION, DROP TYPE, DROP CONSTRAINT, etc.) that include CASCADE.",
+      "Always Tier 1 (HALT) and enabled by default."
+    ],
+    "how_to_fix": [
+      "Check what depends on the object first and drop or update those dependents explicitly in the migration.",
+      "Leave CASCADE off so Postgres uses RESTRICT and fails loudly if you missed a dependency."
+    ],
+    "unsafe_sql": "DROP VIEW active_customers CASCADE;",
+    "safe_sql": "-- Drop dependent reporting views explicitly first, then drop the base view:\nDROP VIEW IF EXISTS active_customers_summary;\nDROP VIEW IF EXISTS active_customers RESTRICT;"
+  },
+  "destructive-cascade": {
+    "overview": "DROP TABLE ... CASCADE doesn't just drop the table: it also strips foreign keys from child tables and deletes referencing views without prompting or aborting (printing only a NOTICE listing what was dropped).",
+    "why_it_breaks": "Using CASCADE on DROP TABLE hides collateral damage in the SQL diff. Postgres drops foreign-key constraints on other tables and deletes every view or materialized view pointing at the table without aborting; it prints a NOTICE listing each dropped object, which is easy to miss in automated deploys.",
+    "when_it_fires": [
+      "Triggers on any DROP TABLE statement that specifies CASCADE.",
+      "Always Tier 1 (HALT) and enabled by default."
+    ],
+    "how_to_fix": [
+      "Drop or alter dependent views and foreign-key constraints explicitly before dropping the table.",
+      "Use plain DROP TABLE (RESTRICT) so Postgres stops you if anything still references it."
+    ],
+    "unsafe_sql": "DROP TABLE legacy_orders CASCADE;",
+    "safe_sql": "DROP VIEW IF EXISTS legacy_orders_report;\nALTER TABLE shipments DROP CONSTRAINT IF EXISTS fk_shipments_legacy_order;\nDROP TABLE IF EXISTS legacy_orders RESTRICT;"
+  },
+  "create-table-as-select": {
+    "overview": "CREATE TABLE AS SELECT copies the whole result set in one shot, spiking I/O and WAL with no way to resume if it times out.",
+    "why_it_breaks": "CTAS runs the full SELECT and writes every row inside one statement and transaction. On large tables that hammers disk I/O and WAL, holds snapshots open (stalling autovacuum), and wastes everything if a timeout kills it at 90%.",
+    "when_it_fires": [
+      "Triggers on CREATE TABLE ... AS SELECT statements in migrations.",
+      "Default-on at Tier 2 (WARN)."
+    ],
+    "how_to_fix": [
+      "Create the empty table structure first with CREATE TABLE (or LIKE ... INCLUDING DEFAULTS).",
+      "Backfill it out of band or in primary-key batches (INSERT INTO ... SELECT ... WHERE id > $last AND id <= $next) so WAL and autovacuum stay sane."
+    ],
+    "unsafe_sql": "CREATE TABLE orders_archive AS\nSELECT * FROM orders WHERE created_at < '2025-01-01';",
+    "safe_sql": "CREATE TABLE orders_archive (LIKE orders INCLUDING DEFAULTS);\n\n-- Backfill in bounded primary-key batches outside the DDL transaction:\nINSERT INTO orders_archive\nSELECT * FROM orders\nWHERE id > 0 AND id <= 5000 AND created_at < '2025-01-01';"
+  },
+  "size-aware-add-column": {
+    "overview": "Adding a column with a volatile default like gen_random_uuid() or random() still forces a full table rewrite under ACCESS EXCLUSIVE.",
+    "why_it_breaks": "Since Postgres 11, constant, IMMUTABLE, and STABLE defaults (like 0, '', or now()) are instant metadata-only changes. Volatile defaults are different: Postgres has to evaluate them for every existing row, which rewrites the whole heap while blocking all reads and writes.",
+    "when_it_fires": [
+      "Triggers when ADD COLUMN on an existing table uses a volatile default expression (or otherwise forces a rewrite).",
+      "Tier 1 (HALT) at or above tier1_threshold_rows (default 100,000 rows), Tier 2 (WARN) at or above tier2_threshold_rows (default 10,000 rows).",
+      "Skips constant, IMMUTABLE, and STABLE defaults on PG 11+."
+    ],
+    "how_to_fix": [
+      "Add the column nullable with no volatile default (metadata-only, takes milliseconds with lock_timeout set).",
+      "Set the volatile default for new rows via ALTER COLUMN ... SET DEFAULT, then backfill existing NULL rows in primary-key batches.",
+      "If you need NOT NULL, add a CHECK (col IS NOT NULL) NOT VALID constraint, validate it, then set NOT NULL."
+    ],
+    "unsafe_sql": "ALTER TABLE users\n  ADD COLUMN public_token uuid NOT NULL DEFAULT gen_random_uuid();",
+    "safe_sql": "SET lock_timeout = '2s';\nALTER TABLE users ADD COLUMN public_token uuid;\nALTER TABLE users ALTER COLUMN public_token SET DEFAULT gen_random_uuid();\n-- Backfill existing rows in primary-key batches, then enforce NOT NULL."
+  },
+  "type-change-rewrite": {
+    "overview": "Changing a column's type (when it's not binary-coercible) rewrites the entire table and every index while holding ACCESS EXCLUSIVE.",
+    "why_it_breaks": "If Postgres can't reuse the on-disk bytes as-is, it copies every row into a new heap file and rebuilds all indexes under ACCESS EXCLUSIVE lock. On a big table, reads and writes freeze for minutes or hours and disk usage temporarily doubles.",
+    "when_it_fires": [
+      "Triggers on non-binary-coercible type changes (like int to bigint, text to int, or narrowing varchar(100) to varchar(50)).",
+      "Tier 1 (HALT) at or above tier1_threshold_rows (default 100,000 rows), Tier 2 (WARN) at or above tier2_threshold_rows (default 10,000 rows).",
+      "Skips binary-coercible widenings like varchar(50) to varchar(100) or varchar(n) to text. Also emits table-rewrite-access-method and indexed-collation-rebuild."
+    ],
+    "how_to_fix": [
+      "Add a new column with the target type (like total_cents_v2 bigint).",
+      "Dual-write to both columns in app code or a trigger, then backfill old rows in primary-key batches.",
+      "Switch reads to the new column and drop the old one later (or use text if you're just widening a varchar)."
+    ],
+    "unsafe_sql": "ALTER TABLE orders ALTER COLUMN total_cents TYPE bigint;",
+    "safe_sql": "SET lock_timeout = '2s';\n-- Expand: add the wider column without rewriting the table\nALTER TABLE orders ADD COLUMN total_cents_v2 bigint;\n-- Next: dual-write in app code, backfill in batches, swap reads, then drop total_cents."
+  },
+  "blocking-constraint": {
+    "overview": "Adding a constraint or SET NOT NULL directly scans the whole table (or builds an index) while holding a blocking lock.",
+    "why_it_breaks": "Without NOT VALID, ADD CONSTRAINT ... CHECK scans the entire table under ACCESS EXCLUSIVE (blocking reads and writes), and FOREIGN KEY scans under SHARE ROW EXCLUSIVE (blocking writes on both tables). Adding UNIQUE or PRIMARY KEY inline builds a new index under ACCESS EXCLUSIVE, and SET NOT NULL scans the table under ACCESS EXCLUSIVE unless a validated CHECK (col IS NOT NULL) already proves there are no NULLs.",
+    "when_it_fires": [
+      "Triggers on ADD CONSTRAINT (CHECK, FOREIGN KEY, UNIQUE, PRIMARY KEY) and SET NOT NULL on existing tables when not split into non-blocking steps.",
+      "Tier 1 (HALT) at or above tier1_threshold_rows (default 100,000 rows), Tier 2 (WARN) at or above tier2_threshold_rows (default 10,000 rows).",
+      "Emits secondary ID blocking-index-constraint when UNIQUE or PRIMARY KEY builds a backing index inline instead of using USING INDEX."
+    ],
+    "how_to_fix": [
+      "For CHECK and FOREIGN KEY, add them with NOT VALID (fast metadata lock with lock_timeout), then run VALIDATE CONSTRAINT in a separate transaction (only takes SHARE UPDATE EXCLUSIVE).",
+      "For UNIQUE or PRIMARY KEY, build the index first with CREATE UNIQUE INDEX CONCURRENTLY, then attach it via ADD CONSTRAINT ... USING INDEX.",
+      "For SET NOT NULL on PG 18+, use ALTER TABLE ... ADD CONSTRAINT ... NOT NULL col NOT VALID (still takes a brief ACCESS EXCLUSIVE lock, so set lock_timeout), then run VALIDATE CONSTRAINT in a separate transaction (drops to SHARE UPDATE EXCLUSIVE). On PG 12-17, add CHECK (col IS NOT NULL) NOT VALID, validate it, then run SET NOT NULL (Postgres skips the table scan)."
+    ],
+    "unsafe_sql": "ALTER TABLE orders\n  ADD CONSTRAINT chk_orders_total_positive CHECK (total_cents > 0);",
+    "safe_sql": "SET lock_timeout = '2s';\nALTER TABLE orders\n  ADD CONSTRAINT chk_orders_total_positive CHECK (total_cents > 0) NOT VALID;\n\n-- Run in a separate transaction (takes SHARE UPDATE EXCLUSIVE, allows reads/writes):\nALTER TABLE orders VALIDATE CONSTRAINT chk_orders_total_positive;"
+  },
+  "require-concurrent-index": {
+    "overview": "Plain CREATE INDEX blocks all writes and plain DROP INDEX blocks reads and writes on existing tables.",
+    "why_it_breaks": "A regular CREATE INDEX takes a SHARE lock, stalling every INSERT, UPDATE, and DELETE until the index build finishes. A regular DROP INDEX takes ACCESS EXCLUSIVE, blocking everything. On a busy table, forgetting CONCURRENTLY is one of the fastest ways to page on-call.",
+    "when_it_fires": [
+      "Triggers on CREATE INDEX and DROP INDEX targeting existing baseline tables without CONCURRENTLY.",
+      "Tier 1 (HALT) at or above tier1_threshold_rows (default 100,000 rows), Tier 2 (WARN) at or above tier2_threshold_rows (default 10,000 rows).",
+      "Emits secondary ID require-concurrent-drop-index for non-concurrent DROP INDEX. Skips tables created in the same migration."
+    ],
+    "how_to_fix": [
+      "Add CONCURRENTLY to both CREATE INDEX and DROP INDEX on existing tables.",
+      "Run concurrent index commands outside a BEGIN/COMMIT block (and disable transaction wrapping in your migration runner for that file).",
+      "For partitioned tables, build leaf indexes concurrently first, then attach them with ALTER INDEX ... ATTACH PARTITION."
+    ],
+    "unsafe_sql": "CREATE INDEX idx_orders_customer_id ON orders (customer_id);",
+    "safe_sql": "-- Must run outside a transaction block:\nCREATE INDEX CONCURRENTLY idx_orders_customer_id ON orders (customer_id);"
+  },
+  "require-concurrent-reindex": {
+    "overview": "Plain REINDEX grabs a SHARE lock on the table (blocking writes) and ACCESS EXCLUSIVE on each index while rebuilding it.",
+    "why_it_breaks": "Plain REINDEX TABLE holds SHARE on the table (blocking all writes) and ACCESS EXCLUSIVE on each index as it rebuilds. Because the planner takes ACCESS SHARE on every index of a table when planning queries, new SELECTs also stall behind the rebuild. REINDEX CONCURRENTLY builds replacement indexes alongside the old ones and swaps them with brief metadata locks.",
+    "when_it_fires": [
+      "Triggers on REINDEX INDEX, REINDEX TABLE, or REINDEX SCHEMA targeting existing baseline objects without CONCURRENTLY.",
+      "Tier 1 (HALT) at or above tier1_threshold_rows (default 100,000 rows), Tier 2 (WARN) at or above tier2_threshold_rows (default 10,000 rows)."
+    ],
+    "how_to_fix": [
+      "Use REINDEX INDEX CONCURRENTLY or REINDEX TABLE CONCURRENTLY (PG 12+).",
+      "Run it outside a transaction block and check for leftover INVALID indexes if the command gets canceled."
+    ],
+    "unsafe_sql": "REINDEX TABLE orders;",
+    "safe_sql": "-- Must run outside a transaction block:\nREINDEX TABLE CONCURRENTLY orders;"
+  },
+  "require-lock-timeout": {
+    "overview": "Running blocking DDL without a lock_timeout can turn a 5ms ALTER TABLE into a full connection-pool outage.",
+    "why_it_breaks": "Even an instant metadata-only ALTER TABLE needs ACCESS EXCLUSIVE briefly. If a slow query or autovacuum is holding a lock, your DDL sits in the queue waiting, and every new SELECT, INSERT, and UPDATE behind it piles up too until your app runs out of connections.",
+    "when_it_fires": [
+      "Triggers on statements that acquire blocking locks on existing tables when no positive lock_timeout is set in the script or synced role defaults.",
+      "Default-on at Tier 2 (WARN). Passes automatically if your migration role already has a positive lock_timeout in the cache."
+    ],
+    "how_to_fix": [
+      "Set a short lock_timeout (usually 2s to 5s) at the top of the migration so it fails fast and retries instead of queuing traffic.",
+      "Or set it permanently on your migration role with ALTER ROLE migrator SET lock_timeout = '2s' and re-run safe-migrate sync."
+    ],
+    "unsafe_sql": "ALTER TABLE orders ADD COLUMN shipped_at timestamptz;",
+    "safe_sql": "SET lock_timeout = '2s';\nALTER TABLE orders ADD COLUMN shipped_at timestamptz;"
+  },
+  "require-statement-timeout": {
+    "overview": "Running slow DDL or backfills without a statement_timeout lets runaway queries hang CI and hold snapshots open indefinitely.",
+    "why_it_breaks": "With statement_timeout = 0, a migration that accidentally triggers a sequential scan or slow lock wait can run for hours, keeping MVCC snapshots open and stopping autovacuum from cleaning up dead tuples.",
+    "when_it_fires": [
+      "Triggers on potentially slow DDL or DML statements when no positive statement_timeout is set in the script or synced role defaults.",
+      "Default-on at Tier 2 (WARN). Passes automatically if your migration role has a positive statement_timeout."
+    ],
+    "how_to_fix": [
+      "Set a sensible statement_timeout (like 30s for normal DDL) before running the statement, or set it on the migration role.",
+      "For long concurrent index builds that genuinely need more time, set an explicit higher bound instead of leaving it unlimited."
+    ],
+    "unsafe_sql": "ALTER TABLE orders VALIDATE CONSTRAINT chk_orders_total_positive;",
+    "safe_sql": "SET statement_timeout = '30s';\nSET lock_timeout = '2s';\nALTER TABLE orders VALIDATE CONSTRAINT chk_orders_total_positive;"
+  },
+  "blocking-mat-view-refresh": {
+    "overview": "REFRESH MATERIALIZED VIEW without CONCURRENTLY takes ACCESS EXCLUSIVE and blocks every reader until the refresh finishes.",
+    "why_it_breaks": "A regular refresh locks the whole materialized view while re-running its underlying query from scratch. Any dashboard, API, or report reading from it just hangs until the query completes.",
+    "when_it_fires": [
+      "Triggers on REFRESH MATERIALIZED VIEW statements without CONCURRENTLY on existing materialized views.",
+      "Tier 1 (HALT) at or above tier1_threshold_rows (default 100,000 rows), Tier 2 (WARN) at or above tier2_threshold_rows (default 10,000 rows)."
+    ],
+    "how_to_fix": [
+      "Add at least one UNIQUE index on one or more plain columns of the materialized view (no expressions and no WHERE clause; nullable columns are allowed, though duplicate keys still conflict).",
+      "Switch to REFRESH MATERIALIZED VIEW CONCURRENTLY so Postgres computes the diff in the background while readers keep using the old snapshot."
+    ],
+    "unsafe_sql": "REFRESH MATERIALIZED VIEW daily_sales_summary;",
+    "safe_sql": "-- Run outside a transaction block:\nCREATE UNIQUE INDEX CONCURRENTLY idx_daily_sales_summary_id\n  ON daily_sales_summary (day, store_id);\nREFRESH MATERIALIZED VIEW CONCURRENTLY daily_sales_summary;"
+  },
+  "blocking-partition-mutation": {
+    "overview": "Non-concurrent DETACH PARTITION locks the entire parent table, and ATTACH PARTITION scans the child under ACCESS EXCLUSIVE unless pre-validated.",
+    "why_it_breaks": "DETACH PARTITION without CONCURRENTLY grabs ACCESS EXCLUSIVE on the parent table, blocking reads and writes across every partition. ATTACH PARTITION scans the child table while holding ACCESS EXCLUSIVE on it (and on any DEFAULT partition if one exists, plus SHARE UPDATE EXCLUSIVE on the parent) unless a validated CHECK constraint already proves the rows fit the partition bounds.",
+    "when_it_fires": [
+      "Triggers on DETACH PARTITION without CONCURRENTLY, and on ATTACH PARTITION when the child table lacks a matching validated CHECK constraint.",
+      "Tier 1 (HALT) at or above tier1_threshold_rows (default 100,000 rows), Tier 2 (WARN) at or above tier2_threshold_rows (default 10,000 rows)."
+    ],
+    "how_to_fix": [
+      "For detaching, use ALTER TABLE ... DETACH PARTITION ... CONCURRENTLY (PG 14+) outside a transaction block (note: Postgres disallows DETACH CONCURRENTLY when the parent table has a DEFAULT partition).",
+      "For attaching a populated table, add a matching CHECK constraint as NOT VALID, run VALIDATE CONSTRAINT, attach the partition (instant because Postgres skips the scan), then drop the redundant CHECK."
+    ],
+    "unsafe_sql": "ALTER TABLE events DETACH PARTITION events_2025_01;",
+    "safe_sql": "-- Run outside a transaction block (PG 14+):\nALTER TABLE events DETACH PARTITION events_2025_01 CONCURRENTLY;"
+  },
+  "multi-table-ddl-in-transaction": {
+    "overview": "Locking multiple existing tables with DDL inside one transaction is a classic recipe for deadlocks.",
+    "why_it_breaks": "Postgres holds every table lock until COMMIT. Locking table A then asking for a lock on table B in the same transaction collides with app traffic touching B then A, triggering deadlocks (SQLSTATE 40P01) and stalling queries on both tables at once.",
+    "when_it_fires": [
+      "Triggers when one transaction block takes strong DDL locks on two or more distinct existing baseline tables.",
+      "Default-on at Tier 2 (WARN)."
+    ],
+    "how_to_fix": [
+      "Split DDL for different existing tables into separate transactions (or separate migration files).",
+      "Set a short lock_timeout in each transaction so each lock is acquired and released on its own."
+    ],
+    "unsafe_sql": "BEGIN;\nSET LOCAL lock_timeout = '2s';\nALTER TABLE orders ADD COLUMN tracking_url text;\nALTER TABLE customers ADD COLUMN preferred_carrier text;\nCOMMIT;",
+    "safe_sql": "BEGIN;\nSET LOCAL lock_timeout = '2s';\nALTER TABLE orders ADD COLUMN tracking_url text;\nCOMMIT;\n\nBEGIN;\nSET LOCAL lock_timeout = '2s';\nALTER TABLE customers ADD COLUMN preferred_carrier text;\nCOMMIT;"
+  },
+  "compound-alter-mixed-locks": {
+    "overview": "Mixing an ACCESS EXCLUSIVE subcommand with a slower weaker-lock subcommand in one ALTER TABLE escalates the whole statement to ACCESS EXCLUSIVE.",
+    "why_it_breaks": "Postgres acquires the strongest lock required by any subcommand in an ALTER TABLE statement and holds it for the entire statement. Combining a fast ADD COLUMN (ACCESS EXCLUSIVE) with VALIDATE CONSTRAINT (only needs SHARE UPDATE EXCLUSIVE) forces the whole table scan to run under ACCESS EXCLUSIVE, blocking all reads and writes.",
+    "when_it_fires": [
+      "Triggers when one compound ALTER TABLE mixes ACCESS EXCLUSIVE subcommands (like ADD COLUMN or DROP CONSTRAINT) with weaker-lock subcommands (like VALIDATE CONSTRAINT or SET storage parameters).",
+      "Default-on at Tier 2 (WARN)."
+    ],
+    "how_to_fix": [
+      "Split the ACCESS EXCLUSIVE subcommand and the weaker-lock subcommand into separate ALTER TABLE statements in separate transactions.",
+      "Keep the ACCESS EXCLUSIVE statement strictly to fast metadata changes with a short lock_timeout."
+    ],
+    "unsafe_sql": "SET lock_timeout = '2s';\nALTER TABLE orders\n  ADD COLUMN notes text,\n  VALIDATE CONSTRAINT chk_orders_total_positive;",
+    "safe_sql": "SET lock_timeout = '2s';\nALTER TABLE orders ADD COLUMN notes text;\n\n-- Separate statement/transaction so VALIDATE only holds SHARE UPDATE EXCLUSIVE:\nALTER TABLE orders VALIDATE CONSTRAINT chk_orders_total_positive;"
+  },
+  "unmerged-table-rewrite": {
+    "overview": "Running two rewriting ALTER TABLE statements back-to-back on the same table rewrites the whole heap and indexes twice.",
+    "why_it_breaks": "Each rewriting ALTER TABLE copies the entire table heap and rebuilds every index under ACCESS EXCLUSIVE. Doing them as two separate statements doubles your downtime, disk I/O, and WAL volume for no reason.",
+    "when_it_fires": [
+      "Triggers when two or more separate ALTER TABLE statements in one migration each rewrite the same existing table.",
+      "Default-on at Tier 2 (WARN)."
+    ],
+    "how_to_fix": [
+      "If you're rewriting during a maintenance window, combine the subcommands into a single compound ALTER TABLE so Postgres only rewrites the heap once.",
+      "On large production tables where you can't take downtime, use expand-and-contract columns instead of rewriting in place."
+    ],
+    "unsafe_sql": "SET lock_timeout = '2s';\nALTER TABLE ledger ALTER COLUMN amount TYPE numeric(14,2);\nALTER TABLE ledger ALTER COLUMN tax TYPE numeric(14,2);",
+    "safe_sql": "SET lock_timeout = '2s';\n-- Combine into one ALTER TABLE so PostgreSQL performs a single heap pass:\nALTER TABLE ledger\n  ALTER COLUMN amount TYPE numeric(14,2),\n  ALTER COLUMN tax TYPE numeric(14,2);"
+  },
+  "lock-risk": {
+    "overview": "Shows the exact Postgres lock mode your DDL takes on existing tables, even when row counts are small or unknown.",
+    "why_it_breaks": "Knowing whether a statement grabs ACCESS EXCLUSIVE, SHARE, or SHARE UPDATE EXCLUSIVE tells you right away what traffic will block if a slow query is running. Operations like SET STORAGE or SET COMPRESSION can also take locks people don't expect.",
+    "when_it_fires": [
+      "Informational Tier 3 (SAFE) note emitted for DDL statements that take notable locks on existing tables.",
+      "Also emits secondary ID set-storage-lock for ALTER TABLE ... SET STORAGE / SET COMPRESSION."
+    ],
+    "how_to_fix": [
+      "Always pair DDL with a short lock_timeout (like 2s) and run heavier lock operations during low-traffic windows.",
+      "Prefer CONCURRENTLY for indexes/partitions and NOT VALID + VALIDATE for constraints wherever Postgres supports them."
+    ],
+    "unsafe_sql": "ALTER TABLE orders ADD CONSTRAINT chk_orders_status CHECK (status <> '');",
+    "safe_sql": "-- Migration 1 (short ACCESS EXCLUSIVE lock, no table scan):\nSET lock_timeout = '2s';\nALTER TABLE orders ADD CONSTRAINT chk_orders_status CHECK (status <> '') NOT VALID;\n\n-- Migration 2 (separate transaction; takes SHARE UPDATE EXCLUSIVE so reads and writes continue):\nSET lock_timeout = '2s';\nALTER TABLE orders VALIDATE CONSTRAINT chk_orders_status;"
+  },
+  "partition-strategy-mismatch": {
+    "overview": "Your ATTACH PARTITION FOR VALUES clause doesn't match the parent table's RANGE, LIST, or HASH strategy, so Postgres will reject it.",
+    "why_it_breaks": "If the parent table is partitioned by LIST and your migration tries to attach a partition with FOR VALUES FROM (...) TO (...) (RANGE), Postgres aborts the migration immediately at runtime.",
+    "when_it_fires": [
+      "Triggers when ALTER TABLE <parent> ATTACH PARTITION uses a FOR VALUES clause that conflicts with the parent's partition strategy in the catalog or earlier statements.",
+      "Always Tier 1 (HALT) and enabled by default."
+    ],
+    "how_to_fix": [
+      "Check the parent table's partition strategy (RANGE, LIST, or HASH).",
+      "Match the FOR VALUES syntax to the parent: FROM/TO for RANGE, IN (...) for LIST, or WITH (MODULUS m, REMAINDER r) for HASH."
+    ],
+    "unsafe_sql": "-- region_orders is PARTITION BY LIST (region)\nALTER TABLE region_orders\n  ATTACH PARTITION region_orders_eu FOR VALUES FROM ('a') TO ('z');",
+    "safe_sql": "-- Match the parent's LIST partition strategy:\nALTER TABLE region_orders\n  ATTACH PARTITION region_orders_eu FOR VALUES IN ('eu-west', 'eu-central');"
+  },
+  "restrictive-policy": {
+    "overview": "AS RESTRICTIVE policies are AND'd onto every query for matching roles and can quietly hide rows your app expects to see.",
+    "why_it_breaks": "Permissive RLS policies are OR'd together, but every RESTRICTIVE policy is AND'd on top. Adding one immediately hides rows that fail its condition across every matching role, and if no permissive policy exists at all, zero rows come back.",
+    "when_it_fires": [
+      "Triggers on CREATE POLICY ... AS RESTRICTIVE statements.",
+      "Default-on at Tier 2 (WARN)."
+    ],
+    "how_to_fix": [
+      "Make sure at least one PERMISSIVE policy already grants baseline access for the target role and command.",
+      "Check that background workers, cron jobs, and reporting roles all satisfy the restrictive predicate before shipping."
+    ],
+    "unsafe_sql": "CREATE POLICY hide_deleted_orders ON orders\n  AS RESTRICTIVE FOR SELECT TO app_user\n  USING (deleted_at IS NULL);",
+    "safe_sql": "-- Ensure a permissive baseline policy exists alongside the restrictive filter:\nCREATE POLICY tenant_orders_access ON orders\n  AS PERMISSIVE FOR SELECT TO app_user\n  USING (tenant_id = current_setting('app.tenant_id')::int);\n\nCREATE POLICY hide_deleted_orders ON orders\n  AS RESTRICTIVE FOR SELECT TO app_user\n  USING (deleted_at IS NULL);"
+  },
+  "disable-trigger": {
+    "overview": "DISABLE TRIGGER turns off audit trails, business logic, and (with ALL) even Postgres's own foreign-key checks.",
+    "why_it_breaks": "DISABLE TRIGGER ALL disables internal constraint triggers too, meaning orphaned or invalid rows can slip into the table with zero errors. Even DISABLE TRIGGER USER skips audit logs and side effects for all concurrent traffic while it's off.",
+    "when_it_fires": [
+      "Triggers on ALTER TABLE ... DISABLE TRIGGER (ALL, USER, or named triggers).",
+      "Always Tier 1 (HALT) and enabled by default."
+    ],
+    "how_to_fix": [
+      "Don't disable triggers in production migrations, especially DISABLE TRIGGER ALL.",
+      "If a backfill needs to bypass one user trigger, check a session GUC (like current_setting('app.skip_audit', true)) inside the trigger function so live app traffic still runs it."
+    ],
+    "unsafe_sql": "ALTER TABLE orders DISABLE TRIGGER ALL;",
+    "safe_sql": "-- Keep triggers enabled; if a trigger must be re-enabled or guarded,\n-- use a session flag inside the trigger function instead of DISABLE TRIGGER ALL.\nALTER TABLE orders ENABLE TRIGGER USER;"
+  },
+  "broken-compute": {
+    "overview": "Dropping a function that a trigger still calls fails immediately with SQLSTATE 2BP01.",
+    "why_it_breaks": "Postgres won't let you drop a function while an active trigger still references it, aborting your deploy mid-run. Adding CASCADE forces it through and drops the dependent triggers too, printing only a NOTICE rather than failing the migration.",
+    "when_it_fires": [
+      "Triggers when DROP FUNCTION targets a function that still has active trigger dependencies in the catalog or earlier migration statements.",
+      "Always Tier 1 (HALT) and enabled by default."
+    ],
+    "how_to_fix": [
+      "Drop or repoint every trigger using the function before dropping the function.",
+      "If you just want to change the function body, use CREATE OR REPLACE FUNCTION instead."
+    ],
+    "unsafe_sql": "DROP FUNCTION audit_order_changes();",
+    "safe_sql": "DROP TRIGGER IF EXISTS trg_orders_audit ON orders;\nDROP FUNCTION IF EXISTS audit_order_changes();"
+  },
+  "function-volatility-change": {
+    "overview": "Changing a function from IMMUTABLE to STABLE or VOLATILE doesn't rebuild existing expression indexes, risking silent index corruption.",
+    "why_it_breaks": "Postgres only allows IMMUTABLE functions in expression indexes and generated columns, and the planner folds IMMUTABLE/STABLE calls aggressively. If you relax a function's volatility later, existing expression indexes stay stale and queries can return wrong results.",
+    "when_it_fires": [
+      "Triggers when CREATE OR REPLACE FUNCTION or ALTER FUNCTION changes a function's volatility compared to the baseline.",
+      "Default-on at Tier 2 (WARN)."
+    ],
+    "how_to_fix": [
+      "Leave the volatility alone on functions already referenced by expression indexes or generated columns.",
+      "If you need different volatility, add a new versioned function (like normalize_sku_v2), migrate callers and indexes to it, and drop the old one later."
+    ],
+    "unsafe_sql": "CREATE OR REPLACE FUNCTION normalize_sku(v text) RETURNS text\nLANGUAGE sql VOLATILE AS $$ SELECT lower(trim(v)) $$;",
+    "safe_sql": "-- Introduce a new function instead of mutating volatility on an indexed function:\nCREATE OR REPLACE FUNCTION normalize_sku_v2(v text) RETURNS text\nLANGUAGE sql STABLE AS $$ SELECT lower(trim(v)) $$;"
+  },
+  "missing-idempotency": {
+    "overview": "DDL without IF EXISTS or IF NOT EXISTS blows up if a partially applied migration has to be re-run.",
+    "why_it_breaks": "When a non-transactional migration fails halfway through and gets retried, unguarded CREATE or DROP statements fail immediately with duplicate_table or undefined_object errors, leaving you to clean it up by hand.",
+    "when_it_fires": [
+      "Informational Tier 3 (SAFE) note on DDL statements that support IF NOT EXISTS or IF EXISTS but leave it out.",
+      "Default-on at Tier 3 (does not halt CI by default)."
+    ],
+    "how_to_fix": [
+      "Add IF NOT EXISTS to CREATE TABLE, CREATE INDEX, and ADD COLUMN where re-runs should be safe.",
+      "Add IF EXISTS to DROP TABLE, DROP INDEX, and DROP COLUMN."
+    ],
+    "unsafe_sql": "CREATE TABLE webhook_deliveries (\n  id bigint PRIMARY KEY,\n  payload jsonb NOT NULL\n);",
+    "safe_sql": "CREATE TABLE IF NOT EXISTS webhook_deliveries (\n  id bigint PRIMARY KEY,\n  payload jsonb NOT NULL\n);"
+  },
+  "concurrent-in-transaction": {
+    "overview": "Postgres forbids CONCURRENTLY commands inside a BEGIN/COMMIT block and rejects them immediately with SQLSTATE 25001.",
+    "why_it_breaks": "CREATE/DROP INDEX CONCURRENTLY, REINDEX CONCURRENTLY, and DETACH PARTITION CONCURRENTLY all commit multiple internal phases across separate snapshots, so they cannot run inside an explicit transaction block or a migration runner that auto-wraps files in BEGIN/COMMIT.",
+    "when_it_fires": [
+      "Triggers on CONCURRENTLY index, reindex, or partition commands inside BEGIN/COMMIT or when assume_in_transaction is enabled.",
+      "Always Tier 1 (HALT) and enabled by default."
+    ],
+    "how_to_fix": [
+      "Move the CONCURRENTLY statement outside BEGIN/COMMIT into its own non-transactional migration file.",
+      "Add your migration runner's no-transaction directive (like -- +goose NO TRANSACTION or Flyway's executeInTransaction=false)."
+    ],
+    "unsafe_sql": "BEGIN;\nCREATE INDEX CONCURRENTLY idx_orders_created_at ON orders (created_at);\nCOMMIT;",
+    "safe_sql": "-- Run outside any BEGIN/COMMIT block:\nCREATE INDEX CONCURRENTLY idx_orders_created_at ON orders (created_at);"
+  },
+  "alter-type-add-value-txn": {
+    "overview": "Adding an enum value inside a transaction is allowed on PG 12+, but using that new value before COMMIT fails with SQLSTATE 55P04.",
+    "why_it_breaks": "Postgres won't let you reference a newly added enum label in DML, column defaults, or constraints until the transaction that added it has committed. Putting ADD VALUE and an UPDATE/INSERT in the same transaction crashes the migration.",
+    "when_it_fires": [
+      "Triggers when ALTER TYPE ... ADD VALUE runs inside an explicit transaction block (or when assume_in_transaction is enabled) where later statements could use the new label.",
+      "Default-on at Tier 2 (WARN)."
+    ],
+    "how_to_fix": [
+      "Run ALTER TYPE ... ADD VALUE IF NOT EXISTS in its own standalone statement or committed transaction before any DML or default uses it.",
+      "If your runner wraps each file in a transaction, put the enum change in an earlier migration file."
+    ],
+    "unsafe_sql": "BEGIN;\nALTER TYPE order_status ADD VALUE 'refunded';\nUPDATE orders SET status = 'refunded' WHERE id = 42;\nCOMMIT;",
+    "safe_sql": "-- Commit ADD VALUE first, then use the new label in a separate transaction:\nALTER TYPE order_status ADD VALUE IF NOT EXISTS 'refunded';\n\nBEGIN;\nUPDATE orders SET status = 'refunded' WHERE id = 42;\nCOMMIT;"
+  },
+  "vacuum-full": {
+    "overview": "VACUUM FULL rewrites the entire table under ACCESS EXCLUSIVE and locks out every reader and writer until it finishes.",
+    "why_it_breaks": "Unlike regular online VACUUM, VACUUM FULL builds a brand-new copy of the table heap and all indexes while blocking all access, and temporarily needs up to 2x the table's disk space. Running it inside a migration pipeline is a guaranteed outage on big tables.",
+    "when_it_fires": [
+      "Triggers on VACUUM FULL (or VACUUM (FULL ...)) targeting existing tables.",
+      "Tier 1 (HALT) at or above tier1_threshold_rows (default 100,000 rows), Tier 2 (WARN) at or above tier2_threshold_rows (default 10,000 rows)."
+    ],
+    "how_to_fix": [
+      "Pull VACUUM FULL out of your migration files.",
+      "Use normal online VACUUM for routine cleanup, or run pg_repack / pg_squeeze out of band when you need to shrink bloat without downtime."
+    ],
+    "unsafe_sql": "VACUUM FULL orders;",
+    "safe_sql": "-- Run online VACUUM (or pg_repack out of band for bloat compaction):\nVACUUM ANALYZE orders;"
+  },
+  "opaque-dynamic-sql": {
+    "overview": "Hiding DDL inside DO blocks or dynamic EXECUTE strings blinds static analysis to the locks and schema changes you're about to run.",
+    "why_it_breaks": "When SQL is built dynamically at runtime via EXECUTE or buried in procedural PL/pgSQL, safe-migrate cannot tell which tables get locked, rewritten, or altered, so lock checks and downstream schema tracking lose confidence.",
+    "when_it_fires": [
+      "Triggers on DO blocks and dynamic SQL statements that obscure schema mutations from static analysis.",
+      "Default-on at Tier 2 (WARN) and lowers the report's confidence rating."
+    ],
+    "how_to_fix": [
+      "Replace dynamic DDL inside DO blocks with plain declarative SQL (using IF EXISTS / IF NOT EXISTS if you need idempotency).",
+      "If you genuinely need procedural SQL, keep DDL out of it and review its lock behavior manually."
+    ],
+    "unsafe_sql": "DO $$\nBEGIN\n  EXECUTE 'ALTER TABLE orders ADD COLUMN archived boolean DEFAULT false';\nEND $$;",
+    "safe_sql": "SET lock_timeout = '2s';\nALTER TABLE orders ADD COLUMN IF NOT EXISTS archived boolean DEFAULT false;"
+  },
+  "volatile-default": {
+    "overview": "Volatile defaults like gen_random_uuid(), random(), or clock_timestamp() can't use PG 11+ fast defaults and force a full table rewrite on ADD COLUMN.",
+    "why_it_breaks": "Postgres 11+ stores constant, IMMUTABLE, and STABLE defaults in catalog metadata without touching existing rows. Volatile defaults have to be computed per existing row, which forces a full table rewrite under ACCESS EXCLUSIVE when added to an existing table.",
+    "when_it_fires": [
+      "Informational Tier 3 (SAFE) note on volatile default expressions.",
+      "Paired with size-aware-add-column (Tier 1/Tier 2) whenever the target is an existing large table."
+    ],
+    "how_to_fix": [
+      "On existing tables, add the column nullable first, attach the volatile default with ALTER COLUMN ... SET DEFAULT for new rows, and backfill existing rows in batches.",
+      "On brand-new CREATE TABLE statements, volatile defaults are fine because there are no existing rows to rewrite."
+    ],
+    "unsafe_sql": "ALTER TABLE api_keys\n  ADD COLUMN secret_id uuid DEFAULT gen_random_uuid();",
+    "safe_sql": "SET lock_timeout = '2s';\nALTER TABLE api_keys ADD COLUMN secret_id uuid;\nALTER TABLE api_keys ALTER COLUMN secret_id SET DEFAULT gen_random_uuid();"
+  },
+  "overbroad-grant": {
+    "overview": "Granting ALL or write privileges to PUBLIC opens the table to every single role that can log into the database.",
+    "why_it_breaks": "PUBLIC includes every database user, read-only reporting role, and service account. Handing it ALL or write access breaks least-privilege isolation and lets any compromised low-privilege role mutate or truncate the table.",
+    "when_it_fires": [
+      "Triggers on GRANT statements giving ALL or broad write privileges to PUBLIC.",
+      "Default-on at Tier 2 (WARN)."
+    ],
+    "how_to_fix": [
+      "Grant only the exact privileges needed (SELECT, INSERT, UPDATE) to a dedicated app role instead of PUBLIC.",
+      "Revoke any leftover PUBLIC grants on sensitive tables."
+    ],
+    "unsafe_sql": "GRANT ALL ON TABLE invoices TO PUBLIC;",
+    "safe_sql": "GRANT SELECT, INSERT, UPDATE ON TABLE invoices TO billing_app;"
+  },
+  "security-definer-without-search-path": {
+    "overview": "A SECURITY DEFINER function without a pinned search_path lets callers hijack unqualified names and run arbitrary SQL as the function owner.",
+    "why_it_breaks": "SECURITY DEFINER routines run with the owner's privileges (often a superuser or migration role) while inheriting the caller's search_path by default. A caller can create a shadowing function or operator in pg_temp or another writable schema and escalate privileges.",
+    "when_it_fires": [
+      "Triggers on CREATE/ALTER FUNCTION or PROCEDURE with SECURITY DEFINER and no explicit SET search_path clause.",
+      "Default-on at Tier 2 (WARN)."
+    ],
+    "how_to_fix": [
+      "Pin SET search_path = pg_catalog, pg_temp (or an explicit list of trusted schemas, with pg_temp last) right on the routine definition.",
+      "Schema-qualify table and function names inside the body (like public.orders)."
+    ],
+    "unsafe_sql": "CREATE FUNCTION archive_order(order_id bigint) RETURNS void\nLANGUAGE sql SECURITY DEFINER AS $$\n  UPDATE orders SET status = 'archived' WHERE id = order_id;\n$$;",
+    "safe_sql": "CREATE FUNCTION archive_order(order_id bigint) RETURNS void\nLANGUAGE sql SECURITY DEFINER\nSET search_path = pg_catalog, pg_temp AS $$\n  UPDATE public.orders SET status = 'archived' WHERE id = order_id;\n$$;"
+  },
+  "schema-drift": {
+    "overview": "This migration references a table, column, or object that isn't in your synced production baseline.",
+    "why_it_breaks": "Either the object doesn't exist in prod (meaning this migration will crash mid-deploy), or your local cache is stale (meaning row counts and lock analysis won't match reality).",
+    "when_it_fires": [
+      "Triggers when a statement references a schema object missing from the synced baseline cache and not created earlier in the migration chain.",
+      "Always Tier 1 (HALT) and enabled by default when a catalog cache is loaded."
+    ],
+    "how_to_fix": [
+      "If the object really exists in prod, run safe-migrate sync to refresh your cache and re-check.",
+      "If it doesn't exist yet, fix the typo or make sure the migration that creates it runs first."
+    ],
+    "unsafe_sql": "-- Table legacy_payments does not exist in the synced baseline:\nALTER TABLE legacy_payments ADD COLUMN settled_at timestamptz;",
+    "safe_sql": "-- Target a verified baseline table (or create the table in an earlier migration):\nSET lock_timeout = '2s';\nALTER TABLE payments ADD COLUMN settled_at timestamptz;"
+  },
+  "unbounded-dml": {
+    "overview": "Running UPDATE, DELETE, or INSERT ... SELECT with no WHERE clause on a big table locks every row and floods WAL in one transaction.",
+    "why_it_breaks": "Touching every row in a single transaction holds row locks across the whole table, doubles table size with MVCC dead tuples before autovacuum can catch up, spikes replication lag, and often blows past timeouts or disk limits.",
+    "when_it_fires": [
+      "Triggers on UPDATE, DELETE, and INSERT ... SELECT statements with no WHERE clause on existing tables.",
+      "Tier 1 (HALT) at or above tier1_threshold_rows (default 100,000 rows), Tier 2 (WARN) at or above tier2_threshold_rows (default 10,000 rows)."
+    ],
+    "how_to_fix": [
+      "Add a selective WHERE clause if you only mean to touch a subset of rows.",
+      "For full-table backfills or purges, move the data work out of the DDL transaction and loop in small primary-key batches (1,000 to 5,000 rows per transaction) so autovacuum can keep up."
+    ],
+    "unsafe_sql": "UPDATE orders SET currency = 'USD';",
+    "safe_sql": "-- Run in bounded primary-key batches outside the schema migration transaction:\nUPDATE orders\nSET currency = 'USD'\nWHERE id > 0 AND id <= 5000 AND currency IS NULL;"
+  },
+  "unindexed-dml-scan": {
+    "overview": "Filtering an UPDATE, DELETE, or MERGE on an unindexed column forces a full sequential scan on a large table.",
+    "why_it_breaks": "Without a supporting index on the filter column, Postgres reads every page of the table from disk while holding locks on matched rows, burning I/O and dragging out the transaction.",
+    "when_it_fires": [
+      "Triggers on UPDATE, DELETE, and MERGE whose WHERE/ON predicates don't match the leading column of any usable index.",
+      "Tier 1 (HALT) at or above tier1_threshold_rows (default 100,000 rows), Tier 2 (WARN) at or above tier2_threshold_rows (default 10,000 rows)."
+    ],
+    "how_to_fix": [
+      "Build a supporting index with CREATE INDEX CONCURRENTLY before running the bulk DML.",
+      "Or batch the work by primary-key range (WHERE id > $last AND id <= $next AND ...) so each batch uses the primary key."
+    ],
+    "unsafe_sql": "-- external_ref has no index on orders:\nDELETE FROM orders WHERE external_ref = 'legacy_batch_9';",
+    "safe_sql": "-- Run outside a transaction block:\n-- Build the supporting index concurrently first, then run the DML:\nCREATE INDEX CONCURRENTLY idx_orders_external_ref ON orders (external_ref);\nDELETE FROM orders WHERE external_ref = 'legacy_batch_9';"
+  },
+  "unindexed-fk-cascade-scan": {
+    "overview": "Deleting a parent row (or updating its key) triggers a full sequential scan on every referencing child table that lacks an FK index.",
+    "why_it_breaks": "Postgres does not automatically index foreign-key columns. When you delete from the parent table, Postgres has to check every child table for referencing rows; without an index on the child's FK column, every parent delete scans the whole child table.",
+    "when_it_fires": [
+      "Triggers on parent DELETE or referenced-key UPDATE when a child table lacks a leading-column index on its FK column(s).",
+      "Tier 1 (HALT) at or above tier1_threshold_rows (default 100,000 rows) on the child table, Tier 2 (WARN) at or above tier2_threshold_rows (default 10,000 rows)."
+    ],
+    "how_to_fix": [
+      "Create an index CONCURRENTLY on the child table's foreign-key column(s) before running parent deletes or key updates.",
+      "For composite foreign keys, make sure the index leads with the same columns in the same order."
+    ],
+    "unsafe_sql": "-- order_items(order_id) references orders(id) but has no index on order_id:\nDELETE FROM orders WHERE id = 1001;",
+    "safe_sql": "-- Run outside a transaction block:\nCREATE INDEX CONCURRENTLY idx_order_items_order_id ON order_items (order_id);\nDELETE FROM orders WHERE id = 1001;"
+  },
+  "cascading-delete-blast-radius": {
+    "overview": "A single DELETE on a parent table can fan out via ON DELETE CASCADE into millions of child deletions in one transaction.",
+    "why_it_breaks": "ON DELETE CASCADE hides the real row count being deleted. One innocent-looking DELETE on a parent table can cascade across huge child and grandchild tables, piling up row locks, dead tuples, and WAL spikes all inside one transaction.",
+    "when_it_fires": [
+      "Triggers on DELETE statements targeting a parent table with ON DELETE CASCADE foreign keys on large child tables.",
+      "Tier 1 (HALT) at or above tier1_threshold_rows (default 100,000 rows), Tier 2 (WARN) at or above tier2_threshold_rows (default 10,000 rows)."
+    ],
+    "how_to_fix": [
+      "Delete child rows explicitly in bounded primary-key batches from the leaf tables upward.",
+      "Delete the parent rows once the child rows are gone."
+    ],
+    "unsafe_sql": "-- cascades to millions of rows in order_items and order_events:\nDELETE FROM orders WHERE customer_id = 55;",
+    "safe_sql": "-- Repeat this batch in separate transactions until DELETE 0:\nDELETE FROM order_items\nWHERE id IN (\n  SELECT id FROM order_items WHERE order_id = 1001 LIMIT 1000\n);\n\n-- Repeat the same batched delete for order_events and any other child tables.\n-- Delete the parent only after all referencing child rows are gone:\nDELETE FROM orders WHERE id = 1001;"
+  },
+  "dml-after-access-exclusive-lock": {
+    "overview": "Running a data backfill in the same transaction after an ALTER TABLE keeps the table locked under ACCESS EXCLUSIVE the whole time.",
+    "why_it_breaks": "Postgres never releases an ACCESS EXCLUSIVE lock until COMMIT. If you run ALTER TABLE and then an UPDATE backfill in the same BEGIN/COMMIT block, every single read and write on that table stays frozen until the backfill finishes.",
+    "when_it_fires": [
+      "Triggers when DML runs in the same transaction after an ACCESS EXCLUSIVE DDL statement on an existing table.",
+      "Tier 1 (HALT) at or above tier1_threshold_rows (default 100,000 rows), Tier 2 (WARN) at or above tier2_threshold_rows (default 10,000 rows)."
+    ],
+    "how_to_fix": [
+      "Commit the fast DDL statement in its own short transaction with lock_timeout set.",
+      "Run the backfill afterward in separate batched transactions once the DDL lock is gone."
+    ],
+    "unsafe_sql": "BEGIN;\nALTER TABLE orders ADD COLUMN normalized_email text;\nUPDATE orders SET normalized_email = lower(customer_email);\nCOMMIT;",
+    "safe_sql": "-- Transaction 1: fast metadata-only DDL\nBEGIN;\nSET LOCAL lock_timeout = '2s';\nALTER TABLE orders ADD COLUMN normalized_email text;\nCOMMIT;\n\n-- Transaction 2+: batched backfill outside the DDL lock\nUPDATE orders\nSET normalized_email = lower(customer_email)\nWHERE id > 0 AND id <= 5000 AND normalized_email IS NULL;"
+  },
+  "sleep-while-holding-lock": {
+    "overview": "Calling pg_sleep() inside an open transaction keeps every table and row lock pinned while doing nothing.",
+    "why_it_breaks": "If your transaction already ran DDL or DML and then calls pg_sleep(), pg_sleep_for(), or pg_sleep_until(), all locks stay held for the entire sleep window while live traffic stacks up behind them.",
+    "when_it_fires": [
+      "Triggers whenever pg_sleep(), pg_sleep_for(), or pg_sleep_until() runs inside a transaction that holds table or row locks.",
+      "Always Tier 1 (HALT) and enabled by default."
+    ],
+    "how_to_fix": [
+      "Commit the transaction first so all locks are released before sleeping.",
+      "Put throttling sleeps between backfill batches in your script or runner outside SQL transactions."
+    ],
+    "unsafe_sql": "BEGIN;\nUPDATE orders SET status = 'archived' WHERE id = 1001;\nSELECT pg_sleep(5);\nCOMMIT;",
+    "safe_sql": "BEGIN;\nUPDATE orders SET status = 'archived' WHERE id = 1001;\nCOMMIT;\n\n-- Sleep only after the transaction has released all locks:\nSELECT pg_sleep(1);"
+  },
+  "publication-missing-replica-identity": {
+    "overview": "Postgres refuses UPDATE, DELETE, and MERGE on a logically replicated table that has no primary key and no REPLICA IDENTITY.",
+    "why_it_breaks": "Logical replication needs a replica identity to tell subscribers which row changed. If a published table has no primary key and uses REPLICA IDENTITY DEFAULT (or NOTHING), Postgres throws a runtime error on every UPDATE or DELETE.",
+    "when_it_fires": [
+      "Triggers when a published table without a usable replica identity gets targeted by UPDATE, DELETE, or MERGE (or added to a publication that publishes updates/deletes).",
+      "Always Tier 1 (HALT) and enabled by default."
+    ],
+    "how_to_fix": [
+      "Add a PRIMARY KEY (preferred) or set ALTER TABLE ... REPLICA IDENTITY USING INDEX <unique_not_null_idx>.",
+      "Only reach for REPLICA IDENTITY FULL on small tables where extra WAL doesn't matter."
+    ],
+    "unsafe_sql": "-- audit_events is in publication app_pub and has no primary key:\nDELETE FROM audit_events WHERE created_at < '2025-01-01';",
+    "safe_sql": "-- Run outside a transaction block:\nCREATE UNIQUE INDEX CONCURRENTLY idx_audit_events_pk ON audit_events (event_id);\nALTER TABLE audit_events REPLICA IDENTITY USING INDEX idx_audit_events_pk;\nDELETE FROM audit_events WHERE created_at < '2025-01-01';"
+  },
+  "ban-replica-identity-downgrade": {
+    "overview": "Dropping a primary key or setting REPLICA IDENTITY NOTHING on a published table breaks logical replication immediately.",
+    "why_it_breaks": "As soon as a published table loses its replica identity, every subsequent UPDATE and DELETE on that table fails on the publisher because Postgres can't emit row identity to subscribers.",
+    "when_it_fires": [
+      "Triggers when REPLICA IDENTITY NOTHING, DROP CONSTRAINT (of the PK), or DROP INDEX (of the replica-identity index) leaves a published table without a valid replica identity.",
+      "Always Tier 1 (HALT) and enabled by default."
+    ],
+    "how_to_fix": [
+      "Create a replacement unique NOT NULL index and switch REPLICA IDENTITY USING INDEX to it before dropping the old key or index.",
+      "Or remove the table from the publication first if it no longer needs logical replication."
+    ],
+    "unsafe_sql": "-- orders is published in app_pub:\nALTER TABLE orders REPLICA IDENTITY NOTHING;",
+    "safe_sql": "-- Keep a valid replica identity on published tables (DEFAULT uses the PRIMARY KEY):\nALTER TABLE orders REPLICA IDENTITY DEFAULT;"
+  },
+  "replicated-table-breaking-ddl": {
+    "overview": "Logical replication doesn't replicate DDL, so adding a column on the publisher before subscribers have it crashes the apply worker, and renaming published tables or columns breaks replication matching.",
+    "why_it_breaks": "Because logical replication maps incoming row changes by table and column name, running ADD COLUMN on the publisher before adding that column on every subscriber crashes the subscriber apply worker with 'is missing replicated column: \"<col>\"' and stalls replication lag. Renaming a published table or column breaks matching the same way; dropping a column on the publisher doesn't crash the subscriber on its own unless the subscriber column is NOT NULL without a default, but still leaves downstream schemas out of sync.",
+    "when_it_fires": [
+      "Triggers on breaking DDL (ADD COLUMN, DROP TABLE, RENAME, DROP COLUMN, type changes) targeting a table in an active logical publication.",
+      "Always Tier 1 (HALT) and enabled by default."
+    ],
+    "how_to_fix": [
+      "For ADD COLUMN, add the column on every subscriber first (or exclude it via a publication column list), then add it on the publisher.",
+      "When updating publication membership or column lists with ALTER PUBLICATION ... SET TABLE, list every existing table, schema, column list, and row filter so nothing gets dropped, then run ALTER SUBSCRIPTION ... REFRESH PUBLICATION on subscribers."
+    ],
+    "unsafe_sql": "-- orders is published in app_pub, and subscribers do not have shipping_region yet:\nALTER TABLE orders ADD COLUMN shipping_region text;",
+    "safe_sql": "-- Step 1: Run on every subscriber first:\n-- ALTER TABLE orders ADD COLUMN shipping_region text;\n\n-- Step 2: Run on the publisher once all subscribers have the column:\nSET lock_timeout = '2s';\nALTER TABLE orders ADD COLUMN shipping_region text;"
+  },
+  "publication-row-filter-eviction": {
+    "overview": "Dropping a column used in a PG 15+ publication row filter or column list either fails with 2BP01 or, under CASCADE, drops the publication entry with only a NOTICE and stops replicating the table.",
+    "why_it_breaks": "When a publication's WHERE filter or column list references a column, dropping that column fails on RESTRICT or alters/evicts the table from replication under CASCADE without aborting (emitting only a NOTICE).",
+    "when_it_fires": [
+      "Triggers on ALTER TABLE ... DROP COLUMN targeting a column referenced by an active publication's row filter or column list.",
+      "Always Tier 1 (HALT) and enabled by default."
+    ],
+    "how_to_fix": [
+      "Update the publication row filter first using ALTER PUBLICATION ... SET TABLE, making sure you include every existing table, schema, column list, and row filter in the publication so nothing gets dropped.",
+      "Only after the publication no longer references the old column or type, run your ALTER TABLE DROP COLUMN or TYPE change."
+    ],
+    "unsafe_sql": "-- app_pub publishes orders WHERE (region = 'us'):\nALTER TABLE orders DROP COLUMN region;",
+    "safe_sql": "-- Keep ALL existing publication members (e.g., payments) when removing the row filter on orders:\nALTER PUBLICATION app_pub SET TABLE public.payments, public.orders;\n\n-- Now dropping region will not break or evict orders from app_pub:\nALTER TABLE orders DROP COLUMN region;"
+  },
+  "replica-identity-column-mismatch": {
+    "overview": "On PG 15+, a publication's column list and row filter have to line up with the table's REPLICA IDENTITY if it publishes UPDATE or DELETE.",
+    "why_it_breaks": "For publications that publish UPDATE or DELETE, every REPLICA IDENTITY column must be in the column list and every row-filter column must be part of the REPLICA IDENTITY. Otherwise Postgres rejects the publication change or errors on UPDATE/DELETE.",
+    "when_it_fires": [
+      "Triggers on CREATE/ALTER PUBLICATION with column lists or row filters when UPDATE or DELETE is published and columns don't align with REPLICA IDENTITY.",
+      "Always Tier 1 (HALT) and enabled by default. INSERT-only publications are exempt."
+    ],
+    "how_to_fix": [
+      "Include all REPLICA IDENTITY columns (usually the primary key) in the publication's column list.",
+      "Make sure any column in a WHERE row filter is part of REPLICA IDENTITY, or restrict the publication to publish = 'insert'."
+    ],
+    "unsafe_sql": "-- orders has PRIMARY KEY (id), which is omitted from the column list:\nALTER PUBLICATION app_pub SET TABLE orders (status, total_cents);",
+    "safe_sql": "-- Include the primary key (replica identity) column in the column list:\nALTER PUBLICATION app_pub SET TABLE orders (id, status, total_cents);"
+  },
+  "unbounded-replica-identity-full": {
+    "overview": "Setting REPLICA IDENTITY FULL on a big table logs the entire old row to WAL on every UPDATE and DELETE.",
+    "why_it_breaks": "REPLICA IDENTITY FULL writes every column of the old tuple into WAL instead of just the key. Even though PG 16+ subscribers can use B-tree indexes instead of sequential scans to apply changes, publisher WAL bloat, disk I/O, and network traffic still spike hard on large tables.",
+    "when_it_fires": [
+      "Triggers on ALTER TABLE ... REPLICA IDENTITY FULL targeting existing large tables.",
+      "Tier 1 (HALT) at or above tier1_threshold_rows (default 100,000 rows), Tier 2 (WARN) at or above tier2_threshold_rows (default 10,000 rows)."
+    ],
+    "how_to_fix": [
+      "Use REPLICA IDENTITY DEFAULT (with a PRIMARY KEY) or REPLICA IDENTITY USING INDEX <unique_not_null_idx> instead of FULL.",
+      "Only use FULL on small low-write tables that genuinely need full before-images."
+    ],
+    "unsafe_sql": "ALTER TABLE orders REPLICA IDENTITY FULL;",
+    "safe_sql": "-- Use the primary key (DEFAULT) or a narrow unique NOT NULL index:\nALTER TABLE orders REPLICA IDENTITY DEFAULT;"
+  },
+  "concurrent-subscription-in-transaction": {
+    "overview": "Subscription commands that create/drop remote slots, refresh publications, or toggle failover cannot run inside BEGIN/COMMIT.",
+    "why_it_breaks": "Postgres rejects slot-backed CREATE/DROP SUBSCRIPTION, REFRESH PUBLICATION, and failover/two_phase changes inside a transaction block with SQLSTATE 25001, failing the migration immediately.",
+    "when_it_fires": [
+      "Triggers on CREATE SUBSCRIPTION (with slot creation), ALTER SUBSCRIPTION ... REFRESH PUBLICATION, failover/two_phase changes, and slot-backed DROP SUBSCRIPTION inside a transaction block.",
+      "Always Tier 1 (HALT) and enabled by default."
+    ],
+    "how_to_fix": [
+      "Run subscription lifecycle commands outside any BEGIN/COMMIT block (and disable transaction wrapping in your migration runner).",
+      "For scripted CREATE SUBSCRIPTION where slot creation happens later, pass WITH (connect = false)."
+    ],
+    "unsafe_sql": "BEGIN;\nALTER SUBSCRIPTION analytics_sub REFRESH PUBLICATION;\nCOMMIT;",
+    "safe_sql": "-- Execute outside a transaction block:\nALTER SUBSCRIPTION analytics_sub REFRESH PUBLICATION;"
+  },
+  "subscription-uncoordinated-teardown": {
+    "overview": "Dropping a publication while active slots or subscriptions still point to it stalls subscribers and leaves orphaned slots pinning WAL.",
+    "why_it_breaks": "DROP PUBLICATION on the publisher does not clean up downstream subscriptions or replication slots. Subscribers error out on missing publications, and disconnected slots keep retaining WAL on the primary until disk fills up.",
+    "when_it_fires": [
+      "Triggers on DROP PUBLICATION when the synced catalog shows active logical replication slots or subscriptions.",
+      "Default-on at Tier 2 (WARN)."
+    ],
+    "how_to_fix": [
+      "Drop or alter downstream subscriptions on subscriber clusters first.",
+      "Drop the publication on the publisher afterward and check pg_replication_slots so no orphaned slots are left behind."
+    ],
+    "unsafe_sql": "DROP PUBLICATION app_pub;",
+    "safe_sql": "-- 1. On the subscriber cluster first:\n--    DROP SUBSCRIPTION analytics_sub;\n-- 2. Then on the publisher once no active slots depend on it:\nDROP PUBLICATION IF EXISTS app_pub;"
+  },
+  "unreplicated-sequence-warning": {
+    "overview": "Prior to PG 19, logical replication doesn't sync SERIAL or IDENTITY sequences, so failing over to a subscriber causes duplicate-key errors.",
+    "why_it_breaks": "On Postgres 14 through 18, table rows replicate but sequence counters stay behind on the subscriber. As soon as you cut over writes to the subscriber, new INSERTs collide with existing primary keys.",
+    "when_it_fires": [
+      "Triggers when adding a SERIAL/IDENTITY column or creating a published table with sequences on PG < 19 (or without FOR ALL SEQUENCES on PG 19+).",
+      "Default-on at Tier 2 (WARN)."
+    ],
+    "how_to_fix": [
+      "Include an explicit sequence sync step (setval() from max(id) / last_value) in your cutover runbook.",
+      "On PG 19+, add FOR ALL SEQUENCES to the publication, or use UUIDs if you want zero sequence coordination."
+    ],
+    "unsafe_sql": "-- orders is published in app_pub (PG 14-18 does not replicate sequences):\nALTER TABLE orders ADD COLUMN invoice_seq serial;",
+    "safe_sql": "-- Prefer UUIDs (staged so adding a volatile default does not rewrite existing rows),\n-- or plan an explicit setval() sync during cutover (or FOR ALL SEQUENCES on PG 19+):\nSET lock_timeout = '2s';\nALTER TABLE orders ADD COLUMN invoice_ref uuid;\nALTER TABLE orders\n  ALTER COLUMN invoice_ref SET DEFAULT gen_random_uuid();\n-- Backfill existing NULL values in separately committed batches."
+  },
+  "invalid-index-if-not-exists": {
+    "overview": "CREATE INDEX IF NOT EXISTS silently skips an existing INVALID index and exits 0, leaving your table unindexed.",
+    "why_it_breaks": "When an earlier CREATE INDEX CONCURRENTLY fails or gets canceled, Postgres leaves an INVALID index in pg_index. Re-running CREATE INDEX IF NOT EXISTS sees the name, emits a NOTICE, and does nothing, so queries never use the index and uniqueness isn't enforced.",
+    "when_it_fires": [
+      "Triggers when CREATE INDEX IF NOT EXISTS matches an existing INVALID index in the synced baseline catalog.",
+      "Always Tier 1 (HALT) and enabled by default."
+    ],
+    "how_to_fix": [
+      "Drop the broken index first with DROP INDEX CONCURRENTLY IF EXISTS.",
+      "Recreate it cleanly with CREATE INDEX CONCURRENTLY outside a transaction block (on partitioned tables, build child indexes concurrently and attach via ALTER INDEX ... ATTACH PARTITION)."
+    ],
+    "unsafe_sql": "-- idx_orders_email is currently INVALID in pg_index:\nCREATE INDEX CONCURRENTLY IF NOT EXISTS idx_orders_email ON orders (customer_email);",
+    "safe_sql": "-- Run outside a transaction block:\n-- Drop the INVALID index first, then rebuild it cleanly:\nDROP INDEX CONCURRENTLY IF EXISTS idx_orders_email;\nCREATE INDEX CONCURRENTLY idx_orders_email ON orders (customer_email);"
+  },
+  "missing-fk-index": {
+    "overview": "Postgres doesn't auto-index foreign keys, so missing an index on the child column causes sequential scans whenever parent rows are deleted.",
+    "why_it_breaks": "Primary keys and unique constraints get indexes automatically, but foreign keys don't. Without a leading-column index on the child table, every DELETE or key UPDATE on the parent scans the entire child table.",
+    "when_it_fires": [
+      "Triggers on CREATE TABLE or ADD CONSTRAINT ... FOREIGN KEY when the child table has no index whose leading columns match the FK.",
+      "Default-on at Tier 2 (WARN)."
+    ],
+    "how_to_fix": [
+      "Add a B-tree index on the child table's FK column(s) in the same column order.",
+      "On existing large child tables, create the index with CREATE INDEX CONCURRENTLY before adding the foreign key."
+    ],
+    "unsafe_sql": "CREATE TABLE order_items (\n  id bigint PRIMARY KEY,\n  order_id bigint NOT NULL REFERENCES orders (id)\n);",
+    "safe_sql": "CREATE TABLE order_items (\n  id bigint PRIMARY KEY,\n  order_id bigint NOT NULL REFERENCES orders (id)\n);\nCREATE INDEX idx_order_items_order_id ON order_items (order_id);"
+  },
+  "drop-generated-expression": {
+    "overview": "DROP EXPRESSION permanently converts a generated column into a regular column and cannot be undone without dropping and recreating it.",
+    "why_it_breaks": "Once you run ALTER COLUMN ... DROP EXPRESSION, Postgres stops computing the column automatically. On PG 18+, DROP EXPRESSION only applies to STORED generated columns and takes ACCESS EXCLUSIVE; if you ever want it generated again, you have to drop and recreate the column.",
+    "when_it_fires": [
+      "Triggers on ALTER TABLE ... ALTER COLUMN ... DROP EXPRESSION.",
+      "Default-on at Tier 2 (WARN)."
+    ],
+    "how_to_fix": [
+      "Make sure every app write path populates the column explicitly before dropping its generation expression.",
+      "If you want a safer transition, add a separate regular column, backfill it, and move callers over instead."
+    ],
+    "unsafe_sql": "ALTER TABLE line_items ALTER COLUMN line_total DROP EXPRESSION;",
+    "safe_sql": "-- Keep the generated column intact and introduce an explicit column if transitioning:\nSET lock_timeout = '2s';\nALTER TABLE line_items ADD COLUMN line_total_override numeric(12,2);"
+  },
+  "nulls-not-distinct-nullable": {
+    "overview": "PG 15+ UNIQUE NULLS NOT DISTINCT treats multiple NULLs as duplicates, so it fails right away if the column already has 2+ NULL rows.",
+    "why_it_breaks": "Normal Postgres UNIQUE indexes allow unlimited NULLs, but NULLS NOT DISTINCT only allows one. Adding it to a nullable column blows up during migration if multiple rows are NULL, and rejects future inserts of a second NULL.",
+    "when_it_fires": [
+      "Triggers on UNIQUE NULLS NOT DISTINCT constraints or unique indexes on nullable columns.",
+      "Default-on at Tier 2 (WARN)."
+    ],
+    "how_to_fix": [
+      "If NULL shouldn't be allowed, backfill existing NULLs, set NOT NULL, and use a normal UNIQUE index.",
+      "If NULL means 'unset' and multiple rows can be unset, use a partial unique index (WHERE col IS NOT NULL) instead."
+    ],
+    "unsafe_sql": "CREATE UNIQUE INDEX CONCURRENTLY idx_users_external_id\n  ON users (external_id) NULLS NOT DISTINCT;",
+    "safe_sql": "-- Run outside a transaction block:\n-- Option A: partial unique index on non-null values (fast, non-blocking):\nCREATE UNIQUE INDEX CONCURRENTLY idx_users_external_id_not_null\n  ON users (external_id)\n  WHERE external_id IS NOT NULL;\n\n-- Option B: if every row needs a value, backfill NULLs in batches first, then add NOT NULL + UNIQUE:\n-- UPDATE users SET external_id = gen_random_uuid()::text WHERE external_id IS NULL AND id BETWEEN 1 AND 10000;\n-- ALTER TABLE users ADD CONSTRAINT users_external_id_not_null CHECK (external_id IS NOT NULL) NOT VALID;"
+  },
+  "volatile-check-constraint": {
+    "overview": "Putting now() or random() inside a CHECK constraint works today and then breaks pg_restore or unrelated row updates months later.",
+    "why_it_breaks": "Postgres only evaluates CHECK constraints on INSERT and UPDATE and assumes they're deterministic. A rule like CHECK (expires_at > now()) passes on insert, then fails later when someone updates an unrelated column or reloads a dump.",
+    "when_it_fires": [
+      "Triggers on CHECK constraints in CREATE TABLE or ADD CONSTRAINT calling STABLE or VOLATILE functions.",
+      "Default-on at Tier 2 (WARN)."
+    ],
+    "how_to_fix": [
+      "Keep CHECK constraints strictly deterministic (only row columns and IMMUTABLE expressions).",
+      "Enforce time-dependent checks in a BEFORE INSERT OR UPDATE trigger or in application code."
+    ],
+    "unsafe_sql": "ALTER TABLE coupons\n  ADD CONSTRAINT chk_coupons_not_expired CHECK (expires_at > now()) NOT VALID;",
+    "safe_sql": "-- Compare against an immutable row column instead of now():\nALTER TABLE coupons\n  ADD CONSTRAINT chk_coupons_window CHECK (expires_at > created_at) NOT VALID;"
+  },
+  "fk-restrict-sqlstate-change": {
+    "overview": "On PG 18+, ON DELETE/UPDATE RESTRICT raises SQLSTATE 23001 instead of 23503, which can break error handlers that only match 23503.",
+    "why_it_breaks": "Through Postgres 17, both NO ACTION and RESTRICT foreign-key errors returned SQLSTATE 23503 (foreign_key_violation). Starting in PG 18, RESTRICT returns 23001 (restrict_violation), so app code or ORMs checking only for 23503 may misclassify the error.",
+    "when_it_fires": [
+      "Informational Tier 3 (SAFE) compatibility note on foreign keys with ON DELETE RESTRICT or ON UPDATE RESTRICT.",
+      "Matters when running on or upgrading to PostgreSQL 18+."
+    ],
+    "how_to_fix": [
+      "Update app error handlers to treat both 23001 and 23503 as foreign-key violations.",
+      "Or use ON DELETE NO ACTION if callers strictly expect 23503 and you don't need RESTRICT's non-deferrable timing."
+    ],
+    "unsafe_sql": "ALTER TABLE order_items\n  ADD CONSTRAINT fk_order_items_order\n  FOREIGN KEY (order_id) REFERENCES orders (id)\n  ON DELETE RESTRICT NOT VALID;",
+    "safe_sql": "-- Use ON DELETE NO ACTION if callers only match SQLSTATE 23503,\n-- or update error handlers to catch both 23001 and 23503 on PG 18+:\nALTER TABLE order_items\n  ADD CONSTRAINT fk_order_items_order\n  FOREIGN KEY (order_id) REFERENCES orders (id)\n  ON DELETE NO ACTION NOT VALID;"
+  },
+  "require-idle-in-transaction-timeout": {
+    "overview": "If a migration runner hangs mid-transaction after taking a DDL lock, Postgres holds that lock forever unless idle_in_transaction_session_timeout is set.",
+    "why_it_breaks": "A crashed CI runner or dropped network connection can leave a session sitting idle in transaction while holding ACCESS EXCLUSIVE. Setting idle_in_transaction_session_timeout makes Postgres kill the abandoned session and free the locks automatically.",
+    "when_it_fires": [
+      "Opt-in (Tier 2 WARN when enabled). Triggers on DDL when no positive idle_in_transaction_session_timeout is set in the script or synced role defaults.",
+      "Enable in safe-migrate.toml with [rules.require-idle-in-transaction-timeout] disabled = false."
+    ],
+    "how_to_fix": [
+      "Set SET idle_in_transaction_session_timeout = '30s' (or shorter) at the top of your migration.",
+      "Or set it on your migration role with ALTER ROLE migrator SET idle_in_transaction_session_timeout = '30s' and re-run safe-migrate sync."
+    ],
+    "unsafe_sql": "BEGIN;\nALTER TABLE orders ADD COLUMN priority smallint;\nCOMMIT;",
+    "safe_sql": "BEGIN;\nSET LOCAL lock_timeout = '2s';\nSET LOCAL idle_in_transaction_session_timeout = '30s';\nALTER TABLE orders ADD COLUMN priority smallint;\nCOMMIT;"
+  },
+  "require-transaction-timeout": {
+    "overview": "On PG 17+, transaction_timeout caps total wall-clock time for a migration transaction even when individual statements are quick.",
+    "why_it_breaks": "A transaction running hundreds of small statements never trips statement_timeout or idle_in_transaction_session_timeout, yet still holds locks and MVCC snapshots open. PG 17 added transaction_timeout to put a hard ceiling on total transaction duration.",
+    "when_it_fires": [
+      "Opt-in (Tier 2 WARN when enabled). Triggers on DDL targeting PG 17+ when no positive transaction_timeout is active.",
+      "Enable in safe-migrate.toml with [rules.require-transaction-timeout] disabled = false."
+    ],
+    "how_to_fix": [
+      "Set SET transaction_timeout = '60s' (or your team's cap) before running migrations on PG 17+.",
+      "Or configure it permanently on the migration role via ALTER ROLE migrator SET transaction_timeout = '60s'."
+    ],
+    "unsafe_sql": "BEGIN;\nALTER TABLE orders ADD COLUMN fulfillment_center text;\nCOMMIT;",
+    "safe_sql": "BEGIN;\nSET LOCAL lock_timeout = '2s';\nSET LOCAL transaction_timeout = '60s';\nALTER TABLE orders ADD COLUMN fulfillment_center text;\nCOMMIT;"
+  },
+  "require-explicit-index-name": {
+    "overview": "Unnamed CREATE INDEX statements rely on Postgres auto-naming, which makes later DROP INDEX CONCURRENTLY migrations brittle.",
+    "why_it_breaks": "Postgres truncates auto-generated index names at 63 bytes and appends numeric suffixes on collisions, so the generated name can drift across environments. Naming indexes explicitly keeps future drops and reindexes predictable.",
+    "when_it_fires": [
+      "Opt-in (Tier 2 WARN when enabled). Triggers on CREATE INDEX statements that omit an explicit name.",
+      "Enable in safe-migrate.toml with [rules.require-explicit-index-name] disabled = false."
+    ],
+    "how_to_fix": [
+      "Always give CREATE INDEX a clear, deterministic name (like idx_<table>_<columns>).",
+      "Keep names under 63 bytes so Postgres doesn't silently chop them off."
+    ],
+    "unsafe_sql": "CREATE INDEX CONCURRENTLY ON orders (customer_id, created_at);",
+    "safe_sql": "-- Run outside a transaction block:\nCREATE INDEX CONCURRENTLY idx_orders_customer_created\n  ON orders (customer_id, created_at);"
+  },
+  "prefer-jsonb-path-ops": {
+    "overview": "If you only run @>, @?, or @@ queries on a JSONB GIN index, jsonb_path_ops is usually 2x-3x smaller and faster than the default operator class.",
+    "why_it_breaks": "The default jsonb_ops GIN class indexes every key and value separately, which bloats the index and slows down writes. jsonb_path_ops hashes full key paths instead, trading away key-existence operators (?, ?|, ?&) for a much leaner index.",
+    "when_it_fires": [
+      "Opt-in (Tier 3 SAFE when enabled). Triggers on GIN indexes over jsonb columns using the default operator class.",
+      "Skip or disable if your queries use key-existence operators (?, ?|, ?&)."
+    ],
+    "how_to_fix": [
+      "Check whether your queries only use @>, @?, or @@ against the jsonb column.",
+      "If so, add jsonb_path_ops: CREATE INDEX ... USING gin (payload jsonb_path_ops)."
+    ],
+    "unsafe_sql": "CREATE INDEX CONCURRENTLY idx_events_payload_gin\n  ON events USING gin (payload);",
+    "safe_sql": "-- Run outside a transaction block:\nCREATE INDEX CONCURRENTLY idx_events_payload_gin\n  ON events USING gin (payload jsonb_path_ops);"
+  },
+  "btree-index-row-size": {
+    "overview": "B-tree indexing unbounded text, bytea, or jsonb works fine in dev and crashes in prod the moment a row exceeds ~2,704 bytes.",
+    "why_it_breaks": "Postgres B-tree entries can't exceed roughly one-third of an 8 KB page (~2,704 bytes). Indexing an unbounded text, bytea, or jsonb column passes tests on tiny strings, then fails live INSERT/UPDATE queries with 'index row size exceeds btree version 4 maximum' on the first big payload.",
+    "when_it_fires": [
+      "Opt-in (Tier 2 WARN when enabled). Triggers on B-tree indexes over unbounded text, bytea, or jsonb columns.",
+      "Enable in safe-migrate.toml with [rules.btree-index-row-size] disabled = false."
+    ],
+    "how_to_fix": [
+      "Use a GIN index (to_tsvector for text search, or JSONB containment) or a HASH index (for exact equality lookups on large strings).",
+      "If you need B-tree, index a bounded hash/prefix expression (like md5(body) or left(title, 256)) or add a length CHECK constraint."
+    ],
+    "unsafe_sql": "CREATE INDEX CONCURRENTLY idx_articles_body ON articles (body);",
+    "safe_sql": "-- Run outside a transaction block:\n-- Use GIN tsvector for text search (or a hash index for exact equality):\nCREATE INDEX CONCURRENTLY idx_articles_body_fts\n  ON articles USING gin (to_tsvector('english', body));"
+  },
+  "index-blocks-hot-updates": {
+    "overview": "Indexing a column you update constantly turns off Postgres HOT updates and speeds up table and index bloat.",
+    "why_it_breaks": "When an UPDATE only touches unindexed columns and fits on the same page, Postgres does a cheap Heap-Only Tuple (HOT) update without touching any index. Indexing a frequently mutated column (like updated_at or status) disqualifies HOT updates, forcing new entries in every index on the table. (On PG 16+, BRIN indexes no longer block HOT updates.)",
+    "when_it_fires": [
+      "Opt-in (Tier 3 SAFE when enabled). Triggers on CREATE INDEX on existing tables (BRIN indexes are exempt on PG 16+).",
+      "Enable in safe-migrate.toml with [rules.index-blocks-hot-updates] disabled = false."
+    ],
+    "how_to_fix": [
+      "Make sure the index actually pays for losing HOT updates on write-heavy columns.",
+      "On PG 16+, consider a BRIN index for append-only or time-correlated columns (preserves HOT updates), or scope the index with a partial WHERE clause."
+    ],
+    "unsafe_sql": "CREATE INDEX CONCURRENTLY idx_orders_updated_at ON orders (updated_at);",
+    "safe_sql": "-- Run outside a transaction block:\n-- On PG 16+, BRIN indexes on correlated columns preserve HOT updates:\nCREATE INDEX CONCURRENTLY idx_orders_updated_at_brin\n  ON orders USING brin (updated_at);"
+  },
+  "redundant-index-prefix": {
+    "overview": "A B-tree index on (a) is redundant if you already have a B-tree index on (a, b), so it just burns RAM and slows down writes.",
+    "why_it_breaks": "Postgres can already use the leading column(s) of a composite B-tree index for narrower lookups. Keeping a duplicate prefix index wastes memory and disk and adds extra work to every INSERT, UPDATE, DELETE, and vacuum.",
+    "when_it_fires": [
+      "Opt-in (Tier 2 WARN when enabled). Triggers when a new B-tree index's columns are a leading prefix of an existing non-partial B-tree index on the same table.",
+      "Enable in safe-migrate.toml with [rules.redundant-index-prefix] disabled = false."
+    ],
+    "how_to_fix": [
+      "Drop the duplicate idea and reuse the existing composite index.",
+      "If you're replacing a narrower index with a wider one, build the wider one concurrently and drop the old narrower one concurrently."
+    ],
+    "unsafe_sql": "-- idx_orders_tenant_created ON orders (tenant_id, created_at) already exists:\nCREATE INDEX CONCURRENTLY idx_orders_tenant ON orders (tenant_id);",
+    "safe_sql": "-- Run outside a transaction block:\n-- Reuse the existing (tenant_id, created_at) index, or index a distinct lookup pattern:\nCREATE INDEX CONCURRENTLY idx_orders_status_created ON orders (status, created_at);"
+  },
+  "pgvector-hnsw-params": {
+    "overview": "Creating a pgvector HNSW or IVFFlat index without explicit WITH parameters relies on library defaults that rarely fit your corpus, and setting ef_construction < 2 * m fails at CREATE INDEX time.",
+    "why_it_breaks": "Leaving out m / ef_construction (HNSW) or lists (IVFFlat) falls back to library defaults (m = 16, ef_construction = 64, lists = 100) that can hurt recall or blow up build time. Setting ef_construction < 2 * m is rejected outright by pgvector with an error at CREATE INDEX time ('ef_construction must be greater than or equal to 2 * m'), aborting the migration.",
+    "when_it_fires": [
+      "Opt-in (Tier 2 WARN when enabled). Triggers on USING hnsw indexes missing explicit m/ef_construction (or with ef_construction < 2 * m) and USING ivfflat indexes missing WITH (lists = ...).",
+      "Enable in safe-migrate.toml with [rules.pgvector-hnsw-params] disabled = false."
+    ],
+    "how_to_fix": [
+      "Pass explicit HNSW parameters with ef_construction >= 2 * m (for example, WITH (m = 16, ef_construction = 64)).",
+      "For IVFFlat, pass WITH (lists = ...) sized to your row count (roughly rows / 1000 up to 1M rows, or sqrt(rows) above 1M) after loading representative data."
+    ],
+    "unsafe_sql": "CREATE INDEX CONCURRENTLY idx_documents_embedding\n  ON documents USING hnsw (embedding vector_cosine_ops);",
+    "safe_sql": "-- Run outside a transaction block:\nCREATE INDEX CONCURRENTLY idx_documents_embedding\n  ON documents USING hnsw (embedding vector_cosine_ops)\n  WITH (m = 16, ef_construction = 64);"
+  },
+  "require-btree-gist-extension": {
+    "overview": "GiST indexes and EXCLUDE USING gist constraints on scalar columns like int or uuid fail at runtime unless btree_gist is installed.",
+    "why_it_breaks": "Out of the box, Postgres GiST operator classes only handle ranges, geometry, and full-text types. Combining a range with a scalar column (like room_id WITH =, during WITH &&) crashes immediately with 'has no default operator class for access method gist' if btree_gist isn't installed.",
+    "when_it_fires": [
+      "Opt-in (Tier 1 HALT when enabled). Triggers on GiST indexes or EXCLUDE USING gist constraints on scalar types when btree_gist is missing from the catalog and migration.",
+      "Enable in safe-migrate.toml with [rules.require-btree-gist-extension] disabled = false."
+    ],
+    "how_to_fix": [
+      "Run CREATE EXTENSION IF NOT EXISTS btree_gist before creating the GiST index or exclusion constraint.",
+      "Make sure your migration role is allowed to install it (or have ops pre-install it in prod)."
+    ],
+    "unsafe_sql": "CREATE TABLE room_bookings (\n  room_id integer NOT NULL,\n  during tstzrange NOT NULL,\n  EXCLUDE USING gist (room_id WITH =, during WITH &&)\n);",
+    "safe_sql": "CREATE EXTENSION IF NOT EXISTS btree_gist;\n\nCREATE TABLE room_bookings (\n  room_id integer NOT NULL,\n  during tstzrange NOT NULL,\n  EXCLUDE USING gist (room_id WITH =, during WITH &&)\n);"
+  },
+  "require-explicit-fk-on-delete": {
+    "overview": "Leaving ON DELETE off a foreign key defaults silently to NO ACTION and forces reviewers to guess what should happen when a parent is deleted.",
+    "why_it_breaks": "Implicit NO ACTION makes deletion behavior easy to miss in PR review and leads to surprise foreign-key violations when someone later adds a delete path.",
+    "when_it_fires": [
+      "Opt-in (Tier 2 WARN when enabled). Triggers on inline REFERENCES or table-level FOREIGN KEY constraints with no explicit ON DELETE clause.",
+      "Enable in safe-migrate.toml with [rules.require-explicit-fk-on-delete] disabled = false."
+    ],
+    "how_to_fix": [
+      "Spell out ON DELETE explicitly (RESTRICT, NO ACTION, CASCADE, SET NULL, or SET DEFAULT) on every foreign key.",
+      "Index the child FK column at the same time."
+    ],
+    "unsafe_sql": "ALTER TABLE order_items\n  ADD CONSTRAINT fk_order_items_order\n  FOREIGN KEY (order_id) REFERENCES orders (id) NOT VALID;",
+    "safe_sql": "ALTER TABLE order_items\n  ADD CONSTRAINT fk_order_items_order\n  FOREIGN KEY (order_id) REFERENCES orders (id)\n  ON DELETE RESTRICT NOT VALID;"
+  },
+  "ban-deferrable-fk": {
+    "overview": "DEFERRABLE foreign keys queue per-row check triggers in memory until COMMIT, bloating RAM in batch jobs and hiding errors until the end.",
+    "why_it_breaks": "Every row modified under a deferred FK adds a pending trigger entry to backend memory. Big batch transactions can eat significant RAM, push constraint failures all the way to COMMIT, and block planner optimizations that assume immediate integrity.",
+    "when_it_fires": [
+      "Opt-in (Tier 2 WARN when enabled). Triggers on FOREIGN KEY constraints declared DEFERRABLE (INITIALLY DEFERRED or INITIALLY IMMEDIATE).",
+      "Enable in safe-migrate.toml with [rules.ban-deferrable-fk] disabled = false."
+    ],
+    "how_to_fix": [
+      "Keep foreign keys NOT DEFERRABLE (the default) and insert parent rows before child rows.",
+      "For cyclic references, break the cycle with a nullable FK updated in a second statement instead of deferring every write."
+    ],
+    "unsafe_sql": "CREATE TABLE order_items (\n  id bigint PRIMARY KEY,\n  order_id bigint NOT NULL REFERENCES orders (id) DEFERRABLE INITIALLY DEFERRED\n);",
+    "safe_sql": "CREATE TABLE order_items (\n  id bigint PRIMARY KEY,\n  order_id bigint NOT NULL REFERENCES orders (id) NOT DEFERRABLE\n);\nCREATE INDEX idx_order_items_order_id ON order_items (order_id);"
+  },
+  "rls-default-deny": {
+    "overview": "Enabling or forcing Row Level Security without a PERMISSIVE policy locks out every app role immediately.",
+    "why_it_breaks": "As soon as ENABLE ROW LEVEL SECURITY commits with zero permissive policies, Postgres flips into default-deny mode: non-owner roles without BYPASSRLS (and non-superusers) see zero rows on SELECT, UPDATE and DELETE silently affect zero rows, and INSERT (or any write failing WITH CHECK) errors. The table owner still bypasses RLS unless FORCE ROW LEVEL SECURITY is also enabled, so production app roles are hit immediately.",
+    "when_it_fires": [
+      "Triggers when ENABLE ROW LEVEL SECURITY or FORCE ROW LEVEL SECURITY commits on a table with no PERMISSIVE policy in the baseline or same transaction.",
+      "Always Tier 1 (HALT) and enabled by default."
+    ],
+    "how_to_fix": [
+      "Create at least one PERMISSIVE policy before (or inside the exact same transaction as) ENABLE/FORCE ROW LEVEL SECURITY.",
+      "Test every app and background-worker role against the policies before turning RLS on in prod."
+    ],
+    "unsafe_sql": "ALTER TABLE accounts ENABLE ROW LEVEL SECURITY;",
+    "safe_sql": "BEGIN;\nCREATE POLICY accounts_tenant_access ON accounts\n  AS PERMISSIVE FOR ALL TO app_user\n  USING (tenant_id = current_setting('app.tenant_id')::int)\n  WITH CHECK (tenant_id = current_setting('app.tenant_id')::int);\nALTER TABLE accounts ENABLE ROW LEVEL SECURITY;\nCOMMIT;"
+  },
+  "ban-set-default": {
+    "overview": "Changing a column's DEFAULT on an existing table silently changes what older N-1 app instances write when they omit that column.",
+    "why_it_breaks": "During a rolling deploy, older pods that don't pass the column on INSERT immediately start getting the new default the second the migration commits, which can quietly corrupt state machines or billing flags.",
+    "when_it_fires": [
+      "Opt-in (Tier 3 SAFE when enabled). Triggers on ALTER TABLE ... ALTER COLUMN ... SET DEFAULT on existing baseline columns.",
+      "Enable in safe-migrate.toml with [rules.ban-set-default] disabled = false."
+    ],
+    "how_to_fix": [
+      "Have app writers pass the column value explicitly in INSERT statements before changing the database default.",
+      "Keep defaults stable across rolling releases, or add a new column when the semantics change."
+    ],
+    "unsafe_sql": "ALTER TABLE subscriptions ALTER COLUMN plan_tier SET DEFAULT 'pro';",
+    "safe_sql": "-- Pass plan_tier explicitly from application code first;\n-- only set defaults freely on newly created tables or columns:\nCREATE TABLE subscription_snapshots (\n  id bigint PRIMARY KEY,\n  plan_tier text NOT NULL DEFAULT 'pro'\n);"
+  },
+  "ban-add-enum-value": {
+    "overview": "Postgres has no DROP VALUE for enums, and adding a new enum label often crashes older N-1 app decoders mid-deploy.",
+    "why_it_breaks": "Every enum label you add sticks around forever unless you recreate the type and rewrite every table using it. On top of that, strict enum deserializers in older running containers tend to crash the moment they read a row with the new value.",
+    "when_it_fires": [
+      "Opt-in (Tier 2 WARN when enabled). Triggers on any ALTER TYPE ... ADD VALUE statement.",
+      "Enable in safe-migrate.toml with [rules.ban-add-enum-value] disabled = false."
+    ],
+    "how_to_fix": [
+      "Use a lookup table with a foreign key or a text column with a CHECK constraint for values that change over time.",
+      "If you have to extend an enum, ship app code that tolerates unknown values first, then run ADD VALUE outside a transaction."
+    ],
+    "unsafe_sql": "ALTER TYPE order_status ADD VALUE 'chargeback';",
+    "safe_sql": "-- Prefer a text column + CHECK constraint (or lookup table) for evolving statuses:\nCREATE TABLE order_statuses (\n  code text PRIMARY KEY\n);\nINSERT INTO order_statuses (code) VALUES ('pending'), ('paid'), ('chargeback');"
+  },
+  "create-materialized-view-with-data": {
+    "overview": "CREATE MATERIALIZED VIEW defaults to WITH DATA, running the full query inline during your migration instead of populating it out of band.",
+    "why_it_breaks": "Running a heavy aggregation query inside the migration transaction stalls deploys, pins MVCC snapshots open, and frequently hits statement timeouts on production data volumes.",
+    "when_it_fires": [
+      "Triggers on CREATE MATERIALIZED VIEW statements that specify WITH DATA or omit WITH NO DATA.",
+      "Tier 1 (HALT) at or above tier1_threshold_rows (default 100,000 rows), Tier 2 (WARN) at or above tier2_threshold_rows (default 10,000 rows)."
+    ],
+    "how_to_fix": [
+      "Add WITH NO DATA so the DDL commits in milliseconds.",
+      "Create a UNIQUE index on the view, then populate it out of band with REFRESH MATERIALIZED VIEW (and CONCURRENTLY on later refreshes)."
+    ],
+    "unsafe_sql": "CREATE MATERIALIZED VIEW daily_revenue AS\nSELECT date_trunc('day', created_at) AS day, sum(total_cents) AS revenue\nFROM orders\nGROUP BY 1;",
+    "safe_sql": "CREATE MATERIALIZED VIEW daily_revenue AS\nSELECT date_trunc('day', created_at) AS day, sum(total_cents) AS revenue\nFROM orders\nGROUP BY 1\nWITH NO DATA;\n\nCREATE UNIQUE INDEX idx_daily_revenue_day ON daily_revenue (day);\n-- Populate out of band via REFRESH MATERIALIZED VIEW daily_revenue;"
+  },
+  "alter-view-security-invoker": {
+    "overview": "Toggling security_invoker on an existing view flips whose permissions and RLS policies get checked, which can break callers or leak rows.",
+    "why_it_breaks": "Postgres views run with the view owner's permissions by default (security_invoker = false). Flipping it to true (PG 15+) switches checks to the caller, breaking any role that lacks direct privileges on underlying tables; flipping it back to false can bypass caller RLS policies.",
+    "when_it_fires": [
+      "Triggers on ALTER VIEW ... SET (security_invoker = ...) or RESET (security_invoker) on existing views.",
+      "Default-on at Tier 2 (WARN)."
+    ],
+    "how_to_fix": [
+      "Check every role that queries the view and verify their SELECT grants and RLS policies on all underlying tables first.",
+      "For new views, set WITH (security_invoker = true) at CREATE VIEW time so caller permissions are explicit from the start."
+    ],
+    "unsafe_sql": "ALTER VIEW customer_orders_summary SET (security_invoker = true);",
+    "safe_sql": "-- Verify grants and RLS for callers, or define security_invoker on a new versioned view:\nCREATE VIEW customer_orders_summary_v2\nWITH (security_invoker = true) AS\nSELECT id, customer_id, total_cents FROM orders;"
+  },
+  "quadratic-offset-backfill": {
+    "overview": "Using LIMIT/OFFSET to paginate a backfill turns it into O(N^2) work that crawls to a halt on large tables.",
+    "why_it_breaks": "LIMIT 1000 OFFSET 500000 forces Postgres to scan and throw away 500,000 rows on every single batch. Across millions of rows, total work scales quadratically and saturates CPU and disk I/O.",
+    "when_it_fires": [
+      "Triggers on UPDATE, DELETE, or INSERT ... SELECT statements containing a non-zero OFFSET clause.",
+      "Default-on at Tier 2 (WARN)."
+    ],
+    "how_to_fix": [
+      "Switch to keyset cursor pagination (WHERE id > $last_id ORDER BY id LIMIT 1000) so every batch seeks straight into the primary key in O(log N) time.",
+      "Or split batches by primary-key range (WHERE id > $start AND id <= $end) or ctid ranges."
+    ],
+    "unsafe_sql": "UPDATE orders\nSET status = 'archived'\nWHERE id IN (\n  SELECT id FROM orders ORDER BY id LIMIT 1000 OFFSET 50000\n);",
+    "safe_sql": "-- Keyset pagination keeps every batch O(log N) instead of O(N^2):\nUPDATE orders\nSET status = 'archived'\nWHERE id IN (\n  SELECT id FROM orders WHERE id > 50000 ORDER BY id LIMIT 1000\n);"
+  },
+  "create-trigger-on-hot-table": {
+    "overview": "CREATE TRIGGER takes a SHARE ROW EXCLUSIVE lock (blocking all writes) and adds per-row function overhead on every write afterward.",
+    "why_it_breaks": "While acquiring its lock and committing, CREATE TRIGGER blocks every concurrent INSERT, UPDATE, and DELETE on the table. Once live, a FOR EACH ROW trigger executes on every matching write, which can noticeably bump p99 write latency on hot tables.",
+    "when_it_fires": [
+      "Triggers on CREATE TRIGGER targeting existing baseline tables.",
+      "Tier 1 (HALT) at or above tier1_threshold_rows (default 100,000 rows), Tier 2 (WARN) at or above tier2_threshold_rows (default 10,000 rows)."
+    ],
+    "how_to_fix": [
+      "Set a short lock_timeout (like 2s) before CREATE TRIGGER and keep it in its own minimal transaction.",
+      "Add a WHEN (...) guard so the trigger only fires when needed, benchmark it under realistic write load, or move non-critical work out of band."
+    ],
+    "unsafe_sql": "CREATE TRIGGER trg_orders_audit\n  AFTER INSERT OR UPDATE ON orders\n  FOR EACH ROW EXECUTE FUNCTION log_order_change();",
+    "safe_sql": "SET lock_timeout = '2s';\n\n-- Split INSERT and UPDATE triggers so OLD is only referenced on UPDATE:\nCREATE TRIGGER trg_orders_audit_insert\n  AFTER INSERT ON orders\n  FOR EACH ROW\n  EXECUTE FUNCTION audit_order_change();\n\nCREATE TRIGGER trg_orders_audit_update\n  AFTER UPDATE OF status, total_cents ON orders\n  FOR EACH ROW\n  WHEN (OLD.status IS DISTINCT FROM NEW.status OR OLD.total_cents IS DISTINCT FROM NEW.total_cents)\n  EXECUTE FUNCTION audit_order_change();"
+  },
+  "disable-autovacuum": {
+    "overview": "Turning off autovacuum piles up dead-tuple bloat and won't stop Postgres from kicking off an uncancelable anti-wraparound vacuum later.",
+    "why_it_breaks": "Setting autovacuum_enabled = false stops routine cleanup and stats updates, leading to bloated tables and bad query plans. Worse, once XID age hits autovacuum_freeze_max_age, Postgres forces an emergency anti-wraparound vacuum anyway, which can saturate I/O at the worst possible time.",
+    "when_it_fires": [
+      "Triggers on CREATE TABLE, ALTER TABLE, or ALTER MATERIALIZED VIEW setting autovacuum_enabled = false (or toast.autovacuum_enabled = false).",
+      "Tier 1 (HALT) at or above tier1_threshold_rows (default 100,000 rows), Tier 2 (WARN) otherwise."
+    ],
+    "how_to_fix": [
+      "Leave autovacuum_enabled = true and tune per-table scale_factor or cost_limit settings instead.",
+      "Never disable autovacuum permanently on production tables."
+    ],
+    "unsafe_sql": "ALTER TABLE orders SET (autovacuum_enabled = false);",
+    "safe_sql": "-- Tune autovacuum aggressiveness instead of disabling it:\nALTER TABLE orders SET (\n  autovacuum_vacuum_scale_factor = 0.05,\n  autovacuum_analyze_scale_factor = 0.02\n);"
+  },
+  "require-primary-key": {
+    "overview": "Permanent tables without a PRIMARY KEY break logical replication updates/deletes and make batched backfills and deduplication painful.",
+    "why_it_breaks": "Without a primary key, logical replication refuses UPDATE/DELETE by default, cursor-based backfills have no stable key to page on, and duplicate rows are hard to clean up cleanly.",
+    "when_it_fires": [
+      "Opt-in (Tier 2 WARN when enabled). Triggers on permanent CREATE TABLE statements without a PRIMARY KEY (temporary tables are skipped).",
+      "Enable in safe-migrate.toml with [rules.require-primary-key] disabled = false."
+    ],
+    "how_to_fix": [
+      "Add an explicit PRIMARY KEY (like bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY or a natural composite key) to every permanent table.",
+      "On partitioned tables, include the partition key column(s) in the PRIMARY KEY."
+    ],
+    "unsafe_sql": "CREATE TABLE webhook_events (\n  event_type text NOT NULL,\n  received_at timestamptz NOT NULL DEFAULT now()\n);",
+    "safe_sql": "CREATE TABLE webhook_events (\n  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,\n  event_type text NOT NULL,\n  received_at timestamptz NOT NULL DEFAULT now()\n);"
+  },
+  "failover-slot-wal-retention": {
+    "overview": "Enabling failover = true on a PG 17+ subscription can make a lagging physical standby pin primary WAL until disk runs out.",
+    "why_it_breaks": "failover = true syncs logical slots to physical standbys listed in synchronized_standby_slots. If a standby falls behind or goes down and max_slot_wal_keep_size isn't capped, the primary keeps piling up WAL until it crashes out of disk.",
+    "when_it_fires": [
+      "Opt-in (Tier 2 WARN when enabled). Triggers on CREATE/ALTER SUBSCRIPTION setting failover = true.",
+      "Enable in safe-migrate.toml with [rules.failover-slot-wal-retention] disabled = false."
+    ],
+    "how_to_fix": [
+      "Set max_slot_wal_keep_size and synchronized_standby_slots on the primary (with alerts on slot lag) before turning failover = true on.",
+      "Keep failover = false if you don't need automatic logical slot failover for this subscription."
+    ],
+    "unsafe_sql": "CREATE SUBSCRIPTION billing_sub\n  CONNECTION 'host=primary.internal dbname=app'\n  PUBLICATION billing_pub\n  WITH (connect = false, failover = true);",
+    "safe_sql": "-- Keep failover = false unless max_slot_wal_keep_size and synchronized_standby_slots\n-- are configured and monitored on the primary:\nCREATE SUBSCRIPTION billing_sub\n  CONNECTION 'host=primary.internal dbname=app'\n  PUBLICATION billing_pub\n  WITH (connect = false, failover = false);"
+  },
+  "implicit-libc-collation": {
+    "overview": "OS glibc upgrades silently change libc string sort order, which can corrupt text B-tree indexes and text RANGE partitions.",
+    "why_it_breaks": "When a database or text range partition relies on the host OS's libc collation, upgrading your Linux base image can change how strings compare, causing wrong index lookups, duplicate unique keys, or misrouted partition rows.",
+    "when_it_fires": [
+      "Opt-in (Tier 2 WARN when enabled). Triggers on CREATE DATABASE using libc and on RANGE-partitioned tables with text keys lacking an explicit ICU or C/POSIX collation.",
+      "Enable in safe-migrate.toml with [rules.implicit-libc-collation] disabled = false."
+    ],
+    "how_to_fix": [
+      "For new databases, use LOCALE_PROVIDER = icu (with ICU_LOCALE) or LOCALE_PROVIDER = builtin on PG 17+.",
+      "For text RANGE partition keys, pin COLLATE \"C\" or an explicit ICU collation on the column."
+    ],
+    "unsafe_sql": "CREATE TABLE tenant_logs (\n  region text NOT NULL,\n  id bigint NOT NULL\n) PARTITION BY RANGE (region);",
+    "safe_sql": "CREATE TABLE tenant_logs (\n  region text COLLATE \"C\" NOT NULL,\n  id bigint NOT NULL\n) PARTITION BY RANGE (region);"
+  },
+  "dynamic-execute-concatenation": {
+    "overview": "Building PL/pgSQL EXECUTE queries with raw || concatenation or format('%s', ...) opens a SQL injection hole.",
+    "why_it_breaks": "Concatenating variables straight into EXECUTE strings lets crafted identifiers or values break out of the query and run arbitrary SQL with the function's privileges.",
+    "when_it_fires": [
+      "Opt-in (Tier 2 WARN when enabled). Triggers on PL/pgSQL EXECUTE statements in DO blocks or functions using || concatenation or %s in format().",
+      "Enable in safe-migrate.toml with [rules.dynamic-execute-concatenation] disabled = false."
+    ],
+    "how_to_fix": [
+      "Use format('%I', ident) or quote_ident() for table/column names and format('%L', val) or quote_literal() for literals.",
+      "Pass data values via parameterized EXECUTE '... WHERE id = $1' USING target_id instead of string interpolation."
+    ],
+    "unsafe_sql": "DO $$\nDECLARE tbl text := 'orders';\nBEGIN\n  EXECUTE 'SELECT count(*) FROM ' || tbl;\nEND $$;",
+    "safe_sql": "DO $$\nDECLARE tbl text := 'orders';\nBEGIN\n  EXECUTE format('SELECT count(*) FROM %I', tbl);\nEND $$;"
+  },
+  "ban-drop-extension": {
+    "overview": "DROP EXTENSION removes database-wide types, operators, and functions that other schemas or services may still rely on.",
+    "why_it_breaks": "Extensions live at the database level, not just one service's schema. Dropping one inside a routine app migration can break other services sharing the database or wipe objects if paired with CASCADE.",
+    "when_it_fires": [
+      "Opt-in (Tier 2 WARN when enabled). Triggers on any DROP EXTENSION statement.",
+      "Enable in safe-migrate.toml with [rules.ban-drop-extension] disabled = false."
+    ],
+    "how_to_fix": [
+      "Keep DROP EXTENSION out of routine app migrations and coordinate removal with ops/DBA review.",
+      "Check pg_depend across every schema in the database before removing an extension."
+    ],
+    "unsafe_sql": "DROP EXTENSION IF EXISTS citext;",
+    "safe_sql": "-- Keep shared database-wide extensions managed via ops/DBA runbooks,\n-- and only ensure required extensions exist in app migrations:\nCREATE EXTENSION IF NOT EXISTS citext;"
+  },
+  "ban-alter-extension": {
+    "overview": "ALTER EXTENSION mutates shared database-wide extensions and can surprise running services if done inside an app migration.",
+    "why_it_breaks": "Upgrading an extension or moving its schema affects every schema and active connection in the database, potentially changing function signatures or search paths mid-deploy.",
+    "when_it_fires": [
+      "Opt-in (Tier 2 WARN when enabled). Triggers on any ALTER EXTENSION statement.",
+      "Enable in safe-migrate.toml with [rules.ban-alter-extension] disabled = false."
+    ],
+    "how_to_fix": [
+      "Coordinate extension upgrades and schema moves out of band with ops/DBA review.",
+      "Test extension upgrades in staging against all services sharing the database first."
+    ],
+    "unsafe_sql": "ALTER EXTENSION pg_trgm UPDATE TO '1.6';",
+    "safe_sql": "-- Coordinate extension upgrades out of band with ops;\n-- application migrations should only ensure the extension is present:\nCREATE EXTENSION IF NOT EXISTS pg_trgm;"
+  },
+  "chain-conflict": {
+    "overview": "A later statement in your migration chain contradicts what an earlier statement already created or dropped.",
+    "why_it_breaks": "Adding the same column twice, or altering/dropping an object that an earlier statement in the chain already dropped, makes Postgres abort the deploy mid-run.",
+    "when_it_fires": [
+      "Triggers when a statement conflicts with the schema state produced by earlier statements in the same file or migration chain.",
+      "Always Tier 1 (HALT) and enabled by default."
+    ],
+    "how_to_fix": [
+      "Remove the duplicate or conflicting statement, or reorder the files so creates come before alters and drops come last.",
+      "Only add IF EXISTS / IF NOT EXISTS if a conditional no-op is actually what you want."
+    ],
+    "unsafe_sql": "ALTER TABLE orders ADD COLUMN gift_note text;\nALTER TABLE orders ADD COLUMN gift_note text;",
+    "safe_sql": "SET lock_timeout = '2s';\nALTER TABLE orders ADD COLUMN gift_note text;"
+  }
+}

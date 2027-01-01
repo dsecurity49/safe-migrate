@@ -1229,7 +1229,7 @@ impl Rule for UnboundedDmlRule {
     }
 
     fn recipe(&self) -> &'static str {
-        "Add a selective WHERE clause or batch the UPDATE/DELETE across primary-key ranges outside the migration transaction."
+        "Add a selective WHERE clause or batch the UPDATE, DELETE, or INSERT ... SELECT across primary-key ranges outside the migration transaction."
     }
 
     fn required_capabilities(&self) -> &'static [RuleCapability] {
@@ -2092,11 +2092,7 @@ impl Rule for UnindexedDmlScanRule {
             {
                 supported_index_cols.insert(col.clone());
             }
-            let pg_version = context
-                .state()
-                .pg_version_num
-                .or_else(|| context.config().assume_pg_version.map(|v| v * 10_000))
-                .unwrap_or(160_000);
+            let pg_version = context.state().pg_version().conservative_num();
             let leading_allows_skip_scan = definition.keys.first().is_some_and(|first_key| {
                 let crate::_internal::model::index::IndexKeyKind::Column(first_col) =
                     &first_key.kind

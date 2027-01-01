@@ -3825,6 +3825,7 @@
         "indexes"
       ],
       "fixtures": [
+        "001_invalid_index_if_not_exists.sql",
         "safe_001_valid_index_if_not_exists.sql"
       ],
       "excluded_fixtures": [],

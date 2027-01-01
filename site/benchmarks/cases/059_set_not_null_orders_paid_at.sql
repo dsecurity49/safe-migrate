@@ -1,0 +1,1 @@
+ALTER TABLE orders ALTER COLUMN paid_at SET NOT NULL;

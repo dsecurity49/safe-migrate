@@ -1,0 +1,692 @@
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  font-family: var(--font-sans);
+  font-synthesis: none;
+  background-color: var(--bg);
+  color: var(--text-primary);
+  line-height: 1.6;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  background-color: var(--bg);
+  background-image:
+    radial-gradient(ellipse 85% 340px at 50% -100px, var(--atmos-wash), transparent 72%);
+  color: var(--text-primary);
+  overflow-x: clip;
+}
+
+main {
+  flex: 1;
+}
+
+h1,
+h2 {
+  font-family: var(--font-display);
+  font-weight: 500;
+  letter-spacing: -0.02em;
+  line-height: 1.16;
+  color: var(--text-primary);
+}
+
+h3,
+h4 {
+  font-family: var(--font-sans);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--text-primary);
+}
+
+a {
+  color: var(--accent);
+  text-decoration: none;
+}
+
+a:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+main p a:not(.btn):not(.badge):not(.control-btn):not(.rule-link),
+main li a:not(.btn):not(.badge):not(.control-btn):not(.rule-link) {
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+code,
+pre,
+kbd,
+.mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums slashed-zero;
+}
+
+/* Stratified mineral depth bands with organic patina washes */
+.strata-band-0 {
+  position: relative;
+  background-color: var(--strata-0);
+}
+
+.strata-band-1 {
+  position: relative;
+  background-color: var(--strata-1);
+  background-image: radial-gradient(
+    ellipse 80% 65% at 18% 0%,
+    color-mix(in oklch, var(--crust-terracotta) 4%, transparent),
+    transparent 72%
+  );
+  border-top: 1px solid var(--line-subtle);
+  border-bottom: 1px solid var(--line-subtle);
+  box-shadow: inset 0 1px 0 var(--bevel-top);
+}
+
+.strata-band-2 {
+  position: relative;
+  background-color: var(--strata-2);
+  background-image: radial-gradient(
+    ellipse 75% 60% at 82% 10%,
+    color-mix(in oklch, var(--atmos-teal) 4%, transparent),
+    transparent 72%
+  );
+  border-bottom: 1px solid var(--line-subtle);
+  box-shadow: inset 0 1px 0 var(--bevel-top);
+}
+
+.skip-link {
+  position: absolute;
+  left: -9999px;
+  top: 0;
+  background: var(--accent);
+  color: var(--accent-fg);
+  padding: 10px 16px;
+  font-weight: 600;
+  z-index: 200;
+}
+
+.skip-link:focus {
+  left: 12px;
+  top: 12px;
+  border-radius: var(--radius-sm);
+}
+
+.container {
+  width: 100%;
+  max-width: var(--max-width);
+  margin: 0 auto;
+  padding: 0 20px;
+}
+
+/* Header: frosted mineral bar with Sediment Orange datum rail */
+.site-header {
+  position: sticky;
+  top: 0;
+  z-index: 100;
+  background-color: color-mix(in oklch, var(--bg) 88%, transparent);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border-bottom: 1px solid var(--border-subtle);
+  box-shadow: var(--shadow-header);
+  transition: transform 140ms ease;
+}
+
+.site-header[data-variant='home'] {
+  height: var(--header-home-h);
+}
+
+.site-header[data-variant='docs'] {
+  height: var(--header-docs-h);
+}
+
+.header-inner {
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-width: 0;
+}
+
+.brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-weight: 600;
+  font-size: 0.94rem;
+  letter-spacing: -0.02em;
+  min-height: 44px;
+  padding: 0 2px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.brand:hover {
+  text-decoration: none;
+  color: var(--accent);
+}
+
+.brand-version {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 500;
+  color: var(--text-muted);
+  background: var(--surface-2);
+  border: 1px solid var(--border-subtle);
+  box-shadow: inset 0 1px 0 var(--bevel-top);
+  padding: 1px 7px;
+  border-radius: var(--radius-sm);
+}
+
+.nav-links {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.nav-links a {
+  color: var(--text-secondary);
+  font-size: 0.875rem;
+  font-weight: 500;
+  padding: 0 10px;
+  min-height: 44px;
+  display: inline-flex;
+  align-items: center;
+  border-bottom: 2px solid transparent;
+  transition: color 120ms ease, border-color 120ms ease;
+}
+
+.nav-links a:hover {
+  color: var(--text-primary);
+  text-decoration: none;
+}
+
+.nav-links a[aria-current='page'] {
+  color: var(--text-primary);
+  border-bottom-color: var(--accent);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+/* Tactile stamped stoneware buttons */
+.btn,
+.control-btn {
+  font-family: var(--font-sans);
+  font-size: 0.84rem;
+  font-weight: 500;
+  color: var(--text-primary);
+  background: var(--btn-grad);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius-sm);
+  box-shadow:
+    inset 0 1px 0 var(--bevel-top),
+    0 1px 2px rgba(0, 0, 0, 0.14);
+  min-height: 36px;
+  min-width: 36px;
+  padding: 0 13px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease,
+    box-shadow 90ms ease,
+    transform 80ms ease;
+}
+
+.btn:hover,
+.control-btn:hover {
+  border-color: var(--accent);
+  background: var(--surface-hover);
+  color: var(--text-primary);
+  text-decoration: none;
+  box-shadow:
+    inset 0 1px 0 var(--bevel-strong),
+    0 2px 6px -2px rgba(0, 0, 0, 0.18);
+}
+
+.btn:active,
+.control-btn:active {
+  transform: translateY(1px);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.20);
+}
+
+.btn-primary {
+  background: var(--btn-primary-grad);
+  color: var(--accent-fg);
+  border-color: color-mix(in oklch, var(--brand) 82%, black 18%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 245, 235, 0.20),
+    0 1px 3px rgba(0, 0, 0, 0.22);
+  font-weight: 600;
+}
+
+.btn-primary:hover {
+  background: var(--brand-hover);
+  border-color: var(--brand-hover);
+  color: var(--accent-fg);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 245, 235, 0.26),
+    0 2px 8px -2px rgba(0, 0, 0, 0.24);
+}
+
+.btn-primary:active {
+  transform: translateY(1px);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.24);
+}
+
+button.control-btn.mobile-nav-btn {
+  display: none;
+}
+
+/* Hide keyboard shortcut hint on touch/mobile devices */
+.kbd {
+  display: none;
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  color: var(--text-muted);
+  background: var(--bg);
+  border: 1px solid var(--border-subtle);
+  box-shadow: inset 0 -1px 0 var(--bevel-bottom);
+  border-radius: var(--radius-sm);
+  padding: 1px 5px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .kbd {
+    display: inline-block;
+  }
+}
+
+/* Status badges (tactile mineral-oxide indicators) */
+.badge {
+  display: inline-flex;
+  align-items: center;
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  font-weight: 600;
+  padding: 2px 9px;
+  border-radius: var(--radius-sm);
+  border: 1px solid transparent;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  letter-spacing: 0.04em;
+}
+
+.badge-safe {
+  color: var(--status-safe);
+  background: var(--status-safe-bg);
+  border-color: var(--sage-safe);
+}
+
+.badge-warn {
+  color: var(--status-warn);
+  background: var(--status-warn-bg);
+  border-color: var(--ochre-warn);
+}
+
+.badge-halt {
+  color: var(--status-halt);
+  background: var(--status-halt-bg);
+  border-color: var(--oxide-halt);
+}
+
+/* Carved recessed dark SQL/code well */
+.code-block {
+  background: var(--surface-well);
+  color: var(--ink-well);
+  border: 1px solid var(--line-well);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-well);
+  overflow: hidden;
+  margin: 16px 0;
+}
+
+.code-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 8px 13px;
+  background: linear-gradient(
+    180deg,
+    color-mix(in oklch, var(--surface-well-bar) 100%, white 4%) 0%,
+    var(--surface-well-bar) 100%
+  );
+  border-bottom: 1px solid var(--line-well);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  font-family: var(--font-mono);
+  font-size: 0.76rem;
+  color: var(--ink-well-muted);
+  min-width: 0;
+}
+
+.code-label {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.code-bar-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.code-action-btn {
+  font-family: var(--font-mono);
+  font-size: 0.73rem;
+  color: var(--ink-well);
+  background: var(--surface-well);
+  border: 1px solid var(--line-well);
+  border-radius: var(--radius-sm);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07), 0 1px 0 rgba(0, 0, 0, 0.45);
+  padding: 4px 9px;
+  min-height: 28px;
+  cursor: pointer;
+  transition: border-color 120ms ease, transform 80ms ease;
+}
+
+.code-action-btn:hover {
+  border-color: var(--brand);
+  color: var(--ink-well);
+}
+
+.code-action-btn:active {
+  transform: translateY(1px);
+}
+
+.code-scroll {
+  overflow-x: auto;
+  padding: 14px 16px;
+}
+
+.code-scroll pre {
+  margin: 0;
+  font-size: 0.84rem;
+  line-height: 1.58;
+  color: var(--ink-well);
+  white-space: pre;
+}
+
+.code-block[data-wrap='true'] .code-scroll pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 640px) {
+  .code-block[data-wrap='auto'] .code-scroll pre {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+}
+
+/* Mobile navigation drawer */
+.mobile-nav-dialog {
+  margin: 0;
+  margin-left: auto;
+  padding: 0;
+  width: min(320px, 86vw);
+  height: 100dvh;
+  max-height: 100dvh;
+  border: none;
+  border-left: 1px solid var(--border-control);
+  background: var(--bg);
+  color: var(--text-primary);
+  box-shadow: -16px 0 40px rgba(0, 0, 0, 0.42);
+}
+
+.mobile-nav-dialog::backdrop {
+  background: rgba(10, 12, 16, 0.64);
+  backdrop-filter: blur(4px);
+}
+
+.mobile-nav-shell {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+.mobile-nav-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 16px;
+  min-height: 52px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--surface-2);
+}
+
+.mobile-nav-title {
+  font-family: var(--font-mono);
+  font-size: 0.88rem;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.mobile-nav-list {
+  display: flex;
+  flex-direction: column;
+  padding: 12px 16px;
+  gap: 4px;
+}
+
+.mobile-nav-list a {
+  display: flex;
+  gap: 6px;
+  transition: color 120ms ease, background-color 120ms ease, border-color 120ms ease;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 12px;
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
+  font-size: 0.96rem;
+  font-weight: 500;
+  border-left: 2px solid transparent;
+}
+
+.mobile-nav-list a:hover,
+.mobile-nav-list a[aria-current='page'] {
+  color: var(--text-primary);
+  background: var(--surface-2);
+  border-left-color: var(--accent);
+  text-decoration: none;
+}
+
+/* Deep Basalt Bedrock footer */
+.site-footer {
+  background-color: var(--strata-3);
+  border-top: 1px solid var(--strata-3-line);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  padding: 36px 0;
+  margin-top: 0;
+  font-size: 0.84rem;
+  color: var(--strata-3-muted);
+}
+
+.footer-inner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.footer-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+}
+
+.footer-links a {
+  color: var(--strata-3-ink);
+  font-weight: 500;
+}
+
+.footer-links a:hover {
+  color: var(--strata-3-accent);
+}
+
+/* Coarse pointer ergonomics: 44x44 touch targets & 16px inputs */
+@media (pointer: coarse) {
+  .btn,
+  .control-btn,
+  .code-action-btn {
+    min-height: 44px;
+    min-width: 44px;
+  }
+
+  input,
+  select,
+  textarea {
+    font-size: 16px;
+  }
+}
+
+@media (max-width: 768px) {
+  .nav-links {
+    display: none;
+  }
+
+  button.control-btn.mobile-nav-btn {
+    display: inline-flex;
+  }
+
+  .header-inner {
+    gap: 8px;
+  }
+}
+
+@media (max-width: 520px) {
+  .brand-version {
+    display: none;
+  }
+
+  .container {
+    padding: 0 16px;
+  }
+}
+
+/* Unified header & drawer icon buttons */
+.control-btn svg,
+.btn svg {
+  display: block;
+  flex-shrink: 0;
+}
+
+.icon-btn {
+  padding: 0;
+  width: 36px;
+  height: 36px;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.ext-icon {
+  opacity: 0.72;
+  flex-shrink: 0;
+}
+
+/* Pure-CSS dark/light icon swap (zero FOUC) */
+.theme-toggle-btn .icon-moon {
+  display: none;
+}
+
+[data-theme='light'] .theme-toggle-btn .icon-sun {
+  display: none;
+}
+
+[data-theme='light'] .theme-toggle-btn .icon-moon {
+  display: block;
+}
+
+/* CodeBlock action buttons with inline SVG feedback */
+.code-action-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.code-action-btn .code-icon-check {
+  display: none;
+}
+
+.code-action-btn[data-state='copied'] {
+  color: var(--status-safe);
+  border-color: var(--sage-safe);
+}
+
+.code-action-btn[data-state='copied'] .code-icon-copy {
+  display: none;
+}
+
+.code-action-btn[data-state='copied'] .code-icon-check {
+  display: block;
+}
+
+.code-action-btn[data-state='failed'] {
+  color: var(--status-halt);
+  border-color: var(--oxide-halt);
+}
+
+.code-action-btn[aria-pressed='true'] {
+  color: var(--ink-well);
+  border-color: var(--accent);
+}
+
+@media (max-width: 520px) {
+  .header-actions {
+    gap: 6px;
+  }
+
+  .control-btn--search {
+    width: 36px;
+    padding: 0;
+    justify-content: center;
+  }
+}
+
+@media (pointer: coarse) {
+  .icon-btn,
+  .control-btn--search {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

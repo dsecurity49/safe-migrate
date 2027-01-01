@@ -1,1 +1,1 @@
-ALTER TABLE test_table ADD COLUMN c INT DEFAULT clock_timestamp();
+ALTER TABLE test_table ADD COLUMN c TIMESTAMPTZ DEFAULT clock_timestamp();

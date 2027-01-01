@@ -1,0 +1,136 @@
+name: Deploy GitHub Pages
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'site/**'
+      - 'crates/safe-migrate-wasm/**'
+      - 'src/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'live_tests/**'
+      - 'docs/**'
+      - 'action.yml'
+      - '.github/workflows/pages.yml'
+  # Automated releases in release.yml dispatch this workflow via workflow_dispatch
+  # (GitHub suppresses release: published events emitted by GITHUB_TOKEN).
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable 2026-09-03
+        with:
+          targets: wasm32-unknown-unknown
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: |
+            .
+            crates/safe-migrate-wasm
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Extract pinned wasm-bindgen version
+        id: bindgen
+        run: |
+          VER=$(awk '/^name = "wasm-bindgen"$/{f=1; next} f && /^version = /{gsub(/"/, "", $3); print $3; exit}' crates/safe-migrate-wasm/Cargo.lock)
+          if [ -z "$VER" ]; then
+            echo "Failed to resolve wasm-bindgen version from Cargo.lock" >&2
+            exit 1
+          fi
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+
+      - name: Install wasm-bindgen-cli and wasm-opt
+        # Action is commit-SHA pinned, which fixes wasm-opt's manifest version and checksum.
+        uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037 # v2.91.10
+        with:
+          tool: wasm-bindgen-cli@${{ steps.bindgen.outputs.version }},wasm-opt
+
+      - name: Build and optimize safe-migrate-wasm
+        run: |
+          cargo build \
+            --manifest-path crates/safe-migrate-wasm/Cargo.toml \
+            --target wasm32-unknown-unknown \
+            --release \
+            --locked \
+            --lib
+
+          WASM_IN="crates/safe-migrate-wasm/target/wasm32-unknown-unknown/release/safe_migrate_wasm.wasm"
+          STAGE_DIR="site/public/wasm/_stage"
+          rm -rf site/public/wasm
+          mkdir -p "$STAGE_DIR"
+
+          wasm-bindgen \
+            --target web \
+            --out-dir "$STAGE_DIR" \
+            "$WASM_IN"
+
+          wasm-opt -Oz \
+            --enable-bulk-memory \
+            --enable-nontrapping-float-to-int \
+            --enable-reference-types \
+            --enable-multivalue \
+            --enable-mutable-globals \
+            --enable-sign-ext \
+            -o "$STAGE_DIR/safe_migrate_wasm_bg.wasm" \
+            "$STAGE_DIR/safe_migrate_wasm_bg.wasm"
+
+          HASH=$(cat "$STAGE_DIR/safe_migrate_wasm_bg.wasm" "$STAGE_DIR/safe_migrate_wasm.js" | sha256sum | cut -c1-12)
+          mv "$STAGE_DIR" "site/public/wasm/$HASH"
+
+          printf '{"js":"%s/safe_migrate_wasm.js","wasm":"%s/safe_migrate_wasm_bg.wasm"}\n' \
+            "$HASH" "$HASH" > site/public/wasm/manifest.json
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: site/package-lock.json
+
+      - name: Install site dependencies and run checks
+        working-directory: site
+        run: |
+          npm ci
+          npm run test:paths
+          npm run test:share
+
+      - name: Build Astro site and Pagefind index
+        working-directory: site
+        run: npm run build
+
+      - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
+
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: site/dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

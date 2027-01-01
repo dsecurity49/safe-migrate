@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://dsecurity49.github.io/safe-migrate/sitemap.xml

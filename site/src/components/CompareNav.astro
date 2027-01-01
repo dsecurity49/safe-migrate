@@ -1,0 +1,24 @@
+---
+import { withBase } from '../lib/paths';
+
+const normalize = (p: string) => (p.endsWith('/') ? p : `${p}/`);
+const currentPath = normalize(Astro.url.pathname);
+
+const links = [
+  { label: 'Overview', href: withBase('/compare/') },
+  { label: 'vs Squawk', href: withBase('/vs/squawk/') },
+  { label: 'vs Eugene', href: withBase('/vs/eugene/') },
+  { label: 'vs pgfence', href: withBase('/vs/pgfence/') },
+  { label: 'vs MigrationPilot', href: withBase('/vs/migrationpilot/') },
+  { label: 'vs Atlas', href: withBase('/vs/atlas/') },
+  { label: 'Benchmarks', href: withBase('/benchmarks/') },
+];
+---
+
+<nav class="docs-subnav" aria-label="Comparison pages">
+  {links.map((item) => (
+    <a href={item.href} aria-current={currentPath === normalize(item.href) ? 'page' : undefined}>
+      {item.label}
+    </a>
+  ))}
+</nav>

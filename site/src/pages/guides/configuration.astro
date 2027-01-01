@@ -1,0 +1,198 @@
+---
+import CodeBlock from '../../components/CodeBlock.astro';
+import GuidesNav from '../../components/GuidesNav.astro';
+import BaseLayout from '../../layouts/BaseLayout.astro';
+import { withBase } from '../../lib/paths';
+import '../../styles/docs.css';
+
+const fullToml = `tier1_threshold_rows = 100000
+tier2_threshold_rows = 10000
+stale_stats_days = 7
+default_rows = 10000
+toast_width_threshold_bytes = 2048
+
+auto_sync = false
+cache_encryption = false
+allow_inline_suppressions = false
+strict_lock_timeout = false
+
+# Optional overrides
+# framework = "prisma"
+# assume_in_transaction = true
+# assume_pg_version = 160000
+# schemas = ["public", "billing"]
+
+[rules.blocking-constraint]
+tier1_threshold_rows = 50000
+
+[rules.require-primary-key]
+disabled = false  # enable an opt-in rule`;
+---
+
+<BaseLayout
+  title="Configuration & Exit Codes | safe-migrate"
+  description="Configure thresholds, framework presets, and rule overrides in safe-migrate.toml, plus the CLI exit code contract."
+  headerVariant="docs"
+  canonicalPath="/guides/configuration/"
+  markdownTwinPath="/guides/configuration.md"
+>
+  <article class="container docs-page">
+    <GuidesNav />
+
+    <h1>Configuration &amp; Exit Codes</h1>
+    <p class="docs-lead">
+      You do not need a config file to start. When you want to tune row thresholds, enable opt-in
+      rules, or pick a framework preset, drop a <code>safe-migrate.toml</code> in your repo root.
+    </p>
+
+    <CodeBlock code={fullToml} lang="toml" label="safe-migrate.toml" />
+
+    <p>
+      Inline ignore comments are turned off by default (<code>allow_inline_suppressions = false</code>),
+      so rule exemptions stay visible in <code>safe-migrate.toml</code> during code review.
+    </p>
+
+    <h2>Exit codes</h2>
+    <p>
+      The CLI uses three exit codes so CI scripts and editor hooks can tell the difference between
+      a blocked migration and a broken setup:
+    </p>
+    <ul>
+      <li>
+        <code>0</code> (<span class="badge badge-safe">SAFE</span>,{' '}
+        <span class="badge badge-warn">CAUTIOUS</span>, or{' '}
+        <span class="badge badge-warn">SAFE WITH RISK</span>): no blocking Tier 1 issues found, or
+        blocking findings downgraded by <code>advisory: 'true'</code> in GitHub Actions.
+      </li>
+      <li>
+        <code>1</code>: operational error (bad TOML, unreadable or corrupt cache, wrong decryption
+        key, or failed sync). If the cache file is missing, <code>safe-migrate</code> falls back to
+        no-cache analysis with reduced confidence instead of exiting <code>1</code>. The one
+        exception is <code>cache_encryption = true</code> with a missing or malformed{' '}
+        <code>SAFE_MIGRATE_CACHE_KEY</code>, which exits <code>1</code>.
+      </li>
+      <li>
+        <code>2</code> (<span class="badge badge-halt">HALT</span>): at least one blocking Tier 1
+        issue detected.
+      </li>
+    </ul>
+
+    <details class="ref-details">
+      <summary>Full <code>safe-migrate.toml</code> key reference</summary>
+      <div class="data-table-wrap">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Key</th>
+              <th>Default</th>
+              <th>What it controls</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td class="mono">tier1_threshold_rows</td>
+              <td class="mono">100000</td>
+              <td>Row count where size-aware rules escalate to Tier 1 (<code>HALT</code>).</td>
+            </tr>
+            <tr>
+              <td class="mono">tier2_threshold_rows</td>
+              <td class="mono">10000</td>
+              <td>Row count where size-aware rules emit Tier 2 (<code>WARN</code>).</td>
+            </tr>
+            <tr>
+              <td class="mono">stale_stats_days</td>
+              <td class="mono">7</td>
+              <td>Baseline age limit before confidence is marked <code>Tainted</code>.</td>
+            </tr>
+            <tr>
+              <td class="mono">toast_width_threshold_bytes</td>
+              <td class="mono">2048</td>
+              <td>Per-column <code>avg_width</code> threshold in bytes used to flag wide-column TOAST overhead during table-rewrite checks.</td>
+            </tr>
+            <tr>
+              <td class="mono">default_rows</td>
+              <td class="mono">10000</td>
+              <td>Assumed row count when no cache is present or a table has no stats.</td>
+            </tr>
+            <tr>
+              <td class="mono">auto_sync</td>
+              <td class="mono">false</td>
+              <td>Automatically refresh the local cache before linting when stale or missing.</td>
+            </tr>
+            <tr>
+              <td class="mono">cache_encryption</td>
+              <td class="mono">false</td>
+              <td>Require <code>XChaCha20-Poly1305</code> encryption via <code>SAFE_MIGRATE_CACHE_KEY</code>.</td>
+            </tr>
+            <tr>
+              <td class="mono">allow_inline_suppressions</td>
+              <td class="mono">false</td>
+              <td>When <code>false</code>, inline ignore comments fail with <code>inline-suppression-disabled</code>.</td>
+            </tr>
+            <tr>
+              <td class="mono">framework</td>
+              <td class="mono">unset</td>
+              <td>Framework preset (<code>prisma</code>, <code>drizzle</code>, <code>flyway</code>, <code>alembic</code>, etc.) that sets default transaction-wrapping assumptions.</td>
+            </tr>
+            <tr>
+              <td class="mono">assume_in_transaction</td>
+              <td class="mono">unset</td>
+              <td>Override whether files without explicit <code>BEGIN</code> are assumed to run inside a transaction.</td>
+            </tr>
+            <tr>
+              <td class="mono">strict_lock_timeout</td>
+              <td class="mono">false</td>
+              <td>Escalate <code>require-lock-timeout</code> to Tier 1 (<code>HALT</code>) whenever a migration acquires an <code>ACCESS EXCLUSIVE</code> lock.</td>
+            </tr>
+            <tr>
+              <td class="mono">assume_pg_version</td>
+              <td class="mono">unset</td>
+              <td>PostgreSQL 14 to 19 server version number (e.g. <code>160000</code>) used when no cache is present or to cap the version floor.</td>
+            </tr>
+            <tr>
+              <td class="mono">target_database</td>
+              <td class="mono">unset</td>
+              <td>Target database name checked by <code>REINDEX DATABASE</code> / <code>REINDEX SYSTEM</code> rules offline.</td>
+            </tr>
+            <tr>
+              <td class="mono">disabled_rules</td>
+              <td class="mono">[]</td>
+              <td>List of rule IDs to disable globally across all migrations.</td>
+            </tr>
+            <tr>
+              <td class="mono">schemas</td>
+              <td class="mono">unset</td>
+              <td>Limit <code>sync</code> and schema inspection to an explicit list of PostgreSQL schemas.</td>
+            </tr>
+            <tr>
+              <td class="mono">[rules.&lt;id&gt;]</td>
+              <td class="mono">per-rule</td>
+              <td>Enable opt-in rules, turn off default rules, or override row thresholds. See <a href={withBase('/rules/')}>all 81 rules</a>.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </details>
+    <GuidesNav variant="pager" />
+  </article>
+</BaseLayout>
+
+<style>
+  .ref-details {
+    margin-top: 20px;
+    padding: 12px 14px;
+    background: var(--surface-1);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-md);
+  }
+
+  .ref-details summary {
+    cursor: pointer;
+    font-weight: 500;
+    color: var(--text-primary);
+  }
+
+  .ref-details .data-table-wrap {
+    margin-top: 12px;
+  }
+</style>

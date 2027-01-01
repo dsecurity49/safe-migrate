@@ -1,0 +1,253 @@
+---
+import BaseLayout from '../../layouts/BaseLayout.astro';
+import CompareNav from '../../components/CompareNav.astro';
+import { loadBenchmarkResults } from '../../lib/action-meta';
+import { withBase } from '../../lib/paths';
+import '../../styles/docs.css';
+
+const results = loadBenchmarkResults();
+const latestRun = results?.by_pg_version.at(-1);
+---
+
+<BaseLayout
+  title="Compare safe-migrate vs Squawk, Eugene, pgfence, MigrationPilot & Atlas"
+  description="Side-by-side capability comparison and 300-case PostgreSQL 15-19 benchmark summary for safe-migrate, Squawk, Eugene, pgfence, MigrationPilot, and Atlas."
+  headerVariant="docs"
+  canonicalPath="/compare/"
+  markdownTwinPath="/compare.md"
+>
+  <article class="container docs-page">
+    <CompareNav />
+    <h1>How safe-migrate compares</h1>
+    <p class="docs-lead">
+      Every PostgreSQL migration linter makes a different trade-off between speed, accuracy, and
+      whether CI needs a live database. Below are both the live 300-case benchmark numbers and the
+      capability trade-offs so you can see where <code>safe-migrate</code> fits and where another
+      tool wins.
+    </p>
+
+    {results && latestRun && (
+      <section class="compare-bench">
+        <h2>
+          {results.corpus_total_cases}-case benchmark summary (PostgreSQL {latestRun.pg_version})
+        </h2>
+        <p>
+          All tools scored symmetrically against the same live schema (~700k rows, partitioned
+          tables, views, triggers, RLS, logical replication) under default CI blocking gates
+          (<strong>Block</strong>) and warnings-included (<strong>Any</strong>).
+        </p>
+        <div class="data-table-wrap" tabindex="0" role="region" aria-label="Benchmark summary table">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th scope="col">Tool</th>
+                <th scope="col">Class</th>
+                <th scope="col" class="num" title="Cases where the tool errored or failed to parse/execute">Err</th>
+                <th scope="col" class="num" title="Precision under the default blocking CI gate: TP / (TP + FP)">Block P</th>
+                <th scope="col" class="num" title="Recall under the default blocking CI gate: TP / (TP + FN)">Block R</th>
+                <th scope="col" class="num" title="Harmonic mean of Block Precision and Block Recall">Block F1</th>
+                <th scope="col" class="num" title="F1 score when warnings and advisories also count as findings">Any F1</th>
+                <th scope="col" class="num" title="Total wall-clock runtime across the corpus">Wall</th>
+              </tr>
+            </thead>
+            <tbody>
+              {latestRun.tools.map((row) => (
+                <tr class={row.tool === 'safe-migrate (cached)' ? 'row-highlight' : undefined}>
+                  <td>
+                    <strong>{row.tool}</strong>{' '}
+                    <span class="mono compare-ver">{row.version}</span>
+                  </td>
+                  <td class="mono compare-class">{row.guarantee_class}</td>
+                  <td class="mono num">{row.errors}</td>
+                  <td class="mono num">{row.precision_pct.toFixed(1)}%</td>
+                  <td class="mono num">{row.recall_pct.toFixed(1)}%</td>
+                  <td class="mono num"><strong>{row.f1_pct.toFixed(1)}%</strong></td>
+                  <td class="mono num">{row.any_finding.f1_pct.toFixed(1)}%</td>
+                  <td class="mono num">{row.wall_seconds.toFixed(1)}s</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <p class="compare-bench-link">
+          <strong>P (Precision)</strong> = share of flagged cases that were actually unsafe (fewer
+          false positives); <strong>R (Recall)</strong> = share of evaluated unsafe cases caught
+          (fewer missed hazards); <strong>F1</strong> = harmonic mean of P and R;{' '}
+          <strong>Err</strong> = parse or execution errors. See PostgreSQL 15.20, 18.7, and 19.0
+          tables, scoring rules, and reproduction scripts on the{' '}
+          <a href={withBase('/benchmarks/')}>full Benchmarks page</a>.
+        </p>
+      </section>
+    )}
+
+    <h2>Tool-by-tool breakdowns</h2>
+    <p>
+      Each page includes head-to-head PG 15, 18, and 19 benchmark scores alongside feature
+      trade-offs (checked against releases as of December 2026):
+    </p>
+    <div class="compare-links" role="group" aria-label="Tool-by-tool comparisons">
+      <a href={withBase('/vs/squawk/')}><span>safe-migrate vs Squawk</span><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14" /><path d="m12 5 7 7-7 7" /></svg></a>
+      <a href={withBase('/vs/eugene/')}><span>safe-migrate vs Eugene</span><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14" /><path d="m12 5 7 7-7 7" /></svg></a>
+      <a href={withBase('/vs/pgfence/')}><span>safe-migrate vs pgfence</span><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14" /><path d="m12 5 7 7-7 7" /></svg></a>
+      <a href={withBase('/vs/migrationpilot/')}><span>safe-migrate vs MigrationPilot</span><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14" /><path d="m12 5 7 7-7 7" /></svg></a>
+      <a href={withBase('/vs/atlas/')}><span>safe-migrate vs Atlas</span><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14" /><path d="m12 5 7 7-7 7" /></svg></a>
+    </div>
+
+    <h2>Capability matrix</h2>
+    <div class="data-table-wrap" tabindex="0" role="region" aria-label="Capability comparison matrix">
+      <table class="data-table">
+        <thead>
+          <tr>
+            <th scope="col">Capability</th>
+            <th scope="col">safe-migrate</th>
+            <th scope="col">Squawk</th>
+            <th scope="col">Eugene</th>
+            <th scope="col">pgfence</th>
+            <th scope="col">MigrationPilot</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Runtime</td>
+            <td>Single Rust binary</td>
+            <td>Rust binary + npm</td>
+            <td>Single Rust binary</td>
+            <td>Node / TypeScript</td>
+            <td>Node + PGlite (PG 18)</td>
+          </tr>
+          <tr>
+            <td>Real schema without prod DB in PRs</td>
+            <td>Yes (encrypted cache)</td>
+            <td>No (AST only)</td>
+            <td>Optional live PG trace</td>
+            <td>Optional live PG trace</td>
+            <td>Optional live PG / PGlite</td>
+          </tr>
+          <tr>
+            <td>Transactional simulation</td>
+            <td>PG 14-19, savepoints, <code>pg_depend</code></td>
+            <td>Single-file AST</td>
+            <td>AST + live <code>pg_locks</code> trace</td>
+            <td>AST + live trace</td>
+            <td>AST + PGlite execution</td>
+          </tr>
+          <tr>
+            <td>Auto-fix patches</td>
+            <td>No (text recipes only)</td>
+            <td>Yes (quick fixes)</td>
+            <td>No</td>
+            <td>Yes (<code>--fix</code>)</td>
+            <td>Yes (20 rules)</td>
+          </tr>
+          <tr>
+            <td>IDE LSP / MCP / SARIF</td>
+            <td>CLI, TUI, JSON v3, Markdown</td>
+            <td>LSP / VS Code</td>
+            <td>CLI, JSON, Markdown</td>
+            <td>LSP, VS Code, SARIF</td>
+            <td>7-tool MCP, SARIF</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="two-col">
+      <section class="panel-card">
+        <h3>Where safe-migrate fits best</h3>
+        <ul>
+          <li>
+            You want row-count-aware checks in PRs without putting production database credentials
+            in PR jobs. A scheduled sync job writes an encrypted snapshot, and PR jobs lint offline.
+          </li>
+          <li>
+            You need cross-object awareness across PostgreSQL 14 to 19 (views, triggers, foreign
+            keys, RLS policies, logical replication, partitioned tables, and savepoints) from one
+            static binary.
+          </li>
+          <li>
+            Inline ignore comments are off by default, so anyone skipping a blocking rule has to
+            add it to <code>safe-migrate.toml</code> where reviewers can see it in the diff.
+          </li>
+        </ul>
+      </section>
+
+      <section class="panel-card">
+        <h3>Where other tools are stronger today</h3>
+        <ul>
+          <li>
+            If you want automated SQL rewrites, Squawk, pgfence (<code>--fix</code>), and
+            MigrationPilot all ship auto-fixes. <code>safe-migrate</code> prints recipes but does
+            not edit your SQL.
+          </li>
+          <li>
+            If you run heavy dynamic <code>DO $$</code> or PL/pgSQL migrations and want to execute
+            them against a real engine, MigrationPilot (PGlite), Eugene trace, or pgfence trace will
+            catch runtime behavior that static analysis marks as <code>Tainted</code>.
+          </li>
+          <li>
+            If IDE diagnostics, MCP servers, or GitHub Code Scanning SARIF uploads are top
+            priorities, Squawk, pgfence, and MigrationPilot already ship those integrations.
+          </li>
+        </ul>
+      </section>
+    </div>
+  </article>
+</BaseLayout>
+
+<style>
+  .compare-bench {
+    margin: 8px 0 28px;
+  }
+
+  .compare-ver,
+  .compare-class {
+    color: var(--text-muted);
+    font-size: 0.78rem;
+  }
+
+  .compare-bench-link {
+    font-size: 0.9rem;
+    color: var(--text-muted);
+    margin-top: 8px;
+  }
+
+  .compare-links {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 240px), 1fr));
+    gap: 10px;
+    margin: 14px 0 28px;
+  }
+
+  .compare-links a {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 11px 14px;
+    border-radius: var(--radius-md);
+    background: var(--surface-1);
+    border: 1px solid var(--border-subtle);
+    color: var(--text-primary);
+    text-decoration: none;
+    font-size: 0.9rem;
+    font-weight: 500;
+    transition: border-color 120ms ease, background-color 120ms ease;
+  }
+
+  .compare-links a svg {
+    color: var(--text-muted);
+    flex-shrink: 0;
+    transition: transform 120ms ease, color 120ms ease;
+  }
+
+  .compare-links a:hover {
+    border-color: var(--accent);
+    background: var(--surface-2);
+    text-decoration: none;
+  }
+
+  .compare-links a:hover svg {
+    color: var(--accent);
+    transform: translateX(2px);
+  }
+</style>

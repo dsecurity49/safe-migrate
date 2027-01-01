@@ -1,0 +1,374 @@
+---
+import BaseLayout from '../../layouts/BaseLayout.astro';
+import CodeBlock from '../../components/CodeBlock.astro';
+import CompareNav from '../../components/CompareNav.astro';
+import { loadBenchmarkResults } from '../../lib/action-meta';
+import { REPO_URL, withBase } from '../../lib/paths';
+import '../../styles/docs.css';
+
+const results = loadBenchmarkResults();
+const corpusUrl = `${REPO_URL}/tree/main/site/benchmarks`;
+const reproduceCmd = `site/benchmarks/scripts/install-postgres.sh
+site/benchmarks/scripts/install-tools.sh
+site/benchmarks/scripts/pg-cluster.sh start all
+python3 site/benchmarks/scripts/run-benchmarks.py 15 18 19
+site/benchmarks/scripts/pg-cluster.sh stop all`;
+---
+
+<BaseLayout
+  title="Open Detection Benchmarks | safe-migrate"
+  description="Reproducible 300-case PostgreSQL 15, 18, and 19 migration safety detection benchmark corpus comparing safe-migrate, Squawk, Eugene, pgfence, and MigrationPilot under symmetric Blocking-only and Any-finding gates."
+  headerVariant="docs"
+  canonicalPath="/benchmarks/"
+  markdownTwinPath="/benchmarks.md"
+>
+  <article class="container docs-page">
+    <CompareNav />
+    <h1>Open Detection Benchmarks</h1>
+    <p class="docs-lead">
+      Every detection number on this page is machine-generated from the open 300-case SQL benchmark
+      corpus in <code>site/benchmarks/</code> and executed against live{' '}
+      <strong>PostgreSQL 15, 18, and 19</strong> clusters. Each tool is scored symmetrically under
+      two gates from the exact same run: <strong>Blocking-only</strong> (default CI fail gate) and{' '}
+      <strong>Any-finding</strong> (warnings, advisories, and errors combined).
+    </p>
+
+    {results && (
+      <>
+        <div class="bench-meta-row">
+          <p class="mono bench-meta">
+            Generated {results.generated_at} · {results.corpus_total_cases} unique SQL cases · PG{' '}
+            {results.by_pg_version.map((r) => r.pg_version).join(' / ')}
+          </p>
+          <nav class="bench-jump" aria-label="Jump to PostgreSQL version">
+            {results.by_pg_version.map((run) => (
+              <a class="bench-jump-pill mono" href={`#pg-${run.pg_major}`}>
+                PG {run.pg_major}
+              </a>
+            ))}
+          </nav>
+        </div>
+        <p class="bench-legend">
+          <strong>P (Precision)</strong> = share of flagged cases that were actually unsafe (fewer
+          false positives); <strong>R (Recall)</strong> = share of evaluated unsafe cases caught
+          (fewer missed hazards); <strong>F1</strong> = harmonic mean of P and R;{' '}
+          <strong>Err</strong> = parse or execution errors; <strong>Wall</strong> = total runtime.
+        </p>
+        <details class="bench-explainer">
+          <summary>
+            <svg class="bench-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="9 18 15 12 9 6" />
+            </svg>
+            <span>How to read these scores (P, R, F1, Err, Block vs Any)</span>
+          </summary>
+          <div class="bench-explainer-body">
+            <p>
+              Every SQL file in the 300-case corpus is labeled ahead of time as either{' '}
+              <strong>unsafe</strong> (204 cases, e.g. locking a large table or dropping a column a
+              view depends on) or <strong>safe</strong> (96 cases, e.g. a{' '}
+              <code>CONCURRENTLY</code> index or a 50-row table). Each run sorts files into four
+              buckets: <strong>TP</strong> (unsafe and flagged), <strong>FP</strong> (safe but
+              flagged anyway), <strong>FN</strong> (unsafe and missed), and <strong>TN</strong>{' '}
+              (safe and passed).
+            </p>
+            <ul>
+              <li>
+                <strong>P (Precision) = TP / (TP + FP):</strong> When a tool flags a PR, how often
+                is it actually right? High precision means fewer false alarms.
+              </li>
+              <li>
+                <strong>R (Recall) = TP / (TP + FN):</strong> Out of all real hazards the tool could
+                evaluate, how many did it catch? High recall means fewer missed outages.
+              </li>
+              <li>
+                <strong>F1 = 2 × (P × R) / (P + R):</strong> Harmonic mean of Precision and Recall.
+                Unlike a plain average, you cannot game F1 by flagging nothing (100% P, 10% R gives
+                18.2% F1) or flagging everything.
+              </li>
+              <li>
+                <strong>Err:</strong> Files where the tool crashed or failed to parse/execute the
+                SQL. Errored files are excluded from evaluated <code>R</code>, which is why{' '}
+                <code>Err</code> is shown right beside it.
+              </li>
+              <li>
+                <strong>Block vs Any:</strong> <code>Block</code> counts only findings that fail CI
+                under the tool&apos;s default gate; <code>Any</code> counts non-blocking warnings
+                and advisories too.
+              </li>
+            </ul>
+          </div>
+        </details>
+
+        {results.by_pg_version.map((run) => (
+          <section id={`pg-${run.pg_major}`} class="bench-section">
+            <h2>
+              PostgreSQL {run.pg_major}{' '}
+              <span class="mono bench-submeta">
+                ({run.pg_version} · {run.total_cases} cases: {run.unsafe_cases} unsafe, {run.safe_cases} safe · safe-migrate sync {run.sync_ms.toFixed(1)}ms)
+              </span>
+            </h2>
+            <div class="data-table-wrap" tabindex="0" role="region" aria-label={`PostgreSQL ${run.pg_major} benchmark results`}>
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th scope="col">Tool</th>
+                    <th scope="col">Class</th>
+                    <th scope="col" class="num" title="Cases where the tool errored or failed to parse/execute">Err</th>
+                    <th scope="col" class="num" title="Precision under the default blocking CI gate: TP / (TP + FP)">Block P</th>
+                    <th scope="col" class="num" title="Recall under the default blocking CI gate: TP / (TP + FN)">Block R</th>
+                    <th scope="col" class="num" title="Harmonic mean of Block Precision and Block Recall">Block F1</th>
+                    <th scope="col" class="num" title="Precision when warnings and advisories also count as findings">Any P</th>
+                    <th scope="col" class="num" title="Recall when warnings and advisories also count as findings">Any R</th>
+                    <th scope="col" class="num" title="Harmonic mean of Any Precision and Any Recall">Any F1</th>
+                    <th scope="col" class="num" title="Total wall-clock runtime across the corpus">Wall</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {run.tools.map((row) => (
+                    <tr class={row.tool === 'safe-migrate (cached)' ? 'row-highlight' : undefined}>
+                      <td>
+                        <strong>{row.tool}</strong>{' '}
+                        <span class="mono bench-tool-ver">
+                          {row.version}
+                        </span>
+                      </td>
+                      <td class="mono bench-class">{row.guarantee_class}</td>
+                      <td class="mono num">{row.errors}</td>
+                      <td class="mono num">{row.precision_pct.toFixed(1)}%</td>
+                      <td class="mono num">{row.recall_pct.toFixed(1)}%</td>
+                      <td class="mono num"><strong>{row.f1_pct.toFixed(1)}%</strong></td>
+                      <td class="mono num">{row.any_finding.precision_pct.toFixed(1)}%</td>
+                      <td class="mono num">{row.any_finding.recall_pct.toFixed(1)}%</td>
+                      <td class="mono num"><strong>{row.any_finding.f1_pct.toFixed(1)}%</strong></td>
+                      <td class="mono num">{row.wall_seconds.toFixed(1)}s</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        ))}
+
+        <h2>Methodology &amp; Honest Caveats</h2>
+        <ul>
+          <li>
+            <strong>Same schema, three real servers:</strong> All tools are evaluated against the
+            same <code>seed/schema.sql</code> (~700k rows across 11 tables, partitioned{' '}
+            <code>events</code>, views, materialized views, triggers, RLS, and logical replication
+            publications) running on PostgreSQL 15.20, 18.7, and 19.0. All 300 SQL files are
+            verified unique by <code>generate-corpus.py</code> (204 unsafe, 96 safe).
+          </li>
+          <li>
+            <strong>Symmetric dual-gate scoring:</strong> Every tool is scored twice on the same
+            JSON output:
+            <ul>
+              <li>
+                <strong>Blocking-only (default CI gate):</strong> <code>safe-migrate</code>{' '}
+                <code>verdict == HALT</code> (Tier 1 only); <code>pgfence</code>{' '}
+                <code>HIGH</code>/<code>CRITICAL</code> risk or policy error (matching{' '}
+                <code>--ci --max-risk high</code>); <code>MigrationPilot</code>{' '}
+                <code>criticalCount &gt; 0</code> (default <code>--fail-on critical</code>);{' '}
+                <code>Squawk</code> any default diagnostic; <code>Eugene</code>{' '}
+                <code>passed_all_checks == false</code>.
+              </li>
+              <li>
+                <strong>Any-finding (warnings + errors):</strong> <code>safe-migrate</code>{' '}
+                <code>summary.total &gt; 0</code> (Tier 1, Tier 2, or Tier 3);{' '}
+                <code>pgfence</code> any lock check or policy warning/error;{' '}
+                <code>MigrationPilot</code> <code>totalViolations &gt; 0</code> (matching{' '}
+                <code>--fail-on warning</code>); <code>Squawk</code> and <code>Eugene</code>{' '}
+                unchanged.
+              </li>
+            </ul>
+          </li>
+          <li>
+            <strong>Timing and DB connection caveats:</strong> <code>safe-migrate (cached)</code>{' '}
+            wall time measures offline linting against the synced cache and excludes the one-time{' '}
+            <code>safe-migrate sync</code> step (reported per PG version in the headings above,
+            ~96–115ms). <code>pgfence</code> and <code>MigrationPilot</code> reconnect per file via{' '}
+            <code>--db-url</code> / <code>--database-url</code> (MigrationPilot&apos;s{' '}
+            <code>--offline</code> flag disables <code>--database-url</code>, so it runs in DB-aware
+            mode without <code>--offline</code>). <code>Eugene (trace)</code> executes against an
+            isolated database clone reset after any transaction-terminating statement.
+          </li>
+          <li>
+            <strong>Parse and execution errors (<code>Err</code>):</strong> Counted separately from
+            FP/FN in <code>Recall</code> (<code>TP / (TP + FN)</code>); corpus-wide recall including
+            errors (<code>TP / unsafe_cases</code>) is also stored in <code>results.json</code>.{' '}
+            <code>Eugene (trace)</code> executes inside a transaction, so non-transactional
+            statements (<code>CONCURRENTLY</code>, <code>VACUUM</code>, <code>DROP DATABASE</code>)
+            register as 61–62 execution errors, and <code>Eugene (lint)</code> records 1 error on PG
+            19. <code>MigrationPilot</code> records 4 parser errors
+            on PG 18 and 6 on PG 19 for newer syntax (<code>NOT NULL NOT VALID</code>,{' '}
+            <code>VIRTUAL</code> generated columns, <code>FOR ALL SEQUENCES</code>).
+          </li>
+          <li>
+            <strong>Why <code>safe-migrate (static)</code> has 35–36% Blocking Recall but 97% Any-finding Recall:</strong>{' '}
+            Without a schema cache, <code>safe-migrate --no-cache</code> intentionally downgrades
+            size-dependent rules to Tier 2 (<code>CAUTIOUS</code>) warnings instead of hard{' '}
+            <code>HALT</code> blocks.
+          </li>
+          <li>
+            <strong>False-positive trade-offs:</strong> Under Any-finding,{' '}
+            <code>safe-migrate (cached)</code> flags <code>ADD COLUMN</code> on published tables
+            (<code>orders</code>, <code>payments</code> in <code>app_pub</code>) and missing
+            timeouts on non-table DDL; <code>pgfence</code> emits policy warnings such as{' '}
+            <code>missing-application-name</code> and <code>missing-idle-timeout</code>;{' '}
+            <code>Squawk</code>&apos;s default <code>prefer-robust-stmts</code> warns on safe{' '}
+            <code>CREATE INDEX CONCURRENTLY</code> controls that omit <code>IF NOT EXISTS</code>{' '}
+            (omitted intentionally because both <code>safe-migrate</code> and <code>pgfence</code>{' '}
+            flag <code>CONCURRENTLY IF NOT EXISTS</code> as unsafe for masking <code>INVALID</code>{' '}
+            indexes).
+          </li>
+        </ul>
+      </>
+    )}
+
+    <h2>Reproduce Anywhere</h2>
+    <p>
+      Run the full PostgreSQL 15, 18, and 19 benchmark suite from the repository root:
+    </p>
+    <CodeBlock code={reproduceCmd} lang="bash" label="Run benchmarks locally" />
+    <p>
+      Every file used to generate the tables above is committed in the repository:
+    </p>
+    <ul>
+      <li>
+        <a href={`${corpusUrl}/seed/schema.sql`} target="_blank" rel="noopener noreferrer">
+          <code>site/benchmarks/seed/schema.sql</code>
+        </a>{' '}
+        (shared PostgreSQL 15/18/19 schema and deterministic seed data)
+      </li>
+      <li>
+        <a href={`${corpusUrl}/cases`} target="_blank" rel="noopener noreferrer">
+          <code>site/benchmarks/cases/</code>
+        </a>{' '}
+        (300 standalone SQL migration files + <code>manifest.json</code>)
+      </li>
+      <li>
+        <a href={`${corpusUrl}/scripts`} target="_blank" rel="noopener noreferrer">
+          <code>site/benchmarks/scripts/</code>
+        </a>{' '}
+        (<code>install-postgres.sh</code>, <code>install-tools.sh</code>, <code>pg-cluster.sh</code>,{' '}
+        <code>generate-corpus.py</code>, and <code>run-benchmarks.py</code>)
+      </li>
+      <li>
+        <a href={`${corpusUrl}/results.json`} target="_blank" rel="noopener noreferrer">
+          <code>site/benchmarks/results.json</code>
+        </a>{' '}
+        (full raw JSON output including per-category breakdowns and corpus-wide recall)
+      </li>
+    </ul>
+
+    <nav class="vs-next" aria-label="Related pages">
+      See also the qualitative <a href={withBase('/compare/')}>tool comparison</a> or browse all{' '}
+      <a href={withBase('/rules/')}>81 rules</a>.
+    </nav>
+  </article>
+</BaseLayout>
+
+<style>
+  .bench-legend {
+    font-size: 0.88rem;
+    color: var(--text-muted);
+    margin: -6px 0 12px;
+  }
+
+  .bench-explainer {
+    margin: 0 0 24px;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-md);
+    background: var(--surface-raised);
+    padding: 10px 14px;
+  }
+
+  .bench-meta-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px 16px;
+    margin: 0 0 14px;
+  }
+
+  .bench-meta-row .bench-meta {
+    margin: 0;
+  }
+
+  .bench-jump {
+    display: inline-flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .bench-jump-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 3px 10px;
+    border-radius: 999px;
+    font-size: 0.78rem;
+    font-weight: 600;
+    background: var(--surface-2);
+    border: 1px solid var(--border-control);
+    color: var(--text-secondary);
+    text-decoration: none;
+    transition: border-color 120ms ease, color 120ms ease, background-color 120ms ease;
+  }
+
+  .bench-jump-pill:hover {
+    border-color: var(--accent);
+    color: var(--text-primary);
+    background: var(--surface-hover);
+    text-decoration: none;
+  }
+
+  .bench-explainer summary {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    list-style: none;
+    cursor: pointer;
+    font-size: 0.88rem;
+    font-weight: 500;
+    color: var(--text-primary);
+    transition: color 120ms ease;
+  }
+
+  .bench-explainer summary::-webkit-details-marker {
+    display: none;
+  }
+
+  .bench-explainer summary:hover {
+    color: var(--accent);
+  }
+
+  .bench-chevron {
+    flex-shrink: 0;
+    color: var(--text-muted);
+    transition: transform 140ms ease, color 140ms ease;
+  }
+
+  .bench-explainer[open] .bench-chevron {
+    transform: rotate(90deg);
+    color: var(--accent);
+  }
+
+  .bench-explainer-body {
+    margin-top: 10px;
+    font-size: 0.88rem;
+    color: var(--text-secondary);
+  }
+
+  .bench-explainer-body p {
+    margin: 0 0 8px;
+  }
+
+  .bench-explainer-body ul {
+    margin: 0;
+    padding-left: 18px;
+  }
+
+  .bench-explainer-body li {
+    margin-bottom: 4px;
+  }
+</style>

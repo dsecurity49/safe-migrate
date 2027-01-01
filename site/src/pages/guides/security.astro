@@ -1,0 +1,73 @@
+---
+import GuidesNav from '../../components/GuidesNav.astro';
+import BaseLayout from '../../layouts/BaseLayout.astro';
+import { withBase } from '../../lib/paths';
+import '../../styles/docs.css';
+---
+
+<BaseLayout
+  title="Security & Encrypted Cache | safe-migrate"
+  description="How safe-migrate keeps production database credentials out of pull requests using XChaCha20-Poly1305 encrypted schema snapshots."
+  headerVariant="docs"
+  canonicalPath="/guides/security/"
+  markdownTwinPath="/guides/security.md"
+>
+  <article class="container docs-page">
+    <GuidesNav />
+
+    <h1>Security &amp; Encrypted Cache</h1>
+    <p class="docs-lead">
+      <code>safe-migrate</code> never executes your migration SQL and never needs production
+      database credentials in pull request jobs.
+    </p>
+
+    <h2>How CI keeps prod credentials away from pull requests</h2>
+    <p>
+      Instead of connecting every pull request to a live database, CI splits the work into two
+      separate jobs. A scheduled sync job runs inside a protected environment with a read-only
+      PostgreSQL role (<code>SAFE_MIGRATE_DATABASE_URL</code>), pulls catalog metadata, and
+      encrypts the schema cache file with <code>XChaCha20-Poly1305</code> using{' '}
+      <code>SAFE_MIGRATE_CACHE_KEY</code>.
+    </p>
+    <p>
+      Pull request jobs only get <code>SAFE_MIGRATE_CACHE_KEY</code>. They decrypt the cached
+      snapshot in memory, load <code>safe-migrate.toml</code> from the trusted base branch via{' '}
+      <code>config-ref: origin/main</code> (<code>git cat-file blob</code>), and lint the PR
+      completely offline. Fork PRs never receive repository secrets, and you should never use{' '}
+      <code>pull_request_target</code> to expose those secrets to untrusted code.
+    </p>
+
+    <h2>Binary and local safeguards</h2>
+    <ul>
+      <li>
+        Local cache encryption is opt-in (enable <code>cache_encryption = true</code> or pass{' '}
+        <code>SAFE_MIGRATE_CACHE_KEY</code>); the split CI workflow enables it by default using
+        256-bit <code>XChaCha20-Poly1305</code> authenticated encryption (64 hex characters) to
+        protect schema metadata at rest and catch tampering.
+      </li>
+      <li>
+        Cache reads, writes, and migration directory scans reject symlinks using{' '}
+        <code>O_NOFOLLOW</code> where supported on Unix alongside <code>symlink_metadata</code>{' '}
+        checks.
+      </li>
+      <li>
+        Inline SQL ignore comments are disabled by default (<code>allow_inline_suppressions = false</code>).
+        If someone wants to skip a blocking rule, they have to add the override to{' '}
+        <code>safe-migrate.toml</code> where it shows up in the PR diff.
+      </li>
+      <li>
+        Because analysis is pure static parsing plus in-memory catalog simulation, untrusted SQL in
+        a pull request can never execute queries or DDL during linting.
+      </li>
+      <li>
+        Official GitHub Releases ship with SHA-256 checksums and SLSA build provenance attestations.
+      </li>
+    </ul>
+
+    <p>
+      Need the least-privilege <code>CREATE ROLE</code> and <code>GRANT</code> statements? They are
+      in the <a href={withBase('/guides/ci-setup/')}>CI Setup guide</a>.
+    </p>
+    <GuidesNav variant="pager" />
+  </article>
+</BaseLayout>

@@ -496,6 +496,28 @@ fn opt_in_index_and_fk_rules_fire_only_when_enabled() {
             .any(|v| v.rule_id == "index-blocks-hot-updates")
     );
 
+    let v_hot_brin = analyze(
+        "CREATE INDEX CONCURRENTLY idx_created_brin ON public.orders USING brin (created_at);",
+        baseline_schema(180_000),
+        enable_rule("index-blocks-hot-updates"),
+    );
+    assert!(
+        !v_hot_brin
+            .iter()
+            .any(|v| v.rule_id == "index-blocks-hot-updates")
+    );
+
+    let v_hot_brin_pg15 = analyze(
+        "CREATE INDEX CONCURRENTLY idx_created_brin ON public.orders USING brin (created_at);",
+        baseline_schema(150_000),
+        enable_rule("index-blocks-hot-updates"),
+    );
+    assert!(
+        v_hot_brin_pg15
+            .iter()
+            .any(|v| v.rule_id == "index-blocks-hot-updates")
+    );
+
     let v_redundant = analyze(
         "CREATE INDEX CONCURRENTLY idx_user_only ON public.orders (user_id);",
         baseline_schema(180_000),

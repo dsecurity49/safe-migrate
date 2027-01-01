@@ -619,3 +619,49 @@ jobs:
             "$JSON_REPORT"
           grep -q 'explicit config does not exist or is not a file' \
             "$DIAGNOSTIC_LOG"
+
+  site-and-wasm:
+    name: Site and WASM
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable 2026-09-03
+        with:
+          components: clippy, rustfmt
+          targets: wasm32-unknown-unknown
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: |
+            .
+            crates/safe-migrate-wasm
+
+      - name: Check safe-migrate-wasm formatting, lints, tests, and wasm32 build
+        run: |
+          cargo fmt --manifest-path crates/safe-migrate-wasm/Cargo.toml -- --check
+          cargo clippy --manifest-path crates/safe-migrate-wasm/Cargo.toml --all-targets --locked -- -D warnings
+          cargo test --manifest-path crates/safe-migrate-wasm/Cargo.toml --locked
+          cargo build --manifest-path crates/safe-migrate-wasm/Cargo.toml --target wasm32-unknown-unknown --release --locked --lib
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: site/package-lock.json
+
+      - name: Test and build Astro site
+        working-directory: site
+        run: |
+          npm ci
+          npm run test:paths
+          npm run test:share
+          npm run build

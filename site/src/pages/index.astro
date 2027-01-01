@@ -1,0 +1,1195 @@
+---
+import fs from 'node:fs';
+import path from 'node:path';
+import CodeBlock from '../components/CodeBlock.astro';
+import BaseLayout from '../layouts/BaseLayout.astro';
+import { REPO_URL, absoluteUrl, withBase } from '../lib/paths';
+
+interface HeroWorkbenchData {
+  pg_version: number;
+  stops: Array<{ id: string; label: string; rows: number | null }>;
+  scenarios: Array<{
+    id: string;
+    label: string;
+    filename: string;
+    caption: string;
+    sql: string;
+    runs: Record<
+      string,
+      {
+        verdict: string;
+        confidence: string;
+        should_halt: boolean;
+        exit_code: number;
+        recommendation: string;
+        violations: Array<{ rule_id: string; tier: string; reason: string; line?: number | null }>;
+        not_evaluated: Array<{ label: string; reason: string }>;
+        markdown: string;
+      }
+    >;
+  }>;
+}
+
+const heroData = JSON.parse(
+  fs.readFileSync(
+    path.resolve(process.cwd(), 'src', 'data', 'hero-workbench.json'),
+    'utf8'
+  )
+) as HeroWorkbenchData;
+
+const baseUrl = import.meta.env.BASE_URL.endsWith('/')
+  ? import.meta.env.BASE_URL
+  : `${import.meta.env.BASE_URL}/`;
+
+const clientPayload = JSON.stringify({
+  baseUrl,
+  stops: heroData.stops,
+  scenarios: heroData.scenarios,
+}).replace(/</g, "\\u003c");
+
+const jsonLd = JSON.stringify({
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  name: "safe-migrate",
+  applicationCategory: "DeveloperApplication",
+  operatingSystem: "Linux, macOS, Windows",
+  softwareVersion: "0.18.0",
+  license: ["https://opensource.org/licenses/MIT", "https://www.apache.org/licenses/LICENSE-2.0"],
+  url: absoluteUrl("/"),
+  codeRepository: REPO_URL,
+  description:
+    "PostgreSQL 14-19 migration linter and transactional catalog simulator distributed as a single static Rust binary.",
+}).replace(/</g, "\\u003c");
+
+const defaultScenario = heroData.scenarios[0];
+const defaultRun = defaultScenario.runs.demo_10m;
+const prPreviewMarkdown = defaultRun.markdown;
+const defaultStopIdx = Math.max(
+  0,
+  heroData.stops.findIndex((s) => s.id === 'demo_10m')
+);
+const shortStopLabels: Record<string, string> = {
+  none: 'none',
+  demo_50: '50',
+  demo_1k: '1k',
+  demo_50k: '50k',
+  demo_100k: '100k',
+  demo_1m: '1M',
+  demo_10m: '10M',
+};
+function tierBadgeClass(tier: string): string {
+  if (tier === 'Tier1') return 'badge badge-halt';
+  if (tier === 'Tier2') return 'badge badge-warn';
+  return 'badge badge-safe';
+}
+function tierItemClass(tier: string): string {
+  if (tier === 'Tier1') return 'wb-item-halt';
+  if (tier === 'Tier2') return 'wb-item-warn';
+  return 'wb-item-safe';
+}
+
+const installMethods = [
+  {
+    id: 'npx',
+    label: 'npx',
+    cmd: 'npx safe-migrate lint --no-cache -f migrations/001.sql',
+    note: 'Runs the prebuilt native binary without installing globally.',
+  },
+  {
+    id: 'brew',
+    label: 'Homebrew',
+    cmd: 'brew install dsecurity49/tap/safe-migrate',
+    note: 'macOS and Linux Homebrew tap (v0.18.0).',
+  },
+  {
+    id: 'cargo',
+    label: 'Cargo',
+    cmd: 'cargo install safe-migrate --locked',
+    note: 'Builds from crates.io with Rust 1.100+.',
+  },
+  {
+    id: 'checksum',
+    label: 'Release binary',
+    cmd: 'gh release download v0.18.0 -R dsecurity49/safe-migrate -p "*linux*" && sha256sum -c *linux*.sha256',
+    note: 'Verified with published SHA-256 checksums and SLSA provenance.',
+  },
+  {
+    id: 'action',
+    label: 'GitHub Action',
+    cmd: 'uses: dsecurity49/safe-migrate@v0.18.0',
+    note: 'Drop into any pull_request workflow. See the 3-step rollout below.',
+  },
+];
+
+const ciPreviewYaml = `name: Migration Safety Preview
+on: [pull_request, merge_group]
+
+permissions:
+  contents: read
+
+jobs:
+  safe-migrate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dsecurity49/safe-migrate@v0.18.0
+        with:
+          path: migrations
+          no-cache: 'true'
+          changed-only: 'true'
+          advisory: 'true'`;
+
+const ciPrivateYaml = `name: Migration Safety (Private Cache)
+on: [pull_request, merge_group]
+
+permissions:
+  contents: read
+
+jobs:
+  safe-migrate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dsecurity49/safe-migrate@v0.18.0
+        with:
+          path: migrations
+          cache: .safe-migrate.cache
+          encrypted-cache: 'false'
+          changed-only: 'true'`;
+
+const ciProdYaml = `# Run once locally to generate both workflows and configure secrets:
+safe-migrate init github-actions --path migrations --configure-secrets`;
+
+const grantMinimalSql = `CREATE ROLE safe_migrate_ro LOGIN PASSWORD 'replace-with-strong-password';
+GRANT CONNECT ON DATABASE app TO safe_migrate_ro;
+GRANT USAGE ON SCHEMA public TO safe_migrate_ro;`;
+
+const grantFullStatsSql = `GRANT pg_read_all_data TO safe_migrate_ro; -- or per-table GRANT SELECT
+-- Optional if you use RLS and want pg_stats on RLS-enabled tables:
+-- ALTER ROLE safe_migrate_ro BYPASSRLS;`;
+---
+
+<BaseLayout
+  title="safe-migrate | Catch locking PostgreSQL migrations before production"
+  description="Lint PostgreSQL 14-19 migrations against an encrypted snapshot of your real schema and row counts. Single Rust binary, no Docker, no prod DB credentials in pull requests."
+  headerVariant="home"
+  canonicalPath="/"
+>
+  <script slot="head" type="application/ld+json" set:html={jsonLd} />
+
+  <section class="hero-band">
+    <div class="container hero">
+      <h1>Catch locking PostgreSQL migrations before they hit production.</h1>
+      <p class="hero-lead">
+        <code>safe-migrate</code> checks your SQL against an encrypted snapshot of your real schema
+        and row counts. A 50-row table just needs a <code>lock_timeout</code>; a 10M-row table
+        stalls writes and halts the PR. Single Rust binary, no Docker, no prod creds in CI.
+      </p>
+
+      <div class="install-box">
+        <div class="install-tabs" role="tablist" aria-label="Install method">
+          {installMethods.map((m, idx) => (
+            <button
+              type="button"
+              id={`install-tab-${m.id}`}
+              class="install-tab"
+              role="tab"
+              aria-selected={idx === 0 ? 'true' : 'false'}
+              aria-controls="install-panel"
+              tabindex={idx === 0 ? 0 : -1}
+              data-install-tab={m.id}
+              data-cmd={m.cmd}
+              data-note={m.note}
+            >
+              {m.label}
+            </button>
+          ))}
+        </div>
+        <div
+          id="install-panel"
+          role="tabpanel"
+          aria-labelledby={`install-tab-${installMethods[0].id}`}
+        >
+          <div class="install-cmd-row">
+            <code id="install-cmd-code" class="mono install-cmd">{installMethods[0].cmd}</code>
+            <button type="button" id="install-copy-btn" class="control-btn code-action-btn">
+              <svg class="code-icon-copy" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="9" y="9" width="13" height="13" rx="2" />
+                <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+              </svg>
+              <svg class="code-icon-check" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="20 6 9 17 4 12" />
+              </svg>
+              <span class="code-action-label">Copy</span>
+            </button>
+          </div>
+          <p id="install-cmd-note" class="install-note">{installMethods[0].note}</p>
+        </div>
+      </div>
+
+      <div class="hero-links">
+        <a class="btn btn-primary" href={withBase('/playground/')}>
+          <span>Open Playground</span>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M5 12h14" />
+            <path d="m12 5 7 7-7 7" />
+          </svg>
+        </a>
+        <a class="btn" href={withBase('/rules/')}>Browse 81 rules</a>
+        <a class="btn" href={REPO_URL} target="_blank" rel="noopener noreferrer">
+          <span>GitHub</span>
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M7 17 17 7" />
+            <path d="M8 7h9v9" />
+          </svg>
+        </a>
+      </div>
+    </div>
+  </section>
+
+  <section class="strata-band-1 wb-band" aria-labelledby="wb-heading">
+    <div class="container wb-section">
+      <div class="section-head">
+        <h2 id="wb-heading">Same SQL, different table size</h2>
+        <p class="section-sub">
+          Drag the table-size slider below to see how the verdict changes when{' '}
+          <code>safe-migrate</code> has real catalog stats instead of guessing from syntax alone.
+        </p>
+      </div>
+
+      <div class="wb-card">
+        <div class="wb-toolbar">
+          <div class="wb-scenarios" role="tablist" aria-label="Migration scenarios">
+            {heroData.scenarios.map((sc, idx) => (
+              <button
+                type="button"
+                id={`wb-tab-${sc.id}`}
+                class="wb-tab"
+                role="tab"
+                aria-selected={idx === 0 ? 'true' : 'false'}
+                aria-controls="wb-panel"
+                tabindex={idx === 0 ? 0 : -1}
+                data-wb-scenario={sc.id}
+              >
+                {sc.label}
+              </button>
+            ))}
+          </div>
+
+          <div class="wb-slider-wrap">
+            <div class="wb-slider-head">
+              <div class="wb-slider-label-group">
+                <label for="wb-row-slider" class="wb-slider-label">Table size</label>
+                <button
+                  type="button"
+                  id="wb-sound-toggle"
+                  class="wb-sound-btn"
+                  aria-pressed="true"
+                  aria-label="Slider click sound"
+                  title="Toggle slider click sound"
+                >
+                  <svg class="wb-sound-on" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+                    <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
+                  </svg>
+                  <svg class="wb-sound-off" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+                    <line x1="22" y1="9" x2="16" y2="15" />
+                    <line x1="16" y1="9" x2="22" y2="15" />
+                  </svg>
+                </button>
+              </div>
+              <span id="wb-slider-value" class="mono wb-slider-value">10M rows</span>
+            </div>
+            <input
+              type="range"
+              id="wb-row-slider"
+              class="wb-slider"
+              min="0"
+              max={heroData.stops.length - 1}
+              step="1"
+              value={defaultStopIdx}
+              data-step={defaultStopIdx}
+              aria-valuetext="10M rows"
+            />
+            <div class="wb-slider-ticks" role="group" aria-label="Table size stops">
+              {heroData.stops.map((st, idx) => (
+                <button
+                  type="button"
+                  class="wb-tick mono"
+                  aria-pressed={st.id === 'demo_10m' ? 'true' : 'false'}
+                  data-wb-stop={st.id}
+                  data-wb-stop-index={idx}
+                >
+                  <span class="wb-tick-full">{st.label}</span>
+                  <span class="wb-tick-short" aria-hidden="true">{shortStopLabels[st.id] || st.label}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        <div id="wb-panel" class="wb-grid" role="tabpanel" aria-labelledby={`wb-tab-${defaultScenario.id}`}>
+          <div class="wb-sql-pane">
+            <div class="wb-pane-head">
+              <span id="wb-filename" class="mono">{defaultScenario.filename}</span>
+              <span class="mono wb-pg-tag">PG 16</span>
+            </div>
+            <pre class="wb-sql-pre"><code id="wb-sql-code">{defaultScenario.sql}</code></pre>
+            <p id="wb-caption" class="wb-caption">{defaultScenario.caption}</p>
+          </div>
+
+          <div class="wb-result-pane">
+            <div class="wb-verdict-row" aria-live="polite" aria-atomic="true">
+              <span id="wb-verdict-badge" class="badge badge-halt">{defaultRun.verdict}</span>
+              <span id="wb-meta" class="mono wb-meta">
+                exit {defaultRun.exit_code} · 10M rows · confidence {defaultRun.confidence}
+              </span>
+            </div>
+            <div id="wb-findings">
+              {defaultRun.violations.length > 0 && (
+                <div class="wb-list">
+                  {defaultRun.violations.slice(0, 4).map((v) => (
+                    <div class={`wb-item ${tierItemClass(v.tier)}`}>
+                      <div class="wb-item-head">
+                        <span class={tierBadgeClass(v.tier)}>{v.tier}</span>
+                        <a class="mono wb-rule-link" href={withBase(`/rules/${encodeURIComponent(v.rule_id)}/`)}>
+                          {v.rule_id}
+                        </a>
+                        {typeof v.line === 'number' && <span class="mono wb-line">line {v.line}</span>}
+                      </div>
+                      <p class="wb-reason">{v.reason}</p>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+
+        <div id="wb-raw-wrap" class="wb-raw-wrap" hidden>
+          <pre id="wb-raw-pre" class="wb-raw-pre"></pre>
+        </div>
+
+        <div class="wb-footer">
+          <div class="wb-footer-actions">
+            <button type="button" id="wb-raw-toggle" class="control-btn">Show raw PR output</button>
+            <a
+              id="wb-open-playground"
+              class="control-btn"
+              href={withBase('/playground/?scenario=create-index&preset=demo_10m')}
+            >
+              Open in Playground
+            </a>
+          </div>
+          <span class="wb-demo-note">
+            Prefer your terminal? Run the zero-DB demo in <code>examples/demo/</code>.
+          </span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="strata-band-2 why-band" aria-labelledby="why-heading">
+    <div class="container why-section">
+      <div class="section-head">
+        <h2 id="why-heading">Why syntax checks alone miss real outages</h2>
+      </div>
+      <div class="why-grid">
+        <article class="why-col">
+          <h3>Follows the transaction</h3>
+          <p>
+            Migrations rarely fail on a single isolated statement. <code>safe-migrate</code> simulates
+            PostgreSQL 14 to 19 state across statements, savepoints, <code>SET ROLE</code>, and
+            multi-file chains so it catches locks and transaction errors in context.
+          </p>
+        </article>
+        <article class="why-col">
+          <h3>Knows what depends on the table</h3>
+          <p>
+            Because it reads a snapshot of your real catalog, it knows which columns are indexed,
+            which views or triggers depend on a column you are altering, and whether RLS policies or
+            logical replication are active.
+          </p>
+        </article>
+        <article class="why-col">
+          <h3>Tells you when it is guessing</h3>
+          <p>
+            Every run returns one of four verdicts (<code>HALT</code>, <code>CAUTIOUS</code>,{' '}
+            <code>SAFE WITH RISK</code>, or <code>SAFE</code>) along with an explicit list of checks
+            that could not run when a cache is missing or stale.
+          </p>
+        </article>
+      </div>
+      <p class="why-more">
+        Curious how this stacks up against Squawk, Atlas, pgfence, or MigrationPilot? Read the{' '}
+        <a href={withBase('/compare/')}>side-by-side comparison</a>.
+      </p>
+    </div>
+  </section>
+
+  <section class="strata-band-0 ci-band" aria-labelledby="ci-heading">
+    <div class="container ci-section">
+      <div class="section-head">
+        <h2 id="ci-heading">Start in advisory mode, turn on blocking later</h2>
+        <p class="section-sub">
+          Start in advisory mode on pull requests, add the encrypted baseline sync once the team
+          trusts the output, then flip on blocking checks.
+        </p>
+      </div>
+
+      <div class="ci-tabs" role="tablist" aria-label="CI rollout tiers">
+        <button
+          type="button"
+          id="home-ci-tab-preview"
+          class="wb-tab"
+          role="tab"
+          aria-selected="true"
+          aria-controls="home-ci-panel-preview"
+          tabindex="0"
+          data-home-ci-tab="preview"
+        >
+          1. Advisory (no DB)
+        </button>
+        <button
+          type="button"
+          id="home-ci-tab-private"
+          class="wb-tab"
+          role="tab"
+          aria-selected="false"
+          aria-controls="home-ci-panel-private"
+          tabindex="-1"
+          data-home-ci-tab="private"
+        >
+          2. Private Repo Cache
+        </button>
+        <button
+          type="button"
+          id="home-ci-tab-prod"
+          class="wb-tab"
+          role="tab"
+          aria-selected="false"
+          aria-controls="home-ci-panel-prod"
+          tabindex="-1"
+          data-home-ci-tab="prod"
+        >
+          3. Encrypted sync + offline PRs
+        </button>
+      </div>
+
+      <div id="home-ci-panel-preview" role="tabpanel" aria-labelledby="home-ci-tab-preview" data-home-ci-panel="preview">
+        <CodeBlock code={ciPreviewYaml} lang="yaml" label=".github/workflows/safe-migrate-preview.yml" />
+      </div>
+      <div id="home-ci-panel-private" role="tabpanel" aria-labelledby="home-ci-tab-private" data-home-ci-panel="private" hidden>
+        <CodeBlock code={ciPrivateYaml} lang="yaml" label=".github/workflows/safe-migrate.yml" />
+      </div>
+      <div id="home-ci-panel-prod" role="tabpanel" aria-labelledby="home-ci-tab-prod" data-home-ci-panel="prod" hidden>
+        <CodeBlock code={ciProdYaml} lang="bash" label="Bootstrap split sync + PR workflows" />
+        <p class="ci-note">
+          The scheduled sync job holds the read-only DB role in a protected environment and writes an
+          encrypted <code>XChaCha20-Poly1305</code> snapshot. Pull requests only receive the cache
+          decryption key, never database credentials.
+        </p>
+      </div>
+
+      <div class="ci-details-grid">
+        <details class="ci-details">
+          <summary>Preview of the GitHub Actions job summary developers see</summary>
+          <pre class="wb-raw-pre ci-pr-pre">{prPreviewMarkdown}</pre>
+        </details>
+
+        <details class="ci-details">
+          <summary>Least-privilege PostgreSQL role SQL (no SELECT on user tables required)</summary>
+          <p class="ci-note">
+            Catalog-only access is enough for table sizes, indexes, views, triggers, constraints, and
+            RLS policies:
+          </p>
+          <CodeBlock code={grantMinimalSql} lang="sql" label="Minimal catalog-only role" />
+          <p class="ci-note">
+            Add <code>pg_read_all_data</code> only if you also want column statistics from{' '}
+            <code>pg_stats</code>:
+          </p>
+          <CodeBlock code={grantFullStatsSql} lang="sql" label="Optional full column stats (PG 14+)" />
+        </details>
+      </div>
+
+      <p class="why-more">
+        Full walkthroughs: <a href={withBase('/guides/ci-setup/')}>CI Setup guide</a> and{' '}
+        <a href={withBase('/guides/local-and-ai-agents/')}>Local CLI &amp; coding agent hooks</a>.
+      </p>
+    </div>
+  </section>
+
+  <script type="application/json" id="hero-workbench-data" set:html={clientPayload} />
+  <script src="../scripts/home-workbench.ts"></script>
+</BaseLayout>
+
+<style>
+  .hero-band {
+    padding: 34px 0 28px;
+  }
+
+  .hero {
+    max-width: 960px;
+  }
+
+  .hero h1 {
+    margin: 0 0 14px;
+    font-size: clamp(2rem, 4.3vw, 2.95rem);
+    line-height: 1.11;
+    letter-spacing: -0.025em;
+    color: var(--text-primary);
+  }
+
+  .hero-lead {
+    margin: 0 0 26px;
+    font-size: 1.06rem;
+    line-height: 1.62;
+    color: var(--text-secondary);
+    max-width: 68ch;
+  }
+
+  /* Tactile stoneware install card with recessed obsidian command channel */
+  .install-box {
+    background: var(--surface-plate-grad);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-md);
+    box-shadow: var(--shadow-plate);
+    padding: 14px 16px;
+    margin-bottom: 22px;
+    max-width: 780px;
+  }
+
+  .install-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-bottom: 10px;
+  }
+
+  .install-tab {
+    min-height: 34px;
+    padding: 4px 11px;
+    border-radius: var(--radius-sm);
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--text-secondary);
+    font-size: 0.84rem;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+  }
+
+  .install-tab:hover {
+    color: var(--text-primary);
+    background: var(--surface-hover);
+  }
+
+  .install-tab[aria-selected='true'] {
+    background: var(--surface-2);
+    color: var(--text-primary);
+    border-color: var(--border-control);
+    box-shadow: inset 0 1px 0 var(--bevel-top), 0 1px 3px rgba(0, 0, 0, 0.16);
+  }
+
+  .install-cmd-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 10px 12px;
+    background: var(--surface-well);
+    border: 1px solid var(--line-well);
+    border-radius: var(--radius-sm);
+    box-shadow: var(--shadow-well);
+    max-width: 100%;
+    overflow: hidden;
+  }
+
+  .install-cmd {
+    flex: 1 1 auto;
+    min-width: 0;
+    font-size: 0.84rem;
+    color: var(--ink-well);
+    overflow-x: auto;
+    white-space: nowrap;
+    scrollbar-width: thin;
+  }
+
+  @media (max-width: 640px) {
+    .install-cmd-row {
+      flex-direction: column;
+      align-items: stretch;
+      gap: 8px;
+    }
+
+    .install-cmd {
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      word-break: break-word;
+    }
+
+    .install-cmd-row .control-btn {
+      align-self: flex-end;
+    }
+  }
+
+  .install-note {
+    margin: 9px 0 0;
+    font-size: 0.82rem;
+    color: var(--text-muted);
+  }
+
+  .hero-links {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+
+  .wb-section,
+  .why-section,
+  .ci-section {
+    max-width: 960px;
+    padding-block: 46px;
+  }
+
+  .section-head {
+    margin-bottom: 20px;
+  }
+
+  .section-head h2,
+  .why-section h2 {
+    margin: 0 0 8px;
+    font-size: clamp(1.45rem, 2.6vw, 1.8rem);
+    letter-spacing: -0.02em;
+  }
+
+  .section-sub {
+    margin: 0;
+    color: var(--text-secondary);
+    max-width: 68ch;
+  }
+
+  /* Tactile stoneware workbench instrument panel */
+  .wb-card {
+    background: var(--surface-plate-grad);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-lg);
+    box-shadow: var(--shadow-plate);
+    overflow: hidden;
+  }
+
+  .wb-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    padding: 14px 16px;
+    background: var(--surface-2);
+    border-bottom: 1px solid var(--border-subtle);
+    box-shadow: inset 0 1px 0 var(--bevel-top);
+  }
+
+  .wb-scenarios,
+  .ci-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .ci-tabs {
+    margin-bottom: 14px;
+  }
+
+  .wb-tab {
+    min-height: 36px;
+    padding: 4px 13px;
+    border-radius: var(--radius-sm);
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--text-secondary);
+    font-size: 0.86rem;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+  }
+
+  .wb-tab:hover {
+    color: var(--text-primary);
+    background: var(--surface-hover);
+  }
+
+  .wb-tab[aria-selected='true'] {
+    background: var(--surface-plate-grad);
+    color: var(--text-primary);
+    border-color: var(--border-control);
+    box-shadow: inset 0 1px 0 var(--bevel-strong), 0 2px 5px -2px rgba(0, 0, 0, 0.25);
+  }
+
+  /* Machined geological depth slider */
+  .wb-slider-wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-width: min(100%, 360px);
+    flex: 1 1 320px;
+    max-width: 480px;
+  }
+
+  .wb-slider-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .wb-slider-label-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .wb-slider-label {
+    font-size: 0.74rem;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--text-muted);
+  }
+
+  .wb-sound-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    border-radius: var(--radius-sm);
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--text-muted);
+    cursor: pointer;
+    transition: color 120ms ease, background-color 120ms ease, border-color 120ms ease;
+  }
+
+  .wb-sound-btn:hover {
+    color: var(--text-primary);
+    background: var(--surface-hover);
+    border-color: var(--border-subtle);
+  }
+
+  .wb-sound-btn .wb-sound-off {
+    display: none;
+  }
+
+  .wb-sound-btn[aria-pressed='false'] .wb-sound-on {
+    display: none;
+  }
+
+  .wb-sound-btn[aria-pressed='false'] .wb-sound-off {
+    display: block;
+  }
+
+  @media (pointer: coarse) {
+    .wb-sound-btn {
+      width: 36px;
+      height: 36px;
+    }
+  }
+
+  .wb-slider-value {
+    font-size: 0.78rem;
+    font-weight: 600;
+    padding: 2px 9px;
+    border-radius: var(--radius-sm);
+    background: var(--btn-primary-grad);
+    color: var(--accent-fg);
+    box-shadow: inset 0 1px 0 rgba(255, 245, 235, 0.25), 0 1px 3px rgba(0, 0, 0, 0.22);
+  }
+
+  .wb-slider {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 100%;
+    height: 8px;
+    border-radius: 999px;
+    background: linear-gradient(
+      90deg,
+      var(--accent) var(--slider-pct, 100%),
+      var(--surface-well) var(--slider-pct, 100%)
+    );
+    box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.45), 0 1px 0 var(--bevel-top);
+    outline: none;
+    cursor: pointer;
+  }
+
+  .wb-slider::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    background: var(--accent);
+    border: 2px solid var(--surface-1);
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.28);
+    cursor: grab;
+    transition: transform 90ms ease, box-shadow 90ms ease;
+  }
+
+  .wb-slider::-webkit-slider-thumb:hover {
+    transform: scale(1.08);
+  }
+
+  .wb-slider:active::-webkit-slider-thumb {
+    cursor: grabbing;
+    transform: scale(0.98);
+  }
+
+  .wb-slider::-moz-range-thumb {
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    background: var(--accent);
+    border: 2px solid var(--surface-1);
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.28);
+    cursor: grab;
+  }
+
+  .wb-slider:focus-visible::-webkit-slider-thumb {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+
+  .wb-slider[data-step='0'] { --slider-pct: 0%; }
+  .wb-slider[data-step='1'] { --slider-pct: 16.6667%; }
+  .wb-slider[data-step='2'] { --slider-pct: 33.3333%; }
+  .wb-slider[data-step='3'] { --slider-pct: 50%; }
+  .wb-slider[data-step='4'] { --slider-pct: 66.6667%; }
+  .wb-slider[data-step='5'] { --slider-pct: 83.3333%; }
+  .wb-slider[data-step='6'] { --slider-pct: 100%; }
+
+  .wb-slider:focus-visible {
+    box-shadow: 0 0 0 2px var(--accent), inset 0 1px 3px rgba(0, 0, 0, 0.45);
+  }
+
+  .wb-slider:focus-visible::-moz-range-thumb {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+
+  @media (pointer: coarse) {
+    .wb-tick {
+      min-height: 44px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+  }
+
+  .wb-slider-ticks {
+    display: grid;
+    grid-template-columns: repeat(7, minmax(0, 1fr));
+    gap: 2px;
+  }
+
+  .wb-tick {
+    position: relative;
+    padding: 8px 0 2px;
+    border: none;
+    background: transparent;
+    color: var(--text-muted);
+    font-size: 0.7rem;
+    text-align: center;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+
+  .wb-tick::before {
+    content: '';
+    position: absolute;
+    top: 0;
+    left: 50%;
+    width: 1px;
+    height: 5px;
+    background: var(--border-control);
+    opacity: 0.55;
+    transform: translateX(-50%);
+  }
+
+  .wb-tick[aria-pressed='true'] {
+    color: var(--text-primary);
+    font-weight: 700;
+  }
+
+  .wb-tick[aria-pressed='true']::before {
+    height: 7px;
+    width: 2px;
+    background: var(--accent);
+    opacity: 1;
+  }
+
+  .wb-tick-short {
+    display: none;
+  }
+
+  @media (max-width: 520px) {
+    .wb-tick-full {
+      display: none;
+    }
+
+    .wb-tick-short {
+      display: inline;
+    }
+  }
+
+  .wb-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+
+  .wb-sql-pane {
+    padding: 18px;
+    border-right: 1px solid var(--border-subtle);
+  }
+
+  .wb-pane-head {
+    display: flex;
+    justify-content: space-between;
+    font-size: 0.78rem;
+    color: var(--text-muted);
+    margin-bottom: 10px;
+  }
+
+  .wb-sql-pre {
+    margin: 0 0 12px;
+    padding: 14px;
+    background: var(--surface-well);
+    border: 1px solid var(--line-well);
+    border-radius: var(--radius-sm);
+    box-shadow: var(--shadow-well);
+    font-family: var(--font-mono);
+    font-size: 0.85rem;
+    line-height: 1.58;
+    overflow-x: auto;
+    color: var(--ink-well);
+  }
+
+  .wb-caption {
+    margin: 0;
+    font-size: 0.88rem;
+    color: var(--text-secondary);
+  }
+
+  .wb-result-pane {
+    padding: 18px;
+  }
+
+  .wb-verdict-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 12px;
+  }
+
+  .wb-meta {
+    font-size: 0.8rem;
+    color: var(--text-muted);
+  }
+
+  #wb-findings :global(.wb-list) {
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+  }
+
+  #wb-findings :global(.wb-item) {
+    padding: 10px 12px;
+    background: var(--surface-2);
+    border-left: 3px solid var(--accent);
+    border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  }
+
+  #wb-findings :global(.wb-item-halt) {
+    border-left-color: var(--status-halt);
+  }
+
+  #wb-findings :global(.wb-item-warn) {
+    border-left-color: var(--status-warn);
+  }
+
+  #wb-findings :global(.wb-item-safe) {
+    border-left-color: var(--status-safe);
+  }
+
+  #wb-findings :global(.wb-item-head) {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 4px;
+  }
+
+  #wb-findings :global(.wb-line) {
+    margin-left: auto;
+    font-size: 0.74rem;
+    color: var(--text-muted);
+  }
+
+  #wb-findings :global(.wb-rule-link) {
+    font-size: 0.84rem;
+    color: var(--accent);
+    text-decoration: none;
+  }
+
+  #wb-findings :global(.wb-rule-link:hover) {
+    text-decoration: underline;
+  }
+
+  #wb-findings :global(.wb-reason) {
+    margin: 0;
+    font-size: 0.86rem;
+    color: var(--text-secondary);
+  }
+
+  #wb-findings :global(.wb-clean) {
+    margin: 0;
+    font-size: 0.9rem;
+    color: var(--status-safe);
+  }
+
+  #wb-findings :global(.wb-noteval) {
+    margin: 10px 0 0;
+    font-size: 0.84rem;
+    color: var(--status-warn);
+  }
+
+  .wb-raw-wrap {
+    padding: 14px 18px;
+    border-top: 1px solid var(--border-subtle);
+    background: var(--surface-well);
+    box-shadow: var(--shadow-well);
+  }
+
+  .wb-raw-pre {
+    margin: 0;
+    font-family: var(--font-mono);
+    font-size: 0.8rem;
+    line-height: 1.5;
+    white-space: pre-wrap;
+    word-break: break-word;
+    color: var(--ink-well);
+  }
+
+  .wb-footer {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 12px 16px;
+    border-top: 1px solid var(--border-subtle);
+    background: var(--surface-2);
+  }
+
+  .wb-footer-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .wb-demo-note {
+    font-size: 0.82rem;
+    color: var(--text-muted);
+  }
+
+  .why-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 28px;
+    margin-top: 18px;
+  }
+
+  .why-col {
+    padding-top: 14px;
+    border-top: 1px solid var(--border-subtle);
+  }
+
+  .why-col h3 {
+    margin: 0 0 8px;
+    font-size: 1.06rem;
+  }
+
+  .why-col p {
+    margin: 0;
+    color: var(--text-secondary);
+    font-size: 0.94rem;
+    line-height: 1.6;
+  }
+
+  .why-more {
+    margin: 22px 0 0;
+    color: var(--text-secondary);
+    font-size: 0.94rem;
+  }
+
+  .ci-note {
+    margin: 10px 0;
+    color: var(--text-secondary);
+    font-size: 0.9rem;
+  }
+
+  .ci-details-grid {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    margin-top: 16px;
+  }
+
+  .ci-details {
+    background: var(--surface-plate-grad);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-md);
+    box-shadow: var(--shadow-plate);
+    padding: 12px 16px;
+  }
+
+  .ci-details summary {
+    cursor: pointer;
+    font-weight: 500;
+    color: var(--text-primary);
+    transition: color 120ms ease;
+  }
+
+  .ci-details summary:hover {
+    color: var(--accent);
+  }
+
+  .ci-details[open] summary {
+    padding-bottom: 10px;
+    border-bottom: 1px solid var(--border-subtle);
+  }
+
+  .ci-pr-pre {
+    margin-top: 12px;
+    padding: 14px;
+    background: var(--surface-well);
+    border: 1px solid var(--line-well);
+    border-radius: var(--radius-sm);
+    box-shadow: var(--shadow-well);
+  }
+
+  @media (max-width: 860px) {
+    .wb-grid,
+    .why-grid {
+      grid-template-columns: 1fr;
+    }
+
+    .wb-sql-pane {
+      border-right: none;
+      border-bottom: 1px solid var(--border-subtle);
+    }
+  }
+</style>

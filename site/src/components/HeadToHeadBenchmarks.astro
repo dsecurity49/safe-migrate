@@ -1,0 +1,94 @@
+---
+import { loadBenchmarkResults } from '../lib/action-meta';
+import { withBase } from '../lib/paths';
+
+interface Props {
+  toolNames: string[];
+}
+
+const { toolNames } = Astro.props;
+const results = loadBenchmarkResults();
+const selectedTools = new Set(['safe-migrate (cached)', 'safe-migrate (static)', ...toolNames]);
+---
+
+{results && (
+  <section class="h2h-bench">
+    <h2>Benchmark results (PG 15, 18, 19)</h2>
+    <p>
+      Head-to-head scores from the open {results.corpus_total_cases}-case SQL corpus against live
+      PostgreSQL {results.by_pg_version.map((r) => r.pg_version).join(', ')} clusters (generated{' '}
+      <span class="mono">{results.generated_at}</span>).
+    </p>
+    <div class="data-table-wrap" tabindex="0" role="region" aria-label="Head-to-head benchmark results">
+      <table class="data-table">
+        <thead>
+          <tr>
+            <th scope="col">PG</th>
+            <th scope="col">Tool</th>
+            <th scope="col" class="num" title="Cases where the tool errored or failed to parse/execute">Err</th>
+            <th scope="col" class="num" title="Precision under the default blocking CI gate: TP / (TP + FP)">Block P</th>
+            <th scope="col" class="num" title="Recall under the default blocking CI gate: TP / (TP + FN)">Block R</th>
+            <th scope="col" class="num" title="Harmonic mean of Block Precision and Block Recall">Block F1</th>
+            <th scope="col" class="num" title="F1 score when warnings and advisories also count as findings">Any F1</th>
+            <th scope="col" class="num" title="Total wall-clock runtime across the corpus">Wall</th>
+          </tr>
+        </thead>
+        <tbody>
+          {results.by_pg_version.map((run, runIdx) =>
+            run.tools
+              .filter((row) => selectedTools.has(row.tool))
+              .map((row, rowIdx) => (
+                <tr
+                  class={[
+                    row.tool === 'safe-migrate (cached)' ? 'row-highlight' : '',
+                    runIdx > 0 && rowIdx === 0 ? 'pg-group-start' : '',
+                  ].filter(Boolean).join(' ') || undefined}
+                >
+                  <td class="mono">{run.pg_major}</td>
+                  <td>
+                    <strong>{row.tool}</strong>{' '}
+                    <span class="mono h2h-ver">{row.version}</span>
+                  </td>
+                  <td class="mono num">{row.errors}</td>
+                  <td class="mono num">{row.precision_pct.toFixed(1)}%</td>
+                  <td class="mono num">{row.recall_pct.toFixed(1)}%</td>
+                  <td class="mono num"><strong>{row.f1_pct.toFixed(1)}%</strong></td>
+                  <td class="mono num">{row.any_finding.f1_pct.toFixed(1)}%</td>
+                  <td class="mono num">{row.wall_seconds.toFixed(1)}s</td>
+                </tr>
+              ))
+          )}
+        </tbody>
+      </table>
+    </div>
+    <p class="h2h-note">
+      <strong>P (Precision)</strong> = share of flagged cases that were actually unsafe (fewer false
+      positives); <strong>R (Recall)</strong> = share of evaluated unsafe cases caught (fewer missed
+      hazards); <strong>F1</strong> = harmonic mean of P and R; <strong>Err</strong> = parse or
+      execution errors. <strong>Block</strong> scores each tool&apos;s default CI fail gate;{' '}
+      <strong>Any</strong> counts warnings and advisories too. See all 7 tool runs, caveats, and
+      reproduction scripts on the <a href={withBase('/benchmarks/')}>full Benchmarks page</a>.
+    </p>
+  </section>
+)}
+
+<style>
+  .h2h-bench {
+    margin: 24px 0 28px;
+  }
+
+  .h2h-ver {
+    color: var(--text-muted);
+    font-size: 0.78rem;
+  }
+
+  .data-table :global(tr.pg-group-start td) {
+    border-top: 2px solid var(--border-control);
+  }
+
+  .h2h-note {
+    font-size: 0.88rem;
+    color: var(--text-muted);
+    margin-top: 8px;
+  }
+</style>

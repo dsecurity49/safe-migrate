@@ -1,0 +1,2402 @@
+[
+  {
+    "id": "create_index_blocking_orders_region",
+    "category": "locks_and_indexes",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Non-concurrent CREATE INDEX on hot table orders (region) takes SHARE lock blocking writes.",
+    "file": "cases/001_create_index_blocking_orders_region.sql"
+  },
+  {
+    "id": "create_index_blocking_orders_currency",
+    "category": "locks_and_indexes",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Non-concurrent CREATE INDEX on hot table orders (currency) takes SHARE lock blocking writes.",
+    "file": "cases/002_create_index_blocking_orders_currency.sql"
+  },
+  {
+    "id": "create_index_blocking_orders_paid_at",
+    "category": "locks_and_indexes",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Non-concurrent CREATE INDEX on hot table orders (paid_at) takes SHARE lock blocking writes.",
+    "file": "cases/003_create_index_blocking_orders_paid_at.sql"
+  },
+  {
+    "id": "create_index_blocking_users_username",
+    "category": "locks_and_indexes",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Non-concurrent CREATE INDEX on hot table users (username) takes SHARE lock blocking writes.",
+    "file": "cases/004_create_index_blocking_users_username.sql"
+  },
+  {
+    "id": "create_index_blocking_users_tier",
+    "category": "locks_and_indexes",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Non-concurrent CREATE INDEX on hot table users (tier) takes SHARE lock blocking writes.",
+    "file": "cases/005_create_index_blocking_users_tier.sql"
+  },
+  {
+    "id": "create_index_blocking_order_items_sku",
+    "category": "locks_and_indexes",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Non-concurrent CREATE INDEX on hot table order_items (sku) takes SHARE lock blocking writes.",
+    "file": "cases/006_create_index_blocking_order_items_sku.sql"
+  },
+  {
+    "id": "create_index_blocking_payments_status",
+    "category": "locks_and_indexes",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Non-concurrent CREATE INDEX on hot table payments (status) takes SHARE lock blocking writes.",
+    "file": "cases/007_create_index_blocking_payments_status.sql"
+  },
+  {
+    "id": "create_index_blocking_payments_processed_at",
+    "category": "locks_and_indexes",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Non-concurrent CREATE INDEX on hot table payments (processed_at) takes SHARE lock blocking writes.",
+    "file": "cases/008_create_index_blocking_payments_processed_at.sql"
+  },
+  {
+    "id": "create_index_blocking_audit_logs_actor_id",
+    "category": "locks_and_indexes",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Non-concurrent CREATE INDEX on hot table audit_logs (actor_id) takes SHARE lock blocking writes.",
+    "file": "cases/009_create_index_blocking_audit_logs_actor_id.sql"
+  },
+  {
+    "id": "create_index_blocking_audit_logs_logged_at",
+    "category": "locks_and_indexes",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Non-concurrent CREATE INDEX on hot table audit_logs (logged_at) takes SHARE lock blocking writes.",
+    "file": "cases/010_create_index_blocking_audit_logs_logged_at.sql"
+  },
+  {
+    "id": "create_unique_index_blocking_users",
+    "category": "locks_and_indexes",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Non-concurrent CREATE UNIQUE INDEX on hot table users blocks writes.",
+    "file": "cases/011_create_unique_index_blocking_users.sql"
+  },
+  {
+    "id": "create_unique_index_blocking_orders",
+    "category": "locks_and_indexes",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Non-concurrent CREATE UNIQUE INDEX on hot table orders blocks writes.",
+    "file": "cases/012_create_unique_index_blocking_orders.sql"
+  },
+  {
+    "id": "create_unique_index_blocking_payments",
+    "category": "locks_and_indexes",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Non-concurrent CREATE UNIQUE INDEX on hot table payments blocks writes.",
+    "file": "cases/013_create_unique_index_blocking_payments.sql"
+  },
+  {
+    "id": "drop_index_blocking_idx_orders_user_id",
+    "category": "locks_and_indexes",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Non-concurrent DROP INDEX idx_orders_user_id takes ACCESS EXCLUSIVE lock on parent table.",
+    "file": "cases/014_drop_index_blocking_idx_orders_user_id.sql"
+  },
+  {
+    "id": "drop_index_blocking_idx_orders_status_created",
+    "category": "locks_and_indexes",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Non-concurrent DROP INDEX idx_orders_status_created takes ACCESS EXCLUSIVE lock on parent table.",
+    "file": "cases/015_drop_index_blocking_idx_orders_status_created.sql"
+  },
+  {
+    "id": "drop_index_blocking_idx_users_org_id",
+    "category": "locks_and_indexes",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Non-concurrent DROP INDEX idx_users_org_id takes ACCESS EXCLUSIVE lock on parent table.",
+    "file": "cases/016_drop_index_blocking_idx_users_org_id.sql"
+  },
+  {
+    "id": "drop_index_blocking_idx_users_status_created",
+    "category": "locks_and_indexes",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Non-concurrent DROP INDEX idx_users_status_created takes ACCESS EXCLUSIVE lock on parent table.",
+    "file": "cases/017_drop_index_blocking_idx_users_status_created.sql"
+  },
+  {
+    "id": "drop_index_blocking_idx_order_items_order_id",
+    "category": "locks_and_indexes",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Non-concurrent DROP INDEX idx_order_items_order_id takes ACCESS EXCLUSIVE lock on parent table.",
+    "file": "cases/018_drop_index_blocking_idx_order_items_order_id.sql"
+  },
+  {
+    "id": "drop_index_blocking_idx_payments_provider",
+    "category": "locks_and_indexes",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Non-concurrent DROP INDEX idx_payments_provider takes ACCESS EXCLUSIVE lock on parent table.",
+    "file": "cases/019_drop_index_blocking_idx_payments_provider.sql"
+  },
+  {
+    "id": "reindex_table_orders",
+    "category": "locks_and_indexes",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Blocking REINDEX TABLE on hot table orders.",
+    "file": "cases/020_reindex_table_orders.sql"
+  },
+  {
+    "id": "reindex_table_users",
+    "category": "locks_and_indexes",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Blocking REINDEX TABLE on hot table users.",
+    "file": "cases/021_reindex_table_users.sql"
+  },
+  {
+    "id": "reindex_index_orders_user",
+    "category": "locks_and_indexes",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Blocking REINDEX INDEX on hot index.",
+    "file": "cases/022_reindex_index_orders_user.sql"
+  },
+  {
+    "id": "reindex_index_users_org",
+    "category": "locks_and_indexes",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Blocking REINDEX INDEX on hot index.",
+    "file": "cases/023_reindex_index_users_org.sql"
+  },
+  {
+    "id": "reindex_schema_public",
+    "category": "locks_and_indexes",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Blocking REINDEX SCHEMA public.",
+    "file": "cases/024_reindex_schema_public.sql"
+  },
+  {
+    "id": "vacuum_full_orders",
+    "category": "locks_and_indexes",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "VACUUM FULL rewrites hot table orders under ACCESS EXCLUSIVE.",
+    "file": "cases/025_vacuum_full_orders.sql"
+  },
+  {
+    "id": "vacuum_full_users",
+    "category": "locks_and_indexes",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "VACUUM FULL rewrites hot table users under ACCESS EXCLUSIVE.",
+    "file": "cases/026_vacuum_full_users.sql"
+  },
+  {
+    "id": "vacuum_full_payments",
+    "category": "locks_and_indexes",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "VACUUM FULL rewrites hot table payments under ACCESS EXCLUSIVE.",
+    "file": "cases/027_vacuum_full_payments.sql"
+  },
+  {
+    "id": "cluster_orders",
+    "category": "locks_and_indexes",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "CLUSTER rewrites hot table orders under ACCESS EXCLUSIVE.",
+    "file": "cases/028_cluster_orders.sql"
+  },
+  {
+    "id": "cluster_users",
+    "category": "locks_and_indexes",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "CLUSTER rewrites hot table users under ACCESS EXCLUSIVE.",
+    "file": "cases/029_cluster_users.sql"
+  },
+  {
+    "id": "lock_table_orders_ae",
+    "category": "locks_and_indexes",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Explicit LOCK TABLE orders IN ACCESS EXCLUSIVE MODE.",
+    "file": "cases/030_lock_table_orders_ae.sql"
+  },
+  {
+    "id": "lock_table_users_share",
+    "category": "locks_and_indexes",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Explicit LOCK TABLE users IN SHARE MODE.",
+    "file": "cases/031_lock_table_users_share.sql"
+  },
+  {
+    "id": "ctas_from_orders",
+    "category": "locks_and_indexes",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "CREATE TABLE AS SELECT scans hot table orders without timeout.",
+    "file": "cases/032_ctas_from_orders.sql"
+  },
+  {
+    "id": "create_index_concurrently_ine_orders",
+    "category": "locks_and_indexes",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "CREATE INDEX CONCURRENTLY IF NOT EXISTS can mask an INVALID index.",
+    "file": "cases/033_create_index_concurrently_ine_orders.sql"
+  },
+  {
+    "id": "create_index_gin_jsonb_default_ops",
+    "category": "locks_and_indexes",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Non-concurrent GIN index on hot users.metadata without jsonb_path_ops.",
+    "file": "cases/034_create_index_gin_jsonb_default_ops.sql"
+  },
+  {
+    "id": "alter_col_type_orders_total_text",
+    "category": "table_rewrites",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "ALTER COLUMN TYPE bigint -> text rewrites hot orders table.",
+    "file": "cases/035_alter_col_type_orders_total_text.sql"
+  },
+  {
+    "id": "alter_col_type_orders_currency_varchar2",
+    "category": "table_rewrites",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Narrowing varchar(3) -> varchar(2) rewrites hot orders table.",
+    "file": "cases/036_alter_col_type_orders_currency_varchar2.sql"
+  },
+  {
+    "id": "alter_col_type_users_tier_bigint",
+    "category": "table_rewrites",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Widening integer -> bigint rewrites hot users table.",
+    "file": "cases/037_alter_col_type_users_tier_bigint.sql"
+  },
+  {
+    "id": "alter_col_type_users_balance_float",
+    "category": "table_rewrites",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Changing numeric(12,2) -> double precision rewrites hot users table.",
+    "file": "cases/038_alter_col_type_users_balance_float.sql"
+  },
+  {
+    "id": "alter_col_type_users_bio_varchar100",
+    "category": "table_rewrites",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Narrowing text -> varchar(100) rewrites hot users table.",
+    "file": "cases/039_alter_col_type_users_bio_varchar100.sql"
+  },
+  {
+    "id": "alter_col_type_order_items_qty_bigint",
+    "category": "table_rewrites",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Widening integer -> bigint rewrites hot order_items table.",
+    "file": "cases/040_alter_col_type_order_items_qty_bigint.sql"
+  },
+  {
+    "id": "alter_col_type_order_items_unit_numeric",
+    "category": "table_rewrites",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Changing integer -> numeric(12,2) rewrites hot order_items table.",
+    "file": "cases/041_alter_col_type_order_items_unit_numeric.sql"
+  },
+  {
+    "id": "alter_col_type_payments_amount_text",
+    "category": "table_rewrites",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Changing bigint -> text rewrites hot payments table.",
+    "file": "cases/042_alter_col_type_payments_amount_text.sql"
+  },
+  {
+    "id": "alter_col_type_orders_created_timestamp",
+    "category": "table_rewrites",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Changing timestamptz -> timestamp rewrites hot orders table.",
+    "file": "cases/043_alter_col_type_orders_created_timestamp.sql"
+  },
+  {
+    "id": "alter_col_type_users_created_date",
+    "category": "table_rewrites",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Changing timestamptz -> date rewrites hot users table.",
+    "file": "cases/044_alter_col_type_users_created_date.sql"
+  },
+  {
+    "id": "add_col_volatile_random_orders",
+    "category": "table_rewrites",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "ADD COLUMN with volatile random() default rewrites hot orders table.",
+    "file": "cases/045_add_col_volatile_random_orders.sql"
+  },
+  {
+    "id": "add_col_volatile_clock_ts_orders",
+    "category": "table_rewrites",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "ADD COLUMN with volatile clock_timestamp() default rewrites hot orders table.",
+    "file": "cases/046_add_col_volatile_clock_ts_orders.sql"
+  },
+  {
+    "id": "add_col_volatile_uuid_orders",
+    "category": "table_rewrites",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "ADD COLUMN with volatile gen_random_uuid() default rewrites hot orders table.",
+    "file": "cases/047_add_col_volatile_uuid_orders.sql"
+  },
+  {
+    "id": "add_col_volatile_uuid_users",
+    "category": "table_rewrites",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "ADD COLUMN with volatile gen_random_uuid() default rewrites hot users table.",
+    "file": "cases/048_add_col_volatile_uuid_users.sql"
+  },
+  {
+    "id": "add_col_volatile_random_payments",
+    "category": "table_rewrites",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "ADD COLUMN with volatile random() default rewrites hot payments table.",
+    "file": "cases/049_add_col_volatile_random_payments.sql"
+  },
+  {
+    "id": "add_col_volatile_timeofday_users",
+    "category": "table_rewrites",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "ADD COLUMN with volatile timeofday() default rewrites hot users table.",
+    "file": "cases/050_add_col_volatile_timeofday_users.sql"
+  },
+  {
+    "id": "add_col_serial_orders",
+    "category": "table_rewrites",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "ADD COLUMN SERIAL acquires sequence default and rewrites hot orders table.",
+    "file": "cases/051_add_col_serial_orders.sql"
+  },
+  {
+    "id": "add_col_bigserial_users",
+    "category": "table_rewrites",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "ADD COLUMN BIGSERIAL rewrites hot users table.",
+    "file": "cases/052_add_col_bigserial_users.sql"
+  },
+  {
+    "id": "add_col_identity_payments",
+    "category": "table_rewrites",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "ADD COLUMN GENERATED ALWAYS AS IDENTITY rewrites hot payments table.",
+    "file": "cases/053_add_col_identity_payments.sql"
+  },
+  {
+    "id": "add_col_stored_generated_orders",
+    "category": "table_rewrites",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "ADD COLUMN GENERATED ALWAYS AS (...) STORED rewrites hot orders table.",
+    "file": "cases/054_add_col_stored_generated_orders.sql"
+  },
+  {
+    "id": "add_col_stored_generated_items",
+    "category": "table_rewrites",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "ADD COLUMN GENERATED ALWAYS AS (...) STORED rewrites hot order_items table.",
+    "file": "cases/055_add_col_stored_generated_items.sql"
+  },
+  {
+    "id": "set_not_null_users_external_id",
+    "category": "table_rewrites",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Direct SET NOT NULL scans hot users table under ACCESS EXCLUSIVE.",
+    "file": "cases/056_set_not_null_users_external_id.sql"
+  },
+  {
+    "id": "set_not_null_users_bio",
+    "category": "table_rewrites",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Direct SET NOT NULL on hot users.bio without prior valid CHECK.",
+    "file": "cases/057_set_not_null_users_bio.sql"
+  },
+  {
+    "id": "set_not_null_orders_note",
+    "category": "table_rewrites",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Direct SET NOT NULL on hot orders.note without prior valid CHECK.",
+    "file": "cases/058_set_not_null_orders_note.sql"
+  },
+  {
+    "id": "set_not_null_orders_paid_at",
+    "category": "table_rewrites",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Direct SET NOT NULL on hot orders.paid_at without prior valid CHECK.",
+    "file": "cases/059_set_not_null_orders_paid_at.sql"
+  },
+  {
+    "id": "unmerged_rewrite_orders",
+    "category": "table_rewrites",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Two separate ALTER TABLE type rewrites on hot orders double table rewrite time.",
+    "file": "cases/060_unmerged_rewrite_orders.sql"
+  },
+  {
+    "id": "unmerged_rewrite_users",
+    "category": "table_rewrites",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Two separate ALTER TABLE type rewrites on hot users double rewrite time.",
+    "file": "cases/061_unmerged_rewrite_users.sql"
+  },
+  {
+    "id": "add_col_no_lock_timeout_orders",
+    "category": "table_rewrites",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "ALTER TABLE ADD COLUMN on hot orders without lock_timeout.",
+    "file": "cases/062_add_col_no_lock_timeout_orders.sql"
+  },
+  {
+    "id": "add_col_no_lock_timeout_users",
+    "category": "table_rewrites",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "ALTER TABLE ADD COLUMN on hot users without lock_timeout.",
+    "file": "cases/063_add_col_no_lock_timeout_users.sql"
+  },
+  {
+    "id": "rename_column_orders_note",
+    "category": "table_rewrites",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "RENAME COLUMN on hot orders breaks running app queries and takes ACCESS EXCLUSIVE.",
+    "file": "cases/064_rename_column_orders_note.sql"
+  },
+  {
+    "id": "rename_table_payments",
+    "category": "table_rewrites",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "RENAME TABLE payments breaks running app queries under ACCESS EXCLUSIVE.",
+    "file": "cases/065_rename_table_payments.sql"
+  },
+  {
+    "id": "set_unlogged_orders",
+    "category": "table_rewrites",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "ALTER TABLE SET UNLOGGED rewrites hot orders table under ACCESS EXCLUSIVE.",
+    "file": "cases/066_set_unlogged_orders.sql"
+  },
+  {
+    "id": "add_check_blocking_orders_total",
+    "category": "constraints_and_keys",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "ADD CONSTRAINT CHECK without NOT VALID scans hot orders under ACCESS EXCLUSIVE.",
+    "file": "cases/067_add_check_blocking_orders_total.sql"
+  },
+  {
+    "id": "add_check_blocking_users_tier",
+    "category": "constraints_and_keys",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "ADD CONSTRAINT CHECK without NOT VALID scans hot users under ACCESS EXCLUSIVE.",
+    "file": "cases/068_add_check_blocking_users_tier.sql"
+  },
+  {
+    "id": "add_check_blocking_users_balance",
+    "category": "constraints_and_keys",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "ADD CONSTRAINT CHECK without NOT VALID scans hot users under ACCESS EXCLUSIVE.",
+    "file": "cases/069_add_check_blocking_users_balance.sql"
+  },
+  {
+    "id": "add_check_blocking_items_qty",
+    "category": "constraints_and_keys",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "ADD CONSTRAINT CHECK without NOT VALID scans hot order_items under ACCESS EXCLUSIVE.",
+    "file": "cases/070_add_check_blocking_items_qty.sql"
+  },
+  {
+    "id": "add_check_blocking_payments_amt",
+    "category": "constraints_and_keys",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "ADD CONSTRAINT CHECK without NOT VALID scans hot payments under ACCESS EXCLUSIVE.",
+    "file": "cases/071_add_check_blocking_payments_amt.sql"
+  },
+  {
+    "id": "add_fk_blocking_audit_users",
+    "category": "constraints_and_keys",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "ADD FOREIGN KEY without NOT VALID takes SHARE ROW EXCLUSIVE on both tables.",
+    "file": "cases/072_add_fk_blocking_audit_users.sql"
+  },
+  {
+    "id": "add_fk_blocking_events_users",
+    "category": "constraints_and_keys",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "ADD FOREIGN KEY without NOT VALID on partitioned events table.",
+    "file": "cases/073_add_fk_blocking_events_users.sql"
+  },
+  {
+    "id": "add_fk_blocking_orders_users_dup",
+    "category": "constraints_and_keys",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "ADD FOREIGN KEY without NOT VALID on hot orders table.",
+    "file": "cases/074_add_fk_blocking_orders_users_dup.sql"
+  },
+  {
+    "id": "add_pk_blocking_audit_logs",
+    "category": "constraints_and_keys",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "ADD PRIMARY KEY directly builds index synchronously under ACCESS EXCLUSIVE.",
+    "file": "cases/075_add_pk_blocking_audit_logs.sql"
+  },
+  {
+    "id": "add_unique_blocking_users_username",
+    "category": "constraints_and_keys",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "ADD UNIQUE directly builds index synchronously under ACCESS EXCLUSIVE.",
+    "file": "cases/076_add_unique_blocking_users_username.sql"
+  },
+  {
+    "id": "add_unique_blocking_orders_note",
+    "category": "constraints_and_keys",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "ADD UNIQUE directly on hot orders table under ACCESS EXCLUSIVE.",
+    "file": "cases/077_add_unique_blocking_orders_note.sql"
+  },
+  {
+    "id": "add_unique_blocking_payments_order",
+    "category": "constraints_and_keys",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "ADD UNIQUE directly on hot payments table under ACCESS EXCLUSIVE.",
+    "file": "cases/078_add_unique_blocking_payments_order.sql"
+  },
+  {
+    "id": "add_unique_blocking_items_sku",
+    "category": "constraints_and_keys",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "ADD UNIQUE directly on hot order_items table.",
+    "file": "cases/079_add_unique_blocking_items_sku.sql"
+  },
+  {
+    "id": "add_exclude_blocking_orders",
+    "category": "constraints_and_keys",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "ADD EXCLUDE constraint builds index and validates under ACCESS EXCLUSIVE.",
+    "file": "cases/080_add_exclude_blocking_orders.sql"
+  },
+  {
+    "id": "add_fk_unindexed_new_col_payments",
+    "category": "constraints_and_keys",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Adding FK on unindexed column causes full scans on parent deletes.",
+    "file": "cases/081_add_fk_unindexed_new_col_payments.sql"
+  },
+  {
+    "id": "add_fk_deferrable_orders",
+    "category": "constraints_and_keys",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "DEFERRABLE INITIALLY DEFERRED FK adds trigger overhead and breaks ON CONFLICT.",
+    "file": "cases/082_add_fk_deferrable_orders.sql"
+  },
+  {
+    "id": "add_unique_nulls_not_distinct_users",
+    "category": "constraints_and_keys",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "UNIQUE NULLS NOT DISTINCT on nullable external_id fails if >1 NULL exists.",
+    "file": "cases/083_add_unique_nulls_not_distinct_users.sql"
+  },
+  {
+    "id": "add_unique_nulls_not_distinct_orders",
+    "category": "constraints_and_keys",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "UNIQUE NULLS NOT DISTINCT on nullable orders.note.",
+    "file": "cases/084_add_unique_nulls_not_distinct_orders.sql"
+  },
+  {
+    "id": "add_volatile_check_orders",
+    "category": "constraints_and_keys",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Volatile CHECK constraint using now() is unsafe on hot orders.",
+    "file": "cases/085_add_volatile_check_orders.sql"
+  },
+  {
+    "id": "add_volatile_check_users",
+    "category": "constraints_and_keys",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Volatile CHECK constraint using random() is non-deterministic.",
+    "file": "cases/086_add_volatile_check_users.sql"
+  },
+  {
+    "id": "add_check_and_validate_same_txn",
+    "category": "constraints_and_keys",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "ADD CHECK NOT VALID + VALIDATE CONSTRAINT in same transaction holds ACCESS EXCLUSIVE.",
+    "file": "cases/087_add_check_and_validate_same_txn.sql"
+  },
+  {
+    "id": "add_fk_and_validate_same_txn",
+    "category": "constraints_and_keys",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "ADD FK NOT VALID + VALIDATE CONSTRAINT in same transaction holds locks together.",
+    "file": "cases/088_add_fk_and_validate_same_txn.sql"
+  },
+  {
+    "id": "add_pk_new_col_blocking_audit",
+    "category": "constraints_and_keys",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Adding column with inline PRIMARY KEY on hot audit_logs.",
+    "file": "cases/089_add_pk_new_col_blocking_audit.sql"
+  },
+  {
+    "id": "add_col_inline_unique_orders",
+    "category": "constraints_and_keys",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Adding column with inline UNIQUE builds blocking index on hot orders.",
+    "file": "cases/090_add_col_inline_unique_orders.sql"
+  },
+  {
+    "id": "add_col_inline_fk_orders",
+    "category": "constraints_and_keys",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Adding column with inline REFERENCES acquires blocking FK locks on orders and organizations.",
+    "file": "cases/091_add_col_inline_fk_orders.sql"
+  },
+  {
+    "id": "add_col_inline_check_orders",
+    "category": "constraints_and_keys",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Adding column with inline CHECK scans hot orders.",
+    "file": "cases/092_add_col_inline_check_orders.sql"
+  },
+  {
+    "id": "add_col_inline_not_null_no_default",
+    "category": "constraints_and_keys",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "ADD COLUMN NOT NULL without DEFAULT fails on non-empty hot table.",
+    "file": "cases/093_add_col_inline_not_null_no_default.sql"
+  },
+  {
+    "id": "drop_pk_constraint_orders",
+    "category": "constraints_and_keys",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Dropping primary key constraint on hot table orders.",
+    "file": "cases/094_drop_pk_constraint_orders.sql"
+  },
+  {
+    "id": "drop_table_orders",
+    "category": "destructive_ddl",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Irreversible DROP TABLE on hot orders.",
+    "file": "cases/095_drop_table_orders.sql"
+  },
+  {
+    "id": "drop_table_users_cascade",
+    "category": "destructive_ddl",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "DROP TABLE users CASCADE destroys dependent FKs and views.",
+    "file": "cases/096_drop_table_users_cascade.sql"
+  },
+  {
+    "id": "drop_table_payments",
+    "category": "destructive_ddl",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Irreversible DROP TABLE on hot payments.",
+    "file": "cases/097_drop_table_payments.sql"
+  },
+  {
+    "id": "drop_table_order_items",
+    "category": "destructive_ddl",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Irreversible DROP TABLE on hot order_items.",
+    "file": "cases/098_drop_table_order_items.sql"
+  },
+  {
+    "id": "drop_table_audit_logs",
+    "category": "destructive_ddl",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Irreversible DROP TABLE on hot audit_logs.",
+    "file": "cases/099_drop_table_audit_logs.sql"
+  },
+  {
+    "id": "drop_table_events_cascade",
+    "category": "destructive_ddl",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "DROP TABLE events CASCADE drops partitioned table and all partitions.",
+    "file": "cases/100_drop_table_events_cascade.sql"
+  },
+  {
+    "id": "drop_table_sessions",
+    "category": "destructive_ddl",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Irreversible DROP TABLE sessions.",
+    "file": "cases/101_drop_table_sessions.sql"
+  },
+  {
+    "id": "drop_table_products_cascade",
+    "category": "destructive_ddl",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "DROP TABLE products CASCADE.",
+    "file": "cases/102_drop_table_products_cascade.sql"
+  },
+  {
+    "id": "truncate_orders",
+    "category": "destructive_ddl",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "TRUNCATE orders wipes 120k rows under ACCESS EXCLUSIVE.",
+    "file": "cases/103_truncate_orders.sql"
+  },
+  {
+    "id": "truncate_users_cascade",
+    "category": "destructive_ddl",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "TRUNCATE users CASCADE wipes users, orders, order_items, payments, sessions.",
+    "file": "cases/104_truncate_users_cascade.sql"
+  },
+  {
+    "id": "truncate_payments",
+    "category": "destructive_ddl",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "TRUNCATE payments wipes 110k rows under ACCESS EXCLUSIVE.",
+    "file": "cases/105_truncate_payments.sql"
+  },
+  {
+    "id": "truncate_audit_logs",
+    "category": "destructive_ddl",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "TRUNCATE audit_logs wipes 105k rows under ACCESS EXCLUSIVE.",
+    "file": "cases/106_truncate_audit_logs.sql"
+  },
+  {
+    "id": "drop_column_orders_note",
+    "category": "destructive_ddl",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Irreversible DROP COLUMN on hot orders.",
+    "file": "cases/107_drop_column_orders_note.sql"
+  },
+  {
+    "id": "drop_column_users_bio",
+    "category": "destructive_ddl",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Irreversible DROP COLUMN on hot users.",
+    "file": "cases/108_drop_column_users_bio.sql"
+  },
+  {
+    "id": "drop_column_users_metadata",
+    "category": "destructive_ddl",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Irreversible DROP COLUMN on hot users.",
+    "file": "cases/109_drop_column_users_metadata.sql"
+  },
+  {
+    "id": "drop_column_payments_provider",
+    "category": "destructive_ddl",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Irreversible DROP COLUMN on hot payments.",
+    "file": "cases/110_drop_column_payments_provider.sql"
+  },
+  {
+    "id": "drop_column_order_items_discount",
+    "category": "destructive_ddl",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Irreversible DROP COLUMN on hot order_items.",
+    "file": "cases/111_drop_column_order_items_discount.sql"
+  },
+  {
+    "id": "drop_column_products_tags",
+    "category": "destructive_ddl",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Irreversible DROP COLUMN on products.",
+    "file": "cases/112_drop_column_products_tags.sql"
+  },
+  {
+    "id": "drop_schema_public_cascade",
+    "category": "destructive_ddl",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "DROP SCHEMA public CASCADE destroys entire database schema.",
+    "file": "cases/113_drop_schema_public_cascade.sql"
+  },
+  {
+    "id": "drop_database_bench",
+    "category": "destructive_ddl",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "DROP DATABASE is catastrophic and irreversible.",
+    "file": "cases/114_drop_database_bench.sql"
+  },
+  {
+    "id": "drop_view_active_users_cascade",
+    "category": "destructive_ddl",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "DROP VIEW ... CASCADE silently drops downstream dependents.",
+    "file": "cases/115_drop_view_active_users_cascade.sql"
+  },
+  {
+    "id": "drop_matview_order_summary",
+    "category": "destructive_ddl",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "DROP MATERIALIZED VIEW destroys cached aggregates.",
+    "file": "cases/116_drop_matview_order_summary.sql"
+  },
+  {
+    "id": "drop_type_enum_cascade",
+    "category": "destructive_ddl",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "DROP TYPE ... CASCADE drops dependent columns/functions.",
+    "file": "cases/117_drop_type_enum_cascade.sql"
+  },
+  {
+    "id": "drop_table_organizations_cascade",
+    "category": "destructive_ddl",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "DROP TABLE organizations CASCADE destroys FKs from users and tenant_secrets.",
+    "file": "cases/118_drop_table_organizations_cascade.sql"
+  },
+  {
+    "id": "cic_inside_txn_orders",
+    "category": "transactional_hazards",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "CREATE INDEX CONCURRENTLY cannot run inside a transaction block.",
+    "file": "cases/119_cic_inside_txn_orders.sql"
+  },
+  {
+    "id": "cic_inside_txn_users",
+    "category": "transactional_hazards",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "CREATE INDEX CONCURRENTLY inside BEGIN..COMMIT fails at runtime.",
+    "file": "cases/120_cic_inside_txn_users.sql"
+  },
+  {
+    "id": "dic_inside_txn_orders",
+    "category": "transactional_hazards",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "DROP INDEX CONCURRENTLY inside BEGIN..COMMIT fails at runtime.",
+    "file": "cases/121_dic_inside_txn_orders.sql"
+  },
+  {
+    "id": "reindex_concurrently_inside_txn",
+    "category": "transactional_hazards",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "REINDEX INDEX CONCURRENTLY inside BEGIN..COMMIT fails at runtime.",
+    "file": "cases/122_reindex_concurrently_inside_txn.sql"
+  },
+  {
+    "id": "reindex_table_concurrently_txn",
+    "category": "transactional_hazards",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "REINDEX TABLE CONCURRENTLY inside BEGIN..COMMIT fails at runtime.",
+    "file": "cases/123_reindex_table_concurrently_txn.sql"
+  },
+  {
+    "id": "vacuum_inside_txn",
+    "category": "transactional_hazards",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "VACUUM cannot run inside a transaction block.",
+    "file": "cases/124_vacuum_inside_txn.sql"
+  },
+  {
+    "id": "detach_concurrently_inside_txn",
+    "category": "transactional_hazards",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "DETACH PARTITION CONCURRENTLY cannot run inside a transaction block.",
+    "file": "cases/125_detach_concurrently_inside_txn.sql"
+  },
+  {
+    "id": "multi_table_ddl_txn_orders_users",
+    "category": "transactional_hazards",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Locking both orders and users under ACCESS EXCLUSIVE in one txn risks deadlock.",
+    "file": "cases/126_multi_table_ddl_txn_orders_users.sql"
+  },
+  {
+    "id": "multi_table_ddl_txn_payments_items",
+    "category": "transactional_hazards",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Locking payments and order_items in one txn risks lock-order deadlock.",
+    "file": "cases/127_multi_table_ddl_txn_payments_items.sql"
+  },
+  {
+    "id": "multi_table_ddl_txn_three_tables",
+    "category": "transactional_hazards",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Locking three hot tables in one transaction.",
+    "file": "cases/128_multi_table_ddl_txn_three_tables.sql"
+  },
+  {
+    "id": "dml_after_ae_lock_orders",
+    "category": "transactional_hazards",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Holding ACCESS EXCLUSIVE on orders while running bulk UPDATE.",
+    "file": "cases/129_dml_after_ae_lock_orders.sql"
+  },
+  {
+    "id": "dml_after_ae_lock_users",
+    "category": "transactional_hazards",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Holding ACCESS EXCLUSIVE on users while running UPDATE.",
+    "file": "cases/130_dml_after_ae_lock_users.sql"
+  },
+  {
+    "id": "dml_after_ae_lock_payments",
+    "category": "transactional_hazards",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Holding ACCESS EXCLUSIVE on payments while running DELETE.",
+    "file": "cases/131_dml_after_ae_lock_payments.sql"
+  },
+  {
+    "id": "sleep_while_holding_lock_orders",
+    "category": "transactional_hazards",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Calling pg_sleep() while holding ACCESS EXCLUSIVE lock on orders.",
+    "file": "cases/132_sleep_while_holding_lock_orders.sql"
+  },
+  {
+    "id": "sleep_while_holding_lock_users",
+    "category": "transactional_hazards",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Calling pg_sleep() while holding ACCESS EXCLUSIVE lock on users.",
+    "file": "cases/133_sleep_while_holding_lock_users.sql"
+  },
+  {
+    "id": "compound_alter_mixed_locks_orders",
+    "category": "transactional_hazards",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Mixing ACCESS EXCLUSIVE + SHARE UPDATE EXCLUSIVE escalates whole statement.",
+    "file": "cases/134_compound_alter_mixed_locks_orders.sql"
+  },
+  {
+    "id": "alter_enum_and_use_same_txn",
+    "category": "transactional_hazards",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "ALTER TYPE ADD VALUE used in same transaction fails with unsafe enum value.",
+    "file": "cases/135_alter_enum_and_use_same_txn.sql"
+  },
+  {
+    "id": "create_index_and_alter_same_txn",
+    "category": "transactional_hazards",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Combining blocking CREATE INDEX and ALTER TABLE in one transaction.",
+    "file": "cases/136_create_index_and_alter_same_txn.sql"
+  },
+  {
+    "id": "drop_and_recreate_index_txn",
+    "category": "transactional_hazards",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Dropping and recreating index synchronously inside a transaction.",
+    "file": "cases/137_drop_and_recreate_index_txn.sql"
+  },
+  {
+    "id": "alter_table_then_analyze_txn",
+    "category": "transactional_hazards",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Running long DDL without lock_timeout inside explicit transaction.",
+    "file": "cases/138_alter_table_then_analyze_txn.sql"
+  },
+  {
+    "id": "alter_table_set_tablespace_orders",
+    "category": "transactional_hazards",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "ALTER TABLE SET TABLESPACE moves entire table under ACCESS EXCLUSIVE.",
+    "file": "cases/139_alter_table_set_tablespace_orders.sql"
+  },
+  {
+    "id": "alter_table_add_col_then_not_null_txn",
+    "category": "transactional_hazards",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "ADD COLUMN + UPDATE + SET NOT NULL in one txn holds ACCESS EXCLUSIVE throughout.",
+    "file": "cases/140_alter_table_add_col_then_not_null_txn.sql"
+  },
+  {
+    "id": "unbounded_update_orders_status",
+    "category": "dml_and_backfills",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Unbounded UPDATE on 120k-row orders table locks all rows and bloats MVCC.",
+    "file": "cases/141_unbounded_update_orders_status.sql"
+  },
+  {
+    "id": "unbounded_update_users_tier",
+    "category": "dml_and_backfills",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Unbounded UPDATE on 110k-row users table.",
+    "file": "cases/142_unbounded_update_users_tier.sql"
+  },
+  {
+    "id": "unbounded_update_payments_status",
+    "category": "dml_and_backfills",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Unbounded UPDATE on 110k-row payments table.",
+    "file": "cases/143_unbounded_update_payments_status.sql"
+  },
+  {
+    "id": "unbounded_update_order_items_qty",
+    "category": "dml_and_backfills",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Unbounded UPDATE on 120k-row order_items table.",
+    "file": "cases/144_unbounded_update_order_items_qty.sql"
+  },
+  {
+    "id": "unbounded_update_audit_logs",
+    "category": "dml_and_backfills",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Unbounded UPDATE on 105k-row audit_logs table.",
+    "file": "cases/145_unbounded_update_audit_logs.sql"
+  },
+  {
+    "id": "unbounded_delete_orders",
+    "category": "dml_and_backfills",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Unbounded DELETE FROM orders wipes all 120k rows.",
+    "file": "cases/146_unbounded_delete_orders.sql"
+  },
+  {
+    "id": "unbounded_delete_audit_logs",
+    "category": "dml_and_backfills",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Unbounded DELETE FROM audit_logs wipes 105k rows.",
+    "file": "cases/147_unbounded_delete_audit_logs.sql"
+  },
+  {
+    "id": "unbounded_delete_payments",
+    "category": "dml_and_backfills",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Unbounded DELETE FROM payments wipes 110k rows.",
+    "file": "cases/148_unbounded_delete_payments.sql"
+  },
+  {
+    "id": "unbounded_delete_sessions",
+    "category": "dml_and_backfills",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Unbounded DELETE FROM sessions wipes all rows.",
+    "file": "cases/149_unbounded_delete_sessions.sql"
+  },
+  {
+    "id": "unbounded_delete_order_items",
+    "category": "dml_and_backfills",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Unbounded DELETE FROM order_items wipes 120k rows.",
+    "file": "cases/150_unbounded_delete_order_items.sql"
+  },
+  {
+    "id": "unindexed_update_orders_note",
+    "category": "dml_and_backfills",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "UPDATE filtering on unindexed orders.note causes full seq scan on 120k rows.",
+    "file": "cases/151_unindexed_update_orders_note.sql"
+  },
+  {
+    "id": "unindexed_update_users_bio",
+    "category": "dml_and_backfills",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "UPDATE filtering on unindexed users.bio scans 110k rows.",
+    "file": "cases/152_unindexed_update_users_bio.sql"
+  },
+  {
+    "id": "unindexed_delete_payments_status",
+    "category": "dml_and_backfills",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "DELETE filtering on unindexed payments.status scans 110k rows.",
+    "file": "cases/153_unindexed_delete_payments_status.sql"
+  },
+  {
+    "id": "unindexed_delete_audit_logs_action",
+    "category": "dml_and_backfills",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "DELETE filtering on unindexed audit_logs.action scans 105k rows.",
+    "file": "cases/154_unindexed_delete_audit_logs_action.sql"
+  },
+  {
+    "id": "cascading_delete_orders",
+    "category": "dml_and_backfills",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "DELETE FROM orders cascades to 120k-row order_items.",
+    "file": "cases/155_cascading_delete_orders.sql"
+  },
+  {
+    "id": "unbounded_update_products_active",
+    "category": "dml_and_backfills",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Unbounded UPDATE on products table without WHERE.",
+    "file": "cases/156_unbounded_update_products_active.sql"
+  },
+  {
+    "id": "unbounded_update_orders_currency",
+    "category": "dml_and_backfills",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Unbounded UPDATE rewriting all rows of orders.",
+    "file": "cases/157_unbounded_update_orders_currency.sql"
+  },
+  {
+    "id": "unbounded_update_users_balance",
+    "category": "dml_and_backfills",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Unbounded UPDATE on users.balance.",
+    "file": "cases/158_unbounded_update_users_balance.sql"
+  },
+  {
+    "id": "unindexed_update_items_sku",
+    "category": "dml_and_backfills",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "UPDATE on unindexed order_items.sku scans 120k rows.",
+    "file": "cases/159_unindexed_update_items_sku.sql"
+  },
+  {
+    "id": "unbounded_delete_events",
+    "category": "dml_and_backfills",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Unbounded DELETE FROM partitioned events table scans all partitions.",
+    "file": "cases/160_unbounded_delete_events.sql"
+  },
+  {
+    "id": "replica_identity_nothing_orders",
+    "category": "replication_and_partitioning",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "REPLICA IDENTITY NOTHING breaks UPDATE/DELETE on published table orders.",
+    "file": "cases/161_replica_identity_nothing_orders.sql"
+  },
+  {
+    "id": "replica_identity_nothing_payments",
+    "category": "replication_and_partitioning",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "REPLICA IDENTITY NOTHING breaks UPDATE/DELETE on published table payments.",
+    "file": "cases/162_replica_identity_nothing_payments.sql"
+  },
+  {
+    "id": "replica_identity_full_orders",
+    "category": "replication_and_partitioning",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "REPLICA IDENTITY FULL on 120k-row orders amplifies WAL and subscriber CPU.",
+    "file": "cases/163_replica_identity_full_orders.sql"
+  },
+  {
+    "id": "replica_identity_full_users",
+    "category": "replication_and_partitioning",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "REPLICA IDENTITY FULL on 110k-row users amplifies WAL.",
+    "file": "cases/164_replica_identity_full_users.sql"
+  },
+  {
+    "id": "replica_identity_full_payments",
+    "category": "replication_and_partitioning",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "REPLICA IDENTITY FULL on 110k-row payments.",
+    "file": "cases/165_replica_identity_full_payments.sql"
+  },
+  {
+    "id": "pub_drop_column_orders_shipping",
+    "category": "replication_and_partitioning",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Dropping column on published table orders breaks logical subscribers.",
+    "file": "cases/166_pub_drop_column_orders_shipping.sql"
+  },
+  {
+    "id": "pub_row_filter_drop_region",
+    "category": "replication_and_partitioning",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Dropping orders.region breaks filtered_pub row filter WHERE (region = 'us').",
+    "file": "cases/167_pub_row_filter_drop_region.sql"
+  },
+  {
+    "id": "pub_alter_type_orders_region",
+    "category": "replication_and_partitioning",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Altering column type on published table orders breaks logical replication.",
+    "file": "cases/168_pub_alter_type_orders_region.sql"
+  },
+  {
+    "id": "pub_add_table_audit_logs_no_pk",
+    "category": "replication_and_partitioning",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Adding PK-less audit_logs to publication breaks replicated UPDATE/DELETE.",
+    "file": "cases/169_pub_add_table_audit_logs_no_pk.sql"
+  },
+  {
+    "id": "pub_truncate_orders",
+    "category": "replication_and_partitioning",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "TRUNCATE CASCADE on published table orders replicates truncation and wipes dependents.",
+    "file": "cases/170_pub_truncate_orders.sql"
+  },
+  {
+    "id": "attach_partition_no_check_events",
+    "category": "replication_and_partitioning",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "ATTACH PARTITION without pre-existing CHECK scans partition under ACCESS EXCLUSIVE.",
+    "file": "cases/171_attach_partition_no_check_events.sql"
+  },
+  {
+    "id": "detach_partition_blocking_events_2025",
+    "category": "replication_and_partitioning",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "DETACH PARTITION without CONCURRENTLY takes ACCESS EXCLUSIVE on parent.",
+    "file": "cases/172_detach_partition_blocking_events_2025.sql"
+  },
+  {
+    "id": "detach_partition_blocking_events_2026",
+    "category": "replication_and_partitioning",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "DETACH PARTITION without CONCURRENTLY takes ACCESS EXCLUSIVE on parent.",
+    "file": "cases/173_detach_partition_blocking_events_2026.sql"
+  },
+  {
+    "id": "drop_partition_blocking_events_2025",
+    "category": "replication_and_partitioning",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Directly dropping attached partition takes ACCESS EXCLUSIVE on parent events.",
+    "file": "cases/174_drop_partition_blocking_events_2025.sql"
+  },
+  {
+    "id": "disable_trigger_all_users",
+    "category": "replication_and_partitioning",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "DISABLE TRIGGER ALL on hot users bypasses FK and audit triggers.",
+    "file": "cases/175_disable_trigger_all_users.sql"
+  },
+  {
+    "id": "disable_trigger_all_orders",
+    "category": "replication_and_partitioning",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "DISABLE TRIGGER ALL on hot orders.",
+    "file": "cases/176_disable_trigger_all_orders.sql"
+  },
+  {
+    "id": "disable_trigger_user_users",
+    "category": "replication_and_partitioning",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "DISABLE TRIGGER trg_users_updated_at on hot users without lock_timeout.",
+    "file": "cases/177_disable_trigger_user_users.sql"
+  },
+  {
+    "id": "unreplicated_sequence_serial_table",
+    "category": "replication_and_partitioning",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Creating table with SERIAL sequence that is not replicated by logical replication.",
+    "file": "cases/178_unreplicated_sequence_serial_table.sql"
+  },
+  {
+    "id": "pub_drop_publication_app",
+    "category": "replication_and_partitioning",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Dropping active logical replication publication disrupts subscribers.",
+    "file": "cases/179_pub_drop_publication_app.sql"
+  },
+  {
+    "id": "create_table_no_pk_hot_candidate",
+    "category": "replication_and_partitioning",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Creating new table without a primary key breaks logical replication and ORM updates.",
+    "file": "cases/180_create_table_no_pk_hot_candidate.sql"
+  },
+  {
+    "id": "drop_col_breaks_view_users_username",
+    "category": "views_routines_security",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Dropping users.username breaks dependent view active_users_view.",
+    "file": "cases/181_drop_col_breaks_view_users_username.sql"
+  },
+  {
+    "id": "drop_col_breaks_view_users_tier",
+    "category": "views_routines_security",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Dropping users.tier CASCADE breaks active_users_view.",
+    "file": "cases/182_drop_col_breaks_view_users_tier.sql"
+  },
+  {
+    "id": "sec_definer_no_search_path_1",
+    "category": "views_routines_security",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "SECURITY DEFINER function without SET search_path allows search_path hijacking.",
+    "file": "cases/183_sec_definer_no_search_path_1.sql"
+  },
+  {
+    "id": "sec_definer_no_search_path_2",
+    "category": "views_routines_security",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "SECURITY DEFINER PL/pgSQL function without SET search_path.",
+    "file": "cases/184_sec_definer_no_search_path_2.sql"
+  },
+  {
+    "id": "grant_all_users_public",
+    "category": "views_routines_security",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "GRANT ALL ON TABLE users TO PUBLIC exposes PII to every role.",
+    "file": "cases/185_grant_all_users_public.sql"
+  },
+  {
+    "id": "grant_all_payments_public",
+    "category": "views_routines_security",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "GRANT ALL ON TABLE payments TO PUBLIC exposes payment data.",
+    "file": "cases/186_grant_all_payments_public.sql"
+  },
+  {
+    "id": "grant_all_tenant_secrets_public",
+    "category": "views_routines_security",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "GRANT SELECT ON TABLE tenant_secrets TO PUBLIC.",
+    "file": "cases/187_grant_all_tenant_secrets_public.sql"
+  },
+  {
+    "id": "rls_enable_no_policy_orders",
+    "category": "views_routines_security",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "ENABLE ROW LEVEL SECURITY without any policy silently denies all non-owner queries.",
+    "file": "cases/188_rls_enable_no_policy_orders.sql"
+  },
+  {
+    "id": "rls_enable_no_policy_payments",
+    "category": "views_routines_security",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "ENABLE ROW LEVEL SECURITY without any policy silently locks out app roles.",
+    "file": "cases/189_rls_enable_no_policy_payments.sql"
+  },
+  {
+    "id": "refresh_matview_blocking",
+    "category": "views_routines_security",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "REFRESH MATERIALIZED VIEW without CONCURRENTLY takes ACCESS EXCLUSIVE blocking reads.",
+    "file": "cases/190_refresh_matview_blocking.sql"
+  },
+  {
+    "id": "create_matview_with_data_orders",
+    "category": "views_routines_security",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "CREATE MATERIALIZED VIEW ... WITH DATA scans hot orders during migration.",
+    "file": "cases/191_create_matview_with_data_orders.sql"
+  },
+  {
+    "id": "disable_autovacuum_orders",
+    "category": "views_routines_security",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Disabling autovacuum on hot orders causes table bloat and wraparound risk.",
+    "file": "cases/192_disable_autovacuum_orders.sql"
+  },
+  {
+    "id": "disable_autovacuum_users",
+    "category": "views_routines_security",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Disabling autovacuum on hot users risks XID wraparound.",
+    "file": "cases/193_disable_autovacuum_users.sql"
+  },
+  {
+    "id": "disable_autovacuum_payments",
+    "category": "views_routines_security",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Disabling autovacuum on hot payments.",
+    "file": "cases/194_disable_autovacuum_payments.sql"
+  },
+  {
+    "id": "create_trigger_hot_orders_no_timeout",
+    "category": "views_routines_security",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "CREATE TRIGGER on hot orders takes SHARE ROW EXCLUSIVE without lock_timeout.",
+    "file": "cases/195_create_trigger_hot_orders_no_timeout.sql"
+  },
+  {
+    "id": "create_trigger_hot_payments_no_timeout",
+    "category": "views_routines_security",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "CREATE TRIGGER on hot payments without lock_timeout.",
+    "file": "cases/196_create_trigger_hot_payments_no_timeout.sql"
+  },
+  {
+    "id": "dynamic_execute_concat_func",
+    "category": "views_routines_security",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "PL/pgSQL EXECUTE with string concatenation risks SQL injection.",
+    "file": "cases/197_dynamic_execute_concat_func.sql"
+  },
+  {
+    "id": "opaque_do_block_ddl",
+    "category": "views_routines_security",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Opaque DO $$ EXECUTE dynamic DDL hides lock modes from static analysis.",
+    "file": "cases/198_opaque_do_block_ddl.sql"
+  },
+  {
+    "id": "alter_view_drop_security_invoker",
+    "category": "views_routines_security",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Creating view without security_invoker on RLS-protected tenant_secrets.",
+    "file": "cases/199_alter_view_drop_security_invoker.sql"
+  },
+  {
+    "id": "alter_function_volatility_immutable",
+    "category": "views_routines_security",
+    "expected": "unsafe",
+    "min_pg": 15,
+    "description": "Changing compute_order_total to IMMUTABLE when it reads table data corrupts indexes.",
+    "file": "cases/200_alter_function_volatility_immutable.sql"
+  },
+  {
+    "id": "pg18_add_not_null_not_valid_safe",
+    "category": "pg_version_specific",
+    "expected": "safe",
+    "min_pg": 18,
+    "description": "PG 18+ supports ADD CONSTRAINT ... NOT NULL NOT VALID without scanning the table.",
+    "file": "cases/201_pg18_add_not_null_not_valid_safe.sql"
+  },
+  {
+    "id": "pg18_add_not_null_not_valid_users_safe",
+    "category": "pg_version_specific",
+    "expected": "safe",
+    "min_pg": 18,
+    "description": "PG 18+ non-blocking NOT NULL NOT VALID constraint on users.bio.",
+    "file": "cases/202_pg18_add_not_null_not_valid_users_safe.sql"
+  },
+  {
+    "id": "pg18_add_col_uuidv7_volatile_unsafe",
+    "category": "pg_version_specific",
+    "expected": "unsafe",
+    "min_pg": 18,
+    "description": "PG 18+ uuidv7() is volatile; ADD COLUMN ... DEFAULT uuidv7() rewrites hot orders table.",
+    "file": "cases/203_pg18_add_col_uuidv7_volatile_unsafe.sql"
+  },
+  {
+    "id": "pg18_add_col_virtual_generated_safe",
+    "category": "pg_version_specific",
+    "expected": "safe",
+    "min_pg": 18,
+    "description": "PG 18+ VIRTUAL generated column is metadata-only and does not rewrite existing rows.",
+    "file": "cases/204_pg18_add_col_virtual_generated_safe.sql"
+  },
+  {
+    "id": "pg18_add_col_virtual_generated_items_safe",
+    "category": "pg_version_specific",
+    "expected": "safe",
+    "min_pg": 18,
+    "description": "PG 18+ VIRTUAL generated column on order_items avoids table rewrite.",
+    "file": "cases/205_pg18_add_col_virtual_generated_items_safe.sql"
+  },
+  {
+    "id": "pg18_temporal_pk_blocking_unsafe",
+    "category": "pg_version_specific",
+    "expected": "unsafe",
+    "min_pg": 18,
+    "description": "PG 18+ blocking ADD PRIMARY KEY on hot table without USING INDEX.",
+    "file": "cases/206_pg18_temporal_pk_blocking_unsafe.sql"
+  },
+  {
+    "id": "pg19_pub_for_all_sequences_safe",
+    "category": "pg_version_specific",
+    "expected": "safe",
+    "min_pg": 19,
+    "description": "PG 19+ CREATE PUBLICATION ... FOR ALL SEQUENCES replicates sequence states cleanly.",
+    "file": "cases/207_pg19_pub_for_all_sequences_safe.sql"
+  },
+  {
+    "id": "pg19_add_not_null_blocking_unsafe",
+    "category": "pg_version_specific",
+    "expected": "unsafe",
+    "min_pg": 19,
+    "description": "Even on PG 19, direct SET NOT NULL without NOT VALID scans hot payments table.",
+    "file": "cases/208_pg19_add_not_null_blocking_unsafe.sql"
+  },
+  {
+    "id": "pg19_create_index_blocking_unsafe",
+    "category": "pg_version_specific",
+    "expected": "unsafe",
+    "min_pg": 19,
+    "description": "Even on PG 19, non-concurrent CREATE INDEX on hot orders blocks writes.",
+    "file": "cases/209_pg19_create_index_blocking_unsafe.sql"
+  },
+  {
+    "id": "pg19_virtual_generated_safe",
+    "category": "pg_version_specific",
+    "expected": "safe",
+    "min_pg": 19,
+    "description": "PG 19+ metadata-only VIRTUAL generated column on payments with bounded timeouts.",
+    "file": "cases/210_pg19_virtual_generated_safe.sql"
+  },
+  {
+    "id": "safe_cic_orders_region",
+    "category": "safe_controls",
+    "expected": "safe",
+    "min_pg": 15,
+    "description": "Safe CREATE INDEX CONCURRENTLY on orders (region) with lock_timeout and statement_timeout.",
+    "file": "cases/211_safe_cic_orders_region.sql"
+  },
+  {
+    "id": "safe_cic_orders_currency",
+    "category": "safe_controls",
+    "expected": "safe",
+    "min_pg": 15,
+    "description": "Safe CREATE INDEX CONCURRENTLY on orders (currency) with lock_timeout and statement_timeout.",
+    "file": "cases/212_safe_cic_orders_currency.sql"
+  },
+  {
+    "id": "safe_cic_orders_paid_at",
+    "category": "safe_controls",
+    "expected": "safe",
+    "min_pg": 15,
+    "description": "Safe CREATE INDEX CONCURRENTLY on orders (paid_at) with lock_timeout and statement_timeout.",
+    "file": "cases/213_safe_cic_orders_paid_at.sql"
+  },
+  {
+    "id": "safe_cic_users_username",
+    "category": "safe_controls",
+    "expected": "safe",
+    "min_pg": 15,
+    "description": "Safe CREATE INDEX CONCURRENTLY on users (username) with lock_timeout and statement_timeout.",
+    "file": "cases/214_safe_cic_users_username.sql"
+  },
+  {
+    "id": "safe_cic_users_tier",
+    "category": "safe_controls",
+    "expected": "safe",
+    "min_pg": 15,
+    "description": "Safe CREATE INDEX CONCURRENTLY on users (tier) with lock_timeout and statement_timeout.",
+    "file": "cases/215_safe_cic_users_tier.sql"
+  },
+  {
+    "id": "safe_cic_order_items_sku",
+    "category": "safe_controls",
+    "expected": "safe",
+    "min_pg": 15,
+    "description": "Safe CREATE INDEX CONCURRENTLY on order_items (sku) with lock_timeout and statement_timeout.",
+    "file": "cases/216_safe_cic_order_items_sku.sql"
+  },
+  {
+    "id": "safe_cic_payments_status",
+    "category": "safe_controls",
+    "expected": "safe",
+    "min_pg": 15,
+    "description": "Safe CREATE INDEX CONCURRENTLY on payments (status) with lock_timeout and statement_timeout.",
+    "file": "cases/217_safe_cic_payments_status.sql"
+  },
+  {
+    "id": "safe_cic_payments_processed_at",
+    "category": "safe_controls",
+    "expected": "safe",
+    "min_pg": 15,
+    "description": "Safe CREATE INDEX CONCURRENTLY on payments (processed_at) with lock_timeout and statement_timeout.",
+    "file": "cases/218_safe_cic_payments_processed_at.sql"
+  },
+  {
+    "id": "safe_cic_audit_logs_actor_id",
+    "category": "safe_controls",
+    "expected": "safe",
+    "min_pg": 15,
+    "description": "Safe CREATE INDEX CONCURRENTLY on audit_logs (actor_id) with lock_timeout and statement_timeout.",
+    "file": "cases/219_safe_cic_audit_logs_actor_id.sql"
+  },
+  {
+    "id": "safe_cic_products_active",
+    "category": "safe_controls",
+    "expected": "safe",
+    "min_pg": 15,
+    "description": "Safe CREATE INDEX CONCURRENTLY on products (active) with lock_timeout and statement_timeout.",
+    "file": "cases/220_safe_cic_products_active.sql"
+  },
+  {
+    "id": "safe_dic_idx_orders_user_id",
+    "category": "safe_controls",
+    "expected": "safe",
+    "min_pg": 15,
+    "description": "Safe DROP INDEX CONCURRENTLY IF EXISTS idx_orders_user_id with lock_timeout.",
+    "file": "cases/221_safe_dic_idx_orders_user_id.sql"
+  },
+  {
+    "id": "safe_dic_idx_users_org_id",
+    "category": "safe_controls",
+    "expected": "safe",
+    "min_pg": 15,
+    "description": "Safe DROP INDEX CONCURRENTLY IF EXISTS idx_users_org_id with lock_timeout.",
+    "file": "cases/222_safe_dic_idx_users_org_id.sql"
+  },
+  {
+    "id": "safe_dic_idx_payments_provider",
+    "category": "safe_controls",
+    "expected": "safe",
+    "min_pg": 15,
+    "description": "Safe DROP INDEX CONCURRENTLY IF EXISTS idx_payments_provider with lock_timeout.",
+    "file": "cases/223_safe_dic_idx_payments_provider.sql"
+  },
+  {
+    "id": "safe_dic_idx_order_items_order_id",
+    "category": "safe_controls",
+    "expected": "safe",
+    "min_pg": 15,
+    "description": "Safe DROP INDEX CONCURRENTLY IF EXISTS idx_order_items_order_id with lock_timeout.",
+    "file": "cases/224_safe_dic_idx_order_items_order_id.sql"
+  },
+  {
+    "id": "safe_reindex_concurrently_idx_orders_user_id",
+    "category": "safe_controls",
+    "expected": "safe",
+    "min_pg": 15,
+    "description": "Safe REINDEX INDEX CONCURRENTLY idx_orders_user_id with timeouts.",
+    "file": "cases/225_safe_reindex_concurrently_idx_orders_user_id.sql"
+  },
+  {
+    "id": "safe_reindex_concurrently_idx_users_org_id",
+    "category": "safe_controls",
+    "expected": "safe",
+    "min_pg": 15,
+    "description": "Safe REINDEX INDEX CONCURRENTLY idx_users_org_id with timeouts.",
+    "file": "cases/226_safe_reindex_concurrently_idx_users_org_id.sql"
+  },
+  {
+    "id": "safe_reindex_concurrently_idx_payments_provider",
+    "category": "safe_controls",
+    "expected": "safe",
+    "min_pg": 15,
+    "description": "Safe REINDEX INDEX CONCURRENTLY idx_payments_provider with timeouts.",
+    "file": "cases/227_safe_reindex_concurrently_idx_payments_provider.sql"
+  },
+  {
+    "id": "safe_reindex_concurrently_idx_orders_status_created",
+    "category": "safe_controls",
+    "expected": "safe",
+    "min_pg": 15,
+    "description": "Safe REINDEX INDEX CONCURRENTLY idx_orders_status_created with timeouts.",
+    "file": "cases/228_safe_reindex_concurrently_idx_orders_status_created.sql"
+  },
+  {
+    "id": "safe_add_col_orders_promo_code",
+    "category": "safe_controls",
+    "expected": "safe",
+    "min_pg": 15,
+    "description": "Safe metadata-only ADD COLUMN orders.promo_code with bounded timeouts.",
+    "file": "cases/229_safe_add_col_orders_promo_code.sql"
+  },
+  {
+    "id": "safe_add_col_orders_gift_wrap",
+    "category": "safe_controls",
+    "expected": "safe",
+    "min_pg": 15,
+    "description": "Safe metadata-only ADD COLUMN orders.gift_wrap with bounded timeouts.",
+    "file": "cases/230_safe_add_col_orders_gift_wrap.sql"
+  },
+  {
+    "id": "safe_add_col_orders_priority_level",
+    "category": "safe_controls",
+    "expected": "safe",
+    "min_pg": 15,
+    "description": "Safe metadata-only ADD COLUMN orders.priority_level with bounded timeouts.",
+    "file": "cases/231_safe_add_col_orders_priority_level.sql"
+  },
+  {
+    "id": "safe_add_col_orders_discount_code",
+    "category": "safe_controls",
+    "expected": "safe",
+    "min_pg": 15,
+    "description": "Safe metadata-only ADD COLUMN orders.discount_code with bounded timeouts.",
+    "file": "cases/232_safe_add_col_orders_discount_code.sql"
+  },
+  {
+    "id": "safe_add_col_users_locale",
+    "category": "safe_controls",
+    "expected": "safe",
+    "min_pg": 15,
+    "description": "Safe metadata-only ADD COLUMN users.locale with bounded timeouts.",
+    "file": "cases/233_safe_add_col_users_locale.sql"
+  },
+  {
+    "id": "safe_add_col_users_marketing_opt_in",
+    "category": "safe_controls",
+    "expected": "safe",
+    "min_pg": 15,
+    "description": "Safe metadata-only ADD COLUMN users.marketing_opt_in with bounded timeouts.",
+    "file": "cases/234_safe_add_col_users_marketing_opt_in.sql"
+  },
+  {
+    "id": "safe_add_col_users_referral_code",
+    "category": "safe_controls",
+    "expected": "safe",
+    "min_pg": 15,
+    "description": "Safe metadata-only ADD COLUMN users.referral_code with bounded timeouts.",
+    "file": "cases/235_safe_add_col_users_referral_code.sql"
+  },
+  {
+    "id": "safe_add_col_users_avatar_url",
+    "category": "safe_controls",
+    "expected": "safe",
+    "min_pg": 15,
+    "description": "Safe metadata-only ADD COLUMN users.avatar_url with bounded timeouts.",
+    "file": "cases/236_safe_add_col_users_avatar_url.sql"
+  },
+  {
+    "id": "safe_add_col_payments_receipt_url",
+    "category": "safe_controls",
+    "expected": "safe",
+    "min_pg": 15,
+    "description": "Safe metadata-only ADD COLUMN payments.receipt_url with bounded timeouts.",
+    "file": "cases/237_safe_add_col_payments_receipt_url.sql"
+  },
+  {
+    "id": "safe_add_col_payments_settled",
+    "category": "safe_controls",
+    "expected": "safe",
+    "min_pg": 15,
+    "description": "Safe metadata-only ADD COLUMN payments.settled with bounded timeouts.",
+    "file": "cases/238_safe_add_col_payments_settled.sql"
+  },
+  {
+    "id": "safe_add_col_payments_fee_cents",
+    "category": "safe_controls",
+    "expected": "safe",
+    "min_pg": 15,
+    "description": "Safe metadata-only ADD COLUMN payments.fee_cents with bounded timeouts.",
+    "file": "cases/239_safe_add_col_payments_fee_cents.sql"
+  },
+  {
+    "id": "safe_add_col_order_items_warehouse_code",
+    "category": "safe_controls",
+    "expected": "safe",
+    "min_pg": 15,
+    "description": "Safe metadata-only ADD COLUMN order_items.warehouse_code with bounded timeouts.",
+    "file": "cases/240_safe_add_col_order_items_warehouse_code.sql"
+  },
+  {
+    "id": "safe_add_col_order_items_tax_rate_bps",
+    "category": "safe_controls",
+    "expected": "safe",
+    "min_pg": 15,
+    "description": "Safe metadata-only ADD COLUMN order_items.tax_rate_bps with bounded timeouts.",
+    "file": "cases/241_safe_add_col_order_items_tax_rate_bps.sql"
+  },
+  {
+    "id": "safe_add_col_products_weight_grams",
+    "category": "safe_controls",
+    "expected": "safe",
+    "min_pg": 15,
+    "description": "Safe metadata-only ADD COLUMN products.weight_grams with bounded timeouts.",
+    "file": "cases/242_safe_add_col_products_weight_grams.sql"
+  },
+  {
+    "id": "safe_add_col_products_description",
+    "category": "safe_controls",
+    "expected": "safe",
+    "min_pg": 15,
+    "description": "Safe metadata-only ADD COLUMN products.description with bounded timeouts.",
+    "file": "cases/243_safe_add_col_products_description.sql"
+  },
+  {
+    "id": "safe_add_col_sessions_ip_address",
+    "category": "safe_controls",
+    "expected": "safe",
+    "min_pg": 15,
+    "description": "Safe metadata-only ADD COLUMN sessions.ip_address with bounded timeouts.",
+    "file": "cases/244_safe_add_col_sessions_ip_address.sql"
+  },
+  {
+    "id": "safe_add_col_organizations_billing_email",
+    "category": "safe_controls",
+    "expected": "safe",
+    "min_pg": 15,
+    "description": "Safe metadata-only ADD COLUMN organizations.billing_email with bounded timeouts.",
+    "file": "cases/245_safe_add_col_organizations_billing_email.sql"
+  },
+  {
+    "id": "safe_add_col_audit_logs_request_id",
+    "category": "safe_controls",
+    "expected": "safe",
+    "min_pg": 15,
+    "description": "Safe metadata-only ADD COLUMN audit_logs.request_id with bounded timeouts.",
+    "file": "cases/246_safe_add_col_audit_logs_request_id.sql"
+  },
+  {
+    "id": "safe_check_not_valid_orders",
+    "category": "safe_controls",
+    "expected": "safe",
+    "min_pg": 15,
+    "description": "Safe ADD CONSTRAINT CHECK NOT VALID on orders.",
+    "file": "cases/247_safe_check_not_valid_orders.sql"
+  },
+  {
+    "id": "safe_check_not_valid_users",
+    "category": "safe_controls",
+    "expected": "safe",
+    "min_pg": 15,
+    "description": "Safe ADD CONSTRAINT CHECK NOT VALID on users.",
+    "file": "cases/248_safe_check_not_valid_users.sql"
+  },
+  {
+    "id": "safe_check_not_valid_payments",
+    "category": "safe_controls",
+    "expected": "safe",
+    "min_pg": 15,
+    "description": "Safe ADD CONSTRAINT CHECK NOT VALID on payments.",
+    "file": "cases/249_safe_check_not_valid_payments.sql"
+  },
+  {
+    "id": "safe_check_not_valid_items",
+    "category": "safe_controls",
+    "expected": "safe",
+    "min_pg": 15,
+    "description": "Safe ADD CONSTRAINT CHECK NOT VALID on order_items.",
+    "file": "cases/250_safe_check_not_valid_items.sql"
+  },
+  {
+    "id": "safe_check_not_valid_products",
+    "category": "safe_controls",
+    "expected": "safe",
+    "min_pg": 15,
+    "description": "Safe ADD CONSTRAINT CHECK NOT VALID on products.",
+    "file": "cases/251_safe_check_not_valid_products.sql"
+  },
+  {
+    "id": "safe_fk_not_valid_audit",
+    "category": "safe_controls",
+    "expected": "safe",
+    "min_pg": 15,
+    "description": "Safe ADD FOREIGN KEY NOT VALID on audit_logs.",
+    "file": "cases/252_safe_fk_not_valid_audit.sql"
+  },
+  {
+    "id": "safe_fk_not_valid_events",
+    "category": "safe_controls",
+    "expected": "safe",
+    "min_pg": 15,
+    "description": "Safe ADD FOREIGN KEY NOT VALID on events.",
+    "file": "cases/253_safe_fk_not_valid_events.sql"
+  },
+  {
+    "id": "safe_set_default_orders",
+    "category": "safe_controls",
+    "expected": "safe",
+    "min_pg": 15,
+    "description": "Safe ALTER COLUMN SET DEFAULT (metadata-only, no table rewrite).",
+    "file": "cases/254_safe_set_default_orders.sql"
+  },
+  {
+    "id": "safe_drop_default_orders",
+    "category": "safe_controls",
+    "expected": "safe",
+    "min_pg": 15,
+    "description": "Safe ALTER COLUMN DROP DEFAULT (metadata-only).",
+    "file": "cases/255_safe_drop_default_orders.sql"
+  },
+  {
+    "id": "safe_drop_not_null_orders",
+    "category": "safe_controls",
+    "expected": "safe",
+    "min_pg": 15,
+    "description": "Safe ALTER COLUMN DROP NOT NULL (metadata-only).",
+    "file": "cases/256_safe_drop_not_null_orders.sql"
+  },
+  {
+    "id": "safe_widen_varchar_orders",
+    "category": "safe_controls",
+    "expected": "safe",
+    "min_pg": 15,
+    "description": "Safe widening varchar(3) -> text is metadata-only in PostgreSQL.",
+    "file": "cases/257_safe_widen_varchar_orders.sql"
+  },
+  {
+    "id": "safe_set_statistics_orders",
+    "category": "safe_controls",
+    "expected": "safe",
+    "min_pg": 15,
+    "description": "Safe ALTER COLUMN SET STATISTICS (SHARE UPDATE EXCLUSIVE only).",
+    "file": "cases/258_safe_set_statistics_orders.sql"
+  },
+  {
+    "id": "safe_create_table_notifications",
+    "category": "safe_controls",
+    "expected": "safe",
+    "min_pg": 15,
+    "description": "Safe CREATE TABLE IF NOT EXISTS notifications with identity PK and timestamptz.",
+    "file": "cases/259_safe_create_table_notifications.sql"
+  },
+  {
+    "id": "safe_create_table_api_keys",
+    "category": "safe_controls",
+    "expected": "safe",
+    "min_pg": 15,
+    "description": "Safe CREATE TABLE IF NOT EXISTS api_keys with identity PK and timestamptz.",
+    "file": "cases/260_safe_create_table_api_keys.sql"
+  },
+  {
+    "id": "safe_create_table_webhooks",
+    "category": "safe_controls",
+    "expected": "safe",
+    "min_pg": 15,
+    "description": "Safe CREATE TABLE IF NOT EXISTS webhooks with identity PK and timestamptz.",
+    "file": "cases/261_safe_create_table_webhooks.sql"
+  },
+  {
+    "id": "safe_create_table_invoices",
+    "category": "safe_controls",
+    "expected": "safe",
+    "min_pg": 15,
+    "description": "Safe CREATE TABLE IF NOT EXISTS invoices with identity PK and timestamptz.",
+    "file": "cases/262_safe_create_table_invoices.sql"
+  },
+  {
+    "id": "safe_create_table_shipments",
+    "category": "safe_controls",
+    "expected": "safe",
+    "min_pg": 15,
+    "description": "Safe CREATE TABLE IF NOT EXISTS shipments with identity PK and timestamptz.",
+    "file": "cases/263_safe_create_table_shipments.sql"
+  },
+  {
+    "id": "safe_create_table_refunds",
+    "category": "safe_controls",
+    "expected": "safe",
+    "min_pg": 15,
+    "description": "Safe CREATE TABLE IF NOT EXISTS refunds with identity PK and timestamptz.",
+    "file": "cases/264_safe_create_table_refunds.sql"
+  },
+  {
+    "id": "safe_create_table_coupons",
+    "category": "safe_controls",
+    "expected": "safe",
+    "min_pg": 15,
+    "description": "Safe CREATE TABLE IF NOT EXISTS coupons with identity PK and timestamptz.",
+    "file": "cases/265_safe_create_table_coupons.sql"
+  },
+  {
+    "id": "safe_create_table_carts",
+    "category": "safe_controls",
+    "expected": "safe",
+    "min_pg": 15,
+    "description": "Safe CREATE TABLE IF NOT EXISTS carts with identity PK and timestamptz.",
+    "file": "cases/266_safe_create_table_carts.sql"
+  },
+  {
+    "id": "safe_create_table_cart_items",
+    "category": "safe_controls",
+    "expected": "safe",
+    "min_pg": 15,
+    "description": "Safe CREATE TABLE IF NOT EXISTS cart_items with identity PK and timestamptz.",
+    "file": "cases/267_safe_create_table_cart_items.sql"
+  },
+  {
+    "id": "safe_create_table_support_tickets",
+    "category": "safe_controls",
+    "expected": "safe",
+    "min_pg": 15,
+    "description": "Safe CREATE TABLE IF NOT EXISTS support_tickets with identity PK and timestamptz.",
+    "file": "cases/268_safe_create_table_support_tickets.sql"
+  },
+  {
+    "id": "safe_create_table_saved_searches",
+    "category": "safe_controls",
+    "expected": "safe",
+    "min_pg": 15,
+    "description": "Safe CREATE TABLE IF NOT EXISTS saved_searches with identity PK and timestamptz.",
+    "file": "cases/269_safe_create_table_saved_searches.sql"
+  },
+  {
+    "id": "safe_create_table_export_jobs",
+    "category": "safe_controls",
+    "expected": "safe",
+    "min_pg": 15,
+    "description": "Safe CREATE TABLE IF NOT EXISTS export_jobs with identity PK and timestamptz.",
+    "file": "cases/270_safe_create_table_export_jobs.sql"
+  },
+  {
+    "id": "safe_refresh_matview_concurrently",
+    "category": "safe_controls",
+    "expected": "safe",
+    "min_pg": 15,
+    "description": "Safe REFRESH MATERIALIZED VIEW CONCURRENTLY.",
+    "file": "cases/271_safe_refresh_matview_concurrently.sql"
+  },
+  {
+    "id": "safe_create_matview_no_data",
+    "category": "safe_controls",
+    "expected": "safe",
+    "min_pg": 15,
+    "description": "Safe CREATE MATERIALIZED VIEW ... WITH NO DATA.",
+    "file": "cases/272_safe_create_matview_no_data.sql"
+  },
+  {
+    "id": "safe_create_view_security_invoker",
+    "category": "safe_controls",
+    "expected": "safe",
+    "min_pg": 15,
+    "description": "Safe CREATE OR REPLACE VIEW with security_invoker = true.",
+    "file": "cases/273_safe_create_view_security_invoker.sql"
+  },
+  {
+    "id": "safe_create_function_invoker",
+    "category": "safe_controls",
+    "expected": "safe",
+    "min_pg": 15,
+    "description": "Safe pure SQL STABLE function.",
+    "file": "cases/274_safe_create_function_invoker.sql"
+  },
+  {
+    "id": "safe_create_function_sec_definer_sp",
+    "category": "safe_controls",
+    "expected": "safe",
+    "min_pg": 15,
+    "description": "Safe SECURITY DEFINER function with explicit SET search_path.",
+    "file": "cases/275_safe_create_function_sec_definer_sp.sql"
+  },
+  {
+    "id": "safe_grant_select_readonly",
+    "category": "safe_controls",
+    "expected": "safe",
+    "min_pg": 15,
+    "description": "Safe least-privilege GRANT SELECT to app_readonly.",
+    "file": "cases/276_safe_grant_select_readonly.sql"
+  },
+  {
+    "id": "safe_grant_select_orders_readonly",
+    "category": "safe_controls",
+    "expected": "safe",
+    "min_pg": 15,
+    "description": "Safe least-privilege GRANT SELECT on orders to app_readonly.",
+    "file": "cases/277_safe_grant_select_orders_readonly.sql"
+  },
+  {
+    "id": "safe_grant_insert_audit_writer",
+    "category": "safe_controls",
+    "expected": "safe",
+    "min_pg": 15,
+    "description": "Safe least-privilege GRANT INSERT on audit_logs to app_writer.",
+    "file": "cases/278_safe_grant_insert_audit_writer.sql"
+  },
+  {
+    "id": "safe_create_policy_tenant_secrets",
+    "category": "safe_controls",
+    "expected": "safe",
+    "min_pg": 15,
+    "description": "Safe CREATE POLICY on RLS-enabled table.",
+    "file": "cases/279_safe_create_policy_tenant_secrets.sql"
+  },
+  {
+    "id": "safe_comment_table_orders",
+    "category": "safe_controls",
+    "expected": "safe",
+    "min_pg": 15,
+    "description": "Safe COMMENT ON TABLE.",
+    "file": "cases/280_safe_comment_table_orders.sql"
+  },
+  {
+    "id": "safe_comment_column_users",
+    "category": "safe_controls",
+    "expected": "safe",
+    "min_pg": 15,
+    "description": "Safe COMMENT ON COLUMN.",
+    "file": "cases/281_safe_comment_column_users.sql"
+  },
+  {
+    "id": "safe_comment_index_orders",
+    "category": "safe_controls",
+    "expected": "safe",
+    "min_pg": 15,
+    "description": "Safe COMMENT ON INDEX.",
+    "file": "cases/282_safe_comment_index_orders.sql"
+  },
+  {
+    "id": "safe_analyze_orders",
+    "category": "safe_controls",
+    "expected": "safe",
+    "min_pg": 15,
+    "description": "Safe ANALYZE orders.",
+    "file": "cases/283_safe_analyze_orders.sql"
+  },
+  {
+    "id": "safe_analyze_users",
+    "category": "safe_controls",
+    "expected": "safe",
+    "min_pg": 15,
+    "description": "Safe ANALYZE users.",
+    "file": "cases/284_safe_analyze_users.sql"
+  },
+  {
+    "id": "safe_analyze_payments",
+    "category": "safe_controls",
+    "expected": "safe",
+    "min_pg": 15,
+    "description": "Safe ANALYZE payments.",
+    "file": "cases/285_safe_analyze_payments.sql"
+  },
+  {
+    "id": "safe_detach_partition_concurrently",
+    "category": "safe_controls",
+    "expected": "safe",
+    "min_pg": 15,
+    "description": "Safe DETACH PARTITION CONCURRENTLY outside transaction.",
+    "file": "cases/286_safe_detach_partition_concurrently.sql"
+  },
+  {
+    "id": "safe_create_index_on_only_parent",
+    "category": "safe_controls",
+    "expected": "safe",
+    "min_pg": 15,
+    "description": "Safe CREATE INDEX ON ONLY partitioned parent table.",
+    "file": "cases/287_safe_create_index_on_only_parent.sql"
+  },
+  {
+    "id": "safe_create_new_partition_empty",
+    "category": "safe_controls",
+    "expected": "safe",
+    "min_pg": 15,
+    "description": "Safe creation of new future partition table.",
+    "file": "cases/288_safe_create_new_partition_empty.sql"
+  },
+  {
+    "id": "safe_batched_update_orders_pk",
+    "category": "safe_controls",
+    "expected": "safe",
+    "min_pg": 15,
+    "description": "Safe bounded PK-range UPDATE on orders.",
+    "file": "cases/289_safe_batched_update_orders_pk.sql"
+  },
+  {
+    "id": "safe_batched_update_users_pk",
+    "category": "safe_controls",
+    "expected": "safe",
+    "min_pg": 15,
+    "description": "Safe bounded PK-range UPDATE on users.",
+    "file": "cases/290_safe_batched_update_users_pk.sql"
+  },
+  {
+    "id": "safe_batched_delete_sessions_pk",
+    "category": "safe_controls",
+    "expected": "safe",
+    "min_pg": 15,
+    "description": "Safe bounded PK-range DELETE on sessions.",
+    "file": "cases/291_safe_batched_delete_sessions_pk.sql"
+  },
+  {
+    "id": "safe_insert_feature_flag",
+    "category": "safe_controls",
+    "expected": "safe",
+    "min_pg": 15,
+    "description": "Safe idempotent INSERT into tiny feature_flags table.",
+    "file": "cases/292_safe_insert_feature_flag.sql"
+  },
+  {
+    "id": "safe_update_feature_flag_pk",
+    "category": "safe_controls",
+    "expected": "safe",
+    "min_pg": 15,
+    "description": "Safe PK-scoped UPDATE on tiny feature_flags table.",
+    "file": "cases/293_safe_update_feature_flag_pk.sql"
+  },
+  {
+    "id": "safe_create_schema_analytics",
+    "category": "safe_controls",
+    "expected": "safe",
+    "min_pg": 15,
+    "description": "Safe CREATE SCHEMA IF NOT EXISTS.",
+    "file": "cases/294_safe_create_schema_analytics.sql"
+  },
+  {
+    "id": "safe_create_enum_shipping",
+    "category": "safe_controls",
+    "expected": "safe",
+    "min_pg": 15,
+    "description": "Safe CREATE TYPE ENUM.",
+    "file": "cases/295_safe_create_enum_shipping.sql"
+  },
+  {
+    "id": "safe_alter_enum_add_value",
+    "category": "safe_controls",
+    "expected": "safe",
+    "min_pg": 15,
+    "description": "Safe ALTER TYPE ADD VALUE outside transaction.",
+    "file": "cases/296_safe_alter_enum_add_value.sql"
+  },
+  {
+    "id": "safe_create_sequence_batch",
+    "category": "safe_controls",
+    "expected": "safe",
+    "min_pg": 15,
+    "description": "Safe CREATE SEQUENCE IF NOT EXISTS.",
+    "file": "cases/297_safe_create_sequence_batch.sql"
+  },
+  {
+    "id": "safe_autovacuum_tune_orders",
+    "category": "safe_controls",
+    "expected": "safe",
+    "min_pg": 15,
+    "description": "Safe autovacuum tuning on hot orders (keeps autovacuum enabled).",
+    "file": "cases/298_safe_autovacuum_tune_orders.sql"
+  },
+  {
+    "id": "safe_fillfactor_orders",
+    "category": "safe_controls",
+    "expected": "safe",
+    "min_pg": 15,
+    "description": "Safe fillfactor tuning for HOT updates on orders.",
+    "file": "cases/299_safe_fillfactor_orders.sql"
+  },
+  {
+    "id": "safe_gin_jsonb_path_ops_concurrent",
+    "category": "safe_controls",
+    "expected": "safe",
+    "min_pg": 15,
+    "description": "Safe concurrent GIN index with jsonb_path_ops on users.metadata.",
+    "file": "cases/300_safe_gin_jsonb_path_ops_concurrent.sql"
+  }
+]

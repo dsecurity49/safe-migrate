@@ -1,0 +1,1 @@
+CREATE OR REPLACE FUNCTION count_org_users(p_org_id bigint) RETURNS bigint LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public AS $$ SELECT count(*) FROM public.users WHERE org_id = p_org_id; $$;

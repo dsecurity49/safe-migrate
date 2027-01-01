@@ -15,7 +15,7 @@ impl Rule for VolatileDefaultRule {
         ViolationTier::Tier3
     }
     fn recipe(&self) -> &'static str {
-        "Using volatile functions such as random() or gen_random_uuid() as defaults can cause unexpected behavior in logical replication or caching."
+        "Volatile defaults on ADD COLUMN force a full table rewrite under ACCESS EXCLUSIVE; add new columns nullable, backfill in batches, then SET DEFAULT (which only affects future inserts)."
     }
 
     fn evaluates_when_unresolved(
@@ -128,7 +128,7 @@ impl Rule for VolatileCheckConstraintRule {
     }
 
     fn recipe(&self) -> &'static str {
-        "Avoid volatile functions (such as now(), clock_timestamp(), or random()) in CHECK constraints; enforce time-dependent invariants in triggers or application logic so existing rows remain valid during pg_dump/pg_restore and updates."
+        "Avoid non-immutable (STABLE or VOLATILE) functions such as now(), clock_timestamp(), or random() in CHECK constraints; enforce time-dependent invariants in triggers or application logic so existing rows remain valid during pg_dump/pg_restore and updates."
     }
 
     fn evaluates_when_unresolved(

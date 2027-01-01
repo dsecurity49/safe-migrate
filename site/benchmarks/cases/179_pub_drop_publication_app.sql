@@ -1,0 +1,1 @@
+DROP PUBLICATION app_pub;

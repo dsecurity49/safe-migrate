@@ -1,0 +1,305 @@
+---
+import '@fontsource-variable/newsreader';
+import '@fontsource/ibm-plex-sans/400.css';
+import '@fontsource/ibm-plex-sans/500.css';
+import '@fontsource/ibm-plex-sans/600.css';
+import '@fontsource-variable/jetbrains-mono';
+import '../styles/tokens.css';
+import '../styles/global.css';
+import SearchModal from '../components/SearchModal.astro';
+import { REPO_URL, absoluteUrl, withBase } from '../lib/paths';
+
+interface Props {
+  title: string;
+  description: string;
+  headerVariant?: 'home' | 'docs';
+  canonicalPath?: string;
+  markdownTwinPath?: string;
+  allowInlineStyles?: boolean;
+  pagefindIgnore?: boolean;
+}
+
+const {
+  title,
+  description,
+  headerVariant = 'docs',
+  canonicalPath = Astro.url.pathname,
+  markdownTwinPath,
+  allowInlineStyles = false,
+  pagefindIgnore = false,
+} = Astro.props;
+
+const canonicalUrl = absoluteUrl(canonicalPath);
+const currentPath = Astro.url.pathname;
+
+const navItems = [
+  { label: 'Playground', href: withBase('/playground/'), matchPrefixes: [withBase('/playground/')] },
+  { label: 'Rules', href: withBase('/rules/'), matchPrefixes: [withBase('/rules/')] },
+  { label: 'Guides', href: withBase('/guides/ci-setup/'), matchPrefixes: [withBase('/guides/')] },
+  {
+    label: 'Compare',
+    href: withBase('/compare/'),
+    matchPrefixes: [withBase('/compare/'), withBase('/vs/')],
+  },
+  {
+    label: 'Benchmarks',
+    href: withBase('/benchmarks/'),
+    matchPrefixes: [withBase('/benchmarks/')],
+  },
+];
+
+function isNavActive(prefixes: string[]): boolean {
+  return prefixes.some((prefix) => currentPath.startsWith(prefix));
+}
+
+const isDev = import.meta.env.DEV;
+const cspDirectives = [
+  "default-src 'self'",
+  "script-src 'self' 'wasm-unsafe-eval'",
+  allowInlineStyles || isDev ? "style-src 'self' 'unsafe-inline'" : "style-src 'self'",
+  "img-src 'self' data:",
+  "font-src 'self'",
+  isDev ? "connect-src 'self' ws: wss:" : "connect-src 'self'",
+  "worker-src 'self' blob:",
+  "object-src 'none'",
+  "base-uri 'self'",
+].join('; ');
+---
+
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" type="image/svg+xml" href={withBase('/favicon.svg')} />
+    <meta name="theme-color" content="#091215" media="(prefers-color-scheme: dark)" />
+    <meta name="theme-color" content="#f1ece4" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#091215" id="theme-color-meta" />
+    <meta http-equiv="Content-Security-Policy" content={cspDirectives} />
+    <title>{title}</title>
+    <meta name="description" content={description} />
+    <link rel="canonical" href={canonicalUrl} />
+    <meta property="og:title" content={title} />
+    <meta property="og:description" content={description} />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content={canonicalUrl} />
+    <meta name="twitter:card" content="summary" />
+    {markdownTwinPath && (
+      <link rel="alternate" type="text/markdown" href={withBase(markdownTwinPath)} />
+    )}
+    <link rel="alternate" type="text/plain" title="llms.txt" href={withBase('/llms.txt')} />
+    <slot name="head" />
+  </head>
+  <body>
+    <a class="skip-link" href="#main-content">Skip to main content</a>
+
+    <header class="site-header" data-variant={headerVariant} id="site-header">
+      <div class="container header-inner">
+        <a class="brand" href={withBase('/')}>
+          <span>safe-migrate</span>
+          <span class="brand-version">v0.18.0</span>
+        </a>
+
+        <nav class="nav-links" aria-label="Primary navigation">
+          {navItems.map((item) => (
+            <a
+              href={item.href}
+              aria-current={isNavActive(item.matchPrefixes) ? 'page' : undefined}
+            >
+              {item.label}
+            </a>
+          ))}
+          <a href={REPO_URL} target="_blank" rel="noopener noreferrer">
+            <span>GitHub</span>
+            <svg class="ext-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7" /><path d="M8 7h9v9" /></svg>
+          </a>
+        </nav>
+
+        <div class="header-actions">
+          <button
+            type="button"
+            id="search-open-btn"
+            class="control-btn control-btn--search"
+            aria-label="Search site"
+            title="Search site (⌘K)"
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="11" cy="11" r="7" />
+              <path d="m20 20-3.5-3.5" />
+            </svg>
+            <kbd class="kbd">⌘K</kbd>
+          </button>
+          <button
+            type="button"
+            id="theme-toggle-btn"
+            class="control-btn icon-btn theme-toggle-btn"
+            aria-label="Switch to light theme"
+            title="Toggle color theme"
+            aria-pressed="false"
+          >
+            <svg class="icon-sun" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="4" />
+              <path d="M12 2v2" />
+              <path d="M12 20v2" />
+              <path d="m4.93 4.93 1.41 1.41" />
+              <path d="m17.66 17.66 1.41 1.41" />
+              <path d="M2 12h2" />
+              <path d="M20 12h2" />
+              <path d="m6.34 17.66-1.41 1.41" />
+              <path d="m19.07 4.93-1.41 1.41" />
+            </svg>
+            <svg class="icon-moon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
+            </svg>
+          </button>
+          <button
+            type="button"
+            id="mobile-nav-btn"
+            class="control-btn icon-btn mobile-nav-btn"
+            aria-label="Open navigation menu"
+            aria-controls="mobile-nav-dialog"
+            aria-expanded="false"
+          >
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M4 6h16" />
+              <path d="M4 12h16" />
+              <path d="M4 18h16" />
+            </svg>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <dialog id="mobile-nav-dialog" class="mobile-nav-dialog" aria-label="Site navigation">
+      <div class="mobile-nav-shell">
+        <div class="mobile-nav-head">
+          <span class="mobile-nav-title">safe-migrate</span>
+          <button type="button" id="mobile-nav-close" class="control-btn icon-btn" aria-label="Close navigation menu" title="Close menu">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M18 6 6 18" />
+              <path d="m6 6 12 12" />
+            </svg>
+          </button>
+        </div>
+        <nav class="mobile-nav-list" aria-label="Mobile navigation">
+          <a href={withBase('/')} aria-current={currentPath === withBase('/') ? 'page' : undefined}>
+            Home
+          </a>
+          {navItems.map((item) => (
+            <a
+              href={item.href}
+              aria-current={isNavActive(item.matchPrefixes) ? 'page' : undefined}
+            >
+              {item.label}
+            </a>
+          ))}
+          <a href={REPO_URL} target="_blank" rel="noopener noreferrer">
+            <span>GitHub</span>
+            <svg class="ext-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7" /><path d="M8 7h9v9" /></svg>
+          </a>
+        </nav>
+      </div>
+    </dialog>
+
+    <main id="main-content" data-pagefind-body={pagefindIgnore ? undefined : ''}>
+      <slot />
+    </main>
+
+    <footer class="site-footer">
+      <div class="container footer-inner">
+        <span>safe-migrate / PostgreSQL 14-19 migration linter / MIT or Apache-2.0</span>
+        <div class="footer-links">
+          <a href={withBase('/playground/')}>Playground</a>
+          <a href={withBase('/rules/')}>Rules</a>
+          <a href={withBase('/guides/ci-setup/')}>CI Setup</a>
+          <a href={withBase('/compare/')}>Compare</a>
+          <a href={withBase('/benchmarks/')}>Benchmarks</a>
+          <a href={withBase('/llms.txt')}>llms.txt</a>
+          <a href={REPO_URL} target="_blank" rel="noopener noreferrer">GitHub</a>
+        </div>
+      </div>
+    </footer>
+
+    <SearchModal />
+
+    <script>
+      const THEME_KEY = 'safe-migrate-theme';
+      const root = document.documentElement;
+      const themeBtn = document.getElementById('theme-toggle-btn');
+
+      const themeColorMeta = document.getElementById('theme-color-meta');
+
+      function applyTheme(theme: 'dark' | 'light') {
+        if (theme === 'light') {
+          root.setAttribute('data-theme', 'light');
+        } else {
+          root.removeAttribute('data-theme');
+        }
+        if (themeBtn) {
+          themeBtn.setAttribute(
+            'aria-label',
+            theme === 'light' ? 'Switch to dark theme' : 'Switch to light theme'
+          );
+          themeBtn.setAttribute('aria-pressed', String(theme === 'light'));
+        }
+        if (themeColorMeta) {
+          themeColorMeta.setAttribute('content', theme === 'light' ? '#f1ece4' : '#091215');
+        }
+      }
+
+      try {
+        const saved = localStorage.getItem(THEME_KEY);
+        if (saved === 'light' || saved === 'dark') {
+          applyTheme(saved);
+        } else if (window.matchMedia('(prefers-color-scheme: light)').matches) {
+          applyTheme('light');
+        } else {
+          applyTheme('dark');
+        }
+      } catch {
+        applyTheme('dark');
+      }
+
+      themeBtn?.addEventListener('click', () => {
+        const next = root.getAttribute('data-theme') === 'light' ? 'dark' : 'light';
+        applyTheme(next);
+        try {
+          localStorage.setItem(THEME_KEY, next);
+        } catch {
+          // Ignore storage quota / privacy mode restrictions.
+        }
+      });
+
+      // Mobile navigation drawer
+      const mobileNavBtn = document.getElementById('mobile-nav-btn');
+      const mobileNavClose = document.getElementById('mobile-nav-close');
+      const mobileNavDialog = document.getElementById('mobile-nav-dialog') as HTMLDialogElement | null;
+
+      function closeMobileNav() {
+        if (mobileNavDialog?.open) {
+          mobileNavDialog.close();
+        }
+        mobileNavBtn?.setAttribute('aria-expanded', 'false');
+      }
+
+      mobileNavBtn?.addEventListener('click', () => {
+        if (!mobileNavDialog) return;
+        if (!mobileNavDialog.open) {
+          mobileNavDialog.showModal();
+          mobileNavBtn.setAttribute('aria-expanded', 'true');
+        }
+      });
+
+      mobileNavClose?.addEventListener('click', closeMobileNav);
+      mobileNavDialog?.addEventListener('close', () => {
+        mobileNavBtn?.setAttribute('aria-expanded', 'false');
+      });
+      mobileNavDialog?.addEventListener('click', (event) => {
+        if (event.target === mobileNavDialog) {
+          closeMobileNav();
+        }
+      });
+
+    </script>
+  </body>
+</html>

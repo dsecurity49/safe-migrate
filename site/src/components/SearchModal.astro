@@ -1,0 +1,342 @@
+---
+import { withBase } from '../lib/paths';
+
+const pagefindBase = withBase('/');
+---
+
+<dialog
+  id="search-modal"
+  class="search-dialog"
+  aria-label="Search documentation and rules"
+  data-base-url={pagefindBase}
+>
+  <div class="search-shell">
+    <div class="search-input-row">
+      <svg class="search-input-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <circle cx="11" cy="11" r="7" />
+        <path d="m20 20-3.5-3.5" />
+      </svg>
+      <input
+        id="search-input"
+        type="search"
+        role="combobox"
+        aria-autocomplete="list"
+        aria-expanded="false"
+        aria-controls="search-results"
+        placeholder="Search 81 rules, guides, CLI flags..."
+        autocomplete="off"
+        spellcheck="false"
+        aria-label="Search safe-migrate documentation"
+      />
+      <button type="button" id="search-close" class="control-btn icon-btn" aria-label="Close search" title="Close search (Esc)">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M18 6 6 18" />
+          <path d="m6 6 12 12" />
+        </svg>
+      </button>
+    </div>
+    <div id="search-status" class="search-status" aria-live="polite">
+      Type to search rules and guides.
+    </div>
+    <ul id="search-results" class="search-results" role="listbox"></ul>
+  </div>
+</dialog>
+
+<style>
+  .search-dialog {
+    padding: 0;
+    border: 1px solid var(--border-control);
+    border-radius: var(--radius-lg);
+    background: var(--surface-1);
+    color: var(--text-primary);
+    width: min(640px, calc(100vw - 24px));
+    max-height: min(76vh, 620px);
+    box-shadow: 0 24px 64px rgba(0, 0, 0, 0.5);
+  }
+
+  .search-dialog::backdrop {
+    background: rgba(8, 10, 14, 0.72);
+  }
+
+  .search-shell {
+    display: flex;
+    flex-direction: column;
+    max-height: min(76vh, 620px);
+  }
+
+  .search-input-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 12px;
+    border-bottom: 1px solid var(--border-subtle);
+    background: var(--surface-2);
+  }
+
+  .search-input-icon {
+    flex-shrink: 0;
+    color: var(--text-muted);
+  }
+
+  .search-input-row input {
+    flex: 1;
+    min-height: 40px;
+    padding: 8px 12px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-control);
+    background: var(--surface-1);
+    color: var(--text-primary);
+    font-family: var(--font-sans);
+    font-size: 0.95rem;
+  }
+
+  .search-status {
+    padding: 8px 14px;
+    font-size: 0.8rem;
+    color: var(--text-muted);
+    border-bottom: 1px solid var(--border-subtle);
+  }
+
+  .search-results {
+    list-style: none;
+    margin: 0;
+    padding: 8px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .search-results :global(a.search-hit) {
+    display: block;
+    padding: 10px 12px;
+    border-radius: var(--radius-sm);
+    border: 1px solid transparent;
+    color: var(--text-primary);
+    text-decoration: none;
+  }
+
+  .search-results :global(a.search-hit:hover),
+  .search-results :global(a.search-hit:focus-visible),
+  .search-results :global(a.search-hit[aria-selected='true']) {
+    background: var(--surface-2);
+    border-color: var(--border-control);
+    text-decoration: none;
+  }
+
+  .search-results :global(.search-hit-title) {
+    font-weight: 600;
+    font-size: 0.92rem;
+    color: var(--text-primary);
+    display: block;
+  }
+
+  .search-results :global(.search-hit-url) {
+    font-family: var(--font-mono);
+    font-size: 0.75rem;
+    color: var(--text-muted);
+    display: block;
+    margin-top: 2px;
+  }
+
+  .search-results :global(.search-hit-excerpt) {
+    font-size: 0.84rem;
+    color: var(--text-secondary);
+    display: block;
+    margin-top: 4px;
+  }
+</style>
+
+<script>
+  const dialog = document.getElementById('search-modal') as HTMLDialogElement | null;
+  const input = document.getElementById('search-input') as HTMLInputElement | null;
+  const statusEl = document.getElementById('search-status');
+  const resultsEl = document.getElementById('search-results');
+  const closeBtn = document.getElementById('search-close');
+  const openBtn = document.getElementById('search-open-btn');
+
+  let pagefindPromise: Promise<any> | null = null;
+
+  function ensurePagefind() {
+    if (pagefindPromise) return pagefindPromise;
+    const baseUrl = dialog?.dataset.baseUrl || '/safe-migrate/';
+    pagefindPromise = (async () => {
+      try {
+        const mod = await import(/* @vite-ignore */ `${baseUrl}pagefind/pagefind.js`);
+        if (typeof mod.options === 'function') {
+          await mod.options({
+            baseUrl,
+            basePath: `${baseUrl}pagefind/`,
+          });
+        }
+        if (typeof mod.init === 'function') {
+          await mod.init();
+        }
+        return mod;
+      } catch {
+        return null;
+      }
+    })();
+    return pagefindPromise;
+  }
+
+  let activeOptionIdx = -1;
+
+  function setActiveOption(idx: number) {
+    const options = Array.from(resultsEl?.querySelectorAll<HTMLAnchorElement>('a.search-hit') || []);
+    if (options.length === 0 || idx < 0 || idx >= options.length) {
+      activeOptionIdx = -1;
+      options.forEach((opt) => opt.setAttribute('aria-selected', 'false'));
+      input?.removeAttribute('aria-activedescendant');
+      return;
+    }
+    activeOptionIdx = idx;
+    options.forEach((opt, i) => {
+      opt.setAttribute('aria-selected', i === idx ? 'true' : 'false');
+    });
+    const active = options[idx];
+    input?.setAttribute('aria-activedescendant', active.id);
+    active.scrollIntoView({ block: 'nearest' });
+  }
+
+  function clearResults() {
+    activeOptionIdx = -1;
+    input?.removeAttribute('aria-activedescendant');
+    input?.setAttribute('aria-expanded', 'false');
+    if (resultsEl) {
+      while (resultsEl.firstChild) {
+        resultsEl.removeChild(resultsEl.firstChild);
+      }
+    }
+  }
+
+  function stripHtmlTags(raw: string): string {
+    const tmp = document.createElement('div');
+    tmp.textContent = raw.replace(/<[^>]+>/g, '');
+    return tmp.textContent || '';
+  }
+
+  function openSearch() {
+    if (!dialog) return;
+    const mobileNav = document.getElementById('mobile-nav-dialog') as HTMLDialogElement | null;
+    if (mobileNav?.open) {
+      mobileNav.close();
+    }
+    setActiveOption(-1);
+    if (!dialog.open) {
+      dialog.showModal();
+    }
+    input?.focus();
+    void ensurePagefind();
+  }
+
+  function closeSearch() {
+    if (dialog?.open) {
+      dialog.close();
+    }
+  }
+
+  openBtn?.addEventListener('click', openSearch);
+  closeBtn?.addEventListener('click', closeSearch);
+
+  dialog?.addEventListener('click', (event) => {
+    if (event.target === dialog) {
+      closeSearch();
+    }
+  });
+
+  document.addEventListener('keydown', (event) => {
+    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+      event.preventDefault();
+      if (dialog?.open) {
+        closeSearch();
+      } else {
+        openSearch();
+      }
+    }
+  });
+
+  let searchSeq = 0;
+
+  input?.addEventListener('input', async () => {
+    const query = input.value.trim();
+    const seq = ++searchSeq;
+    clearResults();
+
+    if (!query) {
+      if (statusEl) statusEl.textContent = 'Type to search rules and guides.';
+      return;
+    }
+
+    const pf = await ensurePagefind();
+    if (seq !== searchSeq) return;
+
+    if (!pf) {
+      if (statusEl) {
+        statusEl.textContent = 'Search index is built during production build (npm run build).';
+      }
+      return;
+    }
+
+    if (statusEl) statusEl.textContent = 'Searching...';
+    const response = await pf.search(query);
+    if (seq !== searchSeq) return;
+
+    const hits = await Promise.all(response.results.slice(0, 10).map((r: any) => r.data()));
+    if (seq !== searchSeq) return;
+
+    clearResults();
+    if (hits.length === 0) {
+      if (statusEl) statusEl.textContent = `No matches for "${query}".`;
+      return;
+    }
+
+    if (statusEl) {
+      statusEl.textContent = `${response.results.length} result${response.results.length === 1 ? '' : 's'} for "${query}"`;
+    }
+
+    input?.setAttribute('aria-expanded', 'true');
+    for (let i = 0; i < hits.length; i++) {
+      const hit = hits[i];
+      const li = document.createElement('li');
+      li.setAttribute('role', 'none');
+      const link = document.createElement('a');
+      link.id = `search-hit-${i}`;
+      link.className = 'search-hit';
+      link.setAttribute('role', 'option');
+      link.setAttribute('aria-selected', 'false');
+      link.href = hit.url;
+
+      const title = document.createElement('span');
+      title.className = 'search-hit-title';
+      title.textContent = hit.meta?.title || hit.url;
+
+      const url = document.createElement('span');
+      url.className = 'search-hit-url';
+      url.textContent = hit.url;
+
+      const excerpt = document.createElement('span');
+      excerpt.className = 'search-hit-excerpt';
+      excerpt.textContent = stripHtmlTags(hit.excerpt || '');
+
+      link.append(title, url, excerpt);
+      li.appendChild(link);
+      resultsEl?.appendChild(li);
+    }
+  });
+
+  input?.addEventListener('keydown', (event) => {
+    const links = Array.from(resultsEl?.querySelectorAll<HTMLAnchorElement>('a.search-hit') || []);
+    if (links.length === 0) return;
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      setActiveOption((activeOptionIdx + 1) % links.length);
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      setActiveOption(activeOptionIdx <= 0 ? links.length - 1 : activeOptionIdx - 1);
+    } else if (event.key === 'Enter' && activeOptionIdx >= 0 && links[activeOptionIdx]) {
+      event.preventDefault();
+      links[activeOptionIdx].click();
+    }
+  });
+</script>
