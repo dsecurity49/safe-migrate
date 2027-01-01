@@ -55,6 +55,13 @@ a:hover {
   text-underline-offset: 3px;
 }
 
+main p a:not(.btn):not(.badge),
+main li a:not(.btn):not(.badge) {
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+}
+
 :focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;

@@ -106,28 +106,3 @@ export function loadActionMeta(): ActionMeta {
 
   return { inputs, outputs };
 }
-
-export interface BenchmarkToolSummary {
-  tool: string;
-  version: string;
-  guarantee_class: 'static-no-db' | 'schema-cached-static' | 'live-execution';
-  true_positives: number;
-  false_positives: number;
-  false_negatives: number;
-  total_cases: number;
-}
-
-export interface BenchmarkResults {
-  generated_at: string;
-  pg_version: string;
-  total_cases: number;
-  tools: BenchmarkToolSummary[];
-}
-
-export function loadBenchmarkResults(): BenchmarkResults | null {
-  const resultsPath = path.join(siteDir, 'benchmarks', 'results.json');
-  if (!fs.existsSync(resultsPath)) {
-    return null;
-  }
-  return JSON.parse(fs.readFileSync(resultsPath, 'utf8')) as BenchmarkResults;
-}

@@ -6,9 +6,15 @@ on:
     paths:
       - 'site/**'
       - 'crates/safe-migrate-wasm/**'
+      - 'src/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'live_tests/**'
       - 'docs/**'
       - 'action.yml'
       - '.github/workflows/pages.yml'
+  # Note: GitHub does not fire release events created by GITHUB_TOKEN in release.yml;
+  # use workflow_dispatch (or trigger from release.yml) after automated releases.
   release:
     types: [published]
   workflow_dispatch:
