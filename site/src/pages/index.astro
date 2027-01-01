@@ -87,7 +87,7 @@ const installMethods = [
   {
     id: 'checksum',
     label: 'Release binary',
-    cmd: 'gh release download v0.18.0 -R dsecurity49/safe-migrate -p "*linux*" -p "SHA256SUMS" && sha256sum -c --ignore-missing SHA256SUMS',
+    cmd: 'gh release download v0.18.0 -R dsecurity49/safe-migrate -p "*linux*" && sha256sum -c *linux*.sha256',
     note: 'Verified with published SHA-256 checksums and SLSA provenance.',
   },
   {
@@ -258,7 +258,7 @@ const grantFullStatsSql = `GRANT pg_read_all_data TO safe_migrate_ro; -- or per-
 
       <div class="wb-footer">
         <div class="wb-footer-actions">
-          <button type="button" id="wb-raw-toggle" class="control-btn">Show raw PR output</button>
+          <button type="button" id="wb-raw-toggle" class="control-btn">Show raw Markdown output</button>
           <a
             id="wb-open-playground"
             class="control-btn"
@@ -346,7 +346,7 @@ const grantFullStatsSql = `GRANT pg_read_all_data TO safe_migrate_ro; -- or per-
 
     <div class="ci-details-grid">
       <details class="ci-details">
-        <summary>Preview of the GitHub PR comment developers see</summary>
+        <summary>Preview of the GitHub Actions job summary developers see</summary>
         <pre class="wb-raw-pre ci-pr-pre">{prPreviewMarkdown}</pre>
       </details>
 
@@ -604,49 +604,49 @@ const grantFullStatsSql = `GRANT pg_read_all_data TO safe_migrate_ro; -- or per-
     color: var(--text-muted);
   }
 
-  .wb-list {
+  #wb-findings :global(.wb-list) {
     display: flex;
     flex-direction: column;
     gap: 8px;
   }
 
-  .wb-item {
+  #wb-findings :global(.wb-item) {
     padding: 10px 12px;
     background: var(--surface-2);
     border: 1px solid var(--border-subtle);
     border-radius: var(--radius-sm);
   }
 
-  .wb-item-head {
+  #wb-findings :global(.wb-item-head) {
     display: flex;
     align-items: center;
     gap: 8px;
     margin-bottom: 4px;
   }
 
-  .wb-rule-link {
+  #wb-findings :global(.wb-rule-link) {
     font-size: 0.84rem;
     color: var(--accent);
     text-decoration: none;
   }
 
-  .wb-rule-link:hover {
+  #wb-findings :global(.wb-rule-link:hover) {
     text-decoration: underline;
   }
 
-  .wb-reason {
+  #wb-findings :global(.wb-reason) {
     margin: 0;
     font-size: 0.86rem;
     color: var(--text-secondary);
   }
 
-  .wb-clean {
+  #wb-findings :global(.wb-clean) {
     margin: 0;
     font-size: 0.9rem;
     color: var(--status-safe);
   }
 
-  .wb-noteval {
+  #wb-findings :global(.wb-noteval) {
     margin: 10px 0 0;
     font-size: 0.84rem;
     color: var(--status-warn);

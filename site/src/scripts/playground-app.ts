@@ -32,7 +32,7 @@ interface AnalyzeResponse {
   report_json: {
     confidence?: string;
     violations?: Violation[];
-    not_evaluated?: Array<string | { rule_id?: string; check?: string; reason?: string; summary?: string }>;
+    not_evaluated?: Array<string | { rule_id?: string; check?: string; cause?: string; recipe?: string; reason?: string; summary?: string }>;
   };
 }
 
@@ -188,14 +188,28 @@ function initPlayground() {
     return configInput?.value || '';
   }
 
+  function shellQuote(value: string): string {
+    if (/^[A-Za-z0-9._/@:-]+$/.test(value)) return value;
+    return `'${value.replace(/'/g, "'\\''")}'`;
+  }
+
+  function setSelectIfValid(select: HTMLSelectElement | null, value: string): boolean {
+    if (!select) return false;
+    const valid = Array.from(select.options).some((opt) => opt.value === value);
+    if (valid) select.value = value;
+    return valid;
+  }
+
   function buildCliCommand(): string {
     const preset = currentPreset();
-    const parts = ['safe-migrate lint', `-f ${currentFilename}`];
+    const pgVersionNum = currentPgVersion() * 10000;
+    const parts = ['safe-migrate lint', `-f ${shellQuote(currentFilename)}`];
     if (preset === 'none') {
       parts.push('--no-cache');
     } else {
       parts.push('--cache .safe-migrate.cache');
     }
+    parts.push(`--assume-pg-version ${pgVersionNum}`);
     if (currentConfigToml().trim()) {
       parts.push('--config safe-migrate.toml');
     }
@@ -203,9 +217,13 @@ function initPlayground() {
   }
 
   function buildMinimalToml(): string {
+    const pgLine = `assume_pg_version = ${currentPgVersion() * 10000}`;
     const custom = currentConfigToml().trim();
-    if (custom) return custom;
-    return `assume_pg_version = ${currentPgVersion() * 10000}\n`;
+    if (!custom) return `${pgLine}\n`;
+    if (/^\s*assume_pg_version\s*=/m.test(custom)) {
+      return `${custom.replace(/^\s*assume_pg_version\s*=.*$/m, pgLine)}\n`;
+    }
+    return `${pgLine}\n${custom}\n`;
   }
 
   function syncCommandStrip() {
@@ -364,7 +382,11 @@ function initPlayground() {
             li.textContent = item;
           } else {
             const label = item.rule_id || item.check || 'check';
-            const reason = item.reason || item.summary || '';
+            const detailParts = [item.cause, item.recipe].filter(Boolean);
+            const reason =
+              detailParts.length > 0
+                ? detailParts.join(' - ')
+                : item.reason || item.summary || '';
             li.textContent = reason ? `${label}: ${reason}` : label;
           }
           ul.appendChild(li);
@@ -375,6 +397,10 @@ function initPlayground() {
   }
 
   function renderError(message: string) {
+    lastResponse = null;
+    if (jsonPanel) clearEl(jsonPanel);
+    if (markdownPanel) clearEl(markdownPanel);
+    if (notEvalPanel) clearEl(notEvalPanel);
     if (!verdictPanel) return;
     clearEl(verdictPanel);
     const p = document.createElement('p');
@@ -411,6 +437,10 @@ function initPlayground() {
       window.clearTimeout(debounceTimer);
       debounceTimer = null;
     }
+    // Invalidate any in-flight worker result before the next run dispatches.
+    requestCounter += 1;
+    latestDispatchedId = requestCounter;
+    syncCommandStrip();
     if (delayMs === 0) {
       dispatchAnalyze();
       return;
@@ -452,8 +482,8 @@ function initPlayground() {
         const decoded = await decodeShareHash(hash);
         if (decoded) {
           setEditorSql(decoded.sql);
-          if (presetSelect) presetSelect.value = decoded.preset;
-          if (pgVersionSelect) pgVersionSelect.value = String(decoded.pg_version);
+          setSelectIfValid(presetSelect, decoded.preset);
+          setSelectIfValid(pgVersionSelect, String(decoded.pg_version));
           if (configInput && decoded.config_toml) configInput.value = decoded.config_toml;
           setStatus('Loaded shared migration from URL');
           return;
@@ -478,8 +508,8 @@ function initPlayground() {
       setEditorSql(sc.sql);
       currentFilename = sc.filename;
       const presetParam = params.get('preset');
-      if (presetSelect) {
-        presetSelect.value = presetParam || sc.defaultPreset;
+      if (!presetParam || !setSelectIfValid(presetSelect, presetParam)) {
+        setSelectIfValid(presetSelect, sc.defaultPreset);
       }
     }
   }

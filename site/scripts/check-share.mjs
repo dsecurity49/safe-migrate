@@ -1,99 +1,154 @@
 #!/usr/bin/env node
 /**
- * Unit tests for `#v1:` share URL codec (roundtrip, 8 KB compressed cap,
- * 256 KB streaming zip-bomb cap, invalid input rejection).
+ * Unit tests for the production `#v1:` share URL codec (`site/src/lib/share-url.ts`):
+ * roundtrip (including larger payload deadlock guard), 8 KB compressed cap,
+ * 256 KB streaming zip-bomb cap, and invalid base64url rejection.
  */
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
+import { transformSync } from 'esbuild';
 
-const MAX_COMPRESSED_BYTES = 8 * 1024;
-const MAX_DECOMPRESSED_BYTES = 256 * 1024;
-const SHARE_PREFIX = '#v1:';
-
-function toBase64Url(bytes) {
-  return Buffer.from(bytes).toString('base64url');
-}
-
-function fromBase64Url(encoded) {
-  if (!/^[A-Za-z0-9_-]+$/.test(encoded)) {
-    throw new Error('Invalid base64url');
-  }
-  return new Uint8Array(Buffer.from(encoded, 'base64url'));
-}
-
-function supportsWebDeflateRaw() {
+function ensureDeflateRawStreams() {
   try {
+    new CompressionStream('deflate-raw');
     new DecompressionStream('deflate-raw');
-    return true;
+    return;
   } catch {
-    return false;
+    // Node 18 lacks `'deflate-raw'` in native CompressionStream; shim it with node:zlib
+    // so tests still exercise the exact production `share-url.ts` stream logic.
   }
+
+  function makeZlibTransformStream(createStream) {
+    const z = createStream();
+    let controllerRef;
+    let settled = false;
+    let doneResolve;
+    let doneReject;
+    const done = new Promise((resolve, reject) => {
+      doneResolve = resolve;
+      doneReject = reject;
+    });
+
+    z.on('data', (chunk) => {
+      if (controllerRef) controllerRef.enqueue(new Uint8Array(chunk));
+    });
+    z.on('end', () => {
+      if (!settled) {
+        settled = true;
+        doneResolve();
+      }
+    });
+    z.on('error', (err) => {
+      if (!settled) {
+        settled = true;
+        doneReject(err);
+      }
+    });
+    z.on('close', () => {
+      if (!settled) {
+        settled = true;
+        doneResolve();
+      }
+    });
+
+    const readable = new ReadableStream({
+      start(controller) {
+        controllerRef = controller;
+        done.then(
+          () => {
+            try {
+              controller.close();
+            } catch {
+              // Already cancelled/closed.
+            }
+          },
+          (err) => {
+            try {
+              controller.error(err);
+            } catch {
+              // Already cancelled/closed.
+            }
+          }
+        );
+      },
+      cancel() {
+        z.destroy();
+      },
+    });
+
+    const writable = new WritableStream({
+      write(chunk) {
+        return new Promise((resolve, reject) => {
+          if (z.destroyed) {
+            reject(new Error('stream aborted'));
+            return;
+          }
+          z.write(Buffer.from(chunk), (err) => (err ? reject(err) : resolve()));
+        });
+      },
+      close() {
+        z.end();
+        return done;
+      },
+      abort() {
+        z.destroy();
+      },
+    });
+
+    return { readable, writable };
+  }
+
+  globalThis.CompressionStream = class CompressionStreamShim {
+    constructor(format) {
+      if (format !== 'deflate-raw') throw new Error(`Unsupported format: ${format}`);
+      Object.assign(this, makeZlibTransformStream(() => zlib.createDeflateRaw()));
+    }
+  };
+  globalThis.DecompressionStream = class DecompressionStreamShim {
+    constructor(format) {
+      if (format !== 'deflate-raw') throw new Error(`Unsupported format: ${format}`);
+      Object.assign(this, makeZlibTransformStream(() => zlib.createInflateRaw()));
+    }
+  };
 }
 
-async function inflateRawBounded(compressed, maxBytes = MAX_DECOMPRESSED_BYTES) {
-  if (compressed.byteLength > MAX_COMPRESSED_BYTES) {
-    throw new Error('compressed limit exceeded');
-  }
-  if (supportsWebDeflateRaw()) {
-    const stream = new DecompressionStream('deflate-raw');
-    const writer = stream.writable.getWriter();
-    const writePromise = writer.write(compressed).then(() => writer.close()).catch(() => {});
-    const reader = stream.readable.getReader();
-    const chunks = [];
-    let total = 0;
-    try {
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        total += value.byteLength;
-        if (total > maxBytes) {
-          await reader.cancel('decompressed size limit exceeded');
-          throw new Error('decompressed limit exceeded');
-        }
-        chunks.push(value);
-      }
-    } finally {
-      await writePromise;
-    }
-    return Buffer.concat(chunks.map((c) => Buffer.from(c)));
-  }
+ensureDeflateRawStreams();
 
-  // Node 18 fallback: streaming inflateRaw with identical byte-cap cancellation.
-  return new Promise((resolve, reject) => {
-    const inflater = zlib.createInflateRaw();
-    const chunks = [];
-    let total = 0;
-    let settled = false;
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const shareTs = fs.readFileSync(path.resolve(__dirname, '../src/lib/share-url.ts'), 'utf8');
+const { code } = transformSync(shareTs, { loader: 'ts', format: 'esm' });
+const {
+  MAX_COMPRESSED_BYTES,
+  SHARE_PREFIX,
+  decodeShareHash,
+  encodeShareHash,
+  fromBase64Url,
+  inflateRawBounded,
+  toBase64Url,
+} = await import(
+  `data:text/javascript;base64,${Buffer.from(code, 'utf8').toString('base64')}`
+);
 
-    inflater.on('data', (chunk) => {
-      total += chunk.byteLength;
-      if (total > maxBytes) {
-        settled = true;
-        inflater.destroy();
-        reject(new Error('decompressed limit exceeded'));
-        return;
-      }
-      chunks.push(chunk);
-    });
-    inflater.on('error', (err) => {
-      if (!settled) {
-        settled = true;
-        reject(err);
-      }
-    });
-    inflater.on('end', () => {
-      if (!settled) {
-        settled = true;
-        resolve(Buffer.concat(chunks));
-      }
-    });
-    inflater.end(Buffer.from(compressed));
-  });
+async function withTimeout(promise, ms, label) {
+  let timer;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 let passed = 0;
 
-// 1. Roundtrip valid payload
+// 1. Roundtrip valid payload through production encodeShareHash / decodeShareHash
 {
   const payload = {
     sql: 'CREATE INDEX idx ON public.orders (user_id);',
@@ -101,35 +156,50 @@ let passed = 0;
     pg_version: 16,
     config_toml: 'tier1_threshold_rows = 50000',
   };
-  const compressed = zlib.deflateRawSync(Buffer.from(JSON.stringify(payload)));
-  const hash = SHARE_PREFIX + toBase64Url(compressed);
-  const restored = JSON.parse(
-    (await inflateRawBounded(fromBase64Url(hash.slice(SHARE_PREFIX.length)))).toString('utf8')
-  );
+  const hash = await withTimeout(encodeShareHash(payload), 3000, 'encodeShareHash');
+  assert.ok(hash.startsWith(SHARE_PREFIX));
+  const restored = await withTimeout(decodeShareHash(hash), 3000, 'decodeShareHash');
   assert.deepEqual(restored, payload);
   passed += 1;
 }
 
-// 2. Reject >8 KB compressed input
+// 2. Roundtrip larger (>64 KB) SQL payload with timeout to catch CompressionStream backpressure deadlocks
 {
-  const oversized = new Uint8Array(MAX_COMPRESSED_BYTES + 1);
-  await assert.rejects(() => inflateRawBounded(oversized), /compressed limit exceeded/);
+  const largeSql = '-- padding comment line for stream backpressure test\nSELECT 1;\n'.repeat(1200);
+  assert.ok(Buffer.byteLength(largeSql, 'utf8') > 64 * 1024);
+  const payload = {
+    sql: largeSql,
+    preset: 'demo_1m',
+    pg_version: 17,
+    config_toml: undefined,
+  };
+  const hash = await withTimeout(encodeShareHash(payload), 3000, 'large encodeShareHash');
+  const restored = await withTimeout(decodeShareHash(hash), 3000, 'large decodeShareHash');
+  assert.deepEqual(restored, payload);
   passed += 1;
 }
 
-// 3. Reject zip bomb (tiny compressed payload expanding to >256 KB)
+// 3. Reject >8 KB compressed input
+{
+  const oversized = new Uint8Array(MAX_COMPRESSED_BYTES + 1);
+  await assert.rejects(() => inflateRawBounded(oversized), /compressed limit/);
+  passed += 1;
+}
+
+// 4. Reject zip bomb (tiny compressed payload expanding to >256 KB)
 {
   const bombPlain = Buffer.alloc(512 * 1024, 0x41);
   const bombCompressed = zlib.deflateRawSync(bombPlain);
   assert.ok(bombCompressed.byteLength < 1024, 'zip bomb should compress under 1 KB');
+  const bombHash = `${SHARE_PREFIX}${toBase64Url(new Uint8Array(bombCompressed))}`;
   await assert.rejects(
-    () => inflateRawBounded(new Uint8Array(bombCompressed)),
-    /decompressed limit exceeded/
+    () => withTimeout(decodeShareHash(bombHash), 3000, 'zip bomb decode'),
+    /decompressed limit/
   );
   passed += 1;
 }
 
-// 4. Reject invalid base64url characters
+// 5. Reject invalid base64url characters
 {
   assert.throws(() => fromBase64Url('not!valid+base64='), /Invalid base64url/);
   passed += 1;

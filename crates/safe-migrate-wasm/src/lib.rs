@@ -132,9 +132,15 @@ pub fn analyze_request_json(request_json: &str) -> Result<String, String> {
         .map_err(|error| error.to_string())?;
 
     let inspection = baseline.inspect();
-    let effective_pg_version = inspection
-        .postgresql_version_num
-        .or_else(|| config.assumed_postgres_version());
+    let effective_pg_version = match (
+        inspection.postgresql_version_num,
+        config.assumed_postgres_version(),
+    ) {
+        (Some(observed), Some(assumed)) if assumed < observed => Some(assumed),
+        (Some(version), _) => Some(version),
+        (None, Some(version)) => Some(version),
+        (None, None) => None,
+    };
 
     let response = AnalyzeResponse {
         report_json: outcome.json(),
@@ -340,5 +346,30 @@ mod tests {
         )
         .expect_err("unsupported PG version must return an error");
         assert!(bad_pg.contains("unsupported pg_version"));
+    }
+
+    #[test]
+    fn effective_pg_version_matches_conservative_analyzer_floor() {
+        let sql = "SELECT 1;";
+        let older_floor = run_analyze(json!({
+            "sql": sql,
+            "preset": "rules_catalog",
+            "pg_version": 14
+        }));
+        assert_eq!(older_floor["effective_pg_version"], 140_000);
+
+        let newer_assumed = run_analyze(json!({
+            "sql": sql,
+            "preset": "rules_catalog",
+            "pg_version": 17
+        }));
+        assert_eq!(newer_assumed["effective_pg_version"], 160_016);
+
+        let no_cache_assumed = run_analyze(json!({
+            "sql": sql,
+            "preset": "none",
+            "pg_version": 17
+        }));
+        assert_eq!(no_cache_assumed["effective_pg_version"], 170_000);
     }
 }

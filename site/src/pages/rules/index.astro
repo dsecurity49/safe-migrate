@@ -7,8 +7,8 @@ const { counts, categories, rules, secondary_rules } = rulesCatalog;
 ---
 
 <BaseLayout
-  title={`Rules Reference (${counts.total} rules) — safe-migrate`}
-  description={`Complete catalog of all ${counts.total} PostgreSQL 14–19 migration rules (${counts.default_enabled} default-on, ${counts.opt_in} opt-in) and ${counts.secondary} secondary finding IDs in safe-migrate.`}
+  title={`Rules Reference (${counts.total} rules) | safe-migrate`}
+  description={`Complete catalog of all ${counts.total} PostgreSQL 14-19 migration rules (${counts.default_enabled} default-on, ${counts.opt_in} opt-in) and ${counts.secondary} secondary finding IDs in safe-migrate.`}
   headerVariant="docs"
   canonicalPath="/rules/"
 >
@@ -51,11 +51,11 @@ const { counts, categories, rules, secondary_rules } = rulesCatalog;
       </div>
 
       <div class="category-pills" role="group" aria-label="Filter by category">
-        <button type="button" class="pill is-active" data-category="all">
+        <button type="button" class="pill is-active" aria-pressed="true" data-category="all">
           All ({counts.total})
         </button>
         {categories.map((cat) => (
-          <button type="button" class="pill" data-category={cat.slug}>
+          <button type="button" class="pill" aria-pressed="false" data-category={cat.slug}>
             {cat.label} ({cat.count})
           </button>
         ))}
@@ -253,7 +253,7 @@ const { counts, categories, rules, secondary_rules } = rulesCatalog;
     margin: 0;
     padding: 0;
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr));
     gap: 12px;
   }
 
@@ -418,7 +418,9 @@ const { counts, categories, rules, secondary_rules } = rulesCatalog;
     pill.addEventListener('click', () => {
       activeCategory = pill.dataset.category || 'all';
       for (const p of pills) {
-        p.classList.toggle('is-active', p === pill);
+        const active = p === pill;
+        p.classList.toggle('is-active', active);
+        p.setAttribute('aria-pressed', active ? 'true' : 'false');
       }
       applyFilters();
     });

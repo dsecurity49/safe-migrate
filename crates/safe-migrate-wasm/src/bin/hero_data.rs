@@ -70,13 +70,41 @@ fn main() {
     }
 
     let stops = vec![
-        StopMeta { id: "none", label: "--no-cache", rows: None },
-        StopMeta { id: "demo_50", label: "50 rows", rows: Some(50) },
-        StopMeta { id: "demo_1k", label: "1k rows", rows: Some(1_000) },
-        StopMeta { id: "demo_50k", label: "50k rows", rows: Some(50_000) },
-        StopMeta { id: "demo_100k", label: "100k rows", rows: Some(100_000) },
-        StopMeta { id: "demo_1m", label: "1M rows", rows: Some(1_000_000) },
-        StopMeta { id: "demo_10m", label: "10M rows", rows: Some(10_000_000) },
+        StopMeta {
+            id: "none",
+            label: "--no-cache",
+            rows: None,
+        },
+        StopMeta {
+            id: "demo_50",
+            label: "50 rows",
+            rows: Some(50),
+        },
+        StopMeta {
+            id: "demo_1k",
+            label: "1k rows",
+            rows: Some(1_000),
+        },
+        StopMeta {
+            id: "demo_50k",
+            label: "50k rows",
+            rows: Some(50_000),
+        },
+        StopMeta {
+            id: "demo_100k",
+            label: "100k rows",
+            rows: Some(100_000),
+        },
+        StopMeta {
+            id: "demo_1m",
+            label: "1M rows",
+            rows: Some(1_000_000),
+        },
+        StopMeta {
+            id: "demo_10m",
+            label: "10M rows",
+            rows: Some(10_000_000),
+        },
     ];
 
     let specs = vec![
@@ -126,7 +154,10 @@ fn main() {
             let markdown = parsed["markdown"].as_str().unwrap_or("").to_string();
 
             let report = &parsed["report_json"];
-            let confidence = report["confidence"].as_str().unwrap_or("Unknown").to_string();
+            let confidence = report["confidence"]
+                .as_str()
+                .unwrap_or("Unknown")
+                .to_string();
             let violations = report["violations"]
                 .as_array()
                 .map(|arr| {
@@ -147,12 +178,12 @@ fn main() {
                 .as_array()
                 .map(|arr| {
                     arr.iter()
-                        .filter_map(|item| {
+                        .map(|item| {
                             if let Some(s) = item.as_str() {
-                                Some(NotEvaluatedItem {
+                                NotEvaluatedItem {
                                     label: s.to_string(),
                                     reason: String::new(),
-                                })
+                                }
                             } else {
                                 let label = item["rule_id"]
                                     .as_str()
@@ -160,12 +191,20 @@ fn main() {
                                     .or_else(|| item["name"].as_str())
                                     .unwrap_or("check")
                                     .to_string();
-                                let reason = item["reason"]
-                                    .as_str()
-                                    .or_else(|| item["summary"].as_str())
-                                    .unwrap_or("")
-                                    .to_string();
-                                Some(NotEvaluatedItem { label, reason })
+                                let reason = match (item["cause"].as_str(), item["recipe"].as_str())
+                                {
+                                    (Some(cause), Some(recipe)) if !recipe.is_empty() => {
+                                        format!("{cause} - {recipe}")
+                                    }
+                                    (Some(cause), _) => cause.to_string(),
+                                    (None, Some(recipe)) => recipe.to_string(),
+                                    (None, None) => item["reason"]
+                                        .as_str()
+                                        .or_else(|| item["summary"].as_str())
+                                        .unwrap_or("")
+                                        .to_string(),
+                                };
+                                NotEvaluatedItem { label, reason }
                             }
                         })
                         .collect()

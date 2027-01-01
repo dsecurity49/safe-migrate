@@ -76,7 +76,7 @@ const bootstrapPayload = JSON.stringify({
       <div class="pg-top-actions">
         <label class="control-btn pg-upload-label">
           <span>Load .sql</span>
-          <input id="pg-file-input" type="file" accept=".sql,.txt,text/plain" hidden />
+          <input id="pg-file-input" class="pg-file-input" type="file" accept=".sql,.txt,text/plain" />
         </label>
         <button type="button" id="pg-share-btn" class="control-btn">Share URL</button>
         <a
@@ -225,7 +225,25 @@ const bootstrapPayload = JSON.stringify({
   }
 
   .pg-upload-label {
+    position: relative;
     cursor: pointer;
+  }
+
+  .pg-upload-label:focus-within {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+
+  .pg-file-input {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
   }
 
   .pg-controls {
@@ -412,7 +430,7 @@ const bootstrapPayload = JSON.stringify({
     overflow: auto;
   }
 
-  .pg-verdict-head {
+  .pg-output-body :global(.pg-verdict-head) {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
@@ -420,43 +438,43 @@ const bootstrapPayload = JSON.stringify({
     margin-bottom: 10px;
   }
 
-  .pg-verdict-meta {
+  .pg-output-body :global(.pg-verdict-meta) {
     font-size: 0.8rem;
     color: var(--text-muted);
   }
 
-  .pg-rec {
+  .pg-output-body :global(.pg-rec) {
     margin: 0 0 14px;
     color: var(--text-secondary);
     font-size: 0.92rem;
   }
 
-  .pg-empty {
+  .pg-output-body :global(.pg-empty) {
     margin: 0;
     color: var(--text-muted);
     font-size: 0.9rem;
   }
 
-  .pg-error {
+  .pg-output-body :global(.pg-error) {
     margin: 0;
     color: var(--status-halt);
     font-size: 0.9rem;
   }
 
-  .pg-violation-list {
+  .pg-output-body :global(.pg-violation-list) {
     display: flex;
     flex-direction: column;
     gap: 10px;
   }
 
-  .pg-violation-card {
+  .pg-output-body :global(.pg-violation-card) {
     padding: 12px;
     background: var(--surface-2);
     border: 1px solid var(--border-subtle);
     border-radius: var(--radius-sm);
   }
 
-  .pg-violation-top {
+  .pg-output-body :global(.pg-violation-top) {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
@@ -464,35 +482,35 @@ const bootstrapPayload = JSON.stringify({
     margin-bottom: 6px;
   }
 
-  .pg-rule-link {
+  .pg-output-body :global(.pg-rule-link) {
     font-size: 0.86rem;
     color: var(--accent);
     text-decoration: none;
   }
 
-  .pg-rule-link:hover {
+  .pg-output-body :global(.pg-rule-link:hover) {
     text-decoration: underline;
   }
 
-  .pg-loc {
+  .pg-output-body :global(.pg-loc) {
     margin-left: auto;
     font-size: 0.78rem;
     color: var(--text-muted);
   }
 
-  .pg-violation-reason {
+  .pg-output-body :global(.pg-violation-reason) {
     margin: 0 0 6px;
     font-size: 0.9rem;
     color: var(--text-primary);
   }
 
-  .pg-violation-recipe {
+  .pg-output-body :global(.pg-violation-recipe) {
     margin: 0;
     font-size: 0.86rem;
     color: var(--text-secondary);
   }
 
-  .pg-raw-pre {
+  .pg-output-body :global(.pg-raw-pre) {
     margin: 0;
     font-family: var(--font-mono);
     font-size: 0.82rem;
@@ -502,7 +520,7 @@ const bootstrapPayload = JSON.stringify({
     color: var(--text-primary);
   }
 
-  .pg-noteval-list {
+  .pg-output-body :global(.pg-noteval-list) {
     margin: 0;
     padding-left: 18px;
     color: var(--text-secondary);
